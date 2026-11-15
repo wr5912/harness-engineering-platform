@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { assertNoBundledGlibc, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, tarCreate, tarList } from './fsutil.mts'
@@ -46,6 +47,39 @@ function commitOf(programRoot: string): { commit: string; dirty: boolean } {
   } catch {
     return { commit: 'unknown', dirty: true }
   }
+}
+
+function releaseWarnings(programRoot: string, programCommit: string, dirty: boolean,
+                         dataRepository?: ReturnType<typeof snapshotRepository>,
+                         workspace?: Manifest['workspace']): string[] {
+  const warnings: string[] = []
+  if (dirty) warnings.push('程序仓工作树存在未提交改动；manifest 记录 HEAD 快照和 dirty=true')
+  if (dataRepository?.dirty) warnings.push('数据仓工作树存在未提交改动；manifest 记录数据仓 dirty=true')
+  for (const repository of workspace?.repositories ?? []) {
+    if (repository.dirty) warnings.push(`工作区仓库 ${repository.name} 存在未提交改动；仅记录 dirty，不阻止打包`)
+  }
+  const lockPath = join(dirname(programRoot), '.hep-lab/workspace.lock.yaml')
+  if (!existsSync(lockPath)) return warnings
+  try {
+    const load = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml').load as (text: string) => unknown
+    const lock = load(readFileSync(lockPath, 'utf8')) as { repositories?: Record<string, { commit?: string }> }
+    const sources: Record<string, string | undefined> = {
+      workspace: workspace?.repositories.find(item => item.name === 'control')?.commit,
+      platform: programCommit,
+      data: dataRepository?.commit,
+      platform_manager_dsh_home: workspace?.repositories.find(item => item.name === 'manager-home')?.commit,
+      business_agents: workspace?.repositories.find(item => item.name === 'business')?.commit,
+    }
+    for (const [name, expected] of Object.entries(lock.repositories ?? {})) {
+      const actual = sources[name]
+      if (typeof expected?.commit === 'string' && actual && expected.commit !== actual) {
+        warnings.push(`workspace lock 的 ${name}=${expected.commit} 与实际 ${actual} 不同；仅记录 warning`)
+      }
+    }
+  } catch (error) {
+    warnings.push(`workspace lock 无法读取（${error instanceof Error ? error.message : String(error)}）；仅记录 warning`)
+  }
+  return warnings
 }
 
 function copyAsset(source: string, target: string): void {
@@ -217,6 +251,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   }
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
+  const packageWarnings = releaseWarnings(programRoot, commit, dirty, dataRepository, workspace)
   console.error('pack: 正在计算文件清单与摘要；大量依赖文件可能耗时较长')
   const files = collectEntries(staging)
   const manifest: Manifest = {
@@ -225,7 +260,9 @@ export function pack(options: PackOptions): { archive: string; size: number } {
       name: packageName,
       version: versionOf(programRoot),
       commit,
+      actual_commit: commit,
       dirty,
+      warnings: packageWarnings,
       snapshot: options.includeWorkingTree ? 'working-tree' : 'HEAD',
       arch: options.arch,
       createdAt: new Date().toISOString(),

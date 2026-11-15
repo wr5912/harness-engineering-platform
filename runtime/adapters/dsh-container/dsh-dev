@@ -1258,6 +1258,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "image_tag": contract["image"]["local_image_tag"],
         "image_id": image_id,
         "image_build_fingerprint": contract["image"].get("build_fingerprint"),
+        "image_platform": contract["image"].get("platform"),
         "adapter_root": str(ADAPTER),
         "web_adapter_root": str(WEB_ADAPTER),
         "web_base_path": f"/agents/{contract['agent_id']}/instances/{name}/" if business else current_web_base_path(),
@@ -1821,6 +1822,48 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
     }
 
 
+def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
+    """读取平台选择的默认 Runtime 镜像；登记损坏时只警告并沿用来源默认值。
+
+    选择值属于数据根本地运行状态，不属于业务 Harness。新实例才读取默认值；
+    既有实例由自身 instance.json 中的镜像身份保持不变，显式 image-* 参数优先。
+    """
+    if current is not None:
+        manifest = current[1]
+        if all(isinstance(manifest.get(key), str) and manifest.get(key) for key in
+               ("image_tag", "image_id", "image_build_fingerprint")):
+            selected = {
+                "local_image_tag": manifest["image_tag"],
+                "image_id": manifest["image_id"],
+                "build_fingerprint": manifest["image_build_fingerprint"],
+            }
+            if isinstance(manifest.get("image_platform"), str) and manifest["image_platform"]:
+                selected["platform"] = manifest["image_platform"]
+            return selected
+        return {}
+    path = REPO / ".local" / "runtime-images" / "registry.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        selected = value.get("selected") if isinstance(value, dict) else None
+        if not isinstance(selected, dict):
+            return {}
+        if value.get("schemaVersion") != 1:
+            raise ValueError("schemaVersion 不是 1")
+        tag, image_id, fingerprint = (selected.get("tag"), selected.get("id"), selected.get("fingerprint"))
+        arch = selected.get("arch")
+        if not all(isinstance(item, str) and item for item in (tag, image_id, fingerprint)):
+            raise ValueError("selected 缺少 tag、id 或 fingerprint")
+        if arch not in ("amd64", "arm64"):
+            raise ValueError("selected 架构无效")
+        return {"local_image_tag": tag, "image_id": image_id, "build_fingerprint": fingerprint,
+                "platform": f"linux/{arch}"}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+        print(f"dsh-dev warning: Runtime 镜像默认登记不可用（{path}: {error}），沿用来源默认镜像", file=sys.stderr)
+        return {}
+
+
 def asset_command(operation: str, contract: dict, manifest: dict, **extra):
     result = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "instance-assets.mts"), operation],
                             input=json.dumps({"contract": contract, "manifest": manifest,
@@ -2081,11 +2124,65 @@ def command_up(args: argparse.Namespace) -> None:
                     os.environ.pop(name, None)
 
 
+def command_image_switch(args: argparse.Namespace) -> None:
+    """只切换现有实例的 Runtime 镜像，保留来源、模型、Compose 和 HOME。"""
+    with instance_startup_lock():
+        _command_image_switch(args)
+
+
+def _command_image_switch(args: argparse.Namespace) -> None:
+    """在已持有实例启动锁时执行镜像切换。"""
+    target, manifest = load_instance(args.name)
+    override = {
+        "local_image_tag": args.image_tag,
+        "image_id": args.image_id,
+        "build_fingerprint": args.image_fingerprint,
+        "platform": args.image_platform,
+    }
+    identity = validate_image_identity(
+        {"image": {"local_image_tag": args.image_tag, "build_fingerprint": args.image_fingerprint,
+                   "platform": args.image_platform}},
+        current=(target, manifest), replace=True, override=override,
+    )
+    previous = {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")}
+    next_manifest = {**manifest, "image_tag": identity["image_tag"], "image_id": identity["image_id"],
+                     "image_build_fingerprint": identity["image_build_fingerprint"], "image_platform": identity["platform"]}
+    manifest_path = target / "instance.json"
+    _atomic_replace(manifest_path, (json.dumps(next_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
+    environment = instance_compose_env(next_manifest)
+    try:
+        run(compose_command(target, args.name, "config", "--quiet"), env=environment)
+        run(compose_command(target, args.name, "up", "-d", "--no-build"), env=environment)
+        containers = wait_for_service(args.name, "dsh")
+        running_id, query_failed = running_dsh_image_id(args.name)
+        if containers is None or query_failed or running_id != identity["image_id"]:
+            raise RuntimeError("Runtime 镜像切换后无法核对 dsh 容器实际 Image ID")
+        print(json.dumps({"name": args.name, "previous": previous, "image": identity,
+                          "dsh_running": True, "image_verified": True}, ensure_ascii=False, sort_keys=True))
+    except (OSError, RuntimeError, SystemExit, subprocess.TimeoutExpired):
+        try:
+            _atomic_replace(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
+            old_environment = instance_compose_env(manifest)
+            run(compose_command(target, args.name, "up", "-d", "--no-build"), env=old_environment, check=False)
+        except Exception:
+            pass
+        raise
+
+
 def _command_up(args: argparse.Namespace, contract: dict,
                 current: tuple[Path, dict] | None) -> None:
     if getattr(args, "analysis_workspace", None) is None:
         assert_project_workspace_origin(contract, instance_dir(args.name))
+    selected = selected_runtime_image(current)
+    explicit = {key: value for key, value in {
+        "local_image_tag": getattr(args, "image_tag", None),
+        "image_id": getattr(args, "image_id", None),
+        "build_fingerprint": getattr(args, "image_fingerprint", None),
+        "platform": getattr(args, "image_platform", None),
+    }.items() if value}
     if getattr(args, "dry_run", False):
+        # 预览也展示环境默认/既有实例镜像；不在 dry-run 中调用 Docker 做身份核对。
+        contract["image"] = {**contract.get("image", {}), **selected, **explicit}
         print(json.dumps(build_plan(args, contract), ensure_ascii=False, indent=2, sort_keys=True))
         return
     if current is None:
@@ -2101,12 +2198,8 @@ def _command_up(args: argparse.Namespace, contract: dict,
     else:
         check_environment(contract, args.analysis_workspace)
     mcp_sync = sync_source_mcp(contract, current[1]) if getattr(args, "apply_source_mcp", False) else None
-    override = {key: value for key, value in {
-        "local_image_tag": getattr(args, "image_tag", None),
-        "image_id": getattr(args, "image_id", None),
-        "build_fingerprint": getattr(args, "image_fingerprint", None),
-        "platform": getattr(args, "image_platform", None),
-    }.items() if value}
+    # 显式切换参数优先；没有显式切换时，新实例使用平台默认镜像，既有实例继续使用登记镜像。
+    override = {**selected, **explicit}
     identity = validate_image_identity(contract, current=current, replace=getattr(args, "replace", False), override=override or None)
     contract["image"] = {**contract.get("image", {}), **override, "local_image_tag": identity["image_tag"], "build_fingerprint": identity["image_build_fingerprint"], "platform": identity["platform"]}
     if args.analysis_workspace is None:
@@ -3264,6 +3357,14 @@ def main() -> None:
     up.add_argument("--business-identity-mode", choices=("development", "published"),
                     help="新建网关实例的身份阶段；已有实例沿用网关登记")
     up.set_defaults(handler=command_up)
+
+    image_switch = commands.add_parser("image-switch", help="仅切换已有实例的 Runtime 镜像并核对实际 Image ID")
+    image_switch.add_argument("name")
+    image_switch.add_argument("--image-tag", required=True)
+    image_switch.add_argument("--image-id", required=True)
+    image_switch.add_argument("--image-fingerprint", required=True)
+    image_switch.add_argument("--image-platform", required=True)
+    image_switch.set_defaults(handler=command_image_switch)
 
     reload_parser = commands.add_parser("reload", help="按预览摘要重载运行中的实例；支持逐项目标摘要的批量重载")
     reload_parser.add_argument("name", nargs="+")

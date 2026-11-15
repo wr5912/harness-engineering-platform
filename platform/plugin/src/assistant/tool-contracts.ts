@@ -8,7 +8,9 @@ type MapValue = Record<string, any>
 const migrationActions = ['migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/apply', 'migrations/status', 'migrations/resolve', 'assets/build-preview', 'assets/build', 'assets/dependencies/prepare']
 export const assistantActions: Record<AssistantDomain, readonly string[]> = {
   agents: ['business/list', 'business/detail', 'business/read', 'sdk/start', 'sdk/status', 'sdk/stop', 'sdk/list', 'sdk/guide', ...migrationActions, 'versions/migration-plan', 'versions/migration-apply', 'documents/read', 'documents/inspect', 'documents/prepare', 'documents/apply', 'documents/status', 'documents/recover', 'research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'list', 'detail', 'edit/read', 'edit/preview', 'edit/apply', 'cases/list', 'cases/read', 'cases/update', 'cases/delete', 'cases/renumber-preview', 'cases/renumber', 'cases/reorder-preview', 'cases/reorder', 'eval/preview', 'eval/start', 'eval/batch-start', 'eval/status', 'eval/cancel', 'runs/index', 'runs/delete', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/diff', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/identity-apply', 'compute-variants/preview', 'compute-variants/create', 'compute-variants/rename', 'compute-variants/plan-preview', 'compute-variants/plan-apply', 'compute-variants/prepare', 'compute-variants/build-preview', 'compute-variants/build', 'compute-variants/freeze-preview', 'compute-variants/freeze', 'compute-variants/compare', 'new', 'create', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'cases/create', 'datasets/source', 'datasets/preview', 'datasets/apply', 'datasets/list', 'datasets/read', 'datasets/review', 'datasets/export', 'decision/update', 'features/read-source', 'features/preview', 'features/proposal', 'features/apply', 'fusion/preview', 'fusion/prepare', 'fusion/resolve', 'fusion/recover', 'fusion/proposal', 'fusion/confirm', 'fusion/status', 'fusion/verify', 'fusion/finalize', 'tasks/capabilities', 'tasks/assembly-preview', 'tasks/assembly-apply'].filter(action => !retiredResearchAction(action)),
-  instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch'],
+  instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
+    'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
+    'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
   mcp: ['list', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'seedThreatCompositions', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
   browser: ['inspect'],
 }
@@ -32,7 +34,7 @@ const fields: MapValue = {
   target: object, mapping: { type: 'array', items: object }, uncovered: strings, offset: { type: 'integer' }, model_bindings: object, project_workspace: object, role_instructions: object,
   resolutions: { type: 'array', items: object },
   renames: { type: 'array', minItems: 1, items: { type: 'object', required: ['from', 'to'], additionalProperties: false, properties: { from: string, to: string } } },
-  declaration_paths: strings, target_platform: string, target_image: string, fingerprint: string,
+  declaration_paths: strings, target_platform: string, target_image: string, fingerprint: { type: 'string', description: '来源或 Runtime 构建指纹。' },
   model_selection: { type: 'object', required: ['provider', 'model'], properties: { provider: string, model: string, reasoningEffort: string }, description: '原生模型选择，覆盖本次主角色选择；未传时使用指定版本绑定，再回落业务默认。' },
   profile: { type: 'string', enum: ['web', 'sdk'], description: '使用方式，默认web；sdk为同容器官方TypeScript SDK调用。' },
   case_ids: strings, critical_case_ids: strings, cases: strings, inputs: strings, artifacts: strings, parent_run_ids: strings, variant_run_ids: strings, run_ids: strings,
@@ -62,6 +64,13 @@ const fields: MapValue = {
   draft: { ...object, description: '按 list 返回的现有编排结构及已装载业务扩展编辑；由 compositionConfig 校验。' },
   bindings: object, artifact_export: object, files: { type: 'array', items: object }, configuration_edits: { type: 'array', items: object },
   items: { type: 'array', items: object }, expected_device_ids: strings, required_case_ids: strings, required_tool_names: strings,
+  image: { type: 'string', description: 'Docker 镜像 tag 或 immutable image ID。' },
+  image_tag: { type: 'string', description: '已核验的 Runtime 镜像 tag。' },
+  archive: { type: 'string', description: 'docker save 产生的本地镜像归档绝对路径。' },
+  instance: { type: 'string', pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$', description: '目标实例名。' },
+  arch: { type: 'string', enum: ['amd64', 'arm64'] },
+  environment: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', description: '本地 Runtime 选择环境，默认 lab。' },
+  dry_run: { type: 'boolean', description: '仅预览保护清单；Runtime 镜像 prune 永远不自动删除。' },
   agents: { type: 'array', items: object }, scope: object, deniedActions: strings,
   sessionId: string, restrictionId: string, reason: string, action: string, instanceName: string, instance_name: string, compositionIds: strings,
 }
@@ -73,6 +82,14 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['list', ''], ['detail url', 'name'], ['logs', 'name tail'],
     ['preview run', 'name operation source port allow_missing_env business_control access_mode identity_mode workspace_mode model_selection apply_source_mcp', 'operation=create/start/stop/restart/reload/delete；reload 只重载运行中实例，内部先预览并绑定资产和运行代次摘要，保留 HOME、会话、端口、模型和网关身份，核验实际加载回执；批量逐项返回结果，不自动重放失败或未知写请求；创建必须传明确的 business:<agent-id>[@<40位commit>] 来源；旧 experiment: 来源直接拒绝。创建业务实例默认且必须经过统一网关，默认 access_mode=anonymous、identity_mode=development；可明确选择 authenticated 或 published。需要开发或写入项目副本时传 workspace_mode=workspace-write；先核对返回的 workspace_capability，若来源没有 project_workspace.path，停止并创建新的开发来源，不得反复调用 eval/start 或切换会话沙箱代替实例挂载。网关不可用时说明原因并修复配置，禁止省略参数或传 false 改为直连。独立研究评测使用 agents/eval 入口，不用业务实例创建接口绕过网关。用户要求最新版本时，先用 agents/detail 的 versions[0].id 确定版本，再作为 source 传入；默认 detail.experiment 可能是已启用版本，不等于最新版本。直接调用 run 即可由平台内部预览并核对模型、业务来源摘要、工作区能力与访问设置，按 DSH 原生权限执行；无需另调 preview 或额外索取确认。业务实例创建后用 instances/url 取统一网关入口，不要把容器直连端口当作业务链接。'],
     ['batch-preview batch', 'items', 'items 为多个与 run 相同的操作对象；逐项核对结果，部分失败不能称为全部完成。'],
+    ['runtime-images/list', 'environment arch', '列出本机 Docker 镜像并标记标准 Runtime、架构、构建指纹和校验 warning；只读，不改变镜像或实例。'],
+    ['runtime-images/inspect runtime-images/validate', 'image environment arch', '读取指定 tag 或 image ID 的实际元数据，校验当前程序所需 Runtime 指纹；warning 只提示，不把 dirty/锁漂移转换为拒绝。'],
+    ['runtime-images/import', 'archive environment arch', '导入本地 docker save 归档并复用现有 image.mts 严格核对架构和构建指纹；不自动拉取或构建。'],
+    ['runtime-images/select', 'image environment arch', '将已通过标准 Runtime 校验的镜像设为指定环境新实例默认值；既有实例保持登记的镜像。校验 warning 时保留当前默认值并回传候选。'],
+    ['runtime-images/usage', 'image_id', '只读取实例登记中的实际 image_id，返回正在使用该镜像的实例，不停止或修改实例。'],
+    ['runtime-images/update-instance', 'instance image_id image_tag fingerprint arch environment', '显式把目标实例切换到已核验镜像并保留前一镜像回退记录；复用 dsh-dev --replace，保留 HOME、会话、来源和业务资产。来源 dirty 或登记漂移只记录 warning。'],
+    ['runtime-images/rollback', 'instance environment', '将实例回退到本次切换前登记的 Runtime 镜像；结果未知时先读取实例状态和回执，不自动重放。'],
+    ['runtime-images/prune', 'environment dry_run', '只返回默认镜像和回退镜像保护清单，始终 dry-run；不实现第二套 Docker 删除器。'],
   ],
   mcp: [
     ['list configuration', '', '先读取当前目录、公开配置及字符串 revision；凭据仅返回已配置状态，通过 MCP 管理页面维护。'],

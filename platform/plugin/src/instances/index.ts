@@ -14,6 +14,17 @@ import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh
 import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
 import { materializeEvaluationSource } from '../../../../runtime/adapters/dsh-container/evaluation-source.mts'
+import {
+  importRuntimeImage,
+  inspectRuntimeImage,
+  listRuntimeImages,
+  pruneRuntimeImages,
+  rollbackRuntimeInstance,
+  runtimeImageUsage,
+  selectRuntimeImage,
+  updateRuntimeInstance,
+} from '../../../deploy/runtime-image.mts'
+import type { Arch } from '../../../deploy/manifest.mts'
 
 const execFile = promisify(execFileCallback)
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -172,6 +183,42 @@ function policyHash(policy: unknown, registered: ReturnType<typeof registeredMod
 
 function dshDev(): string {
   return join(programRoot(), 'runtime/adapters/dsh-container/dsh-dev')
+}
+
+function runtimeImageArch(value: unknown): Arch {
+  const arch = value === undefined ? (process.arch === 'arm64' ? 'arm64' : 'amd64') : value
+  if (arch !== 'amd64' && arch !== 'arm64') throw new Error('arch 只能是 amd64 或 arm64')
+  return arch
+}
+
+function runtimeImageText(value: unknown, name: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${name} 必须是非空字符串`)
+  return value
+}
+
+/** Runtime 镜像动作只复用 deploy/runtime-image.mts；这里仅做助手输入合同和结果路由。 */
+function runtimeImageAction(assetRoot: string, endpoint: string, payload: unknown) {
+  const input = payloadObject(payload)
+  const environment = input.environment === undefined ? 'lab' : runtimeImageText(input.environment, 'environment')
+  const arch = runtimeImageArch(input.arch)
+  const root = resolve(assetRoot), program = resolve(programRoot())
+  if (endpoint === 'list') return listRuntimeImages(program, root, environment, arch)
+  if (endpoint === 'inspect' || endpoint === 'validate') return inspectRuntimeImage(program, root, runtimeImageText(input.image, 'image'), environment, arch)
+  if (endpoint === 'import') return importRuntimeImage(program, root, resolve(runtimeImageText(input.archive, 'archive')), environment, arch)
+  if (endpoint === 'select') return selectRuntimeImage(program, root, runtimeImageText(input.image, 'image'), environment, arch)
+  if (endpoint === 'usage') return runtimeImageUsage(root, runtimeImageText(input.image_id, 'image_id'))
+  if (endpoint === 'prune') return pruneRuntimeImages(root, environment)
+  if (endpoint === 'update-instance') {
+    const instance = runtimeImageText(input.instance, 'instance')
+    const imageId = runtimeImageText(input.image_id, 'image_id')
+    const tag = runtimeImageText(input.image_tag, 'image_tag')
+    const fingerprint = runtimeImageText(input.fingerprint, 'fingerprint')
+    if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('image_id 必须是 sha256 加 64 位小写十六进制')
+    if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint)) throw new Error('fingerprint 必须是 sha256 加 64 位小写十六进制')
+    return updateRuntimeInstance(program, root, instance, { id: imageId, tag, fingerprint, arch }, environment)
+  }
+  if (endpoint === 'rollback') return rollbackRuntimeInstance(program, root, runtimeImageText(input.instance, 'instance'), environment)
+  throw new Error('未知 Runtime 镜像操作')
 }
 
 function redact(text: string): string {
@@ -767,6 +814,11 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
   const external = createExternalInstancesHandler(assetRoot)
   const agentAccess = createAgentAccessManagement(assetRoot)
   return async (endpoint, payload, signal, peer) => {
+    if (endpoint.startsWith('runtime-images/')) {
+      if (signal.aborted) return failure('aborted', 'Runtime 镜像操作已取消')
+      try { return ok(runtimeImageAction(assetRoot, endpoint.slice('runtime-images/'.length), payload)) }
+      catch (error) { return failure('runtime_image_operation_failed', error instanceof Error ? error.message : String(error)) }
+    }
     if (endpoint.startsWith('external/')) return external(endpoint.slice('external/'.length), payload, signal, peer)
     if (endpoint.startsWith('agentAccess/')) return agentAccess(endpoint.slice('agentAccess/'.length), payload, signal, peer)
     if (signal.aborted) return failure('aborted', '实例操作已取消')

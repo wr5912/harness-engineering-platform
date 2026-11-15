@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { expectedImage, inspectImage, loadVerifiedImage, verifyImageInfo, type ImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import type { Arch } from './manifest.mts'
+import { instanceStateRoot } from '../plugin/src/workspace.ts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -41,6 +42,10 @@ function archOf(value?: string): Arch {
   if (value !== 'amd64' && value !== 'arm64') throw new Error('架构必须是 amd64 或 arm64')
   return value
 }
+function instanceNameOf(value: string): string {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new Error(`实例名无效：${value}`)
+  return value
+}
 function record(info: ImageInfo, arch: Arch, fingerprint?: string): RuntimeImageRecord {
   return { id: info.id, tag: info.repoTags?.[0], arch, os: info.os, fingerprint }
 }
@@ -59,9 +64,10 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
     try { info = inspectImage(tag) } catch { continue }
     if (seen.has(info.id)) continue
     seen.add(info.id)
-    const warnings = verifyImageInfo(info, { arch }).filter(Boolean)
     const fingerprint = info.labels?.['org.ai-agent-harness.dsh.image-build-fingerprint']
-    items.push({ ...record(info, arch, fingerprint), tags: info.repoTags ?? [tag], standard: !warnings.length && Boolean(fingerprint), warnings })
+    const identity = expected(programRoot, arch)
+    const warnings = verifyImageInfo(info, { arch, fingerprint: identity.fingerprint }).filter(Boolean)
+    items.push({ ...record(info, arch, fingerprint), tags: info.repoTags ?? [tag], standard: warnings.length === 0, warnings })
   }
   return { schemaVersion: 1, environment, selected: state.selected ?? null, items }
 }
@@ -87,7 +93,7 @@ export function selectRuntimeImage(programRoot: string, dataRoot: string, target
   return { schemaVersion: 1, environment, selected: state.selected, warnings: [] }
 }
 export function runtimeImageUsage(dataRoot: string, imageId: string) {
-  const instances = join(resolve(dataRoot), '.local/instances')
+  const instances = instanceStateRoot(resolve(dataRoot))
   const matches: Array<{ name: string, image_id?: string, image_tag?: string, state_path: string }> = []
   if (existsSync(instances)) for (const name of readdirSync(instances)) {
     const path = join(instances, name, 'instance.json')
@@ -103,7 +109,8 @@ export function pruneRuntimeImages(dataRoot: string, environment = 'lab') {
 }
 
 function instanceManifest(dataRoot: string, name: string): { path: string, value: any } {
-  const path = join(resolve(dataRoot), '.local/instances', name, 'instance.json')
+  name = instanceNameOf(name)
+  const path = join(instanceStateRoot(resolve(dataRoot)), name, 'instance.json')
   if (!existsSync(path)) throw new Error(`实例登记不存在：${name}`)
   const value = JSON.parse(readFileSync(path, 'utf8'))
   if (!value || value.name !== name || typeof value.source_id !== 'string' || !Number.isInteger(value.port)) throw new Error(`实例登记格式无效：${path}`)
@@ -113,12 +120,14 @@ function applyInstanceImage(dataRoot: string, name: string, target: RuntimeImage
   const instance = instanceManifest(dataRoot, name)
   const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
   const adapter = join(resolve(programRoot), 'runtime/adapters/dsh-container/dsh-dev')
-  const args = [adapter, '--repo', resolve(dataRoot), 'up', '--source', instance.value.source_id, '--name', name, '--mode', instance.value.mode || 'eval', '--port', String(instance.value.port), '--replace', '--image-tag', target.tag || '', '--image-id', target.id, '--image-fingerprint', target.fingerprint || '', '--image-platform', `linux/${target.arch}`]
-  if (typeof instance.value.source_ref === 'string') args.push('--source-ref', instance.value.source_ref)
+  if (!target.tag) throw new Error(`目标 Runtime 镜像 ${target.id} 缺少可复用 tag，不能切换已有实例`)
+  const args = [adapter, '--repo', resolve(dataRoot), 'image-switch', name, '--image-tag', target.tag, '--image-id', target.id,
+    '--image-fingerprint', target.fingerprint || '', '--image-platform', `linux/${target.arch}`]
   const output = run(python, args, { timeout: 0, env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath, HEP_PYTHON: python } })
   try { return JSON.parse(output) } catch { return { raw: output } }
 }
 export function updateRuntimeInstance(programRoot: string, dataRoot: string, name: string, target: RuntimeImageRecord, environment = 'lab') {
+  name = instanceNameOf(name)
   const state = readState(dataRoot, environment)
   const before = instanceManifest(dataRoot, name).value
   const previous: RuntimeImageRecord = { id: before.image_id, tag: before.image_tag, arch: target.arch, fingerprint: before.image_build_fingerprint }
@@ -128,6 +137,7 @@ export function updateRuntimeInstance(programRoot: string, dataRoot: string, nam
   return { schemaVersion: 1, environment, instance: name, previous, target, result, warning: 'Runtime 镜像切换使用当前实例工作树；若来源 dirty 或登记漂移，仅记录 warning' }
 }
 export function rollbackRuntimeInstance(programRoot: string, dataRoot: string, name: string, environment = 'lab') {
+  name = instanceNameOf(name)
   const state = readState(dataRoot, environment)
   const previous = state.previousByInstance[name]
   if (!previous?.id) throw new Error(`实例 ${name} 没有可回退的 Runtime 镜像记录`)

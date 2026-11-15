@@ -18,6 +18,11 @@ test('管理助手仅提供可用的业务仓动作，不再引导调用停用�
   for (const action of ['business/list', 'business/detail', 'business/read', 'edit/read', 'edit/apply', 'eval/start', 'runs/report', 'documents/read']) {
     assert.equal(assistantActions.agents.includes(action), true, action)
   }
+  for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
+    'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune']) {
+    assert.equal(assistantActions.instances.includes(action), true, action)
+    assert.equal(assistantActionContract('instances', action).action, action)
+  }
 })
 
 test('版本查询和编辑合同沿用业务 Harness 与 Git tag 的真实来源', () => {

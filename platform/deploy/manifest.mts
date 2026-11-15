@@ -43,7 +43,10 @@ export interface Manifest {
     name: string
     version: string
     commit: string
+    /** 打包时实际读取的 HEAD；commit 保留兼容，actual_commit 便于发布回执统一取值。 */
+    actual_commit?: string
     dirty: boolean
+    warnings?: string[]
     snapshot?: 'HEAD' | 'working-tree'
     arch: Arch
     createdAt: string

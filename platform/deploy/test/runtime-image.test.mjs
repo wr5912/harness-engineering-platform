@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
+import { updateRuntimeInstance } from '../runtime-image.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
 
@@ -45,4 +46,10 @@ test('runtime-image-prune 只返回保护清单，不自动删除 Docker 镜像'
   const report = JSON.parse(result.stdout)
   assert.equal(report.dry_run, true)
   assert.deepEqual(report.protected_image_ids, [])
+})
+
+test('runtime-image 实例切换拒绝路径穿越名称', () => {
+  assert.throws(() => updateRuntimeInstance(repo, '/tmp/runtime-image-test', '../outside', {
+    id: `sha256:${'a'.repeat(64)}`, tag: 'fixture/runtime:v1', fingerprint: `sha256:${'b'.repeat(64)}`, arch: 'amd64',
+  }), /实例名无效/)
 })
