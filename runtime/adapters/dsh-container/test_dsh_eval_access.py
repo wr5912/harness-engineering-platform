@@ -172,7 +172,7 @@ class TestEvaluationAccess:
         with mock.patch.dict(os.environ, {'HARNESS_INSTANCE_STATE_ROOT': str(directory.parent)}), mock.patch.object(evaluation, 'run_process', side_effect=replies) as run:
             assert evaluation.stop_instance('probe') == (stop_code == 0 and (not managed or delete_code == 0))
             operations = [call.args[0][-2:] for call in run.call_args_list]
-            assert operations == ([['down', 'probe'], ['delete', 'probe']] if managed and stop_code == 0 else [['down', 'probe']])
+            assert operations == ([['stop', 'probe'], ['delete', 'probe']] if managed and stop_code == 0 else [['stop', 'probe']])
 
 
 class TestReviewTargetRoute:
@@ -759,7 +759,7 @@ class TestEvaluationInterpreter:
         ])
         assert (calls[0]["args"]) == ([str(self.root)])
         assert ({row["python"] for row in calls}) == ({sys.executable})
-        assert ([row["args"][0] for row in calls[-3:]]) == (["up", "url", "down"])
+        assert ([row["args"][0] for row in calls[-3:]]) == (["up", "url", "stop"])
 
     def test_review_and_custom_non_python_instance_entry_preserve_execution_semantics(self):
         self.children()
@@ -781,7 +781,7 @@ class TestEvaluationInterpreter:
             scenario_analysis.review_full(run, [], {"run_id": "run-fixture", "source_id": "fixture", "evaluation_cases": [], "case_catalog": []},
                                           model_policy_path=str(self.root / "model-policy.json") if custom else None)
         calls = self.calls()
-        assert ([row["args"][0] for row in calls]) == (["up", "url", "down"] * 3)
+        assert ([row["args"][0] for row in calls]) == (["up", "url", "stop"] * 3)
         assert ({row["python"] for row in calls}) == ({sys.executable})
         assert (calls[6]["args"][-2:]) == (["--model-policy", str(self.root / "model-policy.json")])
 

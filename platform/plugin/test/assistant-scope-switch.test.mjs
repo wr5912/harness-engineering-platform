@@ -246,7 +246,11 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   assert.equal((await rpc('status', { session_id: id })).task_context.skill, 'compute-variant-research', '执行不清空任务身份')
   await rpc('session', { session_id: id, task: '返回仅策划', context: { skill: 'compute-variant-research', planning_intent: 'plan_only', generation_intent: 'implement' } })
   await assertCompute()
-  assert.equal((await execute('platform_agents', { action: 'compute-variants/create', input: {} })).isError, false, 'plan_only 不增加原生工具拦截，业务服务自行校验输入')
+  const planningCatalog = JSON.parse((await execute('platform_mcp', { action: 'list', input: {} })).content[0].text).result
+  const plannedDraft = await execute('platform_mcp', { action: 'saveCompositionDraft', input: { revision: planningCatalog.value.revision,
+    draft: { toolName: 'plan_only_native_permission_check', title: '策划上下文原生许可验收', description: '', connectionId: 'fixture' } } })
+  assert.equal(plannedDraft.isError, false, 'plan_only 不增加原生工具拦截；当前业务写入继续由原生权限决定')
+  assert.equal(JSON.parse(readFileSync(compositionsFile, 'utf8')).compositions.length, 2, '原生许可后策划上下文的真实草稿只保存一次')
   assert.equal((await execute('platform_agents', { action: 'eval/start', input: {} })).isError, false, 'plan_only 的用户授权由 AGENTS.md 与 Skill 指导')
   const childSession = ctx.sessions.create('native-fresh-child', { meta: { cwd: assetRoot, parentSession: id, isSeeded: false } })
   const child = { id: childSession.header.id, session: childSession, status: 'idle' }

@@ -186,6 +186,30 @@ function wireValue(value: any) {
 }
 /** 完整冻结差异留在持久操作记录；模型按清单与摘要核对，不重复接收编译产物正文。 */
 function modelToolValue(domain: Domain, action: string, value: any) {
+  if (domain === 'mcp' && action === 'list') {
+    const pick = (item: any, keys: string[]) => Object.fromEntries(keys.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]))
+    const configuration = (item: any) => pick(item, ['toolName', 'title', 'description', 'connectionId', 'kind', 'engine', 'workflow', 'publishedAt'])
+    const compact = (item: any): any => {
+      if (!item || typeof item !== 'object') return item
+      if (Array.isArray(item.connections)) return {
+        ...pick(item, ['workspace_id', 'revision', 'connections', 'draftBindingError']),
+        compositions: (item.compositions ?? []).map((entry: any) => ({
+          ...pick(entry, ['id', 'publishedVersionId', 'binding']),
+          ...(entry.draft ? { draft: configuration(entry.draft) } : {}),
+          ...(entry.published ? { published: configuration(entry.published) } : {}),
+          versions: (entry.versions ?? []).map((version: any) => pick(version, ['versionId', 'publishedAt', 'implementationDigest', 'binding', 'bindingError'])),
+        })),
+        draftTools: (item.draftTools ?? []).map(configuration),
+        publishedService: item.publishedService ? pick(item.publishedService, ['id', 'serverName', 'description', 'enabled', 'platformComposition', 'tools']) : item.publishedService,
+        extension: item.extension ? { ...pick(item.extension, ['id', 'seed', 'flow', 'stages']),
+          workflows: (item.extension.workflows ?? []).map((workflow: any) => pick(workflow, ['id'])) } : item.extension,
+        implementation: item.implementation ? pick(item.implementation, ['gitCommit', 'gitDirty', 'programCommit', 'programDirty', 'sourceDigest', 'businessExtension', 'digest', 'implementationDigest']) : item.implementation,
+        model_projection: '此目录保留连接实际状态、编排身份与版本绑定，省略流程图、版本配置和输入 schema。用 compositionGraph 读取所选流程、compositionSource 读取实际源码；用 test(serverId) 发现工具及 inputSchema。编辑编排前先读所选源码，不用此摘要替换完整配置。目录登记不代表已发现或已成功调用。',
+      }
+      return { ...item, ...(item.value ? { value: compact(item.value) } : {}), ...(item.result ? { result: compact(item.result) } : {}) }
+    }
+    return compact(value)
+  }
   if (domain === 'agents' && ['datasets/read', 'datasets/review'].includes(action) && JSON.stringify(value).length > 12000) {
     const compact = (item: any): any => {
       if (!item || typeof item !== 'object') return item

@@ -1399,7 +1399,7 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
             if up_attempted:
                 try:
                     with delay_signal_handlers():
-                        _run([*dev, "down", name], stage="instance-stop", timeout=180)
+                        _run([*dev, "stop", name], stage="instance-stop", timeout=180)
                 except RuntimeError as error:
                     reason = str(error)
                     path = evidence_root / "stop-diagnostic.json"

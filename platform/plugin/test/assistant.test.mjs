@@ -113,6 +113,51 @@ test('管理助手工具以 owner 身份访问平台管理接口', async t => {
   assert.equal(call.peer?.principal?.kind, 'owner')
 })
 
+test('MCP 目录模型投影保留状态与版本绑定，流程源码按需读取且不改完整 API 回执', t => {
+  const f = fixture(t)
+  const large = '真实流程节点与配置'.repeat(20000)
+  const binding = { compositionId: 'readonly-summary', versionId: 'version-1', expectedImplementationDigest: 'actual-digest' }
+  const catalogue = {
+    workspace_id: 'workspace-current', revision: 'revision-current',
+    connections: [{ id: 'local-service', kind: 'mcp-http', endpointUrl: 'http://127.0.0.1/mcp', credential_configured: false,
+      status: { registered: true, specLoaded: false, toolCallSucceeded: 'unknown' } }],
+    compositions: [{ id: binding.compositionId, publishedVersionId: binding.versionId, binding,
+      draft: { toolName: 'draft_tool', title: '草稿', steps: [{ code: large }] },
+      published: { toolName: 'published_tool', title: '已发布', workflow: 'summary', flow: large },
+      inputSchema: { description: large }, graphs: { draft: { nodes: [{ code: large }] } },
+      versions: [{ versionId: binding.versionId, publishedAt: '2026-11-15T00:00:00Z', implementationDigest: 'source-digest', binding, config: { code: large } },
+        { versionId: 'unavailable-old', bindingError: '此历史实现尚不可用', config: { code: large } }] }],
+    draftTools: [{ toolName: 'draft_tool', title: '草稿', inputSchema: { description: large } }],
+    publishedService: { id: 'platform-compositions', enabled: true, tools: { mode: 'all', names: ['published_tool', 'get_composition_run'] }, publishedTools: [{ code: large }] },
+    extension: { id: 'business-extension', flow: true, workflows: [{ id: 'summary', inputSchema: { description: large } }] },
+    implementation: { programCommit: 'program-head', programDirty: true, implementationDigest: 'current-digest', definition: { code: large } },
+  }
+  const receipt = { kind: 'platform-operation', domain: 'mcp', action: 'list', state: 'completed', result: { ok: true, value: catalogue } }
+  const original = structuredClone(receipt), output = f.tools.get('platform_mcp').output
+  const text = output.render({ action: 'list' }, receipt)[0].text
+  const projected = JSON.parse(text).result.value
+  assert.ok(text.length < 4000, '目录不随图、历史配置和重复 schema 正文增长')
+  assert.deepEqual(projected.connections, catalogue.connections, '未发现和调用未知不能被摘要改成成功')
+  assert.equal(projected.revision, catalogue.revision)
+  assert.deepEqual(projected.compositions[0].binding, binding)
+  assert.deepEqual(projected.compositions[0].versions[0].binding, binding)
+  assert.equal(projected.compositions[0].versions[1].bindingError, '此历史实现尚不可用')
+  assert.equal(projected.compositions[0].draft.toolName, 'draft_tool')
+  assert.equal(projected.compositions[0].published.toolName, 'published_tool')
+  assert.equal(projected.compositions[0].graphs, undefined)
+  assert.equal(projected.compositions[0].versions[0].config, undefined)
+  assert.equal(projected.implementation.programDirty, true)
+  assert.equal(projected.implementation.definition, undefined)
+  assert.deepEqual(projected.publishedService.tools.names, ['published_tool', 'get_composition_run'])
+  assert.match(projected.model_projection, /compositionGraph.*compositionSource.*test\(serverId\)/)
+  assert.deepEqual(output.presentationMeta({ action: 'list', input: {} }, receipt).result.value, projected)
+  assert.deepEqual(receipt, original, 'GUI/API 与持久回执保留原始图、配置和 schema')
+  const graph = { ok: true, value: { nodes: [{ code: large }] } }
+  assert.deepEqual(JSON.parse(output.render({ action: 'compositionGraph' }, graph)[0].text), graph, '显式详情读取仍返回完整结果')
+  const failed = { ok: false, error: { code: 'mcp_failed', message: '连接暂不可读', details: {} } }
+  assert.deepEqual(JSON.parse(output.render({ action: 'list' }, failed)[0].text), failed, '失败回执不投影成空成功目录')
+})
+
 test('业务访问配置保存保留严格输入，不附加 confirmed 字段', async t => {
   const input = { revision: 'r1', enabled: true, agents: [], operations: [] }
   const f = fixture(t, (endpoint, request) => {
@@ -345,7 +390,10 @@ test('已结束操作投影只保留摘要，完整回执可从原生历史冷�
 })
 
 test('实例创建、启动和重启由助手内部预览冻结来源、端口及模型设置，原生许可后直接执行', async t => {
-  assert.match(assistantActionContract('instances', 'run').instructions, /versions\[0\]\.id/)
+  const instructions = assistantActionContract('instances', 'run').instructions
+  assert.match(instructions, /最新或当前工作树时使用 source=business:<agent-id>/)
+  assert.match(instructions, /business\/detail.*实际业务目录.*Git tags/)
+  assert.match(instructions, /只有用户选择固定版本时才加 @tag 或 @commit/)
   assert.match(assistantActionContract('agents', 'detail').instructions, /Git tag/)
   const f = fixture(t)
   const id = (await f.rpc('session', { task: '按固定版本办理实例操作' })).value.session_id

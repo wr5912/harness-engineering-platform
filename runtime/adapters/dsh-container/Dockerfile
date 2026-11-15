@@ -54,16 +54,18 @@ COPY --from=build --chown=node:node /opt/corepack /opt/corepack
 COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh
 
-# 评测复用 Playwright；威胁研判固定流程使用 Python 标准库和时区数据。
+# 评测复用 Playwright、镜像内中文字体；固定流程使用 Python 标准库和时区数据。
 ARG DSH_APT_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
 COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
 RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
     && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends chromium python3 python3-venv tzdata \
+      install -y --no-install-recommends chromium fontconfig fonts-noto-cjk python3 python3-venv tzdata \
     && rm -rf /var/lib/apt/lists/* /opt/dsh-adapter \
     && cd /opt/dsh/apps/web \
     && node --input-type=module -e "await import('playwright'); await import('fflate')" \
-    && chromium --version >/dev/null
+    && chromium --version >/dev/null \
+    && fc-cache -f \
+    && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK'
 
 # 平台开发适配器仍可 bind 挂载；独立运行的通用适配器和依赖属于共享标准镜像。
 COPY --from=standalone_runtime / /opt/dsh-standalone/

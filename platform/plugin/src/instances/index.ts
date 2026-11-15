@@ -1,9 +1,10 @@
 import { instanceDesiredSource, versionSources, VERSION_ID } from '../agents/version-source.ts'
-import { businessCurrentSourceId, businessSources, businessVersions, runtimeSource } from '../agents/business-source.ts'
-import { instanceStateRoot, programRoot, workspaceOwnsInstance } from '../workspace.ts'
+import { businessIdentity, businessSources, businessVersions, runtimeSource } from '../agents/business-source.ts'
+import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
 import { businessAccessPath, businessAccess, preflightGatewayRegistration, deleteBusinessInstance } from '../business-control/registration.ts'
 import { instanceState as normalizeInstanceState } from './state.ts'
+import { createInstanceOperationStore, InstanceOperationError } from './operations.ts'
 import { execFile as execFileCallback } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -13,17 +14,6 @@ import { promisify } from 'node:util'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
-import { materializeEvaluationSource } from '../../../../runtime/adapters/dsh-container/evaluation-source.mts'
-import {
-  importRuntimeImage,
-  inspectRuntimeImage,
-  listRuntimeImages,
-  pruneRuntimeImages,
-  rollbackRuntimeInstance,
-  runtimeImageUsage,
-  selectRuntimeImage,
-  updateRuntimeInstance,
-} from '../../../deploy/runtime-image.mts'
 import type { Arch } from '../../../deploy/manifest.mts'
 
 const execFile = promisify(execFileCallback)
@@ -196,29 +186,47 @@ function runtimeImageText(value: unknown, name: string): string {
   return value
 }
 
-/** Runtime 镜像动作只复用 deploy/runtime-image.mts；这里仅做助手输入合同和结果路由。 */
-function runtimeImageAction(assetRoot: string, endpoint: string, payload: unknown) {
+/** 同一 deploy CLI 作为执行入口；耗时 Docker 操作不能阻塞平台事件循环。 */
+async function runtimeImageAction(assetRoot: string, endpoint: string, payload: unknown, signal: AbortSignal) {
   const input = payloadObject(payload)
   const environment = input.environment === undefined ? 'lab' : runtimeImageText(input.environment, 'environment')
-  const arch = runtimeImageArch(input.arch)
-  const root = resolve(assetRoot), program = resolve(programRoot())
-  if (endpoint === 'list') return listRuntimeImages(program, root, environment, arch)
-  if (endpoint === 'inspect' || endpoint === 'validate') return inspectRuntimeImage(program, root, runtimeImageText(input.image, 'image'), environment, arch)
-  if (endpoint === 'import') return importRuntimeImage(program, root, resolve(runtimeImageText(input.archive, 'archive')), environment, arch)
-  if (endpoint === 'select') return selectRuntimeImage(program, root, runtimeImageText(input.image, 'image'), environment, arch)
-  if (endpoint === 'usage') return runtimeImageUsage(root, runtimeImageText(input.image_id, 'image_id'))
-  if (endpoint === 'prune') return pruneRuntimeImages(root, environment)
+  const arch = runtimeImageArch(input.arch), program = resolve(programRoot())
+  const known = ['list', 'inspect', 'validate', 'import', 'select', 'usage', 'prune', 'update-instance', 'rollback']
+  if (!known.includes(endpoint)) throw new Error('未知 Runtime 镜像操作')
+  const args = [join(program, 'platform/deploy/cli.mts'), `runtime-image-${endpoint}`, '--data-root', resolve(assetRoot)]
+  if (endpoint !== 'usage') args.push('--environment', environment)
+  if (!['usage', 'prune'].includes(endpoint)) args.push('--program-root', program)
+  if (!['usage', 'prune', 'rollback'].includes(endpoint)) args.push('--arch', arch)
+  if (['inspect', 'validate', 'select'].includes(endpoint)) args.push('--image', runtimeImageText(input.image, 'image'))
+  if (endpoint === 'import') args.push('--archive', resolve(runtimeImageText(input.archive, 'archive')))
+  if (['import', 'validate', 'select'].includes(endpoint) && input.evidence !== undefined) args.push('--evidence', resolve(runtimeImageText(input.evidence, 'evidence')))
+  if (endpoint === 'usage') args.push('--image-id', runtimeImageText(input.image_id, 'image_id'))
   if (endpoint === 'update-instance') {
-    const instance = runtimeImageText(input.instance, 'instance')
-    const imageId = runtimeImageText(input.image_id, 'image_id')
-    const tag = runtimeImageText(input.image_tag, 'image_tag')
-    const fingerprint = runtimeImageText(input.fingerprint, 'fingerprint')
-    if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('image_id 必须是 sha256 加 64 位小写十六进制')
-    if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint)) throw new Error('fingerprint 必须是 sha256 加 64 位小写十六进制')
-    return updateRuntimeInstance(program, root, instance, { id: imageId, tag, fingerprint, arch }, environment)
+    args.push('--instance', assertName(input.instance), '--image-id', runtimeImageText(input.image_id, 'image_id'),
+      '--image-tag', runtimeImageText(input.image_tag ?? input.image_id, 'image_tag'), '--fingerprint', runtimeImageText(input.fingerprint, 'fingerprint'))
+    if (optionalBoolean(input.dry_run, 'dry_run')) args.push('--dry-run')
   }
-  if (endpoint === 'rollback') return rollbackRuntimeInstance(program, root, runtimeImageText(input.instance, 'instance'), environment)
-  throw new Error('未知 Runtime 镜像操作')
+  if (endpoint === 'rollback') args.push('--instance', assertName(input.instance))
+  if (endpoint === 'prune') {
+    if (optionalBoolean(input.dry_run, 'dry_run') !== false) args.push('--dry-run')
+    if (input.image_ids !== undefined) {
+      if (!Array.isArray(input.image_ids) || input.image_ids.some(id => typeof id !== 'string')) throw new Error('image_ids 必须是镜像 ID 数组')
+      args.push('--image-ids-json', JSON.stringify(input.image_ids))
+    }
+  }
+  signal.throwIfAborted()
+  try {
+    // 写请求开始后等待其确定回执；浏览器断线不杀死正在切换/恢复的实例进程。
+    const result = await execFile(process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath, args, {
+      cwd: program, env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath },
+      encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+      ...(['list', 'inspect', 'usage'].includes(endpoint) ? { signal } : {}),
+    })
+    return JSON.parse(result.stdout)
+  } catch (error) {
+    const failed = error as Error & { stderr?: string; code?: string | number }
+    throw new Error(bounded(failed.stderr || `Runtime 镜像命令失败（${failed.code ?? 'unknown'}）：${failed.message}`))
+  }
 }
 
 function redact(text: string): string {
@@ -350,12 +358,9 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
     if (selected || expectedHash) throw new Error('当前实例入口无法核对模型选择，请刷新页面后重试')
     return { result: await runDsh(assetRoot, args, signal) }
   }
-  const version = request.source!.replace(/^experiment:/, '')
   const ref = instanceSourceRef(request.manifest)
-  const sourceRoot = ref ? materializeEvaluationSource(assetRoot, version, ref).root : assetRoot
   const source = runtimeSource(assetRoot, request.source!, ref?.slice(4))
-  const candidate = request.source!.startsWith('business:') ? join(source.repository_root, 'agents', agentId)
-    : join(sourceRoot, 'evolution/experiments', version, 'candidate')
+  const candidate = join(source.repository_root, 'agents', agentId)
   const projected = await provider(agentId, selected, candidate)
   const policy = projected.policy && typeof projected.policy === 'object' && !Array.isArray(projected.policy)
     ? projected.policy as Record<string, unknown> : {}
@@ -380,7 +385,7 @@ async function listSources(assetRoot: string): Promise<{ sources: RegisteredSour
   const business = businessSources(assetRoot)
   for (const id of [...new Set([...Object.keys(business.sources), ...Object.keys(business.errors)])].sort()) {
     const source = business.sources[id]
-    for (const version of [{ source_id: businessCurrentSourceId(assetRoot, id), tag: '当前工作树' }, ...(source ? businessVersions(assetRoot, id) : [])]) sources.push({
+    for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...(source ? businessVersions(assetRoot, id) : [])]) sources.push({
       source_id: version.source_id, experiment_id: version.source_id, agent_id: id,
       profile: source?.profile === 'sdk' ? 'sdk' : 'web', selectable: !business.errors[id],
       reason: business.errors[id] ?? `业务仓 · ${version.tag}`,
@@ -402,6 +407,7 @@ async function manifestFor(assetRoot: string, name: string): Promise<Record<stri
 
 async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
   schema_version: '1.0'
+  workspace_id: string
   observed_at: string
   state_root: string
   instances: InstanceRecord[]
@@ -417,6 +423,7 @@ async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
   }
   return {
     schema_version: '1.0',
+    workspace_id: workspaceIdentity(assetRoot).id,
     observed_at: observedAt,
     state_root: instanceStateRoot(assetRoot),
     instances: (parsed.instances || []).map(instance => ({ observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state),
@@ -441,9 +448,31 @@ async function assertKnownForMutation(assetRoot: string, name: string, signal?: 
 }
 
 async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; workspace_capability: WorkspaceCapability }> {
-  const manifest = request.operation === 'create' ? undefined : await manifestFor(assetRoot, request.name)
+  const hasRegistration = request.operation === 'create' && await stat(join(instanceStateRoot(assetRoot), request.name, 'instance.json')).then(() => true, error => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  })
+  if (hasRegistration) {
+    throw new Error(`实例 ${request.name} 已有登记；请打开实例详情使用启动，或选择新的实例名称`)
+  }
+  const recordedManifest = request.operation === 'create' ? undefined : await manifestFor(assetRoot, request.name)
+  // 显式选择来源重新解析其版本；未选择时继续使用实例登记的固定来源。
+  const manifest = recordedManifest && request.source !== undefined && request.operation !== 'reload'
+    ? { ...recordedManifest, source_ref: undefined, harness_runtime: undefined } : recordedManifest
   if (request.operation !== 'create' && !manifest) throw new Error(`未找到实例 ${request.name}`)
-  const requestedSource = request.source || (manifest ? instanceDesiredSource(assetRoot, manifest) : undefined)
+  const recordedSource = manifest ? instanceDesiredSource(assetRoot, manifest) : undefined
+  const recordedRef = instanceSourceRef(manifest)
+  const requestedSource = request.source !== undefined ? assertSource(request.source)
+    : recordedRef && recordedSource?.startsWith('business:')
+      ? `business:${businessIdentity(recordedSource).id}@${recordedRef.slice(4)}` : recordedSource
+  if (recordedManifest && request.source !== undefined) {
+    if (request.operation === 'reload') throw new Error('重载沿用已登记来源；切换业务版本请使用重启并选择来源')
+    const registeredAgent = recordedManifest.agent_id ?? (typeof recordedManifest.source_id === 'string' && recordedManifest.source_id.startsWith('business:')
+      ? businessIdentity(recordedManifest.source_id).id : undefined)
+    if (!registeredAgent || runtimeSource(assetRoot, requestedSource!).agent_id !== registeredAgent) {
+      throw new Error('既有实例只能切换同一业务智能体的来源；其他智能体请创建新实例')
+    }
+  }
   const workspace = workspaceCapability(assetRoot, requestedSource, manifest)
   assertWorkspaceCapability(request.workspace_mode, workspace)
   if (manifest?.profile === 'sdk' || typeof requestedSource === 'string'
@@ -625,9 +654,10 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
         const projected = await reloadWithPolicy(assetRoot, request, false, modelPolicy)
         const parsed = parseCommandOutput(projected.result.stdout, projected.result.stderr)
         const result = parsed.value as { name?: string; asset_status?: { status?: string; current_digest?: string; loaded?: { digest?: string; verification?: string } } }
-        if (result.name !== name || result.asset_status?.status !== 'current'
+        if (result.name !== name || !result.asset_status || !['current', 'pending_reload'].includes(result.asset_status.status ?? '')
           || result.asset_status.loaded?.verification !== 'runtime-observer'
-          || !result.asset_status.loaded.digest || result.asset_status.current_digest !== result.asset_status.loaded.digest) {
+          || !result.asset_status.loaded.digest || (result.asset_status.status === 'current'
+            && result.asset_status.current_digest !== result.asset_status.loaded.digest)) {
           throw new Error('重载命令已返回，但实际加载结果尚未核验；请刷新实例回执，不要自动重试')
         }
         const manifest = await manifestFor(assetRoot, name)
@@ -673,7 +703,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
             }
             businessGatewayEntry(assetRoot, agentId, name)
           } catch (error) {
-            try { await runDsh(assetRoot, ['down', name]) }
+            try { await runDsh(assetRoot, ['stop', name]) }
             catch { throw new Error(`实例已启动但网关登记失败，回退状态未知；请刷新实例与网关配置。${(error as Error).message}`) }
             throw new Error(`实例已停止并保留 HOME；网关登记失败，请修复配置后重启。${(error as Error).message}`)
           }
@@ -681,7 +711,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
         return { name, operation: request.operation, ok: true, requested_source_id: source,
           value: { ...parseCommandOutput(projected.result.stdout, projected.result.stderr), workspace_capability: prepared.workspace_capability } }
       }
-      const command = request.operation === 'delete' ? 'delete' : 'down'
+      const command = request.operation === 'delete' ? 'delete' : 'stop'
       const before = command === 'delete' ? await manifestFor(assetRoot, name) : null
       signal?.throwIfAborted()
       const result = before?.business_control ? await deleteBusinessInstance(assetRoot, name, signal)
@@ -813,16 +843,30 @@ function invalidItem(item: unknown, error: unknown): InstanceActionReceipt {
 export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPolicyProvider): ConnectionRpcHandler {
   const external = createExternalInstancesHandler(assetRoot)
   const agentAccess = createAgentAccessManagement(assetRoot)
+  const operations = createInstanceOperationStore(assetRoot, receipt => JSON.parse(redact(JSON.stringify(receipt))))
   return async (endpoint, payload, signal, peer) => {
     if (endpoint.startsWith('runtime-images/')) {
       if (signal.aborted) return failure('aborted', 'Runtime 镜像操作已取消')
-      try { return ok(runtimeImageAction(assetRoot, endpoint.slice('runtime-images/'.length), payload)) }
+      try { return ok(await runtimeImageAction(assetRoot, endpoint.slice('runtime-images/'.length), payload, signal)) }
       catch (error) { return failure('runtime_image_operation_failed', error instanceof Error ? error.message : String(error)) }
     }
     if (endpoint.startsWith('external/')) return external(endpoint.slice('external/'.length), payload, signal, peer)
     if (endpoint.startsWith('agentAccess/')) return agentAccess(endpoint.slice('agentAccess/'.length), payload, signal, peer)
     if (signal.aborted) return failure('aborted', '实例操作已取消')
     try {
+      if (endpoint === 'start-operation') {
+        const object = payloadObject(payload)
+        const request = actionRequest(object)
+        return ok(operations.start(object.operation_id, request, () => runOne(assetRoot, request, undefined, modelPolicy)))
+      }
+      if (endpoint === 'operation') {
+        const object = payloadObject(payload)
+        const name = assertName(object.name)
+        const operation = String(object.operation)
+        if (!['create', 'start', 'stop', 'restart', 'reload', 'delete'].includes(operation)) throw new Error('未知实例操作')
+        const receipt = operations.read(object.operation_id, { name, operation: operation as InstanceOperation })
+        return receipt ? ok(receipt) : failure('not_found', '尚未受理此实例操作；原请求没有回执，请刷新实例状态后重新预览')
+      }
       if (endpoint === 'list') return ok(await listInstances(assetRoot, signal))
       if (endpoint === 'sources') return ok(await listSources(assetRoot))
       if (endpoint === 'url') {
@@ -903,6 +947,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       }
       return failure('not_found', '未知的实例操作')
     } catch (error) {
+      if (error instanceof InstanceOperationError) return failure(error.code, error.message)
       const failed = instanceError(error, 'instances_failed')
       return failure(failed.code, failed.message, failed.details)
     }

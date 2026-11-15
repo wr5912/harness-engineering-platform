@@ -10,9 +10,10 @@ Docker CLI 与 Compose；实例配置生成在仓库外，Token 不落盘、不�
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stderr
 import fcntl
 import hashlib
+import io
 import http.cookiejar
 import json
 import os
@@ -28,6 +29,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import yaml
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -602,7 +605,7 @@ def run(command: list[str], *, check: bool = True, capture: bool = True,
 def image_reference(tag: str | None, image_id: str | None) -> str | None:
     """优先用镜像 ID 固定 Compose；旧状态没有 ID 时保留标签兼容性。"""
     if tag and image_id and IMAGE_ID_RE.fullmatch(image_id):
-        return f"{tag}@{image_id}"
+        return image_id
     return tag
 
 
@@ -671,6 +674,24 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
     if not analysis_workspace:
         environment.update(contract.get("asset_dependencies", {}).get("environment", {}))
     return environment
+
+
+def deployment_runtime_environment(repo: Path) -> dict[str, str]:
+    """托管公开参数来自持久部署配置；CLI 与 GUI 子进程使用同一入口。"""
+    path = repo / "config/deployment.yaml"
+    if not path.is_file():
+        return {}
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise ValueError(f"部署配置无法读取：{path}: {error}") from error
+    if config is not None and not isinstance(config, dict):
+        raise ValueError(f"部署配置须为映射：{path}")
+    value = (config or {}).get("runtimeEnvironment", {})
+    if not isinstance(value, dict) or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+            or not isinstance(content, str) or "\0" in content for name, content in value.items()):
+        raise ValueError(f"runtimeEnvironment 必须是环境变量名到字符串的映射：{path}")
+    return value
 
 
 def required_env_names(contract: dict, analysis_workspace: str | None = None) -> list[str]:
@@ -982,7 +1003,7 @@ def project_name(name: str) -> str:
     return f"dsh-dev-{name}"
 
 
-def assert_project_workspace_origin(contract: dict, target: Path) -> None:
+def assert_project_workspace_origin(contract: dict, target: Path) -> dict | None:
     project = contract.get("harness_runtime", {}).get("project_workspace")
     workspace = target / "project-workspace"
     if not project:
@@ -990,7 +1011,10 @@ def assert_project_workspace_origin(contract: dict, target: Path) -> None:
             fail("同名实例保留着业务工作副本，请使用新实例名；原文件已保留")
         return
     origin_file = target / "project-workspace-source.json"
-    origin = {"candidate_source_root": contract["candidate_source_root"], "project_path": project["path"]}
+    agent_id = contract.get("agent_id")
+    if not isinstance(agent_id, str) or not NAME_RE.fullmatch(agent_id):
+        fail("业务工作副本缺少智能体身份；原文件已保留")
+    origin = {"agent_id": agent_id, "candidate_source_root": contract["candidate_source_root"], "project_path": project["path"]}
     if workspace.is_symlink() or workspace.exists() and not workspace.is_dir():
         fail("业务持久工作副本必须是普通目录；原文件已保留")
     if origin_file.is_symlink() or origin_file.exists() and not origin_file.is_file():
@@ -1000,10 +1024,29 @@ def assert_project_workspace_origin(contract: dict, target: Path) -> None:
             recorded_origin = json.loads(origin_file.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             fail("业务工作副本来源回执无法读取；原文件已保留")
-        if recorded_origin != origin:
+        if not isinstance(recorded_origin, dict):
+            fail("业务工作副本来源回执无法读取；原文件已保留")
+        recorded_agent = recorded_origin.get("agent_id")
+        if recorded_agent is None:
+            # 已有工作副本从真实实例登记恢复身份，版本缓存位置只用于确认这次迁移。
+            registration = target / "instance.json"
+            try:
+                if registration.is_symlink():
+                    raise ValueError()
+                manifest = json.loads(registration.read_text(encoding="utf-8"))
+                recorded_project = manifest.get("harness_runtime", {}).get("project_workspace", {})
+                if manifest.get("candidate_source_root") != recorded_origin.get("candidate_source_root") \
+                        or recorded_project.get("path") != recorded_origin.get("project_path"):
+                    raise ValueError()
+                recorded_agent = manifest.get("agent_id")
+            except (OSError, ValueError, TypeError, AttributeError):
+                fail("业务工作副本缺少可确认的实例归属；原文件已保留")
+        if recorded_agent != agent_id or recorded_origin.get("project_path") != project["path"]:
             fail("同名实例保留的业务工作副本属于其他来源，请使用新实例名；原文件已保留")
+        return {**recorded_origin, "agent_id": recorded_agent}
     elif workspace.exists():
         fail("保留的业务工作副本缺少来源回执，请先核对其归属；原文件已保留")
+    return origin
 
 
 def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: bool = True) -> dict:
@@ -1011,7 +1054,7 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
     runtime = contract.get("harness_runtime")
     if not runtime:
         return contract
-    assert_project_workspace_origin(contract, target)
+    project_origin = assert_project_workspace_origin(contract, target)
     candidate = Path(contract["candidate_source_root"])
     if hashlib.sha256((candidate / "harness.yaml").read_bytes()).hexdigest() != runtime["harness_sha256"]:
         fail("Harness 运行声明已变化，请重新预览实例计划")
@@ -1039,7 +1082,7 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
         seed = candidate / runtime["project_workspace"]["path"]
         workspace = target / "project-workspace"
         origin_file = target / "project-workspace-source.json"
-        origin = {"candidate_source_root": str(candidate), "project_path": runtime["project_workspace"]["path"]}
+        origin = project_origin
         if seed.is_symlink() or not seed.is_dir() or seed.resolve() != seed:
             fail("业务工作副本种子必须是普通 Candidate 目录")
         for parent, directories, files in os.walk(seed, followlinks=False):
@@ -1047,6 +1090,8 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
                 item = Path(parent) / name
                 if item.is_symlink() or not (item.is_dir() or item.is_file()):
                     fail("业务工作副本种子不能包含符号链接或特殊文件")
+        if workspace.exists() and json.loads(origin_file.read_text(encoding="utf-8")) != origin:
+            origin_file.write_text(json.dumps(origin, ensure_ascii=False), encoding="utf-8")
         if not workspace.exists():
             origin_file.write_text(json.dumps(origin, ensure_ascii=False), encoding="utf-8")
             if copy_workspace:
@@ -1225,7 +1270,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         fixture_patch = target / "mcp.fixture.patch.yml"
         fixture_patch.write_text(contract["mcp_fixture_patch"], encoding="utf-8")
         os.chmod(fixture_patch, 0o644)
-        projection = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "compose", str(fixture_patch)],
+        projection = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "mcp-fixture.mts"), "compose", str(fixture_patch)],
                                     input=rendered, text=True, capture_output=True, timeout=30)
         if projection.returncode:
             fail("无法投影本次 MCP Mock Compose，未启动实例")
@@ -1307,7 +1352,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
 def instance_compose_env(manifest: dict) -> dict:
     """从实例状态重建读取该实例 Compose 所需的环境。
 
-    模板用 ${VAR:?} 声明必填变量（不内联任何仓库内默认路径），所以 `ps`、`logs`、`down`
+    模板用 ${VAR:?} 声明必填变量（不内联任何仓库内默认路径），所以 `ps`、`logs`、`stop`
     也必须按实例自身记录注入，不能依赖调用者的当前环境——否则停止和查询会随环境漂移而失败。
 
     这里只按"记录里有什么就注入什么"取值，不要求状态文件是最新 schema：旧实例必须仍然能被
@@ -1346,7 +1391,7 @@ def instance_compose_env(manifest: dict) -> dict:
         "DSH_EVAL_TARGET_PRESET": manifest.get("target_preset"),
         "DSH_BUSINESS_PATCH_HOST": str(instance_dir(str(manifest.get("name"))) / "business.patch.yml") if manifest.get("business_control") else None,
     }
-    # 只读兼容旧 authoring 状态，保证历史实例仍可 ps/logs/down；新实例不再写入这些字段。
+    # 只读兼容旧 authoring 状态，保证历史实例仍可 ps/logs/stop；新实例不再写入这些字段。
     for asset in manifest.get("context_mounts") or []:
         if not isinstance(asset, dict) or not asset.get("host"):
             continue
@@ -1416,8 +1461,8 @@ def require_up_arguments(args: argparse.Namespace) -> None:
 
 
 def reserved_instance_ports(exclude_name: str) -> set[int]:
-    """读取其它有效实例记录占用的端口；损坏记录不参与自动分配。"""
-    ports = set()
+    """本工作区登记与宿主 Docker 已登记实例共用端口范围，包括停止的容器。"""
+    ports = docker_reserved_instance_ports(exclude_name)
     if not STATE_ROOT.is_dir():
         return ports
     for target in STATE_ROOT.iterdir():
@@ -1430,6 +1475,41 @@ def reserved_instance_ports(exclude_name: str) -> set[int]:
         port = instance_recorded_port(manifest)
         if port is not None and 1 <= port <= 65535:
             ports.add(port)
+    return ports
+
+
+def docker_instance_observation() -> dict:
+    try:
+        observed = run([NODE_EXECUTABLE, str(ADAPTER / "instance-observation.ts")], check=False, timeout=20)
+        value = json.loads(observed.stdout) if observed.returncode == 0 else {}
+        return value if isinstance(value, dict) else {}
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return {}
+
+
+def docker_reserved_instance_ports(exclude_name: str) -> set[int]:
+    """Docker 原生 DSH 服务绑定保留端口；只排除当前工作区自身的精确登记。"""
+    ports = set()
+    observed = docker_instance_observation().get("port_bindings")
+    for container in observed if isinstance(observed, list) else []:
+        if not isinstance(container, dict) or container.get("Service") != "dsh":
+            continue
+        if container.get("name") == exclude_name and container.get("Project") == project_name(exclude_name) \
+                and docker_registration_matches(exclude_name, [container]):
+            try:
+                manifest = json.loads((instance_dir(exclude_name) / "instance.json").read_text(encoding="utf-8"))
+                if instance_belongs_to_workspace(REPO, manifest):
+                    continue
+            except (OSError, ValueError, TypeError):
+                pass
+        bindings = container.get("port_bindings")
+        for protocol, values in bindings.items() if isinstance(bindings, dict) else []:
+            if not re.fullmatch(r"[0-9]+/tcp", protocol) or not isinstance(values, list):
+                continue
+            for binding in values:
+                value = binding.get("HostPort") if isinstance(binding, dict) else None
+                if isinstance(value, str) and re.fullmatch(r"[0-9]+", value) and 1 <= int(value) <= 65535:
+                    ports.add(int(value))
     return ports
 
 
@@ -1527,7 +1607,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     if fixture_file:
         if business_file or args.analysis_workspace:
             fail("MCP fixture 只适用于独立被测实例，不能覆盖业务或归因实例")
-        projected = run([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "fixture",
+        projected = run([NODE_EXECUTABLE, str(ADAPTER / "mcp-fixture.mts"), "fixture",
                          str(Path(contract["candidate_root"]).parent), fixture_file])
         fixture = json.loads(projected.stdout)
         contract["mcp_fixture"] = fixture["metadata"]
@@ -1774,7 +1854,8 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
     if not tag or not expected_fingerprint:
         missing = [key for key, value in (("local_image_tag", tag), ("build_fingerprint", expected_fingerprint)) if not value]
         fail("来源合同缺少镜像身份字段 image." + "、image.".join(missing) + "；请重新解析当前来源")
-    inspected = run(["docker", "image", "inspect", tag, "--format", "{{json .}}"], check=False)
+    expected_id = (override or {}).get("image_id") or (override or {}).get("id")
+    inspected = run(["docker", "image", "inspect", expected_id or tag, "--format", "{{json .}}"], check=False)
     if inspected.returncode != 0:
         detail = redact_secrets((inspected.stderr or "").strip()) or "Docker 未返回具体原因"
         fail(f"无法查询标准 Runtime 镜像 {tag}（docker image inspect 退出码 {inspected.returncode}）：{detail}；请检查 Docker 服务、访问权限及镜像是否已导入")
@@ -1800,7 +1881,6 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
         )
     if platform != expected_platform:
         fail(f"镜像 {tag} 平台不匹配（期望 {expected_platform}，实际 {platform}）")
-    expected_id = (override or {}).get("image_id") or (override or {}).get("id")
     if expected_id and image_id != expected_id:
         fail(f"镜像 {tag} ID 不匹配（期望 {expected_id}，实际 {image_id}）")
     if current is not None:
@@ -1831,9 +1911,9 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
     if current is not None:
         manifest = current[1]
         if all(isinstance(manifest.get(key), str) and manifest.get(key) for key in
-               ("image_tag", "image_id", "image_build_fingerprint")):
+               ("image_id", "image_build_fingerprint")):
             selected = {
-                "local_image_tag": manifest["image_tag"],
+                "local_image_tag": manifest.get("image_tag") or manifest["image_id"],
                 "image_id": manifest["image_id"],
                 "build_fingerprint": manifest["image_build_fingerprint"],
             }
@@ -1851,11 +1931,11 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
             raise ValueError("schemaVersion 不是 1")
         tag, image_id, fingerprint = (selected.get("tag"), selected.get("id"), selected.get("fingerprint"))
         arch = selected.get("arch")
-        if not all(isinstance(item, str) and item for item in (tag, image_id, fingerprint)):
-            raise ValueError("selected 缺少 tag、id 或 fingerprint")
+        if not all(isinstance(item, str) and item for item in (image_id, fingerprint)):
+            raise ValueError("selected 缺少 id 或 fingerprint")
         if arch not in ("amd64", "arm64"):
             raise ValueError("selected 架构无效")
-        return {"local_image_tag": tag, "image_id": image_id, "build_fingerprint": fingerprint,
+        return {"local_image_tag": tag or image_id, "image_id": image_id, "build_fingerprint": fingerprint,
                 "platform": f"linux/{arch}"}
     except FileNotFoundError:
         return {}
@@ -1875,7 +1955,10 @@ def asset_command(operation: str, contract: dict, manifest: dict, **extra):
 
 
 def asset_contract(manifest: dict) -> dict:
-    contract = resolve(instance_desired_source(manifest, repo=REPO), repo=REPO,
+    source = instance_desired_source(manifest, repo=REPO)
+    if manifest.get("source_ref") and source.startswith("business:"):
+        source = source.split("@", 1)[0] + "@" + manifest["source_ref"].removeprefix("git:")
+    contract = resolve(source, repo=REPO,
                        **({"source_ref": manifest["source_ref"]} if manifest.get("source_ref") and str(manifest.get("source_id", "")).startswith("business:") else {}))
     assert_asset_dependencies(contract)
     return contract
@@ -1966,22 +2049,25 @@ def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
         if receipt.get("ok") is False and receipt.get("nonce") == expected["nonce"]:
             fail("目标实例本地资产装载失败：" + redact_secrets(str(receipt.get("error", "未提供失败原因"))))
         if receipt.get("ok") is True and all(receipt.get(key) == expected[key] for key in ("nonce", "source_id", "digest", "preset_id")):
-            assert_reload_source(contract)
             # 运行中观察器核对字节；宿主再次核对来源及代次，避免把启动间的改写记成已加载。
             import hashlib
             files_digest = "sha256:" + hashlib.sha256(json.dumps(expected["files"], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
             if receipt.get("files_digest") != files_digest or not receipt.get("loaded_at") or not receipt.get("pid"):
                 fail("目标实例加载回执不完整，尚未核验")
-            if observe_generation(name, manifest) != generation or asset_command("source", asset_contract(manifest), manifest)["digest"] != expected["digest"]:
-                fail("装载期间来源或运行代次变化，尚未核验；请重新预览")
-            if asset_command("applied", contract, manifest, directory=str(target)) != expected["files"]:
-                fail("装载期间构建投影变化，尚未核验；请重新预览")
+            if observe_generation(name, manifest) != generation:
+                fail("实际加载回执属于前一运行代次，当前代次尚未核验；已保留当前服务，请刷新实例状态")
+            current_source = asset_command("source", asset_contract(manifest), manifest)
+            current_files = asset_command("applied", contract, manifest, directory=str(target))
+            current = current_source["digest"] == expected["digest"] and current_files == expected["files"]
             receipt = {**receipt, **{key: expected[key] for key in ("source_files", "configuration_digest") if key in expected},
                        "verification": "runtime-observer", "container_id": generation["id"], "started_at": generation["started_at"]}
             manifest["asset_load"] = receipt
-            manifest["asset_reload_attempt"] = {"status": "verified", "at": receipt["loaded_at"], "message": "实际加载已核验"}
+            message = "实际加载已核验" if current else "实际加载快照已核验；当前来源已有后续变化，可按需重载"
+            manifest["asset_reload_attempt"] = {"status": "verified", "at": receipt["loaded_at"], "message": message}
             (target / "instance.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            return {"status": "current", "current_digest": receipt["digest"], "loaded": receipt}
+            if not current:
+                print("dsh-dev warning: " + message, file=sys.stderr)
+            return {"status": "current" if current else "pending_reload", "current_digest": current_source["digest"], "loaded": receipt}
         time.sleep(0.25)
     fail("目标实例尚未返回本次进程的加载回执；结果未知，请查看日志并重新预览，不自动重试")
 
@@ -2122,6 +2208,8 @@ def command_up(args: argparse.Namespace) -> None:
             finally:
                 for name in inherited:
                     os.environ.pop(name, None)
+                if not dry_run:
+                    warn_runtime_image_references()
 
 
 def command_image_switch(args: argparse.Namespace) -> None:
@@ -2130,43 +2218,355 @@ def command_image_switch(args: argparse.Namespace) -> None:
         _command_image_switch(args)
 
 
+def image_switch_home_snapshot(manifest: dict) -> dict:
+    """记录将被继续挂载的持久 HOME，不把原生运行状态当不可变资产。"""
+    home = manifest.get("home_directory")
+    if not home:
+        inspected = run(["docker", "inspect", manifest.get("container_name") or manifest["name"]])
+        mounts = json.loads(inspected.stdout)[0].get("Mounts", [])
+        home = next((item.get("Source") for item in mounts if item.get("Destination") == "/var/lib/dsh"), None)
+    if not home or not Path(home).is_dir():
+        raise RuntimeError("无法读取实例持久 HOME；未切换 Runtime")
+    root = Path(home).resolve()
+    owner = root.stat()
+    return {"path": str(root), "uid": owner.st_uid, "gid": owner.st_gid, "mode": stat.S_IMODE(owner.st_mode)}
+
+
+def verify_image_switch_home(manifest: dict, before: dict) -> dict:
+    root = Path(before["path"])
+    owner = root.stat()
+    mounted = Path(manifest.get("home_directory") or before["path"]).resolve()
+    if mounted != root.resolve() or str(root.resolve()) != before["path"] or (owner.st_uid, owner.st_gid, stat.S_IMODE(owner.st_mode)) != (before["uid"], before["gid"], before["mode"]):
+        raise RuntimeError("Runtime 切换后 HOME 路径、权限或属主发生变化")
+    return {"verified": True, "path": str(root), "retention": "same-home-binding"}
+
+
+def image_switch_activity(manifest: dict) -> dict:
+    """使用原生只读会话目录确认在途任务，不另建任务状态。"""
+    base = instance_base_url(manifest)
+    if manifest.get("business_control"):
+        try:
+            access = json.loads((REPO / "config/business-access.json").read_text(encoding="utf-8"))
+            base = f"http://127.0.0.1:{access['gateway']['port']}{manifest['web_base_path']}"
+        except (OSError, ValueError, KeyError):
+            pass
+    url = urllib.parse.urljoin(base, "api/session/list")
+    request = urllib.request.Request(url, data=json.dumps({"type": "client-request", "rpcId": "runtime-image-preflight", "method": "session/list", "payload": {"args": {"_request": {}}}}).encode(),
+                                     headers={"Content-Type": "application/json", "Origin": urllib.parse.urlsplit(url)._replace(path="", query="", fragment="").geturl()})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as response:
+            value = json.load(response).get("result", {})
+        items = value.get("value", {}).get("items") if value.get("ok") else None
+        if not isinstance(items, list) or any(not isinstance(item.get("running"), bool) for item in items):
+            raise ValueError("原生会话状态不完整")
+        busy = [item.get("sessionId") for item in items if item["running"]]
+        if busy:
+            raise RuntimeError(f"实例仍有 {len(busy)} 个在途会话；请等待完成后切换 Runtime")
+        return {"running_sessions": 0, "sessions": len(items)}
+    except RuntimeError:
+        raise
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        # 页面尚未就绪时仍可恢复镜像；不把可选会话列表探测当作永久修复门禁。
+        return {"warning": f"本次未读取到会话运行状态：{error}"}
+
+
+def verify_switched_runtime(name: str, manifest: dict, contract: dict, expected: dict | None, home_snapshot: dict) -> dict:
+    containers = wait_for_service(name, "dsh")
+    running_id, query_failed = running_dsh_image_id(name)
+    if not containers or not any(item.get("service") == "dsh" and item.get("state") == "running" for item in containers) or query_failed or running_id != manifest["image_id"]:
+        raise RuntimeError("Runtime 镜像切换后未核对到运行中的目标 Image ID")
+    assets = verify_load_receipt(name, contract, expected) if expected else {"status": "not_applicable", "reason": "analysis-workspace"}
+    return {"image_verified": True, "dsh_running": True, "asset_status": assets,
+            "home": verify_image_switch_home(manifest, home_snapshot)}
+
+
+def runtime_image_registry() -> dict:
+    path = REPO / ".local/runtime-images/registry.json"
+    value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+        "schemaVersion": 1, "environment": "lab", "previousByInstance": {}}
+    if value.get("schemaVersion") != 1 or not isinstance(value.get("previousByInstance"), dict):
+        raise ValueError("Runtime 镜像登记格式无效")
+    return value
+
+
+def write_runtime_image_registry(state: dict) -> None:
+    path = REPO / ".local/runtime-images/registry.json"
+    if (path.parent / "proofs/.registry-migrated").exists():
+        state.pop("verifiedById", None)
+    state["updatedAt"] = datetime.now(timezone.utc).isoformat()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".registry-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def runtime_reference_prefix() -> str:
+    return "hep-runtime-reference:" + hashlib.sha256(str(REPO.resolve()).encode()).hexdigest()[:20] + "-"
+
+
+def runtime_image_references() -> tuple[set[str], list[str]]:
+    references, warnings = set(), []
+    def add(value):
+        if isinstance(value, str) and IMAGE_ID_RE.fullmatch(value):
+            references.add(value)
+    try:
+        state = runtime_image_registry()
+        add((state.get("selected") or {}).get("id"))
+    except (OSError, ValueError, TypeError) as error:
+        return references, [f"Runtime 镜像登记不可读：{error}"]
+    if STATE_ROOT.exists():
+        for directory in STATE_ROOT.iterdir():
+            if not (directory / "instance.json").is_file():
+                continue
+            try:
+                manifest = json.loads((directory / "instance.json").read_text(encoding="utf-8"))
+                add(manifest.get("image_id"))
+                add(state["previousByInstance"].get(directory.name, {}).get("id"))
+                receipt = directory / "runtime-image-switch.json"
+                if receipt.is_file():
+                    value = json.loads(receipt.read_text(encoding="utf-8"))
+                    add(value.get("previous", {}).get("image_id"))
+                    if value.get("status") in ("switching", "recovering", "recovery_required"):
+                        add(value.get("image", {}).get("image_id"))
+                        add(value.get("previous_manifest", {}).get("image_id"))
+            except (OSError, ValueError, TypeError) as error:
+                warnings.append(f"实例镜像引用不可读：{directory}: {error}")
+    return references, warnings
+
+
+def hold_runtime_image_reference(image_id: str) -> None:
+    if not IMAGE_ID_RE.fullmatch(image_id):
+        raise ValueError("Runtime 引用必须使用 immutable Image ID")
+    result = run(["docker", "image", "tag", image_id, runtime_reference_prefix() + image_id[7:]], check=False)
+    if result.returncode:
+        raise RuntimeError("无法保留 Runtime 工作区引用：" + redact_secrets((result.stderr or result.stdout or "").strip()))
+
+
+def sync_runtime_image_references() -> dict:
+    """引用以 Docker tag 物化；只维护当前工作区，不扫描未知外部目录。调用方持有现有实例锁。"""
+    references, warnings = runtime_image_references()
+    for image_id in references:
+        try:
+            hold_runtime_image_reference(image_id)
+        except RuntimeError as error:
+            warnings.append(str(error))
+    if not warnings:
+        rows = run(["docker", "image", "ls", "--all", "--no-trunc", "--format", "{{json .}}"], check=False)
+        if rows.returncode:
+            warnings.append("Docker 镜像引用目录不可读：" + redact_secrets((rows.stderr or "").strip()))
+            return {"protected_image_ids": sorted(references), "warnings": warnings}
+        prefix = runtime_reference_prefix()
+        for line in rows.stdout.splitlines():
+            row = json.loads(line)
+            tag = f"{row.get('Repository')}:{row.get('Tag')}"
+            if not tag.startswith(prefix):
+                continue
+            image_id = "sha256:" + tag[len(prefix):]
+            if image_id in references:
+                continue
+            # 解除最后内部引用不能顺手删除旧镜像；显式 prune 再清理缓存别名。
+            cached = run(["docker", "image", "tag", image_id, "hep-runtime-cache:" + image_id[7:]], check=False)
+            removed = run(["docker", "image", "rm", tag], check=False) if cached.returncode == 0 else cached
+            if removed.returncode:
+                warnings.append("工作区旧引用尚未解除：" + tag)
+    return {"protected_image_ids": sorted(references), "warnings": warnings}
+
+
+def warn_runtime_image_references() -> dict:
+    """引用维护不能覆盖实例操作的实际结果；失败保留原始回执并明确提醒。"""
+    try:
+        result = sync_runtime_image_references()
+    except (OSError, ValueError, RuntimeError, SystemExit) as error:
+        result = {"protected_image_ids": [], "warnings": [f"Runtime 工作区引用同步未完成：{error}"]}
+    for warning in result["warnings"]:
+        print("dsh-dev warning: " + warning, file=sys.stderr)
+    return result
+
+
+def command_runtime_image_select(args: argparse.Namespace) -> None:
+    with instance_startup_lock():
+        selected = json.loads(args.selection_json)
+        arch = selected.get("arch")
+        if arch not in ("amd64", "arm64") or not IMAGE_ID_RE.fullmatch(selected.get("id", "")):
+            fail("Runtime 默认镜像身份无效")
+        image = {"local_image_tag": selected.get("tag") or selected["id"], "image_id": selected["id"],
+                 "build_fingerprint": selected.get("fingerprint"), "platform": f"linux/{arch}"}
+        validate_image_identity({"source_id": "runtime-default", "image": image}, override=image)
+        hold_runtime_image_reference(selected["id"])
+        state = runtime_image_registry()
+        # dataRoot 是唯一登记范围；environment 只记录本次选择的部署/显示来源。
+        state["environment"] = args.environment
+        previous = state.get("selected") or {}
+        selected["selectedAt"] = previous.get("selectedAt") if previous.get("id") == selected["id"] else datetime.now(timezone.utc).isoformat()
+        state["selected"] = selected
+        write_runtime_image_registry(state)
+        synced = warn_runtime_image_references()
+        print(json.dumps({"selected": selected, "warnings": synced["warnings"]}, ensure_ascii=False))
+
+
+def command_runtime_image_sync(_args: argparse.Namespace) -> None:
+    with instance_startup_lock():
+        print(json.dumps(warn_runtime_image_references(), ensure_ascii=False))
+
+
+def command_runtime_image_prune(args: argparse.Namespace) -> None:
+    with instance_startup_lock():
+        def checked(command):
+            completed = run(command, check=False)
+            if completed.returncode:
+                raise RuntimeError(redact_secrets((completed.stderr or completed.stdout or "Docker 未返回错误原因").strip()))
+            return completed
+        candidates = json.loads(args.candidates_json)
+        if not isinstance(candidates, list) or any(not isinstance(value, str) or not IMAGE_ID_RE.fullmatch(value) for value in candidates):
+            fail("Runtime 清理候选必须是 immutable Image ID 列表")
+        result = {**sync_runtime_image_references(), "deleted": [], "failed": []}
+        protected = set(result["protected_image_ids"])
+        if not result["warnings"]:
+            containers = run(["docker", "ps", "--all", "--quiet"]).stdout.split()
+            if containers:
+                for container in json.loads(run(["docker", "inspect", *containers]).stdout):
+                    protected.add(container["Image"])
+            for image_id in candidates:
+                proof = REPO / ".local/runtime-images/proofs" / (image_id[7:] + ".json")
+                try:
+                    if image_id in protected:
+                        continue
+                    if json.loads(proof.read_text(encoding="utf-8")).get("id") != image_id:
+                        raise ValueError("候选缺少本工作区 proof")
+                    metadata = json.loads(checked(["docker", "image", "inspect", image_id, "--format", "{{json .}}" ]).stdout)
+                    if any(tag.startswith("hep-runtime-reference:") for tag in metadata.get("RepoTags") or []):
+                        protected.add(image_id)
+                        continue
+                    temporary = "hep-runtime-prune:" + secrets.token_hex(16)
+                    checked(["docker", "image", "tag", image_id, temporary])
+                    tags = [tag for tag in metadata.get("RepoTags") or [] if not tag.startswith("hep-runtime-reference:")]
+                    # 只移除明确别名；并发新加的其他工作区引用永远不被 Image ID 删除。
+                    for tag in [*tags, temporary]:
+                        checked(["docker", "image", "rm", tag])
+                    remaining = run(["docker", "image", "inspect", image_id], check=False)
+                    if remaining.returncode and re.search(r"No such (?:image|object)", remaining.stderr or "", re.I):
+                        result["deleted"].append(image_id)
+                        proof.unlink(missing_ok=True)
+                    elif remaining.returncode:
+                        raise RuntimeError("清理后镜像查询失败，结果未知：" + (remaining.stderr or ""))
+                    else:
+                        protected.add(image_id)
+                except (OSError, ValueError, RuntimeError) as error:
+                    result["failed"].append({"id": image_id, "error": str(error)})
+        result["protected_image_ids"] = sorted(protected)
+        print(json.dumps(result, ensure_ascii=False))
+
+
+def save_runtime_image_previous(name: str, previous: dict) -> None:
+    """在既有启动锁内登记真实前态；原子回执仍是恢复的事实源。"""
+    try:
+        state = runtime_image_registry()
+        state["previousByInstance"][name] = {
+            "id": previous["image_id"], "tag": previous.get("image_tag") or previous["image_id"],
+            "arch": previous["image_platform"].removeprefix("linux/"), "os": "linux",
+            "fingerprint": previous["image_build_fingerprint"]}
+        write_runtime_image_registry(state)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"dsh-dev warning: Runtime 镜像登记未更新，请以实例切换回执为准：{error}", file=sys.stderr)
+
+
 def _command_image_switch(args: argparse.Namespace) -> None:
-    """在已持有实例启动锁时执行镜像切换。"""
+    """只切换镜像；前一登记与验证回执保留在同一实例目录，失败核验恢复结果。"""
     target, manifest = load_instance(args.name)
-    override = {
-        "local_image_tag": args.image_tag,
-        "image_id": args.image_id,
-        "build_fingerprint": args.image_fingerprint,
-        "platform": args.image_platform,
-    }
-    identity = validate_image_identity(
-        {"image": {"local_image_tag": args.image_tag, "build_fingerprint": args.image_fingerprint,
-                   "platform": args.image_platform}},
-        current=(target, manifest), replace=True, override=override,
-    )
+    require_docker_registration(args.name, manifest)
+    override = {"local_image_tag": args.image_tag, "image_id": args.image_id,
+                "build_fingerprint": args.image_fingerprint, "platform": args.image_platform}
+    identity = validate_image_identity({"source_id": manifest["source_id"], "image": override},
+                                       current=(target, manifest), replace=True, override=override)
+    running_id, query_failed = running_dsh_image_id(args.name)
+    if query_failed:
+        fail("无法读取实例实际镜像，未执行切换")
+    receipt_path = target / "runtime-image-switch.json"
+    recovery_snapshot = None
+    recovery_receipt = None
+    if getattr(args, "dry_run", False):
+        print(json.dumps({"name": args.name, "dry_run": True, "image": identity,
+                          "previous_image_id": manifest.get("image_id"),
+                          "previous": {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")},
+                          "retention": ["HOME", "Session", "Harness", "model", "Compose"],
+                          "steps": ["snapshot", "recreate", "verify-image-and-load", "verify-home", "rollback-on-failure"]}, ensure_ascii=False))
+        return
+    if receipt_path.exists():
+        pending = json.loads(receipt_path.read_text(encoding="utf-8"))
+        if pending.get("status") in ("switching", "recovering", "recovery_required"):
+            if identity["image_id"] != pending.get("previous", {}).get("image_id"):
+                fail(json.dumps({"status": "recovery_required", "receipt": str(receipt_path),
+                                 "message": "前一次切换未完成；请按回执中的 previous 镜像显式回退"}, ensure_ascii=False))
+            # 显式选择前一镜像表示恢复同一实例，不重新解析或覆盖业务配置。
+            manifest = pending["previous_manifest"]
+            recovery_snapshot = pending.get("home_snapshot")
+            recovery_receipt = pending
+    if recovery_receipt is None and manifest.get("image_id") == identity["image_id"] and running_id == identity["image_id"]:
+        warn_runtime_image_references()
+        print(json.dumps({"name": args.name, "status": "unchanged", "changed": False, "image": identity,
+                          "previous": {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")},
+                          "image_verified": True, "dsh_running": True}, ensure_ascii=False))
+        return
+    activity = image_switch_activity(manifest) if running_id else {"running_sessions": 0}
+    home_snapshot = recovery_snapshot or image_switch_home_snapshot(manifest)
+    asset_contract(manifest)  # 在落切换回执前核对所选来源本身可解析。
     previous = {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")}
+    receipt = {"name": args.name, "status": "switching", "previous": previous, "image": identity,
+               "previous_manifest": manifest, "home_snapshot": home_snapshot, "activity": activity, "started_at": datetime.now(timezone.utc).isoformat()}
+    def save_receipt():
+        temporary = receipt_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, receipt_path)
+    hold_runtime_image_reference(previous["image_id"])
+    hold_runtime_image_reference(identity["image_id"])
+    save_receipt()
+    warn_runtime_image_references()
     next_manifest = {**manifest, "image_tag": identity["image_tag"], "image_id": identity["image_id"],
                      "image_build_fingerprint": identity["image_build_fingerprint"], "image_platform": identity["platform"]}
     manifest_path = target / "instance.json"
-    _atomic_replace(manifest_path, (json.dumps(next_manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
-    environment = instance_compose_env(next_manifest)
-    try:
-        run(compose_command(target, args.name, "config", "--quiet"), env=environment)
-        run(compose_command(target, args.name, "up", "-d", "--no-build"), env=environment)
-        containers = wait_for_service(args.name, "dsh")
-        running_id, query_failed = running_dsh_image_id(args.name)
-        if containers is None or query_failed or running_id != identity["image_id"]:
-            raise RuntimeError("Runtime 镜像切换后无法核对 dsh 容器实际 Image ID")
-        print(json.dumps({"name": args.name, "previous": previous, "image": identity,
-                          "dsh_running": True, "image_verified": True}, ensure_ascii=False, sort_keys=True))
-    except (OSError, RuntimeError, SystemExit, subprocess.TimeoutExpired):
+    def start_and_verify(value):
+        contract = asset_contract(value)
+        contract["image"] = {**contract.get("image", {}), **selected_runtime_image((target, value))}
+        _atomic_replace(manifest_path, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
+        expectation = prepare_load_expectation(args.name, contract) if not manifest.get("mounts", {}).get("analysis_workspace") else None
+        environment = instance_compose_env(value)
+        for command in (("config", "--quiet"), ("up", "-d", "--no-build", "--force-recreate")):
+            completed = run(compose_command(target, args.name, *command), env=environment, check=False)
+            if completed.returncode:
+                detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
+                raise RuntimeError(f"docker compose {command[0]} 失败（退出码 {completed.returncode}）：{detail[-2000:]}")
+        errors = io.StringIO()
         try:
-            _atomic_replace(manifest_path, (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
-            old_environment = instance_compose_env(manifest)
-            run(compose_command(target, args.name, "up", "-d", "--no-build"), env=old_environment, check=False)
-        except Exception:
-            pass
-        raise
+            with redirect_stderr(errors):
+                return verify_switched_runtime(args.name, value, contract, expectation, home_snapshot)
+        except SystemExit as error:
+            raise RuntimeError(redact_secrets(errors.getvalue().strip()) or str(error)) from error
+
+    try:
+        verified = start_and_verify(next_manifest)
+        receipt.update(status="updated", changed=True, **verified)
+        if recovery_receipt is not None:
+            receipt.update(status="rolled_back", recovery_of=recovery_receipt.get("image"), rollback={"verified": True, **verified})
+        save_receipt()
+        save_runtime_image_previous(args.name, previous)
+        warn_runtime_image_references()
+        print(json.dumps({key: value for key, value in receipt.items() if key not in ("previous_manifest", "home_snapshot")}, ensure_ascii=False, sort_keys=True))
+    except (OSError, ValueError, RuntimeError, SystemExit, subprocess.TimeoutExpired) as error:
+        receipt.update(status="recovering", error=str(error))
+        save_receipt()
+        try:
+            verified = start_and_verify(manifest)
+            receipt.update(status="rolled_back", rollback={"verified": True, **verified})
+        except (OSError, ValueError, RuntimeError, SystemExit, subprocess.TimeoutExpired) as recovery:
+            receipt.update(status="recovery_required", rollback={"verified": False, "error": str(recovery)})
+        save_receipt()
+        warn_runtime_image_references()
+        fail(json.dumps({key: value for key, value in receipt.items() if key not in ("previous_manifest", "home_snapshot")}, ensure_ascii=False))
 
 
 def _command_up(args: argparse.Namespace, contract: dict,
@@ -2201,6 +2601,8 @@ def _command_up(args: argparse.Namespace, contract: dict,
     # 显式切换参数优先；没有显式切换时，新实例使用平台默认镜像，既有实例继续使用登记镜像。
     override = {**selected, **explicit}
     identity = validate_image_identity(contract, current=current, replace=getattr(args, "replace", False), override=override or None)
+    if args.port in reserved_instance_ports(args.name):
+        fail(f"端口 {args.port} 已由其它 DSH 实例保留（包括停止的实例）；请使用新的端口或删除对应实例后重试")
     contract["image"] = {**contract.get("image", {}), **override, "local_image_tag": identity["image_tag"], "build_fingerprint": identity["image_build_fingerprint"], "platform": identity["platform"]}
     if args.analysis_workspace is None:
         assert_asset_dependencies(contract, identity["image_id"])
@@ -2232,7 +2634,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
         holder = running_instance_service(args.name)
         if holder == "dsh":
             fail(
-                f"端口 {args.port} 正被本实例 {args.name} 自身占用。重载请先 dsh-dev down {args.name} 再同名 up，"
+                f"端口 {args.port} 正被本实例 {args.name} 自身占用。重载请先 dsh-dev stop {args.name} 再同名 up，"
                 f"或直接加 --replace 由本命令先停后启；本工具不自动改端口。"
             )
         fail(f"端口 {args.port} 已被占用；启动阶段不会静默改用其它端口，请重试或显式指定 --port")
@@ -2308,8 +2710,8 @@ def _command_up(args: argparse.Namespace, contract: dict,
         try:
             report["asset_status"] = verify_load_receipt(args.name, contract, expectation)
         except SystemExit:
-            stop_instance(args.name, load_instance(args.name)[1])
-            print("本次实例已停止，HOME 与会话已保留；修复上述装载原因后同名重试。", file=sys.stderr)
+            record_reload_attempt(args.name, "unknown", "本次装载尚未核验；保留当前服务、HOME 与会话，请刷新实例状态")
+            print("已保留当前服务、HOME 与会话；装载结果尚未核验，请刷新实例状态，不自动重试。", file=sys.stderr)
             raise
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     print(json.dumps({
@@ -2460,13 +2862,7 @@ def command_ps(args: argparse.Namespace) -> None:
     show_all = bool(getattr(args, "all", False))
     entries = []
     unowned_record_count = 0
-    try:
-        observed = run([NODE_EXECUTABLE, str(ADAPTER / "instance-observation.ts")], check=False, timeout=20)
-        observation = json.loads(observed.stdout) if observed.returncode == 0 else {}
-        if not isinstance(observation, dict):
-            observation = {}
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        observation = {}
+    observation = docker_instance_observation()
     if STATE_ROOT.is_dir():
         for target in sorted(STATE_ROOT.iterdir()):
             manifest_path = target / "instance.json"
@@ -3002,19 +3398,16 @@ def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
     return names[0], True
 
 
-def stop_instance(name: str, manifest: dict) -> dict:
-    """停止实例自身的容器并如实报告结果，保留 HOME 数据卷。
-
-    命令失败、仍有容器运行或状态未知都不报告停止成功。`down` 与 `up --replace` 共用本函数，
-    因此旧状态实例走的是同一条路径：先按它自己的 compose 停掉，再按新版本重建。
-    """
+def stop_instance(name: str, manifest: dict, *, remove: bool = True) -> dict:
+    """普通停止保留容器与端口；替换和删除移除容器，两者均保留 HOME。"""
     require_docker_registration(name, manifest)
     target = instance_dir(name)
-    completed = run(compose_command(target, name, "down", "--remove-orphans"),
+    action = ["down", "--remove-orphans"] if remove else ["stop"]
+    completed = run(compose_command(target, name, *action),
                     check=False, env=instance_compose_env(manifest))
     if completed.returncode != 0:
         detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
-        fail(f"停止 {name} 失败（docker compose down 退出码 {completed.returncode}），实例状态未确认：{detail[-400:]}")
+        fail(f"停止 {name} 失败（docker compose {action[0]} 退出码 {completed.returncode}），实例状态未确认：{detail[-400:]}")
     containers = project_containers(name)
     resolved_volume, preserved = home_volume(manifest)
     report = {
@@ -3034,14 +3427,14 @@ def stop_instance(name: str, manifest: dict) -> dict:
     report["containers_removed"] = not containers
     if running:
         print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        fail("docker compose down 返回 0，但以下容器仍在运行：" + "、".join(item["name"] for item in running))
+        fail(f"docker compose {action[0]} 返回 0，但以下容器仍在运行：" + "、".join(item["name"] for item in running))
     return report
 
 
-def command_down(args: argparse.Namespace) -> None:
+def command_stop(args: argparse.Namespace) -> None:
     """停止实例并如实报告结果：命令失败、仍有容器运行或状态未知都不报告停止成功。"""
     _, manifest = load_instance(args.name)
-    report = stop_instance(args.name, manifest)
+    report = stop_instance(args.name, manifest, remove=False)
     if manifest.get("profile") == "sdk" and manifest.get("status") in {"starting", "running"}:
         path = instance_dir(args.name) / "instance.json"
         latest = json.loads(path.read_text(encoding="utf-8"))
@@ -3076,7 +3469,7 @@ def delete_instance(name: str, manifest: dict) -> dict:
     before_volume, before_preserved = home_volume(manifest)
     report["home_volume_before"] = before_volume
     report["home_preserved_before"] = before_preserved
-    if state in {"running", "failed"}:
+    if containers:
         report["stop"] = stop_instance(name, manifest)
         containers = report["stop"]["containers"]
     if containers:
@@ -3137,9 +3530,12 @@ def validate_existing_identity(name: str, manifest: dict, contract: dict, mode: 
     existing_source = manifest.get("source_id")
     existing_mode = manifest.get("mode")
     existing_analysis = (manifest.get("mounts") or {}).get("analysis_workspace")
+    existing_business = re.fullmatch(r"business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?", existing_source or "")
+    selected_business = re.fullmatch(r"business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?", contract["source_id"])
     same_source = isinstance(existing_source, str) and (
         existing_source == contract["source_id"]
-        or instance_desired_source(manifest, repo=REPO) == contract["source_id"]
+        or bool(existing_business and selected_business and existing_business[1] == selected_business[1]
+                and manifest.get("agent_id", existing_business[1]) == contract.get("agent_id", selected_business[1]))
     )
     if not same_source or existing_mode != mode \
             or existing_analysis != analysis_workspace:
@@ -3155,7 +3551,7 @@ def existing_instance(name: str) -> tuple[Path, dict] | None:
         return None
     manifest_path = target / "instance.json"
     if not manifest_path.is_file():
-        if set(path.name for path in target.iterdir()) <= {"dsh-home", "model.patch.yml", "profile-compat", "asset-load", "asset-file-cache.json", "runtime-presets", "harness-runtime.json", "project-workspace", "project-workspace-source.json", "project-workspace.pending", "sdk.lock", "sdk-launch.json", "sdk-runtime"}:
+        if set(path.name for path in target.iterdir()) <= {"dsh-home", "model.patch.yml", "profile-compat", "asset-load", "runtime-image-switch.json", "asset-file-cache.json", "runtime-presets", "harness-runtime.json", "project-workspace", "project-workspace-source.json", "project-workspace.pending", "sdk.lock", "sdk-launch.json", "sdk-runtime"}:
             return None
         fail(f"实例目录已存在但缺少 instance.json：{target}")
     return load_instance(name)
@@ -3364,7 +3760,18 @@ def main() -> None:
     image_switch.add_argument("--image-id", required=True)
     image_switch.add_argument("--image-fingerprint", required=True)
     image_switch.add_argument("--image-platform", required=True)
+    image_switch.add_argument("--dry-run", action="store_true")
     image_switch.set_defaults(handler=command_image_switch)
+
+    runtime_select = commands.add_parser("runtime-image-select", help=argparse.SUPPRESS)
+    runtime_select.add_argument("--selection-json", required=True)
+    runtime_select.add_argument("--environment", default="lab")
+    runtime_select.set_defaults(handler=command_runtime_image_select)
+    runtime_sync = commands.add_parser("runtime-image-sync", help=argparse.SUPPRESS)
+    runtime_sync.set_defaults(handler=command_runtime_image_sync)
+    runtime_prune = commands.add_parser("runtime-image-prune", help=argparse.SUPPRESS)
+    runtime_prune.add_argument("--candidates-json", required=True)
+    runtime_prune.set_defaults(handler=command_runtime_image_prune)
 
     reload_parser = commands.add_parser("reload", help="按预览摘要重载运行中的实例；支持逐项目标摘要的批量重载")
     reload_parser.add_argument("name", nargs="+")
@@ -3397,9 +3804,9 @@ def main() -> None:
     logs_parser.add_argument("--tail", type=int, default=200)
     logs_parser.set_defaults(handler=command_logs)
 
-    down_parser = commands.add_parser("down", help="停止实例并保留 HOME")
-    down_parser.add_argument("name")
-    down_parser.set_defaults(handler=command_down)
+    stop_parser = commands.add_parser("stop", help="停止实例，保留容器、端口与 HOME")
+    stop_parser.add_argument("name")
+    stop_parser.set_defaults(handler=command_stop)
 
     delete_parser = commands.add_parser("delete", help="先停止再删除实例容器和登记；保留 HOME")
     delete_parser.add_argument("name")
@@ -3415,6 +3822,8 @@ def main() -> None:
     STATE_ROOT = instances_root(REPO)
     os.environ["HARNESS_ASSET_ROOT"] = str(REPO)
     try:
+        if args.command in {"up", "reload", "image-switch", "sdk-run"}:
+            os.environ.update(deployment_runtime_environment(REPO))
         args.handler(args)
     except ValueError as error:
         fail(str(error))

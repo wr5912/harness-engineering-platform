@@ -16,7 +16,7 @@ function observer(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const file = join(root, 'plugin.js'), bytes = 'export const name = "plugin"'
   writeFileSync(file, bytes)
-  const expected = { nonce: 'one-attempt', source_id: 'experiment:EXP-demo-001', digest: digest('source'), preset_id: 'demo', files: [{ path: file, sha256: require('node:crypto').createHash('sha256').update(bytes).digest('hex') }] }
+  const expected = { nonce: 'one-attempt', source_id: 'business:demo', digest: digest('source'), preset_id: 'demo', files: [{ path: file, sha256: require('node:crypto').createHash('sha256').update(bytes).digest('hex') }] }
   const receipts = [], local = { options: { name: file }, fiber: { state: 1 } }
   const row = { moduleName: file, enabled: true, fiberState: 1 }
   let tick, active = true, disposed = false
@@ -63,5 +63,9 @@ test('实际装载期间挂载字节变化不写成功回执', async t => {
   const f = observer(t)
   f.local.fiber.state = 2; f.row.fiberState = 2
   writeFileSync(f.file, 'changed during startup')
-  await f.check(); assert.equal(f.receipts.length, 0)
+  await f.check()
+  assert.equal(f.receipts.length, 1)
+  assert.equal(f.receipts[0].ok, false)
+  assert.equal(f.receipts[0].nonce, f.expected.nonce)
+  assert.match(f.receipts[0].error, /不一致|变化|摘要/)
 })

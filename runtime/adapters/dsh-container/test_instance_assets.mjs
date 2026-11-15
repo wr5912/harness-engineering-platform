@@ -21,6 +21,18 @@ function fixture(t) {
   return { root, put, contract, manifest, source }
 }
 
+test('实例固定镜像独立于当前默认镜像，实际切换镜像才改变装载配置', t => {
+  const { manifest, contract, source } = fixture(t)
+  manifest.image_build_fingerprint = 'recorded-runtime'
+  manifest.image_id = 'sha256:' + '1'.repeat(64)
+  const before = source()
+  contract.image.build_fingerprint = 'new-default-runtime'
+  assert.equal(source().digest, before.digest)
+  assert.equal(source().configuration_digest, before.configuration_digest)
+  manifest.image_build_fingerprint = 'selected-new-runtime'
+  assert.notEqual(source().configuration_digest, before.configuration_digest)
+})
+
 test('复用评测实例要求来源、角色、模型和真实装载一致', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   Object.assign(contract, { source_id: manifest.source_id, agent_id: 'demo', preset_id: 'demo' })

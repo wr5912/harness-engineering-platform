@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { createInstanceOperationStore } from '../src/instances/operations.ts'
+import { workspaceIdentity } from '../src/workspace.ts'
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-instance-operations-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return { root, target: { name: 'example-one', operation: 'create' },
+    request: { name: 'example-one', operation: 'create', source: 'business:example', port: 18500 },
+    file: id => join(root, '.local/instance-operations', `${id}.json`) }
+}
+const settle = () => new Promise(resolve => setImmediate(resolve))
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+test('受理先落盘且立即返回，丢失受理响应后按原操作查询实际成功回执', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID(), work = deferred()
+  let calls = 0
+  const accepted = store.start(id, f.request, () => { calls++; return work.promise })
+  assert.equal(accepted.state, 'running')
+  assert.equal(calls, 0, 'HTTP 受理不等待或提前执行生命周期命令')
+  assert.equal(JSON.parse(readFileSync(f.file(id))).state, 'running')
+  assert.equal(accepted.request_sha256, undefined)
+  assert.equal(store.read(id, f.target).state, 'running')
+  await settle()
+  assert.equal(calls, 1)
+  const result = { ...f.target, ok: true, requested_source_id: 'business:example', value: { value: { port: 18500 } } }
+  work.resolve(result)
+  await settle()
+  assert.equal(store.read(id, f.target).state, 'responded')
+  assert.deepEqual(store.read(id, f.target).result, result)
+  assert.equal(calls, 1)
+  assert.equal(JSON.parse(readFileSync(f.file(id))).source, undefined, '不重复保存原请求内容')
+})
+
+test('并发重复受理与不同 handler 共用活动状态，同一 ID 参数变化不再次派发', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root), other = createInstanceOperationStore(f.root)
+  const id = randomUUID(), work = deferred()
+  let calls = 0
+  const run = () => { calls++; return work.promise }
+  store.start(id, f.request, run)
+  assert.equal(other.start(id, { port: 18500, source: 'business:example', operation: 'create', name: 'example-one' }, run).state, 'running')
+  assert.equal(other.read(id, f.target).state, 'running')
+  assert.throws(() => other.start(id, { ...f.request, port: 18501 }, run), error => error.code === 'operation_conflict')
+  await settle()
+  assert.equal(calls, 1)
+  work.resolve({ ...f.target, ok: true })
+  await settle()
+  assert.equal(other.start(id, f.request, run).state, 'responded')
+  assert.equal(calls, 1)
+})
+
+test('命令失败和结果未知均保留真实终态回执，不把 responded 写成成功', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root)
+  for (const status of ['failed', 'unknown']) {
+    const id = randomUUID(), result = { ...f.target, ok: false, status, error: { code: 'operation_failed', message: `${status} actual detail` } }
+    store.start(id, f.request, async () => result)
+    await settle()
+    const saved = store.read(id, f.target)
+    assert.equal(saved.state, 'responded')
+    assert.deepEqual(saved.result, result)
+  }
+})
+
+test('异常和服务重建遗留 running 如实返回 unknown，原 ID 不自动重跑', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID()
+  store.start(id, f.request, async () => { throw new Error('private secret should not persist') })
+  await settle()
+  assert.equal(store.read(id, f.target).state, 'unknown')
+  assert.equal(readFileSync(f.file(id), 'utf8').includes('private secret'), false)
+  const saved = JSON.parse(readFileSync(f.file(id), 'utf8'))
+  writeFileSync(f.file(id), JSON.stringify({ ...saved, state: 'running' }))
+  const rebuilt = createInstanceOperationStore(f.root)
+  assert.equal(rebuilt.read(id, f.target).state, 'unknown')
+  let calls = 0
+  assert.equal(rebuilt.start(id, f.request, async () => { calls++; return { ...f.target, ok: true } }).state, 'unknown')
+  await settle()
+  assert.equal(calls, 0)
+})
+
+test('回执查询核对工作区、目标与 UUID，缺失与损坏分开报告且不派发', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID()
+  assert.equal(store.read(id, f.target), undefined)
+  assert.throws(() => store.read('../outside', f.target), error => error.code === 'invalid_request')
+  assert.equal(existsSync(f.file(id)), false)
+  store.start(id, f.request, async () => ({ ...f.target, ok: true }))
+  await settle()
+  assert.throws(() => store.read(id, { ...f.target, name: 'another-one' }), error => error.code === 'invalid_request')
+  assert.throws(() => store.read(id, { ...f.target, operation: 'delete' }), error => error.code === 'invalid_request')
+  const saved = JSON.parse(readFileSync(f.file(id), 'utf8'))
+  writeFileSync(f.file(id), JSON.stringify({ ...saved, workspace_id: 'workspace-another' }))
+  assert.throws(() => store.read(id, f.target), error => error.code === 'unknown')
+  writeFileSync(f.file(id), '{incomplete')
+  assert.throws(() => store.read(id, f.target), error => error.code === 'unknown')
+})
+
+test('持久回执使用调用方脱敏结果且不保存原模型连接或环境', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root, result => ({ ...result, value: { log: '<redacted>' } })), id = randomUUID()
+  store.start(id, f.request, async () => ({ ...f.target, ok: true, value: { log: 'credential-value' } }))
+  await settle()
+  assert.equal(readFileSync(f.file(id), 'utf8').includes('credential-value'), false)
+  assert.equal(store.read(id, f.target).result.value.log, '<redacted>')
+  assert.equal(store.read(id, f.target).workspace_id, workspaceIdentity(f.root).id)
+})

@@ -91,8 +91,8 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, authentication: { endpoint: `http://127.0.0.1:${provider.address().port}/auth` }, identityTrust: { endpoint: `http://127.0.0.1:${provider.address().port}/trust` }, riskAssessment: { endpoint: `http://127.0.0.1:${provider.address().port}/risk` }, operations: [{ serverId: 'writes', operationId: 'update', kind: 'write', method: 'POST', target: 'https://business.test/item', confirmation: true }], agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A', 'B'], actions: ['*'] }] }))
   const secret = randomBytes(48); const secretPath = join(fixtureRoot, 'business.secret'); writeFileSync(secretPath, secret)
   if (noSecret) rmSync(secretPath)
-  const mcpFile = runtimeInputsOnly ? mcpCredentialPaths(assetRoot).file : join(assetRoot, '.local/credentials/mcp-manager.json')
-  mkdirSync(runtimeInputsOnly ? mcpCredentialPaths(assetRoot).directory : join(assetRoot, '.local/credentials'), { recursive: true })
+  const mcpFile = mcpCredentialPaths(assetRoot).file
+  mkdirSync(mcpCredentialPaths(assetRoot).directory, { recursive: true })
   writeFileSync(mcpFile, JSON.stringify({ sharedToken: 'fixture-token' }))
   const setupConfigPath = join(assetRoot, 'config/business-access.json'), setupConfig = JSON.parse(readFileSync(setupConfigPath, 'utf8'))
   setupConfig.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }
@@ -131,8 +131,8 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   }, archivedSessionIds: [], pinnedSessionIds: [] }
   await ctx.plugin({ name: 'fixture-workspace-storage', apply(ctx) { ctx.provide('workspaceRegistry', workspaceRegistry) } })
   if (NativeSessionController) await ctx.plugin(NativeSessionController, { nativeOpen: false })
-  const centerRoot = join(fixtureRoot, 'center-assets'); mkdirSync(join(centerRoot, 'config'), { recursive: true }); mkdirSync(join(centerRoot, '.local/instances/soc-business'), { recursive: true }); symlinkSync(join(assetRoot, 'config/business-access.json'), join(centerRoot, 'config/business-access.json')); writeFileSync(join(centerRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId })); writeFileSync(join(centerRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, asset_root: centerRoot, agent_id: binding.agentId, web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${ctx.webServer.port}` } })); const coordinator = getBusinessControl(centerRoot); coordinator.registerInstance(binding); const gateway = await startBusinessGateway(centerRoot, { ...setupConfig.gateway, sharedSecretFile: secretPath }); t.after(() => gateway.close())
-  mkdirSync(join(centerRoot, '.local/credentials'), { recursive: true }); writeFileSync(join(centerRoot, '.local/credentials/mcp-manager.json'), readFileSync(mcpFile))
+  const centerRoot = join(fixtureRoot, 'center-assets'); mkdirSync(join(centerRoot, 'config'), { recursive: true }); mkdirSync(join(centerRoot, '.local/instances/soc-business'), { recursive: true }); symlinkSync(join(assetRoot, 'config/business-access.json'), join(centerRoot, 'config/business-access.json')); writeFileSync(join(centerRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId })); writeFileSync(join(centerRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc', asset_root: centerRoot, agent_id: binding.agentId, web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${ctx.webServer.port}` } })); const coordinator = getBusinessControl(centerRoot); coordinator.registerInstance(binding); const gateway = await startBusinessGateway(centerRoot, { ...setupConfig.gateway, sharedSecretFile: secretPath }); t.after(() => gateway.close())
+  mkdirSync(mcpCredentialPaths(centerRoot).directory, { recursive: true }); writeFileSync(mcpCredentialPaths(centerRoot).file, readFileSync(mcpFile))
   const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath, workspacePath, binding, localTools, presetId })
   if (registrationFailure) {
     await assert.rejects(async () => { await loaded }, /业务固定工作区登记失败.*EACCES/)
@@ -160,7 +160,7 @@ test('原生 Fetch 首页与业务 Connection 共用简化响应合同，版本�
 
 test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组与直连保留凭据原子热更新', async t => {
   const { ctx, control, context } = await setup(t, { sharedDevelopment: true, noSecret: true, runtimeInputsOnly: true })
-  const root = control.assetRoot, paths = mcpCredentialPaths(root), calls = []
+  const root = control.assetRoot, paths = mcpCredentialPaths(root), calls = [], sourceRoutes = []
   let origin
   const upstream = createServer(async (request, response) => {
     response.setHeader('content-type', 'application/json')
@@ -179,6 +179,12 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
     if (/^\/[ab]\/echo$/.test(request.url)) {
       calls.push({ kind: 'direct', path: request.url, currentKey: request.headers.authorization === 'fixture-new-key' })
       return response.end(JSON.stringify({ ok: true }))
+    }
+    const path = new URL(request.url, origin).pathname
+    const route = sourceRoutes.find(item => item.kind === 'exact' ? item.path === path : path.startsWith(item.path))
+    if (route) {
+      request.url = request.url.slice('/hep'.length)
+      return route.handler(request, response)
     }
     response.writeHead(404).end()
   })
@@ -199,6 +205,11 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   process.env.HARNESS_ASSET_ROOT = root
   t.after(() => { if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot })
   const manager = await import('../lib/mcp-manager.js')
+  const platform = { get: () => undefined, webServer: { publicPath: path => `/hep${path}`,
+    register: route => { sourceRoutes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
+    connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    effect: create => create(), on() {}, provide(name, value) { this[name] = value } }
+  manager.apply(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
   await ctx.plugin({ name: 'projected-real-business-manager', inject: ['businessRuntime', 'webServer', 'connection', 'tools'], apply(inner) {
     manager.apply(inner, { servers: { get: () => [{ id: 'source', serverName: 'candidate-source', enabled: true,
       specUrl: 'http://127.0.0.1:1/old', tools: { mode: 'all', names: [] } }] },
@@ -915,7 +926,7 @@ test('独立业务监听真实认证和代理，清除自报主体及凭据，�
   const secret = randomBytes(48), secretPath = join(assetRoot, 'business.secret'); writeFileSync(secretPath, secret); const seen = new Map()
   config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, managementUrl: 'http://127.0.0.1:3090', instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'hidden-agent', instanceId: 'hidden-instance' }] }; save()
   const upstream = createServer((req, res) => { try { const assertion = verifyBusinessAssertion(secret, req.headers, req.method, req.url, binding, seen); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ subjectId: assertion.context.subject.id, rawCredential: !!req.headers.authorization, path: req.url })) } catch { res.writeHead(403); res.end() } }); upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening'); t.after(() => new Promise(resolve => upstream.close(resolve)))
-  writeFileSync(join(assetRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, asset_root: assetRoot, agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${upstream.address().port}` } }))
+  writeFileSync(join(assetRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc', asset_root: assetRoot, agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${upstream.address().port}` } }))
   const gateway = await startBusinessGateway(assetRoot, { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'hidden-agent', instanceId: 'hidden-instance' }] }); t.after(() => gateway.close()); const frontFetch = (url, options) => new Promise((resolve, reject) => { const request = httpRequest(url, options, response => { const chunks = []; response.on('data', data => chunks.push(data)); response.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: response.statusCode, headers: response.headers }))) }); request.on('error', reject); request.end() }); const origin = `http://127.0.0.1:${gateway.server.address().port}`, path = '/agents/soc/instances/soc-business/api/session/list', headers = { host: 'business.localhost:0' }
   let runtimeSnapshot; for (let round = 0; round < 2; round++) { const assertion = { binding, ...(runtimeSnapshot ? { snapshot: runtimeSnapshot } : {}), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') }; const response = await fetch(origin + '/control/' + binding.instanceId, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(signBusinessAssertion(secret, assertion, 'POST', '/control/' + binding.instanceId)) }); assert.equal(response.status, 200); runtimeSnapshot = verifyBusinessAssertion(secret, await response.json(), 'RESPONSE', '/control/' + binding.instanceId, binding, new Map()).snapshot }
   const loggedOutPage = await (await frontFetch(origin + '/', { method: 'GET', headers })).text(); assert.ok(!loggedOutPage.includes('/agents/soc/')); assert.ok(!loggedOutPage.includes('/agents/hidden-agent/')); assert.match(loggedOutPage, /原生定时任务已开放/); const center = getBusinessControl(assetRoot); for (const who of ['A', 'B']) center.updateRisk({ id: `homepage-risk-${who}`, version: 1, scope: { workspaceId: binding.workspaceId, agentId: binding.agentId, subjectId: who }, status: 'assessed', source: 'fixture-source', observedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), signals: [{ code: 'fixture-evidence', value: who, reason: who === 'A' ? '<script>risk-xss</script>' : 'B_PRIVATE_EVIDENCE' }] }); const ownDirectory = await (await frontFetch(origin + '/', { method: 'GET', headers: { ...headers, authorization: 'Bearer A' } })).text(); for (const label of ['智能体身份', '风险评估', '访问控制', '自动触发', 'Agent认证方式', '可信来源核验状态', 'hmac-sha256', '当前访问者']) assert.ok(ownDirectory.includes(label)); assert.ok(ownDirectory.includes('&lt;script&gt;risk-xss&lt;/script&gt;')); assert.ok(!ownDirectory.includes('<script>risk-xss</script>')); assert.ok(!ownDirectory.includes('B_PRIVATE_EVIDENCE')); assert.ok(ownDirectory.includes('/agents/soc/')); assert.ok(!ownDirectory.includes('/agents/hidden-agent/'));
@@ -943,11 +954,11 @@ test('独立业务监听真实认证和代理，清除自报主体及凭据，�
   secondUpstream.listen(0, '127.0.0.1'); await once(secondUpstream, 'listening'); t.after(() => new Promise(resolve => secondUpstream.close(resolve)))
   mkdirSync(join(assetRoot, '.local/instances', second.instanceId))
   writeFileSync(join(assetRoot, '.local/instances', second.instanceId, 'instance.json'), JSON.stringify({ workspace_id: second.workspaceId, asset_root: assetRoot,
-    agent_id: second.agentId, source_id: 'experiment:EXP-soc-002', web_base_path: `/agents/soc/instances/${second.instanceId}/`,
+    agent_id: second.agentId, source_id: 'business:soc', web_base_path: `/agents/soc/instances/${second.instanceId}/`,
     business_control: { runtime_generation: second.runtimeGeneration, source_digest: second.sourceDigest, origin: `http://127.0.0.1:${secondUpstream.address().port}` } }))
   config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath,
     instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'soc', instanceId: second.instanceId,
-      sourceId: 'experiment:EXP-soc-002', sourceDigest: second.sourceDigest }] }; save()
+      sourceId: 'business:soc', sourceDigest: second.sourceDigest }] }; save()
   let secondSnapshot
   for (let round = 0; round < 2; round++) {
     const controlPath = `/control/${second.instanceId}`
@@ -1034,7 +1045,7 @@ test('无需登录的业务实例经统一网关使用稳定共享主体，不�
   })
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
   t.after(() => new Promise(resolve => upstream.close(resolve)))
-  writeFileSync(join(assetRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId,
+  writeFileSync(join(assetRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc',
     asset_root: assetRoot, agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-business/',
     business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest,
       origin: `http://127.0.0.1:${upstream.address().port}` } }))
@@ -1092,8 +1103,8 @@ test('匿名实例发布后仍无签名密钥经网关聊天，切回需要登�
   mkdirSync(join(assetRoot, '.local/instances/soc-business'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId }))
   const devBinding = { ...binding, sourceDigest: 'sha256:' + 'd'.repeat(64) }
-  mkdirSync(join(assetRoot, '.local/credentials'), { recursive: true })
-  writeFileSync(join(assetRoot, '.local/credentials/mcp-manager.json'), JSON.stringify({ sharedToken: 'fixture-token' }))
+  mkdirSync(mcpCredentialPaths(assetRoot).directory, { recursive: true })
+  writeFileSync(mcpCredentialPaths(assetRoot).file, JSON.stringify({ sharedToken: 'fixture-token' }))
   const config = { schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: 0,
     publicOrigin: 'http://business.localhost:0',
     instances: [{ agentId: 'soc', instanceId: 'soc-business', sourceDigest: devBinding.sourceDigest,
@@ -1113,7 +1124,7 @@ test('匿名实例发布后仍无签名密钥经网关聊天，切回需要登�
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening')
   t.after(() => new Promise(resolve => upstream.close(resolve)))
   writeFileSync(join(assetRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId,
-    asset_root: assetRoot, agent_id: 'soc', source_id: 'experiment:EXP-soc-001', web_base_path: '/agents/soc/instances/soc-business/',
+    asset_root: assetRoot, agent_id: 'soc', source_id: 'business:soc', web_base_path: '/agents/soc/instances/soc-business/',
     business_control: { runtime_generation: devBinding.runtimeGeneration, source_digest: devBinding.sourceDigest,
       origin: `http://127.0.0.1:${upstream.address().port}` } }))
   const gateway = await startBusinessGateway(assetRoot, config.gateway)
@@ -1232,7 +1243,7 @@ test('两个独立状态根经真实控制HTTP同步Session、检测事实、限
   const riskProvider = thirdPartyRiskFixture()
   const provider = createServer(async (req, res) => { let text = ''; for await (const bytes of req) text += bytes; const input = JSON.parse(text); res.setHeader('content-type', 'application/json'); const expiresAt = new Date(Date.now() + 60000).toISOString(); res.end(JSON.stringify(req.url === '/risk' ? riskProvider.assess(input, expiresAt) : { valid: true, subjectId: input.subjectId, expiresAt })) }); provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => new Promise(resolve => provider.close(resolve))); const providerOrigin = `http://127.0.0.1:${provider.address().port}`
   const config = { schemaVersion: 1, enabled: true, authentication: { endpoint: providerOrigin + '/auth' }, identityTrust: { endpoint: providerOrigin + '/trust' }, riskAssessment: { endpoint: providerOrigin + '/risk' }, agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A', 'B'], actions: ['*'] }] }; writeFileSync(join(centerRoot, 'config/business-access.json'), JSON.stringify(config)); symlinkSync(join(centerRoot, 'config/business-access.json'), join(replicaRoot, 'config/business-access.json')); writeFileSync(join(centerRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId }))
-  const secret = randomBytes(48), secretPath = join(root, 'business.secret'); writeFileSync(secretPath, secret); writeFileSync(join(centerRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, asset_root: centerRoot, agent_id: binding.agentId, web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: 'http://127.0.0.1:1' } }))
+  const secret = randomBytes(48), secretPath = join(root, 'business.secret'); writeFileSync(secretPath, secret); writeFileSync(join(centerRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc', asset_root: centerRoot, agent_id: binding.agentId, web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: 'http://127.0.0.1:1' } }))
   config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }; writeFileSync(join(centerRoot, 'config/business-access.json'), JSON.stringify(config))
   const center = getBusinessControl(centerRoot); center.registerInstance(binding); const gateway = await startBusinessGateway(centerRoot, { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }); t.after(() => gateway.close())
   const replica = configureBusinessControlStateRoot(replicaRoot, join(root, 'runtime-state')), ctx = new Context(); t.after(() => ctx.fiber.dispose()); let connection

@@ -13,7 +13,7 @@ const previewHash = 'a'.repeat(64)
 const assetDigest = 'sha256:' + 'b'.repeat(64), generationDigest = 'sha256:' + 'c'.repeat(64)
 const modelList = { catalog: { groups: [{ id: 'provider-a', name: '模型服务 A', models: [{ id: 'base-model', name: '基础模型' }, { id: 'variant-model', name: '变体模型' }] }, { id: 'provider-b', name: '模型服务 B', models: [{ id: 'other-model', name: '其他模型' }] }] }, business_allowed: [defaultModel, alternateModel, { provider: 'provider-b', model: 'other-model' }], business_default: defaultModel }
 
-function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser } = {}) {
+function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser, storage = new Map() } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], copied = [], navigations = []
   let cursor = 0, effects = [], changed = false, tree, listener
   const react = { ...require('react'),
@@ -23,7 +23,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
     useEffect(effect, deps) { const at = cursor++; if (!dependencies[at] || deps.some((value, index) => !Object.is(value, dependencies[at][index]))) { dependencies[at] = deps; effects.push(() => { cleanups[at]?.(); cleanups[at] = effect() }) } },
   }
   const module = { exports: {} }
-  vm.runInNewContext(source, { module, exports: module.exports, URL, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
+  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback) => setTimeout(callback, 0), require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
   const props = {
     target,
     onNavigate(target) { navigations.push(target) },
@@ -31,8 +31,13 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
     rpc: { async call(_channel, endpoint, payload) {
       calls.push({ endpoint, payload })
       const result = await respond?.(endpoint, payload)
+      if (endpoint === 'instances/start-operation') {
+        if (result && (!result.ok || result.value?.state)) return result
+        return { ok: true, value: { operation_id: payload.operation_id, name: payload.name, operation: payload.operation,
+          state: 'responded', result: result?.value ?? { ...payload, ok: true } } }
+      }
       if (result !== undefined) return result
-      if (endpoint === 'instances/list') return { ok: true, value: { instances } }
+      if (endpoint === 'instances/list') return { ok: true, value: { instances, workspace_id: 'fixture-workspace' } }
       if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, sources: [
         { source_id: 'experiment:EXP-basic-001', experiment_id: 'EXP-basic-001', agent_id: 'basic-agent', selectable: true, reason: '已登记' },
         { source_id: 'experiment:EXP-other-002', experiment_id: 'EXP-other-002', agent_id: 'other-agent', selectable: true, reason: '已登记' },
@@ -46,7 +51,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
       if (endpoint === 'instances/preview' && payload.operation === 'reload') return { ok: true, value: { operation: payload.operation, name: payload.name,
         plan: { source_id: instances.find(item => item.name === payload.name)?.source_id, current_asset_digest: assetDigest, generation_digest: generationDigest }, model_policy_hash: previewHash } }
       if (endpoint === 'instances/preview') return { ok: true, value: { operation: payload.operation, name: payload.name, plan: { source_id: 'experiment:EXP-basic-001', port: payload.port ?? instances.find(item => item.name === payload.name)?.port ?? 3199, ...(payload.operation === 'create' ? { business_control: { source_digest: 'sha256:' + 'a'.repeat(64) } } : {}) }, ...(payload.operation === 'create' ? { access_mode: payload.access_mode, identity_mode: payload.identity_mode } : {}), ...(['create', 'start', 'restart'].includes(payload.operation) ? { model_selection: payload.model_selection ?? instances.find(item => item.name === payload.name)?.model_policy?.default ?? defaultModel, model_policy_hash: previewHash } : {}), ...(payload.operation === 'stop' ? { observed_state: instances.find(item => item.name === payload.name)?.state ?? 'running', observed_at: '2026-10-21T01:00:00.000Z' } : {}) } }
-      if (endpoint === 'instances/run') return { ok: true, value: { ...payload, ok: true } }
+      if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, ok: true } }
       throw new Error('unexpected operation')
     } },
   }
@@ -58,7 +63,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
   const buttons = name => nodes().filter(node => node.type === 'button' && text(node) === name)
   const tab = name => nodes().find(node => node.props?.role === 'tab' && text(node) === name)
   render()
-  return { render, settle, text, nodes, button, buttons, tab, calls, copied, navigations, setActive(value) { props.active = value; render() }, setTarget(next) { props.target = next; render() }, invalidate() { listener() } }
+  return { render, settle, text, nodes, button, buttons, tab, calls, copied, navigations, unmount() { cleanups.forEach(cleanup => cleanup?.()) }, setActive(value) { props.active = value; render() }, setTarget(next) { props.target = next; render() }, invalidate() { listener() } }
 }
 
 function deferred() {
@@ -77,19 +82,61 @@ function chooseAgent(ui, value) {
   ui.render()
 }
 
+test('创建受理响应丢失后只读找回原回执，不把网络变化视作创建失败', async () => {
+  const ui = page({ respond(endpoint, payload) {
+    if (endpoint === 'instances/start-operation') throw new Error('net::ERR_NETWORK_CHANGED')
+    if (endpoint === 'instances/operation') return { ok: true, value: { ...payload, state: 'responded', result: { name: payload.name, operation: payload.operation, ok: true } } }
+  } })
+  await ui.settle()
+  await ui.button('重启').props.onClick(); await ui.settle()
+  await ui.button('确认重启 1 项').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /成功 1 项.*失败 0 项.*结果未知 0 项/)
+  const writes = ui.calls.filter(item => item.endpoint === 'instances/start-operation')
+  const reads = ui.calls.filter(item => item.endpoint === 'instances/operation')
+  assert.equal(writes.length, 1)
+  assert.equal(reads.length, 1)
+  assert.equal(writes[0].payload.operation_id, reads[0].payload.operation_id)
+})
+
+test('创建期间刷新页面按工作区恢复原操作，只查询真实回执且不重复派发', async () => {
+  const storage = new Map(), waiting = deferred()
+  const ui = page({ storage, respond(endpoint, payload) {
+    if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, state: 'running' } }
+    if (endpoint === 'instances/operation') return waiting.promise
+  } })
+  await ui.settle()
+  await ui.button('重启').props.onClick(); await ui.settle()
+  const executing = ui.button('确认重启 1 项').props.onClick()
+  await ui.settle()
+  assert.match(ui.text(), /正在执行，等待回执/)
+  const submitted = ui.calls.find(item => item.endpoint === 'instances/start-operation').payload
+  ui.unmount()
+  const record = { operation_id: submitted.operation_id, name: submitted.name, operation: submitted.operation,
+    state: 'responded', result: { name: submitted.name, operation: submitted.operation, ok: true } }
+  const restored = page({ storage, respond(endpoint, payload) {
+    if (endpoint === 'instances/operation') { assert.equal(payload.operation_id, submitted.operation_id); return { ok: true, value: record } }
+  } })
+  await restored.settle()
+  assert.match(restored.text(), /成功 1 项.*结果未知 0 项/)
+  assert.equal(restored.calls.some(item => item.endpoint === 'instances/start-operation'), false)
+  assert.deepEqual(JSON.parse(storage.get('harness-instance-operations:fixture-workspace')), [])
+  waiting.resolve({ ok: true, value: record })
+  await executing
+})
+
 test('运行中 Web 与 SDK 实例均可一次确认删除，只派发删除而不额外派发停止', async () => {
   for (const profile of ['web', 'sdk']) {
     const instances = [{ name: 'running-delete', state: 'running', profile, source_id: 'experiment:EXP-basic-001' }]
     const ui = page({ instances, respond(endpoint) {
-      if (endpoint === 'instances/run') instances.splice(0)
+      if (endpoint === 'instances/start-operation') instances.splice(0)
     } })
     await ui.settle()
     await ui.button('删除').props.onClick(); await ui.settle()
     assert.match(ui.text(), /先停止实例，再移除容器与本实例管理登记/)
     assert.match(ui.text(), /进行中的业务请求可能终止/)
-    assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 0)
+    assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 0)
     await ui.button('确认删除 1 项').props.onClick(); await ui.settle()
-    const writes = ui.calls.filter(call => call.endpoint === 'instances/run')
+    const writes = ui.calls.filter(call => call.endpoint === 'instances/start-operation')
     assert.equal(writes.length, 1)
     assert.equal(writes[0].payload.operation, 'delete')
     assert.equal(writes[0].payload.name, 'running-delete')
@@ -124,7 +171,7 @@ test('单项重载只发送预览冻结的摘要并回读实际加载回执，�
     asset_status: { status: 'pending_reload', current_digest: assetDigest } }
   const loaded = { digest: assetDigest, container_id: 'new-container', started_at: '2026-11-04T00:00:00Z', loaded_at: '2026-11-04T00:00:01Z' }
   const ui = page({ instances: [instance], respond(endpoint, payload) {
-    if (endpoint === 'instances/run') {
+    if (endpoint === 'instances/start-operation') {
       instance.asset_status = { status: 'current', current_digest: assetDigest, loaded }
       return { ok: true, value: { ...payload, ok: true, requested_source_id: instance.source_id, value: { value: { asset_status: instance.asset_status } } } }
     }
@@ -134,8 +181,10 @@ test('单项重载只发送预览冻结的摘要并回读实际加载回执，�
   assert.match(ui.text(), /本次来源摘要.*本次运行代次摘要/)
   assert.match(ui.text(), /不会自动重试写请求/)
   await ui.button('确认重载 1 项').props.onClick(); await ui.settle()
-  const writes = () => ui.calls.filter(call => call.endpoint === 'instances/run')
-  assert.deepEqual(JSON.parse(JSON.stringify(writes()[0].payload)), { operation: 'reload', name: instance.name,
+  const writes = () => ui.calls.filter(call => call.endpoint === 'instances/start-operation')
+  const { operation_id, ...submitted } = writes()[0].payload
+  assert.match(operation_id, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(JSON.parse(JSON.stringify(submitted)), { operation: 'reload', name: instance.name,
     expected_source_id: instance.source_id, expected_asset_digest: assetDigest, expected_generation_digest: generationDigest, expected_model_policy_hash: previewHash })
   assert.match(ui.text(), /成功 1 项/)
   assert.doesNotMatch(ui.text(), /当前登记与本次操作预期不一致/)
@@ -149,7 +198,7 @@ test('批量重载保留预览失败和执行失败，停止实例不派发，�
     if (endpoint === 'instances/batch-preview') return { ok: true, value: { previews: payload.items.map(item => item.name === 'stopped'
       ? { ...item, ok: false, error: { message: '已停止的实例不能重载' } }
       : { ...item, ok: true, value: { ...item, plan: { source_id: instances[0].source_id, current_asset_digest: assetDigest, generation_digest: generationDigest }, model_policy_hash: previewHash } }) } }
-    if (endpoint === 'instances/run') {
+    if (endpoint === 'instances/start-operation') {
       if (payload.name === 'failed') return { ok: true, value: { ...payload, ok: false, error: { message: '来源已变化，请重新预览' } } }
       const instance = instances.find(item => item.name === payload.name)
       instance.asset_status = { status: 'current', loaded: { digest: assetDigest, container_id: 'new', started_at: 'now' } }
@@ -160,7 +209,7 @@ test('批量重载保留预览失败和执行失败，停止实例不派发，�
   ui.nodes().find(node => node.props?.['aria-label'] === '全选当前列表实例').props.onChange({ target: { checked: true } }); ui.render()
   await ui.button('重载').props.onClick(); await ui.settle()
   await ui.button('确认重载 2 项').props.onClick(); await ui.settle()
-  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/run').map(call => call.payload.name), ['failed', 'good'])
+  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/start-operation').map(call => call.payload.name), ['failed', 'good'])
   assert.match(ui.text(), /成功 1 项.*失败 1 项.*未派发 1 项/)
 })
 
@@ -169,16 +218,16 @@ test('批量重载加载结果未核验时暂停后续目标，刷新不会重�
   const ui = page({ instances, respond(endpoint, payload) {
     if (endpoint === 'instances/batch-preview') return { ok: true, value: { previews: payload.items.map(item => ({ ...item, ok: true,
       value: { ...item, plan: { source_id: instances[0].source_id, current_asset_digest: assetDigest, generation_digest: generationDigest }, model_policy_hash: previewHash } })) } }
-    if (endpoint === 'instances/run') return { ok: true, value: { ...payload, ok: false, status: 'unknown', error: { message: '执行状态需核对，请刷新实例回执' } } }
+    if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, ok: false, status: 'unknown', error: { message: '执行状态需核对，请刷新实例回执' } } }
   } })
   await ui.settle()
   ui.nodes().find(node => node.props?.['aria-label'] === '全选当前列表实例').props.onChange({ target: { checked: true } }); ui.render()
   await ui.button('重载').props.onClick(); await ui.settle()
   await ui.button('确认重载 2 项').props.onClick(); await ui.settle()
-  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/run').map(call => call.payload.name), ['unknown'])
+  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/start-operation').map(call => call.payload.name), ['unknown'])
   assert.match(ui.text(), /结果未知 1 项.*未派发 1 项/)
   ui.invalidate(); await ui.settle()
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
 test('重载预览目标不符或代次缺失不能确认，切换目标后迟到预览不会重开操作', async () => {
@@ -190,7 +239,7 @@ test('重载预览目标不符或代次缺失不能确认，切换目标后迟�
     await ui.settle(); await ui.button('重载').props.onClick(); await ui.settle()
     assert.match(ui.text(), /预览未核实目标、资产或运行代次/)
     assert.equal(ui.button('确认重载 1 项'), undefined)
-    assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+    assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
   }
   const late = deferred()
   const ui = page({ respond(endpoint) { if (endpoint === 'instances/preview') return late.promise } })
@@ -200,7 +249,7 @@ test('重载预览目标不符或代次缺失不能确认，切换目标后迟�
   late.resolve({ ok: true, value: { name: 'basic-instance', operation: 'reload', plan: { source_id: 'experiment:EXP-basic-001', current_asset_digest: assetDigest, generation_digest: generationDigest }, model_policy_hash: previewHash } })
   await preview; await ui.settle()
   assert.equal(ui.button('确认重载 1 项'), undefined)
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('SDK实例完成为正常状态，列表和详情提供SDK入口并省略Web与网站嵌入', async () => {
@@ -224,7 +273,7 @@ test('已完成SDK停止预览保留completed事实并原样提交，未知Docke
       if (endpoint === 'instances/list') return { ok: true, value: { instances: [{ ...sdk, state: stopped ? 'absent' : 'completed' }] } }
       if (endpoint === 'instances/detail') return { ok: true, value: { instance: { ...sdk, state: stopped ? 'absent' : 'completed' }, runs: [], session_scope: { preserved: true, note: '停止后保留 HOME 与会话。' } } }
       if (endpoint === 'instances/preview') return { ok: true, value: { name: sdk.name, operation: 'stop', source_id: sdk.source_id, observed_state: state, observed_at: '2026-10-31T00:00:00Z', retention: { home: '保留', sessions: '保留在 HOME' } } }
-      if (endpoint === 'instances/run') { stopped = true; return { ok: true, value: { ...payload, ok: true } } }
+      if (endpoint === 'instances/start-operation') { stopped = true; return { ok: true, value: { ...payload, ok: true } } }
     } })
     await ui.settle()
     ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '全选当前列表实例').props.onChange({ target: { checked: true } })
@@ -233,13 +282,13 @@ test('已完成SDK停止预览保留completed事实并原样提交，未知Docke
     if (state === 'completed') {
       assert.match(ui.text(), /本次预览状态.*执行完成/)
       await ui.button('确认停止').props.onClick(); await ui.settle()
-      const sent = ui.calls.filter(call => call.endpoint === 'instances/run')
+      const sent = ui.calls.filter(call => call.endpoint === 'instances/start-operation')
       assert.equal(sent.length, 1)
       assert.equal(sent[0].payload.expected_state, 'completed')
       assert.match(ui.text(), /无容器/)
     } else {
       assert.equal(ui.button('确认停止'), undefined)
-      assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+      assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
     }
   }
 })
@@ -319,7 +368,7 @@ test('实例状态分布按搜索与来源统计，状态筛选不改变分母�
   legendButton('异常').props.onClick(); ui.render()
   assert.equal(listed().length, 1)
   assert.match(listed()[0], /other-instance/)
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('实例分布首次读取未成功前不展示零结果，成功读取空列表后才展示空分布', async () => {
@@ -360,10 +409,10 @@ test('实例列表实时刷新保留待确认预览，确认后仅执行原目�
   ui.invalidate(); await ui.settle()
   assert.ok(ui.calls.filter(call => call.endpoint === 'instances/list').length > reads)
   assert.ok(ui.button('确认重启 1 项'), '实时列表更新不能无提示清空用户当前预览')
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
   await ui.button('确认重启 1 项').props.onClick(); await ui.settle()
-  const writes = ui.calls.filter(call => call.endpoint === 'instances/run')
-  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [{ endpoint: 'instances/run', payload: { operation: 'restart', name: 'basic-instance', model_selection: defaultModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3084 } }])
+  const writes = ui.calls.filter(call => call.endpoint === 'instances/start-operation')
+  assert.deepEqual(JSON.parse(JSON.stringify(writes, (key, value) => key === 'operation_id' ? undefined : value)), [{ endpoint: 'instances/start-operation', payload: { operation: 'restart', name: 'basic-instance', model_selection: defaultModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3084 } }])
   assert.match(ui.text(), /成功 1 项/)
 })
 
@@ -374,7 +423,7 @@ test('实时刷新后的显式取消仍关闭预览，不执行实例操作', as
   ui.invalidate(); await ui.settle()
   ui.button('取消').props.onClick(); ui.render()
   assert.equal(ui.button('确认重启 1 项'), undefined)
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('创建弹窗填写后只请求预览，返回修改与关闭均不创建实例', async () => {
@@ -399,11 +448,11 @@ test('创建弹窗填写后只请求预览，返回修改与关闭均不创建�
   assert.match(ui.text(), /确认创建业务实例.*来源版本.*EXP-basic-001.*验证范围.*3 项已选用例.*最近 Run：最近评测未通过.*内部 Runtime 端口.*127\.0\.0\.1:3088.*经统一网关路径/)
   assert.match(ui.text(), /现有 1 个运行中业务实例保持当前状态.*创建不代表业务验证通过/)
   assert.ok(ui.button('确认创建'))
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
   ui.button('返回修改').props.onClick(); ui.render()
   assert.equal(ui.button('确认创建'), undefined)
   assert.equal(input('实例名').props.value, 'new-instance')
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
   ui.nodes().find(node => node.type === 'button' && node.props['aria-label'] === '关闭创建实例').props.onClick(); ui.render()
   assert.equal(input('实例名'), undefined)
 })
@@ -424,7 +473,7 @@ test('单实例停止预览展示业务中断与数据保留影响，保持运�
   assert.ok(ui.button('确认停止'))
   ui.button('保持运行').props.onClick(); ui.render()
   assert.equal(ui.button('确认停止'), undefined)
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('来源深链预选精确版本，刷新目录不改写用户后来选择的版本', async () => {
@@ -519,7 +568,7 @@ test('创建自动端口从预览冻结到执行请求，失效预览不能执�
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.match(ui.text(), /内部 Runtime 端口.*3199/)
   await ui.button('确认创建').props.onClick(); await ui.settle()
-  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/run').payload)), {
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/start-operation').payload, (key, value) => key === 'operation_id' ? undefined : value)), {
     operation: 'create', name: 'new-auto', source: 'experiment:EXP-basic-001', business_control: true, access_mode: 'anonymous', identity_mode: 'development', model_selection: defaultModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3199, expected_source_digest: 'sha256:' + 'a'.repeat(64),
   })
 
@@ -534,12 +583,12 @@ test('创建自动端口从预览冻结到执行请求，失效预览不能执�
   await invalid.button('查看创建预览').props.onClick(); await invalid.settle()
   assert.match(invalid.text(), /预览缺少有效端口/)
   assert.equal(invalid.button('确认创建'), undefined)
-  assert.equal(invalid.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(invalid.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('资产预检失败显示准确恢复动作并保留创建表单，不自动重放', async () => {
   const ui = page({ respond(endpoint, payload) {
-    if (endpoint === 'instances/run') return { ok: true, value: { name: payload.name, operation: 'create', ok: false,
+    if (endpoint === 'instances/start-operation') return { ok: true, value: { name: payload.name, operation: 'create', ok: false,
       error: { code: 'candidate_assets_invalid', message: 'Candidate 装载资产不完整或不安全', details: {
         stage: 'candidate-assets', path: 'dsh/workspace/.env', reason: '文件缺失', next_action: '修复来源 Candidate 后重新预览；不会自动重试创建实例',
       } } } }
@@ -559,7 +608,7 @@ test('资产预检失败显示准确恢复动作并保留创建表单，不自�
   assert.equal(ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '实例名').props.value, 'invalid-assets')
   assert.equal(ui.nodes().find(node => node.props.role === 'combobox' && node.props['aria-label'] === '选择来源版本').props.value, 'experiment:EXP-basic-001')
   ui.invalidate(); await ui.settle()
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
 test('受控实例创建预览、列表、详情和回执显示网关深链与无需登录语义', async () => {
@@ -574,7 +623,7 @@ test('受控实例创建预览、列表、详情和回执显示网关深链与�
       model_policy_hash: previewHash, plan: { source_id: payload.source, port: payload.port ?? 3199,
         business_control: { source_digest: 'sha256:' + 'a'.repeat(64) } },
     } }
-    if (endpoint === 'instances/run' && payload.operation === 'create') {
+    if (endpoint === 'instances/start-operation' && payload.operation === 'create') {
       rows.push({ ...rows[0], name: payload.name, port: payload.port,
         access_url: `http://business.example:53105/agents/basic-agent/instances/${payload.name}/` })
       return { ok: true, value: { name: payload.name, operation: 'create', ok: true, value: { value: { port: payload.port } } } }
@@ -605,7 +654,7 @@ test('创建回执到达后等待登记回读，并展示实际登记来源而�
   const readback = deferred()
   let holdReadback = false
   const ui = page({ instances, respond(endpoint, payload) {
-    if (endpoint === 'instances/run') {
+    if (endpoint === 'instances/start-operation') {
       instances.push({ name: payload.name, agent_id: 'basic-agent', state: 'running', source_id: payload.source, port: payload.port })
       return { ok: true, value: { name: payload.name, operation: payload.operation, ok: true, requested_source_id: payload.source } }
     }
@@ -620,19 +669,19 @@ test('创建回执到达后等待登记回读，并展示实际登记来源而�
   holdReadback = true
   const execution = ui.button('确认创建').props.onClick()
   await ui.settle()
-  assert.match(ui.text(), /操作回执：成功 1 项.*操作回执已收到，正在读取实例登记|操作回执已收到，正在读取实例登记.*操作回执：成功 1 项/)
+  assert.match(ui.text(), /操作回执：成功 1 项.*正在查询操作回执与实例登记|正在查询操作回执与实例登记.*操作回执：成功 1 项/)
   assert.match(ui.text(), /当前登记来源：正在核对/)
   assert.doesNotMatch(ui.text(), /正在读取操作预览|尚未观察到/)
   assert.equal(ui.buttons('关闭')[0].props.disabled, false, '执行回执已收到时可关闭弹窗并等待只读回查')
   assert.equal(ui.buttons('新建实例')[0].props.disabled, true, '回查未结束时不开始另一次创建')
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
   readback.resolve({ ok: true, value: { instances: instances.map(item => item.name === 'readback-instance' ? { ...item, source_id: 'experiment:EXP-other-002' } : item) } })
   await execution; await ui.settle()
   assert.match(ui.text(), /提交来源：experiment:EXP-basic-001；当前登记来源（核对于 .*）：experiment:EXP-other-002/)
   assert.match(ui.text(), /当前登记与本次操作预期不一致/)
   assert.ok(ui.button('重新读取实例登记'))
   assert.equal(ui.buttons('关闭')[0].props.disabled, false)
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
 test('创建回执成功但登记读取失败时保持未知，手动重读只读取不重放创建', async () => {
@@ -640,7 +689,7 @@ test('创建回执成功但登记读取失败时保持未知，手动重读只�
   let failReadback = true
   let created = false
   const ui = page({ instances, respond(endpoint, payload) {
-    if (endpoint === 'instances/run') {
+    if (endpoint === 'instances/start-operation') {
       created = true
       instances.push({ name: payload.name, agent_id: 'basic-agent', state: 'running', source_id: payload.source, port: payload.port })
       return { ok: true, value: { name: payload.name, operation: payload.operation, ok: true, requested_source_id: payload.source } }
@@ -663,7 +712,7 @@ test('创建回执成功但登记读取失败时保持未知，手动重读只�
   assert.match(ui.text(), /当前登记来源（核对于 .*）：experiment:EXP-basic-001/)
   assert.doesNotMatch(ui.text(), /操作回执已成功，但当前实例登记未知/)
   assert.equal(ui.button('重新读取实例登记'), undefined)
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
 test('执行回读被实时列表刷新覆盖时仍使用本次回读结果核对登记', async () => {
@@ -671,7 +720,7 @@ test('执行回读被实时列表刷新覆盖时仍使用本次回读结果核�
   const delayedReadback = deferred()
   let submitted = false, held = false
   const ui = page({ instances, respond(endpoint, payload) {
-    if (endpoint === 'instances/run') {
+    if (endpoint === 'instances/start-operation') {
       submitted = true
       instances.push({ name: payload.name, agent_id: 'basic-agent', state: 'running', source_id: payload.source, port: payload.port })
       return { ok: true, value: { name: payload.name, operation: payload.operation, ok: true, requested_source_id: payload.source } }
@@ -693,13 +742,13 @@ test('执行回读被实时列表刷新覆盖时仍使用本次回读结果核�
   assert.match(ui.text(), /当前登记来源（核对于 .*）：experiment:EXP-basic-001；登记状态：运行中/)
   assert.doesNotMatch(ui.text(), /当前登记来源（核对于 .*）：experiment:EXP-other-002/)
   assert.doesNotMatch(ui.text(), /当前实例登记未知/)
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
 test('停止成功后回读登记状态、来源和时间，仍仅执行一次停止', async () => {
   const instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084 }]
   const ui = page({ instances, respond(endpoint, payload) {
-    if (endpoint === 'instances/run') {
+    if (endpoint === 'instances/start-operation') {
       instances[0] = { ...instances[0], state: 'absent' }
       return { ok: true, value: { name: payload.name, operation: payload.operation, ok: true } }
     }
@@ -709,7 +758,7 @@ test('停止成功后回读登记状态、来源和时间，仍仅执行一次�
   await ui.button('确认停止').props.onClick(); await ui.settle()
   assert.match(ui.text(), /当前登记状态（核对于 .*）：无容器；登记来源：experiment:EXP-basic-001/)
   assert.doesNotMatch(ui.text(), /当前登记与本次操作预期不一致/)
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 1)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
 test('统一业务默认用于新实例预选，切换来源智能体仍共享可用范围', async () => {
@@ -790,7 +839,7 @@ test('实例详情更改默认模型需预览重启或启动，回执冻结所�
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/preview').payload)), { operation: 'restart', name: 'basic-instance', model_selection: alternateModel })
   assert.match(ui.text(), /默认模型.*模型服务 A · 变体模型/)
   await ui.button('确认重启 1 项').props.onClick(); await ui.settle()
-  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/run').payload)), { operation: 'restart', name: 'basic-instance', model_selection: alternateModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3084 })
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/start-operation').payload, (key, value) => key === 'operation_id' ? undefined : value)), { operation: 'restart', name: 'basic-instance', model_selection: alternateModel, expected_model_policy_hash: previewHash, expected_source_id: 'experiment:EXP-basic-001', port: 3084 })
   assert.match(ui.text(), /尚未从实例登记核对到所选默认模型/)
   assert.match(ui.text(), /已有 Session 的模型不会在此处自动切换|当前 Session 的实际模型需单独核对/)
 
@@ -806,7 +855,7 @@ test('实例详情更改默认模型需预览重启或启动，回执冻结所�
 test('实例重启后回读到新登记默认模型才结束模型编辑', async () => {
   const instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }]
   const ui = page({ instances, respond(endpoint, payload) {
-    if (endpoint === 'instances/run') instances[0] = { ...instances[0], model_policy: { default: payload.model_selection } }
+    if (endpoint === 'instances/start-operation') instances[0] = { ...instances[0], model_policy: { default: payload.model_selection } }
   } })
   await ui.settle()
   await ui.button('详情').props.onClick(); await ui.settle()
@@ -837,7 +886,7 @@ test('模型目录读取失败或预览缺少模型摘要时不派发实例操�
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.match(ui.text(), /预览未确认所选模型及配置摘要/)
   assert.equal(ui.button('确认创建'), undefined)
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('失效来源保持原值并显示字段错误，无可用版本时不能直接创建', async () => {
@@ -858,8 +907,8 @@ test('批量预览失败不阻止其它目标；执行回执区分成功、失�
     if (endpoint === 'instances/batch-preview') return { ok: true, value: { previews: payload.items.map(item => item.name === 'two'
       ? { name: item.name, operation: item.operation, ok: false, error: { message: '来源不可用' } }
       : { name: item.name, operation: item.operation, ok: true, value: { name: item.name, operation: item.operation, source_id: 'experiment:EXP-basic-001', observed_state: 'running', observed_at: '2026-10-21T01:00:00.000Z', retention: { home: '保留', sessions: '保留', source: '保留', runs: '保留', registration: '保留' } } }) } }
-    if (endpoint === 'instances/run' && payload.name === 'three') return { ok: true, value: { name: payload.name, operation: payload.operation, ok: false, error: { message: '停止失败' } } }
-    if (endpoint === 'instances/run' && payload.name === 'four') throw new Error('连接断开')
+    if (endpoint === 'instances/start-operation' && payload.name === 'three') return { ok: true, value: { name: payload.name, operation: payload.operation, ok: false, error: { message: '停止失败' } } }
+    if (endpoint === 'instances/start-operation' && payload.name === 'four') throw new Error('连接断开')
   } })
   await ui.settle()
   ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '全选当前列表实例').props.onChange({ target: { checked: true } }); ui.render()
@@ -869,7 +918,7 @@ test('批量预览失败不阻止其它目标；执行回执区分成功、失�
   assert.ok(ui.button('确认停止 4 项'))
   await ui.button('确认停止 4 项').props.onClick(); await ui.settle()
   assert.match(ui.text(), /成功 1 项，失败 1 项，结果未知 1 项，未派发 2 项/)
-  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/run').map(call => call.payload.name), ['one', 'three', 'four'])
+  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/start-operation').map(call => call.payload.name), ['one', 'three', 'four'])
   ui.button('关闭').props.onClick(); ui.render()
   for (const [index, name, outcome] of [[0, 'one', '成功'], [1, 'two', '未派发'], [2, 'three', '失败'], [3, 'four', '结果未知'], [4, 'five', '未派发']]) {
     if (index > 0) { ui.button('返回实例列表').props.onClick(); ui.render() }
@@ -884,7 +933,7 @@ test('批量预览失败不阻止其它目标；执行回执区分成功、失�
 
 test('操作回执仅在本页会话可回看，目标不符的成功响应按未知结果呈现', async () => {
   const ui = page({ respond(endpoint, payload) {
-    if (endpoint === 'instances/run') return { ok: true, value: { name: 'another-instance', operation: payload.operation, ok: true } }
+    if (endpoint === 'instances/start-operation') return { ok: true, value: { name: 'another-instance', operation: payload.operation, ok: true } }
   } })
   await ui.settle()
   await ui.button('重启').props.onClick(); await ui.settle()
@@ -1062,7 +1111,7 @@ test('网关不可用时保留新建输入并禁止预览，刷新恢复后仍�
   await ui.settle()
   assert.match(ui.text(), /业务网关未启用或配置不完整/)
   assert.equal(ui.buttons('查看创建预览')[0].props.disabled, true)
-  assert.equal(ui.calls.some(call => ['instances/preview', 'instances/run'].includes(call.endpoint)), false)
+  assert.equal(ui.calls.some(call => ['instances/preview', 'instances/start-operation'].includes(call.endpoint)), false)
   available = true
   await ui.button('重新检查网关').props.onClick(); await ui.settle()
   assert.equal(input().props.value, 'preserved-name')
@@ -1082,7 +1131,7 @@ test('创建预览缺少网关来源摘要时不能确认执行', async () => {
   await ui.settle(); await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.match(ui.text(), /预览缺少受控实例来源摘要/)
   assert.equal(ui.button('确认创建'), undefined)
-  assert.equal(ui.calls.some(call => call.endpoint === 'instances/run'), false)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
 test('来源选择自动建议可用实例名并带入登记版本，手工名称跨对象切换保留', async () => {
@@ -1228,10 +1277,10 @@ test('可见托管实例页每30秒只读检查、focus与恢复可见立即检�
   assert.equal(timers.size, 0); assert.equal(events.size, 0); assert.equal(count(), before)
   ui.setActive(true); await ui.settle(); assert.equal(count(), before + 1)
   before = count(); ui.invalidate(); await ui.settle(); assert.equal(count(), before + 1, '保留事件刷新')
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 0)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 0)
 })
 
-test('标准 Runtime 镜像只从实例页标题入口读取，并在弹窗过滤无关镜像', async () => {
+test('标准 Runtime 镜像按 immutable ID 选择并展示已验证的历史标准版本', async () => {
   const expectedTag = 'hep_standard_image:locked-amd64'
   const ui = page({ respond(endpoint, payload) {
     if (endpoint === 'instances/runtime-images/list') return { ok: true, value: {
@@ -1239,6 +1288,7 @@ test('标准 Runtime 镜像只从实例页标题入口读取，并在弹窗过�
       selected: null,
       items: [
         { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [], tags: [expectedTag] },
+        { id: 'sha256:previous-standard', tag: 'hep_standard_image:previous-amd64', arch: 'amd64', fingerprint: 'sha256:previous', standard: true, warnings: [], source: { kind: 'build-evidence' } },
         { id: 'sha256:unrelated', tag: 'postgres:latest', arch: 'amd64', fingerprint: 'sha256:other', standard: false, warnings: ['镜像标签不符'], tags: ['postgres:latest'] },
       ],
     } }
@@ -1256,8 +1306,25 @@ test('标准 Runtime 镜像只从实例页标题入口读取，并在弹窗过�
   assert.equal(ui.button('切换实例镜像'), undefined)
   await ui.button('设为默认').props.onClick(); await ui.settle()
   const selected = ui.calls.find(call => call.endpoint === 'instances/runtime-images/select')
-  assert.deepEqual(JSON.parse(JSON.stringify(selected?.payload)), { image: expectedTag })
+  assert.deepEqual(JSON.parse(JSON.stringify(selected?.payload)), { image: 'sha256:standard' })
+  assert.match(ui.text(), /hep_standard_image:previous-amd64/)
   const close = ui.nodes().find(node => node.type === 'button' && node.props?.['aria-label'] === '关闭标准 Runtime 镜像选择')
   await close.props.onClick(); ui.render()
   assert.doesNotMatch(ui.text(), /postgres:latest/)
+})
+
+test('无tag标准Runtime镜像展示Image ID且可真正设为默认', async () => {
+  const image = { id: 'sha256:untagged-standard', arch: 'amd64', fingerprint: 'sha256:verified', standard: true, warnings: [], source: { kind: 'build-evidence' } }
+  const ui = page({ respond(endpoint) {
+    if (endpoint === 'instances/runtime-images/list') return { ok: true, value: { expected: { tag: 'expected:tag' }, selected: null, items: [image] } }
+    if (endpoint === 'instances/runtime-images/select') return { ok: true, value: { selected: image } }
+  } })
+  await ui.settle()
+  await ui.button('标准 Runtime 镜像').props.onClick({ currentTarget: { focus() {} } }); await ui.settle()
+  assert.match(ui.text(), /sha256:untagged-standard/)
+  await ui.button('设为默认').props.onClick(); await ui.settle()
+  const request = ui.calls.find(call => call.endpoint === 'instances/runtime-images/select')
+  assert.deepEqual(JSON.parse(JSON.stringify(request.payload)), { image: image.id })
+  assert.match(ui.text(), /已将 sha256:untagged-standard 设为默认镜像/)
+  assert.equal(ui.buttons('当前默认')[0]?.props.disabled, true)
 })

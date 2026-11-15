@@ -7,7 +7,6 @@ import { instanceStateRoot, programRoot, workspaceConfigPath } from '../workspac
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateBusinessGateway } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
-import { isUnrestrictedBusinessAccess } from './contracts.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
 
@@ -24,9 +23,12 @@ export async function businessAccess(assetRoot: string, validate = true): Promis
 
 function assertMatchingRegistration(instances: Record<string, unknown>[], input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, previousSourceDigest?: string): void {
   const existing = instances.find(row => row.instanceId === input.instanceId)
-  if (existing && (existing.agentId !== input.agentId || existing.sourceId && existing.sourceId !== input.sourceId
+  const previousMatches = Boolean(previousSourceDigest && existing?.sourceDigest === previousSourceDigest)
+  const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => typeof source === 'string'
+    && /^business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?$/.exec(source)?.[1] === input.agentId)
+  if (existing && (existing.agentId !== input.agentId || existing.sourceId && existing.sourceId !== input.sourceId && !(previousMatches && sameAgentVersion)
     || existing.sourceDigest && existing.sourceDigest !== input.sourceDigest
-      && !(isUnrestrictedBusinessAccess(existing) && previousSourceDigest && existing.sourceDigest === previousSourceDigest)
+      && !previousMatches
     || input.accessMode && (existing.accessMode ?? 'authenticated') !== input.accessMode
     || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖')
 }

@@ -2,22 +2,13 @@
 set -euo pipefail
 
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
+source "$task_repo_dir/platform/tool-env.sh"
 task_mode="verification"
-task_source_id="EXP-security-operations-expert-001"
+task_source_id="business:security-operations-expert"
 task_frozen_root=""
-if [[ -n "${HEP_NODE:-${HARNESS_NODE:-}}" ]]; then
-  task_node="${HEP_NODE:-$HARNESS_NODE}"
-  [[ -x "$task_node" ]] || { printf 'HEP_NODE/HARNESS_NODE 指向的 Node.js 不可执行：%s\n' "$task_node" >&2; exit 2; }
-else task_node="$(command -v node || true)"; fi
-if [[ -n "${HEP_PYTHON:-${HARNESS_PYTHON:-}}" ]]; then
-  task_python="${HEP_PYTHON:-$HARNESS_PYTHON}"
-  [[ -x "$task_python" ]] || { printf 'HEP_PYTHON/HARNESS_PYTHON 指向的 Python 不可执行：%s\n' "$task_python" >&2; exit 2; }
-else task_python="$(command -v python3.10 || command -v python3 || true)"; fi
-export HEP_NODE="$task_node" HARNESS_NODE="$task_node" HEP_PYTHON="$task_python" HARNESS_PYTHON="$task_python" HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
-[ -n "$task_node" ] || { printf '验证缺少已生效的 Node.js。\n' >&2; exit 2; }
-[ -n "$task_python" ] || { printf '验证缺少已生效的 Python。\n' >&2; exit 2; }
-"$task_node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' || { printf '验证需要 Node.js 24.9 或更新版本：%s\n' "$task_node" >&2; exit 2; }
-"$task_python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || { printf '验证需要 Python 3.10 或更新版本：%s\n' "$task_python" >&2; exit 2; }
+task_node="$HEP_NODE"
+task_python="$HEP_PYTHON"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

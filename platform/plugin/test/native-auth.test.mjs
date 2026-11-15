@@ -11,20 +11,27 @@ import * as WebApp from '@deepseek-ai/dsh-web-app'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
+import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import * as plugin from '../lib/index.js'
+
+const { WorkingDirectoryService } = await runtimeModule('@deepseek-ai/dsh-working-directory')
 
 test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie 被拒绝且退出可撤销会话', async t => {
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'harness-native-auth-'))
   const previous = process.env.HARNESS_ASSET_ROOT
+  const previousBusiness = process.env.HARNESS_BUSINESS_AGENTS_ROOT
   process.env.HARNESS_ASSET_ROOT = assetRoot
+  process.env.HARNESS_BUSINESS_AGENTS_ROOT = join(assetRoot, 'business-agents')
   t.after(async () => {
     await root.fiber.dispose()
     rmSync(assetRoot, { recursive: true, force: true })
     if (previous === undefined) delete process.env.HARNESS_ASSET_ROOT
     else process.env.HARNESS_ASSET_ROOT = previous
+    if (previousBusiness === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previousBusiness
   })
-  mkdirSync(join(assetRoot, 'agents/auth-agent'), { recursive: true })
+  mkdirSync(join(assetRoot, 'business-agents/agents/auth-agent'), { recursive: true })
   mkdirSync(join(assetRoot, '.local/credentials'), { recursive: true })
   mkdirSync(join(assetRoot, 'config'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-auth-test' }))
@@ -55,8 +62,9 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     new SessionProjectionRegistry(ctx)
     new SystemPrompt(ctx, {})
     const workspace = { id: 'auth-workspace', sessionIds: [] }
-    ctx.provide('workspaceRegistry', { async create(path) { assert.equal(path, assetRoot); return workspace }, list: () => [workspace] })
-    ctx.provide('workspaceController', {})
+    ctx.provide('workspaceRegistry', { async create(path) { assert.equal(path, assetRoot); return workspace }, list: () => [workspace],
+      async delete() { assert.fail('认证测试不删除工作区') } })
+    ctx.provide('workspaceController', { async delete() { assert.fail('认证测试不删除工作区') } })
     ctx.provide('sessionController', { async create() { assert.fail('认证测试不创建会话') } })
     ctx.provide('sessionQuery', { async readSession() { assert.fail('认证测试不读取 Session 历史') } })
     ctx.provide('sessionPersistence', {})
@@ -72,14 +80,14 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     ctx.provide('skills', { async get() { return undefined } })
     ctx.provide('attachments', { fileHostPath: () => undefined, async *readFileStream() { assert.fail('认证测试不读取附件') } })
     new LocalFileSystem(ctx, { cwd: assetRoot, diffBasisMaxBytes: 1024 * 1024 })
+    new WorkingDirectoryService(ctx, { defaultDirectory: assetRoot })
   } })
   const origin = `http://127.0.0.1:${root.webServer.port}`
   const base = origin + '/hep'
   const runId = 'run-11111111-1111-4111-8111-111111111111'
-  const run = join(assetRoot, 'evolution/experiments/EXP-auth-agent-001/runs', runId)
+  const run = join(assetRoot, 'evolution/runs', runId)
   mkdirSync(run, { recursive: true })
-  writeFileSync(join(assetRoot, 'evolution/experiments/EXP-auth-agent-001/change.yaml'), 'agent_id: auth-agent\nexperiment_id: EXP-auth-agent-001\n')
-  writeFileSync(join(run, 'run.yaml'), `run_id: ${runId}\nstatus: completed\n`)
+  writeFileSync(join(run, 'run.yaml'), `run_id: ${runId}\nagent_id: auth-agent\nsource_id: business:auth-agent\nexperiment_id: business:auth-agent\nstatus: completed\n`)
   writeFileSync(join(run, 'report.md'), '# 认证报告\n\n前缀路径下载验证。\n')
   const downloadPath = `/api/harness-platform/runs/download?run_id=${runId}&kind=report`
   // 在新认证安装前取得旧原生会话，证明迁移不会继续接受它。

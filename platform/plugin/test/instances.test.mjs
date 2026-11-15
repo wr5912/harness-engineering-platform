@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,17 @@ function fixture() {
   process.env.HARNESS_PROGRAM_ROOT = root
   const state = join(root, 'state')
   const adapter = join(root, 'runtime/adapters/dsh-container')
+  const business = join(root, 'business-agents'), candidate = join(business, 'agents/real-agent')
+  const priorBusinessRoot = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
+  const git = args => {
+    const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=验收', '-c', 'user.email=audit@example.test', ...args], { cwd: business, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
   mkdirSync(join(root, 'config'), { recursive: true })
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [] }))
+  writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: 'business-agents' }] }))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
     host: '127.0.0.1', port: 53105, publicOrigin: 'http://business.example:53105',
     sharedSecretFile: '.local/credentials/business-shared.key', instances: [],
@@ -36,24 +47,26 @@ function fixture() {
   mkdirSync(adapter, { recursive: true })
   mkdirSync(join(state, 'dsh-dev/running-one'), { recursive: true })
   mkdirSync(join(state, 'dsh-dev/unknown-one'), { recursive: true })
-  mkdirSync(join(root, 'evolution/experiments/EXP-real-agent-001/runs/run-00000000-0000-4000-8000-000000000000'), { recursive: true })
-  const expRoot = join(root, 'evolution/experiments/EXP-real-agent-001')
-  writeFileSync(join(expRoot, 'change.yaml'), 'experiment_id: EXP-real-agent-001\nagent_id: real-agent\n')
-  mkdirSync(join(expRoot, 'candidate'), { recursive: true })
-  writeFileSync(join(expRoot, 'candidate/harness.yaml'), 'loadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: real-agent\n  profile_patch: dsh/managed/real.patch.yml\n')
-  writeFileSync(join(adapter, 'sources.json'), JSON.stringify({
-    schema_version: '1.1',
-    sources: { 'EXP-real-agent-001': { agent_id: 'real-agent' } },
-  }))
+  for (const path of ['dsh/workspace', 'dsh/presets/real-agent', 'dsh/managed']) mkdirSync(join(candidate, path), { recursive: true })
+  writeFileSync(join(business, 'manifest.yaml'), 'agents:\n  - agent_id: real-agent\n    path: agents/real-agent\n    status: active\n')
+  writeFileSync(join(candidate, 'harness.yaml'), 'agent:\n  id: real-agent\ncredential_environment_keys: []\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: real-agent\n  profile_patch: dsh/managed/real.patch.yml\n')
+  writeFileSync(join(candidate, 'dsh/presets/real-agent/agent.cordis.yml'), '[]\n')
+  writeFileSync(join(candidate, 'dsh/managed/real.patch.yml'), '[]\n')
+  writeFileSync(join(candidate, 'evaluation.md'), '# 业务验收\n')
+  git(['init', '-q']); git(['add', '.']); git(['commit', '-qm', '初始化业务来源'])
   writeFileSync(join(state, 'dsh-dev/running-one/instance.json'), JSON.stringify({
     name: 'running-one',
-    source_id: 'experiment:EXP-real-agent-001',
+    source_id: 'business:real-agent',
+    asset_root: root,
+    workspace_id: 'workspace-fixture',
     image_tag: 'dsh:locked',
     port: 3181,
   }))
   writeFileSync(join(state, 'dsh-dev/unknown-one/instance.json'), JSON.stringify({
     name: 'unknown-one',
-    source_id: 'experiment:EXP-real-agent-001',
+    source_id: 'business:real-agent',
+    asset_root: root,
+    workspace_id: 'workspace-fixture',
     image_tag: 'dsh:locked',
     port: 3182,
   }))
@@ -68,12 +81,12 @@ if (args[0] === 'ps') {
   const newBusinessFile = require('node:path').join(stateRoot, 'new-business', 'instance.json')
   const newManifest = require('node:fs').existsSync(newBusinessFile) ? JSON.parse(require('node:fs').readFileSync(newBusinessFile)) : null
   const newBusiness = require('node:fs').existsSync(newBusinessFile)
-    ? [{name:'new-business', state:require('node:fs').existsSync(require('node:path').join(__dirname,'startup-failed'))?'absent':'running', source_id:'experiment:EXP-real-agent-001', agent_id:'real-agent', port:3199, business_gateway:true,access_mode:newManifest.business_control.access_mode,identity_mode:newManifest.business_control.identity_mode}]
+    ? [{name:'new-business', state:require('node:fs').existsSync(require('node:path').join(__dirname,'startup-failed'))?'absent':'running', source_id:'business:real-agent', agent_id:'real-agent', port:3199, business_gateway:true,access_mode:newManifest.business_control.access_mode,identity_mode:newManifest.business_control.identity_mode}]
     : []
   out({schema_version:'1.0', instances:[
-    {name:'running-one', state:observedStates['running-one']??'running', source_id:'experiment:EXP-real-agent-001', source_kind:'experiment', image_tag:'dsh:locked', agent_id:'real-agent', port:3181, home_volume:'home-running', home_preserved:true, container_name:'running-one', observed_at:'2026-10-13T00:00:00.000Z', mounts:{workspace:'/x'}, mount_modes:{workspace:'ro'}},
-    {name:'unknown-one', state:'unknown', source_id:'experiment:EXP-real-agent-001', image_tag:'dsh:locked', agent_id:'real-agent', port:3182, home_volume:null, home_preserved:null, container_name:'unknown-one', observed_at:'2026-10-13T00:00:00.000Z'},
-    {name:'absent-one', state:'absent', source_id:'experiment:EXP-real-agent-001', home_volume:'home-absent', home_preserved:true},
+    {name:'running-one', state:observedStates['running-one']??'running', source_id:'business:real-agent', source_kind:'business', image_tag:'dsh:locked', agent_id:'real-agent', port:3181, home_volume:'home-running', home_preserved:true, container_name:'running-one', observed_at:'2026-10-13T00:00:00.000Z', mounts:{workspace:'/x'}, mount_modes:{workspace:'ro'}},
+    {name:'unknown-one', state:'unknown', source_id:'business:real-agent', image_tag:'dsh:locked', agent_id:'real-agent', port:3182, home_volume:null, home_preserved:null, container_name:'unknown-one', observed_at:'2026-10-13T00:00:00.000Z'},
+    {name:'absent-one', state:'absent', source_id:'business:real-agent', home_volume:'home-absent', home_preserved:true},
     ...newBusiness
   ]})
 } else if (args[0] === 'reload') {
@@ -82,7 +95,7 @@ if (args[0] === 'ps') {
   if (fs.existsSync(states) && JSON.parse(fs.readFileSync(states))[name] === 'stopped') {
     process.stderr.write('已停止的实例不能重载'); process.exit(1)
   }
-  const source_id = 'experiment:EXP-real-agent-001'
+  const source_id = 'business:real-agent'
   const asset = 'sha256:' + (fs.existsSync(path.join(__dirname, 'next-source-digest')) ? 'c' : 'a').repeat(64)
   const generation = 'sha256:' + (fs.existsSync(path.join(__dirname, 'next-generation')) ? 'd' : 'b').repeat(64)
   if (args.includes('--dry-run')) out({name, source_id, current_asset_digest:asset, generation_digest:generation, port:3181})
@@ -91,7 +104,7 @@ if (args[0] === 'ps') {
       process.stderr.write('资产来源或运行代次已变化，请重新预览'); process.exit(1)
     }
     if (name === 'fail-one') { process.stderr.write('实际加载尚未核验'); process.exit(1) }
-    out({name, asset_status:{status:fs.existsSync(path.join(__dirname, 'bad-load-receipt'))?'unknown':'current', current_digest:asset,
+    out({name, asset_status:{status:fs.existsSync(path.join(__dirname, 'bad-load-receipt'))?'unknown':fs.existsSync(path.join(__dirname, 'source-changed-after-load'))?'pending_reload':'current', current_digest:fs.existsSync(path.join(__dirname, 'source-changed-after-load'))?'sha256:'+'e'.repeat(64):asset,
       loaded:{digest:asset, verification:'runtime-observer', container_id:'container-current', started_at:'new-process', loaded_at:'2026-11-04T00:00:00Z'}}})
   }
 } else if (args[0] === 'up') {
@@ -125,7 +138,7 @@ if (args[0] === 'ps') {
       require('node:fs').rmSync(failed,{force:true})
     }
     process.stdout.write(JSON.stringify({warning:'first'}) + '\\n' + JSON.stringify({name, dsh_running:true, token:'receipt-secret'}) + '\\n'); process.stderr.write(JSON.stringify({hint:'not a receipt'}) + '\\n') }
-} else if (args[0] === 'down') {
+} else if (args[0] === 'stop') {
   const name = args[1]
   if (name === 'fail-one') { process.stderr.write('stop failed token=secret-token\\n'); process.exit(1) }
   out({name, stopped:true, home_preserved:true})
@@ -170,8 +183,78 @@ if __name__ == '__main__':
     os.execv(node, [node, script, *sys.argv[1:]])
 `)
   chmodSync(join(adapter, 'dsh-dev'), 0o755)
-  return { root, state, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, state, business, candidate, git, cleanup: () => {
+    if (priorBusinessRoot === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    else process.env.HARNESS_BUSINESS_AGENTS_ROOT = priorBusinessRoot
+    rmSync(root, { recursive: true, force: true })
+  } }
 }
+
+test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler 查询且并发去重', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture()
+  t.after(() => { fx.cleanup(); cleanup() })
+  const adapter = join(fx.root, 'runtime/adapters/dsh-container')
+  writeFileSync(join(adapter, 'delay-delete'), 'delay')
+  const handler = module.createInstancesHandler(fx.root), other = module.createInstancesHandler(fx.root)
+  const signal = new AbortController(), request = { operation_id: randomUUID(), operation: 'delete', name: 'operation-target' }
+  const [first, second] = await Promise.all([
+    handler('start-operation', request, signal.signal), other('start-operation', request, new AbortController().signal),
+  ])
+  assert.equal(first.ok, true)
+  assert.equal(first.value.state, 'running')
+  assert.equal(second.value.operation_id, first.value.operation_id)
+  signal.abort()
+  let queried
+  for (let index = 0; index < 80; index++) {
+    queried = await other('operation', request, new AbortController().signal)
+    if (queried.value?.state !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(queried.ok, true)
+  assert.equal(queried.value.state, 'responded')
+  assert.equal(queried.value.result.ok, true)
+  assert.equal(queried.value.result.name, request.name)
+  const calls = readFileSync(join(adapter, 'dsh-dev.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(calls.filter(args => args[0] === 'delete').length, 1)
+  assert.equal((await other('start-operation', request, new AbortController().signal)).value.state, 'responded')
+  const conflict = await other('start-operation', { ...request, name: 'another-target' }, new AbortController().signal)
+  assert.equal(conflict.error.code, 'operation_conflict')
+})
+
+test('生命周期回执区分未受理、真实失败和查询目标不符，敏感输出不落盘', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture()
+  t.after(() => { fx.cleanup(); cleanup() })
+  const handler = module.createInstancesHandler(fx.root), request = { operation_id: randomUUID(), operation: 'delete', name: 'fail-one' }
+  assert.equal((await handler('operation', request, new AbortController().signal)).error.code, 'not_found')
+  assert.equal((await handler('start-operation', request, new AbortController().signal)).ok, true)
+  let queried
+  for (let index = 0; index < 80; index++) {
+    queried = await handler('operation', request, new AbortController().signal)
+    if (queried.value?.state !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(queried.value.state, 'responded')
+  assert.equal(queried.value.result.ok, false)
+  assert.match(queried.value.result.error.message, /停止实例失败/)
+  assert.equal((await handler('operation', { ...request, name: 'another-target' }, new AbortController().signal)).error.code, 'invalid_request')
+  const saved = readFileSync(join(fx.root, '.local/instance-operations', `${request.operation_id}.json`), 'utf8')
+  assert.equal(saved.includes('secret-token'), false)
+})
+
+test('已有无容器或运行实例的登记在创建预览前明确提示启动或详情，不改写实例', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = fx.state
+  t.after(() => { if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous; fx.cleanup(); cleanup() })
+  const file = join(fx.state, 'dsh-dev/running-one/instance.json')
+  const saved = JSON.stringify({ name: 'running-one', source_id: 'business:real-agent', asset_root: fx.root, mode: 'verification', port: 3181 })
+  writeFileSync(file, saved)
+  const handler = module.createInstancesHandler(fx.root)
+  const result = await handler('preview', { operation: 'create', name: 'running-one', source: 'business:real-agent' }, new AbortController().signal)
+  assert.equal(result.ok, false)
+  assert.match(result.error.message, /已有登记.*详情.*启动/)
+  assert.equal(readFileSync(file, 'utf8'), saved)
+  assert.equal(existsSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')), false)
+})
 
 test('实例查询接受已有大型装载回执，进程失败不把 stdout 文件清单当错误说明', async t => {
   const { module, cleanup } = await loadModule(), fx = fixture()
@@ -201,7 +284,7 @@ test('重载由同一 CLI 执行并冻结来源与代次；停止、冲突、未
   const missing = await handler('run', { operation: 'reload', name: 'running-one' }, signal)
   assert.equal(missing.value.ok, false)
   for (const field of ['port', 'model_selection', 'source', 'business_control', 'access_mode', 'identity_mode']) {
-    const override = await handler('run', { ...request, [field]: { port: 33000, model_selection: { provider: 'p', model: 'm' }, source: 'experiment:EXP-real-agent-001', business_control: false, access_mode: 'anonymous', identity_mode: 'development' }[field] }, signal)
+    const override = await handler('run', { ...request, [field]: { port: 33000, model_selection: { provider: 'p', model: 'm' }, source: 'business:real-agent', business_control: false, access_mode: 'anonymous', identity_mode: 'development' }[field] }, signal)
     assert.equal(override.ok, false, field)
   }
   for (const marker of ['next-source-digest', 'next-generation']) {
@@ -234,10 +317,10 @@ test('重载由同一 CLI 执行并冻结来源与代次；停止、冲突、未
   const invalidSync = await handler('preview', { operation: 'start', name: 'running-one', apply_source_mcp: true }, signal)
   assert.equal(invalidSync.ok, false)
   assert.ok(writes.every(args => !args.includes('--port') && !args.includes('--source') && args.includes('--expected-generation-digest')))
-  assert.equal(calls.some(args => args[0] === 'up' || args[0] === 'down'), false)
+  assert.equal(calls.some(args => args[0] === 'up' || args[0] === 'stop'), false)
 })
 
-test('instances list keeps real observed state and detail run/session links', async () => {
+test('实例列表保留真实状态，业务实例详情不混入旧 Experiment Run 并说明独立 HOME', async () => {
   const { module, cleanup: cleanupModule } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
@@ -253,7 +336,8 @@ test('instances list keeps real observed state and detail run/session links', as
     assert.equal(listed.value.instances[0].home_volume, 'home-running')
     const detail = await handler('detail', { name: 'running-one' }, new AbortController().signal)
     assert.equal(detail.ok, true)
-    assert.equal(detail.value.runs.length, 1)
+    assert.equal(detail.value.runs.length, 0)
+    assert.equal(listed.value.workspace_id, 'workspace-fixture')
     assert.equal(detail.value.session_scope.note.includes('不读取会话内容'), true)
   } finally {
     if (previous === undefined) delete process.env.XDG_STATE_HOME
@@ -299,7 +383,7 @@ test('读取与停止共用平台状态词表，SDK完成态可原样确认，�
     assert.equal(stopped.value.ok, true, `${state}: ${JSON.stringify(stopped)}`)
   }
   const callsFile = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
-  const downCount = () => readFileSync(callsFile, 'utf8').split('\n').filter(line => line.includes('"down"')).length
+  const stopCount = () => readFileSync(callsFile, 'utf8').split('\n').filter(line => line.includes('"stop"')).length
   for (const state of ['created', 'exited', 'restarting', 'paused', 'dead', 'removing', 'unknown', 'unexpected', '', null]) {
     writeFileSync(statesFile, JSON.stringify({ 'running-one': state ?? 'unknown' }))
     const listed = await handler('list', {}, signal)
@@ -307,10 +391,10 @@ test('读取与停止共用平台状态词表，SDK完成态可原样确认，�
     const preview = await handler('preview', { operation: 'stop', name: 'running-one' }, signal)
     assert.equal(preview.ok, false)
     assert.match(preview.error.message, /状态.*(?:未知|无法确认)/)
-    const before = downCount()
+    const before = stopCount()
     const rejected = await handler('run', { operation: 'stop', name: 'running-one', expected_state: state }, signal)
     assert.equal(rejected.ok, false, `${state}: ${JSON.stringify(rejected)}`)
-    assert.equal(downCount(), before)
+    assert.equal(stopCount(), before)
   }
 })
 
@@ -328,17 +412,17 @@ test('确认实例操作沿用预览来源，来源被替换时在任何CLI调�
   assert.match(preview.value.observed_at, /^\d{4}-\d\d-\d\dT/)
   const callsFile = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
   const beforeStateChange = readFileSync(callsFile, 'utf8')
-  const stateChanged = await handler('run', { operation: 'stop', name: 'running-one', expected_source_id: 'experiment:EXP-real-agent-001', expected_state: 'stopped' }, signal)
+  const stateChanged = await handler('run', { operation: 'stop', name: 'running-one', expected_source_id: 'business:real-agent', expected_state: 'stopped' }, signal)
   assert.equal(stateChanged.value.ok, false)
   assert.match(stateChanged.value.error.message, /实例状态已变化/)
-  assert.equal(readFileSync(callsFile, 'utf8').split('\n').filter(line => line.includes('"down"')).length, beforeStateChange.split('\n').filter(line => line.includes('"down"')).length)
-  const same = await handler('run', { operation: 'stop', name: 'running-one', expected_source_id: 'experiment:EXP-real-agent-001' }, signal)
+  assert.equal(readFileSync(callsFile, 'utf8').split('\n').filter(line => line.includes('"stop"')).length, beforeStateChange.split('\n').filter(line => line.includes('"stop"')).length)
+  const same = await handler('run', { operation: 'stop', name: 'running-one', expected_source_id: 'business:real-agent' }, signal)
   assert.equal(same.ok, true)
   assert.equal(same.value.ok, true)
   const before = readFileSync(callsFile, 'utf8')
   const manifest = join(fx.state, 'dsh-dev/running-one/instance.json')
-  writeFileSync(manifest, JSON.stringify({ name: 'running-one', source_id: 'experiment:EXP-another-001', port: 3181 }))
-  const changed = await handler('run', { operation: 'restart', name: 'running-one', expected_source_id: 'experiment:EXP-real-agent-001' }, signal)
+  writeFileSync(manifest, JSON.stringify({ name: 'running-one', source_id: 'business:another-agent', asset_root: fx.root, port: 3181 }))
+  const changed = await handler('run', { operation: 'restart', name: 'running-one', expected_source_id: 'business:real-agent' }, signal)
   assert.equal(changed.value.ok, false)
   assert.match(changed.value.error.message, /实例来源已变化/)
   assert.equal(readFileSync(callsFile, 'utf8'), before, '拒绝后不得停止或重新创建其他来源的实例')
@@ -400,7 +484,7 @@ test('业务实例 Web 入口使用已登记网关地址并拒绝地址漂移', 
     assert.match(result.error.message, /业务网关地址与登记入口不一致/)
   }
   writeFileSync(manifestPath, JSON.stringify(businessManifest))
-  writeFileSync(accessPath, JSON.stringify({ ...access, gateway: { ...access.gateway, instances: [{ agentId: 'real-agent', instanceId: 'running-one', sourceId: 'experiment:EXP-real-agent-001', sourceDigest: 'sha256:' + 'b'.repeat(64) }] } }))
+  writeFileSync(accessPath, JSON.stringify({ ...access, gateway: { ...access.gateway, instances: [{ agentId: 'real-agent', instanceId: 'running-one', sourceId: 'business:real-agent', sourceDigest: 'sha256:' + 'b'.repeat(64) }] } }))
   assert.match((await request()).error.message, /来源与网关登记不一致/)
   writeFileSync(accessPath, JSON.stringify({ ...access, gateway: { ...access.gateway, instances: [] } }))
   assert.match((await request()).error.message, /实例未向业务网关开放/)
@@ -411,7 +495,7 @@ test('实例写入开始后连接中断仍完成启动及网关登记，已取�
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous; cleanup(); fx.cleanup() })
   const handler = module.createInstancesHandler(fx.root), controller = new AbortController()
-  const item = { operation: 'create', name: 'new-business', source: 'experiment:EXP-real-agent-001' }
+  const item = { operation: 'create', name: 'new-business', source: 'business:real-agent' }
   const preview = await handler('preview', item, controller.signal)
   assert.equal(preview.ok, true)
   const delay = join(fx.root, 'runtime/adapters/dsh-container/delay-start')
@@ -434,7 +518,7 @@ for (const [access_mode, identity_mode] of [['anonymous', 'development'], ['auth
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous; cleanup(); fx.cleanup() })
   const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
-  const item = { operation: 'create', name: 'new-business', source: 'experiment:EXP-real-agent-001', access_mode, identity_mode }
+  const item = { operation: 'create', name: 'new-business', source: 'business:real-agent', access_mode, identity_mode }
   const marker = join(fx.root, 'runtime/adapters/dsh-container/fail-next-start')
   writeFileSync(marker, 'simulate Docker failure after state persistence')
   const preview = await handler('preview', item, signal)
@@ -474,7 +558,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   const originalAccess = JSON.parse(readFileSync(accessPath, 'utf8'))
   writeFileSync(accessPath, JSON.stringify({ ...originalAccess, gateway: { ...originalAccess.gateway, managementUrl: 'http://127.0.0.1:18120' } }))
   const handler = module.createInstancesHandler(fx.root)
-  const source = 'experiment:EXP-real-agent-001', name = 'new-business'
+  const source = 'business:real-agent', name = 'new-business'
   const item = { operation: 'create', name, source }
   const signal = new AbortController().signal
   const preview = await handler('preview', item, signal)
@@ -538,9 +622,9 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   assert.equal(rejected.value.ok, false)
   assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式或实例阶段不一致/)
   const mutatingCalls = value => value.trim().split('\n').map(line => JSON.parse(line))
-    .filter(args => args[0] === 'down' || args[0] === 'up' && !args.includes('--dry-run'))
+    .filter(args => args[0] === 'stop' || args[0] === 'up' && !args.includes('--dry-run'))
   assert.deepEqual(mutatingCalls(readFileSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls'), 'utf8')),
-    mutatingCalls(callsBeforeConflict), '已知来源冲突不得执行 --replace 或 down')
+    mutatingCalls(callsBeforeConflict), '已知来源冲突不得执行 --replace 或 stop')
   assert.equal(JSON.parse(readFileSync(accessPath, 'utf8')).gateway.instances[0].sourceDigest, 'sha256:' + 'b'.repeat(64))
   const calls = readFileSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.ok(calls.filter(args => args[0] === 'up').every(args => args[args.indexOf('--business-control') + 1] === accessPath))
@@ -548,7 +632,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
     args[args.indexOf('--business-access-mode') + 1] === 'anonymous' && args[args.indexOf('--business-identity-mode') + 1] === 'development'))
   assert.ok(calls.filter(args => args.includes('--replace')).every(args => !args.includes('--business-access-mode') && !args.includes('--business-identity-mode')))
   assert.ok(calls.some(args => args[0] === 'up' && args.includes('--replace') && args.includes('--port') && args[args.indexOf('--port') + 1] === '3199'))
-  assert.ok(!calls.some(args => args[0] === 'down' && args[1] === name))
+  assert.ok(!calls.some(args => args[0] === 'stop' && args[1] === name))
 })
 
 test('受控实例在网关关闭后仍可删除对应登记，来源冲突则在 CLI 前拒绝', async t => {
@@ -558,8 +642,8 @@ test('受控实例在网关关闭后仍可删除对应登记，来源冲突则�
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   const sourceDigest = 'sha256:' + 'a'.repeat(64)
-  const sourceId = 'experiment:EXP-real-agent-001'
-  const instance = name => ({ name, agent_id: 'real-agent', source_id: sourceId, business_control: { source_digest: sourceDigest } })
+  const sourceId = 'business:real-agent'
+  const instance = name => ({ name, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } })
   const row = name => ({ agentId: 'real-agent', instanceId: name, sourceId, sourceDigest })
   for (const name of ['stopped-business', 'conflict-business']) {
     mkdirSync(join(fx.state, 'dsh-dev', name), { recursive: true })
@@ -586,16 +670,16 @@ test('五路删除等待共享网关锁，串行提交并保留其它登记、�
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const accessPath = join(fx.root, 'config/business-access.json'), callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
-  const sourceId = 'experiment:EXP-real-agent-001', sourceDigest = 'sha256:' + 'a'.repeat(64)
+  const sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
   const names = Array.from({ length: 5 }, (_, index) => `delete-${index}`)
   const config = JSON.parse(readFileSync(accessPath, 'utf8'))
-  const other = { agentId: 'other-agent', instanceId: 'keep-business', sourceId: 'experiment:keep', sourceDigest }
+  const other = { agentId: 'other-agent', instanceId: 'keep-business', sourceId: 'business:other-agent', sourceDigest }
   config.gateway.instances = [...names.map(instanceId => ({ agentId: 'real-agent', instanceId, sourceId, sourceDigest })), other]
   config.gateway.externalInstances = [{ instanceId: 'keep-external' }]
   for (const name of names) {
     const directory = join(fx.state, 'dsh-dev', name)
     mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, agent_id: 'real-agent', source_id: sourceId, business_control: { source_digest: sourceDigest } }))
+    writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
     writeFileSync(join(directory, 'home-marker'), 'retained')
   }
   writeFileSync(accessPath, JSON.stringify(config))
@@ -621,11 +705,11 @@ test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错�
   const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const name = 'stopped-business', sourceId = 'experiment:EXP-real-agent-001', sourceDigest = 'sha256:' + 'a'.repeat(64)
+  const name = 'stopped-business', sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
   const directory = join(fx.state, 'dsh-dev', name), accessPath = join(fx.root, 'config/business-access.json')
   const callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
   mkdirSync(directory, { recursive: true })
-  writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, agent_id: 'real-agent', source_id: sourceId, business_control: { source_digest: sourceDigest } }))
+  writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
   const config = JSON.parse(readFileSync(accessPath, 'utf8'))
   config.gateway.instances = [{ agentId: 'real-agent', instanceId: name, sourceId, sourceDigest }]
   writeFileSync(accessPath, JSON.stringify(config))
@@ -654,14 +738,14 @@ test('DSH 删除失败不提交网关配置，网关提交失败则保留实例�
   const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const sourceId = 'experiment:EXP-real-agent-001', sourceDigest = 'sha256:' + 'a'.repeat(64)
+  const sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
   const accessPath = join(fx.root, 'config/business-access.json'), adapter = join(fx.root, 'runtime/adapters/dsh-container')
   const config = JSON.parse(readFileSync(accessPath, 'utf8'))
   config.gateway.instances = ['fail-one', 'stopped-business'].map(instanceId => ({ agentId: 'real-agent', instanceId, sourceId, sourceDigest }))
   for (const row of config.gateway.instances) {
     const directory = join(fx.state, 'dsh-dev', row.instanceId)
     mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name: row.instanceId, agent_id: 'real-agent', source_id: sourceId, business_control: { source_digest: sourceDigest } }))
+    writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name: row.instanceId, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
   }
   writeFileSync(accessPath, JSON.stringify(config))
   const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
@@ -689,20 +773,28 @@ test('preview uses real sources and rejects invented sources', async () => {
   const fx = fixture()
   try {
     const handler = module.createInstancesHandler(fx.root)
+    const retired = await handler('preview', {
+      operation: 'create', name: 'retired-source', source: 'experiment:EXP-real-agent-001',
+    }, new AbortController().signal)
+    assert.equal(retired.ok, false)
+    assert.match(retired.error.message, /研究版本已停用/)
     const bad = await handler('preview', {
       operation: 'create',
       name: 'stage1-new',
-      source: 'experiment:EXP-missing-001',
+      source: 'business:missing',
     }, new AbortController().signal)
     assert.equal(bad.ok, false)
+    const listed = await handler('sources', {}, new AbortController().signal)
+    const currentSource = listed.value.sources.find(item => item.agent_id === 'real-agent').source_id
+    assert.equal(currentSource, 'business:real-agent')
     const good = await handler('preview', {
       operation: 'create',
       name: 'stage1-new',
-      source: 'experiment:EXP-real-agent-001',
+      source: currentSource,
       expected_source_digest: 'sha256:' + 'a'.repeat(64),
     }, new AbortController().signal)
     assert.equal(good.ok, true)
-    assert.equal(good.value.plan.source_id, 'experiment:EXP-real-agent-001')
+    assert.equal(good.value.plan.source_id, currentSource)
     assert.equal(good.value.retention.home, '保留')
   } finally {
     fx.cleanup()
@@ -723,10 +815,10 @@ test('workspace-write requires a declared project workspace and exposes the capa
   assert.equal(denied.error.code, 'workspace_write_unavailable')
   assert.equal(denied.error.details?.workspace_mode, 'read-only')
 
-  const candidate = join(fx.root, 'evolution/experiments/EXP-real-agent-001/candidate/harness.yaml')
+  const candidate = join(fx.business, 'agents/real-agent/harness.yaml')
   writeFileSync(candidate, readFileSync(candidate, 'utf8') + '\nproject_workspace:\n  path: dsh/workspace/project\n')
   const preview = await handler('preview', {
-    operation: 'create', name: 'new-one', source: 'experiment:EXP-real-agent-001', workspace_mode: 'workspace-write',
+    operation: 'create', name: 'new-one', source: 'business:real-agent', workspace_mode: 'workspace-write',
   }, signal)
   assert.equal(preview.ok, true, JSON.stringify(preview))
   assert.deepEqual(preview.value.workspace_capability, {
@@ -739,7 +831,7 @@ test('来源候选逐版本解析，个别声明缺失不阻塞其他条目', as
   const fx = fixture()
   t.after(() => { fx.cleanup(); cleanup() })
   const handler = module.createInstancesHandler(fx.root)
-  const harness = join(fx.root, 'evolution/experiments/EXP-real-agent-001/candidate/harness.yaml')
+  const harness = join(fx.business, 'agents/real-agent/harness.yaml')
   const original = readFileSync(harness, 'utf8')
   writeFileSync(harness, 'name: incomplete\n')
   const missing = await handler('sources', {}, new AbortController().signal)
@@ -757,7 +849,7 @@ test('创建请求必须沿用预览来源，否则在调用 CLI 前拒绝', asy
   t.after(() => { fx.cleanup(); cleanup() })
   const handler = module.createInstancesHandler(fx.root)
   const result = await handler('run', {
-    operation: 'create', name: 'new-one', source: 'experiment:EXP-real-agent-001', expected_source_id: 'experiment:EXP-other-002',
+    operation: 'create', name: 'new-one', source: 'business:real-agent', expected_source_id: 'business:other-agent',
   }, new AbortController().signal)
   assert.equal(result.ok, true)
   assert.equal(result.value.ok, false)
@@ -771,7 +863,7 @@ test('确认创建时把预览端口作为显式端口交给 CLI', async t => {
   t.after(() => { fx.cleanup(); cleanup() })
   const handler = module.createInstancesHandler(fx.root)
   const result = await handler('run', {
-    operation: 'create', name: 'port-frozen', source: 'experiment:EXP-real-agent-001', expected_source_id: 'experiment:EXP-real-agent-001', port: 3265, expected_source_digest: 'sha256:' + 'a'.repeat(64),
+    operation: 'create', name: 'port-frozen', source: 'business:real-agent', expected_source_id: 'business:real-agent', port: 3265, expected_source_digest: 'sha256:' + 'a'.repeat(64),
   }, new AbortController().signal)
   assert.equal(result.value.ok, true)
   const calls = readFileSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
@@ -782,8 +874,8 @@ test('来源资产预检错误保留结构化阶段、路径和恢复动作，�
   const { module, cleanup } = await loadModule(), fx = fixture()
   t.after(() => { fx.cleanup(); cleanup() })
   const result = await module.createInstancesHandler(fx.root)('run', {
-    operation: 'create', name: 'invalid-assets', source: 'experiment:EXP-real-agent-001',
-    expected_source_id: 'experiment:EXP-real-agent-001', port: 3265, expected_source_digest: 'sha256:' + 'a'.repeat(64),
+    operation: 'create', name: 'invalid-assets', source: 'business:real-agent',
+    expected_source_id: 'business:real-agent', port: 3265, expected_source_digest: 'sha256:' + 'a'.repeat(64),
   }, new AbortController().signal)
   assert.equal(result.value.ok, false)
   assert.equal(result.value.error.code, 'candidate_assets_invalid')
@@ -792,7 +884,7 @@ test('来源资产预检错误保留结构化阶段、路径和恢复动作，�
   assert.match(result.value.error.details.next_action, /修复来源 Candidate/)
   assert.equal(result.value.value, undefined)
   const preview = await module.createInstancesHandler(fx.root)('preview', {
-    operation: 'create', name: 'invalid-assets', source: 'experiment:EXP-real-agent-001',
+    operation: 'create', name: 'invalid-assets', source: 'business:real-agent',
   }, new AbortController().signal)
   assert.equal(preview.ok, false)
   assert.equal(preview.error.code, 'candidate_assets_invalid')
@@ -807,7 +899,7 @@ test('run parses two stdout JSON objects and redacts bounded logs', async () => 
     const receipt = await handler('run', {
       operation: 'create',
       name: 'stage1-new',
-      source: 'experiment:EXP-real-agent-001',
+      source: 'business:real-agent',
       expected_source_digest: 'sha256:' + 'a'.repeat(64),
       allow_missing_env: true,
     }, new AbortController().signal)
@@ -834,12 +926,12 @@ test('request boundary rejects invalid port, source and booleans', async () => {
   try {
     const handler = module.createInstancesHandler(fx.root)
     for (const payload of [
-      { operation: 'create', name: 'stage1-new', source: 'experiment:EXP-real-agent-001', port: 65536 },
+      { operation: 'create', name: 'stage1-new', source: 'business:real-agent', port: 65536 },
       { operation: 'create', name: 'stage1-new', source: 7 },
-      { operation: 'create', name: 'stage1-new', source: 'experiment:EXP-real-agent-001', allow_missing_env: 'yes' },
-      { operation: 'create', name: 'stage1-new', source: 'experiment:EXP-real-agent-001', access_mode: 'open' },
-      { operation: 'create', name: 'stage1-new', source: 'experiment:EXP-real-agent-001', identity_mode: 'unknown' },
-      { operation: 'create', name: 'stage1-new', source: 'experiment:EXP-real-agent-001', access_mode: 'anonymous', business_control: false },
+      { operation: 'create', name: 'stage1-new', source: 'business:real-agent', allow_missing_env: 'yes' },
+      { operation: 'create', name: 'stage1-new', source: 'business:real-agent', access_mode: 'open' },
+      { operation: 'create', name: 'stage1-new', source: 'business:real-agent', identity_mode: 'unknown' },
+      { operation: 'create', name: 'stage1-new', source: 'business:real-agent', access_mode: 'anonymous', business_control: false },
     ]) {
       const result = await handler('preview', payload, new AbortController().signal)
       assert.equal(result.ok, false)
@@ -894,7 +986,7 @@ test('batch returns per-item partial success and unknown mutation fails closed',
     ] }, new AbortController().signal)
     assert.deepEqual(paused.value.receipts.map(item => item.status), ['unknown', 'not_dispatched', 'not_dispatched'])
     const dispatched = readFileSync(callsFile, 'utf8').slice(before.length).trim().split('\n').map(line => JSON.parse(line))
-    assert.ok(dispatched.every(args => !['down', 'up', 'delete', 'reload'].includes(args[0])))
+    assert.ok(dispatched.every(args => !['stop', 'up', 'delete', 'reload'].includes(args[0])))
   } finally {
     if (previous === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = previous
@@ -941,7 +1033,7 @@ test('创建、启动与重启由 CLI 统一访问设置，旧实例保留端口
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
-  writeFileSync(join(fx.state, 'dsh-dev/running-one/instance.json'), JSON.stringify({ name: 'running-one', source_id: 'experiment:EXP-real-agent-001', port: 3181,
+  writeFileSync(join(fx.state, 'dsh-dev/running-one/instance.json'), JSON.stringify({ name: 'running-one', source_id: 'business:real-agent', asset_root: fx.root, port: 3181,
     lan_access: false, unsafe_no_auth: false, skip_testing_notice: false, trusted_host: 'example.local:3181', mounts: { plugin_node_modules: '/opt/shared-dependencies' } }))
   const handler = module.createInstancesHandler(fx.root)
   for (const operation of ['start', 'restart']) {
@@ -952,7 +1044,7 @@ test('创建、启动与重启由 CLI 统一访问设置，旧实例保留端口
     for (const [flag, value] of [['--port', '3181'], ['--trusted-host', 'example.local:3181'], ['--plugin-node-modules', '/opt/shared-dependencies']]) assert.equal(args[args.indexOf(flag) + 1], value)
     assert.equal(args.includes('--replace'), operation === 'restart')
   }
-  const created = await handler('preview', { name: 'new-one', operation: 'create', source: 'experiment:EXP-real-agent-001' }, new AbortController().signal)
+  const created = await handler('preview', { name: 'new-one', operation: 'create', source: 'business:real-agent' }, new AbortController().signal)
   assert.equal(created.ok, true)
   for (const flag of ['--lan-access', '--unsafe-no-auth', '--skip-testing-notice']) assert.equal(created.value.plan.args.includes(flag), false)
 })
@@ -973,7 +1065,7 @@ test('实例创建预览固定模型投影，执行前拒绝缺失或过期的�
   }
   const handler = module.createInstancesHandler(fx.root, provider)
   const signal = new AbortController().signal
-  const item = { operation: 'create', name: 'model-new', source: 'experiment:EXP-real-agent-001', model_selection: defaultModel, expected_source_digest: 'sha256:' + 'a'.repeat(64) }
+  const item = { operation: 'create', name: 'model-new', source: 'business:real-agent', model_selection: defaultModel, expected_source_digest: 'sha256:' + 'a'.repeat(64) }
   const preview = await handler('preview', item, signal)
   assert.equal(preview.ok, true)
   assert.deepEqual(preview.value.model_selection, defaultModel)
@@ -1031,7 +1123,7 @@ test('已有实例继续使用登记的默认模型，显式选择只影响该�
   assert.deepEqual(start.value.model_selection, oldModel)
   assert.deepEqual(selections[0], oldModel)
   const started = await handler('run', {
-    operation: 'start', name: 'running-one', expected_source_id: 'experiment:EXP-real-agent-001',
+    operation: 'start', name: 'running-one', expected_source_id: 'business:real-agent',
     expected_model_policy_hash: start.value.model_policy_hash,
   }, signal)
   assert.equal(started.value.ok, true)
@@ -1054,12 +1146,12 @@ test('已有实例继续使用登记的默认模型，显式选择只影响该�
   assert.equal(upCount(), before, '登记的实例默认模型变化后不得按过期预览重启')
 })
 
-test('重载沿用版本 Candidate 的模型绑定，固定 Git 来源不混入工作树', async t => {
+test('重载沿用业务 Harness 模型绑定，固定业务 Git 提交不混入工作树', async t => {
   const { module, cleanup } = await loadModule()
   const fx = fixture(), previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
-  const source = 'EXP-real-agent-001', candidate = join(fx.root, 'evolution/experiments', source, 'candidate')
+  const candidate = fx.candidate
   const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
   const model = { provider: 'fixture-provider', model: 'fixture-model' }
   const manifest = { ...JSON.parse(readFileSync(manifestPath, 'utf8')), model_policy: { default: model } }
@@ -1076,26 +1168,95 @@ test('重载沿用版本 Candidate 的模型绑定，固定 Git 来源不混入�
   const current = await handler('preview', request, signal)
   assert.equal(current.ok, true, JSON.stringify(current))
   assert.equal(paths[0], candidate)
-  mkdirSync(join(fx.root, 'agents/real-agent'), { recursive: true })
-  writeFileSync(join(fx.root, 'agents/real-agent/manifest.yaml'), 'agent_id: real-agent\nactive_experiment: EXP-real-agent-001\n')
-  writeFileSync(join(fx.root, 'agents/real-agent/evaluation.md'), '# 固定评测\n')
-  const git = args => {
-    const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=验收', '-c', 'user.email=audit@example.test', ...args], { cwd: fx.root, encoding: 'utf8' })
-    assert.equal(result.status, 0, result.stderr)
-    return result.stdout.trim()
-  }
-  git(['init', '-q']); git(['add', '.']); git(['commit', '-qm', '固定来源'])
-  const commit = git(['rev-parse', 'HEAD'])
-  writeFileSync(manifestPath, JSON.stringify({ ...manifest, source_ref: `git:${commit}` }))
+  fx.git(['add', '.']); fx.git(['commit', '-qm', '固定业务角色绑定'])
+  const commit = fx.git(['rev-parse', 'HEAD'])
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, source_id: `business:real-agent@${commit}`, source_ref: `git:${commit}` }))
   writeFileSync(join(candidate, 'binding.txt'), '工作树已修改的角色绑定')
   const fixed = await handler('preview', request, signal)
   assert.equal(fixed.ok, true, JSON.stringify(fixed))
-  assert.equal(paths[1], join(fx.root, '.local/evaluation-sources', commit, source, 'evolution/experiments', source, 'candidate'))
+  assert.equal(paths[1], join(fx.root, '.local/business-sources', commit, 'real-agent/agents/real-agent'))
   const run = await handler('run', { ...request, expected_model_policy_hash: fixed.value.model_policy_hash,
     expected_asset_digest: fixed.value.plan.current_asset_digest, expected_generation_digest: fixed.value.plan.generation_digest }, signal)
   assert.equal(run.value.ok, true, JSON.stringify(run))
   assert.equal(paths[2], paths[1])
   assert.equal(readFileSync(join(candidate, 'binding.txt'), 'utf8'), '工作树已修改的角色绑定')
+})
+
+test('显式同智能体 current/fixed/current 选择重新解析来源，未选择时保留固定版本', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = fx.state
+  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const path = join(fx.candidate, 'binding.txt'), manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
+  writeFileSync(path, 'fixed')
+  fx.git(['add', '.']); fx.git(['commit', '-qm', '固定来源验收'])
+  const commit = fx.git(['rev-parse', 'HEAD']), model = { provider: 'fixture', model: 'unchanged' }
+  const manifest = { ...JSON.parse(readFileSync(manifestPath, 'utf8')), agent_id: 'real-agent', model_policy: { default: model },
+    source_id: 'business:real-agent', source_ref: `git:${commit}`, home_directory: '/preserved/home',
+    harness_runtime: { project_workspace: { path: 'old-workspace' } } }
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  writeFileSync(path, 'current dirty worktree')
+  const seen = [], handler = module.createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
+    seen.push({ candidate, value: readFileSync(join(candidate, 'binding.txt'), 'utf8') })
+    return { policy: { default: model }, environment: {} }
+  }), signal = new AbortController().signal
+  const list = await handler('sources', {}, signal)
+  assert.equal(list.value.sources.find(item => item.reason.includes('当前工作树')).source_id, 'business:real-agent')
+  for (const source of [undefined, 'business:real-agent', `business:real-agent@${commit}`, 'business:real-agent']) {
+    const result = await handler('preview', { operation: 'restart', name: 'running-one', ...(source === undefined ? {} : { source }) }, signal)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(seen.at(-1).value, source === undefined || source.includes('@') ? 'fixed' : 'current dirty worktree')
+    assert.equal(result.value.plan.args.includes('--source-ref'), source === undefined)
+    assert.equal(result.value.plan.args[result.value.plan.args.indexOf('--port') + 1], '3181')
+    assert.deepEqual(result.value.model_selection, model)
+  }
+  assert.deepEqual(JSON.parse(readFileSync(manifestPath, 'utf8')), manifest, '预览不改登记、HOME或模型')
+  const invalid = await handler('preview', { operation: 'restart', name: 'running-one', source: 'business:other-agent' }, signal)
+  assert.equal(invalid.ok, false)
+  const blank = await handler('preview', { operation: 'restart', name: 'running-one', source: '' }, signal)
+  assert.equal(blank.ok, false, '空来源不能隐式切换当前工作树')
+})
+
+test('已有tag移动或删除后未选择来源仍沿登记提交，显式同名tag按最新选择解析', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = fx.state
+  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const path = join(fx.candidate, 'binding.txt'), manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
+  writeFileSync(path, 'registered A'); fx.git(['add', '.']); fx.git(['commit', '-qm', 'tag来源A'])
+  const commit = fx.git(['rev-parse', 'HEAD']); fx.git(['tag', 'v1'])
+  const model = { provider: 'fixture', model: 'same' }, manifest = { ...JSON.parse(readFileSync(manifestPath)),
+    agent_id: 'real-agent', model_policy: { default: model }, source_id: 'business:real-agent@v1', source_ref: `git:${commit}` }
+  writeFileSync(manifestPath, JSON.stringify(manifest))
+  writeFileSync(path, 'moved tag B'); fx.git(['add', '.']); fx.git(['commit', '-qm', 'tag来源B']); fx.git(['tag', '-f', 'v1'])
+  const seen = [], handler = module.createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
+    seen.push(readFileSync(join(candidate, 'binding.txt'), 'utf8'))
+    return { policy: { default: model }, environment: {} }
+  }), signal = new AbortController().signal
+  const request = { operation: 'restart', name: 'running-one' }
+  for (const source of [undefined, 'business:real-agent@v1']) {
+    const result = await handler('preview', { ...request, ...(source ? { source } : {}) }, signal)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(seen.at(-1), source ? 'moved tag B' : 'registered A')
+  }
+  fx.git(['tag', '-d', 'v1'])
+  assert.equal((await handler('preview', request, signal)).ok, true)
+  assert.equal(seen.at(-1), 'registered A')
+  assert.deepEqual(JSON.parse(readFileSync(manifestPath)), manifest)
+})
+
+test('已核验装载快照后来源变化返回待重载，保留实际成功回执', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = fx.state
+  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
+  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  const request = { operation: 'reload', name: 'running-one' }, preview = await handler('preview', request, signal)
+  writeFileSync(join(fx.root, 'runtime/adapters/dsh-container/source-changed-after-load'), 'source changed after verified load')
+  const result = await handler('run', { ...request, expected_asset_digest: preview.value.plan.current_asset_digest,
+    expected_generation_digest: preview.value.plan.generation_digest }, signal)
+  assert.equal(result.value.ok, true, JSON.stringify(result))
+  const status = result.value.value.value.asset_status
+  assert.equal(status.status, 'pending_reload')
+  assert.notEqual(status.current_digest, status.loaded.digest)
+  assert.equal(status.loaded.verification, 'runtime-observer')
 })
 
 test('历史实例未记录默认模型时必须显式选择，不能套用新的统一默认', async t => {
@@ -1135,7 +1296,7 @@ for (const identity_mode of ['development', 'published']) test(`原则：业务�
   access.enabled = false
   writeFileSync(file, JSON.stringify(access))
   const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
-  const item = { operation: 'create', name: 'new-business', source: 'experiment:EXP-real-agent-001', access_mode: 'anonymous', identity_mode }
+  const item = { operation: 'create', name: 'new-business', source: 'business:real-agent', access_mode: 'anonymous', identity_mode }
   const preview = await handler('preview', item, signal)
   assert.equal(preview.ok, true)
   const created = await handler('run', { ...item, expected_source_digest: preview.value.plan.business_control.source_digest }, signal)
@@ -1159,7 +1320,7 @@ test('新建需要登录的实例拒绝关闭、缺失或不完整的网关，�
   const signal = new AbortController().signal
   const file = join(fx.root, 'config/business-access.json')
   const original = JSON.parse(readFileSync(file, 'utf8'))
-  const item = { operation: 'create', name: 'no-fallback', source: 'experiment:EXP-real-agent-001', access_mode: 'authenticated' }
+  const item = { operation: 'create', name: 'no-fallback', source: 'business:real-agent', access_mode: 'authenticated' }
   const falsePreview = await handler('preview', { ...item, business_control: false }, signal)
   assert.equal(falsePreview.ok, false)
   assert.match(falsePreview.error.message, /必须经过统一网关/)

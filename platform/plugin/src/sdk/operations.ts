@@ -42,7 +42,7 @@ export async function stopSdkInstance(root: string, operation: SdkOperation, cli
   const current = sdkInstance(root, operation)
   if (current) {
     assertSdkInstance(root, operation, current)
-    await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [cli, '--repo', root, 'down', operation.instance_id], { env: environment, timeout: 30_000 })
+    await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [cli, '--repo', root, 'stop', operation.instance_id], { env: environment, timeout: 30_000 })
   } else {
     const result = await promisify(execFile)('docker', ['ps', '-a', '--format', '{{.Names}}'], { timeout: 10_000 })
     if (result.stdout.split('\n').includes(operation.instance_id)) throw new Error('同名容器缺少本次 SDK 归属登记，未停止该容器')

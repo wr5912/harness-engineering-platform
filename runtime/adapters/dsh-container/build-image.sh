@@ -3,26 +3,17 @@ set -euo pipefail
 
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
+source "$task_repo_dir/platform/tool-env.sh"
 task_source_dir=""
 task_standalone_dir=""
 task_source_id=""
 task_arch=""
 task_base_image_archive=""
 task_evidence_file=""
-task_build_network="default"
-if [[ -n "${HEP_NODE:-${HARNESS_NODE:-}}" ]]; then
-  task_node="${HEP_NODE:-$HARNESS_NODE}"
-  [[ -x "$task_node" ]] || { printf 'HEP_NODE/HARNESS_NODE 指向的 Node.js 不可执行：%s\n' "$task_node" >&2; exit 2; }
-else task_node="$(command -v node || true)"; fi
-if [[ -n "${HEP_PYTHON:-${HARNESS_PYTHON:-}}" ]]; then
-  task_python="${HEP_PYTHON:-$HARNESS_PYTHON}"
-  [[ -x "$task_python" ]] || { printf 'HEP_PYTHON/HARNESS_PYTHON 指向的 Python 不可执行：%s\n' "$task_python" >&2; exit 2; }
-else task_python="$(command -v python3.10 || command -v python3 || true)"; fi
-if [[ -n "${HEP_PNPM:-}" ]]; then
-  task_pnpm="$HEP_PNPM"
-  [[ -x "$task_pnpm" ]] || { printf 'HEP_PNPM 指向的 pnpm 不可执行：%s\n' "$task_pnpm" >&2; exit 2; }
-else task_pnpm="$(command -v pnpm || true)"; fi
-export HEP_NODE="$task_node" HARNESS_NODE="$task_node" HEP_PYTHON="$task_python" HARNESS_PYTHON="$task_python" HEP_PNPM="$task_pnpm" HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
+task_build_network=""
+task_node="$HEP_NODE"
+task_python="$HEP_PYTHON"
+task_pnpm="${HEP_PNPM:-}"
 # 构建期 APT 默认使用阿里云 main/security；TUNA 和 Debian 官方源显式回退；npm/pnpm 走 registry.npmmirror.com。
 task_apt_mirror="http://mirrors.aliyun.com/debian"
 task_npm_registry="https://registry.npmmirror.com"
@@ -32,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     --help)
       printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--apt-mirror http://mirrors.aliyun.com/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian]\n' "$0"
       printf 'Build locked official DSH source. APT defaults to Aliyun main/security; TUNA and Debian official are explicit fallbacks.\n'
-      printf 'Host network is opt-in for local build egress only.\n'
+      printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
       ;;
     --evidence-output)
@@ -62,7 +53,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --build-network)
-      if [[ $# -lt 2 || "$2" != host || "$task_build_network" != default ]]; then
+      if [[ $# -lt 2 || "$2" != host || -n "$task_build_network" ]]; then
         printf 'Only one explicit --build-network host is supported\n' >&2
         exit 2
       fi
@@ -83,14 +74,24 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+# 构建容器中的回环地址不指向宿主代理；只调整构建网络，不改变业务实例网络。
+if [[ -z "$task_build_network" ]]; then
+  task_build_network="$("$task_node" -e '
+    const net = require("node:net");
+    const loopback = value => {
+      try {
+        const host = new URL(value).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        return host === "localhost" || host === "::1" || net.isIP(host) === 4 && host.startsWith("127.");
+      } catch { return false; }
+    };
+    const names = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"];
+    process.stdout.write(names.some(name => process.env[name] && loopback(process.env[name])) ? "host" : "default");
+  ')"
+fi
 for task_command in git docker; do
   command -v "$task_command" >/dev/null || { printf '标准 Runtime 构建缺少命令：%s；请安装后重试。\n' "$task_command" >&2; exit 1; }
 done
 [ -n "$task_pnpm" ] || { printf '标准 Runtime 构建缺少已生效的 pnpm。\n' >&2; exit 1; }
-[ -n "$task_node" ] || { printf '标准 Runtime 构建缺少已生效的 Node.js。\n' >&2; exit 1; }
-[ -n "$task_python" ] || { printf '标准 Runtime 构建缺少已生效的 Python。\n' >&2; exit 1; }
-"$task_node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' || { printf '标准 Runtime 构建需要 Node.js 24.9 或更新版本：%s\n' "$task_node" >&2; exit 1; }
-"$task_python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || { printf '标准 Runtime 构建需要 Python 3.10 或更新版本：%s\n' "$task_python" >&2; exit 1; }
 if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
   exit 1
@@ -209,8 +210,11 @@ task_pnpm_runtime_version="$(docker run --rm --platform "$task_platform" --netwo
 [[ "$task_dsh_web_help" == *"Usage: dsh --profile web"* ]]
 [[ "$task_pnpm_version" != "$task_package_manager" && "$task_pnpm_runtime_version" == "$task_pnpm_version" ]]
 docker run --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium'
+# 使用镜像自身的 fontconfig 和字体核对中文匹配，不借用宿主字体目录。
+task_zh_font_family="$(docker run --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
+[[ "$task_zh_font_family" == *Noto*CJK* ]]
 
-"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" <<'PY'
+"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" <<'PY'
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -243,9 +247,10 @@ evidence = {
     "image_label_key": sys.argv[19],
     "image_input_digests": json.loads(sys.argv[20]),
     "chromium_executable": "/usr/bin/chromium",
+    "chinese_font_family": sys.argv[21],
     "apt_signed_metadata_preflight": "pass",
     "registry_digest_verified": False,
-    "scope": "local image build and CLI identity only; no Harness or business acceptance",
+    "scope": "local image build, CLI identity and Chinese font lookup only; no Harness or business acceptance",
 }
 with target.open("x", encoding="utf-8") as output:
     json.dump(evidence, output, ensure_ascii=False, indent=2)

@@ -89,6 +89,7 @@ def isolated_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(dev, "STARTUP_LOCK", tmp_path / "startup.lock")
     monkeypatch.setattr(dev, "SOURCES", root / "config/sources.json")
     monkeypatch.setattr(dev, "resolve", partial(_resolve_source, repo=root))
+    monkeypatch.setattr(dev, "docker_reserved_instance_ports", lambda _name: set())
     return root, business
 
 
@@ -1233,7 +1234,7 @@ class TestImageIdentityAndPsState:
             docker.write_text('#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n'
                 'with Path(__file__).with_name("calls").open("a") as out: out.write(sys.argv[1] + "\\n")\n'
                 'if sys.argv[1] == "ps":\n'
-                ' for i in range(100): print(json.dumps({"ID": "id-" + str(i), "Name": "instance-" + str(i), "Project": "project-" + str(i), "State": "running"}))\n'
+                ' for i in range(100): print(json.dumps({"ID": "id-" + str(i), "Name": "instance-" + str(i), "Service": "dsh", "Project": "project-" + str(i), "State": "running"}))\n'
                 'elif sys.argv[1] == "inspect":\n'
                 ' for i in range(100): print(json.dumps({"name": "/instance-" + str(i), "id": "id-" + str(i), "started_at": "now", "running": True}))\n'
                 'else:\n'
@@ -1417,8 +1418,8 @@ class TestImageIdentityAndPsState:
             dev.validate_image_identity(contract)
 
 
-class TestDownCommand:
-    """`down` 必须报告真实状态：命令失败、仍有容器运行或无法确认都不能输出 stopped: true。"""
+class TestStopCommand:
+    """`stop` 必须报告真实状态：命令失败、仍有容器运行或无法确认都不能输出 stopped: true。"""
 
     @pytest.fixture(autouse=True)
     def setup(self, request):
@@ -1453,17 +1454,17 @@ class TestDownCommand:
         volume = volume or subprocess.CompletedProcess([], 0, stdout="", stderr="")
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.object(dev, "run", side_effect=[
-            completed,  # docker compose down
+            completed,  # docker compose stop
             containers,  # docker ps -a
             volume,  # docker volume ls
         ]), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             try:
-                dev.command_down(types.SimpleNamespace(name="soe-verify"))
+                dev.command_stop(types.SimpleNamespace(name="soe-verify"))
             except SystemExit as stop:
                 return stop.code, stdout.getvalue(), stderr.getvalue()
         return 0, stdout.getvalue(), stderr.getvalue()
 
-    def test_compose_down_failure_is_not_reported_as_stopped(self):
+    def test_compose_stop_failure_is_not_reported_as_stopped(self):
         """回归：命令退出码非零时不得输出 stopped: true。"""
         failure = subprocess.CompletedProcess([], 1, stdout="", stderr="permission denied")
         code, printed, errors = self.call(failure, subprocess.CompletedProcess([], 0, stdout="", stderr=""))
@@ -1500,6 +1501,16 @@ class TestDownCommand:
         assert ('"stopped": true') in (printed)
         assert ('"home_preserved": true') in (printed)
         assert ("dsh-dev-soe-verify_dsh-dev-soe-verify-home") in (printed)
+
+    def test_stop_keeps_exited_native_container_and_uses_compose_stop(self):
+        exited = subprocess.CompletedProcess([], 0, stdout="abc123\texited\tExited (0)\tsoe-verify\tdsh\n", stderr="")
+        with mock.patch.object(dev, "run", side_effect=[subprocess.CompletedProcess([], 0, "", ""), exited,
+                subprocess.CompletedProcess([], 0, "preserved-home\n", "")]) as runner, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            dev.command_stop(types.SimpleNamespace(name="soe-verify"))
+        report = json.loads(stdout.getvalue())
+        assert report["stopped"] is True and report["containers_removed"] is False
+        assert report["containers"][0]["name"] == "soe-verify"
+        assert "stop" in runner.call_args_list[0].args[0] and "down" not in runner.call_args_list[0].args[0]
 
     def test_absent_home_volume_is_reported_as_false(self):
         ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
@@ -1570,7 +1581,7 @@ class TestDeleteCommand:
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, _ = self.call([stopped, volume, removed, empty, volume])
+        code, printed, _ = self.call([stopped, volume, removed, empty, volume, volume])
         report = json.loads(printed)
         assert (code) == (0)
         assert (report["deleted"])
@@ -1598,7 +1609,7 @@ class TestDeleteCommand:
         removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         unknown_volume = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
-        code, printed, errors = self.call([stopped, volume, removed, empty, unknown_volume])
+        code, printed, errors = self.call([stopped, volume, removed, empty, volume, unknown_volume])
         assert (code) != (0)
         assert (printed) == ("")
         assert ('"deleted": "unknown"') in (errors)
@@ -1612,7 +1623,7 @@ class TestDeleteCommand:
         removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         gone = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, errors = self.call([stopped, volume, removed, empty, gone])
+        code, printed, errors = self.call([stopped, volume, removed, empty, volume, gone])
         assert (code) != (0)
         assert (printed) == ("")
         assert ('"deleted": false') in (errors)
@@ -2027,14 +2038,14 @@ class TestLegacyInstanceState:
         assert ("DSH_MANAGED_PATCH") not in (environment)
 
     def test_legacy_instance_can_be_stopped(self):
-        """回归：旧状态实例必须能被 down 停掉，否则用户会卡在"拒绝旧状态 + 端口被占"。"""
+        """回归：旧状态实例必须能被 stop 停掉，否则用户会卡在"拒绝旧状态 + 端口被占"。"""
         stopped = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-legacy-home\n", stderr="")
         stdout = io.StringIO()
         with mock.patch.object(dev, "run", side_effect=[stopped, empty, volume]), \
                 contextlib.redirect_stdout(stdout):
-            dev.command_down(types.SimpleNamespace(name="legacy"))
+            dev.command_stop(types.SimpleNamespace(name="legacy"))
         report = json.loads(stdout.getvalue())
         assert (report["stopped"])
         assert (report["home_preserved"])
@@ -2357,7 +2368,7 @@ class TestUpPortOwnership:
                 dev.command_up(self.args())
         message = stderr.getvalue()
         assert ("--replace") in (message)
-        assert ("down") in (message)
+        assert ("stop") in (message)
         writer.assert_not_called()
 
     def test_other_holder_keeps_the_plain_port_error(self):
@@ -2371,6 +2382,18 @@ class TestUpPortOwnership:
             with pytest.raises(SystemExit):
                 dev.command_up(self.args())
         assert ("已被占用") in (stderr.getvalue())
+
+    def test_explicit_port_reserved_by_stopped_dsh_fails_before_stopping_or_writing(self):
+        stderr = io.StringIO()
+        with mock.patch.object(dev, "resolve", return_value=self.contract()), \
+                mock.patch.object(dev, "docker_reserved_instance_ports", return_value={3302}), \
+                mock.patch.object(dev, "preflight_new_instance") as preflight, \
+                mock.patch.object(dev, "stop_instance") as stopper, \
+                mock.patch.object(dev, "write_instance") as writer, contextlib.redirect_stderr(stderr):
+            with pytest.raises(SystemExit):
+                dev.command_up(self.args())
+        assert "其它 DSH 实例保留" in stderr.getvalue()
+        preflight.assert_not_called(); stopper.assert_not_called(); writer.assert_not_called()
 
     def test_replace_rejects_mode_conflict_before_stopping(self):
         self.write_existing(mode="verification")
@@ -3076,7 +3099,7 @@ class TestWorkspaceInstanceOwnership:
     @pytest.mark.parametrize('case_index_1', range(7))
     def test_foreign_record_is_rejected_before_any_external_action(self, case_index_1):
         current = self.register('shared-name', 'workspace-foreign')
-        calls = [lambda : dev.load_instance('shared-name'), lambda : dev.existing_instance('shared-name'), lambda : dev.validate_existing_identity('shared-name', current[1], current[1], 'verification', None), lambda : dev.command_down(types.SimpleNamespace(name='shared-name')), lambda : dev.command_delete(types.SimpleNamespace(name='shared-name')), lambda : dev.stop_instance('shared-name', current[1]), lambda : dev.delete_instance('shared-name', current[1])]
+        calls = [lambda : dev.load_instance('shared-name'), lambda : dev.existing_instance('shared-name'), lambda : dev.validate_existing_identity('shared-name', current[1], current[1], 'verification', None), lambda : dev.command_stop(types.SimpleNamespace(name='shared-name')), lambda : dev.command_delete(types.SimpleNamespace(name='shared-name')), lambda : dev.stop_instance('shared-name', current[1]), lambda : dev.delete_instance('shared-name', current[1])]
         with mock.patch.object(dev, 'run') as runner, contextlib.redirect_stderr(io.StringIO()):
             invoke = tuple(calls)[case_index_1]
             with pytest.raises(SystemExit):
@@ -3157,7 +3180,7 @@ class TestDockerRegistrationIdentity:
         args = types.SimpleNamespace(name=self.name, dry_run=False, mode='verification', analysis_workspace=None, tail=20, non_interactive=True)
         contract = dict(self.manifest, required_env_names=['DEEPSEEK_API_KEY'], optional_env_names=[])
         current = (self.target, self.manifest)
-        calls = [lambda : dev.stop_instance(self.name, self.manifest), lambda : dev.delete_instance(self.name, self.manifest), lambda : dev.command_down(args), lambda : dev.command_delete(args), lambda : dev.command_logs(args), lambda : dev.command_url(args), lambda : dev.existing_runtime_environment(args, contract, current), lambda : dev._command_up(args, contract, current)]
+        calls = [lambda : dev.stop_instance(self.name, self.manifest), lambda : dev.delete_instance(self.name, self.manifest), lambda : dev.command_stop(args), lambda : dev.command_delete(args), lambda : dev.command_logs(args), lambda : dev.command_url(args), lambda : dev.existing_runtime_environment(args, contract, current), lambda : dev._command_up(args, contract, current)]
         invoke = tuple(calls)[case_index_1]
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, 'resolve', return_value={'managed': str(self.managed)}), mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')) as runner, contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             invoke()

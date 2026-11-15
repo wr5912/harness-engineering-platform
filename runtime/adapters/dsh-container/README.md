@@ -32,7 +32,7 @@ source platform/tool-env.sh
 
 平台使用当前模型投影和专用凭据运行调试；命令行可用 `--model-policy` 接收同一非秘密投影。调用示例和接入说明保存在版本 Candidate 的 `sdk/`。运行时生成官方依赖链接与配置，不安装另一份 DSH。新会话装载该版本的主 Preset，恢复时核对历史 Preset；有子智能体的任务等待后代及根会话后续回合完成。
 
-每个 SDK 实例同时执行一个任务。正常退出记录“执行完成”，不以端口监听作为成功条件；停止使用 `dsh-dev down <实例名>`，关闭本次应用及 SDK Runtime，HOME 和 Session 保留。官方 SDK 没有逐轮取消；超时和连接中断不自动重放输入。Web 评测路径仍按其现有合同执行，SDK 调试回执不替代业务 Evaluation。
+每个 SDK 实例同时执行一个任务。正常退出记录“执行完成”，不以端口监听作为成功条件；停止使用 `dsh-dev stop <实例名>`，关闭本次应用及 SDK Runtime，HOME 和 Session 保留。官方 SDK 没有逐轮取消；超时和连接中断不自动重放输入。Web 评测路径仍按其现有合同执行，SDK 调试回执不替代业务 Evaluation。
 
 
 ## 源码与镜像身份
@@ -130,9 +130,9 @@ docker image inspect "$hep_image_tag" --format \
   '{{.Os}}/{{.Architecture}} {{.Id}} {{index .Config.Labels "org.harness-engineering-platform.dsh.image-build-fingerprint"}}'
 ```
 
-启动器还会核对镜像身份。现有 AMD64 本地镜像的旧构建指纹不会自动升级；更换源码锁或适配器构建输入后先重新构建，已有实例按实际需要使用 `up --replace` 重新装载并核对 HOME。目标主机应分别检查标准镜像中的 DSH CLI 和 Chromium 可执行、当前 active Experiment 的 Candidate 装载、插件激活及新 Session；只有文件存在、`docker image inspect` 成功或容器处于 running 状态不能证明业务可用。跨架构搬运的原生依赖即使目录存在也不等于可装载。
+启动器还会核对镜像身份。现有 AMD64 本地镜像的旧构建指纹不会自动升级；更换源码锁或适配器构建输入后先重新构建，已有实例按实际需要使用 `up --replace` 重新装载并核对 HOME。目标主机应分别检查标准镜像中的 DSH CLI 和 Chromium 可执行、选定业务 Harness 装载、插件激活及新 Session；只有文件存在、`docker image inspect` 成功或容器处于 running 状态不能证明业务可用。跨架构搬运的原生依赖即使目录存在也不等于可装载。
 
-当前 `security-operations-expert` 的 `dsh-voice-hub` 安装示例（`<experiment-id>` 必须取该 Agent 的当前 active Experiment）：
+业务仓中 `dsh-voice-hub` 的本地开发安装示例：
 
 ```bash
 cd "$HARNESS_BUSINESS_AGENTS_ROOT/agents/<agent-id>/dsh/managed/dsh-voice-hub"
@@ -146,7 +146,7 @@ npm ci --ignore-scripts --legacy-peer-deps --registry=https://registry.npmmirror
 docker exec <instance-name> node -e \
   "import('file:///opt/dsh-managed/dsh-voice-hub/lib/index.js').then(() => console.log('voice plugin import ok'))"
 docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
-  "$HEP_NODE" -e "require('sherpa-onnx-node')"
+  node -e "require('sherpa-onnx-node')"
 ```
 
 随后核对 `/assistant/voice-mode/config` 返回 JSON 200、DSH 插件界面及目标浏览器的实际语音行为。局域网麦克风访问还受下文[实例访问规则](#实例访问规则)的 HTTPS 条件约束。若模型、MCP 或语音服务端点尚不可用，分别记录对应限制，不把技术装载写成任务效果通过。
@@ -155,29 +155,26 @@ docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
 
 `dsh-dev` 是宿主侧实例启动器（只依赖 Python 3.10+ 标准库、Docker CLI 和 Compose），把受控 Compose 渲染成仓库外实例。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵 Candidate 资产全部只读，且不挂载判分材料。
 
-目标 Preset 由选定版本 `candidate/harness.yaml` 的 `loadable_assets.preset_id` 与可选 `preset_file` 指定，适配层不内联业务 Agent 名。Harness 创建或修改由宿主开发会话通过项目技能完成，再启动新的评测实例观察结果。
+目标 Preset 由业务仓 `agents/<id>/harness.yaml` 的 `loadable_assets.preset_id` 与可选 `preset_file` 指定，适配层不内联业务 Agent 名。Harness 在业务仓创建或修改，以当前工作树或 Git tag 选择来源，再启动评测实例观察结果。
 
 ```bash
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev init test01
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev up --source business:security-operations-expert@<business-commit> --mode eval --dry-run
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev up --source business:security-operations-expert@<business-commit> --mode eval
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev ps
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev url security-operations-expert-eval --non-interactive   # 交互终端可省略该旗标
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev logs security-operations-expert-eval --tail 200
-"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev down security-operations-expert-eval
+platform/hep instance up --source business:security-operations-expert --mode eval --dry-run
+platform/hep instance up --source business:security-operations-expert --mode eval
+platform/hep instance ps
+platform/hep instance url security-operations-expert-eval --non-interactive   # 交互终端可省略该旗标
+platform/hep instance logs security-operations-expert-eval --tail 200
+platform/hep instance stop security-operations-expert-eval
 ```
-
-`init <agent-id>` 创建最小 Agent、`EXP-<agent-id>-001-r<12位随机十六进制>` Candidate，包含该版本独立的装载声明；已有 Agent 或 Experiment 时拒绝覆盖。旧编号 Experiment 继续可用。它只创建研究资产，不启动实例、不执行 Evaluation，也不创建 Research Release。
 
 `--source` 和 `--mode` 始终由用户显式选择；缺失或无值时命令会列出当前可用值并以用法错误退出。`--name` 默认为 `<agent-id>-eval`。新业务智能体实例未指定 `--port` 时，在 `18500–28999` 内选第一个未监听且未被有效实例记录占用的端口；区间已满时明确失败，显式指定端口不受默认区间限制。探测包含仅绑定局域网地址的服务。实际启动时，宿主短期文件锁覆盖选端口到确认本容器持有监听，避免不同账户或数据根并发选中同一端口；已有同名实例复用记录端口。`--dry-run` 只给出建议，不预留端口、不写状态、不调用 Docker，也不要求运行时环境变量。
 
 `up` 会先核对镜像标签对应的构建指纹、平台和 Image ID，再执行停旧实例、写状态和启动；Compose 使用 `tag@image-id` 不可变引用。新建或替换后的主 `dsh` 容器名与实例名完全一致，Compose 项目名固定为 `dsh-dev-<实例名>`；`up --dry-run`、`up` 和 `ps` 都直接输出实例名、实际主容器名和项目名，旧实例由 `ps` 输出其现有主容器名并标记 `needs_migration`。它仍不只看 `docker compose up -d` 的退出码：命令返回 0 之后还要确认 `dsh` 服务真的在运行（`home-init` 是一次性服务，正常结束不算失败），否则报告失败或 `dsh_running: "unknown"` 并以非零退出码结束。成功时 stdout 只输出一个 JSON 结果，其中包含 `image_id`、`image_ref` 和 `image_build_fingerprint`；进度、提示和错误输出到 stderr，失败时 stdout 保持为空。`up --replace` 的成功 JSON 在 `replaced.stop` 中包含完整停止结果。
 
-`ps`、`logs`、`down` 从实例状态文件重建 Compose 所需环境；`ps` 默认只列出运行中的实例，`ps --all` 才包含其他状态并标出 `needs_migration`。主 `dsh` 容器采用 `unless-stopped` 策略，Docker 服务恢复后自动启动此前运行的实例；显式停止的实例保持停止，一次性 `home-init` 不自动重启。历史 `authoring` 实例仍可查询日志和停止，但新建或替换时只接受 `eval`。挂载内容变化不会自动重启进程，使用 `up --replace` 或先 `down` 再同名 `up` 重载。`down` 同时核对 Compose 退出码、实际容器状态和 HOME 卷。
+`ps`、`logs`、`stop` 从实例状态文件重建 Compose 所需环境；`ps` 默认只列出运行中的实例，`ps --all` 才包含其他状态并标出 `needs_migration`。主 `dsh` 容器采用 `unless-stopped` 策略，Docker 服务恢复后自动启动此前运行的实例；显式停止的实例保持停止，一次性 `home-init` 不自动重启。历史 `authoring` 实例仍可查询日志和停止，但新建或替换时只接受 `eval`。挂载内容变化不会自动重启进程，使用 `up --replace` 或先 `stop` 再同名 `up` 重载。`stop` 同时核对 Compose 退出码、实际容器状态和 HOME 卷。
 
 需要将来源声明的新 MCP 连接应用到保留 HOME 的业务实例时，使用 `reload <name> --apply-source-mcp`，预览、摘要与保留边界遵循[实例资产状态与重载合同](../../../docs/platform-design/04_核心业务闭环与服务接口.md#当前实例资产状态与重载合同)。
 
-`stopped` 表示仍存在已停止的 DSH 容器；`absent` 表示 Docker 查询成功，但仅有本地登记、没有 DSH 容器。`down` 移除容器后保留登记和 HOME，因此随后通常为 `absent`；Docker 查询失败则为 `unknown`，不能推断为已停止。`delete` 执行前重新核对该实例的 Docker 状态，按[实例删除合同](../../../docs/platform-design/02_系统架构与部署设计.md#33-实例编排契约)先停止再移除容器和登记，并保留 HOME 卷及研究记录；无需另行执行 `down`。
+`stopped` 表示仍存在已停止的 DSH 容器；`absent` 表示 Docker 查询成功，但仅有本地登记、没有 DSH 容器。`stop` 保留容器、网络及原端口，同一宿主的其它工作区自动分配端口时也保留这些 DSH 服务绑定；Docker 查询失败则为 `unknown`，不能推断为已停止。`delete` 执行前重新核对该实例的 Docker 状态，按[实例删除合同](../../../docs/platform-design/02_系统架构与部署设计.md#33-实例编排契约)先停止再移除容器、网络和登记，并保留 HOME 卷及研究记录；无需另行执行 `stop`。
 
 新实例的 HOME 使用上述目录的 bind 挂载；原生 Session、附件和 Web MCP 设置都保留在该 HOME。历史登记仍使用原 named volume，普通 `up --replace` 不会将其换成空 HOME。迁移时先停止实例并备份，再完整复制旧 HOME 到目标登记目录的 `dsh-home/`，校验文件与权限后执行：
 
@@ -194,18 +191,23 @@ docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
 
 `dsh-eval` 从 business-agents 的 Agent `evaluation.md` 读取业务 Case 的名称、用户输入和预期，并复用 `dsh-dev` 与 `run_record.py` 完成一次可封存评测。新 Run 的 `inputs.lock.json` 分别记录 `program_origin`（程序提交与 dirty 状态）、业务 Harness/评测来源提交及 `asset_origin`（数据提交、dirty 状态、workspace ID 与 Candidate 摘要）；既有 `git_version` 继续表示资产来源。历史 Run 不重写，摘要与 dirty 标记本身不等于可还原的源文件包。默认执行器通过 DSH Runtime Session API 运行业务 Case；显式选择 `browser` 时，才使用镜像中已有的 Playwright 依赖做 UI 冒烟：
 
-本地 TypeScript 研究入口直接读取现有来源与 Run，不另存可编辑副本。`edit` 调用编辑器修改所选 Experiment 的 `candidate/`；`run` 默认对显式 Case 启用 AI 证据复核，完成后输出封存状态、工具调用与证据路径。真实业务判断仍需核对原始回答及工具记录。
+来源、编辑、评测、Run 查询和实例操作使用统一入口。资产输入的 `experiment_id` 字段承载 `business:<id>` 选择器；Git tag 只读，编辑当前工作树时先读文件摘要，再预览和应用。以下 JSON 文件分别保存对应动作的输入。
 
 ```bash
-"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts context --source business:security-operations-expert@<business-commit>
-"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts edit --source business:security-operations-expert@<business-commit> --file dsh/workspace/.agents/skills/security-inspection/SKILL.md
-"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts run --source business:security-operations-expert@<business-commit> --case U-INS-001 --case U-INS-002 --case U-INS-007 --dry-run
-"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts run --source business:security-operations-expert@<business-commit> --case U-INS-001 --case U-INS-002 --case U-INS-007 --compare-to <baseline-run-id>
-"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts review --left <baseline-run-id> --right <candidate-run-id>
-"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts instance --source business:security-operations-expert@<business-commit>
+platform/hep agent business/detail --input source.json --json
+platform/hep agent edit/read --input asset.json --json
+platform/hep agent edit/preview --input edits.json --json
+platform/hep agent edit/apply --input edits.json --json
+platform/hep eval --source business:security-operations-expert --case U-INS-001 --review ai --dry-run
+platform/hep eval --source business:security-operations-expert --case U-INS-001 --review ai --compare-to <baseline-run-id>
+platform/hep agent runs/index --input agent.json --json
+platform/hep agent runs/show --input run.json --json
+platform/hep agent runs/compare --input comparison.json --json
+platform/hep instance ps --all
+platform/hep instance up --source business:security-operations-expert --mode eval --name <instance-name> --replace
 ```
 
-`context --run <run-id> [--case <case-id>]` 显示冻结口径、当前口径、已注册工具和实际调用；`instance --restart --name <已存在且属于该来源的实例名>` 重启后重新读取容器镜像与只读挂载。`--review ai|none` 也可直接传给 `dsh-eval`；API 通道的 `full` 默认 `ai`，其他选择默认 `none`。浏览器通道仅支持 `none`。
+`source.json` 使用 `{"source":"business:security-operations-expert"}`；`asset.json` 使用 `{"experiment_id":"business:security-operations-expert","path":"dsh/workspace/AGENTS.md"}`。`edits.json` 在同一 `experiment_id` 下提供 `edits` 数组，每项包含 `path`、`edit/read` 返回的 `expected_sha256` 和新 `content`；预览与应用使用同一输入。`agent.json` 使用 `{"agent_id":"security-operations-expert"}`，`run.json` 使用 `{"run_id":"<run-id>"}`，`comparison.json` 使用 `{"left":"<baseline-run-id>","right":"<candidate-run-id>"}`。Run 详情显示冻结口径、当前口径、已注册工具和实际调用，实例 `ps` 核对实际装载状态。`--review ai|none` 直接传给评测入口；API 通道的 `full` 默认 `ai`，其他选择默认 `none`。浏览器通道仅支持 `none`。真实业务判断仍需核对原始回答及工具记录。
 
 研究者可用 `run_record.py index --agent <agent-id>` 列出 Experiment 与 Run，使用 `show --run <run-id> [--case <case-id>]` 对照当前与冻结 Case、结果和证据，使用 `compare --left <run-id> --right <run-id> [--case <case-id>]` 查看共同 Case 的观察差异及归因限制。三个查询命令只读取现有文件。`dsh-eval --compare-to <run-id>` 或 `run_record.py init --compare-to <run-id>` 将已封存的同 Agent Run 锁入新 Run；封存时在新报告中生成“与之前版本的对比”，旧 Run 保持不变。不同模型仍可做观察性对照；`comparable` 只表示存在共同 Case 的两侧结果，`causal_comparable` 表示记录的条件未见差异，两者都不证明 Harness 单独造成效果变化。需核对冻结 Case、实际路由、镜像、执行器和 Git 来源，硬件与资源未测时报告为“未记录”。`dsh-eval --model <id>` 只锁定预期模型标识，不切换 Runtime 模型。`--model-policy <绝对路径>` 将非秘密模型策略用于预检和实例启动，连接凭据仍由运行环境提供；同时指定 `--model` 时，模型 ID 必须与策略默认值一致。
 

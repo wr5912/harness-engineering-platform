@@ -15,6 +15,8 @@ import { instanceState, instanceStateSegments, matchesInstanceState } from './ov
 import { SdkDebugDialog } from '../agents/sdk-client.tsx'
 import { ExternalInstancesPage } from './external-client.tsx'
 import { externalInstanceTheme } from './external-style.ts'
+import { instanceOperation, instanceOperationId } from './operation-client.ts'
+import { RuntimeImageMaintenance } from './runtime-images-client.tsx'
 
 type Operation = 'create' | 'start' | 'stop' | 'restart' | 'reload' | 'delete'
 
@@ -99,7 +101,8 @@ interface Receipt {
   operation: Operation
   ok: boolean
   port?: number
-  status?: 'success' | 'failed' | 'unknown' | 'not_dispatched'
+  status?: 'success' | 'failed' | 'unknown' | 'not_dispatched' | 'running'
+  operation_id?: string
   requested_source_id?: string
   model_selection?: ModelSelection
   registration?: { status: 'checking' | 'verified' | 'unknown'; observed?: Pick<InstanceRow, 'source_id' | 'state' | 'business_gateway' | 'access_mode' | 'identity_mode' | 'access_url' | 'asset_status'> | null; checked_at?: string }
@@ -206,9 +209,13 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const [instanceView, setInstanceView] = useState<'managed' | 'external'>(target?.tab?.startsWith('external') ? 'external' : 'managed')
   const [externalVisited, setExternalVisited] = useState(Boolean(target?.tab?.startsWith('external')))
   const [instances, setInstances] = useState<InstanceRow[]>([])
+  const [workspaceId, setWorkspaceId] = useState('')
+  const recoveredWorkspace = useRef('')
+  const operationLifetime = useRef<AbortController | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [filter, setFilter] = useState('existing')
   const [actionPhase, setActionPhase] = useState<'preview' | 'execute' | 'readback' | null>(null)
+  const executingAction = useRef(false)
   const busy = actionPhase !== null
   const actionDialogLocked = actionPhase === 'preview' || actionPhase === 'execute'
   const [loading, setLoading] = useState(false)
@@ -374,8 +381,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const result = await rpc.call(CHANNEL, `instances/${endpoint}`, payload)
     if (!result.ok) {
       const details = result.error.details as NonNullable<Receipt['error']>['details']
-      throw new Error(details?.stage === 'candidate-assets'
-        ? `${result.error.message}；失败阶段：来源资产预检；路径：${details.path}；${details.reason}；${details.next_action}` : result.error.message)
+      throw Object.assign(new Error(details?.stage === 'candidate-assets'
+        ? `${result.error.message}；失败阶段：来源资产预检；路径：${details.path}；${details.reason}；${details.next_action}` : result.error.message), { code: result.error.code })
     }
     return result.value as T
   }
@@ -402,12 +409,12 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   async function selectRuntimeImage(image: RuntimeImageRow) {
-    if (!image.tag || !image.standard) return
+    if (!image.standard) return
     setRuntimeImageMessage('正在更新默认 Runtime 镜像…')
     try {
-      const value = await call<{ selected?: RuntimeImageRow | null; warning?: string }>('runtime-images/select', { image: image.tag })
+      const value = await call<{ selected?: RuntimeImageRow | null; warning?: string }>('runtime-images/select', { image: image.id })
       setRuntimeImages(current => current ? { ...current, selected: value.selected ?? current.selected } : current)
-      setRuntimeImageMessage(value.warning || `已将 ${image.tag} 设为默认镜像；已有实例保持原镜像。`)
+      setRuntimeImageMessage(value.warning || `已将 ${image.tag || image.id} 设为默认镜像；已有实例保持原镜像。`)
     } catch (err) {
       setRuntimeImageMessage((err as Error).message)
     }
@@ -415,8 +422,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
 
   async function updateRuntimeImage() {
     const image = runtimeImages?.items.find(item => item.id === runtimeImageTarget)
-    if (!image?.tag || !image.fingerprint || !runtimeImageTarget) return
-    const instance = detail?.instance ?? instances[0]
+    if (!image?.id || !image.fingerprint || !runtimeImageTarget) return
+    const instance = detail?.instance
     if (!instance) return
     setRuntimeImageMessage(`正在切换实例 ${instance.name} 的 Runtime 镜像…`)
     try {
@@ -465,7 +472,10 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++listRequest.current
     setLoading(true)
     if (!background) setError('')
-    const read = call<{ instances: InstanceRow[] }>('list', {}).then(data => data.instances)
+    const read = call<{ instances: InstanceRow[]; workspace_id: string }>('list', {}).then(data => {
+      if (data.workspace_id) setWorkspaceId(data.workspace_id)
+      return data.instances
+    })
     currentListRead.current = { request, promise: read }
     const newerRead = async () => {
       const latest = currentListRead.current
@@ -504,9 +514,10 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   useEffect(() => {
+    operationLifetime.current = new AbortController()
     for (const domain of ['instances', 'agents', 'catalog']) changedDomains.current.add(domain)
     void refreshChanged()
-    return () => { listRequest.current++; detailRequest.current++; sourceRequest.current++; sourceRunRequest.current++; modelRequest.current++ }
+    return () => { operationLifetime.current?.abort(); listRequest.current++; detailRequest.current++; sourceRequest.current++; sourceRunRequest.current++; modelRequest.current++ }
   }, [])
   useEffect(() => {
     const source = sourceById.get(form.source)
@@ -675,6 +686,51 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     }
   }
 
+  function savedOperations(): Receipt[] {
+    if (!workspaceId) return []
+    try { return JSON.parse(sessionStorage.getItem(`harness-instance-operations:${workspaceId}`) || '[]') }
+    catch { return [] }
+  }
+
+  function retainOperation(item: Receipt, finished = false) {
+    if (!workspaceId) return
+    try {
+      const current = savedOperations().filter(value => value.operation_id !== item.operation_id)
+      if (!finished) current.push(item)
+      sessionStorage.setItem(`harness-instance-operations:${workspaceId}`, JSON.stringify(current))
+    } catch { /* 浏览器禁用存储不影响服务器保存真实回执。 */ }
+  }
+
+  async function observeOperation(item: Receipt, submit?: unknown): Promise<Receipt> {
+    const result = await instanceOperation<Receipt>(call, { operation_id: item.operation_id!, name: item.name, operation: item.operation }, {
+      submit, signal: operationLifetime.current?.signal,
+      onProgress(message) {
+        setReceipts(current => current.map(value => value.operation_id === item.operation_id ? { ...value, status: 'running', error: { message } } : value))
+      },
+    })
+    const receipt = { ...item, ...result, port: item.port, model_selection: item.model_selection,
+      status: result.status ?? (result.ok ? 'success' as const : 'failed' as const) }
+    if (!operationLifetime.current?.signal.aborted) retainOperation(receipt, receipt.status !== 'unknown')
+    return receipt
+  }
+
+  useEffect(() => {
+    if (!workspaceId || recoveredWorkspace.current === workspaceId) return
+    recoveredWorkspace.current = workspaceId
+    const saved = savedOperations().filter(item => item.operation_id && labels[item.operation])
+    if (!saved.length) return
+    setReceipts(saved)
+    setActionDialog(saved[0].operation)
+    setActionPhase('readback')
+    void Promise.all(saved.map(item => observeOperation(item))).then(async items => {
+      if (operationLifetime.current?.signal.aborted) return
+      const checked = checkRegistrations(items, await refresh())
+      setReceipts(checked)
+      setReceiptHistory(current => [...checked, ...current])
+      setActionPhase(null)
+    })
+  }, [workspaceId])
+
   async function prepare(operation: Operation, names: string[], modelSelection?: ModelSelection) {
     const sdkInstances = instances.filter(item => names.includes(item.name) && isSdk(item))
     if ((operation === 'start' || operation === 'restart' || operation === 'reload') && sdkInstances.length) {
@@ -770,7 +826,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   async function execute() {
-    if (!pending) return
+    if (!pending || executingAction.current) return
+    executingAction.current = true
     setActionPhase('execute')
     setError('')
     setPreviews([])
@@ -782,14 +839,17 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       for (let offset = 0; offset < pending.items.length; offset += concurrency) {
         const group = pending.items.slice(offset, offset + concurrency)
         const results = await Promise.all(group.map(async item => {
+          const submitted: Receipt = { ...item, operation_id: instanceOperationId(), ok: false, status: 'running' }
+          retainOperation(submitted)
+          setReceipts(current => [...current, submitted])
           try {
-            const receipt = await call<Receipt>('run', item)
+            const receipt = await observeOperation(submitted, { ...item, operation_id: submitted.operation_id })
             if (receipt.name !== item.name || receipt.operation !== item.operation) {
               return { ...item, ok: false, status: 'unknown' as const, error: { message: '操作回执目标与提交目标不一致，执行结果待核对。' } }
             }
             return { ...receipt, port: item.port, model_selection: item.model_selection, status: receipt.status ?? (receipt.ok ? 'success' as const : 'failed' as const) }
           } catch (err) {
-            return { ...item, ok: false, status: 'unknown' as const, error: { message: `回执未收到，执行结果未知；请刷新核对。${(err as Error).message}` } }
+            return { ...submitted, status: 'unknown' as const, error: { message: `回执暂时不可读，请查询原操作。${(err as Error).message}` } }
           }
         }))
         all.push(...results)
@@ -818,6 +878,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       }
       if (stoppedAfterUnknown) setError('部分目标结果未知或未派发。请先刷新核对各实例，再对明确需要的目标重新预览。')
       setActionPhase(null)
+      executingAction.current = false
     }
   }
 
@@ -842,8 +903,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const checking = prior.map(item => item.registration ? { ...item, registration: { status: 'checking' as const } } : item)
     setReceipts(checking)
     setActionPhase('readback')
+    const recovered = await Promise.all(checking.map(item => item.operation_id && item.status === 'unknown' ? observeOperation(item) : item))
     const observed = await refresh()
-    const checked = checkRegistrations(checking, observed)
+    const checked = checkRegistrations(recovered, observed)
     setReceipts(checked)
     setReceiptHistory(current => current.map(item => {
       const index = prior.indexOf(item)
@@ -985,14 +1047,14 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   const selectedNames = [...selected]
-  const runtimeImageCandidates = runtimeImages?.items.filter(image => image.standard && image.tag === runtimeImages.expected?.tag) ?? []
+  const runtimeImageCandidates = runtimeImages?.items.filter(image => image.standard) ?? []
   const runtimeImageTagMatches = runtimeImages?.items.filter(image => image.tag === runtimeImages.expected?.tag) ?? []
   const runtimeImageRows = runtimeImageCandidates
     .filter(image => `${image.tag} ${image.id} ${image.fingerprint || ''} ${image.arch}`.toLowerCase().includes(runtimeImageQuery.trim().toLowerCase()))
-    .sort((left, right) => runtimeImageSort === 'arch' ? left.arch.localeCompare(right.arch) : runtimeImageSort === 'tag' ? String(left.tag).localeCompare(String(right.tag)) : Number(right.tag === runtimeImages?.selected?.tag) - Number(left.tag === runtimeImages?.selected?.tag))
+    .sort((left, right) => runtimeImageSort === 'arch' ? left.arch.localeCompare(right.arch) : runtimeImageSort === 'tag' ? (left.tag || left.id).localeCompare(right.tag || right.id) : Number(right.id === runtimeImages?.selected?.id) - Number(left.id === runtimeImages?.selected?.id))
   const missingSelections = selectedNames.filter(name => !instances.some(item => item.name === name))
   const detailReceipts = receiptHistory.filter(item => item.name === detail?.instance.name)
-  const needsRegistrationReadback = receipts.some(item => item.registration?.status === 'unknown'
+  const needsRegistrationReadback = receipts.some(item => item.operation_id && item.status === 'unknown' || item.registration?.status === 'unknown'
     || item.registration?.status === 'verified' && !registrationMatchesReceipt(item))
 
   function registrationMatchesReceipt(item: Receipt) {
@@ -1015,8 +1077,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       const status = item.status || (item.ok ? 'success' : 'failed')
       const registration = item.registration
       const command = item.value && typeof item.value === 'object' ? (item.value as { value?: Record<string, unknown> }).value : undefined
-      return <div key={`${item.operation}-${item.name}-${index}`} className={status === 'success' ? 'instance-receipt-ok' : 'instance-receipt-bad'}>
-        <strong>{item.name}</strong> · {labels[item.operation]} · {status === 'success' ? '成功' : status === 'failed' ? '失败' : status === 'unknown' ? '结果未知，请刷新核对' : '未派发'}
+      return <div key={`${item.operation}-${item.name}-${index}`} className={status === 'success' || status === 'running' ? 'instance-receipt-ok' : 'instance-receipt-bad'}>
+        <strong>{item.name}</strong> · {labels[item.operation]} · {status === 'success' ? '成功' : status === 'failed' ? '失败' : status === 'unknown' ? '结果未知，请查询回执' : status === 'running' ? '正在执行，等待回执' : '未派发'}
         {item.error?.message && <div>{item.error.message}</div>}
         {item.error?.details?.stage && <div>失败阶段：{item.error.details.stage === 'candidate-assets' ? '来源资产预检' : item.error.details.stage}；路径：<code>{item.error.details.path}</code></div>}
         {item.error?.details?.reason && <div>{item.error.details.reason}</div>}
@@ -1088,17 +1150,18 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       </dialog>
       <dialog ref={runtimeImageDialog} id="runtime-image-picker" aria-labelledby="runtime-image-picker-title" className="instance-dialog runtime-image-dialog" onCancel={event => { event.preventDefault(); setRuntimeImageOpen(false) }}>
         {runtimeImageOpen && <>
-        <header className="instance-dialog-heading instance-create-heading"><div><h2 id="runtime-image-picker-title">选择标准 Runtime 镜像</h2><p>只选择当前 HEP 程序锁定的镜像标签；无关或旧版本镜像不会作为标准候选。</p></div><button type="button" onClick={() => setRuntimeImageOpen(false)} className="instance-dialog-close" aria-label="关闭标准 Runtime 镜像选择">×</button></header>
+        <header className="instance-dialog-heading instance-create-heading"><div><h2 id="runtime-image-picker-title">选择标准 Runtime 镜像</h2><p>当前构建合同或已登记构建证据通过的标准版本均可选择；已有实例保持原镜像。</p></div><button type="button" onClick={() => setRuntimeImageOpen(false)} className="instance-dialog-close" aria-label="关闭标准 Runtime 镜像选择">×</button></header>
         <div className="instance-dialog-content">
           {runtimeImageError && <p role="alert" className="instance-error">Runtime 镜像读取失败：{runtimeImageError}</p>}
           {runtimeImageMessage && <p role="status" className="instance-muted">{runtimeImageMessage}</p>}
           {runtimeImageLoading && <LoadingIndicator label="读取标准 Runtime 镜像" block />}
           {runtimeImages && <>
-            <div className="runtime-image-current-card"><span className="instance-muted">当前标准镜像</span><strong>{runtimeImages.selected?.tag || '未选择'}</strong>{runtimeImages.selected && <small>{runtimeImages.selected.arch} · Image ID {runtimeImages.selected.id} · 指纹 {runtimeImages.selected.fingerprint || '未记录'}</small>}<code>锁定标签：{runtimeImages.expected?.tag || '未读取'}</code></div>
+            <div className="runtime-image-current-card"><span className="instance-muted">当前标准镜像</span><strong>{runtimeImages.selected?.tag || runtimeImages.selected?.id || '未选择'}</strong>{runtimeImages.selected && <small>{runtimeImages.selected.arch} · Image ID {runtimeImages.selected.id} · 指纹 {runtimeImages.selected.fingerprint || '未记录'}</small>}<code>当前构建标签：{runtimeImages.expected?.tag || '未读取'}</code></div>
             {runtimeImageCandidates.length === 0
               ? <div className="instance-embed-empty">{runtimeImageTagMatches.length === 0 ? <>当前锁定标准镜像未在本机找到。请准备或导入标签为 <code>{runtimeImages.expected?.tag || '当前 HEP Runtime tag'}</code> 的镜像后重新读取。</> : <>已找到当前锁定标签，但镜像未通过架构或构建指纹校验。请重新准备标签为 <code>{runtimeImages.expected?.tag}</code> 的标准镜像。</>}</div>
-              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong><span className="instance-muted">每行可设为默认或查看详情</span></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.tag === runtimeImages.selected?.tag ? '当前' : '可用'}</span></td><td><code title={image.tag}>{image.tag}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.tag === runtimeImages.selected?.tag} onClick={() => void selectRuntimeImage(image)}>{image.tag === runtimeImages.selected?.tag ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag}；架构 ${image.arch}；Image ID ${image.id}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
+              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong><span className="instance-muted">每行可设为默认或查看详情</span></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前' : '可用'}</span></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => void selectRuntimeImage(image)}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
           </>}
+          <RuntimeImageMaintenance call={call} images={runtimeImages?.items ?? []} onImported={loadRuntimeImages} active={active && runtimeImageOpen} />
         </div>
         <footer className="instance-dialog-actions"><button type="button" className="instance-button" onClick={() => setRuntimeImageOpen(false)}>关闭</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => void loadRuntimeImages()}>重新读取{runtimeImageLoading && <LoadingIndicator label="读取标准 Runtime 镜像" />}</button></footer>
         </>}
@@ -1116,7 +1179,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
           <div className="instance-toolbar-actions"><button type="button" onClick={() => void refreshChanged()} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
-        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={creating} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; void loadModels(); void loadSources(); setCreating(true) }}>新建实例</button></div>
+        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={creating} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; void refresh(true); void loadModels(); void loadSources(); setCreating(true) }}>新建实例</button></div>
         </div>
         {listLoaded && <div className="instance-state-overview" aria-busy={loading}><DistributionChart title="实例状态分布" description={`${refreshError ? '上次观察；当前状态待核对。' : ''}当前搜索、来源与资产筛选下共 ${scopedInstances.length} 项登记；状态仅筛选下方列表。`} variant="bars" totalLabel="项登记" emptyText="当前搜索、来源与资产筛选范围没有实例登记。"
           segments={stateSegments} selectedKey={filter} onSelect={key => setFilter(current => current === key ? 'all' : key)} /></div>}
@@ -1243,7 +1306,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             {!isSdk(detail.instance) && <div className="instance-model-panel" aria-label="管理实例 Runtime 镜像">
               <div className="instance-source-heading"><strong>实例 Runtime 镜像</strong><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => void loadRuntimeImages()}>读取标准镜像{runtimeImageLoading && <LoadingIndicator label="读取标准镜像" />}</button></div>
               <p className="instance-muted">当前登记：<code>{detail.instance.image_tag || '未记录'}</code></p>
-              {runtimeImages && <div className="instance-runtime-image-update"><label className="instance-field">目标镜像<select aria-label="选择实例目标 Runtime 镜像" className="instance-field-input" value={runtimeImageTarget} onChange={event => setRuntimeImageTarget(event.target.value)}><option value="">选择已核验镜像</option>{runtimeImageCandidates.filter(image => image.fingerprint).map(image => <option key={image.id} value={image.id}>{image.tag} · {image.arch}</option>)}</select></label><div className="instance-model-actions"><button type="button" className="instance-button" disabled={!runtimeImageTarget || runtimeImageLoading} onClick={() => void updateRuntimeImage()}>切换实例镜像</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={async () => { setRuntimeImageMessage(`正在回退实例 ${detail.instance.name}…`); try { await call('runtime-images/rollback', { instance: detail.instance.name }); setRuntimeImageMessage('已提交 Runtime 镜像回退；请刷新详情核对实际加载。'); await openDetail(detail.instance.name, true) } catch (err) { setRuntimeImageMessage((err as Error).message) } }}>回退当前镜像</button></div></div>}
+              {runtimeImages && <div className="instance-runtime-image-update"><label className="instance-field">目标镜像<select aria-label="选择实例目标 Runtime 镜像" className="instance-field-input" value={runtimeImageTarget} onChange={event => setRuntimeImageTarget(event.target.value)}><option value="">选择已核验镜像</option>{runtimeImageCandidates.filter(image => image.fingerprint).map(image => <option key={image.id} value={image.id}>{image.tag || image.id} · {image.arch}</option>)}</select></label><div className="instance-model-actions"><button type="button" className="instance-button" disabled={!runtimeImageTarget || runtimeImageLoading} onClick={() => void updateRuntimeImage()}>切换实例镜像</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={async () => { setRuntimeImageMessage(`正在回退实例 ${detail.instance.name}…`); try { await call('runtime-images/rollback', { instance: detail.instance.name }); setRuntimeImageMessage('已提交 Runtime 镜像回退；请刷新详情核对实际加载。'); await openDetail(detail.instance.name, true) } catch (err) { setRuntimeImageMessage((err as Error).message) } }}>回退当前镜像</button></div></div>}
               {runtimeImageMessage && <p role="status" className="instance-muted">{runtimeImageMessage}</p>}
             </div>}
             <DetailDrawer title="Runtime 与存储信息" active={active && detailTab === 'overview'} identity={detail.instance.name}><dl className="instance-detail-grid">{[
@@ -1311,7 +1374,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         {actionDialog && <>
         <header className="instance-dialog-heading instance-action-heading"><div><h2 id="instance-action-title">{actionDialog === 'create' ? '确认创建业务实例' : actionDialog === 'stop' ? '停止业务实例？' : `${actionDialog && labels[actionDialog]}业务实例`}</h2><p>{actionDialog === 'create' ? '核对来源、影响对象和验证范围后再执行。' : actionDialog === 'stop' ? '这是对业务实例的操作，不会取消独立的评测任务。' : '核对目标和实际影响，再确认执行。'}</p></div><button type="button" className="instance-dialog-close" aria-label="关闭操作预览" disabled={actionDialogLocked} onClick={closeAction}>×</button></header>
         <div className="instance-dialog-content">
-        {actionPhase === 'preview' ? <LoadingIndicator label="读取操作预览" block={!previews.length} /> : actionPhase && <p role="status">{actionPhase === 'execute' ? `正在执行：已收到 ${receipts.filter(item => item.status !== 'not_dispatched').length} / ${pending?.items.length ?? 0} 项回执` : '操作回执已收到，正在读取实例登记；请勿重复提交操作。'}</p>}
+        {actionPhase === 'preview' ? <LoadingIndicator label="读取操作预览" block={!previews.length} /> : actionPhase && <p role="status">{actionPhase === 'execute' ? `正在执行：已收到 ${receipts.filter(item => item.status !== 'not_dispatched' && item.status !== 'running').length} / ${pending?.items.length ?? 0} 项回执` : '正在查询操作回执与实例登记；请勿重复提交操作。'}</p>}
         {error && <div role="alert" className="instance-error">{error}</div>}
         {previews.length ? <section aria-label="操作预览">
           {!(previews.length === 1 && ['create', 'stop'].includes(actionDialog || '')) && <><p className="instance-preview-summary">共选择 {previews.length} 项 · 可确认 {pending?.items.length || 0} 项 · 预览失败 {previews.filter(item => !item.ok).length} 项</p><p className="instance-muted">确认只会派发下方可确认的目标。来源、模型与启动端口沿用本次预览；配置变化或端口占用时，本项会失败并提示重新预览。</p></>}
@@ -1368,6 +1431,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </section> : null}
         {receipts.length ? <section aria-live="polite" aria-label="操作回执">
           <strong>操作回执：成功 {receipts.filter(item => item.status === 'success' || (!item.status && item.ok)).length} 项，失败 {receipts.filter(item => item.status === 'failed').length} 项，结果未知 {receipts.filter(item => item.status === 'unknown').length} 项，未派发 {receipts.filter(item => item.status === 'not_dispatched').length} 项</strong>
+          {receipts.some(item => item.status === 'running') && <p role="status">正在执行 {receipts.filter(item => item.status === 'running').length} 项；连接中断后会继续查询同一回执。</p>}
           {receiptItems(receipts)}
           {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy} onClick={() => void retryRegistrationReadback()}>重新读取实例登记</button>}
         </section> : null}

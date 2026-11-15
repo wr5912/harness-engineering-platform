@@ -1,0 +1,52 @@
+type Target = { operation_id: string; name: string; operation: string }
+export type OperationReceipt = { name: string; operation: string; ok: boolean; status?: string; error?: { message: string } }
+type Record = Target & { state: 'running' | 'responded' | 'unknown'; result?: OperationReceipt; message?: string }
+type Call = <T>(endpoint: string, payload: unknown) => Promise<T>
+
+export const instanceOperationId = () => globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, marker => {
+  const value = Math.floor(Math.random() * 16)
+  return (marker === 'x' ? value : (value & 3) | 8).toString(16)
+})
+
+/** 写请求只发一次；断线和页面恢复只查询同一回执，不从实例存在推断执行成功。 */
+export async function instanceOperation<T extends OperationReceipt>(call: Call, request: Target, options: {
+  submit?: unknown; onProgress?(message: string): void; intervalMs?: number; timeoutMs?: number; signal?: AbortSignal
+} = {}): Promise<T> {
+  const unknown = (message: string) => ({ ...request, ok: false, status: 'unknown', error: { message } }) as unknown as T
+  const matches = (value: Record) => value?.operation_id === request.operation_id && value.name === request.name && value.operation === request.operation
+  let current: Record | undefined
+  if (options.signal?.aborted) return unknown('页面已离开，重新进入后查询原回执。')
+  if (options.submit) {
+    try { current = await call<Record>('start-operation', options.submit) }
+    catch (error) {
+      if ((error as { code?: string }).code) return { ...request, ok: false, status: 'failed', error: { message: (error as Error).message } } as unknown as T
+      options.onProgress?.('连接暂时中断，正在查询本次执行回执；请勿重复提交。')
+    }
+  }
+  const deadline = Date.now() + (options.timeoutMs ?? 300_000)
+  let failures = 0
+  while (!options.signal?.aborted) {
+    if (current) {
+      if (!matches(current) || !['running', 'responded', 'unknown'].includes(current.state)) return unknown('操作回执与本次请求目标不一致，请核对原操作；未重新执行。')
+      if (current.state === 'responded') {
+        if (!current.result || typeof current.result.ok !== 'boolean' || current.result.name !== request.name || current.result.operation !== request.operation) return unknown('操作回执目标与提交目标不一致，请核对原操作；未重新执行。')
+        return { ...current.result, operation_id: request.operation_id } as unknown as T
+      }
+      if (current.state === 'unknown') return unknown(current.message || '原操作未留下完整回执，请核对实例与日志；不会重新执行。')
+    }
+    if (Date.now() >= deadline) return unknown('等待操作回执超时；请查询原操作，后台可能仍在执行。')
+    if (current) await new Promise(resolve => setTimeout(resolve, options.intervalMs ?? 1000))
+    try {
+      current = await call<Record>('operation', request)
+      failures = 0
+      options.onProgress?.('后台正在执行，正在查询本次操作回执。')
+    } catch (error) {
+      current = undefined
+      if ((error as { code?: string }).code === 'not_found') return unknown('尚未查询到本次操作回执，请稍后查询；未重复提交。')
+      if ((error as { code?: string }).code || ++failures >= 5) return unknown(`回执暂时不可读，请查询原操作；未重复提交。${(error as Error).message}`)
+      options.onProgress?.('连接暂时中断，正在查询本次执行回执；请勿重复提交。')
+      await new Promise(resolve => setTimeout(resolve, options.intervalMs ?? 1000))
+    }
+  }
+  return unknown('页面已离开，本次操作继续执行；重新进入后查询原回执。')
+}

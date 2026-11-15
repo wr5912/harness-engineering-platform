@@ -14,7 +14,7 @@ import { HttpIdentityTrustProvider } from './providers.ts'
 import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './gateway.ts'
 import { replicaBatches } from './replica.ts'
 import { readMcpSharedToken } from '../mcp/store.ts'
-import { platformGroupUrl } from './group-link.ts'
+import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
 
 const containerConnectionManifest = '/opt/dsh/packages/client/connection/package.json'
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection', existsSync(containerConnectionManifest) ? containerConnectionManifest : undefined)
@@ -81,19 +81,28 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   }
   /** 仅向当前平台分组发送请求；上下文来自 Runtime 当前 Session。 */
   groupFetch(groupId: string, sessionId?: string): typeof fetch {
+    return BusinessConnection.mcpFetch(this, groupId, 'group', sessionId)
+  }
+  sourceFetch(serverId: string, sessionId?: string): typeof fetch {
+    return BusinessConnection.mcpFetch(this, serverId, 'source', sessionId)
+  }
+  private static mcpFetch(connection: BusinessConnection, id: string, kind: 'group' | 'source', sessionId?: string): typeof fetch {
     return async (input, init) => {
       const actual = new URL(input instanceof Request ? input.url : String(input))
-      if (actual.href !== platformGroupUrl(this.businessConfig.assetRoot, groupId)) throw new Error('平台 MCP 分组请求目标已变化')
-      const context = sessionId ? this.control.contextForSession(sessionId) : currentBusinessContext()
-      if (sessionId && !context) throw new Error('业务 MCP 请求缺少当前 Session')
-      if (context) this.control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
+      const expected = (kind === 'group' ? platformGroupUrl : platformSourceUrl)(connection.businessConfig.assetRoot, id)
+      if (actual.href !== expected) throw new Error('平台 MCP 请求目标已变化')
+      const unrestricted = connection.control.isUnrestrictedInstance(connection.businessConfig.binding)
+      let context: BusinessContext | undefined
+      try { context = sessionId ? connection.control.contextForSession(sessionId) : currentBusinessContext() }
+      catch (error) { if (!unrestricted) throw error }
+      if (!unrestricted && sessionId && !context) throw new Error('业务 MCP 请求缺少当前 Session')
+      if (!unrestricted && context) connection.control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
       const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
-      const unrestricted = this.control.isUnrestrictedInstance(this.businessConfig.binding)
       const headers = new Headers(input instanceof Request ? input.headers : undefined)
       new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
       for (const key of [...headers.keys()]) if (key.startsWith('x-harness-')) headers.delete(key)
       headers.delete('authorization')
-      if (unrestricted) headers.set('authorization', `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}`)
+      if (unrestricted) headers.set('authorization', `Bearer ${readMcpSharedToken(connection.businessConfig.assetRoot)}`)
       const outgoing = new Request(input, { ...init, method, headers, redirect: 'error' })
       let requestDigest: string | undefined
       if (method === 'POST') {
@@ -101,12 +110,17 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
         if (Buffer.byteLength(body) > 64 * 1024) throw new Error('业务 MCP 请求体超过 64 KiB')
         if (!unrestricted) requestDigest = businessRpcDigest(JSON.parse(body))
       }
-      const assertion: RuntimeAssertion = { binding: this.businessConfig.binding,
+      const assertion: RuntimeAssertion = { binding: connection.businessConfig.binding,
         ...(context ? { context } : {}), ...(requestDigest ? { requestDigest } : {}),
         ...(!unrestricted ? { issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}) }
-      for (const [key, value] of Object.entries(unrestricted ? businessAssertionHeaders(assertion)
-        : signBusinessAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), assertion, method,
-          actual.pathname + actual.search))) headers.set(key, value)
+      if (unrestricted) {
+        headers.set('x-harness-business-context', Buffer.from(JSON.stringify({ routing: {
+          agentId: connection.businessConfig.binding.agentId, instanceId: connection.businessConfig.binding.instanceId,
+          ...(context?.scope.sessionId ? { sessionId: context.scope.sessionId } : {}),
+          ...(context?.invocationId ? { invocationId: context.invocationId } : {}),
+        } })).toString('base64url'))
+      } else for (const [key, value] of Object.entries(signBusinessAssertion(readBusinessSecret(connection.businessConfig.sharedSecretFile), assertion, method,
+        actual.pathname + actual.search))) headers.set(key, value)
       return fetch(outgoing, { headers, redirect: 'error' })
     }
   }
@@ -447,7 +461,9 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     registerApiRoute,
     isTrustedChildSession: (parentId: string, childId: string) => trustedNativeChild(ctx, control, config.binding, parentId, childId),
     groupUrl: (id: string) => platformGroupUrl(config.assetRoot, id),
-    groupFetch: (id: string, sessionId?: string) => connection.groupFetch(id, sessionId) }))
+    groupFetch: (id: string, sessionId?: string) => connection.groupFetch(id, sessionId),
+    sourceUrl: (id: string) => platformSourceUrl(config.assetRoot, id),
+    sourceFetch: (id: string, sessionId?: string) => connection.sourceFetch(id, sessionId) }))
   registerBusinessRemotePolicy(ctx, control, config.binding, config.workspacePath)
   registerBusinessInboxChecks(ctx, control, config.binding)
   ;(ctx as any).on('subagent/start', (info: { id: string; provider: string; local: boolean }) => {

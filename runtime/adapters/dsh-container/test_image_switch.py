@@ -1,0 +1,456 @@
+"""Runtime 镜像切换的本地状态与恢复合同；Docker 只作为外部边界替换。"""
+
+import importlib.util
+import json
+import subprocess
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+ADAPTER = Path(__file__).resolve().parent
+OLD_ID = "sha256:" + "1" * 64
+NEW_ID = "sha256:" + "2" * 64
+OLD_FINGERPRINT = "sha256:" + "3" * 64
+NEW_FINGERPRINT = "sha256:" + "4" * 64
+
+
+@pytest.fixture
+def dev(monkeypatch, tmp_path):
+    spec = importlib.util.spec_from_loader(
+        "image_switch_dev", SourceFileLoader("image_switch_dev", str(ADAPTER / "dsh-dev"))
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "REPO", tmp_path)
+    monkeypatch.setattr(module, "STATE_ROOT", tmp_path / "instances")
+    return module
+
+
+@pytest.fixture
+def instance(dev, tmp_path):
+    directory = dev.STATE_ROOT / "runtime-fixture"
+    directory.mkdir(parents=True)
+    home = directory / "dsh-home"
+    (home / "sessions").mkdir(parents=True)
+    (home / "sessions" / "session.json").write_text('{"messages":["已保存会话"]}\n', encoding="utf-8")
+    manifest = {
+        "name": directory.name,
+        "asset_root": str(tmp_path),
+        "source_id": "business:runtime-fixture",
+        "mode": "verification",
+        "port": 23841,
+        "image_tag": "hep_standard_image:old",
+        "image_id": OLD_ID,
+        "image_build_fingerprint": OLD_FINGERPRINT,
+        "image_platform": "linux/amd64",
+        "home_directory": str(home),
+        "session_preset": "runtime-fixture",
+        "mounts": {"workspace": "/fixture/workspace", "managed": "/fixture/managed", "presets": "/fixture/presets"},
+        "model_policy": {"source": "platform", "default": {"provider": "fixture", "model": "same-model"}},
+        "business_control": {"runtime_generation": "same-gateway", "launch_config_file": "/fixture/business.json"},
+        "asset_load": {"digest": "old-digest", "nonce": "previous-process"},
+    }
+    (directory / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (directory / "compose.yaml").write_text("services:\n  dsh:\n    image: ${DSH_IMAGE_TAG}\n", encoding="utf-8")
+    return SimpleNamespace(directory=directory, home=home, manifest=manifest)
+
+
+def selected_state(dev, selected):
+    path = dev.REPO / ".local" / "runtime-images" / "registry.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schemaVersion": 1, "environment": "lab", "selected": selected,
+                                "previousByInstance": {}}), encoding="utf-8")
+    return path
+
+
+def image_args(**extra):
+    return SimpleNamespace(**{"name": "runtime-fixture", "image_tag": "hep_standard_image:new", "image_id": NEW_ID,
+                              "image_fingerprint": NEW_FINGERPRINT, "image_platform": "linux/amd64", **extra})
+
+
+def test_compose_image_reference_uses_immutable_id_when_tag_moves(dev):
+    assert dev.image_reference("hep_standard_image:movable", OLD_ID) == OLD_ID
+    assert dev.image_reference("hep_standard_image:another-tag", OLD_ID) == OLD_ID
+    assert dev.image_reference("hep_standard_image:legacy", None) == "hep_standard_image:legacy"
+
+
+def test_identity_validation_inspects_recorded_image_id_instead_of_moved_tag(dev, monkeypatch):
+    inspected = []
+
+    def docker(command, **_kwargs):
+        inspected.append(command)
+        # 可移动 tag 已指向另一镜像；已登记的 immutable ID 仍然存在且能核验。
+        image_id = OLD_ID if command[3] == OLD_ID else NEW_ID
+        metadata = {"Id": image_id, "Os": "linux", "Architecture": "amd64",
+                    "RepoTags": [] if image_id == OLD_ID else ["hep_standard_image:movable"],
+                    "Config": {"Labels": {dev.IMAGE_LABEL_KEY: OLD_FINGERPRINT}}}
+        return subprocess.CompletedProcess(command, 0, json.dumps(metadata), "")
+
+    monkeypatch.setattr(dev, "run", docker)
+    identity = dev.validate_image_identity({
+        "source_id": "business:runtime-fixture",
+        "image": {"local_image_tag": "hep_standard_image:movable", "build_fingerprint": OLD_FINGERPRINT,
+                  "platform": "linux/amd64"},
+    }, current=None, override={"image_id": OLD_ID})
+    assert inspected == [["docker", "image", "inspect", OLD_ID, "--format", "{{json .}}"]]
+    assert identity["image_id"] == OLD_ID
+    assert identity["image_ref"] == OLD_ID
+
+
+def test_new_instance_uses_selected_identity_and_existing_instance_retains_its_image(dev, instance):
+    selected_state(dev, {"id": NEW_ID, "tag": "hep_standard_image:new", "arch": "amd64",
+                         "fingerprint": NEW_FINGERPRINT})
+    assert dev.selected_runtime_image() == {
+        "local_image_tag": "hep_standard_image:new", "image_id": NEW_ID,
+        "build_fingerprint": NEW_FINGERPRINT, "platform": "linux/amd64",
+    }
+    assert dev.selected_runtime_image((instance.directory, instance.manifest)) == {
+        "local_image_tag": "hep_standard_image:old", "image_id": OLD_ID,
+        "build_fingerprint": OLD_FINGERPRINT, "platform": "linux/amd64",
+    }
+
+
+def test_invalid_selection_is_warning_and_does_not_block_source_default(dev, capsys):
+    path = selected_state(dev, {"id": NEW_ID, "tag": "hep_standard_image:new", "arch": "unknown",
+                                "fingerprint": NEW_FINGERPRINT})
+    assert dev.selected_runtime_image() == {}
+    assert "warning" in capsys.readouterr().err
+    path.write_text("{", encoding="utf-8")
+    assert dev.selected_runtime_image() == {}
+    assert "warning" in capsys.readouterr().err
+
+
+def test_untagged_selected_image_and_existing_instance_use_immutable_id(dev, instance):
+    selected_state(dev, {"id": NEW_ID, "arch": "amd64", "fingerprint": NEW_FINGERPRINT})
+    assert dev.selected_runtime_image()["local_image_tag"] == NEW_ID
+    manifest = {**instance.manifest, "image_tag": None}
+    assert dev.selected_runtime_image((instance.directory, manifest))["local_image_tag"] == OLD_ID
+
+
+def test_load_expectation_replaces_previous_process_nonce_without_touching_home(dev, instance, monkeypatch):
+    before = (instance.home / "sessions" / "session.json").read_bytes()
+    source_files = [{"path": "roles/main.md", "sha256": "a" * 64}]
+    applied_files = [{"path": "/opt/harness-candidate/roles/main.md", "sha256": "a" * 64}]
+    monkeypatch.setattr(dev, "load_instance", lambda _name: (instance.directory, instance.manifest))
+    monkeypatch.setattr(dev, "assert_reload_source", lambda _contract: None)
+    monkeypatch.setattr(dev, "asset_command", lambda operation, *_args, **_kwargs:
+                        {"digest": "current-digest", "files": source_files, "configuration_digest": "same-config"}
+                        if operation == "source" else applied_files)
+    nonces = iter(["first-process", "second-process"])
+    monkeypatch.setattr(dev.secrets, "token_hex", lambda _size: next(nonces))
+    first = dev.prepare_load_expectation(instance.manifest["name"], {})
+    second = dev.prepare_load_expectation(instance.manifest["name"], {})
+    assert first["nonce"] != second["nonce"]
+    assert json.loads((instance.directory / "asset-load" / "expected.json").read_text()) == second
+    assert second["files"] == applied_files
+    assert second["source_files"] == source_files
+    assert (instance.home / "sessions" / "session.json").read_bytes() == before
+
+
+@pytest.fixture
+def switching(dev, instance, monkeypatch):
+    """真实保存实例文件；仅把 Docker、来源解析和进程装载观察器替换为确定性边界。"""
+    calls = []
+    native = SimpleNamespace(asset_contract=dev.asset_contract, prepare_load_expectation=dev.prepare_load_expectation,
+                             verify_switched_runtime=dev.verify_switched_runtime, home_snapshot=dev.image_switch_home_snapshot)
+    runtime = {"id": OLD_ID, "verify": None}
+
+    def load(_name):
+        return instance.directory, json.loads((instance.directory / "instance.json").read_text())
+
+    def identity(contract, current=None, replace=False, override=None):
+        value = {**contract.get("image", {}), **(override or {})}
+        return {"image_tag": value["local_image_tag"], "image_id": value.get("image_id", NEW_ID),
+                "image_ref": value.get("image_id", NEW_ID),
+                "image_build_fingerprint": value["build_fingerprint"], "platform": value["platform"]}
+
+    def run(command, **kwargs):
+        calls.append(("command", command, kwargs))
+        if "up" in command:
+            runtime["id"] = kwargs["env"]["IMAGE_ID"]
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def expectation(name, contract):
+        result = {"nonce": f"process-{len([row for row in calls if row[0] == 'expectation'])}",
+                  "source_id": instance.manifest["source_id"], "digest": "same-assets"}
+        calls.append(("expectation", name, result))
+        return result
+
+    def verify(name, manifest, contract, expected, home_snapshot):
+        calls.append(("verify", manifest["image_id"], expected["nonce"]))
+        if runtime["verify"]:
+            return runtime["verify"](manifest)
+        assert runtime["id"] == manifest["image_id"]
+        return {"image_verified": True, "dsh_running": True, "asset_status": {"status": "current"},
+                "home": {"verified": True}}
+
+    monkeypatch.setattr(dev, "load_instance", load)
+    monkeypatch.setattr(dev, "validate_image_identity", identity)
+    monkeypatch.setattr(dev, "running_dsh_image_id", lambda _name: (runtime["id"], False))
+    monkeypatch.setattr(dev, "require_docker_registration", lambda *_args: None)
+    monkeypatch.setattr(dev, "asset_contract", lambda _manifest: {"source_id": instance.manifest["source_id"]})
+    monkeypatch.setattr(dev, "instance_compose_env", lambda manifest: {"IMAGE_ID": manifest["image_id"]})
+    monkeypatch.setattr(dev, "run", run)
+    monkeypatch.setattr(dev, "wait_for_service", lambda *_args, **_kwargs:
+                        [{"service": "dsh", "state": "running", "name": instance.manifest["name"]}])
+    monkeypatch.setattr(dev, "image_switch_activity", lambda _manifest: {"running_sessions": 0})
+    monkeypatch.setattr(dev, "prepare_load_expectation", expectation)
+    monkeypatch.setattr(dev, "image_switch_home_snapshot", lambda _manifest: {"fixture": "home-before"}, raising=False)
+    monkeypatch.setattr(dev, "verify_switched_runtime", verify, raising=False)
+    return SimpleNamespace(calls=calls, runtime=runtime, load=load, native=native)
+
+
+def failure_receipt(stderr):
+    line = next(line for line in reversed(stderr.splitlines()) if line.startswith("dsh-dev failed: {"))
+    return json.loads(line.removeprefix("dsh-dev failed: "))
+
+
+def test_switch_verifies_fresh_runtime_and_preserves_home_sessions_and_nonimage_configuration(dev, instance, switching, capsys):
+    compose_before = (instance.directory / "compose.yaml").read_bytes()
+    session_before = (instance.home / "sessions" / "session.json").read_bytes()
+    dev._command_image_switch(image_args())
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "updated"
+    assert receipt["changed"] is True
+    manifest = switching.load(instance.manifest["name"])[1]
+    assert manifest["image_id"] == NEW_ID
+    for key in ("source_id", "model_policy", "business_control", "mounts", "home_directory", "port", "session_preset"):
+        assert manifest[key] == instance.manifest[key]
+    assert (instance.directory / "compose.yaml").read_bytes() == compose_before
+    assert (instance.home / "sessions" / "session.json").read_bytes() == session_before
+    kinds = [row[0] for row in switching.calls]
+    assert "expectation" in kinds and "verify" in kinds
+    first_up = next(index for index, row in enumerate(switching.calls) if row[0] == "command" and "up" in row[1])
+    assert kinds.index("expectation") < first_up < kinds.index("verify")
+    command = switching.calls[first_up][1]
+    assert "--force-recreate" in command
+    assert "--pull" not in command
+
+
+def test_same_running_image_is_idempotent_and_does_not_recreate_container(dev, instance, switching, capsys):
+    manifest = {**instance.manifest, "image_tag": "hep_standard_image:new", "image_id": NEW_ID,
+                "image_build_fingerprint": NEW_FINGERPRINT}
+    (instance.directory / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    switching.runtime["id"] = NEW_ID
+    dev._command_image_switch(image_args())
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "unchanged"
+    assert receipt["changed"] is False
+    assert not any(row[0] == "command" and "up" in row[1] for row in switching.calls)
+    assert not any(row[0] == "expectation" for row in switching.calls)
+
+
+def test_two_serialized_switches_record_the_previous_image_from_inside_startup_lock(dev, instance, switching, capsys):
+    dev.command_image_switch(image_args())
+    first = json.loads(capsys.readouterr().out)
+    third = "sha256:" + "5" * 64
+    dev.command_image_switch(image_args(image_id=third, image_tag="hep_standard_image:third"))
+    second = json.loads(capsys.readouterr().out)
+    registry = json.loads((dev.REPO / ".local/runtime-images/registry.json").read_text())
+    assert first["previous"]["image_id"] == OLD_ID
+    assert second["previous"]["image_id"] == NEW_ID
+    assert registry["previousByInstance"][instance.manifest["name"]]["id"] == NEW_ID
+    assert switching.load(instance.manifest["name"])[1]["image_id"] == third
+
+
+def test_pending_recovery_already_on_previous_image_finishes_receipt_and_allows_next_switch(dev, instance, switching, capsys):
+    previous = {key: instance.manifest[key] for key in
+                ("image_tag", "image_id", "image_build_fingerprint", "image_platform")}
+    receipt_path = instance.directory / "runtime-image-switch.json"
+    receipt_path.write_text(json.dumps({"name": instance.manifest["name"], "status": "recovering",
+                                      "previous": previous, "previous_manifest": instance.manifest,
+                                      "image": {"image_id": NEW_ID}}), encoding="utf-8")
+    dev.command_image_switch(image_args(image_tag="hep_standard_image:old", image_id=OLD_ID,
+                                        image_fingerprint=OLD_FINGERPRINT))
+    recovered = json.loads(capsys.readouterr().out)
+    assert recovered["status"] == "rolled_back"
+    assert recovered["rollback"]["verified"] is True
+    assert json.loads(receipt_path.read_text())["status"] == "rolled_back"
+    assert [row[1] for row in switching.calls if row[0] == "verify"] == [OLD_ID]
+    dev.command_image_switch(image_args())
+    next_switch = json.loads(capsys.readouterr().out)
+    assert next_switch["status"] == "updated"
+    assert switching.load(instance.manifest["name"])[1]["image_id"] == NEW_ID
+
+
+def test_failed_target_restores_and_verifies_previous_image_with_new_expectation(dev, instance, switching, capsys):
+    def verify(manifest):
+        if manifest["image_id"] == NEW_ID:
+            raise RuntimeError("新 Runtime 未返回加载回执")
+        assert switching.runtime["id"] == OLD_ID
+        return {"image_verified": True, "dsh_running": True, "asset_status": {"status": "current"},
+                "home": {"verified": True}}
+
+    switching.runtime["verify"] = verify
+    with pytest.raises(SystemExit):
+        dev._command_image_switch(image_args())
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    receipt = failure_receipt(captured.err)
+    assert receipt["status"] == "rolled_back"
+    assert receipt["rollback"]["verified"] is True
+    assert switching.load(instance.manifest["name"])[1]["image_id"] == OLD_ID
+    verified = [row[1] for row in switching.calls if row[0] == "verify"]
+    assert verified == [NEW_ID, OLD_ID]
+    nonces = [row[2]["nonce"] for row in switching.calls if row[0] == "expectation"]
+    assert len(nonces) == 2 and len(set(nonces)) == 2
+
+
+def test_failed_rollback_reports_recovery_required_instead_of_success(dev, instance, switching, capsys):
+    switching.runtime["verify"] = lambda _manifest: (_ for _ in ()).throw(RuntimeError("加载不可核验"))
+    with pytest.raises(SystemExit):
+        dev._command_image_switch(image_args())
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    receipt = failure_receipt(captured.err)
+    assert receipt["status"] == "recovery_required"
+    assert receipt["rollback"]["verified"] is False
+    saved = json.loads((instance.directory / "runtime-image-switch.json").read_text())
+    assert saved["status"] == "recovery_required"
+
+
+def test_interrupted_switch_is_not_blindly_replayed(dev, instance, switching, capsys):
+    previous = {key: instance.manifest[key] for key in
+                ("image_tag", "image_id", "image_build_fingerprint", "image_platform")}
+    (instance.directory / "runtime-image-switch.json").write_text(json.dumps({
+        "status": "switching", "previous": previous, "previous_manifest": instance.manifest,
+        "image": {"image_id": NEW_ID},
+    }), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        dev._command_image_switch(image_args())
+    receipt = failure_receipt(capsys.readouterr().err)
+    assert receipt["status"] == "recovery_required"
+    assert switching.calls == []
+
+
+def test_explicit_rollback_after_interruption_can_restore_previous_recorded_image(dev, instance, switching, capsys):
+    previous = {key: instance.manifest[key] for key in
+                ("image_tag", "image_id", "image_build_fingerprint", "image_platform")}
+    switched_manifest = {**instance.manifest, "image_id": NEW_ID,
+                         "image_tag": "hep_standard_image:new", "image_build_fingerprint": NEW_FINGERPRINT}
+    (instance.directory / "instance.json").write_text(json.dumps(switched_manifest), encoding="utf-8")
+    (instance.directory / "runtime-image-switch.json").write_text(json.dumps({
+        "status": "recovery_required", "previous": previous, "previous_manifest": instance.manifest,
+        "image": {"image_id": NEW_ID},
+    }), encoding="utf-8")
+    switching.runtime["id"] = "sha256:" + "9" * 64
+    dev._command_image_switch(image_args(image_tag="hep_standard_image:old", image_id=OLD_ID,
+                                        image_fingerprint=OLD_FINGERPRINT))
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["image_verified"] is True
+    assert switching.load(instance.manifest["name"])[1]["image_id"] == OLD_ID
+    assert [row[1] for row in switching.calls if row[0] == "verify"] == [OLD_ID]
+
+
+def test_home_binding_verification_does_not_freeze_native_runtime_state(dev, instance):
+    before = dev.image_switch_home_snapshot(instance.manifest)
+    assert "files" not in before
+    # session/settings/query/projection 均可能由原生运行时合法写入；镜像切换不复制或重写 HOME。
+    native_state = instance.home / "storages/future-native-state/session.json"
+    native_state.parent.mkdir(parents=True)
+    native_state.write_text('{"revision":1}', encoding="utf-8")
+    with (instance.home / "sessions/session.json").open("a", encoding="utf-8") as stream:
+        stream.write('{"event":"原生追加记录"}\n')
+    result = dev.verify_image_switch_home(instance.manifest, before)
+    assert result["verified"] is True
+    assert result["retention"] == "same-home-binding"
+    assert native_state.read_text(encoding="utf-8") == '{"revision":1}'
+
+
+@pytest.mark.parametrize("change", ["permission", "owner", "path"])
+def test_home_binding_verification_checks_persistent_path_owner_and_permissions(dev, instance, change):
+    before = dev.image_switch_home_snapshot(instance.manifest)
+    manifest = dict(instance.manifest)
+    if change == "permission":
+        instance.home.chmod(0o700 if before["mode"] != 0o700 else 0o750)
+    elif change == "owner":
+        before["uid"] += 1
+    else:
+        elsewhere = instance.home.parent / "different-home"
+        elsewhere.mkdir()
+        manifest["home_directory"] = str(elsewhere)
+    with pytest.raises(RuntimeError, match="HOME"):
+        dev.verify_image_switch_home(manifest, before)
+
+
+def test_home_binding_snapshot_does_not_walk_or_hash_user_or_derived_files(dev, instance, monkeypatch):
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("产品切换不应扫描HOME内容")
+    monkeypatch.setattr(dev.os, "walk", unexpected)
+    monkeypatch.setattr(Path, "read_bytes", unexpected)
+    before = dev.image_switch_home_snapshot(instance.manifest)
+    assert dev.verify_image_switch_home(instance.manifest, before)["verified"] is True
+
+
+@pytest.mark.parametrize("fail_target", [False, True])
+def test_distinct_runtime_fingerprints_get_real_configuration_digests_for_target_and_rollback(dev, instance, switching, monkeypatch, tmp_path, capsys, fail_target):
+    # 仓库来源与Docker/原生进程是外部边界；配置摘要和装载闭包使用真实Node实现。
+    roots = {}
+    for kind in ("workspace", "presets", "managed"):
+        directory = tmp_path / "selected-source" / kind
+        directory.mkdir(parents=True)
+        (directory / ("AGENTS.md" if kind == "workspace" else "asset.txt")).write_text("同一业务资产", encoding="utf-8")
+        roots[kind] = str(directory)
+    manifest = {**instance.manifest, "mounts": roots}
+    (instance.directory / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    source = {"source_id": manifest["source_id"], **roots, "patch": "/opt/dsh-managed/asset.txt",
+              "image": {"build_fingerprint": NEW_FINGERPRINT, "local_image_tag": "current-source:new", "platform": "linux/amd64"}}
+    monkeypatch.setattr(dev, "resolve", lambda *_args, **_kwargs: {**source, "image": dict(source["image"])})
+    monkeypatch.setattr(dev, "assert_asset_dependencies", lambda _contract: None)
+    monkeypatch.setattr(dev, "asset_contract", switching.native.asset_contract)
+    monkeypatch.setattr(dev, "prepare_load_expectation", switching.native.prepare_load_expectation)
+    monkeypatch.setattr(dev, "verify_switched_runtime", switching.native.verify_switched_runtime)
+    monkeypatch.setattr(dev, "image_switch_home_snapshot", switching.native.home_snapshot)
+    observed = []
+
+    def loaded(name, contract, expected):
+        actual_manifest = switching.load(name)[1]
+        actual = dev.asset_command("source", contract, actual_manifest)
+        assert contract["image"]["image_id"] == actual_manifest["image_id"]
+        assert contract["image"]["build_fingerprint"] == actual_manifest["image_build_fingerprint"]
+        assert expected["configuration_digest"] == actual["configuration_digest"]
+        assert expected["digest"] == actual["digest"]
+        assert expected["files"] and expected["source_files"]
+        observed.append({"fingerprint": actual_manifest["image_build_fingerprint"], "digest": actual["configuration_digest"], "nonce": expected["nonce"]})
+        if fail_target and actual_manifest["image_id"] == NEW_ID:
+            raise RuntimeError("目标镜像原生装载失败")
+        return {"status": "current", "configuration_digest": actual["configuration_digest"]}
+
+    monkeypatch.setattr(dev, "verify_load_receipt", loaded)
+    if fail_target:
+        with pytest.raises(SystemExit):
+            dev._command_image_switch(image_args())
+        assert failure_receipt(capsys.readouterr().err)["status"] == "rolled_back"
+    else:
+        dev._command_image_switch(image_args())
+        assert json.loads(capsys.readouterr().out)["status"] == "updated"
+        dev._command_image_switch(image_args(image_id=OLD_ID, image_fingerprint=OLD_FINGERPRINT, image_tag="hep_standard_image:old"))
+        assert json.loads(capsys.readouterr().out)["status"] == "updated"
+    assert [entry["fingerprint"] for entry in observed] == [NEW_FINGERPRINT, OLD_FINGERPRINT]
+    assert observed[0]["digest"] != observed[1]["digest"]
+    assert observed[0]["nonce"] != observed[1]["nonce"]
+    assert switching.runtime["id"] == OLD_ID
+
+
+def test_default_selection_environment_is_a_label_and_preserves_previous(dev, monkeypatch, capsys):
+    from contextlib import nullcontext
+    selected = {"id": OLD_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT}
+    path = selected_state(dev, selected)
+    state = json.loads(path.read_text())
+    previous = {"kept-instance": {"id": OLD_ID, "arch": "amd64", "fingerprint": OLD_FINGERPRINT}}
+    state["previousByInstance"] = previous
+    path.write_text(json.dumps(state))
+    monkeypatch.setattr(dev, "instance_startup_lock", lambda: nullcontext())
+    monkeypatch.setattr(dev, "validate_image_identity", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(dev, "hold_runtime_image_reference", lambda _image: None)
+    monkeypatch.setattr(dev, "warn_runtime_image_references", lambda: {"warnings": []})
+    target = {"id": NEW_ID, "arch": "amd64", "fingerprint": NEW_FINGERPRINT}
+    dev.command_runtime_image_select(SimpleNamespace(selection_json=json.dumps(target), environment="acceptance-amd64"))
+    assert json.loads(capsys.readouterr().out)["selected"]["id"] == NEW_ID
+    actual = json.loads(path.read_text())
+    assert actual["environment"] == "acceptance-amd64"
+    assert actual["previousByInstance"] == previous
+    assert dev.runtime_image_registry()["selected"]["id"] == NEW_ID
