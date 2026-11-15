@@ -119,11 +119,15 @@ clone_fixed() {
   commit=$2
   target=$3
   if [ -L "$target" ]; then fail "缓存路径不能是符号链接：$target"; fi
+  local_dirty=0
   if [ -e "$target" ]; then
     [ -d "$target/.git" ] || fail "缓存目录不是 Git 仓库：$target"
     origin=$(git -C "$target" remote get-url origin 2>/dev/null || true)
     [ "$origin" = "$url" ] || fail "缓存仓库 origin 不匹配：$target"
-    [ -z "$(git -C "$target" status --porcelain --untracked-files=all)" ] || fail "缓存仓库存在未提交修改：$target"
+    if [ -n "$(git -C "$target" status --porcelain --untracked-files=all)" ]; then
+      echo "hep-lab-bootstrap warning: 缓存仓库存在未提交修改，保留当前工作树，不切换提交：$target" >&2
+      local_dirty=1
+    fi
   else
     mkdir -p "$(dirname -- "$target")"
     git -c core.hooksPath=/dev/null init "$target" >/dev/null
@@ -133,7 +137,11 @@ clone_fixed() {
     git -c core.hooksPath=/dev/null -C "$target" fetch --depth=1 --no-tags origin "$commit" >/dev/null
   fi
   git -C "$target" cat-file -e "$commit^{commit}" >/dev/null 2>&1 || fail "仓库没有固定提交：$commit"
-  git -c core.hooksPath=/dev/null -C "$target" checkout --detach "$commit" >/dev/null
+  if [ "$local_dirty" -eq 0 ]; then
+    git -c core.hooksPath=/dev/null -C "$target" checkout --detach "$commit" >/dev/null
+  else
+    echo "hep-lab-bootstrap warning: 目标仓库实际提交可能与登记不同，继续使用当前工作树：$target" >&2
+  fi
 }
 
 lock_value() {

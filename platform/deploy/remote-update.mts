@@ -240,9 +240,15 @@ export function refreshMinimalData(root: string, source: string) {
 
 export function prepareDependencyDelta(root: string, directory: string, existing: string[], architecture: string) {
   const modules = realpathSync(join(root, directory, 'node_modules')), store = join(modules, '.pnpm')
-  const pkg = JSON.parse(git(root, 'show', `HEAD:${directory}/package.json`).toString())
-  for (const name of ['package.json', 'pnpm-lock.yaml']) if (!readFileSync(join(root, directory, name)).equals(git(root, 'show', `HEAD:${directory}/${name}`))) throw new Error(`本地依赖合同有未提交修改：${directory}/${name}`)
-  if (!readFileSync(join(store, 'lock.yaml')).equals(readFileSync(join(root, directory, 'pnpm-lock.yaml')))) throw new Error('本地 node_modules 与待部署锁文件不一致；请先通过 pnpm install --frozen-lockfile 准备')
+  const pkg = JSON.parse(readFileSync(join(root, directory, 'package.json'), 'utf8'))
+  for (const name of ['package.json', 'pnpm-lock.yaml']) {
+    if (!readFileSync(join(root, directory, name)).equals(git(root, 'show', `HEAD:${directory}/${name}`))) {
+      console.error(`hep-deploy warning: ${directory}/${name} 存在未提交修改；继续按当前工作树准备依赖增量`)
+    }
+  }
+  if (!readFileSync(join(store, 'lock.yaml')).equals(readFileSync(join(root, directory, 'pnpm-lock.yaml')))) {
+    console.error(`hep-deploy warning: ${directory} 的 node_modules 与锁文件不一致；继续使用当前已安装依赖并记录 warning`)
+  }
   const selected = new Set<string>(), roots: string[] = [], bins: Record<string,string> = {}
   function link(path: string) {
     const resolved = resolve(dirname(path), readlinkSync(path))

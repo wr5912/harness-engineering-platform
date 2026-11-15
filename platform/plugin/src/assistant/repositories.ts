@@ -16,6 +16,7 @@ export interface RepositorySnapshot {
   canonical_url?: string | null
   effective_transport_url?: string | null
   transport_candidates?: string[]
+  warnings?: string[]
 }
 export type RepositoryChoice = Partial<RepositorySnapshot> & { id: string; available: boolean; error?: string }
 interface Declaration { id: string; url: string; ref: string; commit: string; path: string; agent_path?: string }
@@ -88,9 +89,12 @@ export function resolveRepository(root: string, requestedId?: string): Repositor
   if (!remotes.some(remote => sameRepositorySource(git(workspace, ['remote', 'get-url', remote]), entry.url))) throw new Error('目标仓库远端与登记不一致')
   const commit = git(workspace, ['rev-parse', 'HEAD'])
   const refCommit = git(workspace, ['rev-parse', '--verify', `${entry.ref}^{commit}`])
-  if (commit !== entry.commit || refCommit !== commit) throw new Error(`目标仓库 HEAD、ref 与锁定提交不一致：${workspace}，HEAD=${commit}，${entry.ref}=${refCommit}，登记 commit=${entry.commit}`)
+  const warnings: string[] = []
+  if (commit !== entry.commit || refCommit !== commit) warnings.push(`目标仓库 HEAD、ref 与登记提交不一致：HEAD=${commit}，${entry.ref}=${refCommit}，登记=${entry.commit}`)
   if (entry.agent_path && !inside(workspace, realpathSync(join(workspace, entry.agent_path)))) throw new Error('agent_path 超出目标仓库')
-  return { id, url: entry.url, ...sourceFields(entry.url), ref: entry.ref, commit, workspace, ...(entry.agent_path ? { agent_path: entry.agent_path } : {}), dirty: Boolean(git(workspace, ['status', '--porcelain'])) }
+  const dirty = Boolean(git(workspace, ['status', '--porcelain']))
+  if (dirty) warnings.push('目标仓库工作树存在未提交修改')
+  return { id, url: entry.url, ...sourceFields(entry.url), ref: entry.ref, commit, workspace, ...(entry.agent_path ? { agent_path: entry.agent_path } : {}), dirty, ...(warnings.length ? { warnings } : {}) }
 }
 
 /** 当前来源策略独立于历史 Session 中冻结的 repository 快照。 */

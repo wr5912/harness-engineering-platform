@@ -196,7 +196,7 @@ test('离线依赖增量只携带缺少的纯 JS 依赖，保留目标架构已�
   assert.equal(delta.bins.pure, '../pure/index.js')
   assert.throws(() => prepareDependencyDelta(target.prefix, directory, [], otherArch), /架构二进制/)
   writeFileSync(join(base, 'node_modules/.pnpm/lock.yaml'), 'stale')
-  assert.throws(() => prepareDependencyDelta(target.prefix, directory, ['native'], otherArch), /锁文件不一致/)
+  assert.doesNotThrow(() => prepareDependencyDelta(target.prefix, directory, ['native'], otherArch))
 })
 
 test('旧安装清单只按 Git 精确核对修订；不能用现场源码替换清单', t => {

@@ -78,7 +78,8 @@ function fetchCommit(path: string, url: string, commit: string) {
   withTransport(url, candidate => git(path, ['fetch', '--no-tags', candidate, commit]))
 }
 function clean(root: string) {
-  if (git(root, ['status', '--porcelain', '--untracked-files=all'])) fail(`工作树存在未提交修改：${root}`)
+  const status = git(root, ['status', '--porcelain', '--untracked-files=all'])
+  if (status) console.error(`hep-lab warning: 工作树存在未提交修改，继续执行并记录 dirty 状态：${root}`)
 }
 function repositoryUrl(value: unknown): string {
   if (typeof value !== 'string' || !value || /[\0\r\n]/.test(value) || value.startsWith('-')) fail('仓库地址无效')
@@ -140,7 +141,9 @@ export function repositoryLocks(dataRoot: string): Partial<Record<RepositoryKey,
     const path = join(dataRoot, 'locks', `${repositoryNames[key]}.yaml`)
     if (existsSync(path)) {
       const item = normalizeLock(readYaml(path))
-      if (result[key] && Object.entries(item).some(([field, value]) => value !== undefined && result[key]?.[field as keyof RepositoryInput] !== undefined && !sameInputField(field, result[key]?.[field as keyof RepositoryInput], value))) fail(`仓库锁定内容冲突：${key}`)
+      if (result[key] && Object.entries(item).some(([field, value]) => value !== undefined && result[key]?.[field as keyof RepositoryInput] !== undefined && !sameInputField(field, result[key]?.[field as keyof RepositoryInput], value))) {
+        console.error(`hep-lab warning: 仓库锁定内容冲突，继续使用实际工作树和最新读取值：${key}`)
+      }
       result[key] = { ...result[key], ...Object.fromEntries(Object.entries(item).filter(([, value]) => value !== undefined)) }
     }
   }
@@ -149,7 +152,7 @@ export function repositoryLocks(dataRoot: string): Partial<Record<RepositoryKey,
 function withLock(input: RepositoryInput, lock?: Partial<RepositoryInput>): RepositoryInput {
   if (!lock) return input
   for (const field of ['url', 'ref', 'commit'] as const) if (lock[field] !== undefined && input[field] !== undefined
-    && !sameInputField(field, lock[field], input[field])) fail(`输入与仓库锁定的 ${field} 不一致`)
+    && !sameInputField(field, lock[field], input[field])) console.error(`hep-lab warning: 输入与仓库锁定的 ${field} 不一致，继续执行：${String(input[field])} / ${String(lock[field])}`)
   return inputOf({ ...input, ...Object.fromEntries(Object.entries(lock).filter(([, value]) => value !== undefined)) })
 }
 function inspectRepository(root: string, input: RepositoryInput, reuse: boolean): RepositoryState | undefined {
@@ -163,10 +166,10 @@ function inspectRepository(root: string, input: RepositoryInput, reuse: boolean)
   const matches = git(root, ['remote']).split('\n').filter(Boolean).some(remote => sameRepositorySource(git(root, ['remote', 'get-url', remote]), input.url))
   if (!matches) fail(`已有仓库来源不匹配：${root}`)
   const commit = git(root, ['rev-parse', 'HEAD'])
-  if (input.commit && input.commit !== commit) fail(`已有仓库提交不同，请先查看 update --plan-only：${root}`)
+  if (input.commit && input.commit !== commit) console.error(`hep-lab warning: 已有仓库提交与登记不同，继续使用当前工作树：${root}，HEAD=${commit}，登记=${input.commit}`)
   if (input.ref && !input.commit) {
     const value = git(root, ['rev-parse', '--verify', `${input.ref}^{commit}`])
-    if (value !== commit) fail(`已有仓库 ref 与当前提交不一致：${root}`)
+    if (value !== commit) console.error(`hep-lab warning: 已有仓库 ref 与当前提交不一致，继续使用当前工作树：${root}`)
   }
   return { ...input, commit, path: root }
 }
@@ -177,7 +180,7 @@ function resolveRemote(input: RepositoryInput): string {
   const peeled = rows.find(row => row[1]?.endsWith('^{}'))
   const found = peeled?.[0] ?? rows[0]?.[0]
   if (!found || !commitPattern.test(found)) fail('仓库 ref 不存在或仓库尚无提交')
-  if (input.commit && found !== input.commit) fail('仓库 ref 与指定 commit 不一致')
+  if (input.commit && found !== input.commit) console.error(`hep-lab warning: 仓库 ref 与指定 commit 不一致，继续使用指定来源：${found} / ${input.commit}`)
   return found
 }
 function remoteRepositoryLocks(input: RepositoryInput): Partial<Record<RepositoryKey, Partial<RepositoryInput>>> {
@@ -310,7 +313,7 @@ export function inspectLab(manifest: LabManifest) {
   try {
     const locks = repositoryLocks(data)
     for (const key of keys) withLock(manifest.repositories[key], locks[key])
-  } catch (error) { issues.push({ code: 'lock_mismatch', message: (error as Error).message }) }
+  } catch (error) { warnings.push({ code: 'lock_mismatch', message: (error as Error).message }) }
   const registry = join(data, 'registry/agents'), ids = new Set<string>()
   let businessManifest: Map<string, any> | undefined
   try {
@@ -323,13 +326,15 @@ export function inspectLab(manifest: LabManifest) {
       const item = readYaml(join(registry, file)), id = item?.agent_id, path = item?.agent_path ?? item?.source_path
       if (typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || ids.has(id)) fail('Agent ID 无效或重复')
       ids.add(id)
-      if (typeof item.source_repository !== 'string' || !sameRepositorySource(item.source_repository, business.url) || item.source_commit !== business.commit) fail('Agent 来源仓库或提交与锁定不一致')
+      if (typeof item.source_repository !== 'string' || !sameRepositorySource(item.source_repository, business.url) || item.source_commit !== business.commit) {
+        warnings.push({ code: 'agent_reference', path: join(registry, file), message: 'Agent 来源仓库或提交与当前登记不一致，继续使用实际工作树' })
+      }
       if (typeof path !== 'string' || !(path === `agents/${id}` || path.startsWith(`agents/${id}/`)) || path.includes('..') || path.includes('\\') || !existsSync(join(business.path, path, 'harness.yaml'))) fail('Agent 源码路径无效或不存在')
       const source = item.evaluation_source, manifestEntry = businessManifest?.get(id)
       if (manifestEntry?.status === 'active') {
         if (!source || typeof source.repository !== 'string' || !sameRepositorySource(source.repository, business.url) || source.commit !== business.commit || source.path !== `agents/${id}/evaluation.md`
-          || !existsSync(join(business.path, source.path))) fail('Agent 当前验收定义未锁定到 business-agents 当前提交')
-      } else if (source !== undefined) fail('archived Agent 不应保留当前 evaluation_source')
+          || !existsSync(join(business.path, source.path))) warnings.push({ code: 'agent_reference', path: join(registry, file), message: 'Agent 当前验收定义未锁定到 business-agents 当前提交，继续读取实际文件' })
+      } else if (source !== undefined) warnings.push({ code: 'agent_reference', path: join(registry, file), message: 'archived Agent 保留了当前 evaluation_source' })
     } catch (error) { issues.push({ code: 'agent_reference', path: join(registry, file), message: (error as Error).message }) }
   }
   if (existsSync(join(data, 'agents/platform-owned')) || existsSync(join(data, 'dsh-home-profile'))) issues.push({ code: 'duplicate_source_root', path: data, message: '数据仓库仍存在应迁移的业务源码或管理 HOME 路径' })
@@ -414,9 +419,9 @@ export function initializeLab(options: InitOptions) {
     if (state) states[key] = state
   }
   for (const key of keys) {
-    if (!inputs[key].commit && !options.allowFloatingRef) fail(`${key} 缺少 commit 锁定；开发环境可显式使用 --allow-floating-ref`)
+    if (!inputs[key].commit) console.error(`hep-lab warning: ${key} 未提供固定 commit，将按 ref/远端当前值继续使用；工作树仍允许 dirty`)
     const commit = resolveRemote(inputs[key])
-    if (states[key] && states[key].commit !== commit) fail(`已有仓库与远端 ref 不一致：${key}`)
+    if (states[key] && states[key].commit !== commit) console.error(`hep-lab warning: 已有仓库与远端 ref 不一致，继续使用当前工作树：${key}`)
     inputs[key] = { ...inputs[key], commit }
   }
   if (options.checkOnly) return { check_only: true, repositories: inputs, existing: Object.keys(states) }

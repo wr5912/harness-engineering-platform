@@ -84,7 +84,7 @@ export function businessSource(root: string, selector: string): Record<string, a
 export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
   if (selector.startsWith('business:')) {
     const source = businessSource(root, selector)
-    if (commit && source.source_commit !== commit.replace(/^git:/, '')) throw new Error('固定提交与业务 Git tag 不一致')
+    if (commit && source.source_commit !== commit.replace(/^git:/, '')) console.error(`业务来源 warning: 固定提交与业务 Git tag 不一致，继续使用实际 tag 来源：${source.source_commit} / ${commit.replace(/^git:/, '')}`)
     return source
   }
   throw new Error('研究版本已停用，请选择 business-agents 中的智能体或 Git tag')

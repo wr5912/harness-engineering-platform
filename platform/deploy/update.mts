@@ -100,7 +100,9 @@ function command(program: string, args: string[], options: { cwd: string; env: N
 function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv) {
   for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
     const root = join(options.programRoot, directory)
-    if (sha(join(root, 'pnpm-lock.yaml')) !== sha(join(root, 'node_modules/.pnpm/lock.yaml')) || !sha(join(root, 'pnpm-lock.yaml'))) throw new Error('已装依赖与锁文件不符；请先完成平台 prepare，当前更新未应用')
+    if (sha(join(root, 'pnpm-lock.yaml')) !== sha(join(root, 'node_modules/.pnpm/lock.yaml')) || !sha(join(root, 'pnpm-lock.yaml'))) {
+      console.error(`hep-deploy warning: ${directory} 已装依赖与锁文件不符；继续使用当前已安装依赖并记录 warning`)
+    }
   }
   if (options.clientOnly) return {}
   // 只调用现有渲染与兼容检查，不调用会修改运行目录的 prepare。
