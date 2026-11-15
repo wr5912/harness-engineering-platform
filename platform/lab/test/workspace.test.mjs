@@ -155,7 +155,7 @@ test('doctor校验业务仓当前验收定义且拒绝数据仓中的旧评测�
   const result = initializeLab(f)
   assert.equal(result.validation.valid, true, JSON.stringify(result.validation))
   writeFileSync(join(f.destination, repositoryPaths.data, 'registry/agents/demo.yaml'), registry.replace(`  repository: ${business}\n`, `  repository: ${data}\n`))
-  assert.ok(doctorLab(f.destination).issues.some(item => item.code === 'agent_reference'))
+  assert.ok(doctorLab(f.destination).warnings.some(item => item.code === 'agent_reference'))
 })
 test('只提供数据仓库时从 locks/repositories.yaml 推导其余三库', t => {
   const f = fixture(t), data = f.repositories.data.url
@@ -209,10 +209,13 @@ test('dirty工作树、非空目录、来源和版本冲突均保留用户内容
   const f = fixture(t); initializeLab(f)
   const path = join(f.destination, repositoryPaths.business_agents, 'README.md')
   writeFileSync(path, '用户修改\n')
-  assert.throws(() => initializeLab({ ...f, reuse: true }), /未提交/)
+  const reused = initializeLab({ ...f, reuse: true })
+  assert.equal(reused.validation.valid, true, JSON.stringify(reused.validation))
   assert.equal(readFileSync(path, 'utf8'), '用户修改\n')
-  assert.throws(() => planUpdate(f.destination), /未提交/)
-  assert.equal(doctorLab(f.destination).valid, false)
+  const planned = planUpdate(f.destination)
+  assert.equal(planned.plan_only, true)
+  assert.equal(statusLab(f.destination).repositories.business_agents.dirty, true)
+  assert.equal(doctorLab(f.destination).valid, true)
   const other = join(f.root, 'not-empty'); mkdirSync(other); writeFileSync(join(other, 'user.txt'), 'keep')
   assert.throws(() => initializeLab({ ...f, destination: other }), /非 hep-lab/)
   assert.equal(readFileSync(join(other, 'user.txt'), 'utf8'), 'keep')
@@ -336,14 +339,23 @@ test('原生 Profile 只读取 Cordis 入口与 patch，不把包管理元数据
   assert.equal(initializeLab(f).validation.valid, true)
   assert.equal(doctorLab(f.destination).valid, true)
 })
-test('lock不一致先拒绝，不写入目标仓库或用户文件', t => {
+test('lock不一致只提醒，继续初始化并保留用户文件', t => {
   const f = fixture(t), data = f.repositories.data.url
+  const business = f.repositories.business_agents.url
+  writeFileSync(join(business, 'lock-advance.txt'), 'advance\n')
+  git(business, 'add', '.'); git(business, 'commit', '-qm', 'lock advance')
+  const remoteCommit = git(business, 'rev-parse', 'HEAD')
   mkdirSync(join(data, 'locks'), { recursive: true })
-  writeFileSync(join(data, 'locks/repositories.yaml'), `repositories:\n  business_agents:\n    url: ${f.repositories.business_agents.url}\n    commit: ${'a'.repeat(40)}\n`)
+  writeFileSync(join(data, 'locks/repositories.yaml'), `repositories:\n  business_agents:\n    url: ${f.repositories.business_agents.url}\n    commit: ${remoteCommit}\n`)
   git(data, 'add', '.'); git(data, 'commit', '-qm', 'bad lock'); f.repositories.data.commit = git(data, 'rev-parse', 'HEAD')
-  assert.throws(() => initializeLab(f), /输入与仓库锁定/)
-  assert.equal(existsSync(join(f.destination, repositoryPaths.business_agents)), false)
-  assert.equal(existsSync(join(f.destination, 'hep-lab.yaml')), false)
+  const warnings = [], originalError = console.error
+  console.error = (...args) => warnings.push(args.join(' '))
+  let result
+  try { result = initializeLab(f) } finally { console.error = originalError }
+  assert.equal(result.validation.valid, true, JSON.stringify(result.validation))
+  assert.ok(warnings.some(item => /锁定/.test(item)), warnings.join('\n'))
+  assert.equal(existsSync(join(f.destination, repositoryPaths.business_agents)), true)
+  assert.equal(existsSync(join(f.destination, 'hep-lab.yaml')), true)
 })
 test('拒绝已移除的元数据目录', t => {
   const f = fixture(t)
@@ -370,14 +382,14 @@ test('doctor拒绝tracked凭据、嵌套repo和Registry错绑', t => {
   mkdirSync(join(business, 'nested')); git(join(business, 'nested'), 'init', '-b', 'main')
   const report = doctorLab(f.destination)
   assert.equal(report.valid, false)
-  // 仓库状态冲突同样会阻断；精确治理检查使用与当前HEAD匹配的清单。
+  // 仓库状态冲突只产生 warning；精确治理检查仍报告真正的凭据和嵌套仓风险。
   const manifest = readLab(f.destination); manifest.repositories.business_agents.commit = git(business, 'rev-parse', 'HEAD')
   rmSync(join(business, 'nested'), { recursive: true })
   const config = JSON.stringify(manifest)
   writeFileSync(join(f.destination, 'hep-lab.yaml'), config)
   const unsafe = doctorLab(f.destination)
   assert.ok(unsafe.issues.some(item => item.code === 'runtime_or_secret_path'))
-  assert.ok(unsafe.issues.some(item => item.code === 'agent_reference'))
+  assert.ok(unsafe.warnings.some(item => item.code === 'agent_reference'))
   mkdirSync(join(business, 'nested')); git(join(business, 'nested'), 'init', '-b', 'main')
   writeFileSync(join(business, '.gitignore'), '.env\nsessions/\nnode_modules/\nnested/\n')
   git(business, 'add', '.gitignore'); git(business, 'commit', '-qm', 'ignore nested'); manifest.repositories.business_agents.commit = git(business, 'rev-parse', 'HEAD')
