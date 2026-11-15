@@ -36,7 +36,7 @@ if sys.version_info < (3, 10):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, SOURCES, instance_desired_source, resolve, strict_json  # noqa: E402
+from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, SOURCES, effective_node, instance_desired_source, resolve, strict_json  # noqa: E402
 from workspace_paths import instance_belongs_to_workspace, instances_root, sites_config, source_catalog, workspace_descriptor, workspace_id
 
 ADAPTER = Path(__file__).resolve().parent
@@ -84,7 +84,7 @@ MODEL_BINDING_HOST = ADAPTER.parents[2] / "platform/plugin/lib/model-binding-run
 MODEL_BINDING_CONTAINER = "/opt/harness-model-runtime/model-binding-runtime.mjs"
 MODEL_PATCH_CONTAINER = "/opt/harness-model-runtime/model.patch.yml"
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$")
-NODE_EXECUTABLE = shutil.which("node") or "node"
+NODE_EXECUTABLE = effective_node()
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MODEL_PATCH_IDS = {"agent-default-model", "llm-deepseek", "llm-pi-ai", "llm-deepseek-account"}
 # 现有来源的模型连接变量。平台策略接管模型配置时，来源原有模型路由不再决定必需变量；
@@ -1153,13 +1153,13 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                         if analysis_workspace else contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")))
     runtime_profile = original_profile
     if needs_schedule_compat(original_profile):
-        projected = run(["node", str(ADAPTER / "profile-compat.ts"), original_profile,
+        projected = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), original_profile,
                          str(target / "profile-compat/web-profile.package.json")])
         runtime_profile = projected.stdout.strip()
     contract["runtime_profile_manifest"] = runtime_profile
     if not analysis_workspace and runtime_profile != original_profile:
         original_patch = str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed"))
-        projected_patch = run(["node", str(ADAPTER / "profile-compat.ts"), "--managed", original_patch,
+        projected_patch = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--managed", original_patch,
                                str(target / "profile-compat/managed.patch.yml")]).stdout.strip()
         if projected_patch != original_patch:
             contract["runtime_managed_patch"] = projected_patch
@@ -1225,7 +1225,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         fixture_patch = target / "mcp.fixture.patch.yml"
         fixture_patch.write_text(contract["mcp_fixture_patch"], encoding="utf-8")
         os.chmod(fixture_patch, 0o644)
-        projection = subprocess.run(["node", str(ADAPTER / "evaluation-source.mts"), "compose", str(fixture_patch)],
+        projection = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "compose", str(fixture_patch)],
                                     input=rendered, text=True, capture_output=True, timeout=30)
         if projection.returncode:
             fail("无法投影本次 MCP Mock Compose，未启动实例")
@@ -1526,7 +1526,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     if fixture_file:
         if business_file or args.analysis_workspace:
             fail("MCP fixture 只适用于独立被测实例，不能覆盖业务或归因实例")
-        projected = run(["node", str(ADAPTER / "evaluation-source.mts"), "fixture",
+        projected = run([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "fixture",
                          str(Path(contract["candidate_root"]).parent), fixture_file])
         fixture = json.loads(projected.stdout)
         contract["mcp_fixture"] = fixture["metadata"]
@@ -2358,7 +2358,7 @@ def command_ps(args: argparse.Namespace) -> None:
     entries = []
     unowned_record_count = 0
     try:
-        observed = run(["node", str(ADAPTER / "instance-observation.ts")], check=False, timeout=20)
+        observed = run([NODE_EXECUTABLE, str(ADAPTER / "instance-observation.ts")], check=False, timeout=20)
         observation = json.loads(observed.stdout) if observed.returncode == 0 else {}
         if not isinstance(observation, dict):
             observation = {}
@@ -3080,7 +3080,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
     analysis_workspace = getattr(args, "analysis_workspace", None)
     home_directory = selected_home_directory(args.name, existing_instance(args.name),
                                               migrate_home=bool(getattr(args, "migrate_home", False)))
-    run(["node", str(WEB_ADAPTER / "build.mjs")])
+    run([NODE_EXECUTABLE, str(WEB_ADAPTER / "build.mjs")])
     for filename in ("container-webserver.mjs", "container-web-app.mjs"):
         if not (WEB_ADAPTER / "lib" / filename).is_file():
             fail(f"Web 基址适配器缺少构建产物：{filename}")

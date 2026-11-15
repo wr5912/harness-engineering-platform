@@ -25,6 +25,19 @@ PLATFORM_PATCH = "harness-platform.patch.yml"
 WEB = REPO / "runtime" / "adapters" / "dsh-web"
 
 
+def node_executable():
+    value = os.environ.get("HEP_NODE") or os.environ.get("HARNESS_NODE")
+    if value:
+        resolved = shutil.which(value) if "/" not in value else value
+        if not resolved or not os.access(resolved, os.X_OK):
+            raise PlatformError(f"环境变量指定的 Node.js 不可执行：{value}")
+        return resolved
+    value = shutil.which("node")
+    if not value:
+        raise PlatformError("无法找到已生效的 Node.js；请先加载 platform/tool-env.sh。")
+    return value
+
+
 def base_path():
     value = json.loads((asset_root() / "config" / "sites.json").read_text(encoding="utf-8"))["platform"]
     if not re.fullmatch(r"/[a-z][a-z0-9-]*/", value):
@@ -284,7 +297,7 @@ def extension_entry(extension):
 
 
 def extension_output(extension, path_only=False):
-    command = ["node", str(extension_entry(extension))]
+    command = [node_executable(), str(extension_entry(extension))]
     if path_only:
         command.append("--path")
     try:
@@ -1008,7 +1021,7 @@ def prepare(home, offline=False):
 
 
 def bootstrap_state():
-    node = shutil.which("node")
+    node = node_executable()
     if not node:
         raise PlatformError("初始化检查需要 Node.js 24.9 或更新版本；请安装后将 node 加入 PATH。")
     try:
@@ -1066,7 +1079,7 @@ def initialize_from_browser(host, port):
             print(f"一次性初始化入口已保存到仅当前用户可读的文件：{access_file}", flush=True)
         options = {"root": str(asset_root()), "host": host, "port": port, "token": token,
                    "resultFile": str(result_file), "programRoot": str(REPO), "python": sys.executable}
-        result = subprocess.run([shutil.which("node"), str(REPO / "platform/bootstrap/server.ts")],
+        result = subprocess.run([node_executable(), str(REPO / "platform/bootstrap/server.ts")],
                                 env={**os.environ, "HARNESS_BOOTSTRAP_OPTIONS": json.dumps(options)})
         if result.returncode != 0 or not result_file.is_file():
             raise PlatformError("初始化未完成；未启动平台，已创建的数据会保留供下次接续。")

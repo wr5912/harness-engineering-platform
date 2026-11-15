@@ -7,7 +7,7 @@ import test from 'node:test'
 
 const repository = process.env.HARNESS_ASSET_ROOT || fileURLToPath(new URL('../../../', import.meta.url))
 const program = process.env.HARNESS_PROGRAM_ROOT
-const python = process.env.HARNESS_PYTHON || process.env.PYTHON || 'python3'
+const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || process.env.PYTHON || '/usr/bin/python3.10'
 
 test('安全运营当前评估来源完整，业务 Case 与单一事实源保持一致', () => {
   assert.ok(program, '测试需要 HARNESS_PROGRAM_ROOT')

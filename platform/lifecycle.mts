@@ -141,7 +141,7 @@ export function launchAddress(dataRoot: string, host?: string, port?: string, pu
 }
 
 function privateArgs(args: string[]) { return [join(programRoot, 'platform/dsh-platform-internal.py'), ...args] }
-function python() { return process.env.HARNESS_PYTHON || 'python3' }
+function python() { return process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10' }
 function systemdQuote(value: string) {
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('\n', '\\n')}"`
 }

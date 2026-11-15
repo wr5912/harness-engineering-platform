@@ -53,7 +53,9 @@ test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期�
   mkdirSync(join(root, '.local'))
   const python = join(root, 'python')
   writeFileSync(python, '#!/bin/sh\necho \'{"tag":"standard:expected","fingerprint":"sha256:expected"}\'\n', { mode: 0o755 })
-  const previous = process.env.HARNESS_PYTHON
+  const previous = process.env.HEP_PYTHON
+  const previousHarness = process.env.HARNESS_PYTHON
+  process.env.HEP_PYTHON = python
   process.env.HARNESS_PYTHON = python
   try {
     const manifest = { files: [], package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
@@ -67,8 +69,10 @@ test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期�
     manifest.image = { tag: 'standard:expected', fingerprint: 'sha256:expected' }
     assert.equal((await check()).status, 'ok')
   } finally {
-    if (previous === undefined) delete process.env.HARNESS_PYTHON
-    else process.env.HARNESS_PYTHON = previous
+    if (previous === undefined) delete process.env.HEP_PYTHON
+    else process.env.HEP_PYTHON = previous
+    if (previousHarness === undefined) delete process.env.HARNESS_PYTHON
+    else process.env.HARNESS_PYTHON = previousHarness
   }
 })
 

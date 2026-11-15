@@ -5,6 +5,19 @@ task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_mode="verification"
 task_source_id="EXP-security-operations-expert-001"
 task_frozen_root=""
+if [[ -n "${HEP_NODE:-${HARNESS_NODE:-}}" ]]; then
+  task_node="${HEP_NODE:-$HARNESS_NODE}"
+  [[ -x "$task_node" ]] || { printf 'HEP_NODE/HARNESS_NODE 指向的 Node.js 不可执行：%s\n' "$task_node" >&2; exit 2; }
+else task_node="$(command -v node || true)"; fi
+if [[ -n "${HEP_PYTHON:-${HARNESS_PYTHON:-}}" ]]; then
+  task_python="${HEP_PYTHON:-$HARNESS_PYTHON}"
+  [[ -x "$task_python" ]] || { printf 'HEP_PYTHON/HARNESS_PYTHON 指向的 Python 不可执行：%s\n' "$task_python" >&2; exit 2; }
+else task_python="$(command -v python3.10 || command -v python3 || true)"; fi
+export HEP_NODE="$task_node" HARNESS_NODE="$task_node" HEP_PYTHON="$task_python" HARNESS_PYTHON="$task_python" HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
+[ -n "$task_node" ] || { printf '验证缺少已生效的 Node.js。\n' >&2; exit 2; }
+[ -n "$task_python" ] || { printf '验证缺少已生效的 Python。\n' >&2; exit 2; }
+"$task_node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' || { printf '验证需要 Node.js 24.9 或更新版本：%s\n' "$task_node" >&2; exit 2; }
+"$task_python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || { printf '验证需要 Python 3.10 或更新版本：%s\n' "$task_python" >&2; exit 2; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,9 +49,9 @@ task_source_resolve_options=()
 if [[ -n "$task_frozen_root" ]]; then
   task_source_resolve_options+=(--allow-missing-assets)
 fi
-task_source_json="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}")"
-task_default_env_text="$(python3 "$task_adapter_dir/source_contract.py" --allow-missing-assets --env-names)"
-task_selected_env_text="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --env-names)"
+task_source_json="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}")"
+task_default_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --allow-missing-assets --env-names)"
+task_selected_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --env-names)"
 task_default_env_names=()
 task_selected_env_names=()
 if [[ -n "$task_default_env_text" ]]; then mapfile -t task_default_env_names <<<"$task_default_env_text"; fi
@@ -59,35 +72,35 @@ for task_env_name in "${task_selected_env_names[@]}"; do
   done
   if [[ "$task_env_in_compose" == false ]]; then task_run_env_args+=(-e "$task_env_name"); fi
 done
-task_candidate_root="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field candidate_root)"
-task_image_tag="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.local_image_tag)"
-task_image_build_fingerprint="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.build_fingerprint)"
-task_image_platform_expected="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.platform)"
+task_candidate_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field candidate_root)"
+task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.local_image_tag)"
+task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.build_fingerprint)"
+task_image_platform_expected="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.platform)"
 task_image_label_key="org.ai-agent-harness.dsh.image-build-fingerprint"
-task_patch="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field patch)"
+task_patch="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field patch)"
 if [[ -n "$task_frozen_root" ]]; then
   task_candidate_root="$task_frozen_root"
 fi
 # 适配层脚本不在镜像里，由本目录只读挂载进容器；因此脚本改动只需重启实例，不必重建镜像。
 export DSH_ADAPTER_HOST="$task_adapter_dir"
 export DSH_WEB_ADAPTER_HOST="$(cd "$task_adapter_dir/../dsh-web" && pwd -P)"
-export DSH_WEB_PROFILE_MANIFEST_HOST="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field profile_manifest)"
+export DSH_WEB_PROFILE_MANIFEST_HOST="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field profile_manifest)"
 export DSH_WEB_PROFILE_SEED_DIR_HOST="$(dirname -- "$DSH_WEB_PROFILE_MANIFEST_HOST")"
 export DSH_MANAGED_PATCH="$task_patch"
-export DSH_EVAL_TARGET_PRESET="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field preset_id)"
-export DSH_EVALUATION_PATCH="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field evaluation_patch)"
+export DSH_EVAL_TARGET_PRESET="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field preset_id)"
+export DSH_EVALUATION_PATCH="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field evaluation_patch)"
 export DSH_WORKSPACE_HOST="$task_candidate_root/workspace"
 export DSH_PRESETS_HOST="$task_candidate_root/presets"
 export DSH_MANAGED_HOST="$task_candidate_root/managed"
 
 if [[ -n "$task_frozen_root" ]]; then
-  task_workspace_sha="$(python3 "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" workspace)"
-  task_presets_sha="$(python3 "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" presets)"
-  task_managed_sha="$(python3 "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" managed)"
+  task_workspace_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" workspace)"
+  task_presets_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" presets)"
+  task_managed_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" managed)"
 else
-  task_workspace_sha="$(python3 "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/workspace")"
-  task_presets_sha="$(python3 "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/presets")"
-  task_managed_sha="$(python3 "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/managed")"
+  task_workspace_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/workspace")"
+  task_presets_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/presets")"
+  task_managed_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/managed")"
 fi
 task_user_patch_sha=""
 task_web_manifest_sha=""
@@ -118,7 +131,7 @@ if [[ ! -f "$task_workspace_env" || -L "$task_workspace_env" ]] \
   exit 1
 fi
 
-python3 "$task_adapter_dir/preflight-access.py" \
+"$task_python" "$task_adapter_dir/preflight-access.py" \
   "$DSH_WORKSPACE_HOST" "$DSH_PRESETS_HOST" "$DSH_MANAGED_HOST"
 
 if ! task_image_id="$(docker image inspect "$task_image_tag" --format '{{.Id}}')"; then
@@ -131,7 +144,7 @@ if [[ ! "$task_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
 fi
 task_image_platform="$(docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
 task_image_labels="$(docker image inspect "$task_image_tag" --format '{{json .Config.Labels}}')"
-task_image_label="$(python3 -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
+task_image_label="$("$task_python" -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
   "$task_image_labels" "$task_image_label_key")"
 if [[ "$task_image_label" != "$task_image_build_fingerprint" ]]; then
   printf 'Locked image build fingerprint mismatch; rebuild %s before verification.\n' "$task_image_tag" >&2
@@ -143,7 +156,7 @@ if [[ "$task_image_platform" != "$task_image_platform_expected" ]]; then
 fi
 task_image_ref="$task_image_tag@$task_image_id"
 export DSH_IMAGE_TAG="$task_image_ref"
-node "$DSH_WEB_ADAPTER_HOST/build.mjs"
+"$task_node" "$DSH_WEB_ADAPTER_HOST/build.mjs"
 "${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" config --quiet
 
 # 先在无卷、无网络的容器中核挂载进来的三脚本身份：脚本来自本目录的只读 bind，

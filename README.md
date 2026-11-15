@@ -6,6 +6,8 @@ Harness 工程平台（Harness Engineering Platform，简称 HEP）面向个人�
 
 项目面向个人开发者，以平台建设和实际使用需求为主线。平台通过系统全局 DSH 装载 Cordis 插件，复用已有 CLI；程序保存在本仓库，用户资产和运行状态保存在独立数据工作区（默认 `~/harness-engineering-platform-data`）；业务智能体由独立的 DSH 容器实例执行。项目定位、开发边界和协作原则以 [`AGENTS.md`](./AGENTS.md) 为准。
 
+所有平台入口先加载 `platform/tool-env.sh`，统一生效 `HEP_NODE`、`HEP_PYTHON`、`HEP_PNPM` 及对应 `HARNESS_*` 变量，并校验 Node.js 24.9+、Python 3.10+；构建、实例、评测和部署子进程沿用这些已解析路径。直接调用脚本前先 `source platform/tool-env.sh`，或使用平台入口，不要依赖当前 Shell 的裸 `node`、`python3`。
+
 程序仓库为 [wr5912/harness-engineering-platform](https://github.com/wr5912/harness-engineering-platform)，配套数据仓库为 [wr5912/harness-engineering-platform-data](https://github.com/wr5912/harness-engineering-platform-data)。已有部署可以继续使用原本地程序目录，数据根、插件包名和标准镜像名不随仓库更名而改变。
 
 [快速开始](#快速启动) · [接入已有智能体](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) · [独立部署智能体](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) · [查看验证结果](./docs/ai-agent-harness项目验收矩阵.md)

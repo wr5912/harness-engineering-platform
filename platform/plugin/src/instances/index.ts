@@ -224,7 +224,7 @@ export function parseJsonObjects(text: string): unknown[] {
 
 async function runDsh(assetRoot: string, args: string[], signal?: AbortSignal, modelEnvironment: Record<string, string> = {}) {
   try {
-    return await execFile(process.env.HARNESS_PYTHON || 'python3', [dshDev(), ...args], {
+    return await execFile(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [dshDev(), ...args], {
       cwd: assetRoot,
       env: { ...process.env, ...modelEnvironment, HARNESS_ASSET_ROOT: resolve(assetRoot), HARNESS_PROGRAM_ROOT: programRoot() },
       encoding: 'utf8',

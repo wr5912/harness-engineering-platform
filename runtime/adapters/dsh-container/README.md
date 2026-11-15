@@ -1,5 +1,8 @@
 # DSH 容器薄适配层
 
+宿主执行前先运行 `source platform/tool-env.sh`，再使用 `"$HEP_NODE"`、`"$HEP_PYTHON"` 和
+`"$HEP_PNPM"`；下面示例中的宿主解释器均来自这组已校验路径，容器内 `node` 保持镜像入口语义。
+
 本目录固定官方 DeepSeek Harness（DSH）源码构建身份和卷装载方式；不开发、不复制 DSH Runtime 源码到本仓库，也不把宿主机 Codex 项目协作配置交给 DSH。`source.lock.json` 是全仓唯一的当前 DSH 版本声明；各 Experiment 的 `change.yaml` 声明版本身份，`candidate/harness.yaml` 声明装载资产，平台按版本目录发现可选 Candidate。
 
 ## 程序目录与数据工作区
@@ -8,8 +11,8 @@
 
 ```bash
 export HARNESS_ASSET_ROOT="$HOME/harness-engineering-platform-data"
-/usr/bin/python3 runtime/adapters/dsh-container/source_contract.py --source business:security-operations-expert@<business-commit>
-/usr/bin/python3 runtime/adapters/dsh-container/dsh-dev --repo "$HARNESS_ASSET_ROOT" ps --all
+"$HEP_PYTHON" runtime/adapters/dsh-container/source_contract.py --source business:security-operations-expert@<business-commit>
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev --repo "$HARNESS_ASSET_ROOT" ps --all
 ```
 
 程序保留 `source.lock.json`、运行适配器与校验 Skill；数据工作区保留 `workspace.json`、`config/`、`agents/` 和 `evolution/`。当前装载不依赖全局来源表；固定历史提交的恢复只兼容该提交自身的旧声明，具体合同见[版本身份与装载声明](../../../docs/platform-design/03_存储架构与数据契约.md#版本身份与装载声明)。校验器从程序侧读取规范与实现，不要求把程序文档复制到数据仓库。评测工具使用 Python 3.10 或更新版本，TypeScript 入口需要 Node.js 24.9 或更新版本；检查 PATH 时应同时核对这两个版本。
@@ -21,9 +24,9 @@ export HARNESS_ASSET_ROOT="$HOME/harness-engineering-platform-data"
 新建时使用 `dsh-dev init <agent-id> --profile sdk`；省略该选项仍创建 Web 版本。SDK 版本通过官方 TypeScript SDK 启动同一标准容器内的 DSH 子进程，保留独立 HOME，不发布业务 HTTP 端口。
 
 ```bash
-/usr/bin/python3 runtime/adapters/dsh-container/dsh-dev init sdk-example --profile sdk
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev init sdk-example --profile sdk
 # input.json：{"input":"你是谁？请用一句中文回答。"}；可选 session_id 表示显式恢复。
-/usr/bin/python3 runtime/adapters/dsh-container/dsh-dev sdk-run \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev sdk-run \
   --source business:<agent-id>@<business-commit> --instance sdk-example-dev --input-file ./input.json
 ```
 
@@ -116,7 +119,7 @@ bash runtime/adapters/dsh-container/build-image.sh --build-network host
 在目标主机用当前 Agent 的 active Experiment ID 查询平台并构建一次标准镜像；同一主机的其他 Agent 共用它。原生部署时，`uname -m` 与 Docker server 的 Architecture 应对应同一种架构。构建后核对 Image ID、平台和构建指纹，再启动实例：
 
 ```bash
-python3 runtime/adapters/dsh-container/source_contract.py \
+"$HEP_PYTHON" runtime/adapters/dsh-container/source_contract.py \
   --source business:<agent-id>@<business-commit> --field image.platform
 bash runtime/adapters/dsh-container/build-image.sh --source <experiment-id>
 hep_image_tag="$(python3 runtime/adapters/dsh-container/source_contract.py \
@@ -132,7 +135,7 @@ docker image inspect "$hep_image_tag" --format \
 ```bash
 cd "$HARNESS_BUSINESS_AGENTS_ROOT/agents/<agent-id>/dsh/managed/dsh-voice-hub"
 npm ci --ignore-scripts --legacy-peer-deps --registry=https://registry.npmmirror.com
-node -e "require('sherpa-onnx-node')"
+"$HEP_NODE" -e "require('sherpa-onnx-node')"
 ```
 
 宿主机导入成功后，还要在该 Agent 的运行实例中验证完整插件及原生模块都可加载：
@@ -141,7 +144,7 @@ node -e "require('sherpa-onnx-node')"
 docker exec <instance-name> node -e \
   "import('file:///opt/dsh-managed/dsh-voice-hub/lib/index.js').then(() => console.log('voice plugin import ok'))"
 docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
-  node -e "require('sherpa-onnx-node')"
+  "$HEP_NODE" -e "require('sherpa-onnx-node')"
 ```
 
 随后核对 `/assistant/voice-mode/config` 返回 JSON 200、DSH 插件界面及目标浏览器的实际语音行为。局域网麦克风访问还受下文[实例访问规则](#实例访问规则)的 HTTPS 条件约束。若模型、MCP 或语音服务端点尚不可用，分别记录对应限制，不把技术装载写成任务效果通过。
@@ -153,13 +156,13 @@ docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
 目标 Preset 由选定版本 `candidate/harness.yaml` 的 `loadable_assets.preset_id` 与可选 `preset_file` 指定，适配层不内联业务 Agent 名。Harness 创建或修改由宿主开发会话通过项目技能完成，再启动新的评测实例观察结果。
 
 ```bash
-python3 runtime/adapters/dsh-container/dsh-dev init test01
-python3 runtime/adapters/dsh-container/dsh-dev up --source business:security-operations-expert@<business-commit> --mode eval --dry-run
-python3 runtime/adapters/dsh-container/dsh-dev up --source business:security-operations-expert@<business-commit> --mode eval
-python3 runtime/adapters/dsh-container/dsh-dev ps
-python3 runtime/adapters/dsh-container/dsh-dev url security-operations-expert-eval --non-interactive   # 交互终端可省略该旗标
-python3 runtime/adapters/dsh-container/dsh-dev logs security-operations-expert-eval --tail 200
-python3 runtime/adapters/dsh-container/dsh-dev down security-operations-expert-eval
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev init test01
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev up --source business:security-operations-expert@<business-commit> --mode eval --dry-run
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev up --source business:security-operations-expert@<business-commit> --mode eval
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev ps
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev url security-operations-expert-eval --non-interactive   # 交互终端可省略该旗标
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev logs security-operations-expert-eval --tail 200
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev down security-operations-expert-eval
 ```
 
 `init <agent-id>` 创建最小 Agent、`EXP-<agent-id>-001-r<12位随机十六进制>` Candidate，包含该版本独立的装载声明；已有 Agent 或 Experiment 时拒绝覆盖。旧编号 Experiment 继续可用。它只创建研究资产，不启动实例、不执行 Evaluation，也不创建 Research Release。
@@ -177,7 +180,7 @@ python3 runtime/adapters/dsh-container/dsh-dev down security-operations-expert-e
 新实例的 HOME 使用上述目录的 bind 挂载；原生 Session、附件和 Web MCP 设置都保留在该 HOME。历史登记仍使用原 named volume，普通 `up --replace` 不会将其换成空 HOME。迁移时先停止实例并备份，再完整复制旧 HOME 到目标登记目录的 `dsh-home/`，校验文件与权限后执行：
 
 ```bash
-/usr/bin/python3 runtime/adapters/dsh-container/dsh-dev up \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev up \
   --source <原来源> --mode eval --name <原实例名> --replace --migrate-home
 ```
 
@@ -192,12 +195,12 @@ python3 runtime/adapters/dsh-container/dsh-dev down security-operations-expert-e
 本地 TypeScript 研究入口直接读取现有来源与 Run，不另存可编辑副本。`edit` 调用编辑器修改所选 Experiment 的 `candidate/`；`run` 默认对显式 Case 启用 AI 证据复核，完成后输出封存状态、工具调用与证据路径。真实业务判断仍需核对原始回答及工具记录。
 
 ```bash
-node runtime/adapters/dsh-container/research-tool.mts context --source business:security-operations-expert@<business-commit>
-node runtime/adapters/dsh-container/research-tool.mts edit --source business:security-operations-expert@<business-commit> --file dsh/workspace/.agents/skills/security-inspection/SKILL.md
-node runtime/adapters/dsh-container/research-tool.mts run --source business:security-operations-expert@<business-commit> --case U-INS-001 --case U-INS-002 --case U-INS-007 --dry-run
-node runtime/adapters/dsh-container/research-tool.mts run --source business:security-operations-expert@<business-commit> --case U-INS-001 --case U-INS-002 --case U-INS-007 --compare-to <baseline-run-id>
-node runtime/adapters/dsh-container/research-tool.mts review --left <baseline-run-id> --right <candidate-run-id>
-node runtime/adapters/dsh-container/research-tool.mts instance --source business:security-operations-expert@<business-commit>
+"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts context --source business:security-operations-expert@<business-commit>
+"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts edit --source business:security-operations-expert@<business-commit> --file dsh/workspace/.agents/skills/security-inspection/SKILL.md
+"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts run --source business:security-operations-expert@<business-commit> --case U-INS-001 --case U-INS-002 --case U-INS-007 --dry-run
+"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts run --source business:security-operations-expert@<business-commit> --case U-INS-001 --case U-INS-002 --case U-INS-007 --compare-to <baseline-run-id>
+"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts review --left <baseline-run-id> --right <candidate-run-id>
+"$HEP_NODE" runtime/adapters/dsh-container/research-tool.mts instance --source business:security-operations-expert@<business-commit>
 ```
 
 `context --run <run-id> [--case <case-id>]` 显示冻结口径、当前口径、已注册工具和实际调用；`instance --restart --name <已存在且属于该来源的实例名>` 重启后重新读取容器镜像与只读挂载。`--review ai|none` 也可直接传给 `dsh-eval`；API 通道的 `full` 默认 `ai`，其他选择默认 `none`。浏览器通道仅支持 `none`。
@@ -205,15 +208,15 @@ node runtime/adapters/dsh-container/research-tool.mts instance --source business
 研究者可用 `run_record.py index --agent <agent-id>` 列出 Experiment 与 Run，使用 `show --run <run-id> [--case <case-id>]` 对照当前与冻结 Case、结果和证据，使用 `compare --left <run-id> --right <run-id> [--case <case-id>]` 查看共同 Case 的观察差异及归因限制。三个查询命令只读取现有文件。`dsh-eval --compare-to <run-id>` 或 `run_record.py init --compare-to <run-id>` 将已封存的同 Agent Run 锁入新 Run；封存时在新报告中生成“与之前版本的对比”，旧 Run 保持不变。不同模型仍可做观察性对照；`comparable` 只表示存在共同 Case 的两侧结果，`causal_comparable` 表示记录的条件未见差异，两者都不证明 Harness 单独造成效果变化。需核对冻结 Case、实际路由、镜像、执行器和 Git 来源，硬件与资源未测时报告为“未记录”。`dsh-eval --model <id>` 只锁定预期模型标识，不切换 Runtime 模型。`--model-policy <绝对路径>` 将非秘密模型策略用于预检和实例启动，连接凭据仍由运行环境提供；同时指定 `--model` 时，模型 ID 必须与策略默认值一致。
 
 ```bash
-python3 runtime/adapters/dsh-container/dsh-eval \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-eval \
   --source business:security-operations-expert@<business-commit> --mode fast --dry-run
-python3 runtime/adapters/dsh-container/dsh-eval \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-eval \
   --source business:security-operations-expert@<business-commit> --mode fast
-python3 runtime/adapters/dsh-container/dsh-eval \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-eval \
   --source business:security-operations-expert@<business-commit> --mode full --dry-run
-python3 runtime/adapters/dsh-container/dsh-eval \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-eval \
   --source business:security-operations-expert@<business-commit> --executor browser --case U-INS-001
-python3 runtime/adapters/dsh-container/dsh-eval \
+"$HEP_PYTHON" runtime/adapters/dsh-container/dsh-eval \
   --source business:security-operations-expert@<business-commit> --case U-QA-012 --case U-QA-013 \
   --compare-to <baseline-run-id>
 ```
@@ -298,7 +301,7 @@ bash runtime/adapters/dsh-container/verify-load.sh verification
 局部装载比较前可物化三棵 Candidate 挂载树的实际字节（含未提交文件），并在只读容器装载前复核摘要：
 
 ```bash
-python3 runtime/adapters/dsh-container/mutation-receipt.py freeze
+"$HEP_PYTHON" runtime/adapters/dsh-container/mutation-receipt.py freeze
 # 将上一步打印的路径作为 SNAPSHOT_DIR
 bash runtime/adapters/dsh-container/verify-load.sh verification --frozen SNAPSHOT_DIR
 ```

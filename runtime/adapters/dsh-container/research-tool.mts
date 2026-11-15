@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { defaultAssetRoot } from '../../../platform/plugin/src/workspace.ts';
 
 const adapter = dirname(new URL(import.meta.url).pathname);
-const python = process.env.HARNESS_PYTHON || 'python3';
+const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10';
 const programRoot = resolve(process.env.HARNESS_PROGRAM_ROOT || resolve(adapter, '../../..'));
 const repo = defaultAssetRoot();
 process.env.HARNESS_PROGRAM_ROOT = programRoot;

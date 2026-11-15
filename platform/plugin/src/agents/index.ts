@@ -176,7 +176,7 @@ function programEnvironment(root: string) {
 }
 
 function parseJsonCommand(root: string, args: string[], message = '命令执行失败') {
-  const run = spawnSync(process.env.HARNESS_PYTHON || 'python3', programArgs(args), { cwd: root, env: programEnvironment(root), encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 })
+  const run = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', programArgs(args), { cwd: root, env: programEnvironment(root), encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 })
   if (run.status !== 0) throw new RpcError('command_failed', message, { status: run.status, stderr: redact(run.stderr), stdout: redact(run.stdout) })
   try {
     return JSON.parse(run.stdout) as JsonMap
@@ -191,7 +191,7 @@ async function parseJsonCommandAsync(root: string, args: string[], message = '�
   const secrets = Object.entries(extraEnvironment).filter(([key]) => key !== 'HARNESS_PROGRAM_ROOT').map(([, value]) => value).filter((value): value is string => typeof value === 'string' && !!value)
   const redactEnvironment = (value: string) => redact(redactKnownValues(value, secrets))
   try {
-    const pending = promisify(execFile)(process.env.HARNESS_PYTHON || 'python3', programArgs(args), {
+    const pending = promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', programArgs(args), {
       cwd: root, env: { ...programEnvironment(root), ...extraEnvironment }, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, timeout: 20_000, signal,
     })
     if (input !== undefined) pending.child.stdin?.end(input)
@@ -1448,7 +1448,7 @@ function evaluationPreviewCode(root: string) {
 }
 
 function loadEvaluationPreview(root: string, content: string) {
-  const run = spawnSync(process.env.HARNESS_PYTHON || 'python3', ['-c', evaluationPreviewCode(root)], { cwd: root, env: programEnvironment(root), input: content, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 })
+  const run = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', evaluationPreviewCode(root)], { cwd: root, env: programEnvironment(root), input: content, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 })
   if (run.status !== 0) throw new RpcError('invalid_request', 'evaluation.md 合同无效', { stderr: redact(run.stderr) })
   return JSON.parse(run.stdout) as JsonMap
 }
@@ -1662,7 +1662,7 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
     projected = await modelPolicy?.(source.agent_id, selection, source.candidate)
   }
   catch (error) { throw new RpcError('model_policy_unavailable', redact((error as Error).message)) }
-  if (!projected && !fixture) return { executable: process.env.HARNESS_PYTHON || 'python3', args: args(), environment }
+  if (!projected && !fixture) return { executable: process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', args: args(), environment }
   const directory = workspaceLocalPath(root, 'evaluation-jobs', 'model-policies')
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const temporary = mkdtempSync(join(directory, `${runId}-`))
@@ -1671,7 +1671,7 @@ async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, mode
     if (projected) writeFileSync(file, JSON.stringify(projected.policy), { mode: 0o600, flag: 'wx' })
     const fixtureFile = fixture ? join(temporary, 'mcp-fixture.json') : undefined
     if (fixtureFile) writeFileSync(fixtureFile, JSON.stringify(fixture, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-    return { executable: process.env.HARNESS_PYTHON || 'python3', args: args(projected ? file : undefined, fixtureFile),
+    return { executable: process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', args: args(projected ? file : undefined, fixtureFile),
       environment: { ...projected?.environment, ...environment }, dispose: () => rmSync(temporary, { recursive: true, force: true }) }
   } catch (error) { rmSync(temporary, { recursive: true, force: true }); throw error }
 }
@@ -1704,7 +1704,7 @@ async function runRecord(root: string, op: 'index' | 'overview' | 'show' | 'comp
   }
   let stdout: string
   try {
-    ({ stdout } = await promisify(execFile)(process.env.HARNESS_PYTHON || 'python3', programArgs(args), {
+    ({ stdout } = await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', programArgs(args), {
       cwd: root, env: programEnvironment(root), encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, timeout: 20_000, signal,
     }))
   } catch (error) {

@@ -16,7 +16,7 @@ async function sealedRun(root: string, run: string, agent: string, signal?: Abor
     'try:', '    print(json.dumps({"ok":True,"value":comparison_run_view(Path(sys.argv[2]),sys.argv[3],sys.argv[4])}))',
     'except (OSError,ValueError,KeyError,TypeError) as error:', '    print(json.dumps({"ok":False,"reason":str(error)[:512]}))',
   ].join('\n')
-  const { stdout } = await execute(process.env.HARNESS_PYTHON || 'python3', ['-c', code, join(programRoot(), 'runtime/adapters/dsh-container'), root, run, agent], { cwd: root, signal, timeout: 15000, maxBuffer: 16 * 1024 * 1024 })
+  const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', code, join(programRoot(), 'runtime/adapters/dsh-container'), root, run, agent], { cwd: root, signal, timeout: 15000, maxBuffer: 16 * 1024 * 1024 })
   const result = JSON.parse(stdout)
   if (!result.ok) throw new Error(result.reason)
   return result.value

@@ -78,7 +78,7 @@ async function imageRef(signal: AbortSignal): Promise<string> {
   const configured = process.env.DSH_IMAGE_TAG?.trim()
   if (configured) return configured
   const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64'
-  const python = process.env.HARNESS_PYTHON || 'python3'
+  const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
   const source = join(programRoot(), 'runtime/adapters/dsh-container/source_contract.py')
   const result = await runProcess(python, [source, '--image-identity-for', platform], signal, 30000)
   if (result.code !== 0) throw new Error('无法确定当前锁定的 DSH Runtime 镜像')

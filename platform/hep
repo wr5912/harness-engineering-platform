@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-exec node "$ROOT/hep.mts" "$@"
+. "$ROOT/tool-env.sh"
+exec "$HEP_NODE" "$ROOT/hep.mts" "$@"

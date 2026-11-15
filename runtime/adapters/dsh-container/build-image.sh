@@ -10,6 +10,19 @@ task_arch=""
 task_base_image_archive=""
 task_evidence_file=""
 task_build_network="default"
+if [[ -n "${HEP_NODE:-${HARNESS_NODE:-}}" ]]; then
+  task_node="${HEP_NODE:-$HARNESS_NODE}"
+  [[ -x "$task_node" ]] || { printf 'HEP_NODE/HARNESS_NODE 指向的 Node.js 不可执行：%s\n' "$task_node" >&2; exit 2; }
+else task_node="$(command -v node || true)"; fi
+if [[ -n "${HEP_PYTHON:-${HARNESS_PYTHON:-}}" ]]; then
+  task_python="${HEP_PYTHON:-$HARNESS_PYTHON}"
+  [[ -x "$task_python" ]] || { printf 'HEP_PYTHON/HARNESS_PYTHON 指向的 Python 不可执行：%s\n' "$task_python" >&2; exit 2; }
+else task_python="$(command -v python3.10 || command -v python3 || true)"; fi
+if [[ -n "${HEP_PNPM:-}" ]]; then
+  task_pnpm="$HEP_PNPM"
+  [[ -x "$task_pnpm" ]] || { printf 'HEP_PNPM 指向的 pnpm 不可执行：%s\n' "$task_pnpm" >&2; exit 2; }
+else task_pnpm="$(command -v pnpm || true)"; fi
+export HEP_NODE="$task_node" HARNESS_NODE="$task_node" HEP_PYTHON="$task_python" HARNESS_PYTHON="$task_python" HEP_PNPM="$task_pnpm" HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
 # 构建期 APT 默认使用阿里云 main/security；TUNA 和 Debian 官方源显式回退；npm/pnpm 走 registry.npmmirror.com。
 task_apt_mirror="http://mirrors.aliyun.com/debian"
 task_npm_registry="https://registry.npmmirror.com"
@@ -70,40 +83,45 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-for task_command in git docker python3 pnpm node; do
+for task_command in git docker; do
   command -v "$task_command" >/dev/null || { printf '标准 Runtime 构建缺少命令：%s；请安装后重试。\n' "$task_command" >&2; exit 1; }
 done
+[ -n "$task_pnpm" ] || { printf '标准 Runtime 构建缺少已生效的 pnpm。\n' >&2; exit 1; }
+[ -n "$task_node" ] || { printf '标准 Runtime 构建缺少已生效的 Node.js。\n' >&2; exit 1; }
+[ -n "$task_python" ] || { printf '标准 Runtime 构建缺少已生效的 Python。\n' >&2; exit 1; }
+"$task_node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' || { printf '标准 Runtime 构建需要 Node.js 24.9 或更新版本：%s\n' "$task_node" >&2; exit 1; }
+"$task_python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || { printf '标准 Runtime 构建需要 Python 3.10 或更新版本：%s\n' "$task_python" >&2; exit 1; }
 if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
   exit 1
 fi
-(cd "$task_repo_dir/platform/plugin" && pnpm run build)
-task_source_id="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
-task_source_commit="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.commit)"
-task_source_tree="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.tree)"
-task_lock_sha="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.pnpm_lock_sha256)"
-task_package_manager="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.package_manager)"
+(cd "$task_repo_dir/platform/plugin" && "$task_pnpm" run build)
+task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
+task_source_commit="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.commit)"
+task_source_tree="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.tree)"
+task_lock_sha="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.pnpm_lock_sha256)"
+task_package_manager="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.package_manager)"
 task_pnpm_version="${task_package_manager#pnpm@}"
-task_node_base="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.node_base)"
-task_platform="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.platform)"
-task_cli_version="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.cli_version)"
-task_image_tag="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.local_image_tag)"
-task_image_build_fingerprint="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.build_fingerprint)"
+task_node_base="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.node_base)"
+task_platform="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.platform)"
+task_cli_version="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.cli_version)"
+task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.local_image_tag)"
+task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.build_fingerprint)"
 if [[ -n "$task_arch" ]]; then
   task_platform="linux/$task_arch"
-  task_identity="$(python3 "$task_adapter_dir/source_contract.py" --image-identity-for "$task_platform")"
-  task_image_tag="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$task_identity")"
-  task_image_build_fingerprint="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
+  task_identity="$("$task_python" "$task_adapter_dir/source_contract.py" --image-identity-for "$task_platform")"
+  task_image_tag="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$task_identity")"
+  task_image_build_fingerprint="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
 fi
-task_image_input_digests="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --image-input-digests)"
+task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --image-input-digests)"
 task_image_label_key="org.ai-agent-harness.dsh.image-build-fingerprint"
-task_source_repository="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.repository)"
+task_source_repository="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.repository)"
 if [[ -z "$task_evidence_file" ]]; then
   if [[ "$task_source_id" == business:* ]]; then
-    task_asset_root="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field asset_root)"
+    task_asset_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field asset_root)"
     task_evidence_file="$task_asset_root/.local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
   else
-    task_experiment_root="$(python3 "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field experiment_root)"
+    task_experiment_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field experiment_root)"
     task_evidence_file="$task_experiment_root/evaluation/evidence/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
   fi
 fi
@@ -117,7 +135,7 @@ task_cleanup() {
 trap task_cleanup EXIT
 
 task_standalone_dir="$(mktemp -d /tmp/dsh-standard-runtime.XXXXXXXX)"
-node "$task_adapter_dir/stage-standalone.mts" "$task_standalone_dir"
+"$task_node" "$task_adapter_dir/stage-standalone.mts" "$task_standalone_dir"
 task_source_dir="$(mktemp -d /tmp/dsh-adapter-source.XXXXXXXX)"
 git -C "$task_source_dir" init -q
 git -C "$task_source_dir" remote add origin "$task_source_repository"
@@ -167,7 +185,7 @@ docker buildx build \
 task_image_id="$(docker image inspect "$task_image_tag" --format '{{.Id}}')"
 task_image_platform="$(docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
 task_image_labels="$(docker image inspect "$task_image_tag" --format '{{json .Config.Labels}}')"
-task_image_label="$(python3 -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
+task_image_label="$("$task_python" -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
   "$task_image_labels" "$task_image_label_key")"
 if [[ ! "$task_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   printf 'Built image returned an invalid immutable ID: %s.\n' "$task_image_id" >&2
@@ -192,7 +210,7 @@ task_pnpm_runtime_version="$(docker run --rm --platform "$task_platform" --netwo
 [[ "$task_pnpm_version" != "$task_package_manager" && "$task_pnpm_runtime_version" == "$task_pnpm_version" ]]
 docker run --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium'
 
-python3 - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" <<'PY'
+"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" <<'PY'
 from datetime import datetime, timezone
 import json
 from pathlib import Path

@@ -189,7 +189,7 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
             config: { connections: { runtime: { bridgeUrl: bridge.runtime, bridgeKey: bridge.key } },
               analysisModel: { baseURL: bridge.model, model: context.bindings.model?.model ?? 'platform-default' } } }
           const result = await new Promise<{ stdout: string }>((resolveResult, reject) => {
-            const child = execFile(opts.python ?? process.env.HARNESS_PYTHON ?? 'python3', [entry], {
+            const child = execFile(opts.python ?? process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [entry], {
               env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', THREAT_MODEL_BRIDGE_KEY: currentBridge.key },
               signal, timeout: stage === 'collect' || stage === 'infer' ? Math.max(1000, Math.ceil((context.analysis_deadline - Date.now() / 1000) * 1000) + 120_000) : 150_000,
               maxBuffer: 4 * 1024 * 1024,

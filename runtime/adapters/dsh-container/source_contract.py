@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -27,6 +28,21 @@ ADAPTER = Path(__file__).resolve().parent
 REPO = asset_root()
 SOURCES = source_catalog(REPO)
 LOCK = ADAPTER / "source.lock.json"
+
+
+def effective_node():
+    """Use the activated runtime instead of an arbitrary host Node."""
+    for value in (os.environ.get("HEP_NODE"), os.environ.get("HARNESS_NODE")):
+        if not value:
+            continue
+        resolved = shutil.which(value) if "/" not in value else value
+        if not resolved or not os.access(resolved, os.X_OK):
+            raise ValueError(f"环境变量指定的 Node.js 不可执行：{value}")
+        return resolved
+    resolved = shutil.which("node")
+    if not resolved:
+        raise ValueError("无法找到已生效的 Node.js；请先加载 platform/tool-env.sh，或设置 HEP_NODE。")
+    return resolved
 DEFAULT_SOURCE = ""
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _EXPERIMENT_BASE = r"^(?!VAR-.*-[0-9]{3}-[mf]-r[0-9a-f]{12}$)(?:EXP|VAR)-([a-z0-9]+(?:-[a-z0-9]+)*)-[0-9]{3}"
@@ -300,7 +316,7 @@ def preset_id(preset_relative: str) -> str:
 
 
 def _resolve_experiment(source_id: str, *, repo: Path, sources: Path, lock_path: Path, require_assets: bool, web_bootstrap: bool = True) -> dict:
-    command = ["node", str(ADAPTER / "version-source.mts"), str(repo), source_id]
+    command = [effective_node(), str(ADAPTER / "version-source.mts"), str(repo), source_id]
     if require_assets:
         command.append("--check-assets" if web_bootstrap else "--analysis-assets")
     try:

@@ -14,7 +14,7 @@ fi
 
 if [ "$BOOTSTRAP_MODE" -eq 0 ] && [ -f "$SCRIPT_DIR/tool-env.sh" ] && [ -f "$SCRIPT_DIR/lab/cli.mts" ]; then
   . "$SCRIPT_DIR/tool-env.sh"
-  exec node "$HEP_ROOT/platform/lab/cli.mts" "$@"
+  exec "$HEP_NODE" "$HEP_ROOT/platform/lab/cli.mts" "$@"
 fi
 
 if [ -x "$SCRIPT_DIR/hep-lab-bootstrap.sh" ]; then

@@ -10,7 +10,7 @@ import { build } from 'esbuild'
 
 const repository = process.env.HARNESS_ASSET_ROOT
 const plugin = process.cwd()
-const python = process.env.HARNESS_PYTHON || process.env.PYTHON || 'python3'
+const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || process.env.PYTHON || '/usr/bin/python3.10'
 const incidentId = 'INC-20261015-000001'
 const bindings = { socConnectionId: 'fixture-soc', reportConnectionId: 'fixture-report', model: { provider: 'fixture', model: 'fixture-model' } }
 const hash = value => createHash('sha256').update(value).digest('hex')

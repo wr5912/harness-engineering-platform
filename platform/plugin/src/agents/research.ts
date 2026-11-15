@@ -37,7 +37,7 @@ export function readResearchReference(root: string, topic: unknown) {
 async function researchCommand(root: string, script: string, path: string, signal?: AbortSignal) {
   let stdout = '', exitCode = 0
   try {
-    ({ stdout } = await promisify(execFile)(process.env.HARNESS_PYTHON || 'python3', [join(programRoot(), 'runtime/research', script), path], {
+    ({ stdout } = await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot(), 'runtime/research', script), path], {
       cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: root, HARNESS_PROGRAM_ROOT: programRoot() },
       encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024, signal,
     }))

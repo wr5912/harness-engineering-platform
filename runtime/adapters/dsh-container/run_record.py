@@ -30,7 +30,7 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
 
 from evaluation_contract import cases_digest, execution_from, load_evaluation
 from scenario_analysis import analyze, summarize_review, summarize_source_diagnosis, validate_analysis
-from source_contract import resolve
+from source_contract import effective_node, resolve
 
 
 _MUTATION_PATH = Path(__file__).with_name("mutation-receipt.py")
@@ -57,6 +57,7 @@ GAP_CLASSIFICATIONS = ("harness", "input", "method", "environment", "unknown")
 STATUS_ZH = {"planned": "计划", "running": "运行中", "completed": "已完成", "failed": "失败", "cancelled": "已取消"}
 EXECUTION_STATUS_ZH = {"completed": "已完成", "error": "执行错误", "skipped": "已跳过"}
 VERDICT_ZH = {"passed": "通过", "failed": "失败", "inconclusive": "无法判定"}
+NODE_EXECUTABLE = effective_node()
 
 
 def utc_now() -> str:
@@ -754,7 +755,7 @@ def comparison_run_view(repo: Path, run_id: str, agent_id: str | None = None,
 
 def compare_views(left: dict, right: dict) -> dict:
     completed = subprocess.run(
-        ["node", str(ADAPTER / "run-comparison.ts")],
+        [NODE_EXECUTABLE, str(ADAPTER / "run-comparison.ts")],
         input=json.dumps({"left": left, "right": right}, ensure_ascii=False),
         text=True, capture_output=True, check=False, timeout=30,
     )
@@ -1040,7 +1041,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         fixture_path = getattr(args, "mcp_fixture", None)
         if fixture_path:
             frozen_bytes = Path(fixture_path).read_bytes()
-            projected = subprocess.run(["node", str(ADAPTER / "evaluation-source.mts"), "fixture", str(candidate), fixture_path],
+            projected = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "fixture", str(candidate), fixture_path],
                                        capture_output=True, text=True, timeout=30)
             if projected.returncode:
                 raise ValueError(projected.stderr.strip() or "MCP fixture 无法映射到本次来源")

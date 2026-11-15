@@ -35,6 +35,55 @@ fail() { echo "hep-lab-bootstrap: $*" >&2; exit 2; }
 need_command() { command -v "$1" >/dev/null 2>&1 || fail "缺少命令：$1"; }
 sha() { printf '%s' "$1" | grep -Eq '^[0-9a-f]{40}$' || fail "提交不是完整的小写 Git SHA：$1"; }
 
+activate_runtime() {
+  if [ -z "${HEP_NODE:-}" ] && [ -n "${HARNESS_NODE:-}" ]; then HEP_NODE=$HARNESS_NODE; fi
+  if [ -n "${HEP_NODE:-}" ]; then
+    [ -f "$HEP_NODE" ] && [ -x "$HEP_NODE" ] || fail "HEP_NODE/HARNESS_NODE 指向的 Node.js 不可执行：$HEP_NODE"
+  else
+    HEP_NODE=$(command -v node || true)
+  fi
+  [ -n "$HEP_NODE" ] || fail "缺少 Node.js；请设置 HEP_NODE"
+  "$HEP_NODE" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' || fail "需要 Node.js 24.9 或更新版本，当前为 $($HEP_NODE -p 'process.versions.node')"
+
+  if [ -z "${HEP_PYTHON:-}" ] && [ -n "${HARNESS_PYTHON:-}" ]; then HEP_PYTHON=$HARNESS_PYTHON; fi
+  if [ -n "${HEP_PYTHON:-}" ]; then
+    [ -f "$HEP_PYTHON" ] && [ -x "$HEP_PYTHON" ] || fail "HEP_PYTHON/HARNESS_PYTHON 指向的 Python 不可执行：$HEP_PYTHON"
+  elif [ -x /usr/bin/python3.10 ]; then
+    HEP_PYTHON=/usr/bin/python3.10
+  else
+    HEP_PYTHON=$(command -v python3 || true)
+  fi
+  [ -n "$HEP_PYTHON" ] || fail "缺少 Python 3.10+；请设置 HEP_PYTHON"
+  "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null || fail "需要 Python 3.10 或更新版本"
+
+  if [ -n "${HEP_PNPM:-}" ]; then
+    [ -f "$HEP_PNPM" ] && [ -x "$HEP_PNPM" ] || fail "HEP_PNPM 指向的 pnpm 不可执行：$HEP_PNPM"
+    HEP_PNPM_MODE=direct
+  else
+    HEP_PNPM=$(command -v pnpm || true)
+    if [ -n "$HEP_PNPM" ]; then
+      HEP_PNPM_MODE=direct
+    else
+      COREPACK=$(command -v corepack || true)
+      [ -n "$COREPACK" ] || fail "缺少 pnpm 或 corepack，无法准备 hep-lab CLI 依赖"
+      HEP_PNPM_MODE=corepack
+      export COREPACK
+    fi
+  fi
+  export HEP_NODE HARNESS_NODE="$HEP_NODE" HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON" HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
+  [ "$HEP_PNPM_MODE" = direct ] && export HEP_PNPM
+  PATH="$(dirname "$HEP_NODE"):$(dirname "$HEP_PYTHON")${HEP_PNPM:+:$(dirname "$HEP_PNPM")}:${PATH:-}"
+  export PATH
+}
+
+run_pnpm() {
+  if [ "$HEP_PNPM_MODE" = direct ]; then
+    "$HEP_PNPM" "$@"
+  else
+    "$HEP_NODE" "$COREPACK" pnpm "$@"
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --destination)
@@ -54,9 +103,7 @@ done
 [ -n "$DESTINATION" ] || fail "需要 --destination <目录>"
 sha "$DATA_COMMIT"
 need_command git
-need_command node
-
-node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' || fail "需要 Node.js 24.9 或更新版本，当前为 $(node -p 'process.versions.node')"
+activate_runtime
 
 case "$DESTINATION" in
   /*) ;;
@@ -129,13 +176,7 @@ clone_fixed "$PROGRAM_REPOSITORY" "$PROGRAM_COMMIT" "$PROGRAM_ROOT"
 
 PLUGIN_ROOT="$PROGRAM_ROOT/platform/plugin"
 if [ ! -f "$PLUGIN_ROOT/node_modules/js-yaml/index.js" ]; then
-  if command -v pnpm >/dev/null 2>&1; then
-    pnpm --dir "$PLUGIN_ROOT" install --frozen-lockfile --prod --ignore-scripts
-  elif command -v corepack >/dev/null 2>&1; then
-    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm --dir "$PLUGIN_ROOT" install --frozen-lockfile --prod --ignore-scripts
-  else
-    fail "缺少 pnpm 或 corepack，无法准备 hep-lab CLI 依赖"
-  fi
+  COREPACK_ENABLE_DOWNLOAD_PROMPT=0 run_pnpm --dir "$PLUGIN_ROOT" install --frozen-lockfile --prod --ignore-scripts
 fi
 [ -f "$PLUGIN_ROOT/node_modules/js-yaml/index.js" ] || fail "无法准备 hep-lab CLI 依赖 js-yaml"
 

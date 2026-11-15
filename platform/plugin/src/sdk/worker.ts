@@ -43,7 +43,7 @@ process.on('SIGINT', () => { void stop() })
 operation.worker_pid = process.pid; operation.status = 'running'; save()
 const args = [cli, '--repo', config.root, 'sdk-run', '--source', operation.source, '--instance', operation.instance_id, '--input-file', join(directory, 'input.json')]
 if (config.model_policy) args.push('--model-policy', join(directory, 'model-policy.json'))
-const child = spawn(process.env.HARNESS_PYTHON || 'python3', args, { cwd: config.root, env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
+const child = spawn(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', args, { cwd: config.root, env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
 const line = (raw: string) => {
   if (!raw.trim()) return
   const clean = redact(raw)

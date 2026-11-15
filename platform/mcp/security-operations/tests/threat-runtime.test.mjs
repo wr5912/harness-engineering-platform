@@ -6,7 +6,7 @@ import test from 'node:test'
 import { build } from 'esbuild'
 
 const repository = process.env.HARNESS_ASSET_ROOT
-const python = process.env.HARNESS_PYTHON || process.env.PYTHON || 'python3'
+const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || process.env.PYTHON || '/usr/bin/python3.10'
 const bindings = { socConnectionId: 'fixture-soc', reportConnectionId: 'fixture-report', model: { provider: 'fixture', model: 'fixture-model' } }
 let modulePromise
 async function runtimeModule() {

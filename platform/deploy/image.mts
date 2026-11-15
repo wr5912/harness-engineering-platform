@@ -43,7 +43,7 @@ export function inspectImage(target: string): ImageInfo {
 
 export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env): { tag: string; fingerprint: string } {
   const script = join(programRoot, 'runtime', 'adapters', 'dsh-container', 'source_contract.py')
-  return JSON.parse(run(env.HARNESS_PYTHON || 'python3', [script, '--image-identity-for', `linux/${arch}`], { env }))
+  return JSON.parse(run(env.HEP_PYTHON || env.HARNESS_PYTHON || '/usr/bin/python3.10', [script, '--image-identity-for', `linux/${arch}`], { env }))
 }
 
 export function assertImageSource(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string }, env: NodeJS.ProcessEnv = process.env): void {

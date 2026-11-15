@@ -728,7 +728,7 @@ class EvaluationInterpreterTest(unittest.TestCase):
         fallback.write_text("#!/bin/sh\necho unavailable-python3 >&2\nexit 77\n")
         fallback.chmod(0o755)
         environment = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
-                           HARNESS_PYTHON=sys.executable)
+                           HEP_PYTHON=sys.executable, HARNESS_PYTHON=sys.executable)
         environment.pop("DSH_EVAL_DSH_DEV", None)
         self.patch(mock.patch.dict(os.environ, environment, clear=True))
         self.patch(mock.patch.object(evaluation, "REPO", self.root))

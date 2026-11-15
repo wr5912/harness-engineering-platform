@@ -7,15 +7,18 @@ const PLATFORM_ROOT = resolve(dirname(fileURLToPath(import.meta.url)))
 const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 
 type Domain = 'workspace' | 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp'
+const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
+const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
+const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython, HEP_ENV_ACTIVE: '1', HEP_ENV_VERSION: process.env.HEP_ENV_VERSION || '1' }
 
 const domains: Record<Domain, { description: string; command: string[] }> = {
-  workspace: { description: '工作区初始化、状态、诊断与更新计划', command: ['node', join(PLATFORM_ROOT, 'lab/cli.mts')] },
-  platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: ['node', join(PLATFORM_ROOT, 'lifecycle.mts')] },
-  deploy: { description: '部署、安装、更新、迁移与独立 Agent 包', command: ['node', join(PLATFORM_ROOT, 'deploy/cli.mts')] },
-  agent: { description: 'Agent 资产、版本、迁移与融合', command: ['node', '--experimental-transform-types', join(PLATFORM_ROOT, 'plugin/src/agents/cli.ts')] },
-  eval: { description: '确定性评测与 DSH 评测执行器', command: [join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-eval')] },
-  instance: { description: 'DSH 实例创建、启停、重载和状态', command: [join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-dev')] },
-  mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: ['node', join(PLATFORM_ROOT, 'mcp-cli.mts')] },
+  workspace: { description: '工作区初始化、状态、诊断与更新计划', command: [effectiveNode, join(PLATFORM_ROOT, 'lab/cli.mts')] },
+  platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: [effectiveNode, join(PLATFORM_ROOT, 'lifecycle.mts')] },
+  deploy: { description: '部署、安装、更新、迁移与独立 Agent 包', command: [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts')] },
+  agent: { description: 'Agent 资产、版本、迁移与融合', command: [effectiveNode, '--experimental-transform-types', join(PLATFORM_ROOT, 'plugin/src/agents/cli.ts')] },
+  eval: { description: '确定性评测与 DSH 评测执行器', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-eval')] },
+  instance: { description: 'DSH 实例创建、启停、重载和状态', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-dev')] },
+  mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
 }
 
 function json(value: unknown) { process.stdout.write(JSON.stringify(value, null, 2) + '\n') }
@@ -54,10 +57,10 @@ try {
   const spec = domains[command as Domain]
   const args = argv.slice(1)
   if (command === 'mcp' && args[0] === 'migrate') {
-    spec.command = ['node', join(PLATFORM_ROOT, 'deploy/cli.mts'), 'mcp-migrate']
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts'), 'mcp-migrate']
     args.shift()
   }
-  const result = spawnSync(spec.command[0], [...spec.command.slice(1), ...args], { cwd: PROJECT_ROOT, stdio: 'inherit', env: process.env })
+  const result = spawnSync(spec.command[0], [...spec.command.slice(1), ...args], { cwd: PROJECT_ROOT, stdio: 'inherit', env: effectiveEnvironment })
   if (result.error) throw result.error
   process.exitCode = result.status ?? 1
 } catch (error) {

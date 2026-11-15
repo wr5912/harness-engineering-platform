@@ -93,7 +93,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
   }
   if (command === 'validate') {
     const script = join(root, 'mcp/validate_catalog.py')
-    const result = spawnSync(process.env.HARNESS_PYTHON || 'python3', [script, '--json'], { cwd: root, encoding: 'utf8', env: process.env })
+    const result = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [script, '--json'], { cwd: root, encoding: 'utf8', env: process.env })
     let value: unknown
     try { value = JSON.parse(result.stdout) } catch { value = { stdout: result.stdout.trim() } }
     if (result.status !== 0) return emit(receipt('failed', options, undefined, { code: 'mcp_catalog_invalid', message: String((value as any)?.errors?.join?.('; ') ?? 'MCP 当前清单校验失败') }), options)

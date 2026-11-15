@@ -60,7 +60,7 @@ export async function createAgent(rootPath: string, payload: JsonMap, signal?: A
       'stage=Path(sys.argv[2])',
       'print(json.dumps(module["create_harness"](sys.argv[3],repo=stage,lock_path=Path(sys.argv[4]),profile=sys.argv[5])))',
     ].join('\n')
-    const result = await execute(process.env.HARNESS_PYTHON || 'python3', ['-c', code, join(programRoot(), CLI), temporary, agentId, join(programRoot(), 'runtime/adapters/dsh-container/source.lock.json'), profile], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: temporary, HARNESS_PROGRAM_ROOT: programRoot() }, signal, timeout: 30_000, maxBuffer: 1024 * 1024 })
+    const result = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', code, join(programRoot(), CLI), temporary, agentId, join(programRoot(), 'runtime/adapters/dsh-container/source.lock.json'), profile], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: temporary, HARNESS_PROGRAM_ROOT: programRoot() }, signal, timeout: 30_000, maxBuffer: 1024 * 1024 })
     const created = JSON.parse(result.stdout) as { experiment_id: string; source_id: string }
     if (!new RegExp(`^EXP-${agentId}-001-m-r[0-9a-f]{12}$`).test(created.experiment_id) || created.source_id !== `experiment:${created.experiment_id}`) throw new CreationError('creation_failed', '创建工具返回的研究版本身份无效')
     const experiment = join(temporary, 'evolution/experiments', created.experiment_id), agent = join(temporary, 'agents', agentId)
@@ -105,7 +105,7 @@ export async function createAgent(rootPath: string, payload: JsonMap, signal?: A
       'if status: raise ValueError("Experiment 校验失败: "+json.dumps(result,ensure_ascii=False))',
       'print(json.dumps({"validated":True}))',
     ].join('\n')
-    await execute(process.env.HARNESS_PYTHON || 'python3', ['-c', validate, temporary, created.experiment_id, join(programRoot(), 'runtime/adapters/dsh-container/source.lock.json'), join(programRoot(), 'runtime/research/validate_experiment.py')], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: temporary, HARNESS_PROGRAM_ROOT: programRoot() }, signal, timeout: 30_000, maxBuffer: 1024 * 1024 })
+    await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', validate, temporary, created.experiment_id, join(programRoot(), 'runtime/adapters/dsh-container/source.lock.json'), join(programRoot(), 'runtime/research/validate_experiment.py')], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: temporary, HARNESS_PROGRAM_ROOT: programRoot() }, signal, timeout: 30_000, maxBuffer: 1024 * 1024 })
     cancelled(signal)
     phase = 'publish'
     const source = versionSource(temporary, created.experiment_id)

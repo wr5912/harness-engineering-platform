@@ -68,7 +68,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
       const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pnpm
       if (!entry || !existsSync(join(packageRoot, entry))) throw Error('离线 pnpm 包缺少 package.json 声明的运行入口')
       mkdirSync(dirname(pnpm), { recursive: true })
-      writeFileSync(pnpm, `#!/bin/sh\nBASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec node "$BASE/../lib/node_modules/pnpm/${entry}" "$@"\n`, { mode: 0o755 })
+      writeFileSync(pnpm, `#!/bin/sh\nBASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$BASE/../../node/bin/node" "$BASE/../lib/node_modules/pnpm/${entry}" "$@"\n`, { mode: 0o755 })
     }
     if (existsSync(pnpm)) chmodSync(pnpm, 0o755)
   }
@@ -124,7 +124,11 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     HARNESS_ASSET_ROOT: dataRoot,
     HARNESS_PYTHON: python,
     HEP_NODE: node,
+    HARNESS_NODE: node,
     HEP_PYTHON: python,
+    HEP_PNPM: pnpm,
+    HEP_ENV_ACTIVE: '1',
+    HEP_ENV_VERSION: '1',
     HEP_OFFLINE: '1',
     PYTHONHOME: join(runtime, 'python'),
     LD_LIBRARY_PATH: [join(runtime, 'python', 'lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
@@ -135,11 +139,17 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   const envFile = join(bin, 'hep-env.sh')
   const lines = [
     '# 由安装器生成；路径随程序目录移动，启动地址由数据工作区维护。',
+    `if [ -z "\${HEP_ROOT:-}" ] || [ ! -f "\$HEP_ROOT/bin/hep-env.sh" ]; then HEP_ROOT=${shellQuote(prefix)}; fi`,
+    'export HEP_ROOT',
     `export HARNESS_PROGRAM_ROOT=\${HEP_ROOT:-${shellQuote(prefix)}}`,
     `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${shellQuote(dataRoot)}}`,
     'export HARNESS_PYTHON="$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3"',
     'export HEP_PYTHON="$HARNESS_PYTHON"',
     'export HEP_NODE="$HARNESS_PROGRAM_ROOT/runtime/node/bin/node"',
+    'export HARNESS_NODE="$HEP_NODE"',
+    'export HEP_PNPM="$HARNESS_PROGRAM_ROOT/runtime/pnpm/bin/pnpm"',
+    'export HEP_ENV_ACTIVE=1',
+    'export HEP_ENV_VERSION=1',
     'export HEP_DSH="$HARNESS_PROGRAM_ROOT/runtime/dsh/apps/cli/lib/bin.js"',
     'export HEP_OFFLINE=1',
     'export PYTHONHOME="$HARNESS_PROGRAM_ROOT/runtime/python"',
