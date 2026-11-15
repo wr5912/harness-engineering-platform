@@ -179,7 +179,7 @@ browserTest('含扩展的克隆必须重新预览实际源码后才能准备平�
   const fx = await fixture(t), { page } = fx
   const source = join(fx.directory, 'with-extension')
   await mkdir(join(source, 'extensions/basic'), { recursive: true })
-  await writeFile(join(source, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [], extensions: [{ id: 'basic', path: 'extensions/basic' }] }))
+  await writeFile(join(source, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [], extensions: [{ id: 'task-examples', path: 'extensions/basic' }] }))
   await writeFile(join(source, 'extensions/basic/build.mjs'), '// 仅供只读确认的基础示例；验收使用注入的 prepare，不执行此文件。\n')
   execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'init', '-q', source])
   execFileSync('git', ['-C', source, 'add', '.'])
@@ -190,7 +190,7 @@ browserTest('含扩展的克隆必须重新预览实际源码后才能准备平�
   assert.equal(await page.locator('#apply').isDisabled(), true)
   await assert.rejects(stat(join(fx.directory, 'prepare-started')), { code: 'ENOENT' })
   await preview(page)
-  assert.match(await page.locator('#extensions').innerText(), /basic.*extensions\/basic/)
+  assert.match(await page.locator('#extensions').innerText(), /task-examples.*extensions\/basic/)
   assert.equal(await page.locator('#account').isHidden(), true)
   await screenshot(page, 'bootstrap-extension-review.png')
   await page.click('#apply'); await entered(page)
