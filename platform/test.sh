@@ -51,6 +51,7 @@ test_runtime() {
 
 test_plugin() {
   cd "$ROOT/platform/plugin"
+  run_pnpm run build
   run_node --test --test-concurrency=1 test/*.test.mjs
 }
 
