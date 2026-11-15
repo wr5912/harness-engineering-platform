@@ -8,7 +8,8 @@ import { Writable } from 'node:stream'
 import { networkInterfaces } from 'node:os'
 import { dump, load, DEFAULT_SCHEMA, Type } from 'js-yaml'
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.ts'
-import { harnessMcpConnections, migrateStandaloneConnections } from './connections.ts'
+import { migrateStandaloneConnections } from './connections.ts'
+import { harnessMcpConnections } from '../mcp/connections.ts'
 import { projectStandaloneBoundary } from '../../../deploy/agent/runtime/projections.mts'
 import { parseHarnessRuntime, projectHarnessPresets } from '../models/harness-runtime.ts'
 import { runtimeInstallationClosure, projectRuntimePackages } from '../../../../runtime/adapters/dsh-container/runtime-packages.mjs'
@@ -134,7 +135,7 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
     prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), readStandaloneConfig(home).profile === 'sdk')
     const previous = JSON.parse(readFileSync(configPath(home), 'utf8'))
     const current = migrateStandaloneConnections(previous, nativeDsh(root, 'managed'))
-    if (current !== previous) writeStandaloneConfig(validateStandaloneConfig(current), home)
+    if (current !== previous || !current.mcp?.sharedToken) writeStandaloneConfig(validateStandaloneConfig(current), home)
     if (current.profile === 'sdk') prepareSdkExample(root, home)
     generateProfile(readStandaloneConfig(home), home, root, false)
     return { initialized: false }
@@ -148,10 +149,10 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
     if (!seed.mcp.servers.some(current => current.id === server.id)) seed.mcp.servers.push(server)
   }
   prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), seed.profile === 'sdk')
-  writeStandaloneConfig(seed, home)
+  const saved = writeStandaloneConfig(seed, home)
   const secret = join(seedDirectory(root), 'environment.llm-api-key')
   if (!existsSync(join(home, 'standalone/environment.llm-api-key'))) write(join(home, 'standalone/environment.llm-api-key'), existsSync(secret) ? readFileSync(secret, 'utf8') : '{}\n')
-  generateProfile(seed, home, root)
+  generateProfile(saved, home, root)
   if (seed.profile === 'sdk') {
     prepareSdkExample(root, home)
     const harness = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
@@ -186,8 +187,8 @@ export async function configureStandalone(file: string | Record<string, unknown>
     if (Object.entries(supplied.environment).some(([key, value]) => !/^[A-Z][A-Z0-9_]*$/.test(key) || typeof value !== 'string')) throw new Error('模型环境凭据格式无效')
     write(join(home, 'standalone/environment.llm-api-key'), JSON.stringify({ ...readEnvironment(join(home, 'standalone/environment.llm-api-key')), ...supplied.environment }, null, 2) + '\n')
   }
-  writeStandaloneConfig(next, home)
-  generateProfile(next, home, root, supplied.modelPatch !== undefined || supplied.defaultModel !== undefined)
+  const saved = writeStandaloneConfig(next, home)
+  generateProfile(saved, home, root, supplied.modelPatch !== undefined || supplied.defaultModel !== undefined)
   return { configured: true, restartRequired: next.profile !== 'sdk' }
 }
 function updateMcpConnection(server: any, { url, token }: { url?: string; token?: string }) {

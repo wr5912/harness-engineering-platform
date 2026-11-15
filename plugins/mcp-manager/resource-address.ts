@@ -7,6 +7,11 @@ function httpAddress(value: string): { origin: string; suffix: string } | undefi
   } catch { /* 非 HTTP 地址保持原值。 */ }
 }
 
+/** 服务身份不包含部署地址，HTTP 资源合同保留路径和模板参数。 */
+export function resourceAddressIdentity(value: string): string {
+  return httpAddress(value)?.suffix ?? value
+}
+
 /** 只接受唯一的同路径候选，模板占位符及查询参数保持逐字一致。 */
 export function matchResourceAddress(value: string, candidates: Set<string>): string | undefined {
   if (candidates.has(value)) return value

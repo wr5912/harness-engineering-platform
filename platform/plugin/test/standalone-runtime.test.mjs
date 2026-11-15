@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { dump, load, FAILSAFE_SCHEMA, Type } from 'js-yaml'
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 import { initializeStandalone, configureStandalone, configureMcpConnection, projectManagedPatch, prepareStandaloneSdk } from '../src/standalone/bootstrap.ts'
-import { readStandaloneConfig } from '../src/standalone/config.ts'
+import { readStandaloneConfig, validateStandaloneConfig, writeStandaloneConfig } from '../src/standalone/config.ts'
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'standalone-runtime-'))
@@ -59,6 +59,54 @@ test('新 HOME 原生初始化一次，冻结业务配置保留，模型与 MCP 
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, 'b'.repeat(64))
   assert.match(readFileSync(join(f.home, 'profiles/standalone/cordis.patch.yml'), 'utf8'), /原生UI保存/)
   assert.equal(existsSync(join(f.home, 'profiles/node_modules/@fixture/cli')), true)
+})
+
+test('配置读取不生成 MCP Token，安装保存一次并保留用户已有值', t => {
+  const f = fixture(t)
+  delete f.seed.mcp.sharedToken
+  assert.equal(validateStandaloneConfig(f.seed).mcp.sharedToken, '')
+  assert.equal(validateStandaloneConfig(f.seed).mcp.sharedToken, '')
+  mkdirSync(join(f.home, 'standalone'), { recursive: true })
+  const path = join(f.home, 'standalone/config.json')
+  writeFileSync(path, JSON.stringify(f.seed))
+  const original = readFileSync(path, 'utf8')
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, '')
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, '')
+  assert.equal(readFileSync(path, 'utf8'), original, '普通读取保持文件原字节')
+  const saved = writeStandaloneConfig(f.seed, f.home)
+  assert.match(saved.mcp.sharedToken, /^[a-f0-9]{64}$/)
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, saved.mcp.sharedToken)
+  assert.equal(writeStandaloneConfig(f.seed, f.home).mcp.sharedToken, saved.mcp.sharedToken,
+    '缺省 Token 的后续保存保留当前值')
+  const userToken = 'd'.repeat(64)
+  writeStandaloneConfig({ ...f.seed, mcp: { ...f.seed.mcp, sharedToken: userToken } }, f.home)
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, userToken)
+  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  assert.equal(initializeStandalone(f).initialized, true)
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, userToken)
+  const initialized = readFileSync(path, 'utf8')
+  assert.equal(initializeStandalone(f).initialized, false)
+  assert.equal(readFileSync(path, 'utf8'), initialized, '重启不重写已保存的 Token')
+})
+
+test('无 Token 的新安装与已有初始化目录均只在初始化时补存 Token', t => {
+  const f = fixture(t)
+  delete f.seed.mcp.sharedToken
+  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  initializeStandalone(f)
+  const first = readStandaloneConfig(f.home).mcp.sharedToken
+  assert.match(first, /^[a-f0-9]{64}$/)
+  assert.equal(initializeStandalone(f).initialized, false)
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, first)
+  const path = join(f.home, 'standalone/config.json'), previous = JSON.parse(readFileSync(path, 'utf8'))
+  delete previous.mcp.sharedToken
+  writeFileSync(path, JSON.stringify(previous))
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, '')
+  initializeStandalone(f)
+  const restored = readStandaloneConfig(f.home).mcp.sharedToken
+  assert.match(restored, /^[a-f0-9]{64}$/)
+  assert.equal(initializeStandalone(f).initialized, false)
+  assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, restored)
 })
 
 test('原生目录布局在 HOME 生成投影，重启读取新资产且保留当前模型、连接和会话', t => {

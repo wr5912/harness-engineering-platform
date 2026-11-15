@@ -217,8 +217,11 @@ export function workflowRuns(root: string) {
       return out
     }
     const nodes = Object.entries(value.nodes ?? {})
-    const detailNodes: Record<string, string[]> = { status: [], baseline: [], reachability: [], vulnerabilities: [], root: ['root'] }
-    for (const [key] of nodes) for (const dimension of ['status', 'baseline', 'reachability', 'vulnerabilities']) if (new RegExp(`(?:^|/)${dimension}(?:/|$)`).test(key) && detailNodes[dimension].length < 10) detailNodes[dimension].push(key)
+    const detailNodes: Record<string, string[]> = { status: [], baseline: [], reachability: [], vulnerabilities: [], root: nodeResult(value, 'root') === undefined ? [] : ['root'] }
+    for (const [key] of nodes) {
+      if (nodeResult(value, key) === undefined) continue
+      for (const dimension of ['status', 'baseline', 'reachability', 'vulnerabilities']) if (new RegExp(`(?:^|/)${dimension}(?:/|$)`).test(key) && detailNodes[dimension].length < 10) detailNodes[dimension].push(key)
+    }
     const byStatus: Record<string, number> = {}
     for (const [, node] of nodes) { const status = String((node as any)?.status ?? 'unknown'); byStatus[status] = (byStatus[status] ?? 0) + 1 }
     const ids = (status: string) => nodes.filter(([, node]) => (node as any)?.status === status).slice(0, 20).map(([key]) => key)
@@ -292,11 +295,16 @@ export function workflowRuns(root: string) {
     }
     return matched ? current : result
   }
+  function nodeResult(record: any, nodeId: string) {
+    if (!record?.nodes || !Object.hasOwn(record.nodes, nodeId)) return undefined
+    const node = record.nodes[nodeId]
+    return node.result !== undefined ? node.result : resultForNode(record.result, nodeId)
+  }
   function details(id: string, nodeId: string, offset = 0, limit = 50) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error('明细分页参数无效')
-    const record = read(id), node = record?.nodes[nodeId]
+    const record = read(id), node = record?.nodes && Object.hasOwn(record.nodes, nodeId) ? record.nodes[nodeId] : undefined
     if (!node) throw new Error('运行节点不存在，请先查询运行中的节点 ID')
-    const result = node.result ?? resultForNode(record.result, nodeId)
+    const result = nodeResult(record, nodeId)
     if (result === undefined) throw new Error('运行节点没有可读取的已保存结果')
     const collect = (value: any): any[] => {
       if (Array.isArray(value)) return value

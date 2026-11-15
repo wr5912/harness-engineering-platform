@@ -31,9 +31,6 @@ export { Manager };`
         contents = `import { appendQueryParameter } from ${JSON.stringify(fileURLToPath(new URL('./src/mcp/openapi.ts', import.meta.url)))};\nfunction platformTimeout(server: any) { const timeout = AbortSignal.timeout(server.platformTimeoutMs ?? 20_000); return server.platformSignal ? AbortSignal.any([server.platformSignal, timeout]) : timeout }\n${original.replaceAll('AbortSignal.timeout(20_000)', 'platformTimeout(server)').replace('const { response, credential } = await authorizedFetch(source.server', 'const server = source.server\n  const { response, credential } = await authorizedFetch(source.server').replace("if (parameter.in === 'query') for (const entry of Array.isArray(value) ? value : [value]) url.searchParams.append(parameter.name, String(entry))", "if (parameter.in === 'query') appendQueryParameter(url.searchParams, parameter, value)")}\nexport { execute };`
       } else {
         contents = (await readFile(resolve(managerSource, 'index.ts'), 'utf8'))
-          .replace("createRequire('/opt/dsh/packages/mcp/mcp-client/package.json')", "createRequire(resolveRuntimeRequire('@deepseek-ai/dsh-mcp-client').resolve('@deepseek-ai/dsh-mcp-client'))")
-          .replace("const z = runtimeRequire", "const platformRequire = createRequire(import.meta.url)\nconst z = runtimeRequire")
-          .replaceAll("runtimeRequire('@modelcontextprotocol/", "platformRequire('@modelcontextprotocol/")
           .replace("from './openapi.mjs'", "from 'harness-mcp-manager-openapi'")
           .replace('if (server.specUrl) {', 'if (server.platformComposition) {\n      if (!config.platformClient) throw new Error("已发布编排服务未装载")\n      server.platformClient = config.platformClient\n      continue\n    }\n    if (server.specUrl) {')
           .replace('const url = resolvedUrl(server)\n', 'if (server.platformComposition) return run(server.platformClient)\n  const url = resolvedUrl(server)\n')
@@ -70,7 +67,6 @@ export { Manager };`
       if (!signal.aborted && !res.destroyed) return send(res, outcome.status, outcome.value)
 ` + contents.slice(dispatchEnd)
         contents = contents.slice(0, adminStart) + dispatcher + contents.slice(adminStart)
-        contents = `import { runtimeRequire as resolveRuntimeRequire } from ${JSON.stringify(fileURLToPath(new URL('../../runtime/adapters/dsh-web/src/resolve-runtime.ts', import.meta.url)))};\n${contents}`
       }
       return { contents, loader: path.endsWith('client') ? 'tsx' : 'ts', resolveDir: managerSource }
     })
@@ -88,7 +84,7 @@ execFileSync(process.execPath, [fileURLToPath(new URL('../../runtime/adapters/ds
 
 const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
 // 固定已打包执行代码的身份，不能用运行时工作树替代实际装载制品。
-const implementationFiles = ['definition.ts', 'compositions.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
+const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
   .map(file => `platform/plugin/src/mcp/${file}`)
   .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
     'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',
@@ -152,21 +148,12 @@ await build({ entryPoints: ['src/deployment/worker.ts'], outfile: 'lib/agent-dep
 await build({ entryPoints: ['src/sdk/worker.ts'], outfile: 'lib/sdk-worker.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 // 独立包复用镜像锁定的 DSH SDK；其余运行依赖随薄入口打入制品。
-const standaloneManagerSources = { name: 'standalone-mcp-sources', setup(build) {
-  managerSources.setup({ ...build, onLoad(options, callback) {
-    build.onLoad(options, async args => {
-      const result = await callback(args)
-      if (typeof result?.contents === 'string') result.contents = result.contents.replaceAll("platformRequire('@modelcontextprotocol/", "runtimeRequire('@modelcontextprotocol/")
-      return result
-    })
-  } })
-} }
 await build({ entryPoints: {
   'standalone-bootstrap': 'src/standalone/bootstrap.ts', 'standalone-plugin': 'src/standalone/plugin.ts',
   'standalone-connection': 'src/standalone/connection.ts',
   'standalone-bridge': 'src/standalone/bridge.ts', 'standalone-knowledge': 'src/standalone-knowledge/index.ts',
 }, outdir: 'lib', bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'bundle',
-  external: ['@deepseek-ai/*'], legalComments: 'none', define: implementationDefine, plugins: [standaloneManagerSources],
+  external: ['@deepseek-ai/*'], legalComments: 'none', define: implementationDefine, plugins: [managerSources],
   banner: { js: "import { createRequire as __standaloneCreateRequire } from 'node:module'; const require = __standaloneCreateRequire(import.meta.url);" } })
 // 独立业务 Host 包不声明管理客户端；薄入口继续复用同一份已构建实现。
 await build({ entryPoints: ['business/runtime.ts', 'business/mcp-manager.ts'], outdir: 'business', bundle: false,

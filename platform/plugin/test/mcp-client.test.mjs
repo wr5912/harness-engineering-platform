@@ -628,7 +628,9 @@ test('新分组保存前不提供可复制链接，现有链接仅使用已保�
   const ui = editor()
   ui.setView('groups')
   assert.equal(ui.button('复制分组链接').props.disabled, true)
-  assert.match(ui.text(ui.render()), /请生成并保存统一访问 Token/)
+  assert.match(ui.text(ui.render()), /保存配置时自动准备访问 Token 和分组链接/)
+  assert.equal(ui.button('轮换 Token').props.disabled, true)
+  assert.equal(ui.button('生成 Token'), undefined)
   ui.button('＋ 新增分组').props.onClick()
   ui.render()
   ui.input('分组 ID').props.onChange({ target: { value: 'new-group' } })
@@ -644,6 +646,28 @@ test('新分组保存前不提供可复制链接，现有链接仅使用已保�
   existing.render()
   assert.match(existing.text(existing.render()), /当前草稿尚未保存；链接仍使用上次保存的配置/)
   assert.equal(existing.button('复制分组链接').props.disabled, false)
+})
+
+test('新分组一次保存后使用服务端自动准备的 Token，立即提供链接', async () => {
+  const ui = editor({ writeResult: (ops, revision) => {
+    assert.equal(revision, 'r1')
+    const value = Object.fromEntries(ops.map(op => [op.path[0], structuredClone(op.value)]))
+    assert.equal(value.sharedToken, '')
+    value.sharedToken = 'server-prepared-token'
+    ui.refreshValue(value, 'r2')
+    return { ok: true, value: { value, revision: 'r2' } }
+  } })
+  ui.setView('groups')
+  ui.button('＋ 新增分组').props.onClick(); ui.render()
+  ui.input('分组 ID').props.onChange({ target: { value: 'new-group' } }); ui.render()
+  assert.equal(ui.button('复制分组链接').props.disabled, true)
+  await ui.button('保存更改').props.onClick(); ui.render()
+  assert.equal(ui.writes.length, 1)
+  assert.equal(ui.button('复制分组链接').props.disabled, false)
+  assert.equal(ui.input('Token').props.value, 'server-prepared-token')
+  assert.equal(ui.button('轮换 Token').props.disabled, false)
+  await ui.button('复制分组链接').props.onClick()
+  assert.equal(ui.clipboard.at(-1), 'http://127.0.0.1:3090/hep/mcp/groups/new-group/v2')
 })
 
 test('分组地址与上游发现状态分别显示，来源失败不误报可用', async () => {

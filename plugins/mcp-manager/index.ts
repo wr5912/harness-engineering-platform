@@ -1,13 +1,16 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { existsSync } from 'node:fs'
+import { runtimeRequire as resolveRuntimeRequire } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { callOpenApiTool, loadOpenApi, readOpenApiResource, validateAuthHeader, validateSpecUrl } from './openapi.mjs'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from './limits.ts'
 import { discover } from './discovery.ts'
-import { matchResourceAddress } from './resource-address.ts'
+import { matchResourceAddress, resourceAddressIdentity } from './resource-address.ts'
 export { assertConnectionReady } from './connection.ts'
 
-const runtimeRequire = createRequire('/opt/dsh/packages/mcp/mcp-client/package.json')
+const containerRuntime = '/opt/dsh/apps/cli/package.json'
+const runtimeRequire = createRequire(resolveRuntimeRequire('@deepseek-ai/dsh-mcp-client', existsSync(containerRuntime) ? containerRuntime : undefined).resolve('@deepseek-ai/dsh-mcp-client'))
 const z = runtimeRequire('@deepseek-ai/schemastery')
 const { Client, StreamableHTTPClientTransport, UriTemplate } = runtimeRequire('@modelcontextprotocol/client')
 const { McpServer, createMcpHandler } = runtimeRequire('@modelcontextprotocol/server')
@@ -61,6 +64,11 @@ const MAX_RESPONSE = 1024 * 1024
 function serverFingerprint(server: any): string {
   // platformClient 是装载时注入的本地组合执行器，不是可编辑连接身份。
   const { platformClient, ...connection } = server
+  if (connection.platformConnection) {
+    // 托管连接固定服务身份；平台入口、上游地址和凭据由每次请求动态解析。
+    delete connection.url
+    if (connection.platformSource) connection.platformSource = { kind: connection.platformSource.kind }
+  }
   return createHash('sha256').update(JSON.stringify(connection)).digest('hex')
 }
 
@@ -132,7 +140,7 @@ function snapshot(config: any) {
       if (!current || current.enabled === false || serverFingerprint(current) !== expected) throw new Error('MCP 当前连接或工具范围已变化')
     }
     return { ...server, ...(groupTransport ? { platformFetch: groupTransport.fetch, platformGroup: true } : {}),
-      platformToolResources: Boolean(config.withToolContext), platformAssertCurrent: assertCurrent,
+      platformToolResources: true, platformAssertCurrent: assertCurrent,
       platformRequestHeaders: config.platformExecute?.requestHeaders,
       platformExecute: config.platformExecute ? (operation: any, dispatch: (signal: AbortSignal) => Promise<any>, signal?: AbortSignal) =>
         config.platformExecute(operation, (controlledSignal: AbortSignal) => { assertCurrent(); return dispatch(controlledSignal) }, signal) : undefined }
@@ -165,7 +173,26 @@ async function serverTools(server: any): Promise<any[]> {
     const source = await loadOpenApi(server)
     return server.platformToolResources ? source.businessTools : source.tools
   }
-  return discover(server, 'native:tools', active => withClient(active, client => listCatalog(client, 'tools', active.platformSignal)))
+  const items = await discover(server, 'native:tools', active => withClient(active, client => listCatalog(client, 'tools', active.platformSignal)))
+  return sourceCatalog(server, items)
+}
+
+const OPENAPI_SOURCE_META_KEY = 'io.harness-platform/openapi-source'
+function sourceCatalog(server: any, items: any[]): any[] {
+  if (server.platformSource?.kind !== 'openapi') return items
+  return items.map(item => {
+    const metadata = item._meta?.[OPENAPI_SOURCE_META_KEY]
+    return metadata ? { ...item, ...(metadata.inputSchema ? { inputSchema: metadata.inputSchema } : {}),
+      ...(metadata.httpOperation ? { httpOperation: metadata.httpOperation } : {}) } : item
+  })
+}
+function sourceWireCatalog(target: Target, items: any[]): any[] {
+  if (target.kind !== 'agent' || !target.server.specUrl) return items
+  // MCP 标准字段之外的 OpenAPI 类型信息通过 _meta 传递，避免 SDK 解析时丢失。
+  return items.map(item => ({ ...item, _meta: { ...item._meta, [OPENAPI_SOURCE_META_KEY]: {
+    ...(item.inputSchema ? { inputSchema: item.inputSchema } : {}),
+    ...(item.httpOperation ? { httpOperation: item.httpOperation } : {}),
+  } } }))
 }
 
 async function listCatalog(client: any, kind: 'tools' | 'resources' | 'resourceTemplates', signal?: AbortSignal): Promise<any[]> {
@@ -290,19 +317,19 @@ export function groupTargetDigest(target: GroupTarget, version: GroupVersion = 1
   }
   const members = target.group.members.map((member: any) => {
     const server = target.servers.find(item => item.id === member.serverId)
-    let endpoint = server?.specUrl || server?.url || ''
+    let endpoint = server?.platformSource?.endpoint || server?.specUrl || server?.url || ''
     if (endpoint) {
       const url = new URL(endpoint); url.username = ''; url.password = ''
       for (const key of [...url.searchParams.keys()]) if (/token|secret|password|credential|authorization|api[-_]?key/i.test(key)) url.searchParams.delete(key)
       url.searchParams.sort(); endpoint = url.href
     }
     if (version === 2) return { serverId: member.serverId, enabled: server?.enabled,
-      kind: server?.specUrl ? 'openapi' : 'mcp', endpoint, tools: server?.tools,
-      names: [...member.names].sort(), resourceUris: [...(member.resourceUris ?? [])].sort(),
-      resourceTemplates: [...(member.resourceTemplates ?? [])].sort() }
+      kind: server?.platformSource?.kind || (server?.specUrl ? 'openapi' : 'mcp'), tools: server?.tools,
+      names: [...member.names].sort(), resourceUris: [...(member.resourceUris ?? [])].map(resourceAddressIdentity).sort(),
+      resourceTemplates: [...(member.resourceTemplates ?? [])].map(resourceAddressIdentity).sort() }
     // v1 保持原有字段、排序与序列化次序，旧绑定按原合同核对。
     return { serverId: member.serverId, serverName: server && serverName(server), enabled: server?.enabled,
-      kind: server?.specUrl ? 'openapi' : 'mcp', endpoint, names: [...member.names].sort(),
+      kind: server?.platformSource?.kind || (server?.specUrl ? 'openapi' : 'mcp'), endpoint, names: [...member.names].sort(),
       resourceUris: [...(member.resourceUris ?? [])].sort(), resourceTemplates: [...(member.resourceTemplates ?? [])].sort() }
   }).sort((a: any, b: any) => a.serverId.localeCompare(b.serverId))
   return createHash('sha256').update(JSON.stringify(version === 1 ? { id: target.group.id, members }
@@ -330,7 +357,9 @@ const groupResourceBindings = new Map<string, { digest: string; resources: any[]
 
 /** 发布名只属于分组；来源身份保存在映射和元数据中，不从公开名称反向拆解。 */
 async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unavailable: string[] = [], requestedName?: string): Promise<any[]> {
-  const digest = groupTargetDigest(target, 2), cached = groupResourceBindings.get(target.group.id)
+  const digest = createHash('sha256').update(JSON.stringify([groupTargetDigest(target, 2), target.group.members,
+    target.servers.map(server => [server.id, server.specUrl, server.url, server.platformSource?.endpoint])])).digest('hex')
+  const cached = groupResourceBindings.get(target.group.id)
   const previous = cached?.digest === digest ? cached : undefined
   // 调用只刷新其来源；其他已选名称仍占位，冲突判断不依赖对方在线。
   const requestedServers = requestedName === undefined ? undefined : new Set<string>([
@@ -367,7 +396,7 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
   if (!requestedServers) groupResourceBindings.set(target.group.id, { digest, resources })
   for (const resource of resources) {
     const { server, kind, item, tool } = resource
-    const equivalent = server.specUrl && bindings.find(binding => binding.server.id === server.id && binding.sourceName === item.name
+    const equivalent = (server.specUrl || server.platformSource?.kind === 'openapi') && bindings.find(binding => binding.server.id === server.id && binding.sourceName === item.name
       && (binding.tool?.httpOperation?.method === item.httpOperation?.method && binding.tool?.httpOperation?.path === item.httpOperation?.path))
     const alias = resourceToolName(server.id, kind, item)
     if (equivalent) {
@@ -460,7 +489,8 @@ async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
     const source = await loadOpenApi(server)
     return kind === 'r' ? source.resources : source.resourceTemplates
   }
-  return discover(server, `native:${kind}`, active => withClient(active, client => listCatalog(client, kind === 'r' ? 'resources' : 'resourceTemplates', active.platformSignal)))
+  const items = await discover(server, `native:${kind}`, active => withClient(active, client => listCatalog(client, kind === 'r' ? 'resources' : 'resourceTemplates', active.platformSignal)))
+  return sourceCatalog(server, items)
 }
 
 async function discoverServer(server: any, groups: string[] = []): Promise<any> {
@@ -538,7 +568,7 @@ async function resourceToolsFor(target: GroupTarget, signal?: AbortSignal, unava
   return selected.map(binding => {
     const { server, kind, item, parsed } = binding
     const inputSchema = kind === 'r' ? { type: 'object', properties: {}, additionalProperties: false }
-      : server.specUrl ? item.inputSchema : { type: 'object', properties: Object.fromEntries(parsed.variableNames.map((name: string) =>
+      : item.inputSchema ?? { type: 'object', properties: Object.fromEntries(parsed.variableNames.map((name: string) =>
         [name, { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] }])),
         required: parsed.requiredNames, additionalProperties: false }
     return { ...binding, tool: { name: item.name,
@@ -657,7 +687,7 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
     mcp.server.setRequestHandler('tools/list', async (request: any, extra: any) => runRequest('tools/list', request, async () => {
       const unavailable: string[] = []
       const tools = await toolsFor(target, version, extra?.mcpReq?.signal ?? extra?.signal, unavailable); assertTarget()
-      return { tools, ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: version === 1 ? { digest } : { digest, version },
+      return { tools: sourceWireCatalog(target, tools), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: version === 1 ? { digest } : { digest, version },
         ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
     }))
     mcp.server.setRequestHandler('tools/call', async (request: any, extra: any) => runRequest('tools/call', request, async () => {
@@ -673,7 +703,7 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
         const unavailable: string[] = []
         const resources = target.kind === 'group' ? await resourcesFor(target, 'r', signal, unavailable)
           : (await resourceCatalog({ ...target.server, platformSignal: signal }, 'r'))
-        assertTarget(); return { resources, ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
+        assertTarget(); return { resources: sourceWireCatalog(target, resources), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
           ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
       }))
       mcp.server.setRequestHandler('resources/templates/list', async (request: any, extra: any) => runRequest('resources/templates/list', request, async () => {
@@ -681,7 +711,7 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
         const unavailable: string[] = []
         const resourceTemplates = target.kind === 'group' ? await resourcesFor(target, 't', signal, unavailable)
           : (await resourceCatalog({ ...target.server, platformSignal: signal }, 't'))
-        assertTarget(); return { resourceTemplates, ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
+        assertTarget(); return { resourceTemplates: sourceWireCatalog(target, resourceTemplates), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
           ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
       }))
       mcp.server.setRequestHandler('resources/read', async (request: any, extra: any) => runRequest('resources/read', request, async () => {
@@ -755,8 +785,7 @@ async function manage(server: any, request: any): Promise<any> {
 
 export function apply(ctx: any, config: any): void {
   const publicPath = (path: string) => ctx.webServer.publicPath?.(path) ?? path
-  const agents = new Map<string, Target>()
-  const agentToken = randomBytes(32).toString('hex')
+  const withToolContext = (execution: any, task: () => Promise<any>) => config.withToolContext ? config.withToolContext(execution, task) : task()
   const mounted = new Map<object, { version: string; ready: Promise<any[]>; users: number;
     unavailable: Set<string>; retry?: Promise<void> }>()
   const registeredTools = new Map<string, number>()
@@ -766,11 +795,25 @@ export function apply(ctx: any, config: any): void {
     const current = snapshot(config), group = current.groups.find(item => item.id === id)
     return group ? { kind: 'group', group, servers: current.servers } : undefined
   }
+  const groupConnection = (id: string) => {
+    if (currentGroup(id)) return { id, enabled: true,
+      url: config.groupUrl ? config.groupUrl(id) : new URL(publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href,
+      headers: [{ name: 'Authorization', value: `Bearer ${config.sharedToken.get()}` }], tools: { mode: 'all', names: [] } }
+    const server = snapshot(config).servers.find(item => item.id === id && item.enabled !== false)
+    if (!server?.url) throw new Error('MCP 分组或远端连接不存在')
+    return server
+  }
   ctx.provide('mcpSessionManager', {
-    ...(config.businessGroupUrl && config.businessGroupFetch ? {
-      groupUrl: (id: string) => config.businessGroupUrl(id),
-      groupFetch: (id: string, sessionId?: string) => config.businessGroupFetch(id, sessionId),
-    } : {}),
+    groupUrl: (id: string) => config.businessGroupUrl ? config.businessGroupUrl(id) : groupConnection(id).url,
+    groupFetch: (id: string, sessionId?: string) => config.businessGroupFetch ? config.businessGroupFetch(id, sessionId)
+      : async (input: any, init: any = {}) => {
+        const server = groupConnection(id)
+        if (new URL(input instanceof Request ? input.url : String(input)).href !== new URL(server.url).href) throw new Error('MCP 当前连接地址已变化')
+        const headers = new Headers(input instanceof Request ? input.headers : undefined)
+        new Headers(init.headers).forEach((value, name) => headers.set(name, value))
+        for (const header of server.headers ?? []) headers.set(header.name, header.value)
+        return (server.platformFetch ?? fetch)(input, { ...init, headers })
+      },
     currentGroup(id: string, version: GroupVersion = 1) {
     const target = currentGroup(id)
     return target ? { id, version, token: config.sharedToken.get(), targetDigest: groupTargetDigest(target, version) } : undefined
@@ -779,11 +822,15 @@ export function apply(ctx: any, config: any): void {
     if (!server || server.tools?.mode === 'selected' && !server.tools.names.includes(rawName)) return undefined
     const name = publicToolName(serverName(server), rawName)
     return (registeredTools.get(`${serverId}\0${name}`) ?? 0) > 0 ? name : undefined
-  }, async listGroupTools(id: string, version: GroupVersion = 2) {
+  }, async listGroupTools(id: string, version: GroupVersion = 2, signal?: AbortSignal) {
     const target = currentGroup(id)
-    if (!target) throw new Error('MCP 分组不存在')
+    if (!target) {
+      const server = groupConnection(id)
+      const listed = await withClient({ ...server, platformSignal: signal }, client => client.listTools(undefined, { signal }))
+      return { ...listed, tools: listed.tools.filter((tool: any) => server.tools.mode === 'all' || server.tools.names.includes(tool.name)) }
+    }
     const unavailable: string[] = []
-    const tools = await toolsFor(target, version, undefined, unavailable)
+    const tools = await toolsFor(target, version, signal, unavailable)
     assertGroupTarget(target, () => currentGroup(id), version)
     const digest = groupTargetDigest(target, version)
     return { tools, _meta: { [GROUP_TARGET_META_KEY]: version === 1 ? { digest } : { digest, version },
@@ -792,7 +839,7 @@ export function apply(ctx: any, config: any): void {
     meta: Record<string, unknown> | undefined, exec: any) {
     const dispatch = async () => {
       const target = currentGroup(id)
-      if (!target) throw new Error('MCP 分组不存在')
+      if (!target) return callManagedTool({ ...groupConnection(id), platformSignal: exec?.signal }, name, args, meta)
       const request = { params: { _meta: meta } }
       assertGroupTarget(target, () => currentGroup(id), version, request)
       const response = await callSelectedTool(target, version, name, args, meta, exec?.signal,
@@ -800,17 +847,10 @@ export function apply(ctx: any, config: any): void {
       assertGroupTarget(target, () => currentGroup(id), version, request)
       return response
     }
-    if (version === 2 && config.withToolContext) {
-      if (!exec?.agent?.session?.id || !exec?.callId) throw new Error('MCP 分组调用缺少原生 Session 身份')
-      return config.withToolContext(exec, dispatch)
-    }
-    return dispatch()
+    return withToolContext(exec, dispatch)
   } })
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {
-    const route = /^\/mcp\/groups\/([A-Za-z0-9_-]{1,32})(?:\/(v2))?$/.exec(new URL(req.url, 'http://localhost').pathname)
-    if (!route) return send(res, 404, { error: 'group endpoint not found' })
-    const id = route[1], version: GroupVersion = route[2] === 'v2' ? 2 : 1
+  const serveTransport = async (req: any, res: any, version: GroupVersion, run: () => Promise<any>) => {
     const business = version === 2 && (req.headers['x-harness-business-context'] !== undefined
       || req.headers['x-harness-business-signature'] !== undefined)
     if (business) {
@@ -822,32 +862,39 @@ export function apply(ctx: any, config: any): void {
         return send(res, 401, { error: `business_${stage}_invalid`, stage })
       }
     } else if (!bearerAccepted(req, config.sharedToken.get())) return send(res, 401, { error: 'Bearer token required' })
-    const serveGroup = async () => {
+    try {
+      if (config.withGroupTransport) await config.withGroupTransport(req, run)
+      else await run()
+    } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
+  }
+
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {
+    const route = /^\/mcp\/groups\/([A-Za-z0-9_-]{1,32})(?:\/(v2))?$/.exec(new URL(req.url, 'http://localhost').pathname)
+    if (!route) return send(res, 404, { error: 'group endpoint not found' })
+    const id = route[1], version: GroupVersion = route[2] === 'v2' ? 2 : 1
+    return serveTransport(req, res, version, async () => {
       const current = snapshot(config)
       const group = current.groups.find(item => item.id === id)
       if (!group) return send(res, 404, { error: 'group not found' })
       await serveMcp(req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id), version,
         config.withGroupRequest)
-    }
-    try {
-      if (config.withGroupTransport) await config.withGroupTransport(req, serveGroup)
-      else await serveGroup()
-    } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
+    })
   } }), 'mcp-manager.groups')
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/agents', handler: async (req: any, res: any) => {
-    if (!bearerAccepted(req, agentToken)) return send(res, 401, { error: 'Bearer token required' })
-    const id = new URL(req.url, 'http://localhost').pathname.split('/')[3]
-    const target = agents.get(id)
-    if (!target) return send(res, 404, { error: 'agent MCP endpoint not found' })
-    try { await serveMcp(req, res, target, () => {
-      const current = snapshot(config)
-      if (config.mountServers) current.servers = config.mountServers(current.servers)
-      const server = current.servers.find(item => item.id === (target as Extract<Target, { kind: 'agent' }>).server.id)
-      return server ? { kind: 'agent', server } : undefined
-    }) }
-    catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
-  } }), 'mcp-manager.agents')
+  // 与已有单 Agent 出口共用协议实现；真实上游连接只在平台宿主执行。
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/servers', handler: async (req: any, res: any) => {
+    const route = /^\/mcp\/servers\/([A-Za-z0-9_-]{1,32})\/v2$/.exec(new URL(req.url, 'http://localhost').pathname)
+    if (!route) return send(res, 404, { error: 'server endpoint not found' })
+    return serveTransport(req, res, 2, async () => {
+      const selected = () => snapshot(config).servers.find(server => server.id === route[1] && server.enabled !== false && !server.platformComposition)
+      const server = selected()
+      if (!server) return send(res, 404, { error: 'server not found' })
+      await serveMcp(req, res, { kind: 'agent', server }, () => {
+        const current = selected()
+        return current ? { kind: 'agent', server: current } : undefined
+      }, 2, config.withGroupRequest)
+    })
+  } }), 'mcp-manager.servers')
 
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
     const rejected = ctx.connection.requestRejection(req)
@@ -926,51 +973,43 @@ export function apply(ctx: any, config: any): void {
     }
     const enabled = selected.filter(server => server.enabled && !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server)))
     // 并发发现有界执行；单个上游失败时，其余工具仍可装载。
-    const discoveries = config.withToolContext ? await Promise.allSettled(enabled.map(server => {
+    const discoveries = await Promise.allSettled(enabled.map(server => {
       const timeoutMs = Number.isSafeInteger(server.platformTimeoutMs) && server.platformTimeoutMs > 0
         ? Math.min(server.platformTimeoutMs, 10_000) : 10_000
       const timeout = AbortSignal.timeout(timeoutMs)
       return serverTools({ ...server, platformSignal: server.platformSignal
         ? AbortSignal.any([server.platformSignal, timeout]) : timeout })
-    })) : []
+    }))
     for (const [index, server] of enabled.entries()) {
-      let discoveredTools: any[] = []
-      if (config.withToolContext) {
-        const result = discoveries[index]
-        if (result.status === 'rejected') {
-          if (server.platformSignal?.aborted) throw result.reason
-          const status = result.reason instanceof Error ? result.reason.message.match(/\bHTTP\s+([1-5]\d\d)\b/)?.[1] : undefined
-          ctx.logger?.warn(`MCP 服务 ${server.id} 工具发现失败${status ? `（HTTP ${status}）` : ''}；本次 Session 不装载该服务，请在 MCP 管理检查连接`)
-          unavailable.add(server.id)
-          continue
-        }
-        discoveredTools = result.value
+      const result = discoveries[index]
+      if (result.status === 'rejected') {
+        if (server.platformSignal?.aborted) throw result.reason
+        const status = result.reason instanceof Error ? result.reason.message.match(/\bHTTP\s+([1-5]\d\d)\b/)?.[1] : undefined
+        ctx.logger?.warn(`MCP 服务 ${server.id} 工具发现失败${status ? `（HTTP ${status}）` : ''}；本次 Session 不装载该服务，请在 MCP 管理检查连接`)
+        unavailable.add(server.id)
+        continue
       }
-      const id = randomUUID()
+      const discoveredTools = result.value
       const scope = createScope(ctx, preset)
       scopes.push(scope)
       try {
-        agents.set(id, { kind: 'agent', server })
-        scope.ctx.effect(() => () => { agents.delete(id) }, 'mcp-manager.agent-endpoint')
-        if (config.withToolContext) {
+        {
           const currentServer = () => {
-            server.platformAssertCurrent?.()
             const current = snapshot(config)
             const latest = (config.mountServers ? config.mountServers(current.servers) : current.servers)
               .find((item: any) => item.id === server.id && item.enabled !== false)
             if (!latest) throw new Error('MCP 服务器已停用或移除')
             return latest
           }
-          if (!server.specUrl) scope.ctx.inject(['mcpResources'], (inner: any) => {
-            inner.mcpResources.register(server.id, { request: (request: any, execution: any) => config.withToolContext(execution, async () => {
+          scope.ctx.inject(['mcpResources'], (inner: any) => {
+            inner.mcpResources.register(server.id, { request: (request: any, execution: any) => withToolContext(execution, async () => {
               const active = { ...currentServer(), platformSignal: execution.signal }
               active.platformAssertCurrent?.()
-              const result = await withClient(active, client => {
-                if (request.method === 'resources/list') return client.listResources(request.cursor ? { cursor: request.cursor } : undefined, { signal: execution.signal })
-                if (request.method === 'resources/templates/list') return client.listResourceTemplates(request.cursor ? { cursor: request.cursor } : undefined, { signal: execution.signal })
-                if (request.method === 'resources/read' && typeof request.uri === 'string') return client.readResource({ uri: request.uri }, { signal: execution.signal })
-                throw new Error('不支持的 MCP Resource 操作')
-              })
+              let result: any
+              if (request.method === 'resources/list') result = { resources: await resourceCatalog(active, 'r') }
+              else if (request.method === 'resources/templates/list') result = { resourceTemplates: await resourceCatalog(active, 't') }
+              else if (request.method === 'resources/read' && typeof request.uri === 'string') result = await readManagedResource(active, request.uri)
+              else throw new Error('不支持的 MCP Resource 操作')
               active.platformAssertCurrent?.()
               return result
             }) })
@@ -992,7 +1031,7 @@ export function apply(ctx: any, config: any): void {
               const unregister = scope.ctx.tools.register(McpClient.createMcpToolDefinition(scope.ctx, {
               name: publicName, rawName: tool.name,
               description: tool.description ?? '', inputSchema: tool.inputSchema, outputSchema: tool.outputSchema,
-              call: (args: any, execution: any) => config.withToolContext(execution, async () => {
+              call: (args: any, execution: any) => withToolContext(execution, async () => {
                 return callManagedTool({ ...currentServer(), platformSignal: execution.signal }, tool.name, args)
               }),
               }))
@@ -1008,12 +1047,7 @@ export function apply(ctx: any, config: any): void {
               }
             })
           }
-        } else await scope.ctx.plugin(McpClient, McpClient.Config({
-          transport: 'streamable-http',
-          serverName: serverName(server),
-          url: new URL(publicPath(`/mcp/agents/${id}`), ctx.webServer.getOrigin()).href,
-          headers: { Authorization: `Bearer ${agentToken}` },
-        }))
+        }
         unavailable.delete(server.id)
       } catch (error) {
         scopes.pop()

@@ -33,15 +33,19 @@ export function validateStandaloneConfig(value: any): StandaloneConfig {
   const { compositions: _compositions, extensions: _extensions, fixedBindings: _fixedBindings, ...client } = value
   return { ...client, modelPatch: value.modelPatch || [], mcp: { ...value.mcp,
     servers: value.mcp.servers.map((server: any) => ({ enabled: true, tools: { mode: 'all', names: [] }, ...server })),
-    sharedToken: value.mcp.sharedToken || randomBytes(32).toString('hex') } }
+    sharedToken: value.mcp.sharedToken || '' } }
 }
 export function writeStandaloneConfig(value: StandaloneConfig, home?: string) {
   const path = configPath(home)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const next = `${path}.${process.pid}.tmp`
-  const { modelPatch: _modelPatch, defaultModel: _defaultModel, ...current } = validateStandaloneConfig(value)
+  const normalized = validateStandaloneConfig(value)
+  const sharedToken = normalized.mcp.sharedToken || (existsSync(path) ? readStandaloneConfig(home).mcp.sharedToken : '') || randomBytes(32).toString('hex')
+  const config = { ...normalized, mcp: { ...normalized.mcp, sharedToken } }
+  const { modelPatch: _modelPatch, defaultModel: _defaultModel, ...current } = config
   writeFileSync(next, JSON.stringify(current, null, 2) + '\n', { mode: 0o600 })
   renameSync(next, path)
+  return config
 }
 export function readEnvironment(path: string): Record<string, string> {
   if (!existsSync(path)) return {}

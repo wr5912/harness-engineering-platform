@@ -1,5 +1,5 @@
 # 通用 MCP 配置管理器
 
-此目录是平台使用的通用 MCP 配置管理器源码，维护 OpenAPI/MCP 连接、工具资源分组与调试。平台构建不读取用户工作区的 Candidate。
+此目录维护托管与独立智能体共用的 MCP 发现、工具调用、资源读取和分组调试。Harness 声明服务及工具选择；托管连接读取平台当前登记，独立连接读取安装目录中的配置。
 
-初始源码提取自 `git:9afc8fd0047367deb9df5b51595f101835359044` 中 `evolution/experiments/EXP-security-operations-expert-018-rfbf7fd53a340/candidate/dsh/managed/mcp-manager/`。既有 Candidate 保持历史身份，平台版本从本目录独立维护。平台适配仍在 `platform/plugin/build.mjs`，依赖由平台插件包锁定。
+接入使用锁定 DSH 的原生 ToolDefinition 和官方 MCP SDK，不装载完整原生 MCP client supervisor。每次调用读取当前连接；已装载工具可在服务恢复后再次调用，发现失败的来源可在新会话重新发现。失败或取消的写请求不会自动重放。平台宿主提供现有 MCP 出口，代接容器无法直连的回环服务。

@@ -30,6 +30,46 @@ function fixture(t) {
   return { root, publicFile, secretFile, store }
 }
 
+test('平台首次装载已有分组自动准备接入 Token，重复装载保留凭据与服务授权', t => {
+  const { root, publicFile, secretFile, store } = fixture(t)
+  const secret = JSON.parse(readFileSync(secretFile, 'utf8')); secret.sharedToken = ''
+  writeFileSync(secretFile, JSON.stringify(secret), { mode: 0o600 })
+  const before = JSON.parse(readFileSync(publicFile, 'utf8'))
+  assert.throws(() => readMcpSharedToken(root), /凭据不可用/)
+  const ready = store.ensureGroupToken()
+  assert.match(ready.value.sharedToken, /^[0-9a-f]{64}$/)
+  assert.equal(readMcpSharedToken(root), ready.value.sharedToken)
+  assert.equal(store.ensureGroupToken().value.sharedToken, ready.value.sharedToken)
+  assert.deepEqual(JSON.parse(readFileSync(publicFile, 'utf8')), before)
+  assert.deepEqual(JSON.parse(readFileSync(secretFile, 'utf8')).servers, secret.servers)
+  assert.ok(!readFileSync(publicFile, 'utf8').includes(ready.value.sharedToken))
+})
+
+test('保存第一个分组同时准备接入凭据，未配置分组时保持服务凭据可选', t => {
+  const { root, publicFile, secretFile } = fixture(t)
+  const document = JSON.parse(readFileSync(publicFile, 'utf8')); document.groups = []
+  document.servers[0].headers = []
+  writeFileSync(publicFile, JSON.stringify(document))
+  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: '', servers: {} }))
+  const store = new McpConfigStore(root, () => {})
+  const before = store.view()
+  assert.equal(before.value.sharedToken, '')
+  const ready = store.mutate([{ op: 'set', path: ['groups', '0'], value: { id: 'first', members: [] } }], before.revision)
+  assert.match(ready.value.sharedToken, /^[0-9a-f]{64}$/)
+  assert.deepEqual(JSON.parse(readFileSync(secretFile, 'utf8')).servers, {})
+})
+
+test('新工作区尚无分组时也自动准备 Token，不生成外部服务凭据', t => {
+  const { root, publicFile, secretFile } = fixture(t)
+  const document = JSON.parse(readFileSync(publicFile, 'utf8')); document.groups = []; document.servers[0].headers = []
+  writeFileSync(publicFile, JSON.stringify(document))
+  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: '', servers: {} }))
+  const store = new McpConfigStore(root, () => {})
+  assert.match(store.ensureGroupToken().value.sharedToken, /^[0-9a-f]{64}$/)
+  assert.deepEqual(store.view().value.groups, [])
+  assert.deepEqual(JSON.parse(readFileSync(secretFile, 'utf8')).servers, {})
+})
+
 test('仅更改 HTTP(S) 协议、主机或端口时保存即迁移全部分组，保留路径、模板和工具选择', t => {
   const { publicFile, store } = fixture(t)
   const document = JSON.parse(readFileSync(publicFile, 'utf8'))

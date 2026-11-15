@@ -5,7 +5,7 @@ import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
 import { observeLlm, type ModelAttempt } from '../evaluation/model-attempts.ts'
 import { compileSequence } from './graph.ts'
 import { registerFixedCompositionTools, withFixedCompositionExecution, type FixedCompositionBinding } from './fixed-composition.ts'
-import { runtimeModule, runtimeRequire } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { CODE_ONLY_MODEL, CODE_ONLY_PROVIDER, HYBRID_WORKFLOW_MODEL, HYBRID_WORKFLOW_PROVIDER } from './code-only-route.ts'
 import { matchesWorkflowModelBinding, validateWorkflowModelRoles, type WorkflowModelRoles } from './model-roles.ts'
 
@@ -17,13 +17,11 @@ declare const __WORKFLOW_SOURCE_DIGEST__: string
 // 在模块装载时固定，后续宿主重建同路径不改写本进程实际装载的身份。
 const loadedEsmSha256 = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex')
 // 与真实工具执行器使用同一无损 JSON 校验，不用 stringify 静默删除业务字段。
-const toolsManifest = '/opt/dsh/packages/core/tools/package.json'
-const { snapshotJsonValue } = await runtimeModule('@deepseek-ai/dsh-util-values', existsSync(toolsManifest) ? toolsManifest
-  : runtimeRequire('@deepseek-ai/dsh-api-session-controller').resolve('@deepseek-ai/dsh-api-session-controller'))
-const { ToolExecutionPipeline } = await runtimeModule('@deepseek-ai/dsh-tools/pipeline', existsSync(toolsManifest) ? toolsManifest
-  : runtimeRequire('@deepseek-ai/dsh-api-session-controller').resolve('@deepseek-ai/dsh-api-session-controller'))
-const nativeLlm = await runtimeModule('@deepseek-ai/dsh-llm', existsSync(toolsManifest) ? toolsManifest
-  : runtimeRequire('@deepseek-ai/dsh-api-session-controller').resolve('@deepseek-ai/dsh-api-session-controller'))
+const runtimeManifest = '/opt/dsh/apps/cli/package.json'
+const runtimeAnchor = existsSync(runtimeManifest) ? runtimeManifest : undefined
+const { snapshotJsonValue } = await runtimeModule('@deepseek-ai/dsh-util-values', runtimeAnchor)
+const { ToolExecutionPipeline } = await runtimeModule('@deepseek-ai/dsh-tools/pipeline', runtimeAnchor)
+const nativeLlm = await runtimeModule('@deepseek-ai/dsh-llm', runtimeAnchor)
 /** 原生 Provider 适配器复用当前 Runtime 的归属头和结构化错误。 */
 export const LlmError: new (message: string, code: string, options?: { status?: number; requestId?: string; cause?: unknown }) => Error & { readonly failure: Record<string, unknown> } = nativeLlm.LlmError
 export const attributionHeaders: () => Record<string, string> = nativeLlm.attributionHeaders

@@ -923,19 +923,21 @@ test('阶段模型观察上下文由执行器传递，父子图回执合并同�
   assert.equal(failed.value.graph_execution.complete, true)
 })
 
-test('Candidate固定工具复用原生组认证和官方MCP传输，发布后仍执行旧版并在实现冲突前阻止业务请求', async () => {
+test('Candidate固定工具复用公共分组服务和官方MCP传输，发布后仍执行旧版并保留未知回执', async () => {
   const module = await loadMcpModule()
   await withFixture(async ({ baseUrl, calls }) => {
     const { rpc, handler } = await setup(module, baseUrl), entry = (await rpc('list', {})).value.compositions[0]
     const platform = module.createPublishedCompositionClient(process.cwd(), handler)
     const tool = (await platform.listTools()).tools[0], groupDigest = 'f'.repeat(64), token = 'private-group-fixture-token'
     const originalName = `mcp__compositions__${tool.name}`
+    let dropReceipt = false, toolDispatches = 0
     const server = createServer(async (req, res) => {
       if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end()
       if (req.method !== 'POST') return res.writeHead(405).end()
       const chunks = []; for await (const chunk of req) chunks.push(chunk)
       const request = JSON.parse(Buffer.concat(chunks).toString())
       if (request.method === 'tools/call') {
+        toolDispatches++
         assert.equal(request.params._meta['io.deepseek.dsh/mcp-group-target'].digest, groupDigest)
         request.params.name = request.params.name.replace('mcp__compositions__', '')
       }
@@ -948,14 +950,23 @@ test('Candidate固定工具复用原生组认证和官方MCP传输，发布后�
         parsed.result._meta = { 'io.deepseek.dsh/mcp-group-target': { digest: groupDigest } }
         body = JSON.stringify(parsed)
       }
+      if (dropReceipt && request.method === 'tools/call') return res.destroy()
       res.writeHead(response.status, { 'content-type': 'application/json' }).end(body)
     })
-    const port = await listen(server), previousAnchor = process.env.DSH_MCP_CLIENT_ANCHOR
-    process.env.DSH_MCP_CLIENT_ANCHOR = join(process.cwd(), 'package.json')
+    const port = await listen(server), managerDirectory = await mkdtemp(join(tmpdir(), 'fixed-common-manager-'))
+    await symlink(new URL('../node_modules', import.meta.url).pathname, join(managerDirectory, 'node_modules'), 'dir')
+    const managerFile = join(managerDirectory, 'manager.mjs')
+    await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' },
+      outfile: managerFile, bundle: true, platform: 'node', format: 'esm', packages: 'external',
+      plugins: [(await import('../build.mjs')).managerSources] })
+    const manager = await import(managerFile)
     const definitions = new Map(), nativeTool = { name: originalName }
-    const ctx = { webServer: { port, publicPath: path => `/hep${path}` },
-      mcpSessionManager: { currentGroup: () => ({ token, targetDigest: groupDigest }) },
+    const ctx = { webServer: { port, publicPath: path => `/hep${path}`, register: () => () => {} },
+      connection: { requestRejection: () => undefined }, on() {}, effect: create => create(), provide(name, value) { this[name] = value },
       tools: { register: definition => definitions.set(definition.name, definition), get: name => name === originalName ? nativeTool : definitions.get(name) } }
+    manager.apply(ctx, { servers: { get: () => [{ id: 'fixed', enabled: true,
+      url: `http://127.0.0.1:${port}/hep/mcp/groups/fixed`, headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+      tools: { mode: 'all', names: [] } }] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
     try {
       const fixed = { group_id: 'fixed', group_target_digest: groupDigest, tool_name: originalName, ...entry.binding, input_schema: tool.inputSchema }
       const aliases = registerFixedCompositionTools(ctx, { [originalName]: fixed })
@@ -976,16 +987,22 @@ test('Candidate固定工具复用原生组认证和官方MCP传输，发布后�
       const badAlias = registerFixedCompositionTools(ctx, { [originalName]: { ...fixed, expectedImplementationDigest: '0'.repeat(64) } }).get(originalName)
       assert.equal((await definitions.get(badAlias).execute({ asset: 'host-a' }, exec)).isError, true)
       assert.equal(calls.length, before)
-      const lost = registerFixedCompositionTools(ctx, { [originalName]: fixed }, { clientFactory: async () => ({
-        async listTools() { return { tools: [{ name: originalName }], _meta: { 'io.deepseek.dsh/mcp-group-target': { digest: groupDigest } } } },
-        async callTool() { throw new Error('private-transport-detail') }, async close() {},
-      }) }).get(originalName)
+      const cancelled = new AbortController(); cancelled.abort()
+      const beforeCancelled = toolDispatches
+      await assert.rejects(selected.execute({ asset: 'host-a' }, { ...exec, signal: cancelled.signal }), /abort/i)
+      assert.equal(toolDispatches, beforeCancelled)
+      dropReceipt = true
+      const beforeUnknown = toolDispatches
+      const lost = registerFixedCompositionTools(ctx, { [originalName]: fixed }).get(originalName)
       const unknown = await definitions.get(lost).execute({ asset: 'host-a' }, exec)
+      dropReceipt = false
       assert.equal(unknown.isError, true)
       assert.equal(JSON.parse(unknown.content[0].text).graph_execution.complete, false)
+      assert.equal(toolDispatches, beforeUnknown + 1, '真实派发后丢失回执不自动重放')
       assert.doesNotMatch(JSON.stringify(unknown), /private-/)
     } finally {
-      if (previousAnchor === undefined) delete process.env.DSH_MCP_CLIENT_ANCHOR; else process.env.DSH_MCP_CLIENT_ANCHOR = previousAnchor
+      fs.rmSync(managerDirectory, { recursive: true, force: true })
+      server.closeAllConnections()
       await new Promise(resolve => server.close(resolve))
     }
   })

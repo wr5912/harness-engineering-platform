@@ -1,0 +1,48 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
+
+const schema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
+
+/** MCP 连接及工具选择来自所选 Harness 的原生 Profile，不从平台执行配置复制。 */
+export function harnessMcpConnections(managed: string, profilePatch: string) {
+  const config: any = { servers: [], groups: [] }
+  function collect(rows: any[]) {
+    for (const row of rows) {
+      if (Array.isArray(row?.insert)) collect(row.insert)
+      if (row?.id === 'mcp-session-manager' || /mcp-manager\.(?:m?js|ts)$/.test(row?.name || '')) Object.assign(config, row.config)
+    }
+  }
+  for (const file of new Set(['web-profile.seed.patch.yml', profilePatch])) {
+    const path = join(managed, file)
+    if (!existsSync(path)) continue
+    const rows = load(readFileSync(path, 'utf8'), { schema })
+    if (Array.isArray(rows)) collect(rows)
+  }
+  config.servers = config.servers.map((server: any) => ({ enabled: true, tools: { mode: 'all', names: [] }, ...server }))
+  return config as { servers: any[]; groups: any[]; sharedToken?: string }
+}
+
+/** 分组身份随 Harness 保存，平台地址使用当前运行环境。 */
+export function bindPlatformGroupConnection(server: any, groupUrl: (id: string) => string) {
+  if (!server.url) return undefined
+  const path = new URL(server.url).pathname
+  const base = `/mcp/groups/${server.id}`
+  if (!path.endsWith(`${base}/v2`) && !path.endsWith(base)) return undefined
+  const url = new URL(groupUrl(server.id))
+  if (path.endsWith(base)) url.pathname = url.pathname.replace(/\/v2$/, '')
+  return { ...server, url: url.href }
+}
+
+/** 两种运行方式使用相同的直接连接和本地分组装配规则。 */
+export function mountMcpServers(servers: any[], groups: any[], ids: string[] | undefined,
+  overrides: Record<string, any> | undefined, groupConnection: (id: string) => { url: string; headers?: any[] }): any[] {
+  if (!ids) return servers
+  return ids.flatMap(id => {
+    const direct = servers.find(server => server.id === id)
+    if (direct) return [{ ...direct, ...overrides?.[id] }]
+    if (!groups.some(group => group.id === id)) return []
+    return [{ id, enabled: true, ...groupConnection(id), tools: { mode: 'all', names: [] },
+      platformConnection: 'group', platformGroup: true, ...overrides?.[id] }]
+  })
+}

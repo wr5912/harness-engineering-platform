@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { prepareBusinessRuntimeFile } from '../business-control/secret-file.ts'
@@ -171,6 +171,12 @@ export class McpConfigStore {
     }
     throw new Error('MCP 配置正在保存或保存锁未释放，请稍后重试')
   }
+  /** 平台拥有的分组接入凭据在首次使用时准备；业务 Runtime 只读，不承担初始化。 */
+  ensureGroupToken(): McpConfigurationView {
+    const current = this.view()
+    if (current.value.sharedToken) return current
+    return this.mutate([{ op: 'set', path: ['sharedToken'], value: randomBytes(32).toString('hex') }], current.revision)
+  }
   mutate(ops: any[], revision: string): McpConfigurationView {
     if (!Array.isArray(ops) || typeof revision !== 'string') throw new Error('MCP 保存需要原始版本和修改操作')
     const lockFile = this.lockFile
@@ -208,6 +214,7 @@ export class McpConfigStore {
     if (!Array.isArray(next.servers) || !Array.isArray(next.groups) || typeof next.sharedToken !== 'string') {
       throw new Error('MCP 配置字段无效')
     }
+    if (next.groups.length && !next.sharedToken) next.sharedToken = randomBytes(32).toString('hex')
     this.validate(next as McpConfiguration)
     migrateServiceOrigins(current.value, next as McpConfiguration)
     const { document, secrets } = split(next as McpConfiguration)

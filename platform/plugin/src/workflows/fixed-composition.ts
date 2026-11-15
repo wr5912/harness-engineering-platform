@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
 import type { ModelAttemptContext } from '../evaluation/model-attempts.ts'
 
 export type FixedCompositionBinding = {
@@ -8,8 +7,6 @@ export type FixedCompositionBinding = {
   group_link_version?: 1 | 2
   compositionId: string; versionId: string; expectedImplementationDigest: string; input_schema: Record<string, any>
 }
-type Client = { connect(transport: any, options?: any): Promise<any>; listTools(params?: any, options?: any): Promise<any>; callTool(params: any, options?: any): Promise<any>; close(): Promise<any> }
-type ClientFactory = (url: string, token: string, signal: AbortSignal, headers?: Record<string, string>) => Promise<Client>
 const executions = new AsyncLocalStorage<ModelAttemptContext>()
 const GROUP_TARGET_META_KEY = 'io.deepseek.dsh/mcp-group-target'
 const canonical = (value: any): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -20,17 +17,6 @@ export function fixedCompositionToolName(name: string, binding: FixedComposition
   return `hep_fixed_${createHash('sha256').update(name).update('\0').update(canonical(binding)).digest('hex').slice(0, 32)}`
 }
 export function withFixedCompositionExecution<T>(execution: ModelAttemptContext, task: () => T): T { return executions.run(execution, task) }
-
-async function nativeClient(url: string, token: string, signal: AbortSignal, headers?: Record<string, string>): Promise<Client> {
-  // 与当前业务 MCP 桥共用锁定 DSH 的官方 SDK，凭据来自原生管理服务。
-  const require = createRequire(process.env.DSH_MCP_CLIENT_ANCHOR || '/opt/dsh/packages/mcp/mcp-client/package.json')
-  const { Client, StreamableHTTPClientTransport } = require('@modelcontextprotocol/client')
-  const client = new Client({ name: 'harness-fixed-composition', version: '0.1.0' }, { versionNegotiation: { mode: 'auto' } })
-  try {
-    await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: headers ?? { authorization: `Bearer ${token}` } } }), { signal })
-    return client
-  } catch { await client.close().catch(() => {}); throw new Error('固定组合 MCP 连接失败') }
-}
 
 function graphExecution(value: any): any {
   if (value.structuredContent?.graph_execution) return value.structuredContent.graph_execution
@@ -46,7 +32,7 @@ function decodedResult(value: any): any {
 }
 
 /** 注册固定版本的原生子工具；实际派发仍必须使用 ctx.tools.execute，保留 Guard 与取消。 */
-export function registerFixedCompositionTools(ctx: any, bindings: Record<string, FixedCompositionBinding>, dependencies: { clientFactory?: ClientFactory } = {}): Map<string, string> {
+export function registerFixedCompositionTools(ctx: any, bindings: Record<string, FixedCompositionBinding>): Map<string, string> {
   const aliases = new Map<string, string>()
   for (const [name, supplied] of Object.entries(bindings)) {
     const binding: FixedCompositionBinding = structuredClone(supplied)
@@ -67,37 +53,10 @@ export function registerFixedCompositionTools(ctx: any, bindings: Record<string,
         exec.signal.throwIfAborted()
         if (!ctx.tools.get(name, exec.agent)) throw new Error('固定组合原工具不在当前实例范围')
         const manager = ctx.mcpSessionManager
-        const remote = manager?.groupConnection?.(binding.group_id, groupVersion)
-        const connectionIdentity = remote && canonical(remote)
-        const assertGroup = () => {
-          if (remote) {
-            if (canonical(manager.groupConnection(binding.group_id, groupVersion)) !== connectionIdentity) throw new Error('固定组合 MCP 连接已变化')
-            return remote
-          }
-          const group = manager?.currentGroup(binding.group_id, groupVersion)
-          if (!group?.token || group.targetDigest !== binding.group_target_digest) throw new Error('固定组合 MCP 分组已变化')
-          return group
-        }
-        const group = assertGroup()
-        let client: Client
-        if (remote) {
-          client = await (dependencies.clientFactory ?? nativeClient)(remote.url, '', exec.signal, remote.headers)
-        } else if (groupVersion === 2) {
-          if (typeof manager?.listGroupTools !== 'function' || typeof manager?.callGroupTool !== 'function') throw new Error('原生 MCP 分组 v2 服务未就绪')
-          client = { listTools: () => manager.listGroupTools(binding.group_id, 2),
-            callTool: (params: any) => manager.callGroupTool(binding.group_id, 2, params.name, params.arguments, params._meta, exec),
-            connect: async () => {}, close: async () => {} }
-        } else {
-          if (!Number.isInteger(ctx.webServer?.port) || ctx.webServer.port < 1) throw new Error('原生 MCP 分组服务未就绪')
-          const path = `/mcp/groups/${binding.group_id}`
-          const url = `http://127.0.0.1:${ctx.webServer.port}${ctx.webServer.publicPath?.(path) ?? path}`
-          client = await (dependencies.clientFactory ?? nativeClient)(url, group.token, exec.signal)
-        }
+        if (typeof manager?.listGroupTools !== 'function' || typeof manager?.callGroupTool !== 'function') throw new Error('原生 MCP 分组服务未就绪')
         try {
-          const listed = await client.listTools(undefined, { signal: exec.signal })
-          assertGroup()
-          if (listed._meta?.[GROUP_TARGET_META_KEY]?.digest !== binding.group_target_digest
-            || !listed.tools?.some((tool: any) => tool.name === binding.tool_name && (groupVersion === 1
+          const listed = await manager.listGroupTools(binding.group_id, groupVersion, exec.signal)
+          if (!listed.tools?.some((tool: any) => tool.name === binding.tool_name && (groupVersion === 1
               || tool._meta?.['io.deepseek.dsh/mcp-group-tool']?.serverId === 'platform-compositions'
                 && tool._meta['io.deepseek.dsh/mcp-group-tool'].kind === 'tool'
                 && tool._meta['io.deepseek.dsh/mcp-group-tool'].sourceName === binding.tool_name))) throw new Error('固定组合工具不属于当前 MCP 分组')
@@ -107,10 +66,10 @@ export function registerFixedCompositionTools(ctx: any, bindings: Record<string,
           if (!execution.session_id || !execution.tool_call_id) throw new Error('固定组合缺少原生执行身份')
           let value: any
           try {
-            value = await client.callTool({ name: binding.tool_name, arguments: args,
-              _meta: { harness: { compositionId: binding.compositionId, versionId: binding.versionId,
+            value = await manager.callGroupTool(binding.group_id, groupVersion, binding.tool_name, args,
+              { harness: { compositionId: binding.compositionId, versionId: binding.versionId,
                 expectedImplementationDigest: binding.expectedImplementationDigest, execution },
-              [GROUP_TARGET_META_KEY]: { digest: binding.group_target_digest } } }, { signal: exec.signal, timeout: 36 * 60_000 })
+              ...(listed._meta?.[GROUP_TARGET_META_KEY] ? { [GROUP_TARGET_META_KEY]: listed._meta[GROUP_TARGET_META_KEY] } : {}) }, exec)
           } catch {
             // 派发后丢失回执不能推成零调用，保留身份让资源比较明确阻断。
             return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, error: '固定组合回执未知',
@@ -118,14 +77,12 @@ export function registerFixedCompositionTools(ctx: any, bindings: Record<string,
           }
           const actual = decodedResult(value)
           const matches = actual?.version?.versionId === binding.versionId && actual?.version?.implementationDigest === binding.expectedImplementationDigest
-          let sameGroup = true
-          try { assertGroup() } catch { sameGroup = false }
           // 原始MCP错误也保留图用量；调用方据isError将工作流结论置失败。
-          return matches && sameGroup || value.isError ? value : { ...value, isError: true }
+          return matches || value.isError ? value : { ...value, isError: true }
         } catch (error) {
           if (exec.signal.aborted) throw error
           throw new Error('固定组合执行失败，请核对版本、实现和原生 MCP 分组')
-        } finally { await client.close().catch(() => {}) }
+        }
       } })
     aliases.set(name, alias)
   }

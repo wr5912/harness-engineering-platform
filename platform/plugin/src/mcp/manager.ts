@@ -8,8 +8,8 @@ import { createManagedMcpHandler } from './native.ts'
 import { executableCatalog, type CompositionExtension } from './extension.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { getBusinessControl, currentBusinessContext, withBusinessContext, withSignedRuntimeSession } from '../business-control/core.ts'
-import { BusinessTransportError, businessRpcDigest, readBusinessAssertion, readBusinessSecret, requireBusinessToken, resolveBusinessInstance, verifyBusinessAssertion, type BusinessGatewayConfig, type RuntimeAssertion } from '../business-control/gateway.ts'
-import { platformEntryUrl, platformGroupServer, platformGroupUrl } from '../business-control/group-link.ts'
+import { BusinessTransportError, businessRpcDigest, readBusinessSecret, requireBusinessToken, resolveBusinessInstance, verifyBusinessAssertion, type BusinessGatewayConfig, type RuntimeAssertion } from '../business-control/gateway.ts'
+import { platformEntryUrl, platformGroupServer, platformGroupUrl, platformSourceServer, platformSourceUrl } from '../business-control/group-link.ts'
 import { managedDispatch, managementDispatch } from './control.ts'
 import { setBusinessReportHeaderResolver } from '../business-control/reports.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
@@ -17,7 +17,8 @@ import { loadOpenApi } from 'harness-mcp-manager-openapi'
 import { McpConfigStore, type McpConfigurationView } from './store.ts'
 import type { BusinessContext } from '../business-control/contracts.ts'
 import { inspectDraftBinding, withDraftInstance } from './draft-bindings.ts'
-import { bindPlatformGroupConnection } from '../standalone/connections.ts'
+import { bindPlatformGroupConnection, mountMcpServers } from './connections.ts'
+import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
 
 export const { name, Config, validateConfiguration } = manager
 export const inject = manager.inject
@@ -49,8 +50,12 @@ function businessGroups(candidateServers: any[], candidateGroups: any[], platfor
       const selected = saved.members.find((value: any) => value.serverId === member.serverId)
       if (!selected || !platform.servers.some(server => server.id === member.serverId && server.enabled !== false)) return []
       const names = member.names.filter((name: string) => selected.names.includes(name))
-      const resourceUris = (member.resourceUris ?? []).filter((uri: string) => (selected.resourceUris ?? []).includes(uri))
-      const resourceTemplates = (member.resourceTemplates ?? []).filter((uri: string) => (selected.resourceTemplates ?? []).includes(uri))
+      const currentResources = (values: string[], allowed: string[]) => values.flatMap(uri => {
+        const current = matchResourceAddress(uri, new Set(allowed))
+        return current ? [current] : []
+      })
+      const resourceUris = currentResources(member.resourceUris ?? [], selected.resourceUris ?? [])
+      const resourceTemplates = currentResources(member.resourceTemplates ?? [], selected.resourceTemplates ?? [])
       return names.length || resourceUris.length || resourceTemplates.length
         ? [{ ...member, names, resourceUris, resourceTemplates }] : []
     })
@@ -63,7 +68,7 @@ function businessServers(assetRoot: string, candidateServers: any[], platformSer
   return candidateServers.map(candidate => {
     // Candidate 保留分组身份；部署入口由当前工作区解析，不沿用种子中的宿主地址。
     const bound = bindPlatformGroupConnection(candidate, id => platformGroupUrl(assetRoot, id))
-    if (bound) return bound
+    if (bound) return { ...bound, platformConnection: 'group' }
     const current = platformById.get(candidate.id)
     const server = { ...candidate }
     for (const field of connectionFields) delete server[field]
@@ -74,7 +79,11 @@ function businessServers(assetRoot: string, candidateServers: any[], platformSer
     const tools = candidateTools.mode === 'selected'
       ? { ...candidateTools, names: candidateTools.names.filter((name: string) => platformTools.mode === 'all' || platformTools.names.includes(name)) }
       : platformTools.mode === 'selected' ? platformTools : candidateTools
-    return { ...server, enabled: candidate.enabled !== false && current.enabled !== false, tools }
+    const projected = { ...server, enabled: candidate.enabled !== false && current.enabled !== false, tools }
+    // 平台保留真实连接和凭据；业务容器通过同一来源的原生 MCP 出口访问。
+    for (const field of connectionFields) delete projected[field]
+    return { ...projected, url: platformSourceUrl(assetRoot, candidate.id), headers: [], platformConnection: 'source',
+      platformSource: { kind: current.specUrl ? 'openapi' : 'mcp', endpoint: current.specUrl || current.url } }
   })
 }
 
@@ -99,7 +108,8 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     const service = publishedService()
     manager.validateConfiguration({ ...value, servers: service ? [...value.servers, service] : value.servers })
   })
-  store.view()
+  if (businessRuntime) store.view()
+  else store.ensureGroupToken()
   const config = businessRuntime ? { ...suppliedConfig,
     groups: { get: () => businessGroups(suppliedConfig.servers.get(), suppliedConfig.groups.get(), store.view().value) },
     servers: { get: () => {
@@ -149,7 +159,8 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
       // 引用成员仅供组服务内部调用，不自动变成主/子角色的新底层MCP客户端。
       mountServers: (servers: any[]) => {
         const declared = suppliedConfig.servers.get()
-        const direct = servers.filter(server => declared.some((value: any) => value.id === server.id))
+        const direct = mountMcpServers(servers, config.groups.get(), declared.map((server: any) => server.id), undefined,
+          id => ({ url: businessRuntime.groupUrl(id), headers: [] }))
         return suppliedConfig.mountServers ? suppliedConfig.mountServers(direct) : direct
       },
       businessGroupUrl: (id: string) => businessRuntime.groupUrl(id),
@@ -157,30 +168,39 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     } : {}),
     acceptGroupTransport: (req: any) => {
       const encoded = req.headers['x-harness-business-context']
-      if (typeof encoded !== 'string' || encoded.length > 256_000) throw new BusinessTransportError('binding', '业务分组上下文缺失')
-      // 这两个字段只用于定位本地登记；模式以本地配置为准。
-      let selected: { agentId: string; instanceId: string }
+      let candidate: any
       try {
-        const candidate = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as RuntimeAssertion
-        selected = { agentId: candidate.binding.agentId, instanceId: candidate.binding.instanceId }
+        if (typeof encoded !== 'string' || encoded.length > 256_000) throw new Error()
+        candidate = JSON.parse(Buffer.from(encoded, 'base64url').toString())
       } catch { throw new BusinessTransportError('binding', '业务分组上下文无效') }
+      const selected = candidate?.routing ?? candidate?.binding ?? {}
       const gateway = control.config().gateway as Partial<BusinessGatewayConfig> | undefined
       const registered = gateway?.instances?.find(item => item.agentId === selected.agentId && item.instanceId === selected.instanceId)
-      if (!registered || !control.enabled() && registered.accessMode !== 'anonymous') throw new BusinessTransportError('registration', '业务实例未开放')
+      // 开发和匿名连接与普通 MCP 使用相同 Bearer；实例信息只用于草稿路由和 Run 关联。
+      if ((!registered && candidate.routing) || (registered && control.isUnrestrictedInstance(selected))) {
+        requireBusinessToken(req.headers.authorization, assetRoot)
+        if (registered) try {
+          const instance = resolveBusinessInstance(assetRoot, registered)
+          control.registerInstance(instance.binding)
+          const sessionId = candidate.routing?.sessionId ?? candidate.context?.scope?.sessionId
+          let context: BusinessContext | undefined
+          try { context = typeof sessionId === 'string' ? control.contextForSession(sessionId) : undefined } catch { /* 关联信息不是接入门禁。 */ }
+          if (context?.scope.instanceId !== instance.binding.instanceId) context = undefined
+          if (context) context = { ...context, invocationId: candidate.routing?.invocationId ?? candidate.context?.invocationId }
+          businessGroupRequests.set(req, { binding: instance.binding, ...(context ? { context } : {}) })
+        } catch { /* 当前来源尚未登记时，正常 Bearer 连接仍可使用已发布服务。 */ }
+        return true
+      }
+      if (!registered || !control.enabled()) throw new BusinessTransportError('registration', '业务实例未开放')
       let instance: ReturnType<typeof resolveBusinessInstance>
       try { instance = resolveBusinessInstance(assetRoot, registered) }
       catch { throw new BusinessTransportError('binding', '业务实例来源或代次不匹配') }
       const logical = new URL(req.url || '/', 'http://localhost')
       const path = ctx.webServer.publicPath(logical.pathname) + logical.search
       let assertion: RuntimeAssertion
-      if (control.isUnrestrictedInstance(instance.binding)) {
-        requireBusinessToken(req.headers.authorization, assetRoot)
-        assertion = readBusinessAssertion(req.headers, instance.binding)
-      } else {
-        try { assertion = verifyBusinessAssertion(readBusinessSecret(gateway?.sharedSecretFile), req.headers,
-          req.method || 'POST', path, instance.binding, groupNonces) }
-        catch { throw new BusinessTransportError('signature', '已发布实例的签名无效、过期或已使用') }
-      }
+      try { assertion = verifyBusinessAssertion(readBusinessSecret(gateway?.sharedSecretFile), req.headers,
+        req.method || 'POST', path, instance.binding, groupNonces) }
+      catch { throw new BusinessTransportError('signature', '已发布实例的签名无效、过期或已使用') }
       control.registerInstance(instance.binding)
       control.recordAgentAuthentication(instance.binding)
       businessGroupRequests.set(req, assertion)
@@ -193,13 +213,15 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     withGroupRequest: <T>(req: any, method: string, run: () => Promise<T>, rpcRequest: any) => {
       const assertion = businessGroupRequests.get(req)
       if (!assertion) return managementDispatch(assetRoot, run)
-      if (!control.enabled() && !control.isAnonymousInstance(assertion.binding)) throw new BusinessTransportError('registration', '业务接入已关闭')
+      if (control.isUnrestrictedInstance(assertion.binding)) {
+        const scopedRun = () => withDraftInstance(assertion.binding, run)
+        return assertion.context ? withBusinessContext(assertion.context, scopedRun) : managementDispatch(assetRoot, scopedRun)
+      }
+      if (!control.enabled()) throw new BusinessTransportError('registration', '业务接入已关闭')
       const scopedRun = () => withDraftInstance(assertion.binding, run)
       if (method === 'tools/list') return scopedRun()
-      const sharedResourceRead = control.isAnonymousInstance(assertion.binding)
-        && ['resources/list', 'resources/templates/list', 'resources/read'].includes(method)
-      if (!assertion.context || !sharedResourceRead && !assertion.context.scope.sessionId) throw new BusinessTransportError('context', '业务 MCP 请求缺少受信 Session')
-      if (!control.isUnrestrictedInstance(assertion.binding) && assertion.requestDigest !== businessRpcDigest(rpcRequest)) throw new BusinessTransportError('signature', '业务 MCP 请求内容与签名不一致')
+      if (!assertion.context?.scope.sessionId) throw new BusinessTransportError('context', '业务 MCP 请求缺少受信 Session')
+      if (assertion.requestDigest !== businessRpcDigest(rpcRequest)) throw new BusinessTransportError('signature', '业务 MCP 请求内容与签名不一致')
       return withSignedRuntimeSession(() => {
         let context: BusinessContext
         try {
@@ -211,7 +233,9 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     },
     platformTransportForServer: (server: { id: string; url?: string }) => {
       const runtime = (ctx as any).get('businessRuntime')
-      return runtime && platformGroupServer(assetRoot, server) ? { fetch: runtime.groupFetch(server.id) } : undefined
+      if (!runtime) return undefined
+      if (platformSourceServer(assetRoot, server)) return { fetch: runtime.sourceFetch(server.id) }
+      return platformGroupServer(assetRoot, server) ? { fetch: runtime.groupFetch(server.id) } : undefined
     },
     onManagedResourceServer: (serverId: string, registered: boolean) => {
       const runtime = (ctx as any).get('businessRuntime')
@@ -228,8 +252,14 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     withToolContext: async (execution: any, run: () => Promise<any>) => {
       execution.signal?.throwIfAborted()
       const runtime = (ctx as any).get('businessRuntime')
+      const unrestricted = Boolean(runtime?.binding && control.isUnrestrictedInstance(runtime.binding))
       const sessionId = execution.agent?.session?.id ?? (runtime ? undefined : execution.agent?.id)
-      const context = typeof sessionId === 'string' ? control.contextForSession(sessionId) : undefined
+      let context: BusinessContext | undefined
+      try { context = typeof sessionId === 'string' ? control.contextForSession(sessionId) : undefined }
+      catch (error) { if (!unrestricted) throw error }
+      if (unrestricted) {
+        return context ? withBusinessContext({ ...context, invocationId: execution.callId }, run) : run()
+      }
       if (runtime && (!sessionId || !context)) throw new Error('业务工具调用缺少受信 Session 归属')
       if (context) {
         const active = currentBusinessContext()

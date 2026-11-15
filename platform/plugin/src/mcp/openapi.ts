@@ -132,6 +132,23 @@ function resolveObject(spec: any, value: any): any {
   return target
 }
 
+/** 复制 OpenAPI/JSON Schema 标准注解与标量边界，保留原始 JSON 类型。 */
+export function schemaAnnotations(value: any): Record<string, any> {
+  const result = Object.fromEntries(['description', 'title', 'example', 'examples', 'default', 'enum', 'const',
+    'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minLength', 'maxLength', 'pattern',
+    'minItems', 'maxItems', 'uniqueItems', 'minProperties', 'maxProperties']
+    .filter(key => value?.[key] !== undefined).map(key => [key, value[key]]))
+  // OpenAPI 3.0 的布尔边界转换为原生 JSON Schema 使用的数值边界。
+  for (const [exclusive, inclusive] of [['exclusiveMinimum', 'minimum'], ['exclusiveMaximum', 'maximum']]) {
+    if (typeof result[exclusive] !== 'boolean') continue
+    if (result[exclusive] && typeof result[inclusive] === 'number') {
+      result[exclusive] = result[inclusive]
+      delete result[inclusive]
+    } else delete result[exclusive]
+  }
+  return result
+}
+
 function schemaOf(spec: any, value: any, seen = new Set<string>()): any {
   // shortcut: 仅保留当前 DSH 工具 Schema 会消费的 OpenAPI 子集；需要强校验再扩展。
   if (!value || typeof value !== 'object') return {}
@@ -143,12 +160,11 @@ function schemaOf(spec: any, value: any, seen = new Set<string>()): any {
     if (seen.has(name)) throw new Error(`不支持递归 Schema 引用：${value.$ref}`)
     const target = spec.components?.schemas?.[name]
     if (!target) throw new Error(`Schema 引用不存在：${value.$ref}`)
-    return schemaOf(spec, target, new Set([...seen, name]))
+    return Object.assign(schemaOf(spec, target, new Set([...seen, name])), schemaAnnotations(value))
   }
   const type = value.type ?? (value.properties ? 'object' : value.items ? 'array' : undefined)
-  const result: any = {}
-  if (value.description) result.description = value.description
-  if (['object', 'array', 'string', 'number', 'integer', 'boolean'].includes(type)) result.type = type
+  const result: any = schemaAnnotations(value)
+  if (['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'].includes(type)) result.type = type
   if (result.type === 'object') {
     result.properties = Object.fromEntries(Object.entries(value.properties ?? {}).map(([key, item]) => [key, schemaOf(spec, item, seen)]))
     if (Array.isArray(value.required)) result.required = value.required
@@ -165,6 +181,9 @@ function operationSchema(spec: any, parameters: any[], body: any): any {
   const required: string[] = []
   for (const parameter of parameters) {
     properties[parameter.name] = schemaOf(spec, parameter.schema ?? { type: 'string' })
+    if (parameter.example !== undefined) properties[parameter.name].example = parameter.example
+    if (parameter.examples) properties[parameter.name].examples = Object.values(parameter.examples)
+      .filter((item: any) => item && Object.hasOwn(item, 'value')).map((item: any) => item.value)
     if (parameter.required || parameter.in === 'path') required.push(parameter.name)
   }
   if (body) {
@@ -223,7 +242,16 @@ export function redacted(value: any): any {
 
 export function appendQueryParameter(query: URLSearchParams, parameter: any, value: any) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    if ((parameter.style ?? 'form') !== 'form' || parameter.explode === false) throw new Error(`不支持的对象查询参数编码：${parameter.name}`)
+    if ((parameter.style ?? 'form') !== 'form') throw new Error(`不支持的对象查询参数编码：${parameter.name}`)
+    if (parameter.explode === false) {
+      const fields: string[] = []
+      for (const [key, item] of Object.entries(value)) {
+        if (item !== null && typeof item === 'object') throw new Error(`不支持嵌套对象查询参数：${parameter.name}`)
+        if (item !== undefined && item !== null) fields.push(key, String(item))
+      }
+      query.append(parameter.name, fields.join(','))
+      return
+    }
     for (const [key, item] of Object.entries(value)) {
       if (item && typeof item === 'object' && !Array.isArray(item)) throw new Error(`不支持嵌套对象查询参数：${parameter.name}`)
       if (item !== undefined && item !== null) appendQueryParameter(query, { name: key }, item)

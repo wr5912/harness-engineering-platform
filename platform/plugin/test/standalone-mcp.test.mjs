@@ -10,12 +10,12 @@ import { managerSources } from '../build.mjs'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
-const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { McpResourceRuntime }, { createScope }] = await Promise.all([
-  '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-scope',
-].map(name => runtimeModule(name)))
 const previousEntry = process.env.HARNESS_DSH_ENTRY
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
+const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { SystemPrompt }, { McpResourceRuntime }, { createScope }] = await Promise.all([
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-mcp-resources', '@deepseek-ai/dsh-scope',
+].map(name => runtimeModule(name)))
 const directory = await mkdtemp(join(tmpdir(), 'standalone-mcp-'))
 after(() => rm(directory, { recursive: true, force: true }))
 await symlink(new URL('../node_modules', import.meta.url).pathname, join(directory, 'node_modules'), 'dir')
@@ -222,4 +222,27 @@ test('超过发现并发上限的本地分组同时装载，不占用其上游�
     const result = await f.ctx.tools.get(`mcp__${group.id}__ping`, f.agent).execute({}, { agent: f.agent, signal: new AbortController().signal })
     assert.equal(result.content[0].text, 'pong')
   }
+})
+
+test('公共分组 fetch 按 URL 语义接受大小写、默认端口和缺省根路径', async t => {
+  const addresses = ['http://EXAMPLE.test/mcp', 'http://example.test:80/mcp', 'http://example.test']
+  const f = await fixture(t, { servers: [{ id: 'remote', enabled: true, url: addresses[0], tools: { mode: 'all', names: [] } }],
+    groups: [], sharedToken: 'a'.repeat(64) })
+  const originalFetch = globalThis.fetch, observed = []
+  globalThis.fetch = async input => {
+    observed.push(new URL(input instanceof Request ? input.url : String(input)).href)
+    return Response.json({ simulated: true, sideEffect: false })
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+  const path = join(f.home, 'standalone/config.json'), config = JSON.parse(await readFile(path, 'utf8'))
+  const transport = f.ctx.mcpSessionManager.groupFetch('remote')
+  for (const address of addresses) {
+    config.mcp.servers[0].url = address
+    await writeFile(path, JSON.stringify(config))
+    const target = new URL(f.ctx.mcpSessionManager.groupUrl('remote'))
+    assert.equal((await transport(target)).status, 200)
+  }
+  assert.deepEqual(observed, ['http://example.test/mcp', 'http://example.test/mcp', 'http://example.test/'])
+  await assert.rejects(transport('http://example.test/other'), /当前连接地址已变化/)
+  assert.equal(observed.length, 3, '不同路径仍在网络调用前拒绝')
 })

@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import test from 'node:test'
+import { build } from 'esbuild'
+import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
+import { toNodeHandler } from '@modelcontextprotocol/node'
+
+const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
+
+// 与运行入口使用同一源码图，避免测试读到尚未更新的 lib 制品。
+async function sourceManager(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'business-source-proxy-module-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
+  const { managerSources } = await import('../build.mjs')
+  const output = join(directory, 'manager.mjs')
+  await build({ stdin: { contents: [
+    "export * from './src/mcp/manager.ts'",
+    "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from './src/business-control/core.ts'",
+    "export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
+    "export { BusinessConnection } from './src/business-control/runtime.ts'",
+    "export { platformSourceUrl } from './src/business-control/group-link.ts'",
+    "export { mcpCredentialPaths } from './src/mcp/credential-path.ts'",
+  ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
+  bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
+  define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-proxy') } })
+  return import(pathToFileURL(output).href)
+}
+
+async function serve(t, handler) {
+  const server = createServer((request, response) => {
+    Promise.resolve(handler(request, response)).catch(error => {
+      if (!response.headersSent) response.writeHead(500).end(String(error))
+      else response.destroy(error)
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
+  return `http://127.0.0.1:${server.address().port}`
+}
+
+async function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'business-source-proxy-'))
+  const previousRoot = process.env.HARNESS_ASSET_ROOT, previousEntry = process.env.HARNESS_DSH_ENTRY
+  process.env.HARNESS_ASSET_ROOT = root
+  process.env.HARNESS_DSH_ENTRY ??= join(pluginRoot, 'package.json')
+  t.after(() => {
+    if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot
+    if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry
+    rmSync(root, { recursive: true, force: true })
+  })
+  const manager = await sourceManager(t), calls = [], operations = [], sourceFetches = [], routes = [], routingMessages = []
+  let sourceOrigin
+  const fixtureState = { credential: 'fixture-upstream-only' }
+  const sourceHandler = async (request, response) => {
+    const requestOrigin = `http://${request.headers.host}`, url = new URL(request.url, requestOrigin)
+    response.setHeader('content-type', 'application/json')
+    if (url.pathname === '/openapi.json') return response.end(JSON.stringify({ openapi: '3.0.0',
+      info: { title: '固定无害来源', version: '1' }, servers: [{ url: requestOrigin }], paths: {
+        '/preview': { post: { operationId: 'preview_action', requestBody: { required: true, content: {
+          'application/json': { schema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] } },
+        } }, responses: { 200: { description: 'ok' } } } },
+        '/hidden': { post: { operationId: 'hidden_action', responses: { 200: { description: 'ok' } } } },
+        '/assets': { get: { operationId: 'list_assets', responses: { 200: { description: 'ok' } } } },
+        '/tasks/{taskId}': { get: { operationId: 'get_task', parameters: [
+          { name: 'taskId', in: 'path', required: true, schema: { type: 'integer', minimum: 1 } },
+          { name: 'includeUnits', in: 'query', schema: { type: 'boolean' } },
+          { name: 'pageNum', in: 'query', schema: { type: 'integer', minimum: 1 } },
+        ], responses: { 200: { description: 'ok' } } } },
+        '/tasks/{taskId}/scope': { get: { operationId: 'get_task_scope', parameters: [
+          { name: 'taskId', in: 'path', required: true, schema: { type: 'integer' } },
+        ], responses: { 200: { description: 'ok' } } } },
+      } }))
+    if (url.pathname === '/preview' || url.pathname === '/assets' || url.pathname === '/tasks/8001' || url.pathname === '/tasks/8001/scope') {
+      const chunks = []; for await (const chunk of request) chunks.push(chunk)
+      calls.push({ method: request.method, path: request.url, origin: requestOrigin,
+        body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined,
+        credential: request.headers.authorization === fixtureState.credential })
+      return response.end(JSON.stringify({ simulated: true, sideEffect: false,
+        data: url.pathname === '/assets' ? { rows: [{ assetId: 9106 }], total: 1 } : { taskId: '8001', stage: 'preview' } }))
+    }
+    response.writeHead(404).end(JSON.stringify({ error: 'fixture route not found' }))
+  }
+  sourceOrigin = await serve(t, sourceHandler)
+  const platformHandler = (request, response) => {
+    if (request.headers['x-harness-business-context']) routingMessages.push(JSON.parse(
+      Buffer.from(request.headers['x-harness-business-context'], 'base64url').toString()))
+    const path = new URL(request.url, 'http://localhost').pathname
+    const route = routes.find(item => item.kind === 'exact' ? item.path === path : path.startsWith(item.path))
+    if (!route) return response.writeHead(404).end()
+    request.url = request.url.slice('/hep'.length)
+    return route.handler(request, response)
+  }
+  const platformOrigin = await serve(t, platformHandler)
+  mkdirSync(join(root, 'config'))
+  mkdirSync(join(root, '.local/instances/source-instance'), { recursive: true })
+  mkdirSync(manager.mcpCredentialPaths(root).directory, { recursive: true })
+  const token = 'a'.repeat(64), sourceDigest = `sha256:${'a'.repeat(64)}`
+  const selectedNames = ['preview_action', 'list_assets', 'get_task']
+  const platformConfig = { schemaVersion: 1, servers: [{ id: 'source', serverName: 'platform-source', enabled: true,
+    specUrl: `${sourceOrigin}/openapi.json`, authType: 'credential', tools: { mode: 'selected', names: selectedNames } }], groups: [] }
+  const save = () => writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify(platformConfig))
+  save()
+  writeFileSync(manager.mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1, sharedToken: token,
+    servers: { source: { apiKey: 'fixture-upstream-only' } } }), { mode: 0o600 })
+  writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
+  writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
+    gateway: { managementUrl: `${platformOrigin}/hep/`, instances: [{ agentId: 'soc', instanceId: 'source-instance',
+      sourceDigest, identityMode: 'development', accessMode: 'anonymous' }] } }))
+  writeFileSync(join(root, '.local/instances/source-instance/instance.json'), JSON.stringify({ asset_root: root,
+    source_id: 'business:soc',
+    agent_id: 'soc', web_base_path: '/agents/soc/instances/source-instance/',
+    business_control: { runtime_generation: 'generation-1', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
+  const { binding } = manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
+  manager.configureBusinessControlStateRoot(root, join(root, 'state'))
+  const control = manager.getBusinessControl(root)
+  control.registerInstance(binding)
+  control.bindSession(control.createContext(manager.sharedInstanceIdentity(binding), binding), 'session-source')
+  const originalExecute = control.execute
+  control.execute = function (operation, dispatch, signal) {
+    const context = manager.currentBusinessContext()
+    operations.push({ operation, context, management: this.isManagement(context) })
+    return originalExecute.call(this, operation, dispatch, signal)
+  }
+  t.after(() => { control.execute = originalExecute })
+  const context = runtime => ({ get: name => name === 'businessRuntime' ? runtime : undefined,
+    webServer: { publicPath: path => `/hep${path}`, register: route => {
+      if (!runtime) routes.push({ ...route, path: `/hep${route.path}` })
+      return () => {}
+    } }, connection: { requestRejection: () => undefined, admit: request => ({ peer: {
+      principal: { kind: request.headers['x-test-role'] === 'visitor' ? 'user' : 'owner' },
+    } }) }, effect: create => create(), on() {}, provide(name, value) { this[name] = value } })
+  const platform = context()
+  manager.apply(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
+  const connection = Object.assign(Object.create(manager.BusinessConnection.prototype), { businessConfig: { assetRoot: root, binding }, control })
+  const runtime = { binding, sourceUrl: id => manager.platformSourceUrl(root, id),
+    sourceFetch: (id, sessionId) => { sourceFetches.push({ id, sessionId }); return connection.sourceFetch(id, sessionId) },
+    groupUrl: id => `${platformOrigin}/hep/mcp/groups/${id}/v2`, groupFetch: (id, sessionId) => connection.groupFetch(id, sessionId) }
+  const template = `${sourceOrigin}/tasks/{taskId}{?includeUnits,pageNum}`
+  const business = context(runtime)
+  manager.apply(business, { servers: { get: () => [{ id: 'source', serverName: 'business-source', enabled: true,
+    specUrl: 'http://127.0.0.1:1/retired.json', tools: { mode: 'selected', names: [...selectedNames, 'hidden_action'] } }] },
+  groups: { get: () => [{ id: 'business-tools', members: [{ serverId: 'source', names: selectedNames,
+    resourceUris: [`${sourceOrigin}/assets`], resourceTemplates: [template, `${sourceOrigin}/tasks/{taskId}/scope`] }] }] }, sharedToken: { get: () => 'b'.repeat(64) } })
+  const open = async (fetcher = runtime.sourceFetch('source', 'session-source')) => {
+    const client = new Client({ name: 'business-source-proxy-test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+    await client.connect(new StreamableHTTPClientTransport(new URL(runtime.sourceUrl('source')), { fetch: fetcher }))
+    t.after(() => client.close())
+    return client
+  }
+  return { root, manager, sourceOrigin, platformOrigin, platformConfig, save, token, binding, control,
+    runtime, business, open, template, calls, operations, sourceFetches, fixtureState, routingMessages,
+    nextSource: () => serve(t, sourceHandler), nextPlatform: () => serve(t, platformHandler) }
+}
+
+test('原生来源出口保留 raw 工具名、来源选择、绝对资源 URI 和带类型的模板', async t => {
+  const f = await fixture(t), client = await f.open()
+  assert.equal(f.runtime.sourceUrl('source'), `${f.platformOrigin}/hep/mcp/servers/source/v2`)
+  assert.throws(() => f.manager.platformSourceUrl(f.root, '../source'), /服务 ID 无效/)
+  const tools = (await client.listTools()).tools
+  assert.deepEqual(tools.map(tool => tool.name), ['preview_action', 'get_task', 'list_assets'])
+  assert.ok(tools.every(tool => !tool.name.startsWith('mcp__') && !tool.name.includes('source__')))
+  assert.equal((await client.listResources()).resources[0].uri, `${f.sourceOrigin}/assets`)
+  const template = (await client.listResourceTemplates()).resourceTemplates.find(item => item.name === 'get_task')
+  assert.equal(template.uriTemplate, f.template)
+  const sourceSchema = template._meta['io.harness-platform/openapi-source'].inputSchema
+  assert.equal(sourceSchema.properties.taskId.type, 'integer')
+  assert.equal(sourceSchema.properties.includeUnits.type, 'boolean')
+  assert.equal(sourceSchema.properties.pageNum.type, 'integer')
+  assert.deepEqual(sourceSchema.required, ['taskId'])
+  assert.equal(sourceSchema.additionalProperties, false)
+  assert.deepEqual(template._meta['io.harness-platform/openapi-source'].httpOperation, {
+    method: 'GET', path: '/tasks/{taskId}', urlTemplate: `${f.sourceOrigin}/tasks/{taskId}`,
+  })
+  const expanded = new UriTemplate(template.uriTemplate).expand({ taskId: 8001, includeUnits: true, pageNum: 2 })
+  assert.equal(expanded, `${f.sourceOrigin}/tasks/8001?includeUnits=true&pageNum=2`)
+  const resource = await client.readResource({ uri: expanded })
+  assert.equal(resource.contents[0].uri, expanded)
+  assert.equal(JSON.parse(resource.contents[0].text).data.taskId, '8001')
+  const result = await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
+  assert.equal(result.isError, false)
+  assert.equal(JSON.parse(result.content[0].text).sideEffect, false)
+  await assert.rejects(client.callTool({ name: 'hidden_action', arguments: {} }), /不属于当前 MCP 范围/)
+  assert.deepEqual(f.calls.map(call => [call.method, call.path]), [
+    ['GET', '/tasks/8001?includeUnits=true&pageNum=2'], ['POST', '/preview'],
+  ])
+  assert.ok(f.calls.every(call => call.credential), '上游凭据只由平台宿主附加')
+  assert.ok(f.operations.length >= 2)
+  assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'
+    && item.context.scope.instanceId === f.binding.instanceId), '工具和资源请求均保留真实业务 Session')
+  assert.ok(f.operations.some(item => item.operation.operationId === 'get_task' && item.operation.method === 'GET'))
+  assert.ok(f.operations.some(item => item.operation.operationId === 'preview_action' && item.operation.method === 'POST'))
+})
+
+test('业务连接通过源代理装载并执行，保留组模板类型和取消语义', async t => {
+  const f = await fixture(t), projected = f.business.platformMcp.servers.get()[0]
+  assert.equal(projected.url, f.runtime.sourceUrl('source'))
+  assert.equal(projected.specUrl, undefined)
+  assert.equal(projected.apiKey, undefined)
+  assert.equal(projected.authType, undefined)
+  assert.equal(projected.serverName, 'business-source')
+  assert.deepEqual(projected.tools.names, ['preview_action', 'list_assets', 'get_task'])
+  const catalog = await f.manager.withBusinessContext(f.control.contextForSession('session-source'),
+    () => f.business.mcpSessionManager.listGroupTools('business-tools', 2))
+  assert.ok(!catalog._meta['io.deepseek.dsh/mcp-group-discovery']?.unavailable?.length, JSON.stringify(catalog))
+  const task = catalog.tools.find(tool => tool._meta['io.deepseek.dsh/mcp-group-tool'].kind === 'template')
+  assert.ok(task, JSON.stringify(catalog))
+  assert.equal(task.inputSchema.properties.taskId.type, 'integer')
+  assert.equal(task._meta['io.deepseek.dsh/mcp-group-tool'].sourceUri, `${f.sourceOrigin}/tasks/{taskId}/scope`)
+  assert.equal(catalog.tools.filter(tool => tool.name === 'get_task').length, 1, '同一 GET 同时选工具和模板时只发布一个 raw 名称')
+  assert.equal(catalog.tools.find(tool => tool.name === 'get_task').inputSchema.properties.includeUnits.type, 'boolean')
+  const preview = catalog.tools.find(tool => tool._meta['io.deepseek.dsh/mcp-group-tool'].sourceName === 'preview_action')
+  const execution = { agent: { session: { id: 'session-source' } }, callId: 'source-proxy-call', signal: new AbortController().signal }
+  const result = await f.business.mcpSessionManager.callGroupTool('business-tools', 2, preview.name,
+    { body: { label: 'fixed-fixture' } }, catalog._meta, execution)
+  assert.equal(JSON.parse(result.content[0].text).simulated, true)
+  const resource = await f.business.mcpSessionManager.callGroupTool('business-tools', 2, task.name,
+    { taskId: 8001 }, catalog._meta, execution)
+  assert.equal(JSON.parse(resource.content[0].text).data.taskId, '8001')
+  const alias = `source__template_get_task_${createHash('sha256').update(`t\0${f.template}`).digest('hex').slice(0, 12)}`
+  const duplicateResource = await f.business.mcpSessionManager.callGroupTool('business-tools', 2, alias,
+    { taskId: 8001, includeUnits: true, pageNum: 2 }, catalog._meta, execution)
+  assert.equal(JSON.parse(duplicateResource.content[0].text).data.taskId, '8001', '隐藏重复发布后资源别名仍可执行')
+  assert.ok(f.sourceFetches.some(item => item.id === 'source'), '业务发现与执行复用 Runtime sourceFetch')
+  assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
+  const before = f.calls.length, aborted = new AbortController(); aborted.abort()
+  await assert.rejects(f.business.mcpSessionManager.callGroupTool('business-tools', 2, preview.name,
+    { body: { label: 'fixed-fixture' } }, catalog._meta, { ...execution, signal: aborted.signal }), /abort/i)
+  assert.equal(f.calls.length, before, '已取消调用不能到达来源')
+  const anonymous = await f.open(f.runtime.sourceFetch('source', 'unknown-session'))
+  assert.equal(JSON.parse((await anonymous.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })).content[0].text).simulated, true,
+    '匿名连接仅要求有效 Bearer，未知 Session 不阻断普通 MCP 调用')
+  await assert.rejects(f.runtime.sourceFetch('source')(`${f.platformOrigin}/hep/mcp/servers/other/v2`, { method: 'POST' }), /目标已变化/)
+})
+
+test('匿名来源只传递最少路由关联，不以旧来源摘要和运行代次阻断 Bearer 调用', async t => {
+  const f = await fixture(t)
+  const connection = Object.assign(Object.create(f.manager.BusinessConnection.prototype), {
+    businessConfig: { assetRoot: f.root, binding: { ...f.binding, sourceDigest: 'stale-source', runtimeGeneration: 'stale-generation' } },
+    control: f.control,
+  })
+  const client = await f.open(connection.sourceFetch('source', 'unknown-session'))
+  const value = await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
+  assert.equal(JSON.parse(value.content[0].text).sideEffect, false)
+  assert.ok(f.routingMessages.length > 0)
+  for (const message of f.routingMessages) {
+    assert.deepEqual(Object.keys(message), ['routing'])
+    assert.deepEqual(message.routing, { agentId: 'soc', instanceId: 'source-instance' })
+  }
+})
+
+test('来源出口遵循共享 Bearer 身份并即时拒绝停用、删除和未知来源', async t => {
+  const f = await fixture(t), url = f.runtime.sourceUrl('source')
+  const request = (target = url, headers = {}) => fetch(target, { method: 'POST', headers: {
+    'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers,
+  }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) })
+  assert.equal((await request()).status, 401, '浏览器 owner 身份不能替代共享 Bearer')
+  assert.equal((await request(url, { 'x-test-role': 'visitor' })).status, 401)
+  assert.equal((await request(url, { authorization: `Bearer ${'f'.repeat(64)}` })).status, 401)
+  const authorized = await f.open((input, init) => fetch(input, { ...init,
+    headers: { ...Object.fromEntries(new Headers(init?.headers)), authorization: `Bearer ${f.token}`, 'x-test-role': 'visitor' } }))
+  assert.ok((await authorized.listTools()).tools.some(tool => tool.name === 'preview_action'), '有效共享 Bearer 保留既有分组访问语义')
+  const businessClient = await f.open(), before = f.calls.length
+  f.platformConfig.servers[0].enabled = false; f.save()
+  const disabled = await request(url, { authorization: `Bearer ${f.token}` })
+  assert.equal(disabled.status, 404, await disabled.text())
+  await assert.rejects(businessClient.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } }), /404|not found/i)
+  assert.equal(f.business.platformMcp.servers.get()[0].enabled, false)
+  f.platformConfig.servers = []; f.save()
+  writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify({ schemaVersion: 1, sharedToken: f.token, servers: {} }))
+  assert.equal((await request(url, { authorization: `Bearer ${f.token}` })).status, 404)
+  assert.equal(f.business.platformMcp.servers.get()[0].enabled, false)
+  assert.equal((await request(`${f.platformOrigin}/hep/mcp/servers/unknown/v2`, { authorization: `Bearer ${f.token}` })).status, 404)
+  assert.equal(f.calls.length, before, '失效来源不得回退到业务声明的旧地址')
+})
+
+test('同一来源客户端跟随平台上游地址、凭据与管理入口变更', async t => {
+  const f = await fixture(t), sourceFetch = f.runtime.sourceFetch('source', 'session-source'), client = await f.open(sourceFetch)
+  const beforeInstance = readFileSync(join(f.root, '.local/instances/source-instance/instance.json'), 'utf8')
+  const oldUrl = f.runtime.sourceUrl('source')
+  await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
+  const nextOrigin = await f.nextSource()
+  f.platformConfig.servers[0].specUrl = `${nextOrigin}/openapi.json`; f.save()
+  f.fixtureState.credential = 'fixture-upstream-current'
+  writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify({ schemaVersion: 1, sharedToken: f.token,
+    servers: { source: { apiKey: f.fixtureState.credential } } }), { mode: 0o600 })
+  await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
+  assert.deepEqual(f.calls.map(call => [call.origin, call.credential]), [[f.sourceOrigin, true], [nextOrigin, true]])
+  assert.equal(f.business.platformMcp.servers.get()[0].id, 'source')
+  assert.equal(f.business.platformMcp.servers.get()[0].url, oldUrl)
+  assert.equal(f.business.platformMcp.servers.get()[0].platformSource.endpoint, `${nextOrigin}/openapi.json`)
+  const accessPath = join(f.root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
+  access.gateway.managementUrl = `${await f.nextPlatform()}/hep/`
+  writeFileSync(accessPath, JSON.stringify(access))
+  const nextUrl = f.runtime.sourceUrl('source')
+  assert.notEqual(nextUrl, oldUrl)
+  assert.equal(f.business.platformMcp.servers.get()[0].url, nextUrl)
+  await assert.rejects(sourceFetch(oldUrl, { method: 'POST' }), /目标已变化/)
+  const moved = await f.open(sourceFetch)
+  await moved.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
+  assert.deepEqual(f.calls.map(call => call.origin), [f.sourceOrigin, nextOrigin, nextOrigin])
+  assert.equal(readFileSync(join(f.root, '.local/instances/source-instance/instance.json'), 'utf8'), beforeInstance,
+    '地址与凭据更新不重建业务实例')
+  assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
+})
+
+test('通用原生 MCP 来源复用同一代理和业务 Session 并动态更新上游', async t => {
+  const f = await fixture(t), nativeCalls = []
+  const upstream = async label => serve(t, async (request, response) => {
+    const credential = request.headers['x-fixture-credential']
+    const handler = createMcpHandler(() => {
+      const mcp = new McpServer({ name: 'native-fixture', version: '1' }, { capabilities: { tools: {}, resources: {} } })
+      mcp.server.setRequestHandler('tools/list', async () => ({ tools: [
+        { name: 'raw_echo', inputSchema: { type: 'object', properties: { value: { type: 'string' } } } },
+        { name: 'unselected', inputSchema: { type: 'object' } },
+      ] }))
+      mcp.server.setRequestHandler('tools/call', async () => {
+        nativeCalls.push({ label, credential })
+        return { content: [{ type: 'text', text: JSON.stringify({ label, simulated: true, sideEffect: false }) }] }
+      })
+      mcp.server.setRequestHandler('resources/list', async () => ({ resources: [{ name: 'status', uri: 'fixture:/native-status' }] }))
+      mcp.server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [] }))
+      mcp.server.setRequestHandler('resources/read', async () => ({ contents: [{ uri: 'fixture:/native-status', text: 'fixed-ready' }] }))
+      return mcp
+    })
+    try { await toNodeHandler(handler)(request, response) } finally { await handler.close() }
+  })
+  const first = await upstream('first'), second = await upstream('second')
+  f.platformConfig.servers.push({ id: 'native', serverName: 'native-upstream', enabled: true, url: `${first}/mcp`,
+    headers: [{ name: 'X-Fixture-Credential' }], tools: { mode: 'selected', names: ['raw_echo'] } })
+  const secrets = { schemaVersion: 1, sharedToken: f.token, servers: { source: { apiKey: 'fixture-upstream-only' },
+    native: { headers: { 'X-Fixture-Credential': 'native-first' } } } }
+  f.save(); writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify(secrets), { mode: 0o600 })
+  const context = { get: name => name === 'businessRuntime' ? f.runtime : undefined, effect: create => create(), on() {},
+    provide(name, value) { this[name] = value }, webServer: { publicPath: path => path, register: () => () => {} },
+    connection: { requestRejection: () => undefined } }
+  f.manager.apply(context, { servers: { get: () => [{ id: 'native', serverName: 'native-business', enabled: true,
+    url: 'http://127.0.0.1:1/retired', tools: { mode: 'all', names: [] } }] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
+  const projected = context.platformMcp.servers.get()[0]
+  assert.equal(projected.url, f.runtime.sourceUrl('native'))
+  assert.equal(projected.platformSource.kind, 'mcp')
+  assert.equal(projected.platformSource.endpoint, `${first}/mcp`)
+  assert.deepEqual(projected.headers, [])
+  const client = new Client({ name: 'native-source-proxy-test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+  await client.connect(new StreamableHTTPClientTransport(new URL(projected.url), { fetch: f.runtime.sourceFetch('native', 'session-source') }))
+  t.after(() => client.close())
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['raw_echo'])
+  assert.equal((await client.listResources()).resources[0].uri, 'fixture:/native-status')
+  assert.equal((await client.readResource({ uri: 'fixture:/native-status' })).contents[0].text, 'fixed-ready')
+  await client.callTool({ name: 'raw_echo', arguments: { value: 'fixed-fixture' } })
+  f.platformConfig.servers.find(server => server.id === 'native').url = `${second}/mcp`; f.save()
+  secrets.servers.native.headers['X-Fixture-Credential'] = 'native-second'
+  writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify(secrets), { mode: 0o600 })
+  await client.callTool({ name: 'raw_echo', arguments: { value: 'fixed-fixture' } })
+  assert.deepEqual(nativeCalls, [{ label: 'first', credential: 'native-first' }, { label: 'second', credential: 'native-second' }])
+  assert.equal(context.platformMcp.servers.get()[0].id, 'native')
+  assert.equal(context.platformMcp.servers.get()[0].url, projected.url)
+  assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
+})

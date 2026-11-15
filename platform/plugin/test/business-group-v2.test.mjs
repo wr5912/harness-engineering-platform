@@ -9,6 +9,8 @@ import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
 import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion } from '../lib/business-gateway.js'
+import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
+import { runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 test('业务 RPC 摘要递归忽略对象键顺序，保留数组顺序与 JSON 序列化语义', () => {
   const first = { method: 'tools/call', params: { name: 'source__echo', arguments: { nested: { z: 1, a: 2 }, values: [1, 2] },
@@ -32,7 +34,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry
     rmSync(root, { recursive: true, force: true }) })
   // 先完成原生 SDK 的同步冷装载，避免阻塞事件循环后复用已过期的 HTTP 连接。
-  const nativeMcp = createRequire(process.env.HARNESS_DSH_ENTRY)('@modelcontextprotocol/client')
+  const nativeMcp = createRequire(runtimeRequire('@deepseek-ai/dsh-mcp-client').resolve('@deepseek-ai/dsh-mcp-client'))('@modelcontextprotocol/client')
   const { apply } = await import('../lib/mcp-manager.js')
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
@@ -41,7 +43,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   writeFileSync(join(root, 'config', 'sites.json'), JSON.stringify({ platform: '/hep/' }))
   const sourceDigest = `sha256:${'a'.repeat(64)}`, generation = 'generation-1'
   writeFileSync(join(root, '.local', 'instances', 'soc-instance', 'instance.json'), JSON.stringify({
-    asset_root: root, agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/', business_control: { runtime_generation: generation,
+    asset_root: root, source_id: 'business:soc', agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/', business_control: { runtime_generation: generation,
       source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' },
   }))
   const sourceCalls = []
@@ -83,9 +85,9 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     tools: { mode: 'all', names: [] } }]
   const groups = [{ id: 'soc-tools', members: [{ serverId: 'source', names: ['echo'],
     resourceUris: [`${sourceOrigin}/echo`] }, { serverId: 'unreachable', names: ['offline_tool'] }] }], token = 'a'.repeat(64)
-  mkdirSync(join(root, '.local', 'credentials'), { recursive: true })
+  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
   writeFileSync(join(root, 'config', 'mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers, groups }))
-  writeFileSync(join(root, '.local', 'credentials', 'mcp-manager.json'), JSON.stringify({ schemaVersion: 1,
+  writeFileSync(mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1,
     sharedToken: token, servers: {} }), { mode: 0o600 })
   apply(context, { servers: { get: () => servers }, groups: { get: () => groups }, sharedToken: { get: () => token } })
   const server = createServer((request, response) => {
@@ -256,13 +258,14 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   assert.equal((await (await devRequest({ ...unsignedHeaders, Authorization: 'Bearer wrong' })).json()).stage, 'token')
   for (const key of ['workspaceId', 'runtimeGeneration', 'sourceDigest']) {
     const response = await devRequest({ ...unsignedHeaders, ...businessAssertionHeaders({ binding: { ...binding, [key]: 'wrong' }, context: business }) })
-    assert.equal((await response.json()).stage, 'binding')
+    assert.equal(response.status, 200, '开发模式只使用当前路由和共享 Bearer，不因旧绑定元数据拒绝')
+    await response.text()
   }
   const withoutSession = await connect(new StreamableHTTPClientTransport(url, { fetch: BusinessConnection.prototype.groupFetch.call(
     { businessConfig: { assetRoot: root, binding }, control }, 'soc-tools') }))
   assert.deepEqual((await withoutSession.listTools()).tools.map(tool => tool.name), expectedNames)
-  await assert.rejects(withoutSession.listResources(), /缺少受信 Session/)
-  await assert.rejects(withoutSession.callTool({ name: 'echo', arguments: args }), /缺少受信 Session/)
+  assert.equal((await withoutSession.listResources()).resources.length, 1, '开发模式原生来源发现无需业务 Session')
+  assert.equal((await withoutSession.callTool({ name: 'echo', arguments: args })).content[0].text, '{"reached":true}')
   access.gateway.instances[0].identityMode = 'published'
   access.gateway.instances[0].accessMode = 'anonymous'
   access.enabled = false
@@ -274,9 +277,9 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     assert.equal((await withoutSession.listResourceTemplates()).resourceTemplates.length, 0)
     assert.equal((await withoutSession.readResource({ uri: resources[0].uri,
       _meta: { 'io.deepseek.dsh/mcp-group-target': { digest: targetDigest } } })).contents[0].text, '{"reached":true}')
-    await assert.rejects(withoutSession.callTool({ name: 'echo', arguments: args }), /缺少受信 Session/)
+    assert.equal((await withoutSession.callTool({ name: 'echo', arguments: args })).content[0].text, '{"reached":true}')
   })
-  await assert.rejects(withoutSession.listResources(), /缺少受信 Session/)
+  assert.equal((await withoutSession.listResources()).resources.length, 1, '匿名实例通过共享 Bearer 发现资源')
   for (const client of [throughRuntime, nativeClient]) {
     const result = await client.callTool({ name: 'echo', arguments: args,
       _meta: { 'io.deepseek.dsh/mcp-group-target': { digest: targetDigest } } })

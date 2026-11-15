@@ -41,11 +41,12 @@ async function rawOpenApiModule(t) {
   return import(pathToFileURL(outfile).href)
 }
 
-async function serve(t, handler) {
+async function serve(t, handler, state) {
   const server = createServer((request, response) => {
     Promise.resolve(handler(request, response)).catch(() => response.destroy())
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  if (state) state.server = server
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   return `http://127.0.0.1:${server.address().port}`
 }
@@ -60,7 +61,11 @@ async function fixtureMcp(t, id, reads, resourceOnly = false, duplicateTools = f
         mcp.server.setRequestHandler('tools/list', async () => ({ tools: state.tools ?? (duplicateTools
           ? [{ name: 'echo', inputSchema: { type: 'object' } }, { name: 'echo', inputSchema: { type: 'object' } }]
           : [{ name: 'echo', inputSchema: { type: 'object' } }]) }))
-        mcp.server.setRequestHandler('tools/call', async request => ({ content: [{ type: 'text', text: `${id}:${request.params.arguments.value}` }] }))
+        mcp.server.setRequestHandler('tools/call', async request => {
+          state.calls?.push(request.params)
+          if (state.dropOnCall) res.destroy()
+          return { content: [{ type: 'text', text: `${id}:${request.params.arguments.value}` }] }
+        })
       }
       mcp.server.setRequestHandler('resources/list', async () => ({ resources: [{ name: 'same', uri: 'fixture:/same' }] }))
       mcp.server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [
@@ -74,7 +79,7 @@ async function fixtureMcp(t, id, reads, resourceOnly = false, duplicateTools = f
       return mcp
     })
     try { await toNodeHandler(handler)(req, res) } finally { await handler.close() }
-  })
+  }, state)
 }
 
 test('v2 调用按来源路由，健康工具与资源工具不等待无关挂起成员', async t => {
@@ -360,12 +365,28 @@ test('业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，
   assert.equal(ctx.mcpSessionManager.resolveTool('recovering', 'echo'), undefined)
   assert.equal(ctx.mcpSessionManager.resolveTool('duplicate', 'echo'), undefined)
   const original = { ...servers[0] }
-  const updated = await fixtureMcp(t, 'updated', [])
+  const updatedState = { calls: [] }, updated = await fixtureMcp(t, 'updated', [], false, false, updatedState)
   delete servers[0].specUrl
   servers[0].url = updated
   const existingTool = ctx.tools.get('mcp__Healthy__echo', first.agent)
-  await assert.rejects(existingTool.execute({ value: 'current' }, {}), /连接或工具范围已变化/,
-    '已注册工具保留发现时的接口定义，目标变化后须在新 Session 重新发现')
+  assert.equal((await existingTool.execute({ value: 'current' }, {})).content[0].text, 'updated:current',
+    '同一 Session 的现有工具使用当前地址')
+  const updatedPort = updatedState.server.address().port
+  updatedState.server.closeAllConnections()
+  await new Promise(resolve => updatedState.server.close(resolve))
+  await assert.rejects(existingTool.execute({ value: 'offline' }, {}), /fetch|connect|closed|socket|ECONN|HTTP|disconnected/i)
+  assert.equal(updatedState.calls.length, 1)
+  await new Promise(resolve => updatedState.server.listen(updatedPort, '127.0.0.1', resolve))
+  assert.equal((await existingTool.execute({ value: 'recovered' }, {})).content[0].text, 'updated:recovered',
+    '上游恢复后同一 Session 的已注册工具可再次调用')
+  const aborted = new AbortController(); aborted.abort()
+  await assert.rejects(existingTool.execute({ value: 'cancelled' }, { signal: aborted.signal }), /abort/i)
+  assert.equal(updatedState.calls.length, 2, '取消不得触达上游')
+  updatedState.dropOnCall = true
+  await assert.rejects(existingTool.execute({ value: 'unknown-write' }, {}), /fetch|connect|closed|socket|ECONN|HTTP|disconnected/i)
+  updatedState.dropOnCall = false
+  assert.deepEqual(updatedState.calls.map(call => call.arguments.value), ['current', 'recovered', 'unknown-write'],
+    '丢失回执的写入只有一次派发，恢复不自动重放')
   servers[0] = { ...original }
   servers[0].enabled = false
   await assert.rejects(existingTool.execute({}, {}), /已变化|已停用/)
@@ -767,7 +788,6 @@ test('OpenAPI 资源工具保留参数类型、必填查询参数与说明，并
         '/items/{id}': { get: { operationId: 'lookup', summary: '查询条目', parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'integer' }, description: '条目编号' },
           { name: 'active', in: 'query', required: true, schema: { type: 'boolean' }, description: '是否启用' },
-          { name: 'filter', in: 'query', schema: { type: 'object', properties: { q: { type: 'string' }, page: { type: 'integer' } } } },
         ] } }, '/unused': { get: { operationId: 'unselected' } }, '/status': { get: { operationId: 'status' } },
       },
     }))
@@ -776,7 +796,7 @@ test('OpenAPI 资源工具保留参数类型、必填查询参数与说明，并
   })
   const servers = [{ id: 'api', enabled: true, specUrl: `${endpoint}/openapi.json`, tools: { mode: 'selected', names: [] } }]
   const groups = [{ id: 'typed', members: [{ serverId: 'api', names: [], resourceUris: [`${endpoint}/status`],
-    resourceTemplates: [`${endpoint}/items/{id}{?active,filter}`] }] }]
+    resourceTemplates: [`${endpoint}/items/{id}{?active}`] }] }]
   const { client, context } = await groupServer(t, manager, servers, groups)
   const v2 = await client(2), listed = (await v2.listTools()).tools
   assert.equal(listed.length, 2)
@@ -788,16 +808,101 @@ test('OpenAPI 资源工具保留参数类型、必填查询参数与说明，并
   assert.equal(template.inputSchema.properties.id.description, '条目编号')
   assert.equal(JSON.parse((await v2.callTool({ name: template.name, arguments: { id: 7, active: false } })).content[0].text).active, 'false')
   assert.equal(calls.at(-1), `${endpoint}/items/7?active=false`)
-  const args = { id: 8, active: true, filter: { q: 'a & 中', page: 2 } }
+  const args = { id: 8, active: true }
   await v2.callTool({ name: template.name, arguments: args })
-  assert.equal(calls.at(-1), `${endpoint}/items/8?active=true&q=a+%26+%E4%B8%AD&page=2`)
+  assert.equal(calls.at(-1), `${endpoint}/items/8?active=true`)
   await context.mcpSessionManager.callGroupTool('typed', 2, template.name, args, undefined, {})
-  assert.equal(calls.at(-1), `${endpoint}/items/8?active=true&q=a+%26+%E4%B8%AD&page=2`)
+  assert.equal(calls.at(-1), `${endpoint}/items/8?active=true`)
   const before = calls.length
   await assert.rejects(context.mcpSessionManager.callGroupTool('typed', 2, template.name, { id: 7 }, undefined, {}), /active/)
   await assert.rejects(v2.callTool({ name: template.name, arguments: { id: '7', active: true } }), /id/)
   await assert.rejects(v2.callTool({ name: 'api__unselected', arguments: {} }), /范围/)
   assert.equal(calls.length, before)
+})
+
+test('复杂 GET 查询只作为原生工具，标量与 int64 组合类型保留可读资源', async t => {
+  const manager = await managerModule(t), calls = []
+  const filter = { type: 'object', properties: { assetId: { type: 'string' }, q: { type: 'string' }, page: { type: 'integer' } }, required: ['assetId'] }
+  const variants = [
+    { name: 'explicit', schema: filter },
+    { name: 'reference', schema: { $ref: '#/components/schemas/Filter' } },
+    { name: 'implicit', schema: { properties: filter.properties } },
+    { name: 'oneof', schema: { oneOf: [{ type: 'string' }, { $ref: '#/components/schemas/Filter' }] } },
+    { name: 'anyof', schema: { anyOf: [{ type: 'null' }, { $ref: '#/components/schemas/Filter' }] } },
+    { name: 'allof', schema: { allOf: [{ $ref: '#/components/schemas/Filter' }, { properties: { q: { type: 'string' } } }] } },
+    { name: 'type_union', schema: { type: ['string', 'object'] } },
+    { name: 'array_reference', schema: { $ref: '#/components/schemas/AssetIds' }, array: true },
+    { name: 'array_variant', schema: { oneOf: [{ type: 'string' }, { $ref: '#/components/schemas/AssetIds' }] }, array: true },
+    { name: 'compact', schema: { $ref: '#/components/schemas/Filter' }, explode: false },
+  ]
+  let endpoint
+  endpoint = await serve(t, (req, res) => {
+    const url = new URL(req.url, endpoint)
+    if (url.pathname === '/openapi.json') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      openapi: '3.0.0', info: { title: '固定无害查询', version: '1' }, servers: [{ url: endpoint }],
+      components: { schemas: { Filter: filter, AssetIds: { type: 'array', items: { type: 'string' } } } },
+      paths: Object.fromEntries([
+        ...variants.map(variant => [`/${variant.name}`, { get: { operationId: variant.name, parameters: [
+          { name: 'req', in: 'query', required: true, style: 'form', explode: variant.explode ?? true, schema: variant.schema },
+        ], responses: { 200: { description: 'ok' } } } }]),
+        ['/scalar', { get: { operationId: 'scalar', parameters: [
+          { name: 'value', in: 'query', required: true, schema: { oneOf: [{ type: 'string' }, { type: 'integer' }] } },
+        ], responses: { 200: { description: 'ok' } } } }],
+        ['/tasks/{taskId}', { get: { operationId: 'large_task', parameters: [
+          { name: 'taskId', in: 'path', required: true, schema: { type: 'integer', format: 'int64' } },
+        ], responses: { 200: { description: 'ok' } } } }],
+      ]),
+    }))
+    calls.push({ path: url.pathname, query: [...url.searchParams] })
+    const variant = variants.find(item => `/${item.name}` === url.pathname)
+    const valid = variant?.array ? JSON.stringify(url.searchParams.getAll('req')) === JSON.stringify(['9106', '9107'])
+      : variant?.explode === false ? url.searchParams.get('req') === 'assetId,9106,page,2'
+      : variant ? url.searchParams.get('assetId') === '9106' && url.searchParams.get('q') === 'a & 中'
+        && url.searchParams.get('page') === '2' && !url.searchParams.has('req')
+      : url.pathname === '/scalar' ? url.searchParams.get('value') === '7'
+      : url.pathname === '/tasks/9007199254740993'
+    res.writeHead(valid ? 200 : 400, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ simulated: true, sideEffect: false, ok: valid }))
+  })
+  const templates = [`${endpoint}/scalar{?value}`, `${endpoint}/tasks/{taskId}`]
+  const servers = [{ id: 'api', enabled: true, specUrl: `${endpoint}/openapi.json`, tools: { mode: 'all', names: [] } }]
+  const groups = [{ id: 'queries', members: [{ serverId: 'api', names: variants.map(item => item.name), resourceUris: [], resourceTemplates: templates }] }]
+  const { origin, token, client: groupClient } = await groupServer(t, manager, servers, groups)
+  const source = new Client({ name: 'query-resource-contract', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+  await source.connect(new StreamableHTTPClientTransport(new URL('/mcp/servers/api/v2', origin), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  }))
+  t.after(() => source.close())
+  const catalog = await source.listTools()
+  assert.ok(variants.every(variant => catalog.tools.some(tool => tool.name === variant.name)), '复杂查询仍保留真实原生工具')
+  assert.equal(catalog.tools.find(tool => tool.name === 'reference').inputSchema.properties.req.type, 'object')
+  assert.deepEqual((await source.listResources()).resources, [])
+  const resources = (await source.listResourceTemplates()).resourceTemplates
+  assert.deepEqual(resources.map(item => item.uriTemplate).sort(), [...templates].sort(),
+    '对象、引用、隐式对象及组合中的对象和数组均不声明为 Resource')
+  assert.ok(resources.some(item => item.name === 'scalar'), '标量 oneOf 不误判为复杂参数')
+  const taskSchema = resources.find(item => item.name === 'large_task')._meta['io.harness-platform/openapi-source'].inputSchema
+  assert.deepEqual(taskSchema.properties.taskId.oneOf.map(item => item.type), ['string', 'integer'])
+  const { createMcpToolDefinition } = await runtimeModule('@deepseek-ai/dsh-mcp-client')
+  for (const variant of variants) {
+    const req = variant.array ? ['9106', '9107'] : variant.explode === false ? { assetId: '9106', page: 2 } : { assetId: '9106', q: 'a & 中', page: 2 }
+    const tool = catalog.tools.find(item => item.name === variant.name)
+    const definition = createMcpToolDefinition({}, { name: `fixture_${variant.name}`, rawName: variant.name,
+      inputSchema: tool.inputSchema, call: args => source.callTool({ name: variant.name, arguments: args }) })
+    const value = await definition.execute({ req }, { signal: new AbortController().signal })
+    assert.equal(JSON.parse(value.content[0].text).ok, true)
+  }
+  assert.equal(calls.length, variants.length, '每个原生工具只派发一次')
+  const scalarUri = new UriTemplate(templates[0]).expand({ value: 7 })
+  assert.equal(JSON.parse((await source.readResource({ uri: scalarUri })).contents[0].text).ok, true)
+  const taskUri = new UriTemplate(templates[1]).expand({ taskId: '9007199254740993' })
+  assert.equal(JSON.parse((await source.readResource({ uri: taskUri })).contents[0].text).ok, true)
+  const before = calls.length
+  await assert.rejects(source.readResource({ uri: `${endpoint}/explicit?req=assetId,9106` }), /不属于当前 OpenAPI 范围/)
+  assert.equal(calls.length, before, '未声明的复杂资源不能触发上游读取')
+  const grouped = await groupClient(2), listed = await grouped.listTools()
+  assert.equal(listed.tools.length, variants.length + 2)
+  assert.ok(!listed._meta['io.deepseek.dsh/mcp-group-discovery']?.unavailable?.length)
 })
 
 test('三类发现遍历全部分页，模板不支持与坏来源不阻塞其他资源工具，二进制保留原文', async t => {

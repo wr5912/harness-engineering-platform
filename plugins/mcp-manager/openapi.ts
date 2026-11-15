@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { assertConnectionReady } from './connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS, limitedText } from './limits.ts'
 import { discover } from './discovery.ts'
+import { schemaAnnotations } from '../../platform/plugin/src/mcp/openapi.ts'
 
 const MAX_DOCUMENT = 2 * 1024 * 1024
 const MAX_RESULT = 1024 * 1024
@@ -29,6 +30,8 @@ function resolveObject(spec: any, value: any): any {
   return target
 }
 
+const structuredSchemas = new WeakSet<object>()
+
 function schemaOf(spec: any, value: any, budget: DiscoveryBudget, location: string, seen = new Set<string>(), depth = 0): any {
   budget.node(depth, location)
   // shortcut: 仅保留 DSH 支持的约束；需要严格校验完整 OpenAPI Schema 时扩展 Runtime 子集。
@@ -41,14 +44,22 @@ function schemaOf(spec: any, value: any, budget: DiscoveryBudget, location: stri
     if (!original) throw new Error(`Schema 不存在：${name}`)
     // shortcut: 递归引用退化为任意 JSON；需要保留递归约束时再扩展 DSH Schema 支持。
     if (seen.has(name)) return {}
-    return schemaOf(spec, original, budget, `${location} -> ${name}`, new Set([...seen, name]), depth + 1)
+    const result = schemaOf(spec, original, budget, `${location} -> ${name}`, new Set([...seen, name]), depth + 1)
+    const annotations = schemaAnnotations(value)
+    for (const [key, item] of Object.entries(annotations)) budget.value(item, `${location}.${key}`, depth)
+    return Object.assign(result, annotations)
   }
   const type = value.type ?? (value.properties ? 'object' : value.items ? 'array' : undefined)
-  const result: any = {}
-  for (const key of ['description', 'title', 'default', 'examples']) {
-    if (value[key] !== undefined) { budget.value(value[key], `${location}.${key}`, depth); result[key] = value[key] }
-  }
+  const result: any = schemaAnnotations(value)
+  for (const [key, item] of Object.entries(result)) budget.value(item, `${location}.${key}`, depth)
   if (['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'].includes(type)) result.type = type
+  // 结构类型用于判断 URI 能否承载参数；不改变原有公开 Schema 子集。
+  if ((Array.isArray(type) ? type : [type]).some(item => ['object', 'array'].includes(item))) structuredSchemas.add(result)
+  for (const key of ['oneOf', 'anyOf', 'allOf']) if (Array.isArray(value[key])) {
+    for (const [index, item] of value[key].entries()) {
+      if (structuredSchemas.has(schemaOf(spec, item, budget, `${location}.${key}[${index}]`, seen, depth + 1))) structuredSchemas.add(result)
+    }
+  }
   if (result.type === 'object') {
     result.properties = Object.fromEntries(Object.entries(value.properties ?? {}).map(([key, item]) => {
       budget.value(key, location, depth)
@@ -76,6 +87,15 @@ function operationSchema(spec: any, parameters: any[], body: any, budget: Discov
   for (const parameter of parameters) {
     budget.value(parameter.name, location)
     properties[parameter.name] = schemaOf(spec, parameter.schema ?? { type: 'string' }, budget, location)
+    if (parameter.example !== undefined) {
+      budget.value(parameter.example, `${location}.${parameter.name}.example`)
+      properties[parameter.name].example = parameter.example
+    }
+    if (parameter.examples) {
+      const examples = Object.values(parameter.examples).filter((item: any) => item && Object.hasOwn(item, 'value')).map((item: any) => item.value)
+      budget.value(examples, `${location}.${parameter.name}.examples`)
+      properties[parameter.name].examples = examples
+    }
     // SOC发现路径ID以十进制字符串返回；int64不能经过JS Number截断。
     if (parameter.in === 'path' && parameter.name === 'taskId' && parameter.schema?.type === 'integer' && parameter.schema?.format === 'int64') {
       properties[parameter.name] = { oneOf: [
@@ -218,7 +238,8 @@ async function loadOpenApiDocument(server: any): Promise<any> {
       operations.set(name, item)
       const queryReadable = method === 'get' && parameters.some(parameter => parameter.in === 'query')
       if (method === 'get' && !body && parameters.every(parameter => ['path', 'query'].includes(parameter.in)
-        && (parameter.in !== 'query' || parameter.schema?.type !== 'array' && /^[A-Za-z0-9_.-]+$/.test(parameter.name)))) {
+        && !structuredSchemas.has(inputSchema.properties[parameter.name])
+        && (parameter.in !== 'query' || /^[A-Za-z0-9_.-]+$/.test(parameter.name)))) {
         readable.push(item)
         const info = { name, title: raw.summary, description, httpOperation, mimeType: 'application/json',
           inputSchema: { ...inputSchema, additionalProperties: false } }

@@ -769,16 +769,16 @@ window.__ModuleLoader__.load({
             </>}
             {page === 'groups' && <>
               <div className="mcp-card" style={{ marginBottom: 16 }}>
-                <h3>统一访问 Token</h3><p className="mcp-muted">分组和智能体 MCP 链接共用。未生成时链接不接受访问；更换并保存后旧 Token 立即失效。</p>
-                <div className="mcp-fields"><label className="mcp-field mcp-wide">Token{input(draft.sharedToken, () => {}, { type: tokenVisible ? 'text' : 'password', readOnly: true, placeholder: '尚未生成', autoComplete: 'off', id: 'mcp-shared-token' })}</label></div>
+                <h3>统一访问 Token</h3><p className="mcp-muted">平台自动准备，分组和智能体 MCP 链接共用。轮换并保存后旧 Token 立即失效。</p>
+                <div className="mcp-fields"><label className="mcp-field mcp-wide">Token{input(draft.sharedToken, () => {}, { type: tokenVisible ? 'text' : 'password', readOnly: true, placeholder: '保存配置时自动准备', autoComplete: 'off', id: 'mcp-shared-token' })}</label></div>
                 <div className="mcp-actions">
-                  {button(draft.sharedToken ? '重新生成 Token' : '生成 Token', () => {
+                  {button('轮换 Token', () => {
                     if (draft.sharedToken && !window.confirm('更换 Token 并保存后，旧 Token 立即失效。继续？')) return
                     const bytes = new Uint8Array(32)
                     window.crypto.getRandomValues(bytes)
                     setDraft(previous => ({ ...previous, sharedToken: Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('') }))
                     setStatus('新 Token 已生成；请点击「保存更改」使其生效。')
-                  })}
+                  }, !draft.sharedToken)}
                   {button(tokenVisible ? '隐藏' : '显示', () => setTokenVisible(value => !value), !draft.sharedToken)}
                   {button('复制 Token', () => copy('token', draft.sharedToken), !draft.sharedToken)}{copyFeedback('token', draft.sharedToken)}
                 </div>
@@ -806,13 +806,7 @@ window.__ModuleLoader__.load({
                       <div className="mcp-actions">{button('合并同源成员', () => mergeDuplicateMembers(activeGroup))}</div></div>}
                     {!duplicateIds.length && !!savedDuplicateIds.length && <div className="mcp-muted">重复成员已在草稿中合并；保存并等待配置刷新后，v2 链接才可使用。{button("保存更改", () => save(), busy || !state.writable)}</div>}
                     {!savedGroup && !duplicateIds.length && <div className="mcp-muted">此分组尚未保存；保存后才会生成可用链接。{button("保存更改", () => save(), busy || !state.writable)}</div>}
-                    {!!savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !state.value.sharedToken && <div className="mcp-muted">请生成并保存统一访问 Token 后使用分组链接。{button('生成并保存 Token', () => {
-                      const bytes = new Uint8Array(32)
-                      window.crypto.getRandomValues(bytes)
-                      const next = { ...draft, sharedToken: draft.sharedToken || Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('') }
-                      setDraft(next)
-                      void save(next)
-                    }, busy || !state.writable)}</div>}
+                    {!!savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !state.value.sharedToken && <div className="mcp-muted">保存配置时自动准备访问 Token 和分组链接。{button('保存更改', () => save(), busy || !state.writable)}</div>}
                     {!!savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !!state.value.sharedToken && draft.sharedToken !== state.value.sharedToken && <div className="mcp-muted">新 Token 尚未保存；保存后再复制分组链接。{button("保存更改", () => save(), busy || !state.writable)}</div>}
                     {linkReady && isDirty && <p className="mcp-muted">当前草稿尚未保存；链接仍使用上次保存的配置。</p>}
                     <p className="mcp-muted">通过 Authorization: Bearer &lt;统一访问 Token&gt; 调用。分组作为对外命名边界：工具使用原始名称，DSH 连接名使用完整分组 ID，仅添加一次分组命名空间。DSH 名称超过 64 个字符或含不支持的字符时会缩短。</p>
