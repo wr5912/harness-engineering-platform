@@ -4,7 +4,8 @@ import { copyFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { collectEntries } from '../manifest.mts'
+import { collectEntries, writeChecksums } from '../manifest.mts'
+import { dockerResourceVersions } from '../docker-resources.mts'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 export function write(path, text, mode) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, mode ? { mode } : {}) }
@@ -12,12 +13,7 @@ export function command(name, args, cwd) { const result = spawnSync(name, args, 
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
 export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
-  const beforeHepPython = process.env.HEP_PYTHON, beforeHarnessPython = process.env.HARNESS_PYTHON
-  process.env.HEP_PYTHON = process.execPath
-  process.env.HARNESS_PYTHON = process.execPath
   t.after(() => {
-    if (beforeHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = beforeHepPython
-    if (beforeHarnessPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = beforeHarnessPython
     rmSync(root, { recursive: true, force: true })
   })
   const candidate = join(business, 'agents/alpha'), fingerprint = 'sha256:' + 'f'.repeat(64), tag = `dsh:fixture-${arch}`
@@ -35,7 +31,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '原始测试资产'], business)
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
-  write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `console.log(JSON.stringify({tag:${JSON.stringify(tag)},fingerprint:${JSON.stringify(fingerprint)}}))`)
+  write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps({"tag":${JSON.stringify(tag)},"fingerprint":${JSON.stringify(fingerprint)}}))\n`)
   for (const name of ['standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
@@ -56,6 +52,13 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   mkdirSync(join(resources, 'docker'), { recursive: true })
   command('tar', ['-C', dockerFiles, '-czf', join(resources, 'docker/docker-fixture.tgz'), 'docker'])
   write(join(resources, 'docker/docker-compose'), elf(arch), 0o755)
+  const hostResources = join(program, '.local/docker-resources', arch)
+  mkdirSync(hostResources, { recursive: true })
+  copyFileSync(join(resources, 'docker/docker-fixture.tgz'), join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`))
+  copyFileSync(join(resources, 'docker/docker-compose'), join(hostResources, 'docker-compose'))
+  const hostFiles = collectEntries(hostResources)
+  write(join(hostResources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch, version: dockerResourceVersions.docker, composeVersion: dockerResourceVersions.compose, files: hostFiles, sources: { docker: {}, compose: {} } }))
+  writeChecksums(hostResources, hostFiles)
   const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
   write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
   return { root, candidate, program, data, business, resources, out, id, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }

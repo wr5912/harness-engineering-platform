@@ -20,7 +20,8 @@ export interface KnowledgeFetchResult { url: string; statusCode: number; bytes: 
 export interface KnowledgeOptions {
   roots: KnowledgeRoot[]; mode: 'online' | 'offline'; outDir: string; signal?: AbortSignal;
   onProgress?: (progress: { stage: string; message: string; completed?: number; total?: number }) => void;
-  localSources?: Array<{ url: string; path: string }>
+  localSources?: Array<{ url: string; path: string; required?: boolean }>
+  requiredUrls?: string[]
   fetcher?: (url: string, signal?: AbortSignal) => Promise<KnowledgeFetchResult>
 }
 
@@ -67,9 +68,10 @@ function classification(url: URL, line: string): KnowledgeReference['kind'] {
 }
 
 /** 仅检查已选对象的真实文件；不联网，也不执行 Skill 或配置。 */
-export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online' | 'offline' }): KnowledgeInspection {
+export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online' | 'offline'; requiredUrls?: string[] }): KnowledgeInspection {
   const roots = input.roots.map(root => ({ ...root, root: resolve(root.root) }))
   const files: string[] = [], references: KnowledgeReference[] = [], missing: KnowledgeIssue[] = [], warnings: KnowledgeIssue[] = []
+  const requiredUrls = new Set((input.requiredUrls ?? []).map(safeUrl).filter((url): url is string => Boolean(url)))
   const seenFiles = new Set<string>(), seenRefs = new Set<string>()
   for (const root of roots) {
     if (!existsSync(root.root)) { missing.push({ source: root.label, code: 'missing_root', message: '所选知识来源目录不存在', required: true }); continue }
@@ -91,8 +93,9 @@ export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online'
           const key = `${source}:${offset + 1}:${normalized}`
           if (seenRefs.has(key)) continue
           seenRefs.add(key)
-          if (hasCredential(url)) { (kind === 'document' ? missing : warnings).push({ source, line: offset + 1, url: displayUrl(normalized), code: 'credential_url', message: '文档引用含连接凭据，未自动下载；请提供不含凭据的本地材料', required: kind === 'document' }); continue }
-          references.push({ source, line: offset + 1, url: normalized, kind, required: kind === 'document' })
+          const required = requiredUrls.has(normalized)
+          if (hasCredential(url)) { (required ? missing : warnings).push({ source, line: offset + 1, url: displayUrl(normalized), code: 'credential_url', message: '文档引用含连接凭据，未自动下载；请提供不含凭据的本地材料', required }); continue }
+          references.push({ source, line: offset + 1, url: normalized, kind, required })
         }
         // Markdown 的明确本地依赖不能越过已选对象边界读取。
         for (const [, target] of line.matchAll(/\]\(([^)]+)\)/g)) {
@@ -108,6 +111,13 @@ export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online'
         }
       }
     }
+  }
+  for (const value of input.requiredUrls ?? []) {
+    const url = safeUrl(value)
+    if (!url) { missing.push({ code: 'invalid_required_reference', message: '显式必需资料的地址无效', required: true }); continue }
+    if (references.some(reference => reference.url === url) || missing.some(issue => issue.url === displayUrl(url))) continue
+    if (hasCredential(new URL(url))) missing.push({ url: displayUrl(url), code: 'credential_url', message: '显式必需资料地址含连接凭据，请提供不含凭据的材料', required: true })
+    else references.push({ source: 'configuration', line: 0, url, kind: 'document', required: true })
   }
   for (const ref of references) {
     if (ref.kind === 'service') warnings.push({ ...ref, code: 'external_service', message: '此引用是运行时服务，知识快照不能替代该服务', required: false })
@@ -160,13 +170,13 @@ function cachedSources(roots: KnowledgeRoot[]): Map<string, { directory: string;
 /** 归档结果是不可编辑制品；不修改原 Skill、原件或业务 Candidate。 */
 export async function collectKnowledge(options: KnowledgeOptions): Promise<KnowledgeManifest> {
   options.signal?.throwIfAborted()
-  const inspection = inspectKnowledge(options), cached = cachedSources(options.roots)
+  const inspection = inspectKnowledge({ ...options, requiredUrls: [...options.requiredUrls ?? [], ...options.localSources?.filter(source => source.required !== false).map(source => source.url) ?? []] }), cached = cachedSources(options.roots)
   const manifest: KnowledgeManifest = { schemaVersion: 1, kind: 'harness-offline-knowledge', mode: options.mode, indexPath: 'index.json', sources: [], references: inspection.references, missing: inspection.missing, warnings: inspection.warnings }
   if (options.mode === 'online') return manifest
   const outDir = resolve(options.outDir)
   mkdirSync(outDir, { recursive: true })
-  const documents = [...new Set(inspection.references.filter(ref => ref.required).map(ref => ref.url))]
-  for (const [position, url] of documents.entries()) {
+  const documents = [...new Set(inspection.references.filter(ref => ref.kind === 'document' || ref.required).map(ref => ref.url))]
+  const collectDocument = async (url: string, position: number) => {
     options.signal?.throwIfAborted()
     options.onProgress?.({ stage: 'knowledge', message: '正在收集离线参考资料', completed: position, total: documents.length })
     const directory = join(outDir, 'sources', hash(url))
@@ -229,13 +239,23 @@ export async function collectKnowledge(options: KnowledgeOptions): Promise<Knowl
       const issue = error as { code?: string; message?: string }
       const reason = error instanceof DocumentParseError ? error.message : webReasons[issue.code ?? '']
         ?? (issue.message && (/^HTTP \d{3}$/.test(issue.message) || fixedReasons.has(issue.message)) ? issue.message : '未能完整读取资料')
-      manifest.missing.push({ url, code: error instanceof DocumentParseError ? error.code : 'unavailable_reference', message: `${reason}；请提供本地快照或可读版本后重试`, required: true })
+      const required = inspection.references.some(reference => reference.url === url && reference.required)
+      const issues = required ? manifest.missing : manifest.warnings
+      issues.push({ url, code: error instanceof DocumentParseError ? error.code : 'unavailable_reference', message: required ? `${reason}；请提供本地快照或可读版本后重试` : `背景资料未归档：${reason}`, required })
     }
   }
+  let next = 0
+  const results = await Promise.allSettled(Array.from({ length: Math.min(4, documents.length) }, async () => {
+    while (next < documents.length) { const position = next++; await collectDocument(documents[position], position) }
+  }))
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+  if (failed) throw failed.reason
+  manifest.sources.sort((left, right) => documents.indexOf(left.url) - documents.indexOf(right.url))
   options.signal?.throwIfAborted()
   writeFileSync(join(outDir, 'index.json'), JSON.stringify(manifest, null, 2) + '\n')
   const lines = manifest.sources.map((source, i) => `${i + 1}. [${source.url}](${source.readablePath ?? source.path}) — SHA-256: ${source.sha256}`)
-  writeFileSync(join(outDir, 'README.md'), `# 离线参考资料\n\n此目录由打包器生成，不直接编辑。\n\n${lines.join('\n')}\n\n${manifest.missing.length ? `未解决资料：${manifest.missing.length} 项。\n` : ''}`)
+  const warnings = manifest.warnings.filter(item => item.code === 'unavailable_reference').map(item => `- ${item.url}：${item.message}`)
+  writeFileSync(join(outDir, 'README.md'), `# 离线参考资料\n\n此目录由打包器生成，不直接编辑。\n\n${lines.join('\n')}\n\n${manifest.missing.length ? `未解决必需资料：${manifest.missing.length} 项。\n` : ''}${warnings.length ? `\n未归档参考资料：\n\n${warnings.join('\n')}\n` : ''}`)
   options.onProgress?.({ stage: 'knowledge', message: '离线参考资料检查完成', completed: documents.length, total: documents.length })
   return manifest
 }

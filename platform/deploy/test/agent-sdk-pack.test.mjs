@@ -6,7 +6,7 @@ import { fixture, write, command, catalog, exportRecord } from './agent-fixture.
 import { agentCandidateDigest, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { sha256File } from '../manifest.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
-import { tarExtract } from '../fsutil.mts'
+import { zipExtract } from '../fsutil.mts'
 import { createOfflineKnowledgeProvider } from '../../plugin/src/standalone-knowledge/index.ts'
 
 function sdkFixture(t) {
@@ -24,7 +24,7 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   const f = sdkFixture(t)
   assert.equal(previewAgentPackage(f.input).profile, 'sdk')
   const result = await packAgent(f.input), root = join(f.root, 'sdk-package')
-  tarExtract(result.archive, root)
+  zipExtract(result.archive, root)
   assert.equal(result.manifest.source.profile, 'sdk')
   const compose = JSON.parse(readFileSync(join(root, 'config/compose.yaml'), 'utf8'))
   for (const service of Object.values(compose.services)) { assert.equal(service.environment.HOME, '/var/lib/dsh'); assert.equal(service.environment.DSH_HOME, '/var/lib/dsh') }
@@ -34,7 +34,7 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/node_modules' && volume.read_only === true))
   assert.deepEqual(compose.services.dsh.command, ['sdk-run', '/var/lib/dsh/standalone/input.json'])
   assert.equal(existsSync(join(root, 'runtime/web')), false)
-  assert.equal(existsSync(join(root, 'runtime')), false)
+  assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
   assert.match(readFileSync(join(root, 'harness/sdk/example.ts'), 'utf8'), /from '@deepseek-ai\/dsh-sdk-client'/)
   assert.match(readFileSync(join(root, 'config/README.md'), 'utf8'), /SDK/)
   assert.equal(JSON.parse(readFileSync(join(root, 'config/seed/standalone.json'), 'utf8')).profile, 'sdk')
@@ -52,7 +52,7 @@ test('SDK 版本修改后的示例与指南原字节进入包及来源摘要，�
   assert.equal(snapshot.omitted.some(path => path === 'sdk/example.ts' || path === 'sdk/README.md'), false)
   await assert.rejects(packAgent({ ...f.input, expectedCandidateSha256: before.candidateSha256 }), /版本资产已变化/)
   const result = await packAgent(f.input), root = join(f.root, 'sdk-source-bytes')
-  tarExtract(result.archive, root)
+  zipExtract(result.archive, root)
   assert.equal(readFileSync(join(root, 'harness/sdk/example.ts'), 'utf8'), example)
   assert.equal(readFileSync(join(root, 'harness/sdk/README.md'), 'utf8'), guide)
   assert.equal(result.manifest.source.candidateSha256, agentCandidateDigest(f.candidate))
@@ -75,7 +75,7 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   assert.ok(snapshot.files.some(file => file.path === 'assets/candidate/project/package.json'))
   assert.ok(snapshot.files.some(file => file.path === 'assets/candidate/roles/main.md'))
   const result = await packAgent(f.input), root = join(f.root, 'sdk-roles')
-  tarExtract(result.archive, root)
+  zipExtract(result.archive, root)
   assert.equal(readFileSync(join(root, 'harness/dsh/presets/alpha-main/agent.cordis.yml'), 'utf8'), sourcePreset)
   assert.equal(readFileSync(join(root, 'harness/roles/main.md'), 'utf8'), '# 主角色\n')
   const compose = JSON.parse(readFileSync(join(root, 'config/compose.yaml'), 'utf8'))
@@ -83,7 +83,7 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/harness-candidate' && volume.source === '${AGENT_HARNESS_ROOT:-./harness}'))
   assert.ok(compose.services.dsh.volumes.filter(volume => volume.target.startsWith('/opt/harness-candidate')).every(volume => volume.read_only))
   assert.equal(agentCandidateDigest(f.candidate), snapshot.candidateSha256)
-  assert.equal(existsSync(join(root, 'runtime')), false)
+  assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
 })
 
 test('SDK 运行资产缺失、未知 Profile 与导出期间变化明确拒绝', async t => {
@@ -104,22 +104,23 @@ test('SDK 运行资产缺失、未知 Profile 与导出期间变化明确拒绝'
   } }), /版本资产在导出期间变化/)
 })
 
-for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGENTS.md', 'dsh/presets/reference.md', 'dsh/managed/reference.md']) {
+for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGENTS.md', 'dsh/presets/reference.md', 'dsh/managed/alpha.patch.yml']) {
   test(`离线 SDK 包按实际冻结清单收集 ${location} 的参考，提供方可按原 URL 读取`, async t => {
     const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
     const declaration = location.startsWith('roles/') ? '\nrole_instructions:\n  alpha-main: roles/main.md\n'
       : location.startsWith('project/') ? '\nproject_workspace:\n  path: project\n' : ''
     write(harness, readFileSync(harness, 'utf8') + declaration)
     const url = 'https://docs.agent-fixture.test/business-rules.md'
-    write(join(f.candidate, location), `# 业务正文\n\n任务前阅读[业务规则](${url})。\n`)
+    write(join(f.candidate, location), location.endsWith('.yml') ? `# 业务正文\n# 任务前阅读[业务规则](${url})。\n[]\n` : `# 业务正文\n\n任务前阅读[业务规则](${url})。\n`)
     write(join(f.candidate, 'dsh/workspace/reference.md'), '# 固定规则\n\n输出必须保留 source_revision。\n')
     write(join(f.candidate, 'unselected.md'), '不属于装载资产的参考 https://docs.agent-fixture.test/unselected.md\n')
     write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
     const input = { ...f.input, mode: 'offline', knowledgeSources: [{ url, path: 'dsh/workspace/reference.md' }] }
     const preview = previewAgentPackage(input)
-    assert.deepEqual(preview.knowledge.references.filter(ref => ref.required).map(ref => ref.url), [url])
+    assert.deepEqual(preview.knowledge.references.filter(ref => ref.kind === 'document').map(ref => ref.url), [url])
+    assert.equal(preview.knowledge.references.some(ref => ref.required), false)
     const result = await packAgent(input), root = join(f.root, 'offline-sdk')
-    tarExtract(result.archive, root)
+    zipExtract(result.archive, root)
     assert.equal(exportRecord(f, result).knowledge.sources.length, 1)
     assert.equal(exportRecord(f, result).knowledge.references.some(ref => ref.url.endsWith('/unselected.md')), false)
     const fetched = await createOfflineKnowledgeProvider(join(root, 'harness/dsh/workspace/knowledge/offline/index.json')).fetch({ url })
@@ -129,13 +130,19 @@ for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGE
   })
 }
 
-test('外层角色的必需离线参考缺失时明确拒绝出包', async t => {
+test('外层角色的背景资料获取失败仅提醒，显式本地快照缺失时拒绝出包', async t => {
   const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
+  const url = 'http://127.0.0.1:1/missing.md'
   write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: roles/main.md\n')
-  write(join(f.candidate, 'roles/main.md'), '请阅读[必需规则](https://docs.agent-fixture.test/missing.md)。\n')
+  write(join(f.candidate, 'roles/main.md'), `请阅读[背景资料](${url})。\n`)
   write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
-  assert.equal(previewAgentPackage({ ...f.input, mode: 'offline' }).knowledge.references.filter(ref => ref.required).length, 1)
-  await assert.rejects(packAgent({ ...f.input, mode: 'offline' }), /运行必需的离线知识尚未补齐/)
+  const input = { ...f.input, mode: 'offline' }
+  const references = previewAgentPackage(input).knowledge.references
+  assert.equal(references.filter(ref => ref.url === url).length, 1)
+  assert.equal(references.some(ref => ref.required), false)
+  const result = await packAgent(input)
+  assert.ok(exportRecord(f, result).knowledge.warnings.some(item => item.url === url && !item.required))
+  await assert.rejects(packAgent({ ...input, knowledgeSources: [{ url, path: 'roles/missing.md' }] }), /已冻结/)
 })
 
 test('SDK 外层项目依赖必须由标准镜像覆盖，宿主依赖不进入包', async t => {
@@ -152,7 +159,7 @@ test('SDK 外层项目依赖必须由标准镜像覆盖，宿主依赖不进入�
   write(join(f.program, 'platform/plugin/lib/model-binding-runtime.js'), 'export {}\n')
   catalog(f, { 'fixture-sdk-lib': '1.0.0' }, 'fixture_py_lib==1.0.0\n')
   const result = await packAgent(f.input), root = join(f.root, 'sdk-project-dependencies')
-  tarExtract(result.archive, root)
+  zipExtract(result.archive, root)
   assert.equal(existsSync(join(root, 'harness/project/node_modules')), false)
-  assert.equal(existsSync(join(root, 'runtime')), false)
+  assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
 })

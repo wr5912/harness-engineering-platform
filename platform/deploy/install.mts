@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { copyTree } from './fsutil.mts'
+import { copyTree, run } from './fsutil.mts'
 import { readManifest, verifyEntries } from './manifest.mts'
 import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
@@ -109,6 +109,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
 }
 
 export function install(options: InstallOptions): InstallReport {
+  console.error('install: 正在核对安装包文件与目标架构')
   const { manifest, report } = inspectBundle(options)
   const { prefix, dataRoot } = report
   const bundleRoot = resolve(options.bundleRoot), warnings = report.warnings
@@ -119,6 +120,7 @@ export function install(options: InstallOptions): InstallReport {
   const targets = (workspace ? [workspace.root] : [prefix, ...(manifest.data ? [dataRoot] : [])]).map(path => ({ path, existed: existsSync(path) }))
   let env: NodeJS.ProcessEnv
   try {
+    console.error('install: 正在安装程序、工作区和配置')
     if (workspace) copyTree(join(bundleRoot, 'workspace'), workspace.root)
     copyTree(join(bundleRoot, 'program'), prefix)
     let dataCheck: ReturnType<typeof assertRealWorkspace> | undefined
@@ -168,6 +170,7 @@ export function install(options: InstallOptions): InstallReport {
     }
     report.pendingInstances = instanceNames(dataRoot)
 
+    console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
     const runtime = installRuntime(bundleRoot, prefix, dataRoot)
     mkdirSync(join(prefix, '.local'), { recursive: true })
     writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify(manifest), { mode: 0o600 })
@@ -177,6 +180,14 @@ export function install(options: InstallOptions): InstallReport {
     env = runtime.env
 
     if (manifest.image && !options.skipImage) {
+      console.error('install: 正在导入或复用随包标准 Runtime 镜像')
+      let composeAvailable = false
+      try { run('docker', ['compose', 'version']); composeAvailable = true } catch { /* 由随包宿主资源补齐。 */ }
+      if ((!dockerAvailable() || !composeAvailable) && existsSync(join(bundleRoot, 'host-resources'))) {
+        console.error('install: 正在使用随包资源准备 Docker 与 Compose')
+        const bootstrap = spawnSync('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), join(bundleRoot, 'host-resources')], { stdio: 'inherit' })
+        if (bootstrap.status !== 0) throw new Error(`Docker 离线准备失败（退出码 ${bootstrap.status}）；请核对包内 host-resources 和目标系统`)
+      }
       if (!dockerAvailable()) {
         throw new Error('Docker 不可用；无法导入标准 Runtime 镜像。请启动 Docker 后重试，或显式使用 --skip-image')
       } else {
@@ -208,6 +219,7 @@ export function install(options: InstallOptions): InstallReport {
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台尚未构建，不能直接启动')
     } else {
+      console.error('install: 正在离线构建并准备平台')
       const prepared = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['prepare', '--offline'], {
         cwd: prefix,
         env,
@@ -235,6 +247,7 @@ export function install(options: InstallOptions): InstallReport {
   }
 
   if (options.start) {
+    console.error('install: 正在启动平台并启用自启动')
     if (options.host) {
       const gatewayPath = join(dataRoot, 'config/business-access.json')
       const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined

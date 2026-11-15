@@ -56,10 +56,19 @@ test('原生采集支持本机和内网资料，在线模式不调用原生 HTTP
 test('默认原生 HTTP 的错误状态与取消不会生成成功资料', async t => {
   const f = await fixture(t)
   await writeFile(join(f.input, 'SKILL.md'), `[参考](${f.origin}/docs/missing.html)\n`)
-  const missing = await collectKnowledge(f.options)
+  const missing = await collectKnowledge({ ...f.options, requiredUrls: [f.origin + '/docs/missing.html'] })
   assert.equal(missing.sources.length, 0); assert.equal(missing.missing.length, 1); assert.match(missing.missing[0].message, /HTTP 404/)
   await writeFile(join(f.input, 'SKILL.md'), `[参考](${f.origin}/docs/slow.html)\n`)
   const controller = new AbortController(), pending = collectKnowledge({ ...f.options, outDir: join(f.root, 'cancelled'), signal: controller.signal })
   setTimeout(() => controller.abort(new Error('用户取消默认原生采集')), 30)
   await assert.rejects(pending, /用户取消默认原生采集/)
+})
+
+test('背景链接 HTTP 失败保留实际 warning，不成为运行必需知识缺口', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.input, 'SKILL.md'), `[背景资料](${f.origin}/docs/missing.html)\n`)
+  const result = await collectKnowledge(f.options)
+  assert.deepEqual(result.sources, [])
+  assert.deepEqual(result.missing, [])
+  assert.ok(result.warnings.some(item => item.required === false && /HTTP 404/.test(item.message)))
 })

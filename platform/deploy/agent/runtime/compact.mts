@@ -43,4 +43,21 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
   writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./standalone_agent_launcher restart；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint}\n# AGENT_PORT=18500\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
   const environmentTemplate = join(options.harnessRoot ?? join(staging, 'harness'), 'dsh/workspace/deployment.env.example')
   if (existsSync(environmentTemplate)) appendFileSync(join(staging, 'config/deployment.env'), '\n# 业务 Harness 公开环境配置\n' + readFileSync(environmentTemplate, 'utf8').trimEnd() + '\n')
+  if (Object.keys(options.runtimeEnvironment ?? {}).length) {
+    const file = join(staging, 'config/deployment.env')
+    let content = readFileSync(file, 'utf8')
+    for (const [name, value] of Object.entries(options.runtimeEnvironment!)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('公开部署环境变量名称无效')
+      const line = `${name}=${deploymentEnvValue(value)}`, pattern = new RegExp(`^${name}=.*$`, 'm')
+      content = pattern.test(content) ? content.replace(pattern, () => line) : content.trimEnd() + `\n${line}\n`
+    }
+    writeFileSync(file, content, { mode: 0o600 })
+  }
+}
+
+
+function deploymentEnvValue(value: string): string {
+  // 同一文件由原生 Compose env_file 和 Bash 入口读取，使用二者共有的单行字面量格式。
+  if (/[\0\r\n']/.test(value)) throw new Error('公开部署参数须为不含单引号的单行值；URL 中的特殊字符请按 URI 编码')
+  return `'${value}'`
 }

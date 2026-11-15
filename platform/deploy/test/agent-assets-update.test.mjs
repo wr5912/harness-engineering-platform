@@ -11,7 +11,7 @@ import { stageManagedProjections } from '../agent/runtime/projections.mts'
 import { fixture as packageFixture, write } from './agent-fixture.mjs'
 import { packAgent } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
-import { tarExtract } from '../fsutil.mts'
+import { zipExtract } from '../fsutil.mts'
 import { harnessDigest } from '../agent/layout.mts'
 const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
 
@@ -83,7 +83,7 @@ test('挂载方式变化时恢复资产、原投影和清单，不留下半次�
 test('原生 Harness 整体更新保留现场配置与会话，并拒绝新增文件冲突和外部目录', async t => {
   const f = packageFixture(t), packed = await packAgent(f.input), root = join(f.root, 'installed')
   mkdirSync(root)
-  tarExtract(packed.archive, root)
+  zipExtract(packed.archive, root)
   write(join(root, 'state/home/session'), 'keep session')
   write(join(root, 'state/home/standalone/config.json'), 'keep current connections')
   const deployment = readFileSync(join(root, 'config/deployment.env'))

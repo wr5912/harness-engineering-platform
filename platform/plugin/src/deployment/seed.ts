@@ -5,7 +5,7 @@ import { McpConfigStore } from '../mcp/store.ts'
 import { assertStandaloneVersionSupported } from '../agents/version-source.ts'
 import { runtimeSource } from '../agents/business-source.ts'
 import { workspaceConfigPath } from '../workspace.ts'
-import { bindPlatformGroupConnection, harnessMcpConnections } from '../standalone/connections.ts'
+import { bindPlatformGroupConnection, harnessMcpConnections } from '../mcp/connections.ts'
 
 type ModelProjection = (agentId: string, selection?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => Promise<{ policy: any; environment: Record<string, string> }>
 

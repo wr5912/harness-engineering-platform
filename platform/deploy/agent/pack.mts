@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
 import { inspectImageArchive, verifyImageInfo } from '../image.mts'
-import { safeRelative } from '../fsutil.mts'
+import { safeRelative, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
 import { inspectAgentResources, defaultAgentResourcesDir } from './prepare.mts'
@@ -13,6 +14,8 @@ import { writeRuntimeBundle } from './runtime/index.mts'
 import { runtimeDependencies } from './dependencies.mts'
 import { copyNativeHarness, harnessDigest, writeExportRecord } from './layout.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
+import { deploymentRuntimeEnvironment } from '../release-config.mts'
+import { verifyDockerResourceFiles } from '../docker-resources.mts'
 
 export { defaultAgentResourcesDir } from './prepare.mts'
 export { agentSeed } from './seed.mts'
@@ -22,7 +25,8 @@ const knowledgeRoots = (snapshot: AgentSourceSnapshot, staging?: string) => [{
   root: staging ? join(staging, 'harness') : snapshot.candidate,
   label: 'candidate',
   include: snapshot.files.filter(file => file.path.startsWith('assets/'))
-    .map(file => file.sourcePath),
+    // 包含原生工作区、Preset、角色及项目扩展；插件研发说明由运行入口明确引用时再递归收集。
+    .map(file => file.sourcePath).filter(path => !path.startsWith('dsh/managed/') || path === `dsh/managed/${snapshot.source.patch}`),
 }]
 
 /** 预览只公开摘要和缺口，不返回连接 Header、模型 Key 或配置种子。 */
@@ -72,12 +76,17 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const stagingParent = join(out, '.staging')
   mkdirSync(stagingParent, { recursive: true, mode: 0o700 })
   const staging = mkdtempSync(join(stagingParent, 'agent-'))
-  const archive = join(out, `${name}.tar.gz`), partial = archive + '.partial'
+  const archive = join(out, `${name}.zip`), partial = archive + '.partial'
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
     // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
-    const supplied = agentSeed(snapshot, input.seed)
+    const configuredRuntimeEnvironment = deploymentRuntimeEnvironment(input.assetRoot)
+    const supplied = agentSeed(snapshot, input.seed, configuredRuntimeEnvironment)
+    const publicTemplate = join(snapshot.candidate, 'dsh/workspace/deployment.env.example')
+    const declaredPublic = existsSync(publicTemplate) ? Object.keys(parseEnv(readFileSync(publicTemplate, 'utf8'))) : []
+    const publicNames = new Set([...Object.keys(configuredRuntimeEnvironment), ...declaredPublic].filter(name => snapshot.source.optional_env_names?.includes(name)))
+    const runtimeEnvironment = Object.fromEntries(Object.entries(supplied.environment ?? {}).filter(([name]) => publicNames.has(name)))
     copyNativeHarness(snapshot, staging, hooks.signal)
     hooks.onProgress?.({ stage: 'knowledge', message: input.mode === 'offline' ? '正在收集离线知识引用' : '正在核对已有本地知识' })
     const localSources = (input.knowledgeSources ?? []).map(item => {
@@ -89,9 +98,10 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       outDir: join(staging, 'harness/dsh/workspace/knowledge/offline'), signal: hooks.signal,
       localSources,
       onProgress: (progress: any) => hooks.onProgress?.({ stage: 'knowledge', message: progress.message ?? '正在收集引用资料' }) })
-    if (knowledge.missing.some((item: any) => item.required)) throw new Error(`运行必需的离线知识尚未补齐（${knowledge.missing.filter((item: any) => item.required).length} 项）；请提供本地资料或恢复文档访问后重试`)
+    const requiredKnowledge = knowledge.missing.filter(item => item.required)
+    if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
 
-    const environment = supplied.environment ?? {}
+    const environment = Object.fromEntries(Object.entries(supplied.environment ?? {}).filter(([name]) => !publicNames.has(name)))
     const seed = { ...supplied, environment: undefined, agentId: input.agentId, experimentId: input.experimentId,
       presetId: snapshot.source.preset_id, profilePatch: snapshot.source.patch, profile: snapshot.source.profile ?? 'web',
       environmentKeys: Object.keys(environment), sourceDigest: snapshot.candidateSha256,
@@ -102,10 +112,14 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     writeFileSync(join(staging, 'config/seed/environment.llm-api-key'), JSON.stringify(environment, null, 2) + '\n', { mode: 0o600 })
     hooks.onProgress?.({ stage: 'runtime', message: '正在装配独立 DSH 运行入口' })
     await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: resourceManifest.image.tag!, imageId: resourceManifest.image.id,
-      imageFingerprint: resourceManifest.image.fingerprint,
+      imageFingerprint: resourceManifest.image.fingerprint, runtimeEnvironment,
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
       profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
       profilePatch: snapshot.source.patch })
+    const hostResources = join(input.programRoot, '.local/docker-resources', input.arch)
+    verifyDockerResourceFiles(hostResources, input.arch)
+    await copy(hostResources, join(staging, 'host-resources'), hooks)
+    await copy(join(input.programRoot, 'platform/deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
     hooks.onProgress?.({ stage: 'image', message: '正在归档标准运行镜像' })
     await copy(imagePath, join(staging, 'images/dsh-runtime.tar'), hooks)
     const manifest: AgentPackageManifest = {
@@ -123,11 +137,13 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     hooks.onProgress?.({ stage: 'archive', message: '正在生成安装包' })
     writeFileSync(partial, '', { mode: 0o600 })
     chmodSync(partial, 0o600)
-    await agentCommand('tar', ['-C', staging, '-czf', partial, '.'], { signal: hooks.signal })
+    if (!process.env.HEP_PYTHON) throw new Error('ZIP 打包需要先通过统一环境入口选择 HEP_PYTHON')
+    await agentCommand(process.env.HEP_PYTHON, zipArguments('create', staging, partial), { signal: hooks.signal })
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     renameSync(partial, archive)
-    writeFileSync(archive + '.sha256', `${sha256}  ${name}.tar.gz\n`, { mode: 0o600 })
+    writeZipInstaller(out)
+    writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     writeExportRecord(input.assetRoot, name, { manifest, sourceFiles: snapshot.files, omitted: snapshot.omitted, knowledge, dependencies: runtimeDependencies(normalized, snapshot) }, input.evidenceDir)
     result = { archive, size: statSync(archive).size, sha256, manifest }
   } finally {

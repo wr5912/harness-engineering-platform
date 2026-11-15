@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
-import { copyTree, run, tarCreate, tarExtract } from '../fsutil.mts'
+import { collectEntries, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
+import { dockerResourceVersions } from '../docker-resources.mts'
+import { copyTree, run, tarCreate, zipCreate, zipExtract } from '../fsutil.mts'
 import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from '../paths.mts'
 import { ensureDshScopeLink } from '../runtime.mts'
 import { assertRealWorkspace, inspectDataRoot } from '../data.mts'
@@ -229,9 +230,9 @@ test('敏感安装包归档仅允许打包用户读取，覆盖旧归档也保�
     const source = join(root, 'source')
     mkdirSync(source)
     writeFileSync(join(source, 'credential'), 'secret')
-    const archive = join(root, 'bundle.tar.gz')
+    const archive = join(root, 'bundle.zip')
     writeFileSync(archive, '', { mode: 0o644 })
-    tarCreate(source, archive)
+    zipCreate(source, archive)
     assert.equal(statSync(archive).mode & 0o777, 0o600)
   } finally { close() }
 })
@@ -359,6 +360,13 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
       git('add', '.'); git('commit', '-m', 'fixture')
     }
     const patch = '.local/platform-home/profiles/harness-platform/cordis.patch.yml'
+    const hostResources = join(program, '.local/docker-resources/amd64')
+    write(join(assets, 'standard-node/node_modules/zod/package.json'), '{"name":"zod","version":"4.6.5"}')
+    write(join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`), 'fixture')
+    write(join(hostResources, 'docker-compose'), 'fixture')
+    const hostFiles = collectEntries(hostResources)
+    write(join(hostResources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch: 'amd64', version: dockerResourceVersions.docker, composeVersion: dockerResourceVersions.compose, files: hostFiles, sources: { docker: {}, compose: {} } }))
+    writeChecksums(hostResources, hostFiles)
     write(join(data, patch), '- id: llm-pi-ai\n  config: {}\n')
     write(join(data, '.local/platform-home/sessions/private'), 'session-state')
     write(join(data, '.local/credentials/models.llm-api-key'), '{}')
@@ -382,7 +390,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     mkdirSync(join(platformLink, '..'), { recursive: true }); symlinkSync(program, platformLink)
     const result = pack(options)
     const unpacked = join(root, 'unpacked')
-    tarExtract(result.archive, unpacked)
+    zipExtract(result.archive, unpacked)
     assert.equal(readFileSync(join(unpacked, 'data', patch), 'utf8'), readFileSync(join(data, patch), 'utf8'))
     assert.equal(existsSync(join(unpacked, 'data/.local/platform-home/sessions')), true)
     assert.equal(existsSync(join(unpacked, 'data/.local/credentials/models.llm-api-key')), true)
@@ -394,7 +402,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     write(join(data, 'agents/new-agent.txt'), 'uncommitted-agent')
     const current = pack({ ...options, out: join(root, 'working-tree-out'), includeWorkingTree: true })
     const currentRoot = join(root, 'working-tree-unpacked')
-    tarExtract(current.archive, currentRoot)
+    zipExtract(current.archive, currentRoot)
     assert.equal(readFileSync(join(currentRoot, 'program/platform/deploy/install.sh'), 'utf8'), '# current installer\n')
     assert.equal(readFileSync(join(currentRoot, 'data/agents/new-agent.txt'), 'utf8'), 'uncommitted-agent')
     assert.equal(JSON.parse(readFileSync(join(currentRoot, 'data/workspace.json'), 'utf8')).id, 'current-workspace')
@@ -472,6 +480,7 @@ test('strict-paths安装接受仍位于旧HOME中的完整目标路径，保留�
 test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存与进程文件重新生成', () => {
   const { root, close } = workspace()
   const previous = process.env.HARNESS_MANAGER_DSH_HOME
+  const previousAssetRoot = process.env.HARNESS_ASSET_ROOT
   try {
     const source = join(root, 'source'), target = join(root, 'target'), home = join(root, 'manager')
     const write = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, value) }
@@ -480,11 +489,12 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
     write(join(home, 'profiles/harness-platform/node_modules/obsolete'), 'regenerate')
     process.env.HARNESS_MANAGER_DSH_HOME = home
+    process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
     for (const path of ['config/mcp-manager.json', '.local/agent-access/state.json', '.local/credentials/models.llm-api-key', 'mcp/.local/runs/one.json']) assert.equal(readFileSync(join(target, path), 'utf8'), path)
     for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) assert.equal(readFileSync(join(target, '.local/platform-home', path), 'utf8'), path)
     for (const path of ['.local/build-cache', 'mcp/.local/cache', '.local/platform-service', '.local/platform-home/profiles/harness-platform/node_modules']) assert.equal(existsSync(join(target, path)), false)
-    write(join(source, '.local/artifacts/agent-deployments/export.tar.gz'), 'installation archive')
+    write(join(source, '.local/artifacts/agent-deployments/export.zip'), 'installation archive')
     write(join(source, '.local/asset-dependencies/old/node_modules/cache'), 'dependency cache')
     copyDataState(source, target, false, ['.local/artifacts/agent-deployments', '.local/asset-dependencies'])
     assert.equal(existsSync(join(target, '.local/artifacts/agent-deployments')), false)
@@ -492,9 +502,10 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     assert.equal(readFileSync(join(target, 'mcp/.local/runs/one.json'), 'utf8'), 'mcp/.local/runs/one.json')
     // 更新保留现场状态时，不套用打包的介质排除项。
     copyDataState(source, target, false)
-    assert.equal(readFileSync(join(target, '.local/artifacts/agent-deployments/export.tar.gz'), 'utf8'), 'installation archive')
+    assert.equal(readFileSync(join(target, '.local/artifacts/agent-deployments/export.zip'), 'utf8'), 'installation archive')
   } finally {
     if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous
+    if (previousAssetRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousAssetRoot
     close()
   }
 })

@@ -9,7 +9,8 @@ try {
   const result = await collectKnowledge(input)
   writeFileSync(resultPath, JSON.stringify(result) + '\n')
   if (result.missing.some(item => item.required)) {
-    console.error(`离线知识缺少 ${result.missing.filter(item => item.required).length} 项必需材料；请查看导出预览或生成索引补齐后重试`)
+    const required = result.missing.filter(item => item.required)
+    console.error(`离线知识缺少 ${required.length} 项必需材料：\n${required.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
     process.exitCode = 1
   }
 } catch {

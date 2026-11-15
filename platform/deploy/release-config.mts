@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { expectedImage, inspectImageArchive, verifyImageInfo } from './image.mts'
 import { sha256File } from './manifest.mts'
@@ -19,17 +19,37 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     return resolve(roots[match[1]], match[2])
   }
   const references = Object.entries(selected.references ?? {}).map(([name, ref]) => ({ name, ref, sha256: sha256File(locate(ref as string)) }))
-  const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive) }
+  const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive), ...(selected.platform.python ? { python: selected.platform.python as string } : {}) }
   const agent = { resourcesDir: locate(selected.agent.resourcesDir), mode: selected.agent.mode ?? 'online' }
   if (!['online', 'offline'].includes(agent.mode)) throw Error('独立包模式须为 online 或 offline')
   const expected = expectedImage(programRoot, selected.arch)
-  const image = inspectImageArchive(platform.imageArchive, expected.tag)
-  const problems = verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint })
-  if (problems.length) throw Error(problems.join('；'))
+  // 计划可在资源准备前读取；镜像身份由准备和打包入口核对。
+  let id: string | undefined
+  if (existsSync(platform.imageArchive)) {
+    try {
+      const image = inspectImageArchive(platform.imageArchive, expected.tag)
+      if (!verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }).length) id = image.id
+    } catch { /* 旧资源由一键准备替换，不能阻断打包入口。 */ }
+  }
   return {
     environment, arch: selected.arch, platform, agent,
-    image: { ...expected, id: image.id, arch: selected.arch },
+    image: { ...expected, ...(id ? { id } : {}), arch: selected.arch },
     runtime: { ref: 'program:runtime/adapters/dsh-container/source.lock.json', sha256: sha256File(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')) },
     config: { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references },
   }
+}
+
+
+/** 公开运行参数只读取当前数据根的持久部署配置。 */
+export function deploymentRuntimeEnvironment(dataRoot: string): Record<string, string> {
+  const path = join(dataRoot, 'config/deployment.yaml')
+  if (!existsSync(path)) return {}
+  const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
+  const config = yaml.load(readFileSync(path, 'utf8'))
+  if (config !== undefined && config !== null && (typeof config !== 'object' || Array.isArray(config))) throw new Error(`部署配置须为映射：${path}`)
+  const value = config?.runtimeEnvironment === undefined ? {} : config.runtimeEnvironment
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.entries(value).some(([key, entry]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof entry !== 'string' || entry.includes('\0'))) {
+    throw new Error(`runtimeEnvironment 必须是环境变量名到字符串的映射：${path}`)
+  }
+  return value
 }

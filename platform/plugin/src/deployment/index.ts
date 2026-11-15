@@ -1,18 +1,19 @@
 import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
-import { programRoot, workspaceLocalPath } from '../workspace.ts'
+import { programRoot, workspaceIdentity, workspaceLocalPath } from '../workspace.ts'
 
 type State = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 type Job = { id: string, agent_id: string, experiment_id: string, arch: string, mode: string, state: State, created_at: string, updated_at: string, progress?: unknown, error?: string, size?: number, sha256?: string, archive?: string, request_sha256?: string }
 const selection = z.object({ agent_id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), experiment_id: z.string().regex(/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s]+)?$/), arch: z.enum(['amd64', 'arm64']).default(process.arch === 'arm64' ? 'arm64' : 'amd64'), mode: z.enum(['online', 'offline']).default('online'), expected_candidate_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), request_id: z.string().uuid().optional(), knowledge_sources: z.array(z.object({ url: z.url(), path: z.string().min(1) }).strict()).max(100).optional() }).strict()
 const identity = z.object({ job_id: z.string().uuid() }).strict()
+const listing = z.object({ limit: z.number().int().min(1).max(100).default(50) }).strict()
 export interface DeploymentServices {
   seed(input: { agent_id: string; experiment_id: string }, signal: AbortSignal): Promise<{ seed: Record<string, any>; notices?: string[] }>
   notify?(): void
@@ -71,7 +72,7 @@ export function createDeployments(assetRoot: string, services: DeploymentService
     const program = programRoot()
     return { programRoot: program, assetRoot, agentId: value.agent_id, experimentId: value.experiment_id, arch: value.arch, mode: value.mode, expectedCandidateSha256: value.expected_candidate_sha256, knowledgeSources: value.knowledge_sources, out, seed }
   }
-  const publicJob = (job: Job) => ({ ...job, archive: undefined, ...(job.state === 'completed' ? { download: `api/harness-platform/agent-deployments/download?job_id=${job.id}` } : {}) })
+  const publicJob = (job: Job) => ({ ...job, archive: undefined, ...(job.state === 'completed' ? { filename: job.archive ? basename(job.archive) : undefined, download: `api/harness-platform/agent-deployments/download?job_id=${job.id}` } : {}) })
   const requestDigest = (selected: z.infer<typeof selection>) => createHash('sha256').update(JSON.stringify({ ...selected, request_id: undefined })).digest('hex')
   async function acceptExport(selected: z.infer<typeof selection>, id: string, signal: AbortSignal) {
     const requestHash = requestDigest(selected)
@@ -104,6 +105,18 @@ export function createDeployments(assetRoot: string, services: DeploymentService
   }
   const handler: ConnectionRpcHandler = async (action, payload, signal) => {
     try {
+      if (action === 'list') {
+        const { limit } = listing.parse(payload ?? {})
+        const entries = await readdir(root, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error })
+        const jobs: ReturnType<typeof publicJob>[] = [], warnings: Array<{ job_id: string; message: string }> = []
+        for (const entry of entries) {
+          if (!entry.isDirectory() || !z.uuid().safeParse(entry.name).success) continue
+          try { jobs.push(publicJob(await load(entry.name))) }
+          catch { warnings.push({ job_id: entry.name, message: '该导出任务的状态无法读取，请核对其 state.json 文件。' }) }
+        }
+        jobs.sort((left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? ''))
+        return { ok: true, value: { workspace_id: workspaceIdentity(assetRoot).id, jobs: jobs.slice(0, limit), warnings } }
+      }
       if (action === 'status' || action === 'cancel') {
         const { job_id } = identity.parse(payload)
         if (action === 'cancel') active.get(job_id)?.controller.abort()
@@ -139,7 +152,7 @@ export function createDeployments(assetRoot: string, services: DeploymentService
       if (job.state !== 'completed' || !job.archive) throw new Error('安装包尚未完整生成，请核对导出状态')
       if (!job.archive.startsWith(join(root, job_id) + '/') || !existsSync(job.archive)) throw new Error('安装包文件不可用，请重新导出')
       const info = await stat(job.archive)
-      return new Response(Readable.toWeb(createReadStream(job.archive)) as ReadableStream, { headers: { 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${basename(job.archive).replace(/[^a-zA-Z0-9._-]/g, '_')}"`, 'content-length': String(info.size), 'cache-control': 'no-store' } })
+      return new Response(Readable.toWeb(createReadStream(job.archive)) as ReadableStream, { headers: { 'content-type': job.archive.endsWith('.zip') ? 'application/zip' : 'application/octet-stream', 'content-disposition': `attachment; filename="${basename(job.archive).replace(/[^a-zA-Z0-9._-]/g, '_')}"`, 'content-length': String(info.size), 'cache-control': 'no-store' } })
     } catch (error) { return Response.json({ error: error instanceof Error ? error.message : '安装包下载失败' }, { status: 409, headers: { 'cache-control': 'no-store' } }) }
   }
   return { handler, download, async dispose() { for (const { controller } of active.values()) controller.abort(); await Promise.allSettled([...pending]); } }

@@ -10,6 +10,8 @@ export interface ImageInfo {
   os?: string
   labels?: Record<string, string>
   repoTags?: string[]
+  size?: number
+  created?: string
 }
 
 export function dockerAvailable(): boolean {
@@ -25,6 +27,8 @@ export function inspectImage(target: string): ImageInfo {
   const output = run('docker', ['image', 'inspect', target])
   const values = JSON.parse(output) as Array<{
     Id: string
+    Size?: number
+    Created?: string
     Architecture?: string
     Os?: string
     Config?: { Labels?: Record<string, string> }
@@ -34,6 +38,8 @@ export function inspectImage(target: string): ImageInfo {
   const value = values[0]
   return {
     id: value.Id,
+    size: value.Size,
+    created: value.Created,
     arch: value.Architecture,
     os: value.Os,
     labels: value.Config?.Labels ?? {},

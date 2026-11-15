@@ -5,7 +5,7 @@ import { LoadingIndicator } from '../components/loading-indicator.tsx'
 type Target = { agent_id: string; experiment_id: string; label: string }
 type Result = { ok: true; value: any } | { ok: false; error: { message: string } }
 const stateLabels: Record<string, string> = { submitting: '正在确认导出请求', running: '正在生成安装包', completed: '安装包已生成', failed: '安装包生成失败', cancelled: '导出已取消', interrupted: '导出已中断' }
-export function DeploymentDialog({ rpc, active, target, onClose }: Pick<PlatformPageProps, 'rpc'> & { active: boolean; target: Target; onClose(): void }) {
+export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<PlatformPageProps, 'rpc'> & { active: boolean; target: Target; jobId?: string; onClose(): void }) {
   const dialog = useRef<HTMLDialogElement>(null), generation = useRef(0)
   const [arch, setArch] = useState('auto'), [mode, setMode] = useState('online')
   const [preview, setPreview] = useState<any>(null), [job, setJob] = useState<any>(null)
@@ -26,10 +26,11 @@ export function DeploymentDialog({ rpc, active, target, onClose }: Pick<Platform
     const token = generation.current
     let saved: string | null = null
     try { saved = sessionStorage.getItem(storageKey) } catch {}
-    if (saved) {
+    if (saved || jobId) {
       let record: any
-      try { record = JSON.parse(saved) } catch { record = { id: saved } }
-      if (typeof record.id === 'string') {
+      try { record = JSON.parse(saved || 'null') } catch { record = { id: saved } }
+      if (jobId) record = { id: jobId }
+      if (typeof record?.id === 'string') {
         setSubmission(record.input ?? null)
         setJob({ id: record.id, state: 'submitting', agent_id: target.agent_id, experiment_id: target.experiment_id })
         void call('status', { job_id: record.id }).then(value => { if (generation.current === token && value.agent_id === target.agent_id && value.experiment_id === target.experiment_id) { setJob(value); setArch(value.arch); setMode(value.mode) } })
@@ -37,7 +38,7 @@ export function DeploymentDialog({ rpc, active, target, onClose }: Pick<Platform
       }
     }
     return () => { generation.current++ }
-  }, [active, target.agent_id, target.experiment_id])
+  }, [active, target.agent_id, target.experiment_id, jobId])
   useEffect(() => {
     if (!active || !['running', 'submitting'].includes(job?.state)) return
     const token = generation.current
@@ -119,7 +120,7 @@ export function DeploymentDialog({ rpc, active, target, onClose }: Pick<Platform
           {ready && <p role="status">可以生成安装包。包内包含连接凭据，请妥善保管。</p>}
         </section>}
       </> : <section aria-label="导出任务状态"><h3>{stateLabels[job.state] ?? '导出状态待核对'}</h3>
-        {['running', 'submitting'].includes(job.state) && <><LoadingIndicator label="生成安装包" /><p role="status">{typeof job.progress === 'string' ? job.progress : job.progress?.message ?? '正在收集资产、运行依赖和镜像。关闭窗口后任务继续执行。'}</p></>}
+        {['running', 'submitting'].includes(job.state) && <><LoadingIndicator label="生成安装包" /><p role="status">{typeof job.progress === 'string' ? job.progress : job.progress?.message ?? '正在收集资产、运行依赖和镜像。'}</p><progress aria-label="安装包生成进度"/><p className="agent-muted">可收起窗口继续使用平台；任务完成后在顶部通知中下载。</p></>}
         {job.error && <p role="alert">{job.error}</p>}
         {job.state === 'completed' && <><p>安装包大小：{bytes(job.size ?? 0)}。解包后运行 ./standalone_agent_launcher install。目标机需预装 Docker 和 Compose；使用 ./standalone_agent_launcher help 查看启停维护方法，config/README.md 查看配置说明。</p><p className="agent-muted">包内包含连接凭据，请妥善保管。业务效果仍需在目标环境核验。</p><a className="agent-primary agent-deployment-download" href={new URL(job.download ?? `api/harness-platform/agent-deployments/download?job_id=${job.id}`, window.location.href).href}>下载安装包</a></>}
       </section>}
@@ -130,7 +131,7 @@ export function DeploymentDialog({ rpc, active, target, onClose }: Pick<Platform
       {job?.state === 'running' && <button type="button" disabled={cancelling} onClick={() => void cancel()}>{cancelling ? '正在取消…' : '取消导出'}</button>}
       {job?.state === 'submitting' && submission && <button type="button" disabled={busy} onClick={() => void submit(submission)}>重新确认本次导出</button>}
       {job && !['running', 'submitting'].includes(job.state) && <button type="button" onClick={() => { setJob(null); setPreview(null); setError(''); setCancelling(false); setSubmission(null); try { sessionStorage.removeItem(storageKey) } catch {} }}>重新检查</button>}
-      <button type="button" onClick={onClose}>关闭</button>
+      <button type="button" onClick={onClose}>{['running', 'submitting'].includes(job?.state) ? '收起进度' : '关闭'}</button>
     </div>
   </dialog>
 }

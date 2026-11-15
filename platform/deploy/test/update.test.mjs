@@ -449,7 +449,8 @@ test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码�
   mkdirSync(service, { recursive: true })
   writeFileSync(script, `import {createServer} from 'node:http'; createServer((_q,r)=>{r.end(JSON.stringify({cwd:process.cwd(),home:process.env.HOME,dshHome:process.env.DSH_HOME,args:process.argv.slice(2)}))}).listen(Number(process.env.UPDATE_TEST_PORT),'127.0.0.1')`)
   const patch = join(f.options.dataRoot, '.local/platform-home/profiles/harness-platform/harness-platform.patch.yml')
-  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HOME: join(f.programRoot, 'original-home'), DSH_HOME: join(f.options.dataRoot, '.local/platform-home'), UPDATE_TEST_PORT: String(port) }
+  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: f.programRoot, HARNESS_ASSET_ROOT: f.options.dataRoot, HARNESS_MANAGER_DSH_HOME: join(f.options.dataRoot, '.local/platform-home'), HOME: join(f.programRoot, 'original-home'), DSH_HOME: join(f.options.dataRoot, '.local/platform-home'), UPDATE_TEST_PORT: String(port) }
+  mkdirSync(environment.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   const state = { pid: 123, birth: 'previous-process', programRoot: f.programRoot, dataRoot: f.options.dataRoot, host: '127.0.0.1', port, url: `http://127.0.0.1:${port}/hep/`, log: join(service, 'platform.log'), phase: 'running', detached: true }
   const command = [process.execPath, script, '--profile', 'harness-platform', '--patch', patch]
   const restored = await restoreManagedProcess(state, command, environment)

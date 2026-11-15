@@ -29,6 +29,7 @@ import { LOGIN_THEME_DRAFT, ThemeIcon } from './theme-toggle.tsx'
 import { BrandingSettingsRow, useBranding, type BrandingForm } from './branding.tsx'
 import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from './branding-defaults.ts'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
+import { DeploymentNotifications } from './deployment/notifications.tsx'
 
 export const name = 'harness-platform-client'
 export const inject = ['connection', 'remote', 'remote.fileReferences', 'slots', 'layout', 'workspaces', 'uiWorkspace', 'uiSession', 'sessions', 'conversation', 'sidebarRight', 'theme', 'configForms']
@@ -340,6 +341,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
     <header className="harness-topbar"><a className="harness-brand" href={navigationHash({ page: 'home' })} aria-label={`返回 ${branding.name}首页`} onClick={event => { event.preventDefault(); navigate('home') }}><PlatformLogo size={38}/><span><strong title={branding.name}>{branding.name}</strong>{branding.subtitle && <small title={branding.subtitle}>{branding.subtitle}</small>}</span></a>
       {navigation}
       <span className="harness-current-module" aria-label={`当前模块：${pages.find(item => item.id === page)?.label}`}>{pages.find(item => item.id === page)?.label}</span>
+      <DeploymentNotifications rpc={rpc} updates={updates} agentName={id => agentLabel(id, identityRows)}/>
       <button type="button" className="harness-theme-toggle" aria-label={themeScheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'} title={themeScheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'} onClick={() => theme.setScheme(themeScheme === 'dark' ? 'light' : 'dark')}><ThemeIcon scheme={themeScheme}/></button>
       {page !== 'home' && <button ref={toggleAssistant} type="button" className="harness-assistant-toggle" aria-expanded={visible} aria-label={visible ? '收起 AI 助手' : `打开 AI 助手${statusLabel === 'AI 助手' ? '' : `，${statusLabel}`}`} title={statusLabel === 'AI 助手' ? '平台 AI 助手' : `AI 助手 · ${statusLabel}`} data-status={waiting || status?.pendingInteraction ? 'waiting' : status?.running ? 'running' : unread || status?.completionUnread ? 'unread' : undefined} onClick={toggleAssistantOpen}><AssistantIcon/></button>}
       <div ref={accountMenu} className="harness-account" title={account.error ?? account.username ?? undefined} onKeyDown={event => { if (event.key === 'Escape') { setAccountMenuOpen(false); accountMenu.current?.querySelector<HTMLButtonElement>('.harness-account-toggle')?.focus() } }}>

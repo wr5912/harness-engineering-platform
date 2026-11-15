@@ -2,9 +2,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { assertNoBundledGlibc, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, tarCreate, tarList } from './fsutil.mts'
+import { assertNoBundledGlibc, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
+import { verifyDockerResourceFiles } from './docker-resources.mts'
 import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImageInfo } from './image.mts'
 import { assertRealWorkspace, copyDataDependencies } from './data.mts'
 import { snapshotRepository } from './repository.mts'
@@ -205,7 +206,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   mkdirSync(offline, { recursive: true })
   const runtime: Record<string, RuntimeEntry> = {}
   console.error('pack: 正在收集目标架构离线资源')
-  for (const name of ['node', 'pnpm', 'python', 'dsh', 'docker']) {
+  for (const name of ['node', 'pnpm', 'python', 'dsh', 'standard-node']) {
     const source = options.assetsDir ? join(options.assetsDir, name) : undefined
     if (source && existsSync(source)) {
       if (name === 'python') {
@@ -239,6 +240,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
 
   let dataRepository: ReturnType<typeof snapshotRepository> | undefined
   for (const name of ['python', 'dsh']) if (!existsSync(join(offline, name))) throw new Error(`安装包缺少离线 ${name} 资源`)
+  if (!existsSync(join(offline, 'standard-node/node_modules'))) throw new Error('安装包缺少标准 Runtime 的 Node 依赖与类型，请通过统一打包入口重新准备')
   console.error('pack: 正在生成程序和数据仓库快照')
   copyProgram(programRoot, staging, options.assetsDir, options.includeWorkingTree)
   copyTree(join(staging, 'program/platform/deploy/install.sh'), join(staging, 'install.sh'))
@@ -251,6 +253,9 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   }
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
+  const hostResources = join(programRoot, '.local/docker-resources', options.arch)
+  verifyDockerResourceFiles(hostResources, options.arch)
+  copyTree(hostResources, join(staging, 'host-resources'))
   const packageWarnings = releaseWarnings(programRoot, commit, dirty, dataRepository, workspace)
   console.error('pack: 正在计算文件清单与摘要；大量依赖文件可能耗时较长')
   const files = collectEntries(staging)
@@ -283,9 +288,10 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     sensitivePaths: options.includeData ? ['data/.local', 'data/mcp/.local', ...(workspace ? ['workspace/platform-manager-dsh-home'] : [])] : undefined,
   }
   writeManifest(join(staging, 'manifest.json'), manifest)
-  const archive = join(out, `${packageName}.tar.gz`)
+  const archive = join(out, `${packageName}.zip`)
   console.error('pack: 正在压缩安装包')
-  tarCreate(staging, archive)
+  zipCreate(staging, archive)
+  writeZipInstaller(out)
   console.error('pack: 正在计算安装包校验和')
   const checksum = `${sha256File(archive)}  ${basename(archive)}\n`
   writeFileSync(`${archive}.sha256`, checksum, { mode: 0o644 })

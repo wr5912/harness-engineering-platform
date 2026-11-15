@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { collectKnowledge, inspectKnowledge } from '../knowledge/index.mts'
 import { collectPlatformKnowledge, managementKnowledgeRoots } from '../knowledge/platform.mts'
@@ -31,7 +33,7 @@ async function server(t) {
       '/slow.md': ['text/plain', '不应完成'],
     }
     const entry = entries[req.url]
-    if (!entry) { res.writeHead(404); res.end('secret=not-for-log'); return }
+    if (!entry) { res.writeHead(req.url === '/forbidden.md' ? 403 : 404, { 'content-type': 'text/plain' }); res.end('secret=not-for-log'); return }
     res.writeHead(200, { 'content-type': entry[0] }); res.end(entry[1])
   })
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
@@ -86,20 +88,39 @@ test('知识缓存按原URL与原件摘要复用；损坏缓存不能伪造成�
   writeFileSync(join(f.outDir, again.sources[0].path), '被修改')
   const damaged = await collectKnowledge({ ...f, mode: 'offline', fetcher: async () => { throw new Error('secret=hidden') } })
   assert.equal(damaged.sources.length, 0)
-  assert.equal(damaged.missing.length, 1)
+  assert.equal(damaged.missing.length, 0)
+  assert.ok(damaged.warnings.some(item => item.code === 'unavailable_reference'))
   assert.doesNotMatch(JSON.stringify(damaged), /secret=hidden/)
 })
 
 test('错误状态、错误类型和截断均记为必需资料缺失，凭据URL不进入结果', async t => {
   const f = fixture(t), s = await server(t)
   f.write('SKILL.md', `[资料](${s.base}/missing.md)\n[资料](${s.base}/bad.md)\n[资料](https://example.test/docs/guide?token=do-not-copy)\n[丢失](reference/no.md)`)
-  const result = await collectKnowledge({ ...f, mode: 'offline', fetcher: s.fetcher })
+  const requiredUrls = [s.base + '/missing.md', s.base + '/bad.md', 'https://example.test/docs/guide?token=do-not-copy']
+  const result = await collectKnowledge({ ...f, requiredUrls, mode: 'offline', fetcher: s.fetcher })
   assert.equal(result.sources.length, 0)
   assert.equal(result.missing.filter(item => item.required).length, 4)
   assert.ok(result.missing.some(item => item.code === 'credential_url'))
   assert.doesNotMatch(JSON.stringify(result), /do-not-copy|not-for-log/)
-  const truncated = await collectKnowledge({ ...f, mode: 'offline', fetcher: async url => ({ url, statusCode: 200, contentType: 'text/plain', bytes: Buffer.from('局部内容'), truncated: true }) })
+  const truncated = await collectKnowledge({ ...f, requiredUrls, mode: 'offline', fetcher: async url => ({ url, statusCode: 200, contentType: 'text/plain', bytes: Buffer.from('局部内容'), truncated: true }) })
   assert.equal(truncated.sources.length, 0)
+})
+
+test('普通资料引用遇到403仅提醒，显式运行必需资料缺失保留URL并阻断', async t => {
+  const f = fixture(t), s = await server(t), url = s.base + '/forbidden.md'
+  f.write('AGENTS.md', `[来源标准目录](${url})\n`)
+  assert.equal(inspectKnowledge({ ...f, mode: 'offline' }).references[0].required, false)
+  const optional = await collectKnowledge({ ...f, mode: 'offline', fetcher: s.fetcher })
+  assert.equal(optional.missing.length, 0)
+  assert.ok(optional.warnings.some(item => item.url === url && item.message.includes('403') && !item.required))
+  const required = await collectKnowledge({ ...f, requiredUrls: [url], mode: 'offline', fetcher: s.fetcher })
+  assert.ok(required.missing.some(item => item.url === url && item.message.includes('403') && item.required))
+  const input = join(f.root, 'input.json'), output = join(f.root, 'output.json')
+  writeFileSync(input, JSON.stringify({ roots: f.roots, outDir: f.outDir, requiredUrls: [url], mode: 'offline' }))
+  const command = await new Promise(resolve => execFile(process.execPath, [fileURLToPath(new URL('../knowledge/cli.mts', import.meta.url)), input, output], (error, stdout, stderr) => resolve({ error, stderr })))
+  assert.equal(command.error?.code, 1)
+  assert.ok(command.stderr.includes(url))
+  assert.match(command.stderr, /403/)
 })
 
 test('取消下载立即终止，不发布完整索引；离线provider不回退网络且校验摘要', async t => {
@@ -186,7 +207,21 @@ test('两仓 main 文档引用使用本包冻结快照，包括尚未提交的�
   assert.equal(readFileSync(join(f.root, 'data/knowledge/offline', index.sources[2].path), 'utf8'), 'raise RuntimeError("只读归档，不应执行")\n')
 })
 
-test('完整平台复用资源目录中按摘要核对的知识；缓存正文不扩充依赖，损坏仍拒绝出包', async t => {
+test('五仓安装包从冻结的独立管理 HOME 收集知识，不读取调用者 HOME', t => {
+  const f = fixture(t)
+  const url = 'https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/current.md'
+  f.write('workspace/platform-manager-dsh-home/AGENTS.md', `[当前资料](${url})`)
+  f.write('workspace/platform-manager-dsh-home/docs/current.md', '# 本次五仓快照\n')
+  f.write('data/.local/platform-home/AGENTS.md', '[未选旧资料](https://example.invalid/old.md)')
+  const metadata = collectPlatformKnowledge(f.root)
+  const index = JSON.parse(readFileSync(join(f.root, metadata.path), 'utf8'))
+  assert.equal(index.missing.length, 0)
+  assert.equal(index.sources.length, 1)
+  assert.equal(index.sources[0].url, url)
+  assert.equal(readFileSync(join(f.root, 'data/knowledge/offline', index.sources[0].path), 'utf8'), '# 本次五仓快照\n')
+})
+
+test('完整平台复用资源目录中按摘要核对的知识；损坏的背景资料缓存只提醒', async t => {
   const f = fixture(t), s = await server(t), data = join(f.root, 'data'), cache = join(f.root, 'prepared/knowledge')
   f.write('data/.local/platform-home/AGENTS.md', `[参考](${s.base}/guide.md)`)
   const prepared = await collectKnowledge({ roots: [{ root: join(data, '.local/platform-home'), label: 'management' }], mode: 'offline', outDir: cache, fetcher: s.fetcher })
@@ -200,10 +235,11 @@ test('完整平台复用资源目录中按摘要核对的知识；缓存正文�
   assert.equal(s.requests.length, before, '已核验的缓存不重新联网')
   writeFileSync(join(cache, prepared.sources[0].path), '损坏的缓存')
   rmSync(join(data, 'knowledge'), { recursive: true, force: true })
-  assert.throws(() => collectPlatformKnowledge(f.root, cache), /离线知识缺少/)
+  assert.ok(collectPlatformKnowledge(f.root, cache))
   const rejected = JSON.parse(readFileSync(join(data, 'knowledge/offline/index.json'), 'utf8'))
   assert.equal(rejected.sources.length, 0)
-  assert.ok(rejected.missing.some(item => item.required))
+  assert.equal(rejected.missing.length, 0)
+  assert.ok(rejected.warnings.some(item => item.code === 'unavailable_reference'))
   assert.equal(existsSync(join(f.root, '.knowledge-input.json')), false)
   assert.equal(existsSync(join(f.root, '.knowledge-result.json')), false)
 })

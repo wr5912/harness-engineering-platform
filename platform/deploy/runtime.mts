@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { assertNoBundledGlibc, copyTree, run } from './fsutil.mts'
+import { managerHome } from '../manager-home.mts'
 
 export interface InstalledRuntime {
   node: string
@@ -95,6 +95,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     if (existsSync(candidate)) dsh = candidate
   }
   if (!dsh) throw new Error('安装包缺少已构建的 DSH CLI')
+  if (existsSync(join(offline, 'standard-node'))) copyTree(join(offline, 'standard-node'), join(runtime, 'standard-node'))
 
   let python = ''
   const portable = join(offline, 'python')
@@ -122,10 +123,12 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     ...process.env,
     HARNESS_PROGRAM_ROOT: prefix,
     HARNESS_ASSET_ROOT: dataRoot,
+    HARNESS_MANAGER_DSH_HOME: managerHome(dataRoot, { ...process.env, HARNESS_MANAGER_DSH_HOME: undefined }),
     HARNESS_PYTHON: python,
     HEP_NODE: node,
     HARNESS_NODE: node,
     HEP_PYTHON: python,
+    HEP_LFX_PYTHON: python,
     HEP_PNPM: pnpm,
     HEP_ENV_ACTIVE: '1',
     HEP_ENV_VERSION: '1',
@@ -143,8 +146,10 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'export HEP_ROOT',
     `export HARNESS_PROGRAM_ROOT=\${HEP_ROOT:-${shellQuote(prefix)}}`,
     `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${shellQuote(dataRoot)}}`,
+    `export HARNESS_MANAGER_DSH_HOME=${shellQuote(env.HARNESS_MANAGER_DSH_HOME!)}`,
     'export HARNESS_PYTHON="$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3"',
     'export HEP_PYTHON="$HARNESS_PYTHON"',
+    'export HEP_LFX_PYTHON="$HARNESS_PYTHON"',
     'export HEP_NODE="$HARNESS_PROGRAM_ROOT/runtime/node/bin/node"',
     'export HARNESS_NODE="$HEP_NODE"',
     'export HEP_PNPM="$HARNESS_PROGRAM_ROOT/runtime/pnpm/bin/pnpm"',
@@ -165,18 +170,8 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     try {
       run(python, ['-c', 'from importlib.metadata import version; assert version("lfx") == "1.13.1"; import hep_lfx'], { cwd: lfxDirectory, env })
     } catch {
-      throw new Error('平台离线 Python 资源缺少锁定的 LFX 1.13.1 依赖；请将 requirements.txt 对应的目标架构依赖放入 python/site 后重新打包')
+      throw new Error('平台离线 Python 资源缺少锁定的 LFX 1.13.1 依赖；请使用统一打包入口重新准备运行资源')
     }
-    const digest = createHash('sha256').update(readFileSync(requirements)).digest('hex')
-    const directory = join(prefix, '.local/lfx', digest)
-    mkdirSync(join(directory, 'bin'), { recursive: true })
-    writeFileSync(join(directory, 'bin/python'), `#!/bin/sh
-BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-HEP_ROOT=$(CDPATH= cd -- "$BASE/../../../.." && pwd)
-. "$HEP_ROOT/bin/hep-env.sh"
-exec "$HEP_PYTHON" "$@"
-`, { mode: 0o755 })
-    writeFileSync(join(directory, '.ready'), digest)
   }
 
   const dshPath = join(bin, 'dsh')

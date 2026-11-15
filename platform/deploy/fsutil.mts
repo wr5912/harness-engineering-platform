@@ -103,6 +103,122 @@ export function tarExtract(archive: string, directory: string): void {
   run('tar', ['-xzf', archive, '-C', directory, '--no-same-owner'], { timeout: 0 })
 }
 
+// 使用既有 Python 标准库流式处理 ZIP64，保留原生 Harness 和运行依赖中的 Unix 权限与链接。
+const ZIP_SCRIPT = String.raw`
+import os, shutil, stat, sys, time, zipfile
+operation, source, destination = sys.argv[1:]
+if operation == "create":
+    root = os.path.abspath(source)
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
+        for current, directories, files in os.walk(root, followlinks=False):
+            directories.sort()
+            for name in sorted(directories + files):
+                path = os.path.join(current, name)
+                details = os.lstat(path)
+                relative = os.path.relpath(path, root).replace(os.sep, "/")
+                is_directory = stat.S_ISDIR(details.st_mode)
+                entry = zipfile.ZipInfo(relative + ("/" if is_directory else ""), time.localtime(max(315532800, min(details.st_mtime, 4354819198)))[:6])
+                entry.create_system = 3
+                entry.external_attr = (details.st_mode & 0xffff) << 16 | (0x10 if is_directory else 0)
+                if stat.S_ISLNK(details.st_mode):
+                    archive.writestr(entry, os.readlink(path).encode("utf-8"))
+                elif is_directory:
+                    archive.writestr(entry, b"")
+                elif stat.S_ISREG(details.st_mode):
+                    entry.compress_type = zipfile.ZIP_STORED if path.endswith((".tar", ".gz", ".xz", ".zip", ".png", ".jpg", ".woff2", ".br")) else zipfile.ZIP_DEFLATED
+                    entry.file_size = details.st_size
+                    with open(path, "rb") as content, archive.open(entry, "w", force_zip64=details.st_size >= zipfile.ZIP64_LIMIT) as output:
+                        shutil.copyfileobj(content, output, 1024 * 1024)
+else:
+    root = os.path.realpath(destination)
+    os.makedirs(root, exist_ok=True)
+    directories, links = [], []
+    def contained(path):
+        return os.path.commonpath([root, os.path.realpath(path)]) == root
+    with zipfile.ZipFile(source) as archive:
+        for entry in archive.infolist():
+            name = entry.filename
+            if name.startswith("/") or "\\" in name or ".." in name.split("/"):
+                raise ValueError("ZIP 包含越界路径：" + name)
+            path = os.path.join(root, name)
+            if not contained(os.path.dirname(path)):
+                raise ValueError("ZIP 父目录位于包外：" + name)
+            mode = entry.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                links.append((path, archive.read(entry).decode("utf-8")))
+            elif entry.is_dir():
+                os.makedirs(path, exist_ok=True)
+                directories.append((path, stat.S_IMODE(mode)))
+            else:
+                if not contained(path):
+                    raise ValueError("ZIP 文件位于包外：" + name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with archive.open(entry) as content, open(path, "wb") as output:
+                    shutil.copyfileobj(content, output, 1024 * 1024)
+                if mode:
+                    os.chmod(path, stat.S_IMODE(mode))
+        for path, target in links:
+            if os.path.isabs(target) or not contained(os.path.join(os.path.dirname(path), target)):
+                raise ValueError("ZIP 链接目标位于包外：" + path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(target, path)
+        for path, mode in reversed(directories):
+            if mode:
+                os.chmod(path, mode)
+`
+
+export function zipArguments(operation: 'create' | 'extract', source: string, destination: string): string[] {
+  return ['-c', ZIP_SCRIPT, operation, source, destination]
+}
+
+export function zipCreate(directory: string, archive: string): void {
+  mkdirSync(dirname(archive), { recursive: true })
+  writeFileSync(archive, '', { mode: 0o600 }); chmodSync(archive, 0o600)
+  if (!process.env.HEP_PYTHON) throw new Error('ZIP 打包需要先通过统一环境入口选择 HEP_PYTHON')
+  run(process.env.HEP_PYTHON, zipArguments('create', directory, archive), { timeout: 0 })
+}
+
+export function zipExtract(archive: string, directory: string): void {
+  if (!process.env.HEP_PYTHON) throw new Error('ZIP 解包需要先通过统一环境入口选择 HEP_PYTHON')
+  run(process.env.HEP_PYTHON, zipArguments('extract', archive, directory), { timeout: 0 })
+}
+
+/** ZIP 外层安装入口复用同一解压代码；目标机只用已有的归档能力。 */
+export function writeZipInstaller(directory: string): void {
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+  writeFileSync(join(directory, 'install.sh'), `#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
+  echo '用法：./install.sh --archive <安装包.zip> [安装参数]' >&2; exit 2
+fi
+archive=$(realpath -- "$2"); shift 2
+case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
+if [ -f "$archive.sha256" ]; then (cd "$(dirname -- "$archive")" && sha256sum --check "$(basename -- "$archive").sha256"); fi
+media=$(mktemp -d)
+trap 'rm -rf -- "$media"' EXIT
+echo 'install: 正在解压ZIP安装介质' >&2
+python=\${HEP_PYTHON:-$(command -v python3 || true)}
+if [ -n "$python" ] && [ -x "$python" ]; then
+  "$python" -c ${quote(ZIP_SCRIPT)} extract "$archive" "$media"
+elif command -v unzip >/dev/null; then
+  unzip -q "$archive" -d "$media"
+else
+  echo '请先使用系统已有ZIP解压功能解包，再运行包内安装入口；目标无需新增Node或Python运行时。' >&2; exit 2
+fi
+if [ -f "$media/standalone_agent_launcher" ]; then
+  supplied=false
+  for argument in "$@"; do [ "$argument" != --prefix ] || supplied=true; done
+  if [ "$supplied" = false ]; then set -- --prefix "$PWD/$(basename -- "$archive" .zip)" "$@"; fi
+  "$media/standalone_agent_launcher" install "$@"
+elif [ -f "$media/install.sh" ]; then
+  "$media/install.sh" "$@"
+else
+  echo 'ZIP中缺少平台或独立智能体安装入口' >&2; exit 2
+fi
+`, { mode: 0o755 })
+  chmodSync(join(directory, 'install.sh'), 0o755)
+}
+
 export function defaultSkippedNames(): Set<string> {
   return new Set(['.git', 'node_modules', 'lib', '__pycache__', '.pytest_cache', 'dist', 'coverage', '.local'])
 }

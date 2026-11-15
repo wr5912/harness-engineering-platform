@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -35,6 +35,61 @@ if [ "\${*: -1}" = configure-mcp ]; then cat > "$LAUNCHER_INPUT"; exit "$LAUNCHE
   const run = (args, extra = {}) => spawnSync('bash', [join(root, 'standalone_agent_launcher'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAUNCHER_LOG: log, LAUNCHER_INPUT: input, LAUNCHER_CONFIGURE_EXIT: '0', LAUNCHER_MANIFEST: join(root, 'manifest.json'), LAUNCHER_COMPOSE: join(root, 'runtime/compose.yaml'), LAUNCHER_IMAGE_META: `${imageId}|linux|${arch}|${fingerprint}`, ...extra } })
   return { root, log, input, run }
 }
+
+function bootstrapFixture(t, profile, missing) {
+  const f = fixture(t, profile), bin = join(f.root, 'bin'), template = join(f.root, 'docker-template')
+  copyFileSync(join(bin, 'docker'), template)
+  for (const name of ['awk', 'bash', 'cat', 'chmod', 'cksum', 'cp', 'dirname', 'flock', 'hostname', 'id', 'mkdir', 'mv', 'rm', 'uname']) {
+    const executable = ['/usr/bin', '/bin'].map(directory => join(directory, name)).find(existsSync)
+    assert.ok(executable, `测试所需系统命令不存在：${name}`)
+    symlinkSync(executable, join(bin, name))
+  }
+  symlinkSync(process.execPath, join(bin, 'node'))
+  if (missing === 'docker') rmSync(join(bin, 'docker'))
+  else writeFileSync(join(bin, 'docker'), '#!/bin/bash\nif [ "$1 $2" = "compose version" ] && [ ! -f "$LAUNCHER_COMPOSE_READY" ]; then exit 1; fi\nexec "$LAUNCHER_DOCKER_TEMPLATE" "$@"\n', { mode: 0o755 })
+  mkdirSync(join(f.root, 'host-resources'))
+  writeFileSync(join(f.root, 'runtime/bootstrap-docker.sh'), `#!/bin/bash
+set -euo pipefail
+printf '%s\\n' "$1" > "$LAUNCHER_BOOTSTRAP_TRACE"
+if [ "\${LAUNCHER_BOOTSTRAP_EXIT:-0}" != 0 ]; then echo 'fixture-bootstrap-failed' >&2; exit "$LAUNCHER_BOOTSTRAP_EXIT"; fi
+if [ ! -x "$LAUNCHER_FAKE_BIN/docker" ]; then cp "$LAUNCHER_DOCKER_TEMPLATE" "$LAUNCHER_FAKE_BIN/docker"; fi
+: > "$LAUNCHER_COMPOSE_READY"
+`, { mode: 0o755 })
+  const environment = { PATH: bin, LAUNCHER_FAKE_BIN: bin, LAUNCHER_DOCKER_TEMPLATE: template,
+    LAUNCHER_BOOTSTRAP_TRACE: join(f.root, 'bootstrap.log'), LAUNCHER_COMPOSE_READY: join(f.root, 'compose-ready') }
+  return { ...f, environment }
+}
+
+for (const profile of ['web', 'sdk']) for (const missing of ['docker', 'compose']) {
+  test(`${profile} 首次安装缺少 ${missing} 时从随包资源自动准备，再核对镜像并启动`, t => {
+    const f = bootstrapFixture(t, profile, missing), result = f.run(['install'], f.environment)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(readFileSync(join(f.root, 'bootstrap.log'), 'utf8').trim(), join(f.root, 'host-resources'))
+    assert.match(readFileSync(f.log, 'utf8'), /image inspect/)
+    assert.match(result.stdout, profile === 'sdk' ? /SDK 环境已准备/ : /智能体已启动/)
+  })
+}
+
+test('宿主依赖准备失败保留原始错误和退出码，不继续创建业务容器', t => {
+  const f = bootstrapFixture(t, 'web', 'docker'), result = f.run(['install'], { ...f.environment, LAUNCHER_BOOTSTRAP_EXIT: '17' })
+  assert.equal(result.status, 17)
+  assert.match(result.stderr, /fixture-bootstrap-failed/)
+  assert.equal(existsSync(f.log), false)
+  assert.doesNotMatch(result.stdout, /智能体已启动/)
+})
+
+test('安装介质缺少引导程序时指出实际路径，状态查询不自动安装宿主依赖', t => {
+  const f = bootstrapFixture(t, 'web', 'docker')
+  const status = f.run(['status'], f.environment)
+  assert.equal(status.status, 2)
+  assert.equal(existsSync(join(f.root, 'bootstrap.log')), false)
+  rmSync(join(f.root, 'runtime/bootstrap-docker.sh'))
+  const install = f.run(['install'], f.environment)
+  assert.equal(install.status, 2)
+  assert.ok(install.stderr.includes(join(f.root, 'runtime/bootstrap-docker.sh')))
+  assert.match(install.stderr, /host-resources/)
+  assert.equal(existsSync(f.log), false)
+})
 
 test('帮助和错误参数直接显示完整用法，不调用 Docker、不输出 Token', t => {
   const f = fixture(t)
@@ -148,7 +203,7 @@ test('重启重新读取配置文件端口并重新建立映射，SDK 不重放�
 
 test('清理只移除本实例容器和安装介质，保留 Harness、HOME 和配置', t => {
   const f = fixture(t)
-  for (const file of ['images/dsh-runtime.tar', 'offline/docker/archive', 'assets/workspace/AGENTS.md', 'state/home/session']) {
+  for (const file of ['images/dsh-runtime.tar', 'offline/docker/archive', 'host-resources/docker.tgz', 'assets/workspace/AGENTS.md', 'state/home/session']) {
     mkdirSync(join(f.root, file, '..'), { recursive: true }); writeFileSync(join(f.root, file), 'retained-or-media')
   }
   const result = f.run(['cleanup'])
@@ -158,4 +213,5 @@ test('清理只移除本实例容器和安装介质，保留 Harness、HOME 和�
   for (const file of ['assets/workspace/AGENTS.md', 'state/home/session', 'state/deployment.env']) assert.ok(existsSync(join(f.root, file)))
   assert.equal(existsSync(join(f.root, 'images')), false)
   assert.equal(existsSync(join(f.root, 'offline')), false)
+  assert.equal(existsSync(join(f.root, 'host-resources')), false)
 })

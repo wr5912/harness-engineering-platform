@@ -60,10 +60,12 @@ function validateOptions(command: string, options: Options): void {
     'agent-runtime-update': ['prefix', 'program-root'],
     'agent-cleanup': ['prefix'],
     'agent-preview': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'prefix'],
-    'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'out', 'seed-file', 'expected-candidate-sha256', 'evidence-dir'],
+    'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'expected-candidate-sha256', 'evidence-dir'],
     'agent-prepare': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive'],
     pack: ['out', 'program-root', 'data-root', 'assets-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
     'release-plan': ['program-root', 'data-root', 'environment'],
+    'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id'],
+    'lfx-prepare': ['program-root', 'arch', 'python'],
     install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url'],
     verify: ['prefix', 'data-root', 'url'],
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
@@ -72,13 +74,14 @@ function validateOptions(command: string, options: Options): void {
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
     'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
-    'runtime-image-validate': ['program-root', 'data-root', 'environment', 'arch', 'image'],
-    'runtime-image-import': ['program-root', 'data-root', 'environment', 'arch', 'archive'],
-    'runtime-image-select': ['program-root', 'data-root', 'environment', 'arch', 'image'],
+    'runtime-image-validate': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
+    'runtime-image-import': ['program-root', 'data-root', 'environment', 'arch', 'archive', 'evidence'],
+    'runtime-image-select': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
+    'runtime-image-sync': ['program-root', 'data-root', 'environment'],
     'runtime-image-usage': ['data-root', 'image-id'],
     'runtime-image-update-instance': ['program-root', 'data-root', 'environment', 'instance', 'image-id', 'image-tag', 'arch', 'fingerprint'],
     'runtime-image-rollback': ['program-root', 'data-root', 'environment', 'instance'],
-    'runtime-image-prune': ['data-root', 'environment'],
+    'runtime-image-prune': ['data-root', 'environment', 'image-ids-json'],
   }
   const flags: Record<string, string[]> = {
     'agent-refresh-linked': [],
@@ -87,6 +90,7 @@ function validateOptions(command: string, options: Options): void {
     'agent-preview': ['update-assets'], 'agent-pack': [], 'agent-prepare': [],
     pack: ['no-image', 'no-data', 'allow-dirty', 'include-working-tree', 'allow-fixture-data', 'keep-staging'],
     'release-plan': [],
+    'lfx-prepare': ['offline'],
     install: ['dry-run', 'skip-image', 'skip-prepare', 'strict-paths', 'allow-fixture-data', 'start', 'update'],
     verify: [],
     relocate: ['dry-run', 'resume'],
@@ -94,6 +98,7 @@ function validateOptions(command: string, options: Options): void {
     update: ['dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only'],
     'mcp-migrate': ['dry-run'],
     'runtime-image-prune': ['dry-run'],
+    'runtime-image-update-instance': ['dry-run'],
   }
   if (!values[command]) throw new Error(`未知命令：${command}`)
   for (const [key, value] of Object.entries(options)) {
@@ -130,7 +135,7 @@ function usage(): string {
   dsh-deploy mcp-migrate [--program-root <目录>] [--data-root <目录>] [--dry-run] [--json]
     将当前 MCP 配置、组合与运行数据归拢到数据根 mcp；核对空闲后激活，失败恢复。
 
-  dsh-deploy runtime-image-{list|inspect|validate|import|select|usage|update-instance|rollback|prune}
+  dsh-deploy runtime-image-{list|inspect|validate|import|select|sync|usage|update-instance|rollback|prune}
     管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改五仓源码。
 
   dsh-deploy update [选项]
@@ -184,6 +189,12 @@ function usage(): string {
   dsh-deploy release-plan --environment <环境> [--program-root <目录>] [--data-root <目录>]
     解析 data/config/deployment.yaml 的文件引用并输出打包计划及配置摘要，不输出连接内容。
 
+  dsh-deploy release-prepare --environment <环境> [--kind platform|agent|all] [--agent-id <智能体>]
+    在打包机准备标准镜像及离线运行依赖，由 hep-lab package 自动调用；目标机安装不联网。
+
+  dsh-deploy lfx-prepare [--program-root <目录>] [--arch amd64|arm64] [--offline]
+    准备锁定 LFX 环境；平台 prepare 自动调用，与完整离线包共用依赖装配。
+
   dsh-deploy pack [选项]
     --out <目录>                 输出目录，默认 ./dist
     --program-root <目录>        程序仓库根，默认当前仓库
@@ -229,7 +240,7 @@ function usage(): string {
     --skip-prepare               不执行 prepare（仅用于诊断/分步安装）
     --strict-paths               路径映射后仍有旧路径时失败
     --allow-fixture-data         允许夹具数据根（仅测试；真实部署默认拒绝）
-    --start                      安装后启动并启用自启动；全量更新后启动并保留原自启动配置
+    --start                      安装后启动并启用自启动（新安装默认执行）
 
 可导入已准备的目标架构资源生成安装包；安装和运行须使用匹配架构的主机，AMD64 与 ARM64 不混用。`
 }
@@ -275,19 +286,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const program = resolve(text(options, 'program-root', REPO)!), dataRoot = resolve(text(options, 'data-root', defaultAssetRoot())!), environment = text(options, 'environment', 'lab')!
       const arch = text(options, 'arch') ? archOf(text(options, 'arch')) : (process.arch === 'arm64' ? 'arm64' : 'amd64') as Arch
       const image = text(options, 'image')
-      const { listRuntimeImages, inspectRuntimeImage, importRuntimeImage, selectRuntimeImage, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
+      const { listRuntimeImages, inspectRuntimeImage, importRuntimeImage, selectRuntimeImage, synchronizeRuntimeImageReferences, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
       let result: unknown
       if (command === 'runtime-image-list') result = listRuntimeImages(program, dataRoot, environment, arch)
-      else if (command === 'runtime-image-inspect' || command === 'runtime-image-validate') { if (!image) throw new Error(`${command} 需要 --image`); result = inspectRuntimeImage(program, dataRoot, image, environment, arch) }
-      else if (command === 'runtime-image-import') { const archive = text(options, 'archive'); if (!archive) throw new Error('runtime-image-import 需要 --archive'); result = importRuntimeImage(program, dataRoot, archive, environment, arch) }
-      else if (command === 'runtime-image-select') { if (!image) throw new Error('runtime-image-select 需要 --image'); result = selectRuntimeImage(program, dataRoot, image, environment, arch) }
+      else if (command === 'runtime-image-inspect' || command === 'runtime-image-validate') { if (!image) throw new Error(`${command} 需要 --image`); result = inspectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
+      else if (command === 'runtime-image-import') { const archive = text(options, 'archive'); if (!archive) throw new Error('runtime-image-import 需要 --archive'); result = importRuntimeImage(program, dataRoot, archive, environment, arch, text(options, 'evidence')) }
+      else if (command === 'runtime-image-select') { if (!image) throw new Error('runtime-image-select 需要 --image'); result = selectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
+      else if (command === 'runtime-image-sync') result = synchronizeRuntimeImageReferences(program, dataRoot, environment)
       else if (command === 'runtime-image-usage') { const imageId = text(options, 'image-id'); if (!imageId) throw new Error('runtime-image-usage 需要 --image-id'); result = runtimeImageUsage(dataRoot, imageId) }
       else if (command === 'runtime-image-update-instance') {
         const instance = text(options, 'instance'), imageId = text(options, 'image-id'), imageTag = text(options, 'image-tag'), fingerprint = text(options, 'fingerprint')
-        if (!instance || !imageId || !imageTag || !fingerprint) throw new Error('runtime-image-update-instance 需要 --instance、--image-id、--image-tag、--fingerprint')
-        result = updateRuntimeInstance(program, dataRoot, instance, { id: imageId, tag: imageTag, fingerprint, arch }, environment)
+        if (!instance || !imageId || !fingerprint) throw new Error('runtime-image-update-instance 需要 --instance、--image-id、--fingerprint；--image-tag 仅作显示别名')
+        result = updateRuntimeInstance(program, dataRoot, instance, { id: imageId, tag: imageTag, fingerprint, arch }, environment, flag(options, 'dry-run'))
       } else if (command === 'runtime-image-rollback') { const instance = text(options, 'instance'); if (!instance) throw new Error('runtime-image-rollback 需要 --instance'); result = rollbackRuntimeInstance(program, dataRoot, instance, environment) }
-      else result = pruneRuntimeImages(dataRoot, environment)
+      else result = pruneRuntimeImages(dataRoot, environment, flag(options, 'dry-run'), text(options, 'image-ids-json') === undefined ? undefined : JSON.parse(text(options, 'image-ids-json')!))
       console.log(JSON.stringify(result, null, 2))
       return 0
     }
@@ -304,6 +316,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const report = await updatePlatform({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!), dryRun: flag(options, 'dry-run'), interruptSessions: flag(options, 'interrupt-sessions'), clientOnly: flag(options, 'client-only') })
       console.log(JSON.stringify(report, null, 2))
       return report.status === 'busy' ? 1 : 0
+    }
+    if (command === 'lfx-prepare') {
+      const { prepareLfxRuntime } = await import('./prepare.mts')
+      const arch = text(options, 'arch', process.arch === 'arm64' ? 'arm64' : 'amd64')
+      if (arch !== 'amd64' && arch !== 'arm64') throw new Error('LFX 架构必须为 amd64 或 arm64')
+      const result = await prepareLfxRuntime({ programRoot: resolve(text(options, 'program-root', REPO)!), arch, python: text(options, 'python'), offline: flag(options, 'offline') })
+      console.log(JSON.stringify(result))
+      return 0
     }
     if (command === 'agent-update') {
       const prefix = text(options, 'prefix'), dataRoot = text(options, 'remote-data-root'), ssh = text(options, 'ssh'), manifest = text(options, 'manifest')
@@ -361,6 +381,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         if (command === 'agent-prepare') {
           const { prepareAgentResources } = await import('./agent/prepare.mts')
           const result = await prepareAgentResources({ ...input, imageArchive: text(options, 'image-archive') }, hooks)
+          const { prepareDockerResources } = await import('./docker-resources.mts')
+          const hostResources = join(input.programRoot, '.local/docker-resources', input.arch)
+          await prepareDockerResources(input.arch, hostResources, hooks)
           console.log(JSON.stringify({ resourcesDir: result.resourcesDir, arch: result.manifest.arch, image: result.manifest.image }, null, 2))
           return 0
         }
@@ -384,17 +407,51 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           console.error('agent-pack: 已收集当前业务 MCP 配置；自定义模型连接可通过 --seed-file 携带，或安装后使用 ./standalone_agent_launcher configure 重新配置。')
         }
         const { packAgent } = await import('./agent/pack.mts')
+        const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
+        if (inspectAgentResources(input).issues.length) {
+          const { prepareRuntimeImage } = await import('./prepare.mts')
+          const suppliedArchive = text(options, 'image-archive')
+          const archive = suppliedArchive ?? join(input.programRoot, '.local/runtime-images', input.arch, 'dsh-runtime.tar')
+          if (!suppliedArchive) await prepareRuntimeImage(input.programRoot, input.arch, archive, input.experimentId, hooks)
+          await prepareAgentResources({ ...input, imageArchive: archive }, hooks)
+        }
+        const { prepareDockerResources } = await import('./docker-resources.mts')
+        const hostResources = join(input.programRoot, '.local/docker-resources', input.arch)
+        await prepareDockerResources(input.arch, hostResources, hooks)
         const result = await packAgent({ ...input, seed }, hooks)
         console.log(JSON.stringify({ archive: result.archive, size: result.size, sha256: result.sha256,
           agentId, experimentId: input.experimentId, arch: input.arch, mode: input.mode }, null, 2))
         return 0
       } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
     }
-    if (command === 'release-plan') {
+    if (command === 'release-plan' || command === 'release-prepare') {
       const { releasePlan } = await import('./release-config.mts')
       const environment = text(options, 'environment')
       if (!environment) throw Error('release-plan 需要 --environment')
-      console.log(JSON.stringify(releasePlan(resolve(text(options, 'program-root', REPO)!), resolve(text(options, 'data-root', defaultAssetRoot())!), environment), null, 2))
+      const programRoot = resolve(text(options, 'program-root', REPO)!), dataRoot = resolve(text(options, 'data-root', defaultAssetRoot())!)
+      if (command === 'release-prepare') {
+        const plan = releasePlan(programRoot, dataRoot, environment)
+        const kind = text(options, 'kind', 'platform'), agentId = text(options, 'agent-id')
+        if (!['platform', 'agent', 'all'].includes(kind!)) throw new Error('--kind 只能是 platform、agent 或 all')
+        if (kind !== 'platform' && !agentId) throw new Error('独立包需要 --agent-id')
+        const { prepareRuntimeImage, preparePlatformResources } = await import('./prepare.mts')
+        const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
+        process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
+        try {
+          const hooks = { signal: controller.signal, onProgress: (value: any) => console.error(value.message) }
+          await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, agentId ? `business:${agentId}` : undefined, hooks)
+          if (kind !== 'agent') await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
+          if (kind !== 'platform') {
+            const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
+            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...plan.agent }
+            if (inspectAgentResources(input).issues.length) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
+            const { prepareDockerResources } = await import('./docker-resources.mts')
+            const hostResources = join(programRoot, '.local/docker-resources', plan.arch)
+            await prepareDockerResources(plan.arch, hostResources, hooks)
+          }
+        } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
+      }
+      console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment), null, 2))
       return 0
     }
     if (command === 'pack') {

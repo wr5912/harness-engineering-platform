@@ -27,7 +27,7 @@ case "$(uname -m)" in x86_64|amd64) host_arch=amd64 ;; aarch64|arm64) host_arch=
 if [ ! -f "$SOURCE/SHA256SUMS" ]; then echo '安装包缺少 SHA256SUMS 校验清单' >&2; exit 2; fi
 (cd "$SOURCE" && sha256sum -c SHA256SUMS --status) || { echo '安装包文件校验失败，请重新获取完整包' >&2; exit 2; }
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
-  bash "$SOURCE/runtime/bootstrap-docker.sh" "$SOURCE/offline/docker"
+  bash "$SOURCE/runtime/bootstrap-docker.sh" "$SOURCE/host-resources"
 fi
 if ! docker info >/dev/null 2>&1; then
   if [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null; then systemctl start docker; fi
@@ -88,5 +88,5 @@ else
   printf '安装目录：%s\n再次启动：%s/standalone_agent_launcher start\n' "$prefix" "$prefix"
 fi
 # 镜像已经导入 Docker；安装目录只保留运行资产，原始安装包仍可用于恢复。
-rm -rf -- "$prefix/images" "$prefix/offline"
+rm -rf -- "$prefix/images" "$prefix/offline" "$prefix/host-resources"
 echo '标准 Runtime 镜像已核验，安装目录中的镜像归档和 Docker 安装介质已清理；Harness、HOME 与原始安装源保留。'

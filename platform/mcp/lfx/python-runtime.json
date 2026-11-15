@@ -1,0 +1,8 @@
+{
+  "version": "3.12.11",
+  "release": "20250612",
+  "sha256": {
+    "amd64": "15a3c9964e485f04d3c92739aca190616e09b2c4fac29b263432f6f29f00c6cf",
+    "arm64": "df383a0992be93314880232c2ecbe9764ee65caee5f72a13ef672684fc7b8063"
+  }
+}

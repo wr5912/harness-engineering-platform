@@ -4,8 +4,9 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { fixture, write, command } from '../../deploy/test/agent-fixture.mjs'
+import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
 import { pdfBytes } from './document-fixtures.mjs'
+import { zipExtract } from '../../deploy/fsutil.mts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 
@@ -59,12 +60,13 @@ test('真实构建的导出 Worker 移动位置后通过 IPC 预览和离线打�
   assert.equal(packed.result.manifest.source.candidateSha256, preview.result.candidateSha256)
   assert.equal(packed.result.manifest.schemaVersion, 2)
   assert.equal(packed.result.manifest.knowledge.local, true)
+  assert.match(packed.result.archive, /\.zip$/)
   assert.equal(statSync(packed.result.archive).mode & 0o777, 0o600)
   assert.equal(JSON.stringify(packed).includes(secret), false)
   assert.ok(packed.progress.some(value => value.stage === 'completed'))
   const extracted = join(f.root, 'compiled-worker-package')
   mkdirSync(extracted)
-  command('tar', ['-xzf', packed.result.archive, '-C', extracted])
+  zipExtract(packed.result.archive, extracted)
   assert.equal(readFileSync(join(extracted, 'standalone_agent_launcher'), 'utf8'), readFileSync(join(f.program, 'platform/deploy/agent/runtime/standalone_agent_launcher'), 'utf8'))
   assert.equal(existsSync(join(extracted, 'install.sh')), false)
   const knowledge = JSON.parse(readFileSync(join(extracted, 'harness/dsh/workspace/knowledge/offline/index.json'), 'utf8'))

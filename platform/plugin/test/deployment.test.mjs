@@ -6,6 +6,7 @@ import test from 'node:test'
 import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
 import { createDeployments } from '../src/deployment/index.ts'
 import { createDeploymentSeed } from '../src/deployment/seed.ts'
+import { workspaceIdentity } from '../src/workspace.ts'
 
 function withProgram(t, program) {
   const previous = process.env.HARNESS_PROGRAM_ROOT
@@ -44,17 +45,41 @@ for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release
   }
   assert.equal(job.state, 'completed', job.error)
   assert.equal(job.archive, undefined)
+  assert.match(job.filename, /^alpha-.*\.zip$/)
   assert.equal(JSON.stringify(job).includes(secret), false)
   const response = await manager.download(new Request('http://localhost/download?job_id='+job.id))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
-  assert.deepEqual([...new Uint8Array(await response.arrayBuffer()).subarray(0, 2)], [31,139])
+  assert.equal(response.headers.get('content-type'), 'application/zip')
+  assert.match(response.headers.get('content-disposition'), /filename="alpha-.*\.zip"$/)
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer()).subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04])
   const row = JSON.parse(readFileSync(join(f.data, '.local/artifacts/agent-deployments', job.id, 'state.json')))
   assert.equal(statSync(row.archive).mode & 0o777, 0o600)
   const restored = createDeployments(f.data, services)
   t.after(() => restored.dispose())
   assert.equal((await restored.handler('status', { job_id: job.id }, signal())).value.state, 'completed')
   assert.equal((await restored.download(new Request('http://localhost/download?job_id=../../etc/passwd'))).status, 409)
+})
+
+test('导出列表从当前工作区持久状态恢复，按时间排序并逐项报告损坏状态', async t => {
+  const f = fixture(t), manager = createDeployments(f.data, { seed: async () => ({ seed: {} }) })
+  t.after(() => manager.dispose())
+  assert.deepEqual((await manager.handler('list', {}, signal())).value, { workspace_id: workspaceIdentity(f.data).id, jobs: [], warnings: [] })
+  const root = join(f.data, '.local/artifacts/agent-deployments')
+  for (const [suffix, created_at] of [['1', '2026-11-14'], ['2', '2026-11-15']]) {
+    const id = `00000000-0000-4000-8000-00000000000${suffix}`
+    write(join(root, id, 'state.json'), JSON.stringify({ id, agent_id: 'alpha', state: 'completed', created_at, archive: join(root, id, `alpha-${suffix}.zip`) }))
+  }
+  const damaged = '00000000-0000-4000-8000-000000000003'
+  write(join(root, damaged, 'state.json'), '{')
+  const list = await manager.handler('list', { limit: 1 }, signal())
+  assert.equal(list.ok, true)
+  assert.equal(list.value.jobs.length, 1)
+  assert.equal(list.value.jobs[0].filename, 'alpha-2.zip')
+  assert.equal(list.value.jobs[0].archive, undefined)
+  assert.match(list.value.jobs[0].download, /job_id=00000000-0000-4000-8000-000000000002$/)
+  assert.equal(list.value.warnings[0].job_id, damaged)
+  assert.equal((await manager.handler('list', { limit: 101 }, signal())).ok, false)
 })
 
 test('取消导出不自动重放；进程中断回读明确区分，原工作区不被改写', async t => {

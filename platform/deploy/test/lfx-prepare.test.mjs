@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import test from 'node:test'
+import { prepareLfxRuntime } from '../prepare.mts'
+import { sha256File } from '../manifest.mts'
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'lfx-lock-')), program = join(root, 'program'), log = join(root, 'calls.jsonl')
+  const original = { PATH: process.env.PATH, HEP_LFX_PYTHON: process.env.HEP_LFX_PYTHON }
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
+    rmSync(root, { recursive: true, force: true })
+  })
+  const write = (path, text, mode = 0o600) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, { mode }) }
+  const requirements = join(program, 'platform/mcp/lfx/requirements.txt')
+  write(requirements, '# 固定完整依赖\nlfx==1.13.1\nhttpx==0.28.1\n')
+  write(join(program, 'platform/mcp/lfx/python-runtime.json'), JSON.stringify({ version: '3.12.11' }))
+  const stdlib = join(root, 'stdlib')
+  write(join(stdlib, 'fixture.py'), '# 外部解释器/下载边界夹具\n')
+  const config = join(root, 'configuration.json')
+  write(config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.28.1' } }))
+  const binary = join(root, 'bin')
+  write(join(binary, 'ldd'), '#!/bin/sh\nexit 0\n', 0o755)
+  process.env.PATH = binary + ':' + original.PATH
+  delete process.env.HEP_LFX_PYTHON
+  const python = directory => {
+    const executable = join(directory, 'bin/python3')
+    write(executable, `#!${process.execPath}
+const fs=require('node:fs'), args=process.argv.slice(2), settings=JSON.parse(fs.readFileSync(${JSON.stringify(config)}));
+const append=value=>fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(value)+'\\n');
+if(args[0]==='-m'&&args[1]==='pip') {
+ append({action:'pip',args}); if(settings.pipFailure) { console.error('fixture-pip-failure'); process.exit(17) }
+ for(const line of fs.readFileSync(args[args.indexOf('-r')+1],'utf8').split('\\n')) { const pin=line.match(/^([A-Za-z0-9_.-]+)==([^\\s]+)$/); if(pin) settings.installed[pin[1]]=pin[2] }
+ fs.writeFileSync(${JSON.stringify(config)},JSON.stringify(settings)); process.exit(0)
+}
+
+const code=args[1]||''; append({action:'probe',executable:process.argv[1],code,userSite:process.env.PYTHONNOUSERSITE});
+if(code.includes('if sys.version_info[:2] <')) {
+ const minimum=JSON.parse('['+code.match(/if sys.version_info\\[:2\\] < \\((\\d+, \\d+)\\)/)[1]+']'),actual=settings.pythonVersion||[3,12];
+ if(actual[0]<minimum[0]||actual[0]===minimum[0]&&actual[1]<minimum[1]) {console.error('Python '+actual.join('.')+' is below required '+minimum.join('.'));process.exit(1)}
+}
+if(code.includes('sysconfig.get_path')) console.log(JSON.stringify({executable:process.argv[1],stdlib:${JSON.stringify(stdlib)},version:'3.12'}));
+else if(code.includes('sys.version_info')&&code.includes('json.dumps')) console.log(JSON.stringify({executable:process.argv[1],version:settings.pythonVersion||[3,12]}));
+else if(code.includes('problems=[]')) {
+ const pins=JSON.parse(JSON.parse(code.match(/json.loads\\((.*)\\):/)[1]));
+ const problems=pins.filter(([name,wanted])=>settings.installed[name]!==wanted).map(([name,wanted])=>name+'=='+wanted+' (actual '+(settings.installed[name]||'missing')+')');
+ if(problems.length) { console.error(problems.join('; '));process.exit(1) }
+}
+`, 0o755)
+    return executable
+  }
+  const managed = join(program, '.local/lfx-runtime/amd64/python')
+  const source = python(join(root, 'source-python'))
+  return { root, program, managed, source, python, write, config, requirements,
+    marker: directory => join(directory, '.hep-requirements-sha256'),
+    calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+    prepare: options => prepareLfxRuntime({ programRoot: program, arch: 'amd64', python: source, ...options }) }
+}
+
+function isolatedPython(f) {
+  const executable = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON
+  assert.ok(executable, '真实解释器回归通过统一环境入口执行')
+  const env = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
+  const execute = (python, args) => {
+    const result = spawnSync(python, args, { env, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  const version = JSON.parse(execute(executable, ['-c', 'import json,sys; print(json.dumps(list(sys.version_info[:2])))']))
+  const directory = join(f.root, 'real-external-python')
+  execute(executable, ['-m', 'venv', '--without-pip', directory])
+  const python = join(directory, 'bin/python3')
+  const site = execute(python, ['-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'])
+  const metadata = (name, version) => f.write(join(site, `${name}-1.0.dist-info/METADATA`), `Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n`)
+  for (const [name, version] of [['lfx', '1.13.1'], ['httpx', '0.28.1'], ['fastapi', '1.0']]) {
+    f.write(join(site, name, '__init__.py'), '# 固定无外部副作用的导入边界\n')
+    metadata(name, version)
+  }
+  assert.equal(execute(python, ['-c', "from importlib.metadata import version; import lfx,fastapi; print(version('httpx'))"]), '0.28.1')
+  return { directory, python, version, metadata, configuration: join(directory, 'pyvenv.cfg') }
+}
+
+test('当前完整锁标记复用，依赖锁只改transitive版本也会在已管理路径重新准备', async t => {
+  const f = fixture(t), selected = f.python(f.managed)
+  f.write(f.marker(f.managed), sha256File(f.requirements))
+  process.env.HEP_LFX_PYTHON = selected
+  assert.equal((await f.prepare({ offline: true })).python, selected)
+  assert.ok(f.calls().filter(call => call.action === 'probe').every(call => call.userSite === '1'))
+  assert.equal(f.calls().some(call => call.action === 'pip'), false)
+  f.write(f.requirements, '# lfx 顶级版本相同，仅 transitive 固定版本变化\nlfx==1.13.1\nhttpx==0.28.2\n')
+  const result = await f.prepare({})
+  assert.equal(result.python, selected)
+  assert.equal(f.calls().filter(call => call.action === 'pip').length, 1)
+  assert.equal(readFileSync(f.marker(f.managed), 'utf8'), sha256File(f.requirements))
+})
+
+test('旧完整平台资源按prepared.json真实contracts SHA复用，不补写新marker', async t => {
+  const f = fixture(t), directory = join(f.program, '.local/deploy-platform-assets/amd64/python'), selected = f.python(directory)
+  f.write(join(dirname(directory), 'prepared.json'), JSON.stringify({ format: 2, arch: 'amd64', contracts: [sha256File(f.requirements)] }))
+  process.env.HEP_LFX_PYTHON = selected
+  assert.equal((await f.prepare({ offline: true })).python, selected)
+  assert.equal(existsSync(f.marker(directory)), false)
+  assert.equal(f.calls().some(call => call.action === 'pip'), false)
+})
+
+test('失效的管理缓存离线给出完整锁与实际目标，在线安装失败保留原环境', async t => {
+  const f = fixture(t), selected = f.python(f.managed), before = readFileSync(selected)
+  f.write(f.marker(f.managed), 'previous-requirements-sha')
+  f.write(f.config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.27.0' } }))
+  process.env.HEP_LFX_PYTHON = selected
+  await assert.rejects(f.prepare({ offline: true }), error => error.message.includes(sha256File(f.requirements)) && error.message.includes(selected))
+  assert.equal(f.calls().some(call => call.action === 'pip'), false)
+  f.write(f.config, JSON.stringify({ pipFailure: true }))
+  await assert.rejects(f.prepare({}), /执行失败（17）.*fixture-pip-failure/)
+  assert.deepEqual(readFileSync(selected), before)
+  assert.equal(readFileSync(f.marker(f.managed), 'utf8'), 'previous-requirements-sha')
+})
+
+test('离线安装后的完整环境没有缓存标记也可使用，不联网、不伪造装配标记', async t => {
+  const f = fixture(t), directory = join(f.program, 'runtime/python'), selected = f.python(directory), before = readFileSync(selected)
+  process.env.HEP_LFX_PYTHON = selected
+  assert.equal((await f.prepare({ offline: true })).python, selected)
+  assert.ok(f.calls().some(call => call.code?.includes('problems=[]') && call.code.includes('httpx')))
+  assert.equal(f.calls().some(call => call.action === 'pip'), false)
+  assert.equal(existsSync(f.marker(directory)), false)
+  assert.deepEqual(readFileSync(selected), before)
+})
+
+test('外部未带标记的解释器逐个核对完整固定版本，成功复用不改写外部环境', async t => {
+  const f = fixture(t), directory = join(f.root, 'external-python'), selected = f.python(directory), before = readFileSync(selected)
+  process.env.HEP_LFX_PYTHON = selected
+  assert.equal((await f.prepare({ offline: true })).python, selected)
+  assert.ok(f.calls().some(call => call.code?.includes('problems=[]') && call.code.includes('httpx')))
+  assert.equal(existsSync(f.marker(directory)), false)
+  assert.deepEqual(readFileSync(selected), before)
+})
+
+test('外部环境顶级LFX版本正确但transitive不符时报告真实差异，不覆盖用户环境', async t => {
+  const f = fixture(t), directory = join(f.root, 'external-python'), selected = f.python(directory), before = readFileSync(selected)
+  process.env.HEP_LFX_PYTHON = selected
+  f.write(f.config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.27.0' } }))
+  await assert.rejects(f.prepare({}), /httpx==0\.28\.1 \(actual 0\.27\.0\).*统一环境配置/s)
+  assert.deepEqual(readFileSync(selected), before)
+  assert.equal(f.calls().some(call => call.action === 'pip'), false)
+  assert.equal(existsSync(f.marker(directory)), false)
+})
+
+test('真实隔离venv即使完整依赖可导入，有无同SHA标记均核对声明的Python最低版本', async t => {
+  const f = fixture(t), runtime = isolatedPython(f)
+  const minimum = [runtime.version[0], Math.max(12, runtime.version[1] + 1)]
+  f.write(join(f.program, 'platform/mcp/lfx/python-runtime.json'), JSON.stringify({ version: minimum.join('.') + '.0' }))
+  process.env.HEP_LFX_PYTHON = runtime.python
+  const before = readFileSync(runtime.configuration)
+  for (const marked of [false, true]) {
+    if (marked) f.write(f.marker(runtime.directory), sha256File(f.requirements))
+    await assert.rejects(f.prepare({ offline: true }), error => error.message.includes(`Python ${runtime.version.join('.')} is below required ${minimum.join('.')}`))
+    assert.deepEqual(readFileSync(runtime.configuration), before)
+    assert.equal(existsSync(f.marker(runtime.directory)), marked)
+  }
+})
+
+test('真实外部venv即使持有同SHA标记，也从importlib.metadata核对每个固定依赖', async t => {
+  const f = fixture(t), runtime = isolatedPython(f)
+  // 用当前真实解释器作为本夹具的最低版本，单独验证依赖分支，不依赖宿主安装特定Python小版本。
+  f.write(join(f.program, 'platform/mcp/lfx/python-runtime.json'), JSON.stringify({ version: runtime.version.join('.') + '.0' }))
+  f.write(f.marker(runtime.directory), sha256File(f.requirements))
+  process.env.HEP_LFX_PYTHON = runtime.python
+  assert.equal((await f.prepare({ offline: true })).python, runtime.python)
+  const before = readFileSync(runtime.configuration), marker = readFileSync(f.marker(runtime.directory))
+  runtime.metadata('httpx', '0.27.0')
+  await assert.rejects(f.prepare({ offline: true }), /httpx==0\.28\.1 \(actual 0\.27\.0\)/)
+  assert.deepEqual(readFileSync(runtime.configuration), before)
+  assert.deepEqual(readFileSync(f.marker(runtime.directory)), marker)
+})

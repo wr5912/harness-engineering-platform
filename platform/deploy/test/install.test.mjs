@@ -41,7 +41,7 @@ function manifest(path, image) {
   write(join(path, 'manifest.json'), JSON.stringify({
     schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' },
     source: { home: '/original-home', programRoot: '/original-program' },
-    runtime: {}, files: collectEntries(path, ['manifest.json']), image,
+    runtime: {}, files: collectEntries(path).filter(file => file.path !== 'manifest.json'), image,
   }))
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
@@ -209,12 +209,12 @@ test('离线平台安装装载 LFX，整体迁移后仍使用随包解释器与�
   copyTree(join(path, 'program'), prefix)
   assert.throws(() => installRuntime(path, prefix, prefix + '-data'), /缺少锁定的 LFX 1.13.1/)
   write(join(path, 'offline/python/site/lfx-1.13.1.dist-info/METADATA'), 'Metadata-Version: 2.1\nName: lfx\nVersion: 1.13.1\n')
-  installRuntime(path, prefix, prefix + '-data')
-  const digest = createHash('sha256').update(lock).digest('hex')
-  assert.equal(readFileSync(join(prefix, '.local/lfx', digest, '.ready'), 'utf8'), digest)
+  const runtime = installRuntime(path, prefix, prefix + '-data')
+  assert.equal(runtime.env.HEP_LFX_PYTHON, runtime.python)
+  assert.equal(existsSync(join(prefix, '.local/lfx')), false)
   const moved = prefix + '-moved'
   renameSync(prefix, moved)
-  const result = spawnSync(join(moved, '.local/lfx', digest, 'bin/python'), ['-c', 'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))'], { encoding: 'utf8' })
+  const result = spawnSync('/bin/sh', ['-c', 'HEP_ROOT=$1; . "$1/bin/hep-env.sh"; "$HEP_LFX_PYTHON" -c \'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))\'', 'sh', moved], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /42 1.13.1/)
 })
@@ -349,6 +349,22 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
   } finally { process.env.PATH = previous }
 })
 
+test('全新主机安装在导入镜像前调用随包Docker引导，后续步骤复用准备结果', () => {
+  const path = bundle('host-bootstrap-bundle'), prefix = join(root, 'host-bootstrap-program')
+  const fakeBin = join(root, 'host-bootstrap-bin'), ready = join(root, 'docker-ready'), id = 'sha256:' + 'a'.repeat(64)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2);if(!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image')console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));else console.log('ready');\n`, true)
+  write(join(path, 'program/platform/deploy/bootstrap-docker.sh'), `#!/bin/sh\n[ "$1" = '${path}/host-resources' ] || exit 8\ntouch '${ready}'\n`, true)
+  write(join(path, 'host-resources/manifest.json'), '{}')
+  manifest(path, { archive: 'image.tar', tag: 'hep:standard', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+  const previous = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previous
+  try {
+    const result = install({ ...options(path, prefix), skipPrepare: true })
+    assert.equal(existsSync(ready), true)
+    assert.equal(result.image.reused, true)
+  } finally { process.env.PATH = previous }
+})
+
 test('打包前从 Docker 归档核对标签、配置摘要、架构和构建指纹', () => {
   const dir = join(root, 'archive-fixture'), archive = join(root, 'archive-fixture.tar')
   const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: {
@@ -401,7 +417,7 @@ test('安装 shell 在成功、失败、dry-run 后清理临时目录并保留�
   mkdirSync(temporary)
   const installer = new URL('../install.sh', import.meta.url)
   write(join(path, 'install.sh'), readFileSync(installer), true)
-  write(join(path, 'program/platform/deploy/cli.mts'), 'process.exit(process.argv.includes("--fail-fixture") ? 7 : 0)\n')
+  write(join(path, 'program/platform/deploy/cli.mts'), 'if (!process.argv.includes("--start")) process.exit(9); process.exit(process.argv.includes("--fail-fixture") ? 7 : 0)\n')
   for (const args of [[], ['--dry-run'], ['--fail-fixture']]) {
     const result = spawnSync('/bin/sh', [join(path, 'install.sh'), ...args], { env: { ...process.env, TMPDIR: temporary }, encoding: 'utf8' })
     assert.equal(result.status, args.includes('--fail-fixture') ? 7 : 0, result.stderr)

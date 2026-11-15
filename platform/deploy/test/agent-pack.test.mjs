@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import test from 'node:test'
 import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
-import { tarExtract } from '../fsutil.mts'
+import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { agentSeed } from '../agent/seed.mts'
@@ -57,7 +57,7 @@ test('仅配置模型的独立包生成可初始化的空 MCP 配置，不要求
   write(join(f.candidate, 'dsh/workspace/deployment.env.example'), '# 通知服务\nBUSINESS_NATS_URL=nats://notifications.test:4222\n')
   const result = await packAgent({ ...f.input, seed: { modelPatch } })
   const extracted = join(f.root, 'model-only')
-  tarExtract(result.archive, extracted)
+  zipExtract(result.archive, extracted)
   const json = readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8')
   const seed = JSON.parse(json)
   assert.equal(json, JSON.stringify(seed, null, 2) + '\n')
@@ -114,6 +114,8 @@ test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 
   assert.equal(JSON.stringify(preview).includes('synthetic-fixture-value'), false)
   const result = await packAgent({ ...f.input, expectedCandidateSha256: preview.candidateSha256,
     seed: { environment: { TEST_MODEL_KEY: 'private-package-fixture' }, mcp: { servers: [], groups: [], sharedToken: 'mcp-fixture-token' } } }, { onProgress: value => messages.push(value.stage) })
+  assert.match(result.archive, /\.zip$/)
+  assert.deepEqual([...readFileSync(result.archive).subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04])
   assert.equal(result.sha256, sha256File(result.archive))
   assert.equal(result.manifest.kind, 'standalone-agent')
   assert.equal(result.manifest.source.dirty, true)
@@ -124,10 +126,11 @@ test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 
   assert.ok(messages.indexOf('cleanup') < messages.indexOf('completed'))
   assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
   const extracted = join(f.root, 'extracted')
-  tarExtract(result.archive, extracted)
+  zipExtract(result.archive, extracted)
   assert.equal(readFileSync(join(extracted, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
   assert.equal(existsSync(join(extracted, 'install.sh')), false)
   assert.ok(existsSync(join(extracted, 'standalone_agent_launcher')))
+  assert.equal(statSync(join(extracted, 'standalone_agent_launcher')).mode & 0o777, 0o755)
   const compose = JSON.parse(readFileSync(join(extracted, 'config/compose.yaml'), 'utf8'))
   for (const service of Object.values(compose.services)) {
     assert.equal(service.environment.HOME, '/var/lib/dsh'); assert.equal(service.environment.DSH_HOME, '/var/lib/dsh')
@@ -138,10 +141,15 @@ test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 
   const healthcheck = compose.services.dsh.healthcheck
   assert.equal(healthcheck.start_period, '180s')
   assert.equal(healthcheck.retries, 30)
-  assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'images', 'manifest.json', 'standalone_agent_launcher'])
+  assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'standalone_agent_launcher'])
+  assert.deepEqual(readdirSync(join(extracted, 'runtime')), ['bootstrap-docker.sh'])
+  assert.equal(JSON.parse(readFileSync(join(extracted, 'host-resources/manifest.json'), 'utf8')).arch, f.input.arch)
+  assert.ok(statSync(join(extracted, 'host-resources/docker-compose')).mode & 0o111)
   assert.ok(result.manifest.source.harnessSha256)
   assert.ok(exportRecord(f, result).sourceFiles.length > 0)
-  assert.equal(readFileSync(result.archive + '.sha256', 'utf8').split(' ')[0], result.sha256)
+  const checksum = readFileSync(result.archive + '.sha256', 'utf8').trim().split(/\s+/)
+  assert.equal(checksum[0], result.sha256)
+  assert.equal(checksum[1], basename(result.archive))
   assert.equal(JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8')).TEST_MODEL_KEY, 'private-package-fixture')
   assert.equal(existsSync(join(extracted, '.gitignore')), false)
   assert.equal(existsSync(join(extracted, 'harness/dsh/workspace/RuntimeHOME')), false)
@@ -155,7 +163,7 @@ test('版本变化、镜像资源变化和取消不会留下可下载半包', as
   const controller = new AbortController()
   await assert.rejects(packAgent(f.input, { signal: controller.signal, onProgress(value) { if (value.stage === 'snapshot') controller.abort(new Error('用户取消测试')) } }), /用户取消测试/)
   assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
-  assert.equal(readdirSync(f.out).some(name => name.endsWith('.tar.gz') || name.endsWith('.partial')), false)
+  assert.equal(readdirSync(f.out).some(name => name.endsWith('.zip') || name.endsWith('.partial')), false)
   write(join(f.resources, 'images/dsh-runtime.tar'), '已变化')
   await assert.rejects(packAgent(f.input), /tar|镜像|归档/)
 })
@@ -183,7 +191,7 @@ test('标准镜像覆盖的依赖不复制主机缓存，缓存变化不影响�
   assert.equal(previewAgentPackage(f.input).resourceReady, true)
   const result = await packAgent(f.input)
   const extracted = join(f.root, 'prepared-dependencies')
-  tarExtract(result.archive, extracted)
+  zipExtract(result.archive, extracted)
   assert.equal(existsSync(join(extracted, 'harness/dsh/managed/local-provider/node_modules')), false)
   write(join(modules, 'fixture/index.js'), '已发生变化')
   assert.ok((await packAgent(f.input)).archive)
@@ -199,10 +207,22 @@ test('离线包可使用已冻结的本地资料补齐必需 URL，不改源资�
   assert.equal(exportRecord(f, result).knowledge.missing.length, 0)
   assert.equal(existsSync(join(f.candidate, 'dsh/workspace/knowledge/offline')), false)
   const extracted = join(f.root, 'offline')
-  tarExtract(result.archive, extracted)
+  zipExtract(result.archive, extracted)
   const seed = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8'))
   assert.equal(seed.offlineKnowledge.indexPath, '/work/harness/workspace/knowledge/offline/index.json')
   await assert.rejects(packAgent({ ...f.input, mode: 'offline', knowledgeSources: [{ url, path: '../other.md' }] }), /已冻结/)
+})
+
+test('插件研发文档随包归档，只有业务运行入口明确引用时才成为离线知识依赖', async t => {
+  const f = fixture(t), url = 'https://docs.example.test/reference/development.md'
+  write(join(f.candidate, 'dsh/managed/integration.md'), `[开发实现参考](${url})\n`)
+  assert.equal(previewAgentPackage({ ...f.input, mode: 'offline' }).knowledge.references.length, 0)
+  const result = await packAgent({ ...f.input, mode: 'offline' })
+  const extracted = join(f.root, 'runtime-knowledge')
+  zipExtract(result.archive, extracted)
+  assert.equal(readFileSync(join(extracted, 'harness/dsh/managed/integration.md'), 'utf8'), `[开发实现参考](${url})\n`)
+  write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '[运行必读](../managed/integration.md)\n')
+  assert.equal(previewAgentPackage({ ...f.input, mode: 'offline' }).knowledge.references[0].url, url)
 })
 
 test('工作区环境随资产提前冻结，知识收集期间的源文件修改不混入已冻结种子', async t => {
@@ -211,7 +231,7 @@ test('工作区环境随资产提前冻结，知识收集期间的源文件修�
     if (progress.stage === 'knowledge') write(join(f.candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="later-fixture-value"\n')
   } })
   const extracted = join(f.root, 'frozen-environment')
-  tarExtract(result.archive, extracted)
+  zipExtract(result.archive, extracted)
   assert.equal(result.manifest.source.candidateSha256, original.candidateSha256)
   assert.equal(JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8')).TEST_MODEL_KEY, 'synthetic-fixture-value')
   assert.notEqual(agentCandidateDigest(f.candidate), original.candidateSha256)
@@ -246,8 +266,8 @@ test('Python 依赖由标准镜像提供，不复制宿主 venv 或 vendor', asy
   assert.equal(preview.resourceReady, true)
   const result = await packAgent(f.input)
   const extracted = join(f.root, 'python-package')
-  tarExtract(result.archive, extracted)
-  assert.equal(existsSync(join(extracted, 'runtime')), false)
+  zipExtract(result.archive, extracted)
+  assert.deepEqual(readdirSync(join(extracted, 'runtime')), ['bootstrap-docker.sh'])
   assert.equal(existsSync(join(extracted, 'harness/dsh/workspace/.venv')), false)
   const environment = JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8'))
   assert.equal(environment.PYTHONPATH, undefined)

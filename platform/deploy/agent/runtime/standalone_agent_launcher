@@ -16,7 +16,8 @@ usage() {
   help        显示安装、配置和维护帮助
   -h, --help  显示帮助；也可在命令后使用
 
-运行主机需预装 Docker Engine 和 Compose 插件，无需另装 Node、Python 或 DSH。
+运行主机缺少 Docker Engine 或 Compose 时，运行器使用随包资源自动离线安装；首次安装需 root 和 systemd。
+无需另装 Node、Python 或 DSH。
 解压后：./standalone_agent_launcher install → ./standalone_agent_launcher configure → ./standalone_agent_launcher restart
 维护：./standalone_agent_launcher status；./standalone_agent_launcher logs -f；./standalone_agent_launcher stop；./standalone_agent_launcher cleanup
 升级前备份 config/ 和 state/；Harness 修改后重启，模型设置和会话仍保留。
@@ -165,7 +166,18 @@ fi
 if [ "$action" = restart ] && [ "${AGENT_PROFILE:-web}" = sdk ]; then
   echo 'SDK 任务不会自动重放；请显式运行 ./standalone_agent_launcher run --input-file <JSON文件>' >&2; exit 2
 fi
-command -v docker >/dev/null || { echo '请先在主机安装 Docker Engine 和 Compose 插件；本包不安装 Docker。' >&2; exit 2; }
+ensure_docker() {
+  if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then return; fi
+  local bootstrap="$ROOT/runtime/bootstrap-docker.sh"
+  [ -f "$bootstrap" ] || { printf '缺少 Docker/Compose 且包内引导程序不存在：%s；请恢复完整 ZIP 安装包中的 runtime/ 与 host-resources/。\n' "$bootstrap" >&2; exit 2; }
+  echo '正在使用随包资源准备 Docker Engine 和 Compose…'
+  bash "$bootstrap" "$ROOT/host-resources"
+  command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || { echo 'Docker/Compose 离线准备后仍不可用，请核对引导程序的输出。' >&2; exit 2; }
+}
+case "$action" in
+  install|start|restart|configure|prepare-sdk|run|example) ensure_docker ;;
+  *) command -v docker >/dev/null || { echo 'Docker 不可用；请先运行 ./standalone_agent_launcher install 准备随包运行环境。' >&2; exit 2; } ;;
+esac
 compose() {
   local env_files=()
   [ ! -f "$ROOT/config/deployment.env" ] || env_files+=(--env-file "$ROOT/config/deployment.env")
@@ -308,7 +320,7 @@ case "${1:-status}" in
     ;;
   cleanup)
     compose down --remove-orphans
-    rm -rf -- "$ROOT/images" "$ROOT/offline"
+    rm -rf -- "$ROOT/images" "$ROOT/offline" "$ROOT/host-resources"
     echo '本实例的容器、网络和安装介质已清理；标准镜像、Harness、HOME 和会话已保留。'
     ;;
   restart)

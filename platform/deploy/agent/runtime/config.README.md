@@ -1,10 +1,10 @@
 # 独立智能体配置
 
-主机须已安装 Docker Engine 和 Compose 插件。解压后在包目录运行 `./standalone_agent_launcher install`，或直接运行 `./standalone_agent_launcher start`；两者都会按需导入 `images/dsh-runtime.tar`。完整启停、维护及 SDK 用法见 `./standalone_agent_launcher help` 和 `./standalone_agent_launcher <命令> --help`。
+解压 ZIP 后在包目录运行 `./standalone_agent_launcher install`，或直接运行 `./standalone_agent_launcher start`；缺少 Docker Engine 或 Compose 时使用 `host-resources/` 自动离线安装，首次准备需 root 和 systemd。两者都会按需导入 `images/dsh-runtime.tar`。完整启停、维护及 SDK 用法见 `./standalone_agent_launcher help` 和 `./standalone_agent_launcher <命令> --help`。
 
 `deployment.env` 保存端口、访问主机、运行用户和容器项目名。同一主机部署多个 Web 副本时，分别设置 `AGENT_PORT`；容器项目名默认按安装路径区分，也可用 `COMPOSE_PROJECT_NAME` 指定。`compose.yaml` 使用标准镜像，保持 HOME 可写；通常无需修改。
 
-业务 Harness 的 `dsh/workspace/deployment.env.example` 会追加到 `deployment.env`，用于配置通知订阅等公开连接参数。此模板只保存非敏感默认值；凭据通过 `./standalone_agent_launcher configure` 设置。修改环境配置后运行 `./standalone_agent_launcher restart`。
+业务 Harness 的 `dsh/workspace/deployment.env.example` 会追加到 `deployment.env`，用于配置通知订阅等公开连接参数。此模板只保存非敏感默认值；凭据通过 `./standalone_agent_launcher configure` 设置。修改环境配置后运行 `./standalone_agent_launcher restart`。巡检台账入口使用 `INSPECTION_ASSET_URL`；导出会带入当前公开配置，部署现场可在同一文件调整，无需修改 Harness 或镜像。
 
 标准镜像不内置代理。可在 `deployment.env` 或包根 `.env` 中设置 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`（兼容小写），修改后重启。默认 bridge 网络连接宿主机代理应使用 `http://host.docker.internal:7897`，代理需监听容器可达的地址；使用 host 网络或容器内代理时才用 `http://127.0.0.1:7897`。`NO_PROXY` 中加入模型及 MCP 的内网地址可让这些请求直连。
 
