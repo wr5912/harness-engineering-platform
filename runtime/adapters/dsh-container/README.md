@@ -10,7 +10,7 @@
 命令在程序仓库执行，业务资产和记录位于独立的数据工作区，默认 `~/harness-engineering-platform-data`。`HARNESS_ASSET_ROOT` 可显式选择数据工作区；`HARNESS_PROGRAM_ROOT` 由程序位置确定，平台启动器会显式传入。来源解析、评测和实例命令也支持 `--repo <数据根>`；`dsh-dev` 的该参数放在子命令之前。
 
 ```bash
-export HARNESS_ASSET_ROOT="$HOME/harness-engineering-platform-data"
+source platform/tool-env.sh
 "$HEP_PYTHON" runtime/adapters/dsh-container/source_contract.py --source business:security-operations-expert@<business-commit>
 "$HEP_PYTHON" runtime/adapters/dsh-container/dsh-dev --repo "$HARNESS_ASSET_ROOT" ps --all
 ```

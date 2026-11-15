@@ -9,4 +9,4 @@
 
 `bindings/` 保存指定实例的冻结草稿联调回执，由平台管理动作维护。
 
-巡检测试通过锁定的官方 LFX 执行真实 flow 与 TypeScript 组件回调，仅替换外部 SOC 接口。先通过平台工具准备依赖，再执行 `HARNESS_PROGRAM_ROOT=<程序根> node --test mcp/tests/test.mjs`；不是在线业务验收。
+巡检测试通过锁定的官方 LFX 执行真实 flow 与 TypeScript 组件回调，仅替换外部 SOC 接口。先通过平台工具准备依赖，再执行 `source platform/tool-env.sh`，然后运行 `node --test mcp/tests/test.mjs`；不是在线业务验收。

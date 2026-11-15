@@ -2,6 +2,19 @@
 HEP_ENV_SOURCE=${BASH_SOURCE:-$0}
 HEP_ROOT=$(CDPATH= cd -- "$(dirname -- "$HEP_ENV_SOURCE")/.." && pwd -P)
 export HEP_ROOT
+# 源码工作区中程序根和数据根是同一套上下文；入口脚本不应要求调用方重复导出。
+# 安装包没有父级 manager-workspace 时保留安装器/定位文件的既有解析路径。
+if [ -z "${HARNESS_PROGRAM_ROOT:-}" ]; then HARNESS_PROGRAM_ROOT="$HEP_ROOT"; fi
+if [ -z "${HARNESS_ASSET_ROOT:-}" ]; then
+  HEP_WORKSPACE_ROOT=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)
+  HEP_SOURCE_DATA_ROOT="$HEP_WORKSPACE_ROOT/manager-workspace/harness-engineering-platform-data"
+  if [ -d "$HEP_SOURCE_DATA_ROOT" ]; then HARNESS_ASSET_ROOT="$HEP_SOURCE_DATA_ROOT"; fi
+fi
+if [ -z "${HARNESS_MANAGER_DSH_HOME:-}" ]; then
+  HEP_SOURCE_MANAGER_HOME=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)/platform-manager-dsh-home
+  if [ -d "$HEP_SOURCE_MANAGER_HOME" ]; then HARNESS_MANAGER_DSH_HOME="$HEP_SOURCE_MANAGER_HOME"; fi
+fi
+export HARNESS_PROGRAM_ROOT HARNESS_ASSET_ROOT HARNESS_MANAGER_DSH_HOME HEP_PROGRAM_ROOT="$HARNESS_PROGRAM_ROOT" HEP_ASSET_ROOT="${HARNESS_ASSET_ROOT:-}"
 if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then
   HEP_ENV_FILE="$HEP_ROOT/bin/hep-env.sh"
   export HEP_ENV_FILE
