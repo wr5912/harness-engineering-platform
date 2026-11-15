@@ -174,10 +174,13 @@ test('本地凭据为空时可装载，并在界面保存时补充到本地文�
 
 test('真实配置校验允许待补充登录和无授权来源，仍拒绝非法结构', () => {
   const login = { id: 'login', enabled: true, specUrl: 'http://localhost/spec', authType: 'login', tools: { mode: 'all', names: [] } }
+  const optionalCredential = { id: 'credential', enabled: true, specUrl: 'http://localhost/spec', authType: 'credential', authHeader: 'X-API-Key', tools: { mode: 'all', names: [] } }
   const publicServer = { id: 'public', enabled: true, url: 'http://localhost/mcp', headers: [], tools: { mode: 'all', names: [] } }
-  const value = { servers: [login, publicServer], groups: [{ id: 'group', members: [{ serverId: 'login', names: ['echo'] }] }], sharedToken: '' }
+  const value = { servers: [login, optionalCredential, publicServer], groups: [{ id: 'group', members: [{ serverId: 'login', names: ['echo'] }] }], sharedToken: '' }
   validateConfiguration(value)
   assert.match(connectionIssue(login), /登录/)
+  assert.equal(connectionIssue(optionalCredential), undefined)
+  assert.doesNotThrow(() => assertConnectionReady(optionalCredential))
   assert.equal(connectionIssue(publicServer), undefined)
   assert.throws(() => validateConfiguration({ ...value, servers: [{ ...publicServer, headers: [{ name: 'bad header', value: '' }] }] }), /Header/)
 })
