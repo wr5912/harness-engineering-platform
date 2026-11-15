@@ -7,7 +7,7 @@ import { updateAgentRuntime } from '../agent/runtime/update.mts'
 import { collectEntries, verifyEntries } from '../manifest.mts'
 
 const program = new URL('../../../', import.meta.url).pathname
-const image = { tag: 'dsh:current', id: 'sha256:current', fingerprint: 'current' }
+const image = { tag: 'dsh:current', id: 'sha256:' + 'a'.repeat(64), fingerprint: 'sha256:' + 'b'.repeat(64) }
 function fixture(t) {
   const parent = mkdtempSync(join(tmpdir(), 'agent-runtime-update-'))
   t.after(() => rmSync(parent, { recursive: true, force: true }))

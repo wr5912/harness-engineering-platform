@@ -15,10 +15,15 @@ const { createAgent } = await import(pathToFileURL(join(buildRoot, 'create.mjs')
 process.on('exit', () => rmSync(buildRoot, { recursive: true, force: true }))
 
 test('全新工作区首次创建SDK智能体，角色与使用方式回读一致且不启动实例', async t => {
-  const oldProgram = process.env.HARNESS_PROGRAM_ROOT, oldPython = process.env.HARNESS_PYTHON
+  const oldProgram = process.env.HARNESS_PROGRAM_ROOT, oldHepPython = process.env.HEP_PYTHON, oldPython = process.env.HARNESS_PYTHON
   process.env.HARNESS_PROGRAM_ROOT = program
-  process.env.HARNESS_PYTHON ??= '/usr/bin/python3'
-  t.after(() => { if (oldProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = oldProgram; if (oldPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = oldPython })
+  process.env.HEP_PYTHON ??= '/usr/bin/python3'
+  process.env.HARNESS_PYTHON ??= process.env.HEP_PYTHON
+  t.after(() => {
+    if (oldProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = oldProgram
+    if (oldHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = oldHepPython
+    if (oldPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = oldPython
+  })
   const root = mkdtempSync(join(local, 'sdk-create-fixture-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   assert.equal(existsSync(join(root, 'agents')), false)

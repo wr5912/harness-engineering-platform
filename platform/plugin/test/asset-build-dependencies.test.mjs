@@ -226,7 +226,7 @@ function fakeEnvironment(f, extra = {}) {
   const command = async (name, args, options) => {
     calls.push({ name, args })
     if (args.includes('--image-identity-for')) return JSON.stringify({ tag, fingerprint })
-    if (name === 'docker' && args[0] === 'image') return JSON.stringify({ Id: imageId, Config: { Labels: { 'org.ai-agent-harness.dsh.image-build-fingerprint': fingerprint } } })
+    if (name === 'docker' && args[0] === 'image') return JSON.stringify({ Id: imageId, Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
     if (name === 'docker' && args.includes('python3')) return JSON.stringify(extra.target ?? { python_version: '3.11.2', python_abi: 'cp311', os: 'linux', libc: 'glibc-2.36', architecture: 'x86_64' })
     if (name === 'docker' && args.includes('npm')) {
       const volume = args[args.indexOf('-v') + 1], directory = volume.slice(0, -':/prepare:rw'.length)
@@ -368,8 +368,11 @@ test('Python extras声明按目标ABI下载wheel，生成锁后与普通实例�
     }
     const result = spawnSync(python, args, { encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout
   } })
-  const old = process.env.HARNESS_PYTHON; process.env.HARNESS_PYTHON = python
-  t.after(() => { if (old === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = old })
+  const oldHep = process.env.HEP_PYTHON, old = process.env.HARNESS_PYTHON; process.env.HEP_PYTHON = python; process.env.HARNESS_PYTHON = python
+  t.after(() => {
+    if (oldHep === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = oldHep
+    if (old === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = old
+  })
   const prepared = await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })
   assert.equal(prepared.ok, true, JSON.stringify(prepared)); assert.equal(prepared.value.status, 'ready')
   assert.match(readFileSync(join(f.candidate, 'dsh/managed/python/requirements.lock.txt'), 'utf8'), /^quote-tool==1\.2\.3 --hash=sha256:[a-f0-9]{64}\n$/)

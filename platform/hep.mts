@@ -6,19 +6,19 @@ import { dirname, join, resolve } from 'node:path'
 const PLATFORM_ROOT = resolve(dirname(fileURLToPath(import.meta.url)))
 const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 
-type Domain = 'workspace' | 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp'
+type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'test'
 const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
 const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython, HEP_ENV_ACTIVE: '1', HEP_ENV_VERSION: process.env.HEP_ENV_VERSION || '1' }
 
 const domains: Record<Domain, { description: string; command: string[] }> = {
-  workspace: { description: '工作区初始化、状态、诊断与更新计划', command: [effectiveNode, join(PLATFORM_ROOT, 'lab/cli.mts')] },
   platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: [effectiveNode, join(PLATFORM_ROOT, 'lifecycle.mts')] },
   deploy: { description: '部署、安装、更新、迁移与独立 Agent 包', command: [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts')] },
   agent: { description: 'Agent 资产、版本、迁移与融合', command: [effectiveNode, '--experimental-transform-types', join(PLATFORM_ROOT, 'plugin/src/agents/cli.ts')] },
   eval: { description: '确定性评测与 DSH 评测执行器', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-eval')] },
   instance: { description: 'DSH 实例创建、启停、重载和状态', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-dev')] },
   mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
+  test: { description: '统一加载运行环境并执行平台回归测试', command: [join(PLATFORM_ROOT, 'test.sh')] },
 }
 
 function json(value: unknown) { process.stdout.write(JSON.stringify(value, null, 2) + '\n') }
@@ -27,7 +27,7 @@ function usage(jsonOutput = false) {
     schema_version: 1,
     name: 'hep',
     status: 'succeeded',
-    usage: 'platform/hep <workspace|platform|deploy|agent|eval|instance|mcp> [参数]',
+    usage: 'platform/hep <platform|deploy|agent|eval|instance|mcp|test> [参数]',
     domains: Object.entries(domains).map(([id, item]) => ({ id, description: item.description })),
     contract: { json: '--json', request_id: '--request-id <id>', preview: '--dry-run/--plan-only', receipt: '下游命令的 JSON 回执原样保留' },
   }

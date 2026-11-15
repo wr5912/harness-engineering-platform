@@ -12,9 +12,14 @@ export function command(name, args, cwd) { const result = spawnSync(name, args, 
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
 export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
-  const before = process.env.HARNESS_PYTHON
+  const beforeHepPython = process.env.HEP_PYTHON, beforeHarnessPython = process.env.HARNESS_PYTHON
+  process.env.HEP_PYTHON = process.execPath
   process.env.HARNESS_PYTHON = process.execPath
-  t.after(() => { if (before === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = before; rmSync(root, { recursive: true, force: true }) })
+  t.after(() => {
+    if (beforeHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = beforeHepPython
+    if (beforeHarnessPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = beforeHarnessPython
+    rmSync(root, { recursive: true, force: true })
+  })
   const candidate = join(business, 'agents/alpha'), fingerprint = 'sha256:' + 'f'.repeat(64), tag = `dsh:fixture-${arch}`
   write(join(data, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
@@ -39,7 +44,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(program, 'platform/deploy/bootstrap-docker.sh'))
   mkdirSync(join(program, 'platform/deploy/agent/runtime'), { recursive: true })
   for (const name of ['standalone_agent_launcher', 'install.sh', 'README.md', 'config.README.md']) copyFileSync(new URL(`../agent/runtime/${name}`, import.meta.url), join(program, 'platform/deploy/agent/runtime', name))
-  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: { 'org.ai-agent-harness.dsh.image-build-fingerprint': fingerprint } } })
+  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
   const imageId = hash(config)
   write(join(image, imageId + '.json'), config)
   write(join(image, 'manifest.json'), JSON.stringify([{ Config: imageId + '.json', RepoTags: [tag], Layers: [] }]))

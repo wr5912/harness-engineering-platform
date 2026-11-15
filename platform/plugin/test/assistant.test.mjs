@@ -482,13 +482,16 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   const f = fixture(t, (endpoint, input, signal) => endpoint.startsWith('instances/')
     ? handler(endpoint.slice('instances/'.length), input, signal) : undefined)
   const previousProgram = process.env.HARNESS_PROGRAM_ROOT
+  const previousHepPython = process.env.HEP_PYTHON
   const previousPython = process.env.HARNESS_PYTHON
   const previousState = process.env.HARNESS_INSTANCE_STATE_ROOT
   process.env.HARNESS_PROGRAM_ROOT = f.root
+  process.env.HEP_PYTHON = process.execPath
   process.env.HARNESS_PYTHON = process.execPath
   process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.local/instances')
   t.after(() => {
     if (previousProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = previousProgram
+    if (previousHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = previousHepPython
     if (previousPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = previousPython
     if (previousState === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT; else process.env.HARNESS_INSTANCE_STATE_ROOT = previousState
   })

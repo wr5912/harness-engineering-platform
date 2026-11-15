@@ -8,9 +8,11 @@ Harness 工程平台（Harness Engineering Platform，简称 HEP）面向个人�
 
 所有平台入口先加载 `platform/tool-env.sh`，统一生效 `HEP_NODE`、`HEP_PYTHON`、`HEP_PNPM` 及对应 `HARNESS_*` 变量，并校验 Node.js 24.9+、Python 3.10+；构建、实例、评测和部署子进程沿用这些已解析路径。直接调用脚本前先 `source platform/tool-env.sh`，或使用平台入口，不要依赖当前 Shell 的裸 `node`、`python3`。
 
+统一命令入口为 `platform/hep`：`platform/hep platform|deploy|agent|eval|instance|mcp <参数>` 分发到现有子命令，`platform/hep test env-check|check|test-fast|test` 先加载同一环境再执行验证。工作区初始化和五仓状态使用控制仓的 `tools/hep-lab workspace ...`；平台仓只维护平台、部署和实例实现。原有 `platform/dsh-deploy`、`runtime/adapters/dsh-container/dsh-dev` 等脚本仍可直接调用，不增加新的运行时依赖。
+
 程序仓库为 [wr5912/harness-engineering-platform](https://github.com/wr5912/harness-engineering-platform)，配套数据仓库为 [wr5912/harness-engineering-platform-data](https://github.com/wr5912/harness-engineering-platform-data)。已有部署可以继续使用原本地程序目录，数据根、插件包名和标准镜像名不随仓库更名而改变。
 
-[快速开始](#快速启动) · [接入已有智能体](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) · [独立部署智能体](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) · [查看验证结果](./docs/ai-agent-harness项目验收矩阵.md)
+[快速开始](#快速启动) · [接入已有智能体](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) · [独立部署智能体](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) · [查看验证结果](./docs/harness-engineering-platform项目验收矩阵.md)
 
 ## 当前能力
 
@@ -27,7 +29,7 @@ Harness 工程平台（Harness Engineering Platform，简称 HEP）面向个人�
 
 [查看4K全景图](docs/assets/capabilities/overview-4k.png) · [可编辑 SVG](docs/assets/capabilities/overview.svg)。PNG由SVG导出；能力名称与展示规格由[前端设计规范](docs/platform-design/26_前端设计规范与原则.md#56-登录页特性轮播)维护。
 
-当前实现、证据和缺口见[项目验收矩阵](docs/ai-agent-harness项目验收矩阵.md)。Preset 的 Web 创建、回流与选择尚未闭环（PA-09），`release:<id>` 来源解析与装载尚未实现（PA-11）；MCP 的 dry 和工具发现不能替代真实业务验证。
+当前实现、证据和缺口见[项目验收矩阵](docs/harness-engineering-platform项目验收矩阵.md)。Preset 的 Web 创建、回流与选择尚未闭环（PA-09），`release:<id>` 来源解析与装载尚未实现（PA-11）；MCP 的 dry 和工具发现不能替代真实业务验证。
 
 ## 快速启动
 
@@ -39,13 +41,11 @@ cd harness-engineering-platform
 ./platform/dsh-platform start
 ```
 
-开发四仓时，优先使用独立的[工作区控制仓](https://github.com/wr5912/hep-lab)。其 `tools/hep-lab-space init` 按固定提交准备四仓与开发 Skill，不需要先安装平台依赖；控制仓忽略四个独立子仓，不使用 submodule。已有工作区用 `sync` 同步开发上下文，用 `status` 查看五仓状态。
+开发四仓时，优先使用独立的[工作区控制仓](https://github.com/wr5912/hep-lab)。其 `tools/hep-lab workspace init` 按固定提交准备四仓与开发 Skill，不需要先安装平台依赖；控制仓忽略四个独立子仓，不使用 submodule。已有工作区用 `workspace sync` 同步开发上下文，用 `workspace status` 查看五仓状态。
 
 只需要平台运行环境时，仍可使用 Bootstrap 入口；它按数据仓库锁定文件下载平台、数据、DSH Home 和业务智能体仓库：
 
 ```bash
-./platform/hep-lab bootstrap --destination "$HOME/hep-lab"
-# 或直接使用独立入口
 ./platform/hep-lab-bootstrap.sh --destination "$HOME/hep-lab"
 ```
 
@@ -91,7 +91,7 @@ HARNESS_ASSET_ROOT=~/harness-engineering-platform-data ./platform/dsh-platform a
 
 - [AGENTS.md](AGENTS.md)：研发协作与双仓边界。
 - [平台设计](docs/platform-design/README.md)：当前合同及待实现设计。
-- [项目验收矩阵](docs/ai-agent-harness项目验收矩阵.md)：能力验证与缺口。
+- [项目验收矩阵](docs/harness-engineering-platform项目验收矩阵.md)：能力验证与缺口。
 - [规范来源](docs/standards/SOURCES.md)与[项目解释](docs/standards/PROJECT-INTERPRETATION.md)：采用范围。
 - [项目审查原则](docs/项目审查原则.md)：审查方法。
 
