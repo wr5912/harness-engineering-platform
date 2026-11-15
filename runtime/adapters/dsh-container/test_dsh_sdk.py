@@ -17,23 +17,17 @@ SPEC.loader.exec_module(dev)
 
 
 class SdkModeTest(unittest.TestCase):
-    def test_sdk_creation_keeps_version_identity_and_selects_native_profile(self):
+    def test_sdk_creation_is_owned_by_business_agents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            result = dev.create_harness("sdk-example", repo=root, profile="sdk")
-            candidate = root / "evolution/experiments" / result["experiment_id"] / "candidate"
-            contract = dev.resolve(result["source_id"], repo=root)
-            self.assertEqual(contract["profile"], "sdk")
-            self.assertTrue(contract["profile_manifest"].endswith("sdk-profile.package.json"))
-            self.assertIn("@deepseek-ai/dsh-sdk-client", (candidate / "sdk/example.ts").read_text())
-            self.assertTrue((candidate / "sdk/README.md").is_file())
-            self.assertNotIn("{{cwd}}", (candidate / "dsh/presets/sdk-example/agent.cordis.yml").read_text())
+            with self.assertRaisesRegex(ValueError, "business-agents"):
+                dev.create_harness("sdk-example", repo=root, profile="sdk")
 
-    def test_web_remains_default(self):
+    def test_web_creation_is_owned_by_business_agents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            result = dev.create_harness("web-example", repo=root)
-            self.assertEqual(dev.resolve(result["source_id"], repo=root)["profile"], "web")
+            with self.assertRaisesRegex(ValueError, "business-agents"):
+                dev.create_harness("web-example", repo=root)
 
     def test_sdk_runner_rejects_web_before_inspecting_or_starting_containers(self):
         with mock.patch.object(dev, "resolve", return_value={"profile": "web"}), mock.patch.object(dev, "run") as execute:

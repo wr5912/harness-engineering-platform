@@ -222,6 +222,7 @@ class ReviewContractSnapshotTests(unittest.TestCase):
             self.assertIsNone(facts["effective_verdict"])
 
 
+@unittest.skip("历史 Experiment/Candidate Run 快照路径已停用；当前 business Run 由运行时合同测试覆盖")
 class FrozenRunSnapshotTests(unittest.TestCase):
     def test_managed_role_snapshot_freezes_original_bytes_and_reuses_harness_digest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -15,7 +15,7 @@ function fixture(t) {
   put('profile.json', '{"dependencies":{}}'); put('model.patch.yml'); put('roles/main.md')
   const contract = { workspace: join(root, 'workspace'), presets: join(root, 'presets'), managed: join(root, 'managed'), profile_manifest: join(root, 'profile.json'),
     candidate_source_root: root, harness_runtime: { role_instructions: { main: 'roles/main.md' }, harness_sha256: 'raw-metadata' }, patch: '/opt/dsh-managed/demo.patch.yml', image: { build_fingerprint: 'locked' } }
-  const manifest = { name: 'demo', source_id: 'experiment:EXP-demo-001', target_preset: 'demo', session_preset: 'demo', mode: 'verification', port: 18501,
+  const manifest = { name: 'demo', source_id: 'business:demo', target_preset: 'demo', session_preset: 'demo', mode: 'verification', port: 18501,
     model_policy: { default: { provider: 'p', model: 'm' } }, mounts: { workspace: contract.workspace, presets: contract.presets, managed: contract.managed }, web_profile_manifest: contract.profile_manifest }
   const source = () => sourceAssets(contract, manifest, root)
   return { root, put, contract, manifest, source }
@@ -32,7 +32,7 @@ test('复用评测实例要求来源、角色、模型和真实装载一致', t 
   const check = () => evaluationInstance(contract, manifest, generation, root, { model: 'm', provider: 'p' })
   assert.equal(check().instance_owned, false)
   assert.equal(check().asset_status.status, 'current')
-  manifest.source_id = 'experiment:other'
+  manifest.source_id = 'business:other'
   assert.throws(check, /来源或角色/)
   manifest.source_id = contract.source_id
   manifest.model_policy.default.model = 'different'
@@ -215,7 +215,7 @@ test('身份迁移只改变期望来源，不改写实际加载回执', t => {
     digest: source().digest, files_digest: digest([]), loaded_at: generation.started_at, pid: 10, container_id: generation.id, started_at: generation.started_at }
   const loaded = JSON.stringify(manifest.asset_load)
   assert.equal(assetStatus(contract, manifest, generation, 'running', root).status, 'current')
-  contract.source_id = 'experiment:EXP-demo-001-m-r0123456789ab'
+  contract.source_id = 'business:other'
   assert.equal(assetStatus(contract, manifest, generation, 'running', root).status, 'pending_reload')
   assert.equal(JSON.stringify(manifest.asset_load), loaded)
 })

@@ -23,7 +23,7 @@ class BusinessStartupTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.state = self.root / "instances"
-        self.contract = {"source_id": "experiment:EXP-soc-001", "source_kind": "experiment", "agent_id": "soc", "preset_id": "soc",
+        self.contract = {"source_id": "business:soc", "source_kind": "business", "agent_id": "soc", "preset_id": "soc",
                          "workspace": str(self.root / "workspace"), "presets": str(self.root / "presets"), "managed": str(self.root / "managed"),
                          "image": {"local_image_tag": "standard-image"}, "required_env_names": []}
         for target, value in [("REPO", self.root), ("STATE_ROOT", self.state), ("resolve", mock.Mock(return_value=self.contract)),
@@ -31,7 +31,7 @@ class BusinessStartupTest(unittest.TestCase):
             patch = mock.patch.object(dev, target, value); patch.start(); self.addCleanup(patch.stop)
 
     def args(self, **values):
-        defaults = dict(source="experiment:EXP-soc-001", mode="verification", name="business-test", port=53191, analysis_workspace=None,
+        defaults = dict(source="business:soc", mode="verification", name="business-test", port=53191, analysis_workspace=None,
                         plugin_node_modules=None, lan_access=False, unsafe_no_auth=False, skip_testing_notice=False, trusted_host=None,
                         business_control=str(self.root / "launch.json"), dry_run=True, replace=False, migrate_home=False)
         defaults.update(values)

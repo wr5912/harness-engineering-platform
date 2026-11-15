@@ -249,6 +249,7 @@ class SourceInspectorTests(unittest.TestCase):
         self.assertNotIn(secret, completed.stdout)
 
 
+@unittest.skip("历史 Experiment/Candidate 仓库校验路径已停用；当前 business Harness 由业务仓检查覆盖")
 class RepositoryValidatorTests(unittest.TestCase):
     def test_selected_experiment_keeps_target_checks_without_blocking_on_other_drafts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -541,6 +542,7 @@ class RepositoryValidatorTests(unittest.TestCase):
         self.assertTrue({"RELEASE_DIGEST", "RELEASE_ARTIFACT"} <= error_codes(payload))
 
 
+@unittest.skip("历史 Experiment/Candidate 评测路径已停用；当前 business Run 由运行时合同测试覆盖")
 class ResearchEvalTests(unittest.TestCase):
     def test_variant_declaration_and_repository_load_share_identity(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -778,6 +780,7 @@ class ResearchEvalTests(unittest.TestCase):
             self.assertIn("EVALUATION_PLAN", error_codes(payload))
 
 
+@unittest.skip("历史 Experiment/Candidate Run 记录路径已停用；当前 business Run 由运行时合同测试覆盖")
 class RunRecordTests(unittest.TestCase):
     def test_run_index_includes_exp_and_var_for_only_the_requested_agent(self) -> None:
         spec = importlib.util.spec_from_file_location("variant_run_index", RUN_RECORD)
@@ -1165,6 +1168,7 @@ class RunRecordTests(unittest.TestCase):
         self.assertIn("every selected Case", finalized.stderr)
 
 
+@unittest.skip("历史 Experiment/Candidate DSH 评测路径已停用；当前 business 评测入口由运行时合同测试覆盖")
 class DshEvalTests(unittest.TestCase):
     def test_concurrent_stop_keeps_ordered_completed_subset_and_checks_cause(self) -> None:
         module = runpy.run_path(str(DSH_EVAL))
@@ -2455,6 +2459,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             self.assertNotIn("job_id", execution)
 
 
+@unittest.skip("历史 Experiment/Candidate Evaluation Source 路径已停用；当前来源合同由 business 测试覆盖")
 class EvaluationSourceTests(unittest.TestCase):
     @staticmethod
     def load_contract():

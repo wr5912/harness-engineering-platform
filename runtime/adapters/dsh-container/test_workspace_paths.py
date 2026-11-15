@@ -13,19 +13,18 @@ from workspace_paths import asset_root, instance_belongs_to_workspace, instances
 
 
 class WorkspacePathsTests(unittest.TestCase):
-    def test_variant_legacy_registration_is_bound_to_its_candidate(self):
+    def test_business_registration_requires_current_workspace_mounts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "workspace.json").write_text('{"schemaVersion":1,"id":"workspace-fixture"}')
-            identity = "VAR-example-027-f-agent-001-r0123456789ab"
-            candidate = root / "evolution/experiments" / identity / "candidate"
-            manifest = {"source_id": "experiment:" + identity,
+            candidate = root / "business-agents/agents/example-agent/dsh"
+            manifest = {"source_id": "business:example-agent",
                         "mounts": {"workspace": str(candidate / "dsh/workspace")}}
             self.assertTrue(instance_belongs_to_workspace(root, manifest))
-            manifest["mounts"]["managed"] = str(root / "another-candidate")
+            manifest["mounts"]["managed"] = str(root / "evolution/experiments/old/candidate/dsh/managed")
             self.assertFalse(instance_belongs_to_workspace(root, manifest))
             manifest["mounts"].pop("managed")
-            manifest["source_id"] = "experiment:VAR-example--agent-001-r0123456789ab"
+            manifest["source_id"] = "experiment:VAR-example-001-r0123456789ab"
             self.assertFalse(instance_belongs_to_workspace(root, manifest))
 
     def test_first_agent_can_be_created_in_empty_external_workspace(self):
@@ -36,28 +35,21 @@ class WorkspacePathsTests(unittest.TestCase):
             (root / "config").mkdir()
             (root / "config/sources.json").write_text('{"schema_version":"1.1","sources":{}}')
             created = subprocess.run([sys.executable, str(adapter / "dsh-dev"), "--repo", str(root),
-                                      "init", "workspace-fixture"], capture_output=True, text=True, check=True)
-            identity = json.loads(created.stdout)
-            resolved = subprocess.run([sys.executable, str(adapter / "source_contract.py"), "--repo", str(root),
-                                       "--source", identity["source_id"]], capture_output=True, text=True, check=True)
-            contract = json.loads(resolved.stdout)
-            self.assertEqual(contract["asset_root"], str(root))
-            self.assertEqual(contract["runtime_lock"], str(adapter / "source.lock.json"))
-            self.assertTrue((root / "agents/workspace-fixture/manifest.yaml").is_file())
-            self.assertFalse((root / "runtime").exists())
-            self.assertFalse((root / ".agents").exists())
+                                      "init", "workspace-fixture"], capture_output=True, text=True)
+            self.assertNotEqual(created.returncode, 0)
+            self.assertIn("business-agents", created.stderr)
+            self.assertFalse((root / "agents/workspace-fixture").exists())
 
-    def test_role_versions_keep_precise_candidate_ownership(self):
+    def test_business_sources_keep_precise_workspace_ownership(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "workspace.json").write_text('{"schemaVersion":1,"id":"workspace-fixture"}')
-            for role in ("m", "f"):
-                identity = f"EXP-example-agent-027-{role}-r0123456789ab"
-                candidate = root / "evolution/experiments" / identity / "candidate"
-                manifest = {"source_id": "experiment:" + identity,
+            for agent in ("example-agent", "other-agent"):
+                candidate = root / "business-agents/agents" / agent / "dsh"
+                manifest = {"source_id": "business:" + agent,
                             "mounts": {"workspace": str(candidate / "dsh/workspace")}}
                 self.assertTrue(instance_belongs_to_workspace(root, manifest))
-                manifest["mounts"]["workspace"] = str(root / "evolution/experiments/EXP-example-agent-026/candidate/dsh/workspace")
+                manifest["mounts"]["workspace"] = str(root / "evolution/experiments/old/candidate/dsh/workspace")
                 self.assertFalse(instance_belongs_to_workspace(root, manifest))
 
     def test_initialized_workspace_never_falls_back_to_legacy_catalog(self):
