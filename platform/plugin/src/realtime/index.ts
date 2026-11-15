@@ -1,4 +1,4 @@
-import { instanceStateRoot, workspaceConfigPath } from '../workspace.ts'
+import { businessAgentsRoot, instanceStateRoot, workspaceConfigPath } from '../workspace.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -148,9 +148,11 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
   function scan() {
     if (disposed) return
     for (const [directory, watcher] of watchers) if (!existsSync(directory)) { watcher.close(); watchers.delete(directory) }
-    observe(join(root, 'agents'), ['catalog', 'agents'], true)
+    const business = businessAgentsRoot(root)
+    observe(business, ['catalog', 'agents'], false, 'manifest.yaml')
+    observe(join(business, 'agents'), ['catalog', 'agents'], true)
     // 评测运行数据只来自当前演进目录；业务 Harness 资产在 business-agents 仓库。
-    observe(join(root, 'evolution/runs'), ['catalog', 'agents'], true)
+    observeRunRoots(join(root, 'evolution/runs'), ['catalog', 'agents'])
     observe(join(root, 'evolution/evidence'), ['agents'], true)
     observe(join(root, 'evolution/decisions'), ['agents'], true)
     observe(join(root, 'releases'), ['catalog', 'agents'], true)

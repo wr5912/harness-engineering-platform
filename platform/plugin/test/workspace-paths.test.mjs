@@ -50,13 +50,14 @@ test('平台与CLI的实例状态覆盖均展开HOME并相对于显式数据根�
 
 test('通用平台与CLI共读唯一部署定位文件，显式环境变量优先', t => {
   const home = mkdtempSync(join(tmpdir(), 'workspace locator '))
-  const before = { HOME: process.env.HOME, HARNESS_ASSET_ROOT: process.env.HARNESS_ASSET_ROOT }
+  const before = { HOME: process.env.HOME, HARNESS_ASSET_ROOT: process.env.HARNESS_ASSET_ROOT, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
   t.after(() => {
     for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
     rmSync(home, { recursive: true, force: true })
   })
   process.env.HOME = home
   delete process.env.HARNESS_ASSET_ROOT
+  delete process.env.XDG_CONFIG_HOME
   assert.equal(defaultAssetRoot(), join(home, 'harness-engineering-platform-data'))
   const directory = join(home, '.config/harness-engineering-platform')
   mkdirSync(directory, { recursive: true })
@@ -71,26 +72,30 @@ test('通用平台与CLI共读唯一部署定位文件，显式环境变量优�
   }
 })
 
-test('平台与 CLI 在共享实例状态中仅接纳匹配身份或可确认的旧 Candidate 挂载', t => {
+test('平台与 CLI 在共享实例状态中只接纳当前业务来源与明确数据根，不从旧挂载认领', t => {
   const root = mkdtempSync(join(tmpdir(), 'instance ownership '))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const oldRoot = join(root, 'old program'), other = join(root, 'other workspace')
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-current', legacyRoots: [oldRoot] }))
-  const source = 'experiment:EXP-example-001-r0123456789ab'
+  const source = 'business:example'
   const mount = base => ({ source_id: source, mounts: { workspace: join(base, 'evolution/experiments', source.slice(11), 'candidate/dsh/workspace') } })
   const cases = [
-    [{ workspace_id: 'workspace-current', asset_root: root }, true],
-    [{ workspace_id: 'workspace-current', asset_root: oldRoot }, true],
+    [{ source_id: source, workspace_id: 'workspace-current', asset_root: root }, true],
+    [{ source_id: source, workspace_id: 'workspace-current', asset_root: oldRoot }, true],
     [{ workspace_id: 'workspace-other', asset_root: root }, false],
     [{ workspace_id: 'workspace-current', asset_root: other }, false],
-    [{ asset_root: root }, true], [{ asset_root: other }, false],
+    [{ source_id: source, asset_root: root }, true], [{ asset_root: other }, false],
     [{ workspace_id: 'workspace-current' }, false],
-    [{ ...mount(root), workspace_id: 'workspace-current' }, true],
+    [{ ...mount(root), workspace_id: 'workspace-current' }, false],
     [{ ...mount(other), workspace_id: 'workspace-current' }, false],
-    [mount(root), true], [mount(oldRoot), true], [mount(other), false],
+    [mount(root), false], [mount(oldRoot), false], [mount(other), false],
     [{ ...mount(oldRoot), source_id: 'experiment:EXP-other-001' }, false],
     [{ ...mount(oldRoot), mounts: { ...mount(oldRoot).mounts, managed: join(other, 'managed') } }, false],
     [{ source_id: source }, false],
+    ...['release-v1', 'release%2Fv1', 'a'.repeat(40)].map(tag => [{ source_id: `${source}@${tag}`, asset_root: root }, true]),
+    ...['', 'release v1', 'release/v1', 'release\\v1'].map(tag => [{ source_id: `${source}@${tag}`, asset_root: root }, false]),
+    [{ source_id: source, asset_root: root, source_ref: 'git:main' }, false],
+    [{ source_id: source, asset_root: root, source_ref: 'git:' + 'a'.repeat(40) }, true],
   ]
   const adapter = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/', import.meta.url))
   const python = 'import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from workspace_paths import instance_belongs_to_workspace; print(json.dumps([instance_belongs_to_workspace(Path(sys.argv[2]),v) for v in json.loads(sys.argv[3])]))'

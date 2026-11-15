@@ -6,18 +6,22 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 const built = mkdtempSync(join(tmpdir(), 'run-trace-build-'))
 await build({ entryPoints: [new URL('../src/evaluation/trace.ts', import.meta.url).pathname], outfile: join(built, 'trace.mjs'), bundle: true, platform: 'node', format: 'esm' })
 const api = await import(`file://${join(built, 'trace.mjs')}`)
 const runId = 'run-11111111-1111-4111-8111-111111111111'
-const relativeRun = `evolution/experiments/EXP-alpha-001/runs/${runId}`
+const relativeRun = `evolution/runs/${runId}`
 const hash = value => createHash('sha256').update(value).digest('hex')
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'run-trace-fixture-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  write(join(root, relativeRun, 'run.yaml'), `run_id: ${runId}\nstatus: completed\n`)
+  const workspace = createBusinessRepository(root)
+  write(join(root, relativeRun, 'run.yaml'), runManifest(runId, {source: workspace.source}))
   write(join(root, relativeRun, 'inputs.lock.json'), JSON.stringify({ evaluation_cases: [{ case_id: 'C-1' }] }))
   write(join(root, relativeRun, 'evidence/C-1/checks.json'), JSON.stringify({ trace_available: true }))
   const path = `${relativeRun}/evidence/C-1/trace.jsonl`

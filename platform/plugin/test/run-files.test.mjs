@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 import { unzipSync } from 'fflate'
 
 const plugin = new URL('../', import.meta.url).pathname
 const runId = 'run-11111111-1111-4111-8111-111111111111'
-const relativeRun = `evolution/experiments/EXP-test-agent-001/runs/${runId}`
+const relativeRun = `evolution/runs/${runId}`
 const built = mkdtempSync(join(tmpdir(), 'run-files-build-'))
 await build({ entryPoints: [join(plugin, 'src/agents/run-files.ts')], outfile: join(built, 'server.mjs'), bundle: true, platform: 'node', format: 'esm' })
 const api = await import(`file://${join(built, 'server.mjs')}`)
@@ -18,37 +21,36 @@ const api = await import(`file://${join(built, 'server.mjs')}`)
 function write(file, content) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content) }
 function fixture(status = 'completed') {
   const root = mkdtempSync(join(tmpdir(), 'run-files-fixture-'))
+  const workspace = createBusinessRepository(root, {id: 'test-agent'})
   const run = join(root, relativeRun)
-  write(join(run, 'run.yaml'), `run_id: ${runId}\nstatus: ${status}\n`)
+  write(join(run, 'run.yaml'), runManifest(runId, {source: workspace.source, agentId: 'test-agent', status}))
   return { root, run }
 }
 const hash = data => createHash('sha256').update(data).digest('hex')
 const request = (query, signal) => new Request(`http://platform.invalid/api/harness-platform/runs/download?run_id=${runId}&${query}`, { signal })
 
-test('Run 来源目录保留历史格式并仅接受十二位随机后缀', async t => {
+test('Run 只从当前统一根定位，历史目录不会争用同一 Run ID', async t => {
   const root = mkdtempSync(join(tmpdir(), 'run-files-names-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  for (const suffix of ['random', 'r0123456789a', 'r0123456789abc', 'r0123456789AB']) {
-    write(join(root, `evolution/experiments/EXP-test-agent-002-${suffix}/runs/${runId}/report.md`), '不应被识别。')
-  }
+  t.after(() => rm(root, {recursive: true, force: true}))
+  createBusinessRepository(root, {id: 'test-agent'})
+  for (const suffix of ['', '-r0123456789ab', '-random']) write(join(root, `evolution/experiments/EXP-test-agent-001${suffix}/runs/${runId}/report.md`), '历史报告。')
   await assert.rejects(() => api.readRunReport(root, runId), error => error.code === 'not_found')
-  const valid = `evolution/experiments/EXP-test-agent-002-r0123456789ab/runs/${runId}`
-  write(join(root, valid, 'report.md'), '固定随机后缀报告。')
-  assert.deepEqual(await api.readRunReport(root, runId), { path: `${valid}/report.md`, content: '固定随机后缀报告。', present: true })
-  // 同一 Run 出现在旧编号来源时仍应报告真实冲突，不忽略历史记录。
-  write(join(root, relativeRun, 'report.md'), '历史报告。')
-  await assert.rejects(() => api.readRunReport(root, runId), error => error.code === 'conflict')
+  write(join(root, relativeRun, 'run.yaml'), runManifest(runId, {source: 'business:test-agent', agentId: 'test-agent'}))
+  write(join(root, relativeRun, 'report.md'), '当前业务报告。')
+  assert.deepEqual(await api.readRunReport(root, runId), {path: `${relativeRun}/report.md`, content: '当前业务报告。', present: true})
+  for (const invalid of ['run-random', '../'+runId, runId.toUpperCase()]) await assert.rejects(() => api.readRunReport(root, invalid), error => error.code === 'invalid_request')
 })
 
-test('VAR Run保留真实目录身份并可读取报告与证据', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'variant-run-files-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const path = `evolution/experiments/VAR-test-agent-001-r123456abcdef/runs/${runId}`
-  write(join(root, path, 'report.md'), '变体报告。')
-  write(join(root, path, 'run.yaml'), `run_id: ${runId}\nstatus: completed\n`)
-  write(join(root, path, 'evidence/U-CASE-001/trace.jsonl'), '{"event":"variant"}\n')
-  assert.deepEqual(await api.readRunReport(root, runId), { path: `${path}/report.md`, content: '变体报告。', present: true })
-  assert.ok((await api.listRunFiles(root, runId)).files.some(row => row.path.endsWith('trace.jsonl')))
+test('业务 Git tag 的 Run 使用统一目录并保留报告与真实证据', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tag-run-files-'))
+  t.after(() => rm(root, {recursive: true, force: true}))
+  const workspace = createBusinessRepository(root, {id: 'test-agent', tag: 'release/v1'})
+  const path = `evolution/runs/${runId}`
+  write(join(root,path,'report.md'), '固定业务版本报告。')
+  write(join(root,path,'run.yaml'), runManifest(runId,{source:workspace.source,agentId:'test-agent'}))
+  write(join(root,path,'evidence/U-CASE-001/trace.jsonl'), '{"event":"fixed-business"}\n')
+  assert.deepEqual(await api.readRunReport(root,runId), {path:`${path}/report.md`,content:'固定业务版本报告。',present:true})
+  assert.ok((await api.listRunFiles(root,runId)).files.some(row=>row.path.endsWith('trace.jsonl')))
 })
 
 test('报告缺失保持可读，动态列出实际归因文件，未封存拒绝完整包', async t => {

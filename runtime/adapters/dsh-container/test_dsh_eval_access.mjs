@@ -2,9 +2,13 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from '../../../platform/plugin/test/fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 test('API 评测执行器支持免认证入口并保留历史 Token 握手校验', async () => {
   let mode = 'plain', rpcCalls = 0, basePath = '/'
@@ -47,50 +51,81 @@ test('API 评测执行器支持免认证入口并保留历史 Token 握手校验
   }
 })
 
-test('研究入口的上下文、运行、比较与实例子进程沿用 HEP_PYTHON', t => {
-  const root = mkdtempSync(join(tmpdir(), 'research-interpreter-'))
+test('统一 CLI 的业务编辑、Run 查询、评测与实例调度沿用生效的 Node 和 Python', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-interpreter-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const adapter = join(root, 'runtime/adapters/dsh-container'), workspace = join(root, 'platform/plugin/src')
+  const adapter = join(root, 'runtime/adapters/dsh-container'), platform = join(root, 'platform')
   const bin = join(root, 'bin'), log = join(root, 'calls.jsonl')
-  for (const directory of [adapter, workspace, bin]) mkdirSync(directory, { recursive: true })
-  copyFileSync(new URL('./research-tool.mts', import.meta.url), join(adapter, 'research-tool.mts'))
-  copyFileSync(new URL('../../../platform/plugin/src/workspace.ts', import.meta.url), join(workspace, 'workspace.ts'))
-  copyFileSync(new URL('../../../platform/plugin/src/version-id.ts', import.meta.url), join(workspace, 'version-id.ts'))
+  const cli = join(platform, 'plugin/src/agents')
+  for (const directory of [adapter, cli, bin]) mkdirSync(directory, { recursive: true })
+  copyFileSync(new URL('../../../platform/hep.mts', import.meta.url), join(platform, 'hep.mts'))
   const python = execFileSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim()
   writeFileSync(join(bin, 'python3'), '#!/bin/sh\necho unavailable-python3 >&2\nexit 77\n', { mode: 0o755 })
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\nif [ "$1" = rev-parse ]; then echo fixture-commit; fi\n', { mode: 0o755 })
-  // 保留真实入口和子进程调度，仅用临时脚本替代资产、Run 与容器边界。
+  writeFileSync(join(bin, 'node'), '#!/bin/sh\necho unavailable-node >&2\nexit 78\n', { mode: 0o755 })
+  // Agent 使用真实公开 CLI 和处理器；仅用临时 Python 脚本替代 Run、模型与容器边界。
+  writeFileSync(join(cli, 'cli.ts'), `import {appendFileSync} from 'node:fs';
+appendFileSync(process.env.INTERPRETER_TEST_LOG,JSON.stringify({script:'cli.ts',node:process.execPath,args:process.argv.slice(2)})+'\\n');
+await import(${JSON.stringify(new URL('../../../platform/plugin/src/agents/cli.ts', import.meta.url).href)});
+`)
   const child = `import json,os,sys
 from pathlib import Path
 with open(os.environ["INTERPRETER_TEST_LOG"],"a") as output:
     output.write(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:],"python":sys.executable})+"\\n")
-name=Path(__file__).name
-if name=="source_contract.py":
-    result={"source_id":"experiment:fixture","agent_id":"fixture","experiment_id":"fixture","experiment_root":os.environ["HARNESS_ASSET_ROOT"],"candidate_root":os.environ["HARNESS_ASSET_ROOT"],"image":{}}
-elif name=="run_record.py":
-    result={"experiments":[],"evaluation_path":"evaluation.md"} if sys.argv[3]=="index" else {"cases":[]}
-elif name=="dsh-eval": result={"run_id":"run-fixture"}
-else: result={"instances":[{"name":"fixture","source_id":"experiment:fixture","state":"stopped"}]}
-print(json.dumps(result))
+print(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:]}))
 `
-  for (const name of ['source_contract.py', 'run_record.py', 'dsh-eval', 'dsh-dev']) writeFileSync(join(adapter, name), child)
-  for (const args of [
-    ['context', '--source', 'experiment:fixture'],
-    ['run', '--source', 'experiment:fixture', '--case', 'U-BASIC-001'],
-    ['review', '--left', 'run-a', '--right', 'run-b'],
-    ['instance', '--source', 'experiment:fixture', '--restart', '--name', 'fixture'],
-  ]) {
-    const result = spawnSync(process.execPath, [join(adapter, 'research-tool.mts'), ...args], {
-      cwd: root, encoding: 'utf8', timeout: 15000,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HEP_PYTHON: python, HARNESS_PYTHON: python,
-        HARNESS_ASSET_ROOT: root, HARNESS_PROGRAM_ROOT: root, INTERPRETER_TEST_LOG: log },
-    })
-    assert.equal(result.status, 0, `${args[0]}: ${result.stderr}`)
-    assert.doesNotThrow(() => JSON.parse(result.stdout))
+  for (const name of ['run_record.py', 'dsh-eval', 'dsh-dev']) writeFileSync(join(adapter, name), child)
+  const data = join(root, 'data')
+  const business = createBusinessRepository(data, { id: 'fixture' })
+  const left = 'run-11111111-1111-4111-8111-111111111111', right = 'run-22222222-2222-4222-8222-222222222222'
+  for (const runId of [left, right]) {
+    const run = join(data, 'evolution/runs', runId)
+    mkdirSync(run, { recursive: true })
+    writeFileSync(join(run, 'run.yaml'), runManifest(runId, { source: business.source, agentId: 'fixture' }))
   }
+  const environment = { ...process.env }
+  for (const key of Object.keys(environment)) {
+    if (/^(?:HARNESS_|HEP_|DSH_|XDG_)/.test(key) || /(?:_API_KEY|_TOKEN)$/.test(key)) delete environment[key]
+  }
+  Object.assign(environment, { HOME: join(root, 'home'), PATH: `${bin}:${process.env.PATH}`,
+    HEP_NODE: process.execPath, HARNESS_NODE: process.execPath, HEP_PYTHON: python, HARNESS_PYTHON: python,
+    HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: root,
+    HARNESS_MANAGER_DSH_HOME: join(root, 'home'), HARNESS_BUSINESS_AGENTS_ROOT: business.business,
+    INTERPRETER_TEST_LOG: log })
+  mkdirSync(environment.HOME, { recursive: true })
+  const run = (args, payload) => {
+    const input = join(root, 'input.json')
+    if (payload) writeFileSync(input, JSON.stringify(payload))
+    const result = spawnSync(process.execPath, [join(platform, 'hep.mts'), ...args,
+      ...(payload ? ['--asset-root', data, '--input', input, '--json'] : [])], {
+      cwd: root, encoding: 'utf8', timeout: 15000, env: environment,
+    })
+    assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}\n${result.stdout}`)
+    const value = JSON.parse(result.stdout)
+    if (args[0] === 'agent') assert.equal(value.ok, true, JSON.stringify(value))
+    return value.value ?? value
+  }
+  const detail = run(['agent', 'business/detail'], { source: business.source })
+  assert.equal(detail.id, 'fixture')
+  const asset = { experiment_id: business.source, path: 'dsh/workspace/AGENTS.md' }
+  const previous = run(['agent', 'edit/read'], asset), content = '# 固定公开CLI回读示例\n'
+  const edits = { experiment_id: business.source, edits: [{ path: asset.path, expected_sha256: previous.sha256, content }] }
+  run(['agent', 'edit/preview'], edits)
+  assert.equal(readFileSync(join(business.agent, asset.path), 'utf8'), previous.content)
+  run(['agent', 'edit/apply'], edits)
+  const edited = run(['agent', 'edit/read'], asset)
+  assert.equal(edited.content, content)
+  assert.equal(edited.sha256, createHash('sha256').update(content).digest('hex'))
+  run(['agent', 'runs/index'], { agent_id: 'fixture' })
+  run(['agent', 'runs/compare'], { left, right })
+  for (const args of [
+    ['eval', '--source', business.source, '--case', 'U-BASIC-001', '--review', 'ai', '--dry-run'],
+    ['instance', 'ps', '--all'],
+    ['instance', 'up', '--source', business.source, '--mode', 'eval', '--name', 'fixture', '--replace'],
+  ]) assert.deepEqual(run(args).args, args.slice(1))
   const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(new Set(calls.map(call => call.script)), new Set(['source_contract.py', 'run_record.py', 'dsh-eval', 'dsh-dev']))
-  assert.deepEqual(new Set(calls.map(call => call.python)), new Set([python]))
+  assert.deepEqual(new Set(calls.map(call => call.script)), new Set(['cli.ts', 'run_record.py', 'dsh-eval', 'dsh-dev']))
+  assert.deepEqual(new Set(calls.filter(call => call.python).map(call => call.python)), new Set([python]))
+  assert.deepEqual(new Set(calls.filter(call => call.node).map(call => call.node)), new Set([process.execPath]))
   assert(calls.some(call => call.script === 'dsh-dev' && call.args[0] === 'up'))
   assert(calls.some(call => call.script === 'run_record.py' && call.args[2] === 'compare'))
 })

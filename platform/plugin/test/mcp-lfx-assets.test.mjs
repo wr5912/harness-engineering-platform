@@ -7,13 +7,12 @@ import { freezeLfxBundle, lfxCanvas, lfxDependencies, loadLfxBundle, validateLfx
 import { assertPublishedDependencies, compositionConfig, compositionReferences, publishCompositionVersion } from '../src/mcp/compositions.ts'
 import { graphLayout } from '../src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
-import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
-const python = join(program, '.local/lfx', createHash('sha256').update(readFileSync(join(program, 'platform/mcp/lfx/requirements.txt'))).digest('hex'), 'bin/python')
+const python = process.env.HEP_LFX_PYTHON
 
 const node = (id, output = false) => ({ id, position: { x: 30, y: 100 }, data: { id, type: 'TestComponent', node: { display_name: id, is_output: output, outputs: [{ name: 'result', display_name: '结果' }], template: { code: { value: 'raise RuntimeError("静态读取禁止执行")' }, value: {} } } } })
 const flow = () => ({ data: { nodes: [node('input'), node('result', true)], edges: [{ source: 'input', target: 'result', data: { sourceHandle: { id: 'input', name: 'result' }, targetHandle: { id: 'result', fieldName: 'value' } } }] } })
@@ -158,11 +157,11 @@ test('TypeScript 静态打包不执行；固定发布后组件及其共用依赖
   assert.throws(() => freezeLfxBundle(root, 'typed', config('typed')), /本编排或平台 MCP 框架/)
 })
 
-test('官方 HTTP 嵌套流程执行冻结 TS 组件，状态轮询不复用旧回执', { skip: !existsSync(python) }, t => {
+test('官方 HTTP 嵌套流程执行冻结 TS 组件，状态轮询不复用旧回执', { skip: !python || !existsSync(python) ? '请通过统一入口准备 LFX Runtime' : false }, t => {
   const root = workspace(t)
   const native = JSON.parse(execFileSync(python, ['-c', `
 import json
-from test_runtime import node, custom, flow, edge
+from flow_fixtures import node, custom, flow, edge
 from hep_lfx import HepInput
 body=' async def build(self)->Data:\\n  from hep_lfx import component\\n  return Data(data=await component("read",payload(self.value),self._id))\\n'
 print(json.dumps(flow([node(HepInput,'input'),custom('first',body),custom('second',body,output=True)],[edge('input','first'),edge('first','second')])))
@@ -179,7 +178,7 @@ print(json.dumps(flow([node(HepInput,'input'),custom('first',body),custom('secon
   writeFileSync(join(root, 'mcp/compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [child] }))
   const parent = JSON.parse(execFileSync(python, ['-c', `
 import json
-from test_runtime import node, flow, edge
+from flow_fixtures import node, flow, edge
 from hep_lfx import HepInput, HepChild
 print(json.dumps(flow([node(HepInput,'input'),node(HepChild,'child',output=True,composition_id='typed',version_id=${JSON.stringify(child.publishedVersionId)})],[edge('input','child')])))
 `], { cwd: join(program, 'platform/mcp/lfx'), encoding: 'utf8' }))

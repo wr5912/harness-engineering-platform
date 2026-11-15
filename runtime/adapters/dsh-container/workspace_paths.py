@@ -64,7 +64,10 @@ def instance_belongs_to_workspace(root: Path, manifest: dict) -> bool:
     if not isinstance(manifest, dict):
         return False
     source = manifest.get("source_id", "")
-    if not isinstance(source, str) or not re.fullmatch(r"business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^/\\s]+)?", source):
+    if not isinstance(source, str) or not re.fullmatch(r"business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s/\\]+)?", source):
+        return False
+    reference = manifest.get("source_ref")
+    if reference is not None and (not isinstance(reference, str) or not re.fullmatch(r"git:[a-f0-9]{40}", reference)):
         return False
     descriptor = workspace_descriptor(root)
     roots = [root.resolve(), *(Path(value).resolve() for value in (descriptor or {}).get("legacyRoots", []))]
@@ -74,21 +77,7 @@ def instance_belongs_to_workspace(root: Path, manifest: dict) -> bool:
     if recorded_root is not None and (not isinstance(recorded_root, str)
             or not Path(recorded_root).is_absolute() or Path(recorded_root).resolve() not in roots):
         return False
-    if recorded_root is not None:
-        return True
-    if descriptor is None:
-        return False
-    mounts = manifest.get("mounts") or {}
-    if not isinstance(mounts, dict):
-        return False
-    paths = [mounts.get(key) for key in ("workspace", "presets", "managed")]
-    if any(value is not None and (not isinstance(value, str) or not Path(value).is_absolute()) for value in paths):
-        return False
-    paths = [Path(value).resolve() for value in paths if isinstance(value, str) and Path(value).is_absolute()]
-    if not paths:
-        return False
-    # 新来源可以来自独立 business-agents 工作树；只禁止已删除的旧 evolution 路径。
-    return not any("evolution" in path.parts and "experiments" in path.parts for path in paths)
+    return recorded_root is not None
 
 
 def instances_root(root: Path) -> Path:

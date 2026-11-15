@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import { workspaceIdentity, workspaceLocalPath, workspaceOwnsCwd } from '../workspace.ts'
 import { measureRunModelUsage, type UsageTrace } from './model-usage.ts'
+import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './run-identity.ts'
 
 type MapValue = Record<string, any>
 type RunControl = {
@@ -133,18 +134,24 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     }
     catch { throw new EvaluationJobError('run_read_failed', 'Run 清单或冻结输入无法解析，原文件已保留') }
     // Run 可以缺少冻结输入中的 run_id，但已有身份声明不能与目录不一致。
-    if (!manifest || (manifest.run_id != null && manifest.run_id !== id) || (inputs.run_id != null && inputs.run_id !== id)
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || !inputs || typeof inputs !== 'object' || Array.isArray(inputs)
+      || (manifest.run_id != null && manifest.run_id !== id) || (inputs.run_id != null && inputs.run_id !== id)
       || !['planned', 'running', 'completed', 'failed', 'cancelled'].includes(manifest.status)) throw new EvaluationJobError('run_read_failed', 'Run 身份或状态与目录不一致')
+    const fail = (message: string): never => { throw new EvaluationJobError('run_read_failed', message) }
+    const identity = frozenBusinessRunIdentity(id, manifest, fail)
+    assertFrozenSourceIdentity(inputs, identity, fail)
     return { path, id, manifest, inputs, frozen_inputs_available: frozenInputsAvailable }
   }
   function runDirectory(job: RunControl): Run | undefined {
     const id = job.schema_version === '2.0' ? job.run_id : job.run_id ?? job.result?.run_id
-    if (!id || !RUN.test(id) || !job.source.startsWith('business:')) return undefined
+    if (!id || !RUN.test(id)) return undefined
     const path = join(root, 'evolution/runs', id)
     if (!existsSync(path)) return undefined
     const run = inspectRun(path, id)
     if (run && job.schema_version === '2.0' && (run.manifest.run_id !== id || run.inputs.run_id !== id))
       throw new EvaluationJobError('run_read_failed', 'Run 缺少一致的清单与输入身份')
+    if (run && (job.source !== run.manifest.source_id || job.schema_version === '2.0' && run.inputs.source_id !== job.source))
+      throw new EvaluationJobError('run_read_failed', '运行控制、Run 清单与冻结输入的业务来源不一致')
     return run
   }
   function receipt(job: RunControl, run?: Run, full = true): MapValue {
@@ -154,8 +161,8 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
       model_calls_basis: '轨迹请求头仅在配置变化时产生，不能据此推算实际模型调用或内部重试次数。' }
     if (!run) return result
     const { inputs, manifest } = run
-    Object.assign(result, { run_status: manifest.status, frozen_inputs_available: run.frozen_inputs_available, recovery_note: manifest.recovery_note, experiment_id: manifest.experiment_id ?? run.path.split('/').at(-3), agent_id: manifest.agent_id,
-      source: inputs.source_id ?? job.source, cases: inputs.evaluation_cases?.map((item: MapValue) => item.case_id) ?? (manifest.recovery_note ? [] : job.cases ?? []),
+    Object.assign(result, { run_status: manifest.status, frozen_inputs_available: run.frozen_inputs_available, recovery_note: manifest.recovery_note, experiment_id: manifest.source_id, agent_id: manifest.agent_id,
+      source: manifest.source_id, cases: inputs.evaluation_cases?.map((item: MapValue) => item.case_id) ?? (manifest.recovery_note ? [] : job.cases ?? []),
       candidate_sha256: inputs.candidate_sha256, evaluation_sha256: inputs.evaluation_sha256,
       program_origin: inputs.program_origin, evaluation_implementation: inputs.evaluation_implementation,
       source_ref: inputs.source_ref, evaluation_source: inputs.evaluation_source, mcp_fixture: inputs.mcp_fixture, sessions: [], instance_name: null })
@@ -274,7 +281,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     if (job) return snapshot(job)
     const run = committedById(id)
     if (run) {
-      const source = run.inputs.source_id ?? run.manifest.source_id
+      const source = run.manifest.source_id
       if (typeof source !== 'string' || !source.startsWith('business:')) throw new EvaluationJobError('run_read_failed', 'Run 缺少当前 business 来源')
       let execution: MapValue = {}
       try { execution = JSON.parse(readFileSync(join(run.path, 'execution.json'), 'utf8')) } catch {

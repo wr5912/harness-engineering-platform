@@ -1,52 +1,54 @@
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { versionSource } from '../src/agents/version-source.ts'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
-const program = fileURLToPath(new URL('../../../', import.meta.url))
-const local = join(program, '.local')
-mkdirSync(local, { recursive: true })
-const buildRoot = mkdtempSync(join(local, 'sdk-create-build-'))
-await build({ entryPoints: [fileURLToPath(new URL('../src/agents/create-agent.ts', import.meta.url))], bundle: true, outfile: join(buildRoot, 'create.mjs'), platform: 'node', format: 'esm' })
-const { createAgent } = await import(pathToFileURL(join(buildRoot, 'create.mjs')).href)
-process.on('exit', () => rmSync(buildRoot, { recursive: true, force: true }))
+isolateBusinessEnvironment(test)
+const buildRoot = mkdtempSync(join(tmpdir(), 'sdk-create-build-'))
+await build({ stdin: { contents: "export { createAgentsHandler } from './src/agents/index.ts';export { runtimeSource } from './src/agents/business-source.ts';", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, bundle: true, outfile: join(buildRoot, 'create.mjs'), platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
+const { createAgentsHandler, runtimeSource } = await import(`file://${join(buildRoot, 'create.mjs')}`)
+test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 
-test('全新工作区首次创建SDK智能体，角色与使用方式回读一致且不启动实例', async t => {
-  const oldProgram = process.env.HARNESS_PROGRAM_ROOT, oldHepPython = process.env.HEP_PYTHON, oldPython = process.env.HARNESS_PYTHON
-  process.env.HARNESS_PROGRAM_ROOT = program
-  process.env.HEP_PYTHON ??= '/usr/bin/python3'
-  process.env.HARNESS_PYTHON ??= process.env.HEP_PYTHON
-  t.after(() => {
-    if (oldProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = oldProgram
-    if (oldHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = oldHepPython
-    if (oldPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = oldPython
-  })
-  const root = mkdtempSync(join(local, 'sdk-create-fixture-'))
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'sdk-create-fixture-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  assert.equal(existsSync(join(root, 'agents')), false)
-  assert.equal(existsSync(join(root, 'evolution')), false)
-  const value = await createAgent(root, { agent_id: 'sdk-create-test', name: 'SDK 创建测试', description: '通过官方 TypeScript SDK 调用', role: '核对输入和真实工具结果。', profile: 'sdk' })
-  assert.equal(value.ok, true, JSON.stringify(value))
-  assert.equal(value.value.profile, 'sdk')
-  assert.equal(value.value.started, false)
-  const source = versionSource(root, value.value.experiment_id)
-  assert.equal(source.profile, 'sdk')
-  assert.match(source.profile_manifest, /sdk-profile\.package\.json$/)
-  assert.match(readFileSync(join(root, source.candidate_root, 'workspace/AGENTS.md'), 'utf8'), /核对输入和真实工具结果/)
-  const unsupported = await createAgent(root, { agent_id: 'other-sdk', name: '错误模式', description: '错误模式', role: '保持角色。', profile: 'invalid' })
-  assert.equal(unsupported.ok, false)
-  assert.equal(unsupported.error.code, 'invalid_request')
+  const handler = createAgentsHandler(root)
+  return { root, rpc: (action, payload) => handler(action, payload, new AbortController().signal) }
+}
+
+test('SDK资产由业务Git来源读取，旧新建入口明确停用且不启动实例', async t => {
+  const fx = fixture(t)
+  const result = await fx.rpc('create', { agent_id: 'sdk-create-test', name: 'SDK 创建测试', description: '通过官方 TypeScript SDK 调用', role: '核对输入和真实工具结果。', profile: 'sdk' })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'retired')
+  assert.equal(existsSync(join(fx.root, 'agents')), false)
+  assert.equal(existsSync(join(fx.root, 'evolution')), false)
+  const business = createBusinessRepository(fx.root, { id: 'sdk-create-test' })
+  const harness = join(business.agent, 'harness.yaml')
+  writeFileSync(harness, readFileSync(harness, 'utf8').replace('loadable_assets:', 'loadable_assets:\n  profile: sdk'))
+  mkdirSync(join(business.agent, 'sdk'), { recursive: true })
+  writeFileSync(join(business.agent, 'sdk/README.md'), '# 官方 SDK\n核对输入和真实工具结果。\n')
+  writeFileSync(join(business.agent, 'sdk/example.ts'), "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'\n")
+  const contract = runtimeSource(fx.root, business.source)
+  assert.equal(contract.profile, 'sdk')
+  const guide = await fx.rpc('sdk/guide', { source: business.source })
+  assert.equal(guide.ok, true, JSON.stringify(guide))
+  assert.equal(guide.value.source, business.source)
+  assert.match(guide.value.markdown, /核对输入和真实工具结果/)
+  assert.equal(existsSync(join(fx.root, '.local/instances')), false)
+  assert.equal(existsSync(join(fx.root, '.local/sdk-operations')), false)
 })
 
-test('新建输入无效时不为全新工作区留下空资产目录', async t => {
-  const root = mkdtempSync(join(local, 'sdk-create-invalid-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const invalid = await createAgent(root, { agent_id: 'other-sdk', name: '错误模式', description: '错误模式', role: '保持角色。', profile: 'invalid' })
-  assert.equal(invalid.ok, false)
-  assert.equal(invalid.error.code, 'invalid_request')
-  assert.equal(existsSync(join(root, 'agents')), false)
-  assert.equal(existsSync(join(root, 'evolution')), false)
+test('退休新建入口对无效模式也不创建空资产目录', async t => {
+  const fx = fixture(t)
+  for (const action of ['new', 'create']) {
+    const invalid = await fx.rpc(action, { agent_id: 'other-sdk', name: '错误模式', description: '错误模式', role: '保持角色。', profile: 'invalid' })
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.error.code, 'retired')
+    assert.equal(existsSync(join(fx.root, 'agents')), false)
+    assert.equal(existsSync(join(fx.root, 'evolution')), false)
+  }
 })

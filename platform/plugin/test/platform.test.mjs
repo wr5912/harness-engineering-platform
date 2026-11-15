@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPlatformHandler } from '../lib/index.js'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 test('模块分派保留认证 peer、取消信号与负载；未知操作不触发模块', async () => {
   const calls = []
@@ -66,7 +69,7 @@ test('智能体详情一次观察返回当前版本实例和同 Agent 全部实�
 test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录编号或文件时间推断最近结果', async t => {
   const root = mkdtempSync(join(tmpdir(), 'harness-home-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, 'agents/test-agent'), { recursive: true })
+  createBusinessRepository(root, { id: 'test-agent' })
   const records = [
     ['EXP-test-agent-001', 'run-00000000-0000-4000-8000-000000000001', '2026-10-13T01:00:00Z', 'failed'],
     ['EXP-test-agent-099', 'run-00000000-0000-4000-8000-000000000099', '2026-10-12T01:00:00Z', 'completed'],
@@ -74,11 +77,10 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
     ['EXP-test-agent-003', 'run-00000000-0000-4000-8000-000000000003', '2026-10-10T01:00:00Z', 'running'],
   ]
   for (const [experiment, id, created, status] of records) {
-    const path = join(root, 'evolution/experiments', experiment)
-    mkdirSync(join(path, 'runs', id), { recursive: true })
-    writeFileSync(join(path, 'change.yaml'), `status: active\n`)
-    writeFileSync(join(path, 'runs', id, 'run.yaml'), `run_id: ${id}\ncreated_at: ${created}\nstatus: ${status}\n`)
-    writeFileSync(join(path, 'runs', id, 'summary.json'), JSON.stringify({ effective_verdict: status === 'completed' ? 'failed' : 'passed' }))
+    const path = join(root, 'evolution/runs', id)
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'run.yaml'), `run_id: ${id}\nsource_id: business:test-agent\nagent_id: test-agent\nexperiment_id: business:test-agent\ncreated_at: ${created}\nstatus: ${status}\n`)
+    writeFileSync(join(path, 'summary.json'), JSON.stringify({ effective_verdict: status === 'completed' ? 'failed' : 'passed' }))
   }
   const handler = createPlatformHandler(root, {
     instances: async () => ({ ok: false, error: { message: 'Docker 暂不可用' } }),
@@ -87,7 +89,7 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
   const signal = new AbortController().signal
   const response = await handler('home', {}, signal)
   assert.equal(response.ok, true)
-  assert.equal(response.value.recent_runs[0].experiment_id, 'EXP-test-agent-001')
+  assert.equal(response.value.recent_runs[0].experiment_id, 'business:test-agent')
   assert.equal(response.value.recent_runs[0].status, 'failed')
   assert.equal(response.value.recent_runs[0].agent_id, 'test-agent')
   assert.equal(response.value.recent_runs[0].effective_verdict, null, '失败 Run 的部分 summary 不得提升为业务通过')

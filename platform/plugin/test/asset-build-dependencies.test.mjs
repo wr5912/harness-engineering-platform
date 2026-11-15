@@ -2,19 +2,18 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { dump, load } from 'js-yaml'
-import { zipSync, strToU8 } from 'fflate'
-import { inspectAgentSnapshot } from '../../deploy/agent/snapshot.mts'
+import { standardNodeModulesRoot } from '../../deploy/standard-dependencies.mts'
 
 process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname
 const built = mkdtempSync(join(tmpdir(), 'asset-build-module-'))
-await build({ stdin: { contents: "export * from './src/agents/asset-build.ts'; export * from './src/agents/asset-dependencies.ts'; export {candidateDigest} from './src/tasks/files.ts'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile: join(built, 'module.mjs'), bundle: true, platform: 'node', format: 'esm' })
-const { createAssetBuildHandler, inspectAssetBuild, assetBuildReviewEvidence, createAssetDependenciesHandler, resolvePreparedAssetDependencies, assetCommand, candidateDigest } = await import(`file://${join(built, 'module.mjs')}`)
+await build({ stdin: { contents: "export * from './src/agents/asset-build.ts'; export * from './src/agents/asset-dependencies.ts'; export {businessSource} from './src/agents/business-source.ts'; export {candidateDigest} from './src/tasks/files.ts'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile: join(built, 'module.mjs'), bundle: true, platform: 'node', format: 'esm' })
+const { createAssetBuildHandler, inspectAssetBuild, assetBuildReviewEvidence, createAssetDependenciesHandler, resolvePreparedAssetDependencies, assetCommand, businessSource, candidateDigest } = await import(`file://${join(built, 'module.mjs')}`)
 test.after(() => rmSync(built, { recursive: true, force: true }))
 test('依赖命令区分超时、输出超限、终止信号与退出码，不回传安装器原文', async () => {
   assert.equal(await assetCommand(process.execPath, ['-e', "console.log('ready')"], {}), 'ready')
@@ -28,20 +27,28 @@ test('依赖命令区分超时、输出超限、终止信号与退出码，不�
     assert.doesNotMatch(error.message, /unknown|private-installer-output/); return true
   })
 })
-const id = 'EXP-alpha-001-r123456abcdef', experiment = `evolution/experiments/${id}`, base = `${experiment}/candidate`, entry = 'dsh/managed/plugin/index.ts'
+const id = 'business:alpha', base = 'agents/alpha', entry = 'dsh/managed/plugin/index.ts'
 const write = (root, path, value) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), value) }
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'asset-build-')); t.after(() => rmSync(root, { recursive: true, force: true }))
-  write(root, `${base}/harness.yaml`, 'loadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: alpha\n  profile_patch: dsh/managed/alpha.patch.yml\n')
-  write(root, `${experiment}/change.yaml`, dump({ experiment_id: id, agent_id: 'alpha', status: 'draft', marker: '保留原合同' }))
+  const directory = mkdtempSync(join(tmpdir(), 'asset-build-')), root = join(directory, 'business'), data = join(directory, 'data')
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  write(data, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: root }] }))
+  write(root, 'manifest.yaml', 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
+  write(root, `${base}/harness.yaml`, 'agent: {id: alpha, name: Alpha}\nmarker: 保留原合同\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: alpha\n  profile_patch: dsh/managed/alpha.patch.yml\n')
   write(root, `${base}/dsh/workspace/AGENTS.md`, '遵循输入规则。\n')
   write(root, `${base}/dsh/presets/alpha/agent.cordis.yml`, '[]\n')
   write(root, `${base}/dsh/managed/alpha.patch.yml`, '[]\n')
   write(root, `${base}/${entry}`, "export const name='alpha'; export const inject=[]; export function apply(ctx:any){ctx.value=1}\n")
-  return { root, candidate: join(root, base), change: () => load(readFileSync(join(root, `${experiment}/change.yaml`), 'utf8')) }
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr); return result.stdout.trim()
+  }
+  git('init', '-b', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid')
+  git('add', '.'); git('commit', '-m', 'business fixture')
+  return { root, data, git, candidate: join(root, base), change: () => load(readFileSync(join(root, `${base}/harness.yaml`), 'utf8')) }
 }
-test('普通EXP构建不执行模块或package scripts，保留DSH原生共享模块引用', async t => {
-  const f = fixture(t), marker = join(f.root, 'executed'), handler = createAssetBuildHandler(f.root)
+test('业务Harness构建不执行模块或package scripts，保留DSH原生共享模块引用', async t => {
+  const f = fixture(t), marker = join(f.root, 'executed'), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/${entry}`, `import {writeFileSync} from 'node:fs'; import {Context} from '@deepseek-ai/cordis'; writeFileSync(${JSON.stringify(marker)},'bad'); export const name='alpha'; export const inject=[]; export function apply(ctx:Context){return {ctx,Context}}\n`)
   write(f.root, `${base}/package.json`, JSON.stringify({ scripts: { build: `touch ${marker}` } }))
   const digest = candidateDigest(f.candidate), preview = await handler('preview', { experiment_id: id, entry_path: entry })
@@ -51,8 +58,8 @@ test('普通EXP构建不执行模块或package scripts，保留DSH原生共享�
   assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(existsSync(marker), false)
   const output = readFileSync(join(f.candidate, result.value.output_path), 'utf8')
   assert.match(output, /@deepseek-ai\/cordis/); assert.doesNotMatch(output, /class Context/)
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, true)
-  const evidence = assetBuildReviewEvidence(f.root, id)
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, true)
+  const evidence = assetBuildReviewEvidence(f.data, id)
   assert.equal(evidence.generated.length, 1)
   assert.equal(evidence.generated[0].sha256, result.value.esm_sha256)
   assert.ok(evidence.sources.some(item => item.origin === 'candidate' && item.path === entry && item.content.includes('writeFileSync')))
@@ -60,23 +67,23 @@ test('普通EXP构建不执行模块或package scripts，保留DSH原生共享�
   assert.equal(existsSync(marker), false)
   assert.equal(f.change().marker, '保留原合同'); assert.equal(f.change().compute_variant_build, undefined)
   write(f.root, `${base}/${entry}`, 'export const value=2\n')
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, false)
-  assert.deepEqual(assetBuildReviewEvidence(f.root, id).generated, [])
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 })
 test('审读分类复用实际构建核验，陈旧制品、依赖与回执回退全文', async t => {
-  const f = fixture(t), handler = createAssetBuildHandler(f.root)
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/dsh/managed/handwritten.mjs`, 'export const handwritten=true\n')
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, true, JSON.stringify(preview))
   const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
   assert.equal(result.ok, true, JSON.stringify(result))
   const before = candidateDigest(f.candidate), output = join(f.candidate, result.value.output_path), artifact = readFileSync(output)
-  const changePath = join(f.root, `${experiment}/change.yaml`), change = readFileSync(changePath, 'utf8')
-  const evidence = assetBuildReviewEvidence(f.root, id)
+  const changePath = join(f.root, `${base}/harness.yaml`), change = readFileSync(changePath, 'utf8')
+  const evidence = assetBuildReviewEvidence(f.data, id)
   assert.equal(evidence.candidate_sha256, before)
   assert.deepEqual(evidence.generated.map(item => item.path), [result.value.output_path])
   assert.equal(candidateDigest(f.candidate), before)
-  const bridge = spawnSync(process.execPath, ['--experimental-transform-types', join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/harness-runtime.mts'), '--build-evidence', f.root, id], { encoding: 'utf8', env: process.env })
+  const bridge = spawnSync(process.execPath, ['--experimental-transform-types', join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/harness-runtime.mts'), '--build-evidence', f.data, id], { encoding: 'utf8', env: process.env })
   assert.equal(bridge.status, 0, bridge.stderr)
   assert.deepEqual(JSON.parse(bridge.stdout), evidence)
   for (const mutation of ['esm', 'compiler', 'platform', 'build-digest', 'entry', 'runtime-imports']) {
@@ -89,7 +96,7 @@ test('审读分类复用实际构建核验，陈旧制品、依赖与回执回�
     if (mutation === 'entry') receipt.source_files = []
     if (mutation === 'runtime-imports') receipt.runtime_imports = ['unprepared-business-module']
     writeFileSync(changePath, dump(changed, { lineWidth: -1, noRefs: true }))
-    assert.deepEqual(assetBuildReviewEvidence(f.root, id).generated, [], mutation)
+    assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [], mutation)
     writeFileSync(output, artifact)
     writeFileSync(changePath, change)
     rmSync(join(f.candidate, 'dsh/managed/plugin/package.json'), { force: true })
@@ -100,18 +107,18 @@ test('审读分类复用实际构建核验，陈旧制品、依赖与回执回�
   const keys = ['schema_version', 'entry_path', 'output_path', 'compiler', 'dependencies_sha256', 'source_files', 'source_sha256', 'platform_sources', 'platform_sources_sha256']
   receipt.build_digest = createHash('sha256').update(JSON.stringify(Object.fromEntries(keys.map(key => [key, receipt[key]])))).digest('hex')
   writeFileSync(changePath, dump(legacy))
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, false)
-  assert.ok(inspectAssetBuild(f.root, id, entry).reasons.some(reason => reason.includes('完整记录实际输入')))
-  assert.deepEqual(assetBuildReviewEvidence(f.root, id).generated, [])
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
+  assert.ok(inspectAssetBuild(f.data, id, entry).reasons.some(reason => reason.includes('完整记录实际输入')))
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
   const noReceipt = load(change); delete noReceipt.asset_builds
   writeFileSync(changePath, dump(noReceipt))
-  assert.deepEqual(assetBuildReviewEvidence(f.root, id).generated, [])
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 })
 test('仅使用原生模块的入口不被其他插件未准备的依赖阻塞', async t => {
-  const f = fixture(t), handler = createAssetBuildHandler(f.root)
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/dsh/managed/other/package.json`, '{"dependencies":{"unprepared":"1.0.0"}}')
   write(f.root, `${base}/${entry}`, "import {hasSpillNotice} from '@deepseek-ai/dsh-spill-policy/notice'; export function apply(text:string){return hasSpillNotice(text)}\n")
-  assert.equal(resolvePreparedAssetDependencies(f.root, id).status, 'pending')
+  assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'pending')
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, true, JSON.stringify(preview))
   const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
@@ -123,13 +130,13 @@ test('仅使用原生模块的入口不被其他插件未准备的依赖阻塞',
     env: { ...process.env, HARNESS_DSH_ENTRY: new URL('../package.json', import.meta.url).pathname }, encoding: 'utf8',
   })
   assert.equal(loaded.status, 0, loaded.stderr)
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, true)
-  assert.equal(assetBuildReviewEvidence(f.root, id).generated.length, 1)
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, true)
+  assert.equal(assetBuildReviewEvidence(f.data, id).generated.length, 1)
   write(f.root, `${base}/${entry}`, "import {value} from 'unprepared'; export function apply(){return value}\n")
   assert.equal((await handler('preview', { experiment_id: id, entry_path: entry })).ok, false)
 })
 test('完整构建输入包含声明文件背后的实际JS和JSON，不执行源码', async t => {
-  const f = fixture(t), handler = createAssetBuildHandler(f.root), marker = join(f.root, 'source-executed')
+  const f = fixture(t), handler = createAssetBuildHandler(f.data), marker = join(f.root, 'source-executed')
   const helperSource = `\uFEFFimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(marker)},'bad'); export const business=42\n`
   write(f.root, `${base}/support/helper.mjs`, helperSource)
   write(f.root, `${base}/support/helper.d.mts`, 'export declare const business:number\n')
@@ -141,16 +148,16 @@ test('完整构建输入包含声明文件背后的实际JS和JSON，不执行�
   for (const path of [entry, 'support/helper.mjs', 'support/helper.d.mts', 'support/data.json']) assert.ok(preview.value.source_files.some(item => item.path === path), path)
   const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
   assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(existsSync(marker), false)
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, true)
-  const helperEvidence = assetBuildReviewEvidence(f.root, id).sources.find(item => item.path === 'support/helper.mjs')
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, true)
+  const helperEvidence = assetBuildReviewEvidence(f.data, id).sources.find(item => item.path === 'support/helper.mjs')
   assert.equal(helperEvidence.content, helperSource)
   assert.equal(createHash('sha256').update(helperEvidence.content).digest('hex'), helperEvidence.sha256)
   write(f.root, `${base}/support/helper.mjs`, 'export const business=99\n')
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, false)
-  assert.deepEqual(assetBuildReviewEvidence(f.root, id).generated, [])
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 })
 test('编译首次发现凭据输入即拒绝，不生成会在全文审读中泄露正文的制品', async t => {
-  const f = fixture(t), handler = createAssetBuildHandler(f.root)
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/dsh/managed/plugin/.env.json`, '{"test":"fixture-only"}\n')
   write(f.root, `${base}/${entry}`, "import data from './.env.json'; export function apply(){return data}\n")
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
@@ -162,15 +169,15 @@ test('编译首次发现凭据输入即拒绝，不生成会在全文审读中�
   assert.equal(result.ok, false, JSON.stringify(result))
   assert.equal(existsSync(join(f.candidate, entry.replace('.ts', '.mjs'))), false)
   assert.equal(f.change().asset_builds, undefined)
-  assert.equal(inspectAssetBuild(f.root, id, entry).verified, false)
-  const evidence = assetBuildReviewEvidence(f.root, id)
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
+  const evidence = assetBuildReviewEvidence(f.data, id)
   assert.deepEqual(evidence.generated, [])
   assert.deepEqual(evidence.sources, [])
   assert.equal(evidence.candidate_sha256, candidateDigest(f.candidate))
   assert.doesNotMatch(JSON.stringify({ harness_review: evidence }), /fixture-only/)
 })
 test('类型错误、外部源码导入和陈旧CAS不能落盘', async t => {
-  const f = fixture(t), handler = createAssetBuildHandler(f.root)
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/${entry}`, 'const value:number="bad"; export {value}\n')
   assert.equal((await handler('preview', { experiment_id: id, entry_path: entry })).error.code, 'build_failed')
   write(f.root, `${base}/${entry}`, "export const name='alpha'; export function apply(){}\n")
@@ -182,8 +189,8 @@ test('类型错误、外部源码导入和陈旧CAS不能落盘', async t => {
   write(f.root, `${base}/${entry}`, `export {secret} from ${JSON.stringify(join(f.root, 'outside.ts'))}\n`)
   assert.equal((await handler('preview', { experiment_id: id, entry_path: entry })).ok, false)
 })
-test('普通EXP生成制品复用原生Cordis、消息工厂与工具输出校验，workflow SDK保留真实执行摘要', async t => {
-  const f = fixture(t), handler = createAssetBuildHandler(f.root)
+test('业务Harness生成制品复用原生Cordis、消息工厂与工具输出校验，workflow SDK保留真实执行摘要', async t => {
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
   const marker = join(f.root, 'source-script-ran')
   write(f.root, `${base}/package.json`, JSON.stringify({ scripts: { build: `touch ${marker}` } }))
   write(f.root, `${base}/${entry}`, "import {Context} from '@deepseek-ai/cordis'; import {createUserMessage} from '@deepseek-ai/dsh-llm'; import {validateJsonSchemaValue,ToolOutputError} from '@deepseek-ai/dsh-tools'; export const name='alpha'; export const inject=[]; export function apply(){return {Context,createUserMessage,validateJsonSchemaValue,ToolOutputError}}; export function message(text:string){return createUserMessage({content:[{type:'text',text}],source:{kind:'user'}})}; export function output(value:unknown){const violations=validateJsonSchemaValue({type:'object',properties:{quantity:{type:'integer'}},required:['quantity'],additionalProperties:false},value);if(violations.length)throw new ToolOutputError('guarded',violations);return value}\n")
@@ -217,193 +224,175 @@ test('普通EXP生成制品复用原生Cordis、消息工厂与工具输出校�
   assert.equal(response.ok, true); assert.equal(response.result.route, 'bulk')
   assert.equal(response.graph_execution.build_digest, result.value.build_digest)
   assert.equal(response.graph_execution.esm_sha256, result.value.esm_sha256)
-  assert.equal(inspectAssetBuild(f.root, id).verified, true)
+  assert.equal(inspectAssetBuild(f.data, id).verified, true)
 })
-function fakeEnvironment(f, extra = {}) {
-  const identity = spawnSync(process.env.HARNESS_PYTHON ?? 'python3', [join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', 'linux/amd64'], { encoding: 'utf8' })
-  assert.equal(identity.status, 0, identity.stderr)
-  const parsed = JSON.parse(identity.stdout), tag = extra.sourceTag ?? parsed.tag, fingerprint = parsed.fingerprint, calls = [], imageId = `sha256:${'a'.repeat(64)}`
-  const command = async (name, args, options) => {
-    calls.push({ name, args })
-    if (args.includes('--image-identity-for')) return JSON.stringify({ tag, fingerprint })
-    if (name === 'docker' && args[0] === 'image') return JSON.stringify({ Id: imageId, Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
-    if (name === 'docker' && args.includes('python3')) return JSON.stringify(extra.target ?? { python_version: '3.11.2', python_abi: 'cp311', os: 'linux', libc: 'glibc-2.36', architecture: 'x86_64' })
-    if (name === 'docker' && args.includes('npm')) {
-      const volume = args[args.indexOf('-v') + 1], directory = volume.slice(0, -':/prepare:rw'.length)
-      assert.deepEqual(JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).scripts, {})
-      assert.ok(args.includes('--ignore-scripts'))
-      if (args.includes('--package-lock-only')) write(directory, 'package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/example': { version: '1.2.3', resolved: 'https://registry.npmjs.org/example/-/example-1.2.3.tgz', integrity: 'sha512-test' } } }))
-      else {
-        write(directory, 'node_modules/example/package.json', '{"name":"example","version":"1.2.3","types":"index.d.ts","main":"index.js"}')
-        write(directory, 'node_modules/example/index.d.ts', 'export declare const value:number\n')
-        write(directory, 'node_modules/example/index.js', 'exports.value=3\n')
-        await extra.afterInstall?.()
-      }
-      return ''
-    }
-    if (extra.command) return extra.command(name, args, options)
-    throw new Error(`Unexpected command ${name} ${args}`)
-  }
-  return { calls, command, imageId, tag }
+const runtimeDependencies = JSON.parse(readFileSync(join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies
+const pythonLock = readFileSync(join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/standalone-deps/requirements.txt'), 'utf8').trim()
+function dependencyHandler(f) {
+  const calls = [], handler = createAssetDependenciesHandler(f.data, { command: async (...args) => { calls.push(args); throw new Error('不得调用安装器') } })
+  return { calls, handler }
 }
-function standaloneCache(f, dependency) {
-  const resources = join(f.root, '.local/export-resources'), destination = join(resources, 'dependencies', dependency.path, dependency.kind === 'python' ? 'site-packages' : 'node_modules')
-  mkdirSync(dirname(destination), { recursive: true }); cpSync(dependency.modulesPath, destination, { recursive: true })
-  write(resources, 'resources.json', JSON.stringify({ image: { tag: dependency.preparedTarget?.image, id: dependency.preparedTarget?.imageId },
-    dependencies: [{ path: dependency.path, lockSha256: dependency.lockSha256, preparedTarget: dependency.preparedTarget }] }))
-  rmSync(join(f.root, '.local/asset-dependencies', id, 'current.json'))
-  return { resources, destination }
-}
-test('Node精确锁生成与只读挂载回执可供普通构建使用，篡改和镜像变化保持pending', async t => {
-  const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ name: 'plugin', dependencies: { example: '^1.2.0' }, peerDependencies: { '@deepseek-ai/cordis': '^4.0.4' }, devDependencies: { '@deepseek-ai/dsh': '0.1.7-rc.2' }, scripts: { preinstall: 'never execute' } }))
-  assert.equal(resolvePreparedAssetDependencies(f.root, id).status, 'pending')
-  const env = fakeEnvironment(f), prepared = await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })
-  assert.equal(prepared.ok, true, JSON.stringify(prepared)); assert.equal(prepared.value.status, 'ready')
-  const install = env.calls.find(call => call.args.includes('ci'))
-  assert.ok(install.args.includes('--legacy-peer-deps'))
-  assert.ok(install.args.includes('--omit=dev'))
-  assert.equal(install.args[install.args.indexOf('--user') + 1], `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`)
-  assert.ok(install.args.includes('HOME=/tmp'))
-  const runtimeManifest = JSON.parse(readFileSync(join(dirname(prepared.value.mounts[0].source), 'package.json'), 'utf8'))
-  assert.equal(runtimeManifest.devDependencies, undefined)
-  assert.deepEqual(runtimeManifest.peerDependencies, { '@deepseek-ai/cordis': '^4.0.4' })
-  assert.deepEqual(prepared.value.generated_locks, ['dsh/managed/plugin/package-lock.json'])
-  assert.equal(prepared.value.mounts[0].target, '/opt/dsh-managed/plugin/node_modules')
-  assert.equal(resolvePreparedAssetDependencies(f.root, id, { image_id: 'other' }).status, 'pending')
-  write(f.root, `${base}/${entry}`, "import {value} from 'example'; export function apply(){return value}\n")
-  assert.equal((await createAssetBuildHandler(f.root)('preview', { experiment_id: id, entry_path: entry })).ok, true)
-  write(f.root, `${base}/dsh/managed/other/index.ts`, "import {value} from 'example'; export function apply(){return value}\n")
-  assert.equal((await createAssetBuildHandler(f.root)('preview', { experiment_id: id, entry_path: 'dsh/managed/other/index.ts' })).ok, false)
-  const snapshot = inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online' })
-  assert.equal(snapshot.dependencies.find(item => item.path === 'managed/plugin').modulesPath, prepared.value.mounts[0].source)
-  assert.equal(snapshot.dependencies.find(item => item.path === 'managed/plugin').ready, true)
-  const dependency = snapshot.dependencies.find(item => item.path === 'managed/plugin'), cache = standaloneCache(f, dependency)
-  const standalone = () => inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online', resourcesDir: cache.resources }).dependencies.find(item => item.path === dependency.path)
-  assert.equal(standalone().modulesPath, cache.destination); assert.equal(standalone().ready, true)
-  assert.deepEqual(standalone().preparedTarget, dependency.preparedTarget)
-  write(f.root, `${base}/dsh/managed/plugin/package-lock.json`, '{}\n')
-  assert.equal(standalone().ready, false)
-  write(prepared.value.mounts[0].source, 'example/index.js', 'changed')
-  assert.equal(resolvePreparedAssetDependencies(f.root, id).status, 'pending')
-})
-test('Node依赖忽略安装Hook，空声明选择仍明确报错', async t => {
-  const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"example":"1.2.3"}}')
-  let env
-  env = fakeEnvironment(f, { afterInstall() {
-    const call = env.calls.find(call => call.args.includes('--package-lock-only')), directory = call.args[call.args.indexOf('-v') + 1].slice(0, -':/prepare:rw'.length)
-    const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8')); lock.packages['node_modules/example'].hasInstallScript = true
-    write(directory, 'package-lock.json', JSON.stringify(lock))
-  } })
-  const handler = createAssetDependenciesHandler(f.root, { command: env.command })
-  assert.equal((await handler({ experiment_id: id, declaration_paths: [] })).error.code, 'invalid_request')
+test('业务Harness无附加依赖时直接ready，不运行安装器或生成宿主挂载', async t => {
+  const f = fixture(t), { calls, handler } = dependencyHandler(f), before = candidateDigest(f.candidate)
   const result = await handler({ experiment_id: id })
   assert.equal(result.ok, true, JSON.stringify(result))
-  assert.equal(existsSync(join(f.candidate, 'dsh/managed/plugin/package-lock.json')), true)
-  assert.ok(env.calls.filter(call => call.args.includes('npm')).every(call => call.args.includes('--ignore-scripts')))
+  assert.equal(result.value.experiment_id, id); assert.equal(result.value.status, 'ready')
+  assert.deepEqual(result.value.mounts, []); assert.deepEqual(result.value.environment, {})
+  assert.deepEqual(calls, []); assert.equal(candidateDigest(f.candidate), before)
+  assert.equal(existsSync(join(f.data, '.local/asset-dependencies')), false)
 })
-test('Managed根级声明按Node祖先目录规则供子插件使用', async t => {
+test('标准Runtime内兼容Node声明ready，保留原锁和scripts而不执行', async t => {
+  const f = fixture(t), marker = join(f.root, 'install-script-ran')
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod }, optionalDependencies: { ws: runtimeDependencies.ws }, peerDependencies: { 'native-peer': '1.0.0' }, scripts: { install: `touch ${marker}` } }))
+  const lock = '{"lockfileVersion":3,"packages":{}}\n'
+  write(f.root, `${base}/dsh/managed/plugin/package-lock.json`, lock)
+  const { calls, handler } = dependencyHandler(f), before = candidateDigest(f.candidate)
+  const result = await handler({ experiment_id: id, expected_candidate_sha256: before })
+  assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(result.value.status, 'ready')
+  assert.match(result.value.receipt.declarations_sha256, /^[a-f0-9]{64}$/)
+  assert.deepEqual(result.value.mounts, []); assert.deepEqual(result.value.environment, {})
+  assert.equal(readFileSync(join(f.candidate, 'dsh/managed/plugin/package-lock.json'), 'utf8'), lock)
+  assert.equal(candidateDigest(f.candidate), before); assert.equal(existsSync(marker), false); assert.deepEqual(calls, [])
+})
+test('标准Runtime未包含或版本不兼容的Node依赖保持pending，不下载或重写声明', async t => {
+  const f = fixture(t), { calls, handler } = dependencyHandler(f)
+  for (const dependencies of [{ 'missing-runtime-module': '1.0.0' }, { zod: '999.0.0' }]) {
+    write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies }))
+    const before = candidateDigest(f.candidate), result = await handler({ experiment_id: id })
+    assert.equal(result.ok, false); assert.equal(result.error.code, 'dependency_pending')
+    assert.match(result.error.message, /标准 Runtime 镜像尚未包含兼容依赖/)
+    assert.match(result.error.message, new RegExp(Object.keys(dependencies)[0]))
+    assert.equal(candidateDigest(f.candidate), before)
+    assert.equal(existsSync(join(f.candidate, 'dsh/managed/plugin/node_modules')), false)
+    assert.equal(existsSync(join(f.candidate, 'dsh/managed/plugin/package-lock.json')), false)
+  }
+  assert.deepEqual(calls, [])
+})
+test('Managed和Workspace声明共用标准Runtime依赖锁，各自缺口明确定位', async t => {
   const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/package.json`, '{"dependencies":{"example":"1.2.3"}}')
-  write(f.root, `${base}/${entry}`, "import {value} from 'example'; export function apply(){return value}\n")
-  const env = fakeEnvironment(f), prepared = await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })
-  assert.equal(prepared.value.mounts[0].target, '/opt/dsh-managed/node_modules')
-  assert.equal((await createAssetBuildHandler(f.root)('preview', { experiment_id: id, entry_path: entry })).ok, true)
-  const snapshot = inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online' })
-  assert.equal(snapshot.dependencies.find(item => item.path === 'managed').ready, true)
-  const cache = standaloneCache(f, snapshot.dependencies.find(item => item.path === 'managed'))
-  assert.equal(inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online', resourcesDir: cache.resources }).dependencies.find(item => item.path === 'managed').ready, true)
+  write(f.root, `${base}/dsh/managed/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/dsh/workspace/package.json`, JSON.stringify({ dependencies: { ws: runtimeDependencies.ws } }))
+  const ready = resolvePreparedAssetDependencies(f.data, id)
+  assert.equal(ready.status, 'ready', JSON.stringify(ready)); assert.deepEqual(ready.mounts, [])
+  write(f.root, `${base}/dsh/workspace/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
+  const pending = resolvePreparedAssetDependencies(f.data, id)
+  assert.equal(pending.status, 'pending'); assert.match(pending.reasons.join('\n'), /dsh\/workspace\/package.json/)
 })
-test('Workspace根级Node依赖使用独立挂载并可由资源缓存恢复', async t => {
+test('依赖核对只接受当前资产摘要，拒绝过时请求且不保留安装门闩', async t => {
+  const f = fixture(t), { calls, handler } = dependencyHandler(f), before = candidateDigest(f.candidate)
+  assert.equal((await handler({ experiment_id: id, expected_candidate_sha256: before })).ok, true)
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  const changed = candidateDigest(f.candidate), conflict = await handler({ experiment_id: id, expected_candidate_sha256: before })
+  assert.equal(conflict.ok, false); assert.equal(conflict.error.code, 'conflict')
+  assert.equal(candidateDigest(f.candidate), changed)
+  assert.equal((await handler({ experiment_id: id, expected_candidate_sha256: changed })).ok, true)
+  assert.deepEqual(calls, [])
+})
+test('取消依赖核对返回aborted，后续正常请求仍可继续且从不执行安装器', async t => {
+  const f = fixture(t), { calls, handler } = dependencyHandler(f), cancelled = new AbortController()
+  cancelled.abort()
+  const result = await handler({ experiment_id: id }, cancelled.signal)
+  assert.equal(result.ok, false); assert.equal(result.error.code, 'aborted')
+  assert.equal((await handler({ experiment_id: id }, new AbortController().signal)).ok, true)
+  assert.deepEqual(calls, [])
+})
+test('Python静态声明和现有hash锁由标准Runtime核对，不产生wheel或PYTHONPATH', async t => {
+  const f = fixture(t), { calls, handler } = dependencyHandler(f), declaration = 'dsh/managed/python/requirements.txt'
+  write(f.root, `${base}/${declaration}`, pythonLock.split(' --hash=')[0] + '\n')
+  write(f.root, `${base}/dsh/managed/python/requirements.lock.txt`, pythonLock + '\n')
+  const before = candidateDigest(f.candidate), ready = await handler({ experiment_id: id })
+  assert.equal(ready.ok, true, JSON.stringify(ready)); assert.equal(ready.value.status, 'ready')
+  assert.deepEqual(ready.value.mounts, []); assert.deepEqual(ready.value.environment, {})
+  assert.equal(candidateDigest(f.candidate), before)
+  write(f.root, `${base}/${declaration}`, 'missing-runtime-package==1.0.0\n')
+  const pending = await handler({ experiment_id: id })
+  assert.equal(pending.ok, false); assert.equal(pending.error.code, 'dependency_pending')
+  assert.match(pending.error.message, /missing-runtime-package/)
+  assert.deepEqual(calls, [])
+})
+test('Python项目只读取静态dependencies，本地安装来源保持pending且不执行构建后端', async t => {
+  const f = fixture(t), { calls, handler } = dependencyHandler(f)
+  const requirement = pythonLock.split(' --hash=')[0], marker = join(f.root, 'backend-ran')
+  write(f.root, `${base}/dsh/managed/python/pyproject.toml`, `[project]\nname="python-tool"\nversion="1.0.0"\ndependencies = ["${requirement}"]\n[build-system]\nbuild-backend="must-not-execute"\n`)
+  write(f.root, `${base}/dsh/managed/python/backend.py`, `open(${JSON.stringify(marker)},'w').write('bad')\n`)
+  assert.equal((await handler({ experiment_id: id })).ok, true)
+  write(f.root, `${base}/dsh/managed/python/pyproject.toml`, '[project]\ndependencies = ["quote-tool @ file:///untrusted/project"]\n')
+  const pending = await handler({ experiment_id: id })
+  assert.equal(pending.ok, false); assert.match(pending.error.message, /Python 依赖/)
+  assert.equal(existsSync(marker), false); assert.deepEqual(calls, [])
+})
+test('Git tag固定依赖来源，当前dirty声明不会污染所选历史Harness', async t => {
   const f = fixture(t)
-  write(f.root, `${base}/dsh/workspace/package.json`, '{"dependencies":{"example":"1.2.3"}}')
-  const env = fakeEnvironment(f), prepared = await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })
-  assert.equal(prepared.value.mounts[0].target, '/work/harness/workspace/node_modules')
-  const input = { programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online' }
-  const dependency = inspectAgentSnapshot(input).dependencies.find(item => item.path === 'workspace')
-  assert.equal(dependency.ready, true)
-  const cache = standaloneCache(f, dependency)
-  assert.equal(inspectAgentSnapshot({ ...input, resourcesDir: cache.resources }).dependencies.find(item => item.path === 'workspace').ready, true)
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  f.git('add', '.'); f.git('commit', '-m', 'standard dependencies'); f.git('tag', 'release/v1')
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
+  assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'pending')
+  const fixed = resolvePreparedAssetDependencies(f.data, 'business:alpha@release%2Fv1')
+  assert.equal(fixed.status, 'ready', JSON.stringify(fixed)); assert.deepEqual(fixed.mounts, [])
 })
-test('独立部署不会复用另一标准Runtime准备的业务依赖', async t => {
-  const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"example":"1.2.3"}}')
-  const env = fakeEnvironment(f, { sourceTag: 'old-standard-runtime' })
-  assert.equal((await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })).value.status, 'ready')
-  const snapshot = inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online' })
-  assert.equal(snapshot.dependencies.find(item => item.path === 'managed/plugin').ready, false)
+test('构建回执只保存业务Harness，固定Git tag可检查但不能写入', async t => {
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
+  const preview = await handler('preview', { experiment_id: id, entry_path: entry })
+  assert.equal(preview.ok, true, JSON.stringify(preview))
+  const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.value.candidate_sha256, candidateDigest(f.candidate))
+  assert.equal(f.change().asset_builds[entry].candidate_sha256, undefined, '回执不保存包含其自身的整体摘要')
+  assert.equal(existsSync(join(f.data, 'evolution')), false)
+  f.git('add', '.'); f.git('commit', '-m', 'built Harness'); f.git('tag', 'built/v1')
+  const selector = 'business:alpha@built%2Fv1', source = businessSource(f.data, selector)
+  const fixedCandidate = join(source.repository_root, base), before = candidateDigest(fixedCandidate)
+  assert.equal(inspectAssetBuild(f.data, selector, entry).verified, true)
+  const fixedPreview = await handler('preview', { experiment_id: selector, entry_path: entry })
+  assert.equal(fixedPreview.ok, true, JSON.stringify(fixedPreview))
+  const refused = await handler('build', { experiment_id: selector, entry_path: entry, expected_candidate_sha256: fixedPreview.value.candidate_sha256, expected_preview_sha256: fixedPreview.value.preview_sha256 })
+  assert.equal(refused.ok, false); assert.match(refused.error.message, /只读/)
+  assert.equal(candidateDigest(fixedCandidate), before)
+  assert.equal((await handler('preview', { experiment_id: 'EXP-alpha-001-r123456abcdef', entry_path: entry })).error.code, 'invalid_request')
 })
-test('准备期间Candidate变化不写锁；并行请求不会解除另一个请求的锁', async t => {
-  const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"example":"1.2.3"}}')
-  let release, entered
-  const reached = new Promise(resolve => { entered = resolve }), gate = new Promise(resolve => { release = resolve })
-  const env = fakeEnvironment(f, { async afterInstall() { entered(); await gate } }), handler = createAssetDependenciesHandler(f.root, { command: env.command })
-  const first = handler({ experiment_id: id }); await reached
-  assert.equal((await handler({ experiment_id: id })).error.code, 'conflict')
-  assert.equal((await handler({ experiment_id: id })).error.code, 'conflict')
-  write(f.root, `${base}/new-file.txt`, '并行变化'); release()
-  assert.equal((await first).error.code, 'conflict')
-  assert.equal(existsSync(join(f.candidate, 'dsh/managed/plugin/package-lock.json')), false)
+test('真实标准镜像zod依赖从准备资源编译和装载，声明变化后回执失效', async t => {
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
+  const modules = standardNodeModulesRoot(process.env.HARNESS_PROGRAM_ROOT, process.arch === 'arm64' ? 'arm64' : 'amd64')
+  assert.equal(JSON.parse(readFileSync(join(modules, 'zod/package.json'), 'utf8')).version, runtimeDependencies.zod)
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")
+  assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'ready')
+  const preview = await handler('preview', { experiment_id: id, entry_path: entry })
+  assert.equal(preview.ok, true, JSON.stringify(preview))
+  assert.ok(preview.value.source_files.some(item => item.path === 'dsh/managed/plugin/package.json'))
+  assert.match(preview.value.compiler.standard_lock_sha256, /^[a-f0-9]{64}$/)
+  const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  const plugin = await import(`file://${join(f.candidate, result.value.output_path)}`)
+  assert.equal(plugin.apply('fixture'), 'fixture'); assert.throws(() => plugin.apply(7))
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, true)
+  write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export const value:string=z.number().parse(1)\n")
+  const typeError = await handler('preview', { experiment_id: id, entry_path: entry })
+  assert.equal(typeError.ok, false); assert.equal(typeError.error.code, 'build_failed')
+  assert.match(typeError.error.message, /TypeScript 检查失败/)
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"zod":"999.0.0"}}')
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
+  const incompatible = await handler('preview', { experiment_id: id, entry_path: entry })
+  assert.equal(incompatible.ok, false); assert.equal(incompatible.error.code, 'dependency_pending')
 })
-test('未准备Python和本地安装来源保持真实pending，不执行来源脚本', async t => {
-  const f = fixture(t), env = fakeEnvironment(f)
-  write(f.root, `${base}/dsh/managed/python/requirements.txt`, '-e /untrusted/project\n')
-  const result = await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })
-  assert.equal(result.ok, false); assert.equal(result.value.status, 'pending')
-  assert.match(result.error.message, /Python 依赖/)
-  assert.equal(existsSync(join(f.candidate, 'dsh/managed/python/requirements.lock.txt')), false)
-})
-test('Python extras声明按目标ABI下载wheel，生成锁后与普通实例及独立部署共用', async t => {
-  const f = fixture(t), python = process.env.HARNESS_PYTHON ?? 'python3', declaration = 'dsh/managed/python/pyproject.toml'
-  write(f.root, `${base}/${declaration}`, '[project]\nname="python-tool"\nversion="1.0.0"\ndependencies = ["quote-tool[extra]==1.2.3"]\n[build-system]\nbuild-backend="must-not-execute"\n')
-  const env = fakeEnvironment(f, { command(name, args) {
-    if (args.includes('download')) {
-      assert.ok(args.includes('--only-binary=:all:')); assert.equal(args[args.indexOf('--abi') + 1], 'cp311')
-      assert.equal(readFileSync(args[args.indexOf('-r') + 1], 'utf8'), 'quote-tool[extra]==1.2.3\n')
-      const wheel = zipSync({ 'quote_tool/__init__.py': strToU8('VALUE = 42\n'), 'quote_tool-1.2.3.dist-info/METADATA': strToU8('Name: quote-tool\nVersion: 1.2.3\n'), 'quote_tool-1.2.3.dist-info/WHEEL': strToU8('Wheel-Version: 1.0\nTag: py3-none-any\n') })
-      write(args[args.indexOf('--dest') + 1], 'quote_tool-1.2.3-py3-none-any.whl', wheel)
-      return ''
-    }
-    const result = spawnSync(python, args, { encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout
-  } })
-  const oldHep = process.env.HEP_PYTHON, old = process.env.HARNESS_PYTHON; process.env.HEP_PYTHON = python; process.env.HARNESS_PYTHON = python
-  t.after(() => {
-    if (oldHep === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = oldHep
-    if (old === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = old
-  })
-  const prepared = await createAssetDependenciesHandler(f.root, { command: env.command })({ experiment_id: id })
-  assert.equal(prepared.ok, true, JSON.stringify(prepared)); assert.equal(prepared.value.status, 'ready')
-  assert.match(readFileSync(join(f.candidate, 'dsh/managed/python/requirements.lock.txt'), 'utf8'), /^quote-tool==1\.2\.3 --hash=sha256:[a-f0-9]{64}\n$/)
-  assert.match(prepared.value.environment.PYTHONPATH, /^\/opt\/harness-python\/[a-f0-9]+\/site-packages$/)
-  const imported = spawnSync(python, ['-c', 'import quote_tool;print(quote_tool.VALUE)'], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: prepared.value.mounts[0].source, PYTHONDONTWRITEBYTECODE: '1' } })
-  assert.equal(imported.status, 0, imported.stderr); assert.equal(imported.stdout.trim(), '42')
-  const snapshot = inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online' })
-  assert.equal(snapshot.dependencies.find(item => item.path === 'python/managed/python').modulesPath, prepared.value.mounts[0].source)
-  assert.equal(snapshot.dependencies.find(item => item.path === 'python/managed/python').ready, true)
-  const dependency = snapshot.dependencies.find(item => item.path === 'python/managed/python'), cache = standaloneCache(f, dependency)
-  const standalone = () => inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'amd64', mode: 'online', resourcesDir: cache.resources }).dependencies.find(item => item.path === dependency.path)
-  assert.equal(standalone().modulesPath, cache.destination); assert.equal(standalone().ready, true)
-  assert.deepEqual(standalone().preparedTarget, dependency.preparedTarget)
-  write(f.root, `${base}/${declaration}`, readFileSync(join(f.candidate, declaration), 'utf8') + '# changed\n')
-  assert.equal(standalone().ready, false)
-  assert.equal(inspectAgentSnapshot({ programRoot: process.env.HARNESS_PROGRAM_ROOT, assetRoot: f.root, experimentId: id, agentId: 'alpha', arch: 'arm64', mode: 'online' }).dependencies[0].ready, false)
-})
-test('来源宣称已准备Python时仍核对wheel平台、Python ABI与标准镜像指纹', async t => {
-  const f = fixture(t), declaration = 'dsh/managed/python/requirements.txt'
-  write(f.root, `${base}/${declaration}`, 'quote-tool==1.2.3\n')
-  write(f.root, `${base}/dsh/managed/python/requirements.lock.txt`, 'quote-tool==1.2.3 --hash=sha256:' + 'c'.repeat(64) + '\n')
-  const preparedPath = '.local/prepared/site-packages'
-  write(f.root, `${preparedPath}/quote_tool/__init__.py`, 'VALUE=42\n')
-  write(f.root, `${preparedPath}/quote_tool-1.2.3.dist-info/METADATA`, 'Name: quote-tool\nVersion: 1.2.3\n')
-  write(f.root, `${preparedPath}/quote_tool-1.2.3.dist-info/WHEEL`, 'Tag: cp311-cp311-manylinux_2_39_x86_64\n')
-  const env = fakeEnvironment(f), handler = createAssetDependenciesHandler(f.root, { command: env.command })
-  const target = { image: env.tag, image_id: env.imageId, python_version: '3.11.2', python_abi: 'cp311', os: 'linux', libc: 'glibc-2.36', architecture: 'x86_64' }
-  const request = { experiment_id: id, prepared_python: [{ declaration_path: declaration, path: preparedPath, target }] }
-  const incompatible = await handler(request); assert.equal(incompatible.ok, false); assert.match(incompatible.error.message, /ABI|libc/)
-  write(f.root, `${preparedPath}/quote_tool-1.2.3.dist-info/WHEEL`, 'Tag: py3-none-any\n')
-  assert.equal((await handler(request)).value.status, 'ready')
-  request.prepared_python[0].target = { ...target, python_abi: 'cp310' }
-  assert.equal((await handler(request)).ok, false)
+test('标准编译资源缺失或错版明确pending，不回退平台自身不同版本（隔离资源夹具）', async t => {
+  const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
+  for (const path of ['platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'runtime/adapters/dsh-container/standalone-deps/package.json', 'runtime/adapters/dsh-container/standalone-deps/package-lock.json']) {
+    write(program, path, readFileSync(join(originalProgram, path)))
+  }
+  symlinkSync(join(originalProgram, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'), 'dir')
+  process.env.HARNESS_PROGRAM_ROOT = program
+  t.after(() => { process.env.HARNESS_PROGRAM_ROOT = originalProgram })
+  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")
+  const handler = createAssetBuildHandler(f.data)
+  for (const actual of [undefined, '999.0.0']) {
+    if (actual) write(program, 'runtime/standard-node/node_modules/zod/package.json', JSON.stringify({ name: 'zod', version: actual }))
+    const result = await handler('preview', { experiment_id: id, entry_path: entry })
+    assert.equal(result.ok, false); assert.equal(result.error.code, 'dependency_pending')
+    assert.match(result.error.message, actual ? /实际 999.0.0/ : /未准备/)
+    assert.match(result.error.message, /release-prepare/)
+    assert.equal(existsSync(join(f.candidate, entry.replace('.ts', '.mjs'))), false)
+  }
 })

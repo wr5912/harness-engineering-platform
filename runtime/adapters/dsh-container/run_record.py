@@ -18,6 +18,7 @@ import uuid
 import yaml
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 ADAPTER = Path(__file__).resolve().parent
 sys.path.insert(0, str(ADAPTER))
@@ -66,7 +67,7 @@ def utc_now() -> str:
 
 def evaluation_implementation() -> dict:
     """冻结实际执行及评审资产身份；缺失文件保留 null，不用当前版本回填旧 Run。"""
-    names = ["dsh-eval", "dsh-dev", "source_contract.py", "version-source.mts", "evaluation-source.mts", "dsh-eval-api.mjs", "dsh-eval-browser.mjs", "dsh-eval-common.mjs", "harness-runtime.mts",
+    names = ["dsh-eval", "dsh-dev", "source_contract.py", "version-source.mts", "mcp-fixture.mts", "dsh-eval-api.mjs", "dsh-eval-browser.mjs", "dsh-eval-common.mjs", "harness-runtime.mts",
              "run_record.py", "scenario_analysis.py", "business.ts", "evaluation-registry.patch.yml", "evaluation-wait.mts", "evaluation-judge-guard.mjs",
              "scenario-analysis-guard.mjs", "evaluation-case-scheduler.mts"]
     names += [path.relative_to(ADAPTER).as_posix()
@@ -501,7 +502,7 @@ def write_report(
 
 
 def case_contracts_for(run_dir: Path) -> dict[str, dict]:
-    value = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
+    value = read_frozen_inputs(run_dir)
     cases = value.get("evaluation_cases", []) if isinstance(value, dict) else []
     return {
         case["case_id"]: case
@@ -510,13 +511,52 @@ def case_contracts_for(run_dir: Path) -> dict[str, dict]:
     }
 
 
+def assert_frozen_run_identity(manifest: dict, inputs: dict | None = None) -> None:
+    """仅核对 Run 已冻结的身份，当前业务工作树不能补齐或覆盖它。"""
+    source = manifest.get("source_id")
+    if not isinstance(source, str) or not source.startswith("business:"):
+        raise ValueError("Run 清单缺少有效的业务来源身份")
+    agent, separator, encoded_tag = source[len("business:"):].partition("@")
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", agent):
+        raise ValueError("Run 清单的业务来源身份无效")
+    if separator:
+        if re.search(r"%(?![0-9a-fA-F]{2})", encoded_tag):
+            raise ValueError("Run 清单的业务来源身份无效")
+        try:
+            tag = unquote(encoded_tag, errors="strict")
+        except UnicodeError as error:
+            raise ValueError("Run 清单的业务来源身份无效") from error
+        if not tag:
+            raise ValueError("Run 清单的业务来源身份无效")
+    if manifest.get("agent_id") != agent:
+        raise ValueError("Run 清单的 Agent 与业务来源身份冲突")
+    identity = {"agent_id": agent, "source_id": source, "experiment_id": source, "run_id": manifest.get("run_id")}
+    for value in (manifest, inputs):
+        if value is not None and any(key in value and value[key] != expected for key, expected in identity.items()):
+            raise ValueError("冻结来源 Agent、版本或 Run 身份与实际 Run 不一致")
+
+
 def read_run_manifest(path: Path) -> dict[str, str]:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Run 清单不能是符号链接")
     manifest = read_flat_yaml(path)
     if not RUN_ID_RE.fullmatch(path.parent.name) or manifest.get("run_id") != path.parent.name:
         raise ValueError("run.yaml 的 run_id 缺失或与目录不一致")
     if manifest.get("status") not in RUN_STATUSES:
         raise ValueError("run.yaml 的 status 缺失或无效")
+    assert_frozen_run_identity(manifest)
     return manifest
+
+
+def read_frozen_inputs(run_dir: Path, manifest: dict | None = None) -> dict:
+    path = run_dir / "inputs.lock.json"
+    if path.is_symlink():
+        raise ValueError("inputs.lock.json 不能是符号链接")
+    inputs = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(inputs, dict):
+        raise ValueError("inputs.lock.json 必须是对象")
+    assert_frozen_run_identity(manifest if manifest is not None else read_run_manifest(run_dir / "run.yaml"), inputs)
+    return inputs
 
 
 def load_run_manifest(repo: Path, run_id: str) -> tuple[Path, dict[str, str]]:
@@ -529,7 +569,7 @@ def load_run_manifest(repo: Path, run_id: str) -> tuple[Path, dict[str, str]]:
 
 
 def selected_input_ids(run_dir: Path) -> set[str]:
-    value = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
+    value = read_frozen_inputs(run_dir)
     cases = value.get("evaluation_cases") if isinstance(value, dict) else None
     identifiers = [case.get("case_id") for case in cases] if isinstance(cases, list) else None
     if not isinstance(identifiers, list) or not identifiers \
@@ -587,13 +627,17 @@ def validate_trial_row(
 def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
     run_dir, manifest = load_run_manifest(repo, run_id)
     missing = []
+    inputs_path = run_dir / "inputs.lock.json"
+    if inputs_path.is_symlink():
+        raise ValueError("inputs.lock.json 不能是符号链接")
     try:
-        inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
+        inputs = json.loads(inputs_path.read_text(encoding="utf-8"))
         if not isinstance(inputs, dict):
             raise ValueError("inputs.lock.json 必须是对象")
     except (OSError, ValueError):
         inputs = {}
         missing.append("inputs.lock.json 无法读取，冻结来源与用例未知")
+    assert_frozen_run_identity(manifest, inputs)
     if manifest.get("recovery_note"):
         missing.append(manifest["recovery_note"])
     locked_cases = inputs.get("evaluation_cases")
@@ -745,7 +789,7 @@ def comparison_run_view(repo: Path, run_id: str, agent_id: str | None = None,
         actual = hashlib.sha256(path.read_bytes() if path.is_file() else b"").hexdigest()
         if actual != expected:
             raise ValueError(f"对照 Run {name} 摘要不匹配")
-    inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
+    inputs = read_frozen_inputs(run_dir, manifest)
     if inputs.get("mcp_fixture"):
         fixture = run_dir / "evidence/mcp-fixture.json"
         if fixture.is_symlink() or not fixture.is_file() or hashlib.sha256(fixture.read_bytes()).hexdigest() != inputs["mcp_fixture"].get("sha256"):
@@ -782,12 +826,15 @@ def run_index_facts(run_dir: Path, manifest: dict) -> dict:
             facts["effective_verdict"] = verdict
 
     inputs_path = run_dir / "inputs.lock.json"
+    if inputs_path.is_symlink():
+        raise ValueError("inputs.lock.json 不能是符号链接")
     try:
-        inputs = json.loads(inputs_path.read_text(encoding="utf-8")) if inputs_path.is_file() and not inputs_path.is_symlink() else None
+        inputs = json.loads(inputs_path.read_text(encoding="utf-8")) if inputs_path.is_file() else None
     except (OSError, ValueError):
         inputs = None
     if not isinstance(inputs, dict):
         return facts
+    assert_frozen_run_identity(manifest, inputs)
     if "review_contract" in inputs:
         valid_summary = isinstance(summary, dict) and summary.get("schema_version") == "4.0" \
             and summary.get("run_id") == manifest.get("run_id")
@@ -855,27 +902,41 @@ def run_index_facts(run_dir: Path, manifest: dict) -> dict:
     return facts
 
 
-def agent_experiments(repo: Path, agent: str, errors: list[dict] | None = None) -> list[dict]:
-    errors = errors if errors is not None else []
-    grouped: dict[str, list[dict]] = {}
+def read_run_index(repo: Path) -> tuple[list[tuple[str, str, dict]], list[dict]]:
+    """本次查询只读取一次各 Run 的冻结清单与汇总。"""
+    records = []
+    errors = []
     for path in sorted(runs_root(repo).glob("run-*/run.yaml")):
         if path.is_symlink() or path.parent.is_symlink():
             continue
+        agent = None
         try:
             manifest = read_run_manifest(path)
-            if manifest.get("agent_id") != agent:
-                continue
-            source_id = manifest.get("source_id") or manifest.get("experiment_id")
-            if not isinstance(source_id, str) or not source_id.startswith("business:"):
-                raise ValueError("Run 缺少当前 business 来源")
-            grouped.setdefault(source_id, []).append({**{key: manifest.get(key) for key in ("run_id", "status", "created_at", "finished_at", "source_id")},
-                                                       **run_index_facts(path.parent, manifest)})
+            agent = manifest["agent_id"]
+            source_id = manifest["source_id"]
+            row = {**{key: manifest.get(key) for key in ("run_id", "status", "created_at", "finished_at", "source_id")},
+                   **run_index_facts(path.parent, manifest)}
+            records.append((agent, source_id, row))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             errors.append({"agent_id": agent, "source_id": None, "run_id": path.parent.name,
-                           "path": path.relative_to(repo).as_posix(),
-                           "error": f"运行记录暂不可读（{type(exc).__name__}）"})
+                           "path": path.relative_to(repo).as_posix(), "error": f"运行记录暂不可读（{type(exc).__name__}）"})
+    return records, errors
+
+
+def grouped_agent_runs(records: list[tuple[str, str, dict]], agent: str) -> list[dict]:
+    grouped = {}
+    for owner, source_id, row in records:
+        if owner == agent:
+            grouped.setdefault(source_id, []).append(row)
     return [{"source_id": source_id, "experiment_id": source_id, "runs": runs}
             for source_id, runs in sorted(grouped.items())]
+
+
+def agent_experiments(repo: Path, agent: str, errors: list[dict] | None = None) -> list[dict]:
+    records, failures = read_run_index(repo)
+    if errors is not None:
+        errors.extend(failures)
+    return grouped_agent_runs(records, agent)
 
 
 def command_index(repo: Path, args: argparse.Namespace) -> None:
@@ -888,20 +949,11 @@ def command_index(repo: Path, args: argparse.Namespace) -> None:
 
 
 def command_overview(repo: Path) -> None:
-    """一次列出全部 Agent 的 Run 索引；页面汇总读取不按 Agent 重复启动解析进程。"""
-    agents = []
-    errors = []
-    identities = set()
-    for path in runs_root(repo).glob("run-*/run.yaml"):
-        try:
-            agent = read_run_manifest(path).get("agent_id")
-            if isinstance(agent, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", agent):
-                identities.add(agent)
-        except (OSError, ValueError):
-            errors.append({"path": path.relative_to(repo).as_posix(), "error": "运行记录暂不可读"})
-    for agent in sorted(identities):
-        experiments = agent_experiments(repo, agent, errors)
-        agents.append({"agent_id": agent, "evaluation_path": f"agents/{agent}/evaluation.md", "experiments": experiments})
+    """全部 Agent 复用同次冻结事实；坏清单只产生一条读取错误。"""
+    records, errors = read_run_index(repo)
+    agents = [{"agent_id": agent, "evaluation_path": f"agents/{agent}/evaluation.md",
+               "experiments": grouped_agent_runs(records, agent)}
+              for agent in sorted({agent for agent, _, _ in records})]
     print(json.dumps({"agents": agents, "errors": errors}, ensure_ascii=False, indent=2))
 
 
@@ -1041,7 +1093,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         fixture_path = getattr(args, "mcp_fixture", None)
         if fixture_path:
             frozen_bytes = Path(fixture_path).read_bytes()
-            projected = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "fixture", str(candidate), fixture_path],
+            projected = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "mcp-fixture.mts"), "fixture", str(candidate), fixture_path],
                                        capture_output=True, text=True, timeout=30)
             if projected.returncode:
                 raise ValueError(projected.stderr.strip() or "MCP fixture 无法映射到本次来源")
@@ -1219,7 +1271,7 @@ def command_finalize(repo: Path, args: argparse.Namespace) -> None:
         } if results.is_file() else set()
         if covered != allowed_input_ids:
             raise ValueError("completed Run must record every selected Case")
-    inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
+    inputs = read_frozen_inputs(run_dir, manifest)
     source_verification = verify_run_source(repo, manifest, inputs)
     final_status = "failed" if args.status == "completed" and source_verification["status"] != "matched" else args.status
     analysis_path = run_dir / "analysis.json"

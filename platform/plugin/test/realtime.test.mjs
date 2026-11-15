@@ -6,6 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { createPlatformUpdates, PLATFORM_DOMAINS } from '../src/realtime/client.ts'
 import { createPlatformEvents } from '../src/realtime/index.ts'
+import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 const encoder = new TextEncoder()
 const frame = (revision, domains, ids = []) => `data: ${JSON.stringify({ revision, domains, ids })}\n\n`
@@ -123,9 +126,10 @@ test('服务端通知仅含领域与稳定 ID，请求取消后释放 SSE 监听
 
 test('独立工作区版本声明和组合变更均通知，忽略原生HOME内容', async t => {
   const root = mkdtempSync(join(tmpdir(), 'workspace events '))
-  for (const folder of ['config', 'evolution/experiments/EXP-demo-001/candidate', '.local/instances/basic/dsh-home']) mkdirSync(join(root, folder), { recursive: true })
+  for (const folder of ['config', 'business-agents/agents/demo', '.local/instances/basic/dsh-home']) mkdirSync(join(root, folder), { recursive: true })
+  writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: [{ id: 'business-agents', path: join(root, 'business-agents') }] }))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-events', legacyRoots: [] }))
-  writeFileSync(join(root, 'evolution/experiments/EXP-demo-001/candidate/harness.yaml'), '{}')
+  writeFileSync(join(root, 'business-agents/agents/demo/harness.yaml'), '{}')
   writeFileSync(join(root, 'config/mcp-compositions.json'), '{}')
   const events = createPlatformEvents(root, { docker: false, stateRoot: join(root, '.local/instances') })
   events.start()
@@ -141,7 +145,7 @@ test('独立工作区版本声明和组合变更均通知，忽略原生HOME内�
     return JSON.parse(new TextDecoder().decode(data.value).match(/^data: (.*)$/m)[1])
   }
   assert.ok((await readChange('config/mcp-compositions.json')).domains.includes('mcp'))
-  assert.ok((await readChange('evolution/experiments/EXP-demo-001/candidate/harness.yaml')).domains.includes('catalog'))
+  assert.ok((await readChange('business-agents/agents/demo/harness.yaml')).domains.includes('catalog'))
   writeFileSync(join(root, '.local/instances/basic/dsh-home/session.json'), '{}')
   let notified = false
   const pending = reader.read().then(() => { notified = true })
@@ -198,7 +202,7 @@ test('实例状态派生缓存不触发重读循环，实际登记变更仍通�
 
 test('Run 延迟清单和完成摘要通知列表，高频轨迹不触发刷新', async t => {
   const root = mkdtempSync(join(tmpdir(), 'platform run events '))
-  const runs = join(root, 'evolution/experiments/EXP-demo-001/runs')
+  const runs = join(root, 'evolution/runs')
   mkdirSync(runs, { recursive: true })
   const events = createPlatformEvents(root, { docker: false, minIntervalMs: 100 })
   let count = 0

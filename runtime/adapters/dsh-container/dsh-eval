@@ -33,6 +33,7 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
 from evaluation_contract import execution_for, load_evaluation
 from scenario_analysis import ProcessCleanupError, analyze, review_full, run_cancellable_process, process_error_detail
 from source_contract import effective_node, resolve, strict_json
+from run_record import runs_root
 
 
 RUN_RECORD = ADAPTER / "run_record.py"
@@ -444,7 +445,7 @@ def authentication_url(name: str) -> str:
 def stop_instance(name: str) -> bool:
     try:
         completed = run_process(
-            [*dsh_dev_command(), "down", name], timeout=180, env=os.environ.copy(),
+            [*dsh_dev_command(), "stop", name], timeout=180, env=os.environ.copy(),
         )
     except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
         return False
@@ -779,7 +780,7 @@ def execute(args: argparse.Namespace) -> int:
     if getattr(args, "evaluation_source", None):
         plan["evaluation_source"] = args.evaluation_source
     if getattr(args, "mcp_fixture", None):
-        projected = checked_process([NODE_EXECUTABLE, str(ADAPTER / "evaluation-source.mts"), "fixture",
+        projected = checked_process([NODE_EXECUTABLE, str(ADAPTER / "mcp-fixture.mts"), "fixture",
                                      str(Path(contract["candidate_root"]).parent), args.mcp_fixture],
                                     label="核对 MCP Mock 映射", timeout=30)
         plan["mcp_fixture"] = json.loads(projected.stdout)["metadata"]
@@ -815,7 +816,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
     run_id = None
     run_dir = None
     allocated_id = getattr(args, "run_id", None) or os.environ.get("HARNESS_EVAL_RUN_ID")
-    allocated_dir = Path(contract["experiment_root"]) / "runs" / allocated_id if isinstance(allocated_id, str) and RUN_ID.fullmatch(allocated_id) else None
+    allocated_dir = runs_root(REPO) / allocated_id if isinstance(allocated_id, str) and RUN_ID.fullmatch(allocated_id) else None
     existed_before = allocated_dir is not None and os.path.lexists(allocated_dir)
     try:
         selected_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source", "mcp_fixture", "model_policy") if getattr(args, key, None)}
@@ -825,7 +826,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
             selected_options.update(concurrency=args.concurrency, parallel_cases=args.parallel_case)
         run_id = initialize_run(args.source, cases, args.executor, selection_mode, review_mode,
                                 args.model, args.compare_to, **selected_options)
-        run_dir = Path(contract["experiment_root"]) / "runs" / run_id
+        run_dir = runs_root(REPO) / run_id
         # 初始化后的冻结输入是执行与评审共同使用的事实源。
         locked_inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
         cases = locked_inputs["evaluation_cases"]
@@ -866,7 +867,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
                 if marker.get("schema_version") != "1.0" or marker.get("parent_pid") != os.getpid() or marker.get("run_id") != allocated_id \
                         or marker.get("asset_root") != str(REPO.resolve()) or marker.get("workspace_id") != workspace_id(REPO) \
                         or marker.get("request_sha256") != os.environ.get("HARNESS_EVAL_REQUEST_SHA256") \
-                        or manifest.get("run_id") != allocated_id or manifest.get("experiment_id") != contract["experiment_id"] \
+                        or manifest.get("run_id") != allocated_id \
                         or manifest.get("agent_id") != contract["agent_id"] or manifest.get("source_id") != contract["source_id"] \
                         or locked.get("run_id") != allocated_id or locked.get("source_id") != contract["source_id"] \
                         or locked.get("source_ref") != contract.get("source_ref"):
@@ -895,7 +896,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
             from run_record import read_run_manifest, write_flat_yaml, utc_now
             try:
                 manifest = read_run_manifest(run_dir / "run.yaml")
-                if manifest.get("agent_id") != contract["agent_id"] or manifest.get("experiment_id") != contract["experiment_id"]:
+                if manifest.get("agent_id") != contract["agent_id"] or manifest.get("source_id") != contract["source_id"]:
                     raise ValueError("Run identity mismatch")
                 manifest.update(status="failed", finished_at=utc_now(), recovery_note=reason)
                 write_flat_yaml(run_dir / "run.yaml", manifest)

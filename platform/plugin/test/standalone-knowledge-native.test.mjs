@@ -1,26 +1,25 @@
-import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule, runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
-import { mkdtemp, mkdir, readFile, rm, writeFile, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
 import * as OfflineKnowledge from '../src/standalone-knowledge/index.ts'
 import { generateProfile } from '../src/standalone/bootstrap.ts'
 import { collectKnowledge } from '../../deploy/knowledge/index.mts'
 import { managementKnowledgeRoots } from '../../deploy/knowledge/platform.mts'
+import { installationClosure, projectRuntimePackages } from '../../../runtime/adapters/dsh-container/runtime-packages.mjs'
 
 // 与独立 Runtime 的其他原生接缝验收共用锁定安装来源，不替换 Web 或工具注册表。
-const anchor = process.env.HARNESS_DSH_ENTRY ?? '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json', sdk = createRequire(anchor)
+const sdk = runtimeRequire('@deepseek-ai/dsh/package.json')
 const lock = JSON.parse(await readFile(new URL('../../../runtime/adapters/dsh-container/source.lock.json', import.meta.url), 'utf8'))
 assert.equal(JSON.parse(await readFile(sdk.resolve('@deepseek-ai/dsh/package.json'), 'utf8')).version, lock.cli_version, '原生 SDK 的 CLI 版本须与 Runtime 来源锁一致')
 const [{ Context }, { default: WebRuntime }, { default: ToolRuntime }, { default: SystemPrompt }, HttpFetch, ToolWeb] = await Promise.all([
   '@deepseek-ai/cordis', '@deepseek-ai/dsh-web', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-web-fetch-http', '@deepseek-ai/dsh-tool-web',
-].map(name => import(pathToFileURL(sdk.resolve(name)).href)))
+].map(name => runtimeModule(name)))
 const schema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => ({ expression: value }) }))
 const rows = entries => entries.flatMap(entry => [entry, ...rows(entry.insert ?? [])])
 const base = load(await readFile(join(dirname(sdk.resolve('@deepseek-ai/dsh-base/package.json')), 'cordis.patch.yml'), 'utf8'), { schema })
@@ -89,7 +88,8 @@ async function generatedWebConfig(fixture, offlineKnowledge) {
   const root = join(fixture.directory, 'bundle'), home = join(fixture.directory, 'home')
   await mkdir(join(root, 'assets/managed'), { recursive: true })
   await mkdir(join(home, 'profiles'), { recursive: true })
-  await symlink(dirname(dirname(dirname(sdk.resolve('@deepseek-ai/dsh/package.json')))), join(home, 'profiles/node_modules'), 'dir')
+  const cli = sdk.resolve('@deepseek-ai/dsh/package.json')
+  projectRuntimePackages(join(home, 'profiles/node_modules'), installationClosure(cli, dirname(dirname(dirname(cli)))))
   // 模拟既有业务配置；离线投影必须在其后明确覆盖原生 base 默认的 http。
   await writeFile(join(root, 'assets/managed/one.patch.yml'), '- id: web\n  config:\n    fetchProvider: http\n')
   generateProfile({ agentId: 'one', experimentId: 'EXP-one-001', presetId: 'one', profilePatch: 'one.patch.yml', modelPatch: [], mcp: { servers: [], groups: [], sharedToken: 'a'.repeat(64) }, ...(offlineKnowledge ? { offlineKnowledge: { indexPath: join(fixture.businessOut, 'index.json') } } : {}) }, home, root)

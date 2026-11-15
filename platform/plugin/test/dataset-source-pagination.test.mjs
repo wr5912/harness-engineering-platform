@@ -6,15 +6,16 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
-process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname
+isolateBusinessEnvironment(test)
+
 const buildRoot = mkdtempSync(join(tmpdir(), 'dataset-source-pagination-build-'))
 await build({ entryPoints: [new URL('../src/evaluation/datasets.ts', import.meta.url).pathname], outfile: join(buildRoot, 'datasets.mjs'), bundle: true, platform: 'node', format: 'esm' })
 const { createDecisionDatasetHandler } = await import(`file://${join(buildRoot, 'datasets.mjs')}`)
 after(() => rm(buildRoot, { recursive: true, force: true }))
 
-const identity = { agent_id: 'alpha', experiment_id: 'EXP-alpha-001-r0123456789ab', run_id: 'run-11111111-1111-4111-8111-111111111111' }
-const sourceVersion = { candidate_sha256: 'a'.repeat(64), git_version: { commit: 'b'.repeat(40), dirty: true } }
+const identity = { agent_id: 'alpha', experiment_id: 'business:alpha', run_id: 'run-11111111-1111-4111-8111-111111111111' }
 const owner = 'session-pagination-fixture'
 const tools = ['get_asset_status', 'get_inspection_status', 'get_graph_context', 'get_report_status']
   .map(name => ({ name, description: `只读能力 ${name}`, inputSchema: { type: 'object', properties: { asset_id: { type: 'string' } }, required: ['asset_id'] } }))
@@ -36,10 +37,11 @@ function traceEvents(user) {
 function fixture(t, { count = 3, largeUser } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dataset-source-pagination-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const base = `evolution/experiments/${identity.experiment_id}/runs/${identity.run_id}`
+  const workspace = createBusinessRepository(root, {dirty: true}), sourceVersion = workspace.sourceVersion
+  const base = `evolution/runs/${identity.run_id}`
   const caseId = index => `U-BASIC-${String(index).padStart(3, '0')}`
   const path = index => `${base}/evidence/${caseId(index)}/trace.jsonl`
-  const manifest = values => Object.entries({ ...identity, status: 'completed', ...values }).map(([key, value]) => `${key}: ${value}`).join('\n') + '\n'
+  const manifest = values => Object.entries({ ...identity, source_id: identity.experiment_id, status: 'completed', ...values }).map(([key, value]) => `${key}: ${value}`).join('\n') + '\n'
   write(join(root, '.local/platform-home', 'AGENTS.md'), '管理身份读取决策前材料。\n')
   write(join(root, '.local/platform-home', '.agents/skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n保留来源与人工逐题复核。\n')
   write(join(root, '.local/platform-home', 'docs/harness-research/decision-samples.md'), '输入与目标分开，AI建议不等于人工真值。\n')
@@ -52,7 +54,7 @@ function fixture(t, { count = 3, largeUser } = {}) {
     write(join(root, path(index)), raw)
     write(join(root, base, 'evidence', caseId(index), 'checks.json'), JSON.stringify({ trace_available: true }))
   }
-  return { root, base, path, caseId, manifest, handle: createDecisionDatasetHandler(root) }
+  return { root, base, path, caseId, manifest, sourceVersion, handle: createDecisionDatasetHandler(root) }
 }
 const source = (f, args = {}) => f.handle('datasets/source', { run_id: identity.run_id, ...args })
 function assertBounded(page) { assert.ok(JSON.stringify(page).length <= 16000, `${page.kind} 回执超出公开字符预算`) }
@@ -103,7 +105,7 @@ test('130条target来源可完整分页，每页有真实身份与预算，摘�
   assert.equal(first.total_files, 130)
   assert.ok(first.files.length > 0 && first.files.length <= 8)
   assert.equal(first.extraction_contract.schema_version, 2)
-  assert.deepEqual(first.source_version, sourceVersion)
+  assert.deepEqual(first.source_version, f.sourceVersion)
   const seen = new Set()
   let page = first
   while (true) {
@@ -181,14 +183,14 @@ test('超过96KiB的材料可完整读取，但不能通过分页截断取得训
 test('目录、文件及预览拒绝伪造身份，Run清单必须与真实目录一致', async t => {
   const f = fixture(t)
   const page = await source(f, { path: f.path(0) })
-  for (const forged of [{ agent_id: 'other' }, { experiment_id: 'EXP-alpha-002-r0123456789ab' }]) {
+  for (const forged of [{ agent_id: 'other' }, { experiment_id: 'business:alpha@other' }]) {
     await assert.rejects(source(f, forged), /身份/)
     await assert.rejects(source(f, { path: f.path(0), ...forged }), /身份/)
     await assert.rejects(preview(f, page, forged), /身份/)
     await assert.rejects(preview(f, page, { samples: [{ ...draft(page.decisions[0]), ...forged }] }), /身份/)
   }
   const manifestPath = join(f.root, f.base, 'run.yaml')
-  for (const forged of [{ agent_id: 'other' }, { experiment_id: 'EXP-alpha-002-r0123456789ab' }, { run_id: 'run-22222222-2222-4222-8222-222222222222' }]) {
+  for (const forged of [{ agent_id: 'other' }, { source_id: 'business:other' }, { experiment_id: 'business:alpha@other' }, { run_id: 'run-22222222-2222-4222-8222-222222222222' }]) {
     write(manifestPath, f.manifest(forged))
     await assert.rejects(source(f), /身份/)
     await assert.rejects(source(f, { path: f.path(0) }), /身份/)
@@ -204,7 +206,7 @@ test('目录、文件及预览拒绝伪造身份，Run清单必须与真实目�
 test('文件决策页和正文续片同时绑定历史Candidate及dirty，即使trace和正文摘要不变也拒绝改绑', async t => {
   const f = fixture(t, { count: 1, largeUser: 'x'.repeat(50000) })
   const lockPath = join(f.root, f.base, 'inputs.lock.json'), original = readFileSync(lockPath, 'utf8')
-  for (const mutation of [{ candidate_sha256: 'c'.repeat(64) }, { git_version: { ...sourceVersion.git_version, dirty: false } }]) {
+  for (const mutation of [{ candidate_sha256: 'c'.repeat(64) }, { git_version: { ...f.sourceVersion.git_version, dirty: false } }]) {
     write(lockPath, original)
     const first = await source(f, { path: f.path(0), limit: 1 }), input = first.decisions[0].read_input
     assert.equal(first.next_cursor, 1)
@@ -226,7 +228,7 @@ test('文件决策页和正文续片同时绑定历史Candidate及dirty，即使
 test('inputs.lock声明的Run、Agent及版本身份必须与实际Run及清单一致', async t => {
   const f = fixture(t, { count: 1 }), page = await source(f, { path: f.path(0) })
   const lockPath = join(f.root, f.base, 'inputs.lock.json'), original = readFileSync(lockPath, 'utf8')
-  for (const forged of [{ run_id: 'run-22222222-2222-4222-8222-222222222222' }, { agent_id: 'other' }, { experiment_id: 'EXP-alpha-002-r0123456789ab' }]) {
+  for (const forged of [{ run_id: 'run-22222222-2222-4222-8222-222222222222' }, { agent_id: 'other' }, { source_id: 'business:other' }, { experiment_id: 'business:alpha@other' }]) {
     write(lockPath, JSON.stringify({ ...JSON.parse(original), ...forged }))
     await assert.rejects(source(f), /来源.*身份|身份.*Run/)
     await assert.rejects(source(f, { path: f.path(0) }), /来源.*身份|身份.*Run/)
@@ -259,13 +261,13 @@ test('新样本保存服务器来源和dirty历史版本，历史缺身份v2读�
   const page = await source(f, { path: f.path(0) })
   const proposed = await preview(f, page, { source_version: { candidate_sha256: '0'.repeat(64), git_version: { commit: '0'.repeat(40), dirty: false } } })
   assertIdentity(proposed); assertIdentity(proposed.records[0]._meta)
-  assert.deepEqual(proposed.records[0]._meta.source_version, sourceVersion)
+  assert.deepEqual(proposed.records[0]._meta.source_version, f.sourceVersion)
   assert.equal(proposed.records[0].targets.route.status, 'suggested')
   assert.equal(proposed.records[0].targets.route.decision_time_reviewed, false)
   const saved = await f.handle('datasets/apply', { preview_id: proposed.preview_id, assistant_session_id: owner })
   assertIdentity(saved.dataset); assertIdentity(saved.dataset.records[0]._meta)
-  assert.deepEqual(saved.dataset.source_version, sourceVersion)
-  assert.deepEqual(saved.dataset.records[0]._meta.source_version, sourceVersion)
+  assert.deepEqual(saved.dataset.source_version, f.sourceVersion)
+  assert.deepEqual(saved.dataset.records[0]._meta.source_version, f.sourceVersion)
   assert.equal(saved.eligibility.counts.training, 0)
   const file = join(f.root, saved.file)
   const legacy = JSON.parse(readFileSync(file, 'utf8'))
@@ -278,4 +280,43 @@ test('新样本保存服务器来源和dirty历史版本，历史缺身份v2读�
   assert.equal(Object.hasOwn(read.dataset.records[0]._meta, 'experiment_id'), false)
   assert.equal(readFileSync(file, 'utf8'), before)
   assert.equal(read.sha256, hash(before))
+})
+
+test('当前 Run 的 YAML 与 JSON 清单取得同一冻结来源，冲突、缺失或旧目录均不补身份', async t => {
+  const f = fixture(t, {count: 1})
+  const yaml = join(f.root, f.base, 'run.yaml'), json = join(f.root, f.base, 'run.json')
+  const frozen = {...identity, source_id: identity.experiment_id, status: 'completed'}
+  await rm(yaml)
+  write(json, JSON.stringify(frozen))
+  assertIdentity(await source(f))
+  write(yaml, f.manifest())
+  assertIdentity(await source(f, {path: f.path(0)}))
+  for (const changed of [{source_id: 'business:alpha@other'}, {agent_id: 'other'}, {source_id: undefined}]) {
+    write(json, JSON.stringify({...frozen, ...changed}))
+    await assert.rejects(source(f), /身份/)
+  }
+  await rm(json)
+  for (const source_id of ['experiment:EXP-alpha-001', 'business:alpha@', 'business:../alpha']) {
+    write(yaml, f.manifest({source_id}))
+    await assert.rejects(source(f), /业务来源身份/)
+  }
+  await rm(yaml)
+  write(join(f.root, `evolution/experiments/EXP-alpha-001/runs/${identity.run_id}/run.yaml`), f.manifest())
+  await assert.rejects(source(f), /缺少 Run 身份文件/)
+})
+
+test('业务工作树之后修改或移走不改变历史 Run 的冻结身份和数据集来源', async t => {
+  const f = fixture(t, {count: 1})
+  const before = await source(f, {path: f.path(0)})
+  write(join(f.root, 'business-agents/agents/alpha/harness.yaml'), 'agent: {id: other}\n')
+  assertIdentity(await source(f, {path: f.path(0)}))
+  await rm(join(f.root, 'business-agents'), {recursive: true, force: true})
+  const frozen = await source(f, {path: f.path(0)})
+  assertIdentity(frozen)
+  assert.equal(frozen.source_identity_sha256, before.source_identity_sha256)
+  assert.deepEqual(frozen.source_version, f.sourceVersion)
+  const proposed = await preview(f, frozen)
+  const saved = await f.handle('datasets/apply', {preview_id: proposed.preview_id, assistant_session_id: owner})
+  assertIdentity(saved.dataset)
+  assert.deepEqual(saved.dataset.source_version, f.sourceVersion)
 })

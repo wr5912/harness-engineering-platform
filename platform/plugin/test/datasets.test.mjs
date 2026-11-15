@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 import { normalizeDecisionModelSubmission } from '../src/evaluation/decision-dataset-contract.ts'
 
-const repo = new URL('../../../', import.meta.url).pathname
-process.env.HARNESS_PROGRAM_ROOT = repo
 const buildRoot = mkdtempSync(join(tmpdir(), 'decision-dataset-build-'))
 await build({ entryPoints: [new URL('../src/evaluation/datasets.ts', import.meta.url).pathname], outfile: join(buildRoot, 'datasets.mjs'), bundle: true, platform: 'node', format: 'esm' })
 const { createDecisionDatasetHandler, validateDecisionQuestion } = await import(`file://${join(buildRoot, 'datasets.mjs')}`)
@@ -33,22 +34,24 @@ function traceEvents(user = `查询测试资产的巡检状态。 Authorization:
     envelope('tool/result', { message: { source: { kind: 'tool', callId: 'call-b' }, content: [{ type: 'text', text: 'FUTURE_RESULT_B' }] } }, 7),
   ]
 }
-function fixture(experimentId = 'EXP-alpha-001-r0123456789ab') {
+function fixture(experimentId = 'business:alpha') {
   const root = mkdtempSync(join(tmpdir(), 'decision-datasets-'))
+  const tag = experimentId.includes('@') ? decodeURIComponent(experimentId.split('@')[1]) : undefined
+  const workspace = createBusinessRepository(root, {tag})
   write(join(root, '.local/platform-home', '.agents/skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n从当前轨迹提取候选，保留人工复核。\n')
   write(join(root, '.local/platform-home', 'AGENTS.md'), '平台管理助手，使用数据侧抽取方法。\n')
   write(join(root, '.local/platform-home', 'docs/harness-research/decision-samples.md'), '保持决策前材料，逐题复核，不能评价不可见答复。\n')
-  const base = id => `evolution/experiments/${experimentId}/runs/${id}`
+  const base = id => `evolution/runs/${id}`
   const path = `${base(runId)}/evidence/U-BASIC-001/trace.jsonl`
   const raw = traceEvents().map(value => JSON.stringify(value)).join('\n') + '\n'
   function createRun(id, trace = raw) {
-    write(join(root, base(id), 'run.yaml'), `run_id: ${id}\nagent_id: alpha\nstatus: completed\n`)
-    write(join(root, base(id), 'inputs.lock.json'), JSON.stringify({ evaluation_cases: [{ case_id: 'U-BASIC-001', inputs: ['查询基本资产状态'], expected_behavior: '展示基本状态。' }] }))
+    write(join(root, base(id), 'run.yaml'), runManifest(id, {source: experimentId}))
+    write(join(root, base(id), 'inputs.lock.json'), JSON.stringify({ source_id: experimentId, ...workspace.sourceVersion, evaluation_cases: [{ case_id: 'U-BASIC-001', inputs: ['查询基本资产状态'], expected_behavior: '展示基本状态。' }] }))
     write(join(root, base(id), 'evidence/U-BASIC-001/checks.json'), JSON.stringify({ trace_available: true }))
     write(join(root, base(id), 'evidence/U-BASIC-001/trace.jsonl'), trace)
   }
   createRun(runId)
-  return { root, path, raw, handle: createDecisionDatasetHandler(root), createRun, base }
+  return { root, path, raw, source: experimentId, sourceVersion: workspace.sourceVersion, handle: createDecisionDatasetHandler(root), createRun, base }
 }
 async function withFixture(run) { const fx = fixture(); try { await run(fx) } finally { await rm(fx.root, { recursive: true, force: true }) } }
 async function source(fx, extra = {}) { return fx.handle('datasets/source', { run_id: runId, path: fx.path, ...extra }) }
@@ -73,8 +76,8 @@ function inputEvidence(saved, sessionId, record = saved.dataset.records[0]) {
 const reviewed = async (fx, value, changes = {}) => fx.handle('datasets/update', updatePayload(value, undefined, changes))
 const exported = (fx, dataset, mode = 'training') => fx.handle('datasets/export', { dataset_id: dataset.id, mode })
 
-for (const role of ['m', 'f']) test(`样本来源与保存保留 ${role} 版本的完整 Run 路径和身份`, async () => {
-  const id = `EXP-alpha-027-${role}-r0123456789ab`, fx = fixture(id)
+for (const role of ['current', 'tag']) test(`样本来源与保存保留 ${role} 业务来源的完整 Run 路径和身份`, async () => {
+  const id = role === 'current' ? 'business:alpha' : 'business:alpha@release%2Fv1', fx = fixture(id)
   try {
     const src = await source(fx)
     assert.equal(src.path, fx.path)
@@ -221,7 +224,7 @@ test('预览后变更任一来源依赖，即使trace不变也拒绝apply且无�
   for (const path of ['run.yaml', 'inputs.lock.json', 'evidence/U-BASIC-001/checks.json', 'evidence/U-BASIC-001/judge.json']) await withFixture(async fx => {
     const proposed = await preview(fx, await source(fx))
     const absolute = join(fx.root, fx.base(runId), path)
-    write(absolute, path.endsWith('yaml') ? `run_id: ${runId}\nstatus: completed\nchanged: true\n` : path.endsWith('inputs.lock.json') ? JSON.stringify({ evaluation_cases: [{ case_id: 'U-BASIC-001' }], changed: true }) : JSON.stringify({ trace_available: true, changed: true }))
+    write(absolute, path.endsWith('yaml') ? runManifest(runId, {source: fx.source, changed: true}) : path.endsWith('inputs.lock.json') ? JSON.stringify({ source_id: fx.source, ...fx.sourceVersion, evaluation_cases: [{ case_id: 'U-BASIC-001' }], changed: true }) : JSON.stringify({ trace_available: true, changed: true }))
     await assert.rejects(() => apply(fx, proposed), /来源集合发生变化/)
     assert.equal((await fx.handle('datasets/list', {})).datasets.length, 0)
   })

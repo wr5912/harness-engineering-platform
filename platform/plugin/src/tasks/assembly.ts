@@ -2,13 +2,12 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import { assertAssetPath, candidateDigest, dataPath, sha256, sourceInfo } from './files.ts'
-import { assertInheritableVersion } from '../version-id.ts'
-import { versionIdentity, versionSource } from '../agents/version-source.ts'
-import { assertVersionEditable, VersionGovernanceError } from '../agents/version-governance.ts'
+import { assertAssetPath, BOOTSTRAP_ENV, candidateDigest, dataPath, sha256 } from './files.ts'
+import { businessSource } from '../agents/business-source.ts'
+import { validateAssetSyntax } from '../agents/asset-syntax.ts'
+import { harnessSource } from '../agents/version-source.ts'
 import { containsLiteralLlmKey } from './llm-key.ts'
 import { AssetOperationError } from './asset-error.ts'
-import { validateCandidateChanges } from '../agents/candidate-assets.ts'
 
 const schema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
 const yaml = (text: string) => load(text, { schema })
@@ -20,33 +19,33 @@ export interface TaskAssemblyInput {
   configuration_edits?: { path: string; content: string; expected_target_sha256: string | null }[]
 }
 
-function prepare(root: string, input: TaskAssemblyInput) {
+async function prepare(root: string, input: TaskAssemblyInput) {
   const context = { stage: 'target', path: '' }
-  try { return prepareAssets(root, input, context) }
+  try { return await prepareAssets(root, input, context) }
   catch (error) {
-    if (error instanceof AssetOperationError || error instanceof VersionGovernanceError) throw error
+    if (error instanceof AssetOperationError) throw error
     const message = (error as Error).message
     const pathError = ['路径必须是工作区内的 POSIX 相对路径', '不允许符号链接路径', 'Candidate 不能包含符号链接', '运行状态、依赖、环境凭据和 LLM API Key 不能作为装配资产', 'dsh/workspace/.env 必须与 Runtime 注释型占位模板逐字节一致，不能写入环境变量或凭据'].includes(message)
     throw new AssetOperationError('assembly_validation_failed', pathError ? message : '装配预检失败，请核对该阶段的来源、路径和配置格式', { ...context, filesystem_code: (error as NodeJS.ErrnoException).code ?? null, next_action: 'tasks/assembly-preview' })
   }
 }
 
-function prepareAssets(root: string, input: TaskAssemblyInput, context: { stage: string; path: string }) {
+async function prepareAssets(root: string, input: TaskAssemblyInput, context: { stage: string; path: string }) {
   const reject = (message: string, details: Record<string, any> = {}): never => { throw new AssetOperationError('assembly_validation_failed', message, { ...context, ...details, next_action: 'tasks/assembly-preview' }) }
-  const identity = sourceInfo(root, input.target_source)
-  assertVersionEditable(root, identity.id)
-  const target = { ...identity, entry: versionSource(root, identity.id) }
+  const selected = (selector: string) => {
+    if (typeof selector !== 'string' || !selector.startsWith('business:')) reject('请选择 business:<agent-id>；研究来源已停用')
+    const entry = businessSource(root, selector)
+    return { source: entry.source_id as string, agent_id: entry.agent_id as string, candidate: dataPath(entry.repository_root, `agents/${entry.agent_id}`), entry }
+  }
+  const target = selected(input.target_source)
+  if (target.entry.tag !== undefined) throw new AssetOperationError('read_only', 'Git tag 或固定提交只读，请选择当前业务工作树作为装配目标')
   const actual = candidateDigest(target.candidate)
   if (actual !== input.expected_candidate_sha256) reject('目标 Candidate 已变化，请重新预览', { expected_sha256: input.expected_candidate_sha256, actual_sha256: actual })
   if (!Array.isArray(input.files) || !input.files.length) reject('请选择需要复用的资产文件')
   const seen = new Set<string>()
   const files = input.files.map(item => {
     context.stage = 'source'; context.path = item.path
-    const source = sourceInfo(root, item.source)
-    if (source.id !== target.id) {
-      try { assertInheritableVersion(source.id, versionIdentity(root, source.id)) }
-      catch (error) { reject((error as Error).message) }
-    }
+    const source = selected(item.source)
     const targetPath = item.target_path ?? item.path
     assertAssetPath(item.path); assertAssetPath(targetPath)
     const from = dataPath(source.candidate, item.path), to = dataPath(target.candidate, targetPath)
@@ -82,11 +81,29 @@ function prepareAssets(root: string, input: TaskAssemblyInput, context: { stage:
       previousMode: before ? lstatSync(to).mode & 0o777 : null, source: target.source, source_path: edit.path,
       sha256: sha256(edit.content), operation: before === null ? 'create' : 'replace' })
   }
-  validateCandidateChanges(root, target.id, files.map(file => ({ rel: `evolution/experiments/${target.id}/candidate/${file.path}`, content: file.content })))
+  await validateAssetSyntax(files.map(file => ({ rel: file.path, content: file.content })))
   // 用整批草稿检查目标配置的实际文件引用；只声明目录存在不算运行验证。
-  const read = (path: string) => {
+  const read = (path: string, optional = false) => {
     context.stage = 'configuration-references'; context.path = path
-    return files.find(file => file.path === path)?.content.toString('utf8') ?? readFileSync(dataPath(target.candidate, path), 'utf8')
+    const draft = files.find(file => file.path === path)?.content.toString('utf8')
+    if (draft !== undefined) return draft
+    const file = dataPath(target.candidate, path)
+    if (optional && !existsSync(file)) return undefined
+    if (!lstatSync(file).isFile()) reject('装载引用需要普通资产文件')
+    return readFileSync(file, 'utf8')
+  }
+  const harnessText = read('harness.yaml')!, harness = yaml(harnessText) as Record<string, any>
+  if (harness?.agent?.id !== target.agent_id) reject('Harness 的智能体 ID 不能改变')
+  const base = `agents/${target.agent_id}/`
+  target.entry = harnessSource(target.agent_id, base.slice(0, -1), harness, (path, optional) => read(path.slice(base.length), optional), harnessText)
+  for (const path of [`dsh/managed/${target.entry.patch}`, `dsh/presets/${target.entry.preset}`,
+    ...(target.entry.guard ? [target.entry.guard] : []), ...(target.entry.profile_manifest ? [target.entry.profile_manifest.slice(base.length)] : []),
+    ...Object.values(target.entry.harness_runtime?.role_instructions ?? {}), ...Object.values(target.entry.harness_runtime?.preset_files ?? {}),
+    ...(target.entry.profile === 'web' ? [BOOTSTRAP_ENV] : [])] as string[]) {
+    const body = read(path)!
+    if (/\.ya?ml$/.test(path)) yaml(body)
+    if (path.endsWith('.json')) JSON.parse(body)
+    if (path === BOOTSTRAP_ENV) assertAssetPath(path, body)
   }
   const references = new Set<string>()
   function inspect(value: unknown): void {
@@ -101,14 +118,14 @@ function prepareAssets(root: string, input: TaskAssemblyInput, context: { stage:
     } else if (Array.isArray(value)) value.forEach(inspect)
     else if (value && typeof value === 'object') Object.values(value).forEach(inspect)
   }
-  inspect(yaml(read('dsh/managed/' + target.entry.patch)))
-  inspect(yaml(read('dsh/presets/' + target.entry.preset)))
+  inspect(yaml(read('dsh/managed/' + target.entry.patch)!))
+  inspect(yaml(read('dsh/presets/' + target.entry.preset)!))
   return { target, files, references: [...references] }
 }
 
 export async function previewTaskAssembly(root: string, input: TaskAssemblyInput) {
-  const { target, files, references } = prepare(root, input)
-  return { experiment_id: target.id, source: target.source, candidate_sha256: candidateDigest(target.candidate),
+  const { target, files, references } = await prepare(root, input)
+  return { source: target.source, candidate_sha256: candidateDigest(target.candidate),
     files: files.map(({ path, source, source_path, sha256, operation }) => ({ path, source, source_path, sha256, operation })),
     bindings: { status: 'declared', referenced_assets: references, runtime_verified: false },
     note: '选定资产和配置引用已核对；实际 Plugin 依赖、MCP 可达性和装载仍须通过新 Session 验证。' }
@@ -116,7 +133,7 @@ export async function previewTaskAssembly(root: string, input: TaskAssemblyInput
 
 /** 不执行所复用文件。先验证整批摘要，再替换；失败恢复本次写入。 */
 export async function applyTaskAssembly(root: string, input: TaskAssemblyInput) {
-  const { target, files, references } = prepare(root, input)
+  const { target, files, references } = await prepare(root, input)
   const written: typeof files = []
   try {
     for (const file of files) {
@@ -139,7 +156,7 @@ export async function applyTaskAssembly(root: string, input: TaskAssemblyInput) 
     }
     throw new AssetOperationError('assembly_apply_failed', '装配写入失败；已恢复未被并行修改的本次写入，请核对实际状态后继续', { stage: 'write', filesystem_code: (error as NodeJS.ErrnoException).code ?? null, next_action: 'tasks/assembly-preview' })
   }
-  return { experiment_id: target.id, source: target.source, candidate_sha256: candidateDigest(target.candidate),
+  return { source: target.source, candidate_sha256: candidateDigest(target.candidate),
     files: files.map(({ path, source, source_path, sha256 }) => ({ path, source, source_path, sha256 })),
     bindings: { status: 'declared', referenced_assets: references, runtime_verified: false, preset: target.entry.preset, patch: target.entry.patch,
       required_env_names: target.entry.required_env_names ?? [] },

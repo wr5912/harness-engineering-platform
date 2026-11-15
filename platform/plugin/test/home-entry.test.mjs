@@ -28,7 +28,7 @@ function localClock(initial = Date.parse('2026-10-29T08:00:00Z')) {
     advance(duration) { now += duration; for (const [id, timer] of timers) if (timer.at <= now) { timers.delete(id); timer.callback() } },
   }
 }
-function home({ example = false, exampleCase = true, exampleExtra = false, exampleActive = 'EXP-daily-inspection-assistant-002-r222222222222', noRuns = false, runVerdict = 'passed', runStatus = 'completed', runsFixture, agentsFixture = [{ id: 'alpha', name: '行业简报助手' }], experimentsFixture = [{ id: experiment, agent_id: 'alpha', change: {} }], historicalExperimentsFixture = [], failStart = false, sessionFixture, controlsFixture = [], active = true, intercept, storage = memoryStorage(), username = 'admin', workspaceRoot = '/test-assets', workspaceId = 'workspace-test', managementRoots, accountError = false, clock, beforeStart } = {}) {
+function home({ example = false, exampleCase = true, exampleTools = true, noRuns = false, runVerdict = 'passed', runStatus = 'completed', runsFixture, agentsFixture = [{ id: 'alpha', name: '行业简报助手' }], experimentsFixture = [{ id: experiment, agent_id: 'alpha', change: {} }], historicalExperimentsFixture = [], failStart = false, sessionFixture, controlsFixture = [], active = true, intercept, storage = memoryStorage(), username = 'admin', workspaceRoot = '/test-assets', workspaceId = 'workspace-test', managementRoots, accountError = false, clock, beforeStart } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], tasks = [], navigations = [], assistantSelections = [], projectionRefreshes = []
   let cursor = 0, effects = [], changed = false, tree
   const react = { ...require('react'),
@@ -61,8 +61,10 @@ function home({ example = false, exampleCase = true, exampleExtra = false, examp
       if (method === 'mcp/control/status') return { ok: true, value: { configuration: { riskAssessment: { configured: true } }, riskFacts: [] } }
       if (method === 'agents/eval/list') return { ok: true, value: { runs: controlsFixture, errors: [] } }
       if (method === 'agents/list') return { ok: true, value: { agents: agentsFixture, experiments: experimentsFixture, historical_experiments: historicalExperimentsFixture } }
-      if (method === 'agents/detail') return { ok: true, value: { agent: { id: body.agent_id, manifest: { active_experiment: body.agent_id === 'daily-inspection-assistant' ? exampleActive : body.experiment_id || experiment } }, experiment: { id: body.experiment_id || experiment }, selection: { basis: body.experiment_id ? 'explicit' : 'active_experiment' }, versions: [{ id: body.experiment_id || experiment }], evaluation: { cases: body.agent_id === 'daily-inspection-assistant' ? exampleCase ? [{ id: 'U-ASSET-PAGES-001' }] : [] : [{ id: 'U-BUSINESS-001' }] } } }
-      if (method === 'agents/tasks/capabilities') return { ok: true, value: { sources: [{ source: 'experiment:EXP-daily-inspection-assistant-001-r111111111111', experiment_id: 'EXP-daily-inspection-assistant-001-r111111111111', plugins: [] }, { source: 'experiment:EXP-daily-inspection-assistant-002-r222222222222', experiment_id: 'EXP-daily-inspection-assistant-002-r222222222222', plugins: [{ plugin_names: ['/opt/dsh-managed/task-example-tools.mjs'] }] }, ...(exampleExtra ? [{ source: 'experiment:EXP-daily-inspection-assistant-003-r333333333333', experiment_id: 'EXP-daily-inspection-assistant-003-r333333333333', plugins: [{ plugin_names: ['/opt/dsh-managed/task-example-tools.mjs'] }] }] : [])] } }
+      if (method === 'agents/detail') return { ok: true, value: { agent: { id: body.agent_id, manifest: { active_experiment: body.experiment_id || experiment } }, experiment: { id: body.experiment_id || experiment }, selection: { basis: body.experiment_id ? 'explicit' : 'active_experiment' }, versions: [{ id: body.experiment_id || experiment }], evaluation: { cases: body.agent_id === 'daily-inspection-assistant' ? exampleCase ? [{ id: 'U-ASSET-PAGES-001' }] : [] : [{ id: 'U-BUSINESS-001' }] } } }
+      if (method === 'agents/business/detail') return { ok: true, value: { id: 'daily-inspection-assistant', name: '基础台账巡检', source_id: body.source, files: ['dsh/managed/task-example-tools.mjs'] } }
+      if (method === 'agents/cases/list') return { ok: true, value: { cases: exampleCase ? [{ id: 'U-ASSET-PAGES-001' }] : [] } }
+      if (method === 'agents/tasks/capabilities') return { ok: true, value: { sources: [{ source: 'business:daily-inspection-assistant', agent_id: 'daily-inspection-assistant', plugins: exampleTools ? [{ plugin_ids: ['task-example-tools'], plugin_names: ['/opt/dsh-managed/task-runtime.mjs'] }] : [] }] } }
       throw new Error(`unexpected RPC ${method}`)
     } },
   }
@@ -511,37 +513,38 @@ test('体验示例只选择带实际工具和业务Case的来源，缺依赖时�
   const ui = home({ example: true })
   try {
     await ui.click('体验示例'); assert.ok(ui.button('开始体验')); await ui.click('开始体验')
-    const context = ui.tasks[0].context; assert.equal(context.source, 'experiment:EXP-daily-inspection-assistant-002-r222222222222'); assert.equal(context.source_kind, 'basic_mock'); assert.deepEqual(Array.from(context.evaluation_case_ids), ['U-ASSET-PAGES-001']); assert.match(ui.tasks[0].prompt, /不称为真实设备健康检测/)
+    const context = ui.tasks[0].context; assert.equal(context.source, 'business:daily-inspection-assistant'); assert.equal(context.source_kind, 'basic_mock'); assert.deepEqual(Array.from(context.evaluation_case_ids), ['U-ASSET-PAGES-001']); assert.match(ui.tasks[0].prompt, /不称为真实设备健康检测/)
   } finally { ui.cleanup() }
-  for (const options of [{ example: false }, { example: true, exampleCase: false }]) {
+  for (const options of [{ example: false }, { example: true, exampleCase: false }, { example: true, exampleTools: false }]) {
     const missing = home(options)
     try { await missing.click('体验示例'); assert.equal(missing.button('开始体验'), undefined); assert.match(missing.text(), /尚未安装带工具的巡检示例/); await missing.click('构建一个基础示例'); assert.match(missing.label('业务任务').props.value, /不连接外部设备/); assert.equal(missing.tasks.length, 0) } finally { missing.cleanup() }
   }
 })
 
 
-test('多版本示例默认使用具工具和Case的启用来源，版本切换可选且启动前回读', async () => {
-  const active = 'EXP-daily-inspection-assistant-003-r333333333333'
-  for (const selectedActive of [active, null, 'EXP-daily-inspection-assistant-001-r111111111111']) {
-    const ui = home({ example: true, exampleExtra: true, exampleActive: selectedActive })
-    try {
-      await ui.click('体验示例')
-      const expected = selectedActive === active ? active : 'EXP-daily-inspection-assistant-002-r222222222222'
-      assert.equal(ui.label('巡检示例版本').props.value, `experiment:${expected}`)
-      assert.equal(ui.button('开始体验').props.disabled, false)
-      assert.equal(ui.label('可选示例版本').type, 'details'); assert.equal(ui.label('可选示例版本').props.open, undefined)
-      if (selectedActive === active) assert.match(ui.text(), /v003-r333333333333（当前启用）/)
-      const before = ui.calls.filter(call => call.method === 'agents/detail' && call.body.experiment_id === expected).length
-      await ui.click('开始体验')
-      assert.equal(ui.tasks[0].context.source, `experiment:${expected}`)
-      assert.equal(ui.calls.filter(call => call.method === 'agents/detail' && call.body.experiment_id === expected).length, before + 1)
-    } finally { ui.cleanup() }
-  }
-  const ui = home({ example: true, exampleExtra: true, exampleActive: active })
+test('示例只用当前业务来源并在启动前重新核对真实Case，Case消失时不启动任务', async () => {
+  const ui = home({ example: true })
   try {
-    await ui.click('体验示例'); ui.change('巡检示例版本', 'experiment:EXP-daily-inspection-assistant-002-r222222222222')
-    await ui.click('开始体验'); assert.equal(ui.tasks[0].context.experiment_id, 'EXP-daily-inspection-assistant-002-r222222222222')
+    await ui.click('体验示例')
+    assert.equal(ui.label('巡检示例版本'), undefined)
+    assert.match(ui.text(), /基础台账巡检（当前启用）/)
+    const before = ui.calls.filter(call => call.method === 'agents/cases/list').length
+    await ui.click('开始体验')
+    assert.equal(ui.tasks[0].context.source, 'business:daily-inspection-assistant')
+    assert.equal(ui.tasks[0].context.experiment_id, undefined)
+    assert.equal(ui.calls.filter(call => call.method === 'agents/cases/list').length, before + 1)
+    assert.equal(ui.calls.some(call => call.method === 'agents/detail'), false)
   } finally { ui.cleanup() }
+  let read = 0
+  const missing = home({ example: true, intercept: method => {
+    if (method === 'agents/cases/list') return { ok: true, value: { cases: ++read === 1 ? [{ id: 'U-ASSET-PAGES-001' }] : [] } }
+  } })
+  try {
+    await missing.click('体验示例'); await missing.click('开始体验')
+    assert.equal(missing.tasks.length, 0)
+    assert.equal(missing.button('开始体验'), undefined)
+    assert.match(missing.text(), /暂时无法核对示例资产/)
+  } finally { missing.cleanup() }
 })
 
 
@@ -572,7 +575,7 @@ test('四类快捷任务与自由咨询各自保留草稿，示例来源不带�
       await ui.click(label); assert.equal(ui.label('业务任务').props.value, prompt)
     }
     await ui.click('体验示例'); await ui.click('开始体验')
-    assert.equal(ui.tasks[0].context.experiment_id, 'EXP-daily-inspection-assistant-002-r222222222222')
+    assert.equal(ui.tasks[0].context.source, 'business:daily-inspection-assistant'); assert.equal(ui.tasks[0].context.experiment_id, undefined)
     await ui.click('评测效果'); await ui.submit()
     assert.equal(ui.tasks[1].prompt, '评测草稿')
     assert.equal(ui.tasks[1].context.agent_id, undefined); assert.equal(ui.tasks[1].context.experiment_id, undefined); assert.equal(ui.tasks[1].context.source, undefined)

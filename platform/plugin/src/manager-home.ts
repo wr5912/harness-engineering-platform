@@ -3,7 +3,9 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
 export function managerHome(dataRoot: string, environment = process.env): string {
-  let selected = environment.HARNESS_MANAGER_DSH_HOME
+  // HOME 覆盖只属于同一数据工作区；跨目录打包、安装及更新不能继承调用者的身份根。
+  let selected = !environment.HARNESS_ASSET_ROOT || resolve(environment.HARNESS_ASSET_ROOT) === resolve(dataRoot)
+    ? environment.HARNESS_MANAGER_DSH_HOME : undefined
   const locator = join(environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), '.config'), 'harness-engineering-platform/workspace.json')
   if (!selected && existsSync(locator)) {
     const workspace = JSON.parse(readFileSync(locator, 'utf8'))

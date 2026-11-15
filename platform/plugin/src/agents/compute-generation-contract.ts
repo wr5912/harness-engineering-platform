@@ -73,7 +73,7 @@ export function computeGenerationContract() {
       },
     },
     operations: {
-      organize: '程序工具 runtime/research/compute-assets.mts preview/apply：使用现有 edit 的逐文件 path/expected_sha256/content/move_to 合同，预览自动改写同一 Candidate 的路径引用并核对保留依赖；显式选择要移除的父版文件，不依据没有静态引用自动删除 Skill。apply 使用固定预览摘要，经现有 edit 批次保存、失败回滚、成功回读，重复应用同一已完成预览不重写。training-preview/training-archive 复用现有训练引用归档，不构建、不冻结、不启动评测或服务。',
+      organize: '使用 edit/read、edit/preview、edit/apply 管理 business:<id> 中的当前文件。移动、删除和引用更新须同批明确提交，使用逐文件 expected_sha256 核对；训练材料保存在所属业务仓，运行证据保存在 evolution/runs。',
       preview_create: 'compute-variants/preview/create 使用同一 parent_experiment_id、git:<40位提交>、variant_name、strategy、case_ids 和 generation；全链零调用传 execution_mode:code-only，双模型传 execution_mode:hybrid 和 model_roles。create 携带实际 preview_sha256 为 expected_preview_sha256，不能猜摘要。',
       replan: '共享 Case 修订后，已有探索性变体使用 plan-preview/plan-apply，case_ids 保留全部原 Case，可显式增加；apply 携带预览的 change_sha256 和 preview_sha256 作为 expected_change_sha256、expected_preview_sha256。只更新 Case 摘要和计划起始时间，父版、训练、模型、关键 Case 及全部比较阈值保持不变；重新冻结并执行新 Run，历史 Run 保持原样。',
       edit: 'edit/read 后用 edit/preview、edit/apply 保存完整文件正文 edits[].content 及 expected_sha256；新文件须先取得 exists:false、sha256:null，保存传 expected_sha256:null。已有文件归拢使用 edits[].move_to 指向同一 Candidate 内已确认不存在的目标，同时提交完整正文及源摘要，并同批更新导入和配置引用；不留旧源码副本。content:null 按原摘要删除当前 Candidate 内单个文件，同批更新引用；空字符串仍保存空文件。Preset 引用受控构建实际 output_path 对应的 /opt/dsh-managed/ 路径。',

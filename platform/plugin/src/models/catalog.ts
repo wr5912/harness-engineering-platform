@@ -18,6 +18,7 @@ export function configuredModelCatalog(catalog: ModelCatalog, namespaces: readon
   const providers = record(pi.providers)
   const groups = [...catalog.groups] as any[]
   const known = new Set(groups.map(group => group.id))
+  const routableProviders = new Set(catalog.routableProviders)
   for (const [id, value] of Object.entries(providers)) {
     if (known.has(id)) continue
     const provider = record(value)
@@ -30,10 +31,12 @@ export function configuredModelCatalog(catalog: ModelCatalog, namespaces: readon
       return [{ id: model.id, ...(typeof model.name === 'string' ? { name: model.name } : {}),
         ...(configuredEfforts?.length ? { reasoning: { efforts: configuredEfforts } } : { reasoning: { efforts: [{ id: 'off', name: 'Off' }], defaultEffort: 'off' } }) }]
     }) : []
-    if (models.length) groups.push({ id, name: typeof provider.displayName === 'string' ? provider.displayName : id, models })
+    if (models.length) {
+      groups.push({ id, name: typeof provider.displayName === 'string' ? provider.displayName : id, models })
+      routableProviders.add(id)
+    }
   }
-  const routableProviders = [...new Set([...catalog.routableProviders, ...groups.map(group => group.id)])]
-  return { ...catalog, groups, routableProviders }
+  return { ...catalog, groups, routableProviders: [...routableProviders] }
 }
 
 /** 业务模型范围每次从当前 DSH 目录派生，不保留隐藏的可编辑清单。 */

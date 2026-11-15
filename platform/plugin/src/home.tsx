@@ -167,7 +167,7 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   const [exampleOpen, setExampleOpen] = useState(false)
   const [exampleLoading, setExampleLoading] = useState(false)
   const [exampleError, setExampleError] = useState('')
-  const [exampleSources, setExampleSources] = useState<{ source: string; experiment_id: string; active: boolean }[]>([])
+  const [exampleSources, setExampleSources] = useState<{ source: string; name: string; active: boolean }[]>([])
   const [exampleSource, setExampleSource] = useState('')
   const [sending, setSending] = useState(false)
   const [entryError, setEntryError] = useState('')
@@ -318,12 +318,14 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
       if (!assets?.agents.some(agent => agent.id === DEMO_AGENT)) return
       const result = await rpc.call(CHANNEL, 'agents/tasks/capabilities', { agent_id: DEMO_AGENT })
       if (!result.ok) throw new Error(result.error.message)
-      const found = ((result.value as any).sources ?? []).filter((source: any) => source.plugins?.some((plugin: any) => plugin.plugin_names?.some((name: string) => name.endsWith('/task-example-tools.mjs'))))
+      const found = ((result.value as any).sources ?? []).filter((source: any) => source.plugins?.some((plugin: any) => plugin.plugin_ids?.includes('task-example-tools')))
       const inspected = await Promise.all(found.map(async (source: any) => {
-        const detail = await rpc.call(CHANNEL, 'agents/detail', { agent_id: DEMO_AGENT, experiment_id: source.experiment_id })
+        const detail = await rpc.call(CHANNEL, 'agents/business/detail', { source: source.source })
         if (!detail.ok) throw new Error(detail.error.message)
-        const value = detail.value as any
-        return value.evaluation?.cases?.some((item: any) => item.id === DEMO_CASE) ? { ...source, active: value.agent?.manifest?.active_experiment === source.experiment_id } : null
+        const cases = await rpc.call(CHANNEL, 'agents/cases/list', { agent_id: DEMO_AGENT })
+        if (!cases.ok) throw new Error(cases.error.message)
+        return (cases.value as any).cases?.some((item: any) => item.id === DEMO_CASE)
+          ? { ...source, name: (detail.value as any).name ?? DEMO_AGENT, active: source.source === `business:${DEMO_AGENT}` } : null
       }))
       const ready = inspected.filter(Boolean)
       setExampleSources(ready)
@@ -337,13 +339,15 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
     try {
       const source = exampleSources.find(item => item.source === exampleSource)
       if (!source) throw new Error('请选择实际已安装的示例版本。')
-      const result = await rpc.call(CHANNEL, 'agents/detail', { agent_id: DEMO_AGENT, experiment_id: source.experiment_id })
+      const result = await rpc.call(CHANNEL, 'agents/business/detail', { source: source.source })
       if (!result.ok) throw new Error(result.error.message)
-      if (!(result.value as any).evaluation?.cases?.some((item: any) => item.id === DEMO_CASE)) throw new Error('示例版本缺少完整分页与报告的业务测试，请先在评测中心核对。')
+      const cases = await rpc.call(CHANNEL, 'agents/cases/list', { agent_id: DEMO_AGENT })
+      if (!cases.ok) throw new Error(cases.error.message)
+      if (!(cases.value as any).cases?.some((item: any) => item.id === DEMO_CASE)) throw new Error('示例版本缺少完整分页与报告的业务测试，请先在评测中心核对。')
       await enterTask({ prompt: '请体验当前工作区已经绑定的基础资产台账巡检示例：先核对实际来源和 Mock 服务，按约定业务测试读取全部分页，交付本轮实际生成的完整报告及下载。只使用基础模拟台账，不修改设备，也不称为真实设备健康检测；服务不可用时如实说明。',
-        context: { page: 'home', skill: 'task-builder', workflow: 'example', entry_intent: 'example', agent_id: DEMO_AGENT, experiment_id: source.experiment_id,
+        context: { page: 'home', skill: 'task-builder', workflow: 'example', entry_intent: 'example', agent_id: DEMO_AGENT,
           source: source.source, evaluation_case_ids: [DEMO_CASE], source_kind: 'basic_mock' } })
-    } catch (error) { setExampleError(error instanceof Error ? error.message : '无法开始示例。') }
+    } catch (error) { setExampleSources([]); setExampleSource(''); setExampleError(error instanceof Error ? error.message : '无法开始示例。') }
     finally { setSending(false) }
   }
   const running = dashboard?.instances.ok ? dashboard.instances.value.instances.filter(item => item.state === 'running').length : undefined
@@ -439,7 +443,7 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
       <button className="harness-example-toggle" type="button" aria-expanded={exampleOpen} disabled={!assets || exampleLoading} onClick={() => void showExample()}>体验示例 <span aria-hidden="true">→</span></button>
       </div>
       {exampleOpen && <div className="harness-example" aria-label="基础资产巡检体验示例"><strong>基础资产台账巡检</strong><p>读取五台基础模拟资产，处理分页并生成报告。使用 Mock 台账数据，不代表连接或检测真实设备。</p>
-        {exampleLoading ? <LoadingIndicator label="核对当前工作区的示例资产" block /> : exampleSources.length ? <>{selectedExample && <p>将使用{versionName(selectedExample.experiment_id)}{selectedExample.active ? '（当前启用）' : ''}；开始后将核对服务和实际任务结果。</p>}{exampleSources.length > 1 && <details aria-label="可选示例版本"><summary>更换示例版本</summary><label>示例版本<select aria-label="巡检示例版本" value={exampleSource} onChange={event => setExampleSource(event.target.value)}>{exampleSources.map(source => <option key={source.source} value={source.source}>{versionName(source.experiment_id)}{source.active ? ' · 当前启用' : ''}</option>)}</select></label></details>}<button type="button" disabled={sending || !selectedExample} onClick={() => void launchExample()}>开始体验</button></> : exampleError ? <p>暂时无法核对示例资产，请稍后重新打开体验入口。</p> : <><p>当前工作区尚未安装带工具的巡检示例。可以先构建一个只整理用户给定模拟数据的智能体，或到智能体管理接入已有版本。</p><div><button type="button" onClick={() => { fillExampleTask(); setExampleOpen(false) }}>构建一个基础示例</button><button type="button" onClick={() => navigate('agents')}>查看智能体管理</button></div></>}
+        {exampleLoading ? <LoadingIndicator label="核对当前工作区的示例资产" block /> : exampleSources.length ? <>{selectedExample && <p>将使用{selectedExample.name}{selectedExample.active ? '（当前启用）' : ''}；开始后将核对服务和实际任务结果。</p>}{exampleSources.length > 1 && <details aria-label="可选示例版本"><summary>更换示例版本</summary><label>示例版本<select aria-label="巡检示例版本" value={exampleSource} onChange={event => setExampleSource(event.target.value)}>{exampleSources.map(source => <option key={source.source} value={source.source}>{source.name}{source.active ? ' · 当前启用' : ''}</option>)}</select></label></details>}<button type="button" disabled={sending || !selectedExample} onClick={() => void launchExample()}>开始体验</button></> : exampleError ? <p>暂时无法核对示例资产，请稍后重新打开体验入口。</p> : <><p>当前工作区尚未安装带工具的巡检示例。可以先构建一个只整理用户给定模拟数据的智能体，或到智能体管理接入已有版本。</p><div><button type="button" onClick={() => { fillExampleTask(); setExampleOpen(false) }}>构建一个基础示例</button><button type="button" onClick={() => navigate('agents')}>查看智能体管理</button></div></>}
         {exampleError && <p role="alert">{exampleError}</p>}
       </div>}
     </section></aside>

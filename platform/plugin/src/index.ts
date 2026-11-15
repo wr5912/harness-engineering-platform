@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync, type Dirent } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { load as loadYaml } from 'js-yaml'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-api-settings-controller'
@@ -36,6 +37,7 @@ import { platformEntryUrl } from './business-control/group-link.ts'
 import { managementDispatch } from './mcp/control.ts'
 import { currentBusinessContext, getBusinessControl } from './business-control/core.ts'
 import { bindConversationWorkspace, relocateManagementSession } from './conversation-workspace.ts'
+import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
 import type {} from './branding-config.ts'
 
 // 使用启动器核对过的全局 Runtime；开发依赖只提供类型和隔离测试环境。
@@ -50,6 +52,7 @@ const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 
 export function inventory(assetRoot: string): Inventory {
   const root = resolve(assetRoot)
+  if (!statSync(root).isDirectory()) throw Object.assign(new Error('数据根不是目录'), { code: 'ENOTDIR' })
   const agentsRoot = join(businessAgentsRoot(root), 'agents')
   let agentEntries: Dirent<string>[] = []
   try { agentEntries = readdirSync(agentsRoot, { withFileTypes: true, encoding: 'utf8' }) }
@@ -67,9 +70,23 @@ export function inventory(assetRoot: string): Inventory {
     const path = join(runRoot, entry.name)
     let source = 'business:unknown'
     try {
-      const text = readFileSync(join(path, 'run.yaml'), 'utf8')
-      const match = /^source_id:\s*([^\n]+)$/m.exec(text)
-      if (match?.[1]?.startsWith('business:')) source = match[1].trim()
+      const read = (name: string) => {
+        const file = join(path, name), stat = lstatSync(file)
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error('Run 身份文件不是有效的普通文件')
+        const value = name.endsWith('.yaml') ? loadYaml(readFileSync(file, 'utf8')) : JSON.parse(readFileSync(file, 'utf8'))
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Run 身份文件必须是对象')
+        return value as Record<string, any>
+      }
+      const fail = (message: string): never => { throw new Error(message) }
+      const manifests = ['run.yaml', 'run.json'].filter(name => existsSync(join(path, name))).map(read)
+      if (!manifests.length) throw new Error('Run 清单尚未落盘')
+      const identity = frozenBusinessRunIdentity(entry.name, manifests[0]!, fail)
+      for (const manifest of manifests) {
+        const current = frozenBusinessRunIdentity(entry.name, manifest, fail)
+        if (current.experiment_id !== identity.experiment_id) throw new Error('Run 清单来源不一致')
+      }
+      if (existsSync(join(path, 'inputs.lock.json'))) assertFrozenSourceIdentity(read('inputs.lock.json'), identity, fail)
+      source = identity.experiment_id
     } catch { /* 未完整落盘的 Run 仍只保留稳定目录标识，详情读取再报告未知。 */ }
     runs.push({ id: entry.name, experiment_id: source, path: `evolution/runs/${entry.name}` })
   }
@@ -186,7 +203,7 @@ export function applyTools(ctx: Context) {
     if (getBusinessControl(assetRoot).enabled() && !currentBusinessContext() && peer?.principal.kind !== 'owner') return failure('forbidden', '平台管理操作要求管理身份')
     try { return await managementDispatch(assetRoot, () => handler(endpoint, payload, signal, peer)) }
     finally {
-      if (!['business/list', 'business/detail', 'business/read', 'external/list', 'external/detail', 'external/records', 'external/request', 'agentAccess/status', 'sdk/status', 'sdk/list', 'sdk/guide', 'deployment/preview', 'deployment/status', 'control/status', 'control/probeProvider', 'control/providerProtocol', 'description', 'research/read-reference', 'research/validate', 'legacy/inspect', 'migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/status', 'assets/build-preview', 'decision/preview', 'list', 'detail', 'sources', 'url', 'logs', 'edit/read', 'cases/list', 'cases/read', 'cases/reorder-preview', 'eval/list', 'eval/status', 'runs/index', 'runs/overview', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/diff', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/preview', 'compute-variants/compare', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'training-servers/list', 'training-servers/probe', 'tasks/capabilities', 'datasets/source', 'datasets/list', 'datasets/read', 'datasets/export', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'fusion/status', 'fusion/proposal', 'features/proposal', 'features/read-source', 'configuration'].includes(endpoint)) notify([domain, 'catalog'])
+      if (!(domain === 'instances' && ['preview', 'batch-preview', 'operation'].includes(endpoint)) && !['business/list', 'business/detail', 'business/read', 'external/list', 'external/detail', 'external/records', 'external/request', 'agentAccess/status', 'sdk/status', 'sdk/list', 'sdk/guide', 'deployment/preview', 'deployment/status', 'deployment/list', 'control/status', 'control/probeProvider', 'control/providerProtocol', 'description', 'research/read-reference', 'research/validate', 'legacy/inspect', 'migrations/inspect', 'migrations/read', 'migrations/preview', 'migrations/status', 'assets/build-preview', 'decision/preview', 'list', 'detail', 'sources', 'url', 'logs', 'edit/read', 'cases/list', 'cases/read', 'cases/reorder-preview', 'eval/list', 'eval/status', 'runs/index', 'runs/overview', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/diff', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/preview', 'compute-variants/compare', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'training-servers/list', 'training-servers/probe', 'tasks/capabilities', 'datasets/source', 'datasets/list', 'datasets/read', 'datasets/export', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'fusion/status', 'fusion/proposal', 'features/proposal', 'features/read-source', 'configuration'].includes(endpoint)) notify([domain, 'catalog'])
     }
   }
   const modelProjection = (agentId: string, selected?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => projectModelPolicy(assetRoot, agentId, {

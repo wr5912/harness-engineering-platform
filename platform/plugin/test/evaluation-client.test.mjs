@@ -9,12 +9,12 @@ const require = createRequire(import.meta.url)
 const compiled = await build({ entryPoints: [new URL('../src/evaluation/client.tsx', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'] })
 const runA = 'run-11111111-1111-4111-8111-111111111111'
 const runB = 'run-22222222-2222-4222-8222-222222222222'
-const expA = 'EXP-alpha-001'
+const expA = 'business:alpha'
 const reviewContract = { schema_version: 1, effect_scope: 'business-evidence', source_scope: 'frozen-harness', model_route: { provider: 'mimo', model: 'MiMoFlash', reasoningEffort: 'off' }, model_policy_sha256: 'a'.repeat(64), model_policy_snapshot: { path: 'evidence/analysis/model-policy.json', sha256: 'b'.repeat(64) } }
 const doc = { case: { id: 'C-1', title: '测试一', inputs: ['第一轮'], expected_behavior: '正确回答', scene: '场景一', tier: 'fast' }, sha256: 'case-v1', path: 'agents/alpha/evaluation.md' }
 const detail = { experiment: { id: expA }, versions: [{ id: expA }], evaluation: { path: doc.path, sha256: doc.sha256, cases: [{ id: 'C-1', title: '测试一', scene: '场景一', tier: 'fast', input_preview: '第一轮' }, { id: 'C-2', title: '测试二', scene: '场景二', tier: 'full', input_preview: '第二轮' }] }, decision: { content: '# Decision\ncontinue', sha256: 'decision-v1' } }
 const overview = entries => ({ agents: entries.map(([agentId, experiments]) => ({ agent_id: agentId, experiments })) })
-const betaRun = { experiment_id: 'EXP-beta-001', runs: [{ run_id: runB, status: 'completed', created_at: '2026-10-15T09:00:00Z' }] }
+const betaRun = { experiment_id: 'business:beta', runs: [{ run_id: runB, status: 'completed', created_at: '2026-10-15T09:00:00Z' }] }
 const alphaOverview = experiments => overview([['alpha', experiments], ['beta', [betaRun]]])
 function workbench({ target, handler, onAssistant, storage = new Map() } = {}) {
   const states = [], dependencies = [], cleanups = []
@@ -51,9 +51,9 @@ function workbench({ target, handler, onAssistant, storage = new Map() } = {}) {
     if (action === 'list') return { root: '/test-assets', agents: [{ id: 'alpha' }, { id: 'beta' }], experiments: [{ id: expA, agent_id: 'alpha', change: {} }] }
     if (action === 'detail') return { ...detail, decision: { ...detail.decision, content: decisionContent } }
     if (action === 'runs/overview') return overview([['alpha', [{ experiment_id: expA, runs: [{ run_id: runA, status: 'completed', created_at: '2026-10-15T08:00:00Z' }] }]], ['beta', [betaRun]]])
-    if (action === 'runs/show') return { run_id: payload.run_id, run_path: `evolution/experiments/${expA}/runs/${payload.run_id}`, manifest: { agent_id: 'alpha', experiment_id: expA, status: 'completed' }, summary: { effective_verdict: 'passed' }, source: { executor: 'api' }, cases: [{ case_id: 'C-1', frozen: { inputs: ['原始输入'], expected_behavior: '原始标准' }, trials: [], evidence: [] }], missing: [] }
+    if (action === 'runs/show') return { run_id: payload.run_id, run_path: `evolution/runs/${payload.run_id}`, manifest: { run_id: payload.run_id, source_id: expA, agent_id: 'alpha', experiment_id: expA, status: 'completed' }, summary: { effective_verdict: 'passed' }, source: { executor: 'api' }, cases: [{ case_id: 'C-1', frozen: { inputs: ['原始输入'], expected_behavior: '原始标准' }, trials: [], evidence: [] }], missing: [] }
     if (action === 'runs/report') return { present: true, path: 'report.md', content: '# 测试评估报告\n\n完整报告正文' }
-    if (action === 'runs/files') return { sealed: true, files: [{ path: `evolution/experiments/${expA}/runs/${payload.run_id}/evidence/C-1/trace.jsonl`, size: 90000, kind: 'text' }] }
+    if (action === 'runs/files') return { sealed: true, files: [{ path: `evolution/runs/${payload.run_id}/evidence/C-1/trace.jsonl`, size: 90000, kind: 'text' }] }
     if (action === 'runs/read-file') return { path: payload.path, content: '预览轨迹', truncated: true }
     if (action === 'cases/read') return structuredClone(loadedDoc)
     if (action === 'cases/update') {
@@ -109,7 +109,7 @@ test('当前用例和编辑预览保留同一 Markdown，保存重开不丢多�
 test('Run 仅渲染自己冻结的预期，缺失冻结口径时不回填当前用例', async () => {
   for (const frozen of [{ inputs: ['冻结输入'], expected_behavior: '1. **历史口径**\n\n> 注：按当时约束核对。' }, undefined]) {
     const ui = workbench({ target: { page: 'evaluation', tab: 'runs', run_id: runA, case_id: 'C-1' }, handler: async (action, payload, original) => {
-      if (action === 'runs/show') return { run_id: runA, manifest: { agent_id: 'alpha', experiment_id: expA, status: 'completed' }, summary: {}, cases: [{ case_id: 'C-1', frozen, contract_changed: true, output: ['实际回答'], trials: [] }] }
+      if (action === 'runs/show') return { run_id: runA, manifest: { run_id: payload.run_id, source_id: expA, agent_id: 'alpha', experiment_id: expA, status: 'completed' }, summary: {}, cases: [{ case_id: 'C-1', frozen, contract_changed: true, output: ['实际回答'], trials: [] }] }
       return original(action, payload)
     } })
     try {
@@ -313,7 +313,7 @@ test('用例与比较深链直接呈现目标工作区并保留范围筛选', as
       await ui.settle()
       assert.equal(ui.nodes().some(node => node.type === 'section' && node.props.className?.includes('harness-eval-record-list')), false)
       assert.ok(ui.byLabel('评测智能体'))
-      assert.ok(ui.byLabel('评测研究版本'))
+      assert.ok(ui.byLabel('评测版本'))
       assert.equal(ui.byLabel('评测工作区').props.children.find(node => node.props.id === `evaluation-tab-${tab}`).props['aria-selected'], true)
     } finally { ui.cleanup() }
   }
@@ -502,7 +502,7 @@ test('分层评估详情展示源码范围、未核实限制及证据入口，�
     const evidence = 'evidence/analysis/source-diagnosis/trace.jsonl'
     const ui = workbench({ target: { page: 'evaluation', tab: 'runs', run_id: runA }, handler: async (action, payload, original) => {
       const value = await original(action, payload)
-      if (action === 'runs/files') return { ...value, files: [...value.files, { path: `evolution/experiments/${expA}/runs/${runA}/${evidence}`, kind: 'text', size: 20 }] }
+      if (action === 'runs/files') return { ...value, files: [...value.files, { path: `evolution/runs/${runA}/${evidence}`, kind: 'text', size: 20 }] }
       return action === 'runs/show' ? { ...value, source: { ...value.source, review_contract: reviewContract }, summary: { effective_verdict: 'passed', review_status: 'completed' }, source_diagnosis: { status, conclusion, reason: '仅完成所列范围审读', scope: [{ bundle: 'harness', path: 'workflow.ts', total_lines: 20, sha256: 'c'.repeat(64), read_ranges: [[1, 5]], complete: false }], findings: [], analysis_session: { session_id: 'source-session', route: reviewContract.model_route, evidence_ref: evidence } } } : value
     } })
     try {
@@ -750,38 +750,16 @@ test('Case 冲突保留编辑框与下载草稿，读取最新后显式采用新
   } finally { ui.cleanup() }
 })
 
-test('Decision 冲突关闭再打开仍保留草稿，读取最新后显式合并保存', async () => {
-  let savedHash
-  let latest = false
-  const ui = workbench({ target: { page: 'evaluation', tab: 'runs', run_id: runA }, handler: async (action, payload, original) => {
-    if (action === 'detail') {
-      const value = await original(action, payload)
-      return latest ? { ...value, decision: { content: '# Decision\n另一窗口内容', sha256: 'decision-v2' } } : value
-    }
-    if (action === 'decision/update') {
-      if (payload.expected_sha256 === 'decision-v2') { savedHash = payload.expected_sha256; return { sha256: 'decision-v3' } }
-      latest = true
-      throw new Error('conflict: Decision 已修改')
-    }
-    return original(action, payload)
-  } })
+test('当前Run保留报告读取，刷新不会暴露退休Decision写入口', async () => {
+  const ui = workbench({ target: { page: 'evaluation', tab: 'runs', run_id: runA } })
   try {
     await ui.settle()
-    ui.button('记录研究决策').props.onClick(); await ui.settle()
-    ui.change('Decision 正文', '# Decision\n我的内容')
-    ui.button('保存研究决策').props.onClick(); await ui.settle()
-    assert.match(ui.text(), /草稿已保留/)
-    const download = ui.nodes().find(node => node.type === 'a' && ui.text(node) === '下载 Decision 草稿')
-    assert.ok(download?.props.href.includes(encodeURIComponent('我的内容')))
-    const dialog = ui.nodes().find(node => node.type === 'dialog' && node.props.className === 'harness-eval-decision-dialog')
-    ui.nodes(dialog).find(node => node.type === 'button' && ui.text(node) === '关闭').props.onClick(); ui.render()
-    ui.button('记录研究决策').props.onClick(); ui.render()
-    assert.equal(ui.byLabel('Decision 正文').props.value, '# Decision\n我的内容')
-    ui.button('读取最新 Decision').props.onClick(); await ui.settle()
-    assert.match(ui.text(), /另一窗口内容/)
-    ui.button('使用最新版本作为保存基准').props.onClick(); ui.render()
-    ui.button('保存研究决策').props.onClick(); await ui.settle()
-    assert.equal(savedHash, 'decision-v2')
+    assert.equal(ui.button('记录研究决策'), undefined)
+    assert.equal(ui.button('保存研究决策'), undefined)
+    assert.ok(ui.nodes().some(node => node.type === ui.MarkdownText && node.props.text.includes('完整报告正文')))
+    ui.invalidate(['agents', 'runs']); await ui.settle()
+    assert.equal(ui.button('记录研究决策'), undefined)
+    assert.equal(ui.calls.some(call => call.action === 'decision/update'), false)
   } finally { ui.cleanup() }
 })
 
@@ -835,13 +813,13 @@ test('超过预览限制的轨迹通过完整文件下载入口导出', async ()
   ui.button('原文').props.onClick(); ui.render()
   assert.match(ui.text(), /仅预览前 64 KiB/)
   const link = ui.nodes().find(node => node.type === 'a' && ui.text(node) === '下载完整文件')
-  assert.equal(new URL(link.props.href).searchParams.get('path'), `evolution/experiments/${expA}/runs/${runA}/evidence/C-1/trace.jsonl`)
+  assert.equal(new URL(link.props.href).searchParams.get('path'), `evolution/runs/${runA}/evidence/C-1/trace.jsonl`)
   assert.equal(new URL(link.props.href).searchParams.get('kind'), 'file')
   assert.equal(ui.calls.filter(call => call.action === 'runs/read-file').length, 1)
   ui.cleanup()
 })
 
-test('新建评测传递明确范围并定位返回 Run，研究决策保存绑定该 Run 的 Experiment', async () => {
+test('新建评测传递明确范围并定位返回 Run，当前业务来源定位返回Run且无退休Decision写入', async () => {
   const ui = workbench({ target: { page: 'evaluation', tab: 'cases', agent_id: 'alpha', experiment_id: expA } })
   await ui.settle()
   ui.button('新建评测').props.onClick(); ui.render(); ui.button('自选用例').props.onClick(); ui.render()
@@ -855,15 +833,9 @@ test('新建评测传递明确范围并定位返回 Run，研究决策保存绑�
   ui.button('启动评测').props.onClick()
   await ui.settle()
   assert.equal(ui.navigations.at(-1).run_id, runA)
-  ui.button('记录研究决策').props.onClick()
-  await ui.settle()
-  ui.change('Decision 正文', '# Decision\nadopt')
-  ui.button('保存研究决策').props.onClick()
-  await ui.settle()
-  const save = ui.calls.find(call => call.action === 'decision/update')
-  assert.equal(save.payload.experiment_id, expA)
-  assert.equal(save.payload.expected_sha256, 'decision-v1')
-  assert.match(ui.text(), /研究决策已保存/)
+  assert.equal(ui.calls.find(call => call.action === 'eval/start').payload.source, expA)
+  assert.equal(ui.button('记录研究决策'), undefined)
+  assert.equal(ui.calls.some(call => call.action === 'decision/update'), false)
   ui.cleanup()
 })
 
@@ -897,7 +869,7 @@ test('比较限制候选为同一智能体，并按冻结输入并排展示共�
   } })
   await ui.settle()
   const leftOption = ui.byLabel('左侧 Run').props.options.find(node => node.value === runA)
-  assert.match(`${leftOption.label} ${leftOption.description}`, /^alpha · v001 · /)
+  assert.match(`${leftOption.label} ${leftOption.description}`, /^alpha · 当前工作树 · /)
   assert.equal(leftOption.value, runA)
   assert.match(leftOption.description, /11111111$/)
   ui.change('左侧 Run', runA)
@@ -910,7 +882,7 @@ test('比较限制候选为同一智能体，并按冻结输入并排展示共�
   assert.match(ui.text(), /executor: 不同/)
   assert.match(ui.text(), /冻结用例口径不同/)
   const summary = ui.nodes().find(node => node.props?.className === 'harness-eval-comparison-summary')
-  assert.match(ui.text(summary), /^左侧 · alpha · v001Run run-/)
+  assert.match(ui.text(summary), /^左侧 · alpha · 当前工作树Run run-/)
   const caseInputs = ui.nodes().filter(node => node.type?.name === 'RunCase').flatMap(node => Array.from(node.props.item.frozen.inputs))
   assert.deepEqual(caseInputs, ['左侧冻结输入', '右侧冻结输入'])
   ui.cleanup()
@@ -919,10 +891,10 @@ test('比较限制候选为同一智能体，并按冻结输入并排展示共�
 test('浏览器导航从具体研究版本返回全部版本时清除旧版本筛选', async () => {
   const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: expA } })
   await ui.settle()
-  assert.equal(ui.byLabel('评测研究版本').props.value, expA)
+  assert.equal(ui.byLabel('评测版本').props.value, expA)
   ui.setTarget({ page: 'evaluation', tab: 'runs', agent_id: 'alpha' })
   await ui.settle()
-  assert.equal(ui.byLabel('评测研究版本').props.value, '')
+  assert.equal(ui.byLabel('评测版本').props.value, '')
   assert.equal(ui.contexts.at(-1).experiment_id, undefined)
   ui.cleanup()
 })
@@ -955,7 +927,7 @@ test('比较证据入口一次导航到运行标签和对应 Run，并打开实�
   await ui.settle()
   const source = ui.nodes().find(node => node.type?.name === 'RunCase')
   const count = ui.navigations.length
-  source.props.onEvidence(`evolution/experiments/${expA}/runs/${runA}/evidence/C-1/trace.jsonl`)
+  source.props.onEvidence(`evolution/runs/${runA}/evidence/C-1/trace.jsonl`)
   await ui.settle()
   assert.equal(ui.navigations.length, count + 2, '定位 Run 后将实际打开的文件子视图写入地址')
   assert.equal(ui.navigations.at(-1).run_id, runA)
@@ -968,7 +940,7 @@ test('比较证据入口一次导航到运行标签和对应 Run，并打开实�
 
 test('对照源码证据回到已选中的同一Run时仍打开准确文件', async () => {
   const runC = 'run-33333333-3333-4333-8333-333333333333'
-  const evidence = `evolution/experiments/${expA}/runs/${runA}/evidence/analysis/source-diagnosis/response.json`
+  const evidence = `evolution/runs/${runA}/evidence/analysis/source-diagnosis/response.json`
   const ui = workbench({ target: { page: 'evaluation', tab: 'runs', run_id: runA }, handler: async (action, payload, original) => {
     if (action === 'runs/overview') return alphaOverview([{ experiment_id: expA, runs: [{ run_id: runA, status: 'completed' }, { run_id: runC, status: 'completed' }] }])
     if (action === 'runs/compare') return { left_run: runA, right_run: runC, left_only: [], right_only: [], limits: [], cases: [] }
@@ -1143,7 +1115,7 @@ test('任务状态迟到时用户已切到用例标签，保留当前标签与�
 })
 
 test('Run AI 抽取按钮从实际 Run 身份固定上下文并明确调用 skill，页面筛选不替换目标', async () => {
-  const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'beta', experiment_id: 'EXP-beta-001', run_id: runA } })
+  const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'beta', experiment_id: 'business:beta', run_id: runA } })
   try {
     await ui.settle()
     const button = ui.button('请 AI 抽取决策样本')
@@ -1221,10 +1193,10 @@ test('新增用例草稿参与浏览器后退与深链保护，拒绝回原对�
     assert.equal(ui.getTarget().tab, 'cases'); assert.equal(ui.getTarget().run_id, undefined)
     assert.equal(ui.nodes().find(node => node.type?.name === 'CaseCreationDialog').props.agentId, 'alpha')
     ui.confirmationAnswers.push(false)
-    ui.setTarget({ page: 'evaluation', tab: 'cases', agent_id: 'beta', experiment_id: 'EXP-beta-001' }); await ui.settle()
-    assert.equal(ui.getTarget().agent_id, 'alpha'); assert.equal(ui.byLabel('评测研究版本').props.value, expA)
+    ui.setTarget({ page: 'evaluation', tab: 'cases', agent_id: 'beta', experiment_id: 'business:beta' }); await ui.settle()
+    assert.equal(ui.getTarget().agent_id, 'alpha'); assert.equal(ui.byLabel('评测版本').props.value, expA)
     ui.confirmationAnswers.push(true)
-    ui.setTarget({ page: 'evaluation', tab: 'cases', agent_id: 'beta', experiment_id: 'EXP-beta-001' }); await ui.settle()
+    ui.setTarget({ page: 'evaluation', tab: 'cases', agent_id: 'beta', experiment_id: 'business:beta' }); await ui.settle()
     assert.equal(ui.getTarget().agent_id, 'beta')
     assert.equal(ui.nodes().some(node => node.type?.name === 'CaseCreationDialog'), false)
   } finally { ui.cleanup() }
@@ -1237,7 +1209,7 @@ test('新增用例保存忙时拒绝目标和页面切换，不重复询问或�
     const create = ui.nodes().find(node => node.type?.name === 'CaseCreationDialog')
     create.props.onDirty(true); create.props.onBusy(true); ui.render()
     const confirmations = ui.confirmations.length
-    ui.setTarget({ page: 'evaluation', tab: 'cases', agent_id: 'beta', experiment_id: 'EXP-beta-001' }); await ui.settle()
+    ui.setTarget({ page: 'evaluation', tab: 'cases', agent_id: 'beta', experiment_id: 'business:beta' }); await ui.settle()
     assert.equal(ui.getTarget().agent_id, 'alpha'); assert.equal(ui.confirmations.length, confirmations)
     assert.ok(ui.nodes().some(node => node.type?.name === 'CaseCreationDialog'))
     ui.setTarget({ page: 'home' }); ui.setActive(false); await ui.settle()
@@ -1471,7 +1443,7 @@ test('旧轨迹深链进入同一产物文件，结构化与原文共用路径�
     assert.equal(ui.nodes().some(node => node.props?.id === 'evaluation-run-tab-trace'), false)
     assert.equal(ui.nodes().find(node => node.props?.id === 'evaluation-run-tab-files').props['aria-selected'], true)
     const trace = ui.nodes().find(node => node.type?.name === 'RunTraceView')
-    assert.equal(trace.props.path, `evolution/experiments/${expA}/runs/${runA}/evidence/C-1/trace.jsonl`)
+    assert.equal(trace.props.path, `evolution/runs/${runA}/evidence/C-1/trace.jsonl`)
     assert.equal(ui.getTarget().run_tab, 'files')
     const download = () => ui.nodes().find(node => node.type === 'a' && ui.text(node) === '下载完整文件')
     const href = download().props.href
@@ -1684,20 +1656,18 @@ test('旧版pending只按旧Job身份查询，清理后的not_found不重新预�
   } finally { ui.cleanup() }
 })
 
-test('首次Decision不存在时正文可编辑并以null创建，读到空文件仍使用其摘要', async () => {
+test('当前业务Run无Decision或仅有历史空文件时不创建研究资产', async () => {
   for (const hash of [null, 'empty-file-sha256']) {
     const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: expA, run_id: runA }, handler: async (action, payload, original) => {
       if (action === 'detail') return { ...await original(action, payload), decision: { exists: hash !== null, content: '', sha256: hash } }
       return original(action, payload)
     } })
     try {
-      await ui.settle(); ui.button('记录研究决策').props.onClick(); await ui.settle()
-      assert.equal(ui.byLabel('Decision 正文').props.disabled, false)
-      ui.change('Decision 正文', '# Decision\n\n尚未完成业务评测，结论 inconclusive。')
-      assert.equal(ui.button('保存研究决策').props.disabled, false)
-      ui.button('保存研究决策').props.onClick(); await ui.settle()
-      assert.equal(ui.calls.find(call => call.action === 'decision/update').payload.expected_sha256, hash)
-      assert.match(ui.text(), /研究决策已保存/)
+      await ui.settle()
+      assert.equal(ui.button('记录研究决策'), undefined)
+      assert.equal(ui.byLabel('Decision 正文'), undefined)
+      assert.equal(ui.calls.some(call => call.action === 'decision/update'), false)
+      assert.ok(ui.nodes().some(node => node.type === ui.MarkdownText && node.props.text.includes('完整报告正文')))
     } finally { ui.cleanup() }
   }
 })

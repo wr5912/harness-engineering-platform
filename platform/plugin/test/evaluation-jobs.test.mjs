@@ -6,17 +6,19 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 const plugin = new URL('../', import.meta.url).pathname
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
-const experiment = 'EXP-test-agent-001'
-const source = `experiment:${experiment}`
+const source = 'business:test-agent'
 const base = { source, cases: ['U-CASE-001'] }
 const childPrefix = `const fs=require('node:fs'),path=require('node:path');
 const runId=process.env.HARNESS_EVAL_RUN_ID;
-const run=path.join(process.cwd(),'evolution/experiments/${experiment}/runs',runId);
+const run=path.join(process.cwd(),'evolution/runs',runId);
 fs.mkdirSync(run,{recursive:true});
-const manifest={schema_version:'2.0',run_id:runId,experiment_id:'${experiment}',agent_id:'test-agent',status:'running',created_at:new Date().toISOString()};
+const manifest={schema_version:'2.0',run_id:runId,source_id:'${source}',experiment_id:'${source}',agent_id:'test-agent',status:'running',created_at:new Date().toISOString()};
 fs.writeFileSync(path.join(run,'inputs.lock.json'),JSON.stringify({run_id:runId,source_id:'${source}',evaluation_cases:[{case_id:'U-CASE-001'}]}));
 const finish=status=>{manifest.status=status;const temporary=path.join(run,'run.yaml.tmp');fs.writeFileSync(temporary,JSON.stringify(manifest));fs.renameSync(temporary,path.join(run,'run.yaml'));};
 finish('running');
@@ -24,13 +26,14 @@ finish('running');
 async function fixture(t, body = "finish('completed');console.log(JSON.stringify({run_id:runId}))", raw = false) {
   const root = mkdtempSync(join(tmpdir(), 'eval-runs-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
+  const business = createBusinessRepository(root, { id: 'test-agent' })
   const outfile = join(root, 'jobs.mjs')
   await build({ entryPoints: [join(plugin, 'src/evaluation/jobs.ts')], outfile, bundle: true, platform: 'node', format: 'esm' })
   const { createEvaluationJobs, EvaluationJobError } = await import(`file://${outfile}`)
   const script = join(root, 'dsh-eval')
   writeFileSync(script, (raw ? '' : childPrefix) + body)
   const options = { command: () => ({ executable: process.execPath, args: [script] }), environment: () => process.env, redact: text => text.replaceAll('secret-value', '[REDACTED]') }
-  return { root, create: (overrides, assetRoot = root) => createEvaluationJobs(assetRoot, { ...options, ...overrides }), EvaluationJobError, script }
+  return { root, business, create: (overrides, assetRoot = root) => createEvaluationJobs(assetRoot, { ...options, ...overrides }), EvaluationJobError, script }
 }
 async function waitFor(fn, accept) {
   let value
@@ -49,11 +52,15 @@ function seedLegacy(fx, extra = {}, id = randomUUID()) {
   writeFileSync(statePath(fx.root, id), JSON.stringify(job)); return job
 }
 function seedRun(fx, id, { status = 'completed', jobId, inputs = {} } = {}) {
-  const run = join(fx.root, `evolution/experiments/${experiment}/runs`, id)
+  const run = join(fx.root, `evolution/runs`, id)
   mkdirSync(run, { recursive: true })
-  writeFileSync(join(run, 'run.yaml'), JSON.stringify({ schema_version: '2.0', run_id: id, experiment_id: experiment, agent_id: 'test-agent', status }))
+  writeFileSync(join(run, 'run.yaml'), JSON.stringify({ schema_version: '2.0', run_id: id, source_id: source, experiment_id: source, agent_id: 'test-agent', status }))
   writeFileSync(join(run, 'inputs.lock.json'), JSON.stringify({ run_id: id, source_id: source, evaluation_cases: [{ case_id: 'U-CASE-001' }], ...inputs }))
   writeFileSync(join(run, 'execution.json'), JSON.stringify({ ...(jobId ? { job_id: jobId } : { run_id: id }), instance_stopped: true }))
+  if (jobId && existsSync(statePath(fx.root, jobId))) {
+    const job = JSON.parse(readFileSync(statePath(fx.root, jobId), 'utf8'))
+    writeFileSync(statePath(fx.root, jobId), JSON.stringify({ ...job, run_id: id }))
+  }
   return run
 }
 
@@ -128,17 +135,17 @@ test('命令准备、spawn及创建前失败全部清理，旧ID不能重试启�
 
 test('只删除本请求归属且进程已结束的初始化半成品', async t => {
   const body = `const fs=require('node:fs'),p=require('node:path');const id=process.env.HARNESS_EVAL_RUN_ID;
-const folder=p.join(process.cwd(),'evolution/experiments/${experiment}/runs',id);fs.mkdirSync(folder,{recursive:true});
+const folder=p.join(process.cwd(),'evolution/runs',id);fs.mkdirSync(folder,{recursive:true});
 const stat=fs.readFileSync('/proc/'+process.pid+'/stat','utf8');
 fs.writeFileSync(p.join(folder,'.initialization.json'),JSON.stringify({schema_version:'1.0',run_id:id,asset_root:process.cwd(),workspace_id:null,pid:process.pid,process_start:stat.slice(stat.lastIndexOf(')')+2).split(' ')[19],request_sha256:process.env.HARNESS_EVAL_REQUEST_SHA256}));process.exit(2);`
   const fx = await fixture(t, body, true), jobs = fx.create(), payload = { ...base, run_id: jobs.reserve(base).run_id }
   await assert.rejects(jobs.start(payload), error => error.code === 'creation_failed')
-  assert.equal(existsSync(join(fx.root, `evolution/experiments/${experiment}/runs`, payload.run_id)), false)
+  assert.equal(existsSync(join(fx.root, `evolution/runs`, payload.run_id)), false)
   assert.equal(existsSync(statePath(fx.root, payload.run_id)), false)
 })
 
 test('无归属的半成品保留并报告未知，不能按创建失败删除', async t => {
-  const fx = await fixture(t, `const fs=require('node:fs'),p=require('node:path');fs.mkdirSync(p.join(process.cwd(),'evolution/experiments/${experiment}/runs',process.env.HARNESS_EVAL_RUN_ID),{recursive:true});process.exit(2);`, true)
+  const fx = await fixture(t, `const fs=require('node:fs'),p=require('node:path');fs.mkdirSync(p.join(process.cwd(),'evolution/runs',process.env.HARNESS_EVAL_RUN_ID),{recursive:true});process.exit(2);`, true)
   const jobs = fx.create(), payload = { ...base, run_id: jobs.reserve(base).run_id }
   await assert.rejects(jobs.start(payload))
   assert.equal(existsSync(statePath(fx.root, payload.run_id)), true)
@@ -221,14 +228,15 @@ test('未经迁移的混合旧数据自动清理确定创建前失败，已有�
   await assert.rejects(jobs.start({ ...base, request_id: failed.job_id }), error => error.code === 'protocol_changed')
 })
 
-test('旧失败没有Run编号但存在无法关联的已提交Run时不清理', async t => {
+test('旧失败无显式Run关联时不从其他已提交Run推断归属，独立证据保留', async t => {
   const fx = await fixture(t), old = seedLegacy(fx, { stderr: '创建 Run 失败：执行关联无法写入' })
   const id = `run-${randomUUID()}`, run = seedRun(fx, id)
   rmSync(join(run, 'execution.json'))
   const jobs = fx.create(), listed = jobs.list()
   assert.equal(listed.runs.length, 0)
-  assert.equal(listed.errors.length, 1)
-  assert.equal(existsSync(statePath(fx.root, old.job_id)), true)
+  assert.deepEqual(listed.errors, [])
+  assert.equal(existsSync(statePath(fx.root, old.job_id)), false)
+  assert.equal(existsSync(run), true)
   assert.equal(jobs.status(id).run_id, id)
 })
 
@@ -257,9 +265,9 @@ test('旧Run缺少冻结输入仍可读取关联，损坏输入则局部报错�
   assert.deepEqual(readFileSync(join(run, 'run.yaml')), original)
 })
 
-test('历史恢复Run按已校验原任务关联读取，空证据保持未知且不影响其他版本', async t => {
+test('历史Run按显式冻结关联读取，空证据保持未知且不依赖旧恢复推断字段', async t => {
   const fx = await fixture(t), old = seedLegacy(fx)
-  const id = `run-${randomUUID()}`, run = seedRun(fx, id, { status: 'failed' })
+  const id = `run-${randomUUID()}`, run = seedRun(fx, id, { status: 'failed', jobId: old.job_id })
   const manifest = JSON.parse(readFileSync(join(run, 'run.yaml'), 'utf8'))
   Object.assign(manifest, { recovery_note: '原冻结输入和执行记录为空，仅恢复身份与失败状态。',
     recovery_source: `.local/evaluation-jobs/${old.job_id}.json`,
@@ -281,19 +289,26 @@ test('历史恢复Run按已校验原任务关联读取，空证据保持未知�
   assert.deepEqual(jobs.status(old.job_id).result.cases, [])
   for (const name of ['inputs.lock.json', 'execution.json']) assert.equal(readFileSync(join(run, name), 'utf8'), '')
   writeFileSync(statePath(fx.root, old.job_id), readFileSync(statePath(fx.root, old.job_id), 'utf8') + '\n')
-  assert.throws(() => jobs.status(old.job_id), error => error.code === 'run_read_failed', '恢复关联摘要变化不能继续认领Run')
+  assert.equal(jobs.status(old.job_id).run_id, id, '无关legacy恢复字段不替代显式run_id关联')
+  manifest.recovery_source = '../unrelated.json'; manifest.recovery_source_sha256 = '0'.repeat(64)
+  writeFileSync(join(run, 'run.yaml'), JSON.stringify(manifest))
+  assert.equal(jobs.status(id).run_id, id)
 })
 
-test('已删除版本的终态旧回执退出当前列表，原记录保留；在途与未知进程仍报告', async t => {
+test('未关联Run的终态旧回执明确提示待核对，保留原记录且不重放', async t => {
   const fx = await fixture(t), old = seedLegacy(fx, { status: 'completed', exit_code: 1, stderr: 'Research Run: run-旧日志已脱敏' })
   const path = statePath(fx.root, old.job_id), before = readFileSync(path), jobs = fx.create()
-  assert.deepEqual(jobs.list(), { runs: [], pending: [], errors: [] })
+  const listed = jobs.list()
+  assert.deepEqual(listed.runs, []); assert.deepEqual(listed.pending, [])
+  assert.equal(listed.errors[0].code, 'observation_unknown')
   assert.deepEqual(readFileSync(path), before)
   assert.equal(jobs.status(old.job_id).status, 'completed')
   const stat = readFileSync(`/proc/${process.pid}/stat`, 'utf8')
   for (const change of [{ status: 'running' }, { pid: undefined }, { pid: process.pid, process_start: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] }]) {
     writeFileSync(path, JSON.stringify({ ...old, ...change }))
-    assert.equal(jobs.list().errors.length, 1)
+    const observed = jobs.list()
+    assert.equal(observed.errors.length, 1)
+    assert.equal(observed.pending.length, change.status === 'running' ? 1 : 0)
   }
 })
 
@@ -362,7 +377,7 @@ test('接管已结束的自有初始化组可清理半成品，无终止依据�
     stdout: '', stderr: '', pid: 2147483647, process_start: '1', request_sha256: 'fixed-request' }
   writeFileSync(join(fx.root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-recovery', legacyRoots: [] }))
   state.workspace_id = 'workspace-recovery'
-  const folder = join(fx.root, `evolution/experiments/${experiment}/runs`, state.run_id)
+  const folder = join(fx.root, `evolution/runs`, state.run_id)
   mkdirSync(folder, { recursive: true }); mkdirSync(join(fx.root, '.local/evaluation-jobs'), { recursive: true })
   writeFileSync(join(folder, '.initialization.json'), JSON.stringify({ schema_version: '1.0', run_id: state.run_id,
     workspace_id: state.workspace_id, asset_root: fx.root, pid: 2147483647, process_start: '1', request_sha256: state.request_sha256 }))
@@ -391,7 +406,7 @@ test('旧failed状态不能掩盖本根仍存活的评测进程，必须保留�
 })
 
 test('旧任务取消意图在同handler查询中保持，原状态文件不被改写', async t => {
-  const fx = await fixture(t, "process.on('SIGTERM',()=>setTimeout(()=>{require('node:fs').writeFileSync(process.env.TEST_RUN_MANIFEST,JSON.stringify({run_id:process.env.TEST_RUN_ID,status:'cancelled'}));process.exit(2)},120));console.log('ready');setInterval(()=>{},1000)", true)
+  const fx = await fixture(t, "process.on('SIGTERM',()=>setTimeout(()=>{const fs=require('node:fs'),file=process.env.TEST_RUN_MANIFEST;fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file,'utf8')),status:'cancelled'}));process.exit(2)},120));console.log('ready');setInterval(()=>{},1000)", true)
   const id = `run-${randomUUID()}`, path = seedRun(fx, id, { status: 'running' })
   const proc = spawn(process.execPath, [fx.script], { cwd: fx.root, env: { ...process.env, TEST_RUN_MANIFEST: join(path, 'run.yaml'), TEST_RUN_ID: id }, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { if (proc.exitCode === null) proc.kill('SIGKILL') })
@@ -437,10 +452,9 @@ async function measurementRun(t, { marker = true, legacy = false, declared = tru
   const evidence = join(run, 'evidence/U-CASE-001'), snapshot = join(run, 'evidence/managed/role-tool-matrix.yaml')
   const harness = join(run, 'evidence/analysis/harness.json'), lock = join(run, 'inputs.lock.json')
   mkdirSync(evidence, { recursive: true }); mkdirSync(join(run, 'evidence/managed')); mkdirSync(join(run, 'evidence/analysis'))
-  writeFileSync(join(run, 'run.yaml'), 'status: completed\n')
   writeFileSync(join(run, 'execution.json'), JSON.stringify({ job_id: saved.job_id }))
   const sha256 = createHash('sha256').update(content).digest('hex')
-  const inputs = { source_id: 'experiment:EXP-test-agent-001', evaluation_cases: [{ case_id: 'U-CASE-001' }],
+  const inputs = { source_id: source, evaluation_cases: [{ case_id: 'U-CASE-001' }],
     harness_trees: { managed: { files: declared ? [{ path: 'role-tool-matrix.yaml', sha256, size: Buffer.byteLength(content) }] : [] } },
     ...(marker ? { managed_role_snapshot: 'evidence/managed/role-tool-matrix.yaml' } : {}) }
   writeFileSync(lock, JSON.stringify(inputs))
@@ -462,7 +476,7 @@ async function measurementRun(t, { marker = true, legacy = false, declared = tru
 test('新旧Run核对锁定注册声明但仍计代理真实推理，不读取当前Candidate', async t => {
   for (const legacy of [false, true]) {
     const fx = await measurementRun(t, { marker: !legacy, legacy })
-    const current = join(fx.root, 'evolution/experiments/EXP-test-agent-001/candidate/dsh/managed')
+    const current = join(fx.business.agent, 'dsh/managed')
     mkdirSync(current, { recursive: true }); writeFileSync(join(current, 'role-tool-matrix.yaml'), capabilityContent([remoteRoute]))
     const beforeLock = readFileSync(fx.lock)
     const status = fx.status()
@@ -510,6 +524,32 @@ test('新快照缺损不降级legacy，旧声明无可信原文时调用与用�
   })
 })
 
+test('当前Run的控制、清单与冻结输入来源必须一致，篡改不覆盖真实身份', async t => {
+  const fx = await fixture(t), jobs = fx.create(), started = await accepted(jobs)
+  await waitFor(() => jobs.status(started.run_id), value => value.status === 'completed' && value.exit_code === 0)
+  const folder = join(fx.root, 'evolution/runs', started.run_id)
+  const files = { control: statePath(fx.root, started.run_id), manifest: join(folder, 'run.yaml'), inputs: join(folder, 'inputs.lock.json') }
+  const original = Object.fromEntries(Object.entries(files).map(([key, path]) => [key, readFileSync(path, 'utf8')]))
+  const mutations = [
+    ['control', { source: 'business:other' }], ['control', { source: 'experiment:EXP-other-001' }],
+    ['manifest', { source_id: 'business:other' }], ['manifest', { agent_id: 'other' }],
+    ['manifest', { experiment_id: 'business:test-agent@other' }], ['manifest', { source_id: null }],
+    ['inputs', { source_id: 'business:other' }], ['inputs', { source_id: null }],
+    ['inputs', { agent_id: 'other' }], ['inputs', { experiment_id: 'business:test-agent@other' }],
+  ]
+  for (const [target, changed] of mutations) {
+    for (const [key, path] of Object.entries(files)) writeFileSync(path, original[key])
+    writeFileSync(files[target], JSON.stringify({ ...JSON.parse(original[target]), ...changed }))
+    const reader = fx.create()
+    assert.throws(() => reader.status(started.run_id), error => error.code === 'run_read_failed', `${target}: ${JSON.stringify(changed)}`)
+    assert.equal(reader.list().errors[0].code, 'run_read_failed')
+  }
+  for (const [key, path] of Object.entries(files)) writeFileSync(path, original[key])
+  writeFileSync(join(fx.business.agent, 'harness.yaml'), 'agent: {id: unrelated-current-worktree}\n')
+  assert.equal(fx.create().status(started.run_id).source, source, '当前Harness不会代替历史身份')
+  for (const [key, path] of Object.entries(files)) assert.equal(readFileSync(path, 'utf8'), original[key])
+})
+
 test('批量删除仅移除终态 Run 及其控制，活动项逐条保留', async t => {
   const fx = await fixture(t)
   const done = `run-${randomUUID()}`, active = `run-${randomUUID()}`, legacyId = randomUUID()
@@ -523,14 +563,16 @@ test('批量删除仅移除终态 Run 及其控制，活动项逐条保留', asy
   assert.equal(jobs.remove([done]).failed[0].code, 'not_found')
 })
 
-test('无效批量、重复身份和目录链接不能误删，终态清单仍有活进程也拒绝', async t => {
+test('无效批量及canonical目录链接不能误删，终态清单仍有活进程也拒绝', async t => {
   const fx = await fixture(t), jobs = fx.create(), id = `run-${randomUUID()}`
   const path = seedRun(fx, id)
   for (const ids of [[], [id, id], [id, '../invalid']]) assert.throws(() => jobs.remove(ids), error => error.code === 'invalid_request')
   assert.equal(existsSync(path), true)
-  const second = join(fx.root, 'evolution/experiments/EXP-other-001/runs', id)
-  mkdirSync(dirname(second), { recursive: true }); symlinkSync(path, second)
-  assert.equal(jobs.remove([id]).failed[0].code, 'conflict'); unlinkSync(second)
+  const preserved = path + '-preserved'
+  renameSync(path, preserved); symlinkSync(preserved, path)
+  assert.equal(jobs.remove([id]).failed[0].code, 'run_read_failed')
+  assert.equal(existsSync(join(preserved, 'run.yaml')), true)
+  unlinkSync(path); renameSync(preserved, path)
   const stat = readFileSync(`/proc/${process.pid}/stat`, 'utf8')
   const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
   writeFileSync(join(path, 'execution.json'), JSON.stringify({ pid: process.pid, process_start: start }))

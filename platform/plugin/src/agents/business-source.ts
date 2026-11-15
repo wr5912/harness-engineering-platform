@@ -1,15 +1,15 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, lstatSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
-import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { load } from 'js-yaml'
 import { businessAgentsRoot } from '../workspace.ts'
 import { candidateDigest, candidateFiles, dataPath, atomicWrite, sha256, assertAssetPath } from '../tasks/files.ts'
 import { harnessSource } from './version-source.ts'
 import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
+import { validateAssetSyntax } from './asset-syntax.ts'
 
-const assetSchema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
 const AGENT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 function git(repository: string, args: string[]): string {
   const result = spawnSync('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
@@ -43,12 +43,6 @@ export function businessVersions(root: string, id: string) {
     const result = spawnSync('git', ['cat-file', '-e', `refs/tags/${tag}:agents/${id}/harness.yaml`], { cwd: repository })
     return result.status === 0 ? [{ tag, source_id: `business:${id}@${encodeURIComponent(tag)}`, commit: git(repository, ['rev-parse', `refs/tags/${tag}^{commit}`]) }] : []
   })
-}
-
-/** 当前工作树也使用完整提交身份，便于数据仓实例登记与运行时来源统一核对。 */
-export function businessCurrentSourceId(root: string, id: string): string {
-  if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
-  return `business:${id}@${git(businessAgentsRoot(root), ['rev-parse', 'HEAD'])}`
 }
 
 /** Git tag 只物化为本机运行缓存，业务仓仍是唯一资产来源。 */
@@ -165,63 +159,133 @@ export async function businessListAsync(root: string, signal?: AbortSignal) {
   return { repository: catalog.repository, errors: catalog.errors, agents }
 }
 
+function assetContent(bytes: Buffer): string | null {
+  if (bytes.includes(0) || bytes.length > 2 * 1024 * 1024) return null
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return null }
+}
+
 export function businessRead(root: string, id: string, path: string) {
   const detail = businessDetail(root, id)
   if (!detail.files.includes(path)) throw new Error('文件不在业务 Harness 资产中')
   const bytes = readFileSync(dataPath(detail.path, path))
-  if (bytes.includes(0) || bytes.length > 2 * 1024 * 1024) return { path, content: null, message: '此文件请在业务仓中查看' }
-  return { path, ...assetText(path, bytes.toString('utf8')) }
+  const content = assetContent(bytes)
+  if (content === null) return { path, content: null, message: '此文件请在业务仓中查看' }
+  return { path, ...assetText(path, content) }
 }
 
 function assetLocation(root: string, selector: string, path: string) {
   const source = businessSource(root, selector), base = `agents/${source.agent_id}/`
-  const rel = path.startsWith(base) ? path.slice(base.length) : path
-  const file = dataPath(dataPath(source.repository_root, base.slice(0, -1)), rel)
-  assertAssetPath(rel)
-  return { source, file, rel, path: base + rel }
+  try {
+    if (typeof path !== 'string' || path.startsWith('agents/') && !path.startsWith(base)) throw new Error('路径不属于所选业务智能体')
+    const rel = path.startsWith(base) ? path.slice(base.length) : path
+    const file = dataPath(dataPath(source.repository_root, base.slice(0, -1)), rel)
+    assertAssetPath(rel)
+    return { source, file, rel, path: base + rel }
+  } catch (error) {
+    if (error instanceof AssetOperationError) throw error
+    throw new AssetOperationError('path_rejected', (error as Error).message)
+  }
 }
 
 export function businessAsset(root: string, selector: string, path: string) {
   const target = assetLocation(root, selector, path)
-  if (!existsSync(target.file)) return { path: target.path, kind: 'missing', content: '', sha256: null, editable: !target.source.tag }
+  if (!existsSync(target.file)) return { path: target.path, exists: false, kind: 'missing', content: '', sha256: null, editable: !target.source.tag }
   const stat = lstatSync(target.file)
   if (!stat.isFile()) return { path: target.path, kind: 'directory', editable: false }
-  const bytes = readFileSync(target.file), text = !bytes.includes(0) && bytes.length <= 2 * 1024 * 1024
-  return { path: target.path, size: bytes.length, kind: text ? 'text' : 'binary',
-    ...(text ? assetText(target.path, bytes.toString('utf8')) : { sha256: sha256(bytes), editable: false }),
+  const bytes = readFileSync(target.file), text = assetContent(bytes)
+  return { path: target.path, exists: true, size: bytes.length, kind: text !== null ? 'text' : 'binary',
+    ...(text !== null ? assetText(target.path, text) : { sha256: sha256(bytes), editable: false }),
     ...(target.source.tag ? { editable: false, reason: 'Git tag 为只读快照；请切换到当前工作树编辑。' } : {}) }
 }
 
 /** 同一批先核对、后写入；失败恢复原文件，不向数据仓保存 Harness 副本。 */
-export function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false) {
+export async function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false, signal?: AbortSignal) {
   if (!Array.isArray(edits) || !edits.length) throw new AssetOperationError('invalid_request', '缺少 edits')
   const paths = new Set<string>()
   const rows = edits.map(edit => {
-    const target = assetLocation(root, selector, edit.path)
-    if (target.source.tag) throw new AssetOperationError('read_only', 'Git tag 为只读快照，请编辑当前工作树')
-    if (paths.has(target.path)) throw new AssetOperationError('invalid_request', '同一次写入不能包含重复路径')
-    paths.add(target.path)
-    if (edit.move_to) throw new AssetOperationError('invalid_request', '请在业务仓中移动资产文件')
-    const before = existsSync(target.file) ? readFileSync(target.file) : null
+    const original = assetLocation(root, selector, edit.path)
+    if (original.source.tag) throw new AssetOperationError('read_only', 'Git tag 为只读快照，请编辑当前工作树')
+    const moved = edit.move_to !== undefined
+    if (moved && (typeof edit.move_to !== 'string' || !edit.move_to || edit.content === null || original.rel === 'harness.yaml')) {
+      throw new AssetOperationError('invalid_request', '移动需要目标路径和完整正文，不能移动 Harness 声明或同时删除')
+    }
+    const target = moved ? assetLocation(root, selector, edit.move_to) : original
+    if (moved && target.path === original.path) throw new AssetOperationError('invalid_request', '移动目标不能与原路径相同')
+    for (const path of moved ? [original.path, target.path] : [original.path]) {
+      if (paths.has(path)) throw new AssetOperationError('invalid_request', '同一次写入不能包含重复或交叉路径')
+      paths.add(path)
+    }
+    if (existsSync(original.file) && !lstatSync(original.file).isFile()) throw new AssetOperationError('path_rejected', '编辑目标必须是普通文件')
+    const before = existsSync(original.file) ? readFileSync(original.file) : null
     if (edit.expected_sha256 !== (before === null ? null : sha256(before))) throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
+    if (moved && (before === null || existsSync(target.file))) throw new AssetOperationError('conflict', '移动来源不存在或目标已存在，请重新读取')
+    if (edit.content === null && before === null) throw new AssetOperationError('invalid_request', '只能按原摘要删除已有文件')
     if (edit.content !== null && typeof edit.content !== 'string') throw new AssetOperationError('invalid_request', 'content 必须为文本或 null')
+    const beforeContent = before === null ? null : assetContent(before)
+    if (before !== null && edit.content !== null && (beforeContent === null || !assetText(original.rel, beforeContent).editable)) {
+      throw new AssetOperationError('read_only', '二进制、大文件或含凭据的只读预览不能覆盖源码')
+    }
     if (edit.content !== null) {
       assertAssetPath(target.rel, edit.content)
-      if (/\.ya?ml$/.test(target.rel)) load(edit.content, { schema: assetSchema })
       if (!assetText(target.rel, edit.content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
-      if (target.rel === 'harness.yaml' && (load(edit.content) as any)?.agent?.id !== target.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
+      if (target.rel === 'harness.yaml') {
+        let harness: any
+        try { harness = load(edit.content) }
+        catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: target.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
+        if (harness?.agent?.id !== target.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
+      }
     } else if (target.rel === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
-    return { ...target, before, content: edit.content as string | null }
+    return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content: edit.content as string | null }
   })
+  await validateAssetSyntax(rows.map(row => ({ rel: row.path, content: row.content })), signal)
+  if (signal?.aborted) throw new AssetOperationError('aborted', '草稿保存已取消')
+  for (const row of rows) {
+    assetLocation(root, selector, row.original.path)
+    assetLocation(root, selector, row.path)
+    const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null
+    if ((current === null ? null : sha256(current)) !== (row.before === null ? null : sha256(row.before))) {
+      throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
+    }
+    if (row.moved && existsSync(row.file)) throw new AssetOperationError('conflict', '移动目标已变化，请重新读取后保存')
+  }
   if (!preview) {
     const written: typeof rows = []
+    const createdDirectories = new Set<string>()
     try {
-      for (const row of rows) { written.push(row); if (row.content === null) rmSync(row.file); else atomicWrite(row.file, row.content) }
+      for (const row of rows) {
+        if (row.content === null) rmSync(row.file)
+        else {
+          for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) createdDirectories.add(directory)
+          atomicWrite(row.file, row.content, row.mode)
+        }
+        written.push(row)
+        if (row.moved) rmSync(row.original.file)
+      }
     } catch (error) {
-      for (const row of written.reverse()) { if (row.before === null) rmSync(row.file, { force: true }); else atomicWrite(row.file, row.before) }
+      for (const row of written.reverse()) {
+        if (row.content === null) { if (!existsSync(row.file)) atomicWrite(row.file, row.before!, row.mode); continue }
+        if (!existsSync(row.file) || sha256(readFileSync(row.file)) !== sha256(row.content)) continue
+        if (row.moved) {
+          if (!existsSync(row.original.file)) atomicWrite(row.original.file, row.before!, row.mode)
+          rmSync(row.file)
+        } else if (row.before === null) rmSync(row.file)
+        else atomicWrite(row.file, row.before, row.mode)
+      }
+      for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
+        try { rmdirSync(directory) } catch { /* 只移除本次创建且仍为空的目录。 */ }
+      }
       throw error
     }
   }
-  return { written: rows.map(row => ({ path: row.path, sha256: row.content === null ? null : sha256(row.content) })),
-    edits: rows.map(row => ({ path: row.path, diff: `--- ${row.path}\n+++ ${row.path}\n@@\n${row.before?.toString('utf8').split('\n').map(line => '-' + line).join('\n') ?? ''}\n${row.content?.split('\n').map(line => '+' + line).join('\n') ?? ''}` })), dry_run: preview }
+  return { written: rows.map(row => ({ path: row.path, sha256: row.content === null ? null : sha256(row.content),
+      ...(row.moved ? { previous_path: row.original.path } : {}), ...(row.content === null ? { deleted: true } : {}) })),
+    edits: rows.map(row => {
+      const beforeContent = row.before === null ? null : assetContent(row.before)
+      const before = beforeContent === null ? '' : assetText(row.original.path, beforeContent).content.split('\n').map(line => '-' + line).join('\n')
+      const after = row.content?.split('\n').map(line => '+' + line).join('\n') ?? ''
+      return { path: row.path, before_sha256: row.before === null ? null : sha256(row.before), after_sha256: row.content === null ? null : sha256(row.content),
+        changed: row.moved || row.before === null || row.content === null || !row.before.equals(Buffer.from(row.content)),
+        ...(row.moved ? { previous_path: row.original.path } : {}), ...(row.content === null ? { deleted: true } : {}),
+        diff: `--- ${row.original.path}\n+++ ${row.path}\n@@\n${before}\n${after}` }
+    }), dry_run: preview }
 }

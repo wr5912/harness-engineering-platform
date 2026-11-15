@@ -6,24 +6,25 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
-const repo = new URL('../../../', import.meta.url).pathname
-process.env.HARNESS_PROGRAM_ROOT = repo
+isolateBusinessEnvironment(test)
+
 const buildRoot = mkdtempSync(join(tmpdir(), 'evaluation-cases-build-'))
 await build({ entryPoints: [new URL('../src/evaluation/cases.ts', import.meta.url).pathname], outfile: join(buildRoot, 'cases.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
 const { createCaseManagementHandler, parseEvaluationDocument } = await import(`file://${join(buildRoot, 'cases.mjs')}`)
-const experiment = 'EXP-alpha-001-r0123456789ab'
+const experiment = 'business:alpha'
 const runId = 'run-11111111-1111-4111-8111-111111111111'
 const hash = content => createHash('sha256').update(content).digest('hex')
 function write(path, content) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content) }
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'evaluation-cases-'))
-  const evaluation = join(root, 'agents/alpha/evaluation.md')
+  const workspace = createBusinessRepository(root)
+  const evaluation = join(workspace.agent, 'evaluation.md')
   const initial = '# 业务评测\n\n## 基础\n\n#### U-CASE-001 原用例\n\n**用户输入**\n\n> ping\n\n**预期**\n\n返回 pong。\n\n## 其他\n\n#### U-CASE-002 其他用例\n\n**用户输入**\n\n> 查询目录\n\n**预期**\n\n返回目录。\n'
   write(evaluation, initial)
-  write(join(root, `evolution/experiments/${experiment}/change.yaml`), `experiment_id: ${experiment}\nagent_id: alpha\n`)
   const reads = [], writes = []
-  let source = { run_id: runId, manifest: { agent_id: 'alpha', experiment_id: 'EXP-alpha-001', status: 'completed' }, cases: [{ case_id: 'U-CASE-001', frozen: { title: '原失败输入', inputs: ['原运行输入'], expected_behavior: '旧预期不自动采纳' }, trials: [{ verdict: 'failed' }], output: ['实际失败回答绝不作为预期'] }] }
+  let source = { run_id: runId, manifest: { agent_id: 'alpha', source_id: experiment, experiment_id: experiment, status: 'completed' }, cases: [{ case_id: 'U-CASE-001', frozen: { title: '原失败输入', inputs: ['原运行输入'], expected_behavior: '旧预期不自动采纳' }, trials: [{ verdict: 'failed' }], output: ['实际失败回答绝不作为预期'] }] }
   const handler = createCaseManagementHandler(root, {
     readRun: async id => { reads.push(id); return source },
     applyEvaluation: async (id, content, expected) => {

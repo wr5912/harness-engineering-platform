@@ -2,12 +2,12 @@ import { validateCaseIds, type CaseCatalog } from '../evaluation/case-ids.ts'
 import { reuseParentDependencies } from './plugin-dependency-reuse.ts'
 import { documentOperation } from './document-operations.ts'
 import { assetText } from './asset-text.ts'
+import { validateAssetSyntax } from './asset-syntax.ts'
 import { retiredResearchAction } from './action-status.ts'
 import { assertCandidateAssets, validateCandidateChanges, type CandidateChange } from './candidate-assets.ts'
-import { createRequire } from 'node:module'
 import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { DEFAULT_SCHEMA, Type, load as loadYaml, dump as dumpYaml } from 'js-yaml'
+import { load as loadYaml, dump as dumpYaml } from 'js-yaml'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -25,7 +25,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { RunFileError, readRunReport, listRunFiles, previewRunFile, redactRunText } from './run-files.ts'
@@ -41,25 +41,21 @@ import { createAgent } from './create-agent.ts'
 import { createSdkHandler } from '../sdk/operations.ts'
 import { VERSION_ID, isVariantIdentity, assertInheritableVersion, versionRole } from '../version-id.ts'
 import { VersionGovernanceError, allocateVersion, assertVersionEditable, featureDispositions, featureDispositionsPending, governanceSnapshot, versionAccess, versionGovernance, versionInstanceDependencies, withVersionLock } from './version-governance.ts'
-import { createComputeVariantsHandler, type ComputeVariantCreation } from './compute-variants.ts'
+import type { ComputeVariantCreation } from './compute-variants.ts'
 import { createTrainingServersHandler } from './training-servers.ts'
-import { createComputeBuildHandler } from './compute-build.ts'
-import { prepareComputeVariant } from './compute-prepare.ts'
 import { createAssetBuildHandler } from './asset-build.ts'
 import { createAssetDependenciesHandler } from './asset-dependencies.ts'
-import { createMigrationsHandler } from './migrations.ts'
-import { createComputeFreezeHandler } from './compute-freeze.ts'
 import { businessAgentPath, businessAgentsRoot, programRoot, workspaceConfigPath, workspaceLocalPath } from '../workspace.ts'
 import { discoverTaskCapabilities, type CapabilityOptions } from '../tasks/capabilities.ts'
 import { atomicWrite, candidateFiles, dataPath, gitCandidateDigest, sourceInfo } from '../tasks/files.ts'
 import { previewTaskAssembly, applyTaskAssembly, type TaskAssemblyInput } from '../tasks/assembly.ts'
 import { containsLiteralLlmKey } from '../tasks/llm-key.ts'
-import { materializeEvaluationSource, validateMcpFixture } from '../../../../runtime/adapters/dsh-container/evaluation-source.mts'
+import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/mcp-fixture.mts'
 import { createInstancesHandler } from '../instances/index.ts'
 import { inheritedLoadableAssets, assertVersionIdentity, versionIdentity, versionSource, versionSources } from './version-source.ts'
 import { businessList, businessListAsync, businessSource, businessDetail, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource } from './business-source.ts'
 import { inspectLegacy, readResearchReference, validateResearch } from './research.ts'
-import { createVariantIdentityMigrationHandler, currentVariantProjection } from './variant-identity.ts'
+import { currentVariantProjection } from './variant-identity.ts'
 import { applyVersion027Migration, version027MigrationPreview } from './version-migration.ts'
 
 type JsonMap = Record<string, unknown>
@@ -76,9 +72,6 @@ const VALIDATE_EXPERIMENT = 'runtime/research/validate_experiment.py'
 const SOURCE_CONTRACT = 'runtime/adapters/dsh-container/source_contract.py'
 const EVALUATION_CONTRACT = 'runtime/research/evaluation_contract.py'
 const EXCLUDED_ASSETS = new Set(['runs', 'history', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
-// DSH 的 !!js 只作为 YAML 标量解析，dry 校验不求值。
-const DRAFT_YAML_SCHEMA = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
-
 class RpcError extends Error {
   constructor(readonly code: string, message: string, readonly details: JsonMap = {}) {
     super(message)
@@ -1367,18 +1360,7 @@ async function validateDraft(root: string, payload: JsonMap, changes: CandidateC
     try { return [{ rel: change.rel, content: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }].filter(() => !bytes.includes(0)) }
     catch { return [] }
   })
-  for (const draft of drafts) {
-    try {
-      if (['.ts', '.tsx', '.mts', '.cts'].includes(extname(draft.rel))) {
-        const ts = createRequire(join(programRoot(), 'platform/plugin/package.json'))('typescript') as typeof import('typescript')
-        // 声明文件只检查语法，避免 transpileModule 尝试为 .d.ts/.d.mts/.d.cts 生成输出。
-        const result = ts.transpileModule(draft.content, { fileName: draft.rel.replace(/\.d\.(ts|mts|cts)$/, '.$1'), reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
-        if (result.diagnostics?.some(item => item.category === ts.DiagnosticCategory.Error)) throw new Error('TypeScript 语法无效')
-      }
-      if (extname(draft.rel) === '.json') JSON.parse(draft.content)
-      if (['.yaml', '.yml'].includes(extname(draft.rel))) loadYaml(draft.content, { schema: DRAFT_YAML_SCHEMA })
-    } catch { throw new RpcError('invalid_request', '草稿格式无效', { path: draft.rel }) }
-  }
+  const syntax = await validateAssetSyntax(changes, signal)
   const experimentId = experimentIdField(payload)
   validateCandidateChanges(root, experimentId, changes)
   const temp = mkdtempSync(join(tmpdir(), 'harness-edit-dry-'))
@@ -1390,23 +1372,9 @@ async function validateDraft(root: string, payload: JsonMap, changes: CandidateC
       try { versionSource(temp, experimentId) }
       catch (error) { throw new RpcError('invalid_request', '装载声明无效', { reason: (error as Error).message }) }
     }
-    const javascriptDrafts = drafts.filter(draft => ['.js', '.mjs', '.cjs'].includes(extname(draft.rel)))
-    for (const draft of javascriptDrafts) {
-      try {
-        // 只解析本次草稿，不导入模块；关闭环境预加载，避免 --check 执行额外代码。
-        await promisify(execFile)(process.execPath, ['--check', join(temp, draft.rel)], {
-          cwd: temp, env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 20_000, signal,
-        })
-      } catch (error) {
-        if (signal?.aborted) throw new RpcError('aborted', '草稿校验已取消')
-        const failed = error as Error & { stderr?: string }
-        const reason = failed.stderr?.match(/^(?:SyntaxError|Error)(?: \[[^\]]+\])?:[^\r\n]*/m)?.[0]
-        throw new RpcError('invalid_request', 'JavaScript 草稿语法校验失败', { path: draft.rel, checker: 'node --check', reason: redact(reason || 'Node 语法检查未通过') })
-      }
-    }
     const candidateChanged = changes.some(change => change.rel.startsWith(`evolution/experiments/${experimentId}/candidate/`))
     return { mode: 'dry', preflight_scope: candidateChanged ? 'complete-candidate' : 'changed-files',
-      checks: [...(candidateChanged ? ['完整 Candidate 装载结构'] : []), '草稿格式', ...(javascriptDrafts.length ? ['JavaScript 语法（仅本次草稿）'] : [])],
+      checks: [...(candidateChanged ? ['完整 Candidate 装载结构'] : []), '草稿格式', ...(syntax.javascript ? ['JavaScript 语法（仅本次草稿）'] : [])],
       note: `${candidateChanged ? '已检查最终 Candidate 的装载结构与本次文本语法' : '已检查本次文本语法'}；未执行源码、评测、模型或业务工具，未启动实例或创建 Run。` }
   } finally { rmSync(temp, { recursive: true, force: true }) }
 }
@@ -1573,7 +1541,7 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal) 
     row?.scene !== previous.scene || row?.fast !== payload.fast || JSON.stringify(parsed.case_ids) !== JSON.stringify(evaluation.parsed.case_ids)) {
     throw new RpcError('invalid_request', '用例内容无法按评测合同完整保存，请检查输入和预期中的 Markdown 标题')
   }
-  businessEdit(root, experimentId, [{ path: evaluation.path, content, expected_sha256: expected }])
+  await businessEdit(root, experimentId, [{ path: evaluation.path, content, expected_sha256: expected }], false, signal)
   const saved = await loadEvaluation(root, exp.agent_id, signal)
   if (saved.sha256 !== sha256(content)) throw new RpcError('conflict', '保存后评测文件再次变化，请重新读取')
   return ok({ case: caseFromEvaluation(saved, caseId), sha256: saved.sha256, path: saved.path })
@@ -1718,15 +1686,15 @@ async function runRecord(root: string, op: 'index' | 'overview' | 'show' | 'comp
 
 function assertRunFiles(root: string, runId: string) {
   if (!RUN_ID.test(runId)) throw new RpcError('invalid_request', 'run_id 必须是 run-<UUIDv4>')
-  const experiments = join(root, 'evolution/experiments')
+  const path = join(root, 'evolution/runs', runId)
   function visit(path: string) {
     if (lstatSync(path).isSymbolicLink()) throw new RpcError('path_rejected', 'Run 不得通过符号链接读取外部文件')
     if (lstatSync(path).isDirectory()) for (const entry of readdirSync(path)) visit(join(path, entry))
   }
-  for (const id of listDirs(experiments)) {
-    const path = join(experiments, id, 'runs', runId)
-    if (existsSync(path)) { assertNoSymlinkPath(root, path); visit(path) }
-  }
+  try { lstatSync(path) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
+  assertNoSymlinkPath(root, path)
+  visit(path)
 }
 
 async function readRunEvidence(root: string, payload: JsonMap, signal?: AbortSignal) {
@@ -1841,26 +1809,12 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
   })
   const previews = new Map<string, VersionPreview>()
   const datasets = createDecisionDatasetHandler(root)
-  const computeBuild = createComputeBuildHandler(root)
   const assetBuild = createAssetBuildHandler(root)
   const assetDependencies = createAssetDependenciesHandler(root)
-  const migrations = createMigrationsHandler(root)
-  const computeFreeze = createComputeFreezeHandler(root)
-  const variantIdentity = createVariantIdentityMigrationHandler(root)
-  const computeVariants = createComputeVariantsHandler(root, {
-    createExperiment: (payload, variant) => createExperiment(root, payload, variant),
-    candidateDigest: id => candidateDigest(root, id),
-    gitCandidateDigest: (id, ref) => gitCandidateDigest(root, id, ref),
-    readRun: async (runId, signal) => {
-      const result = await runRecord(root, 'show', { run_id: runId }, signal)
-      if (!result.ok) throw new RpcError(result.error.code, result.error.message)
-      return result.value
-    },
-  })
   const trainingServers = createTrainingServersHandler(root)
   const caseManagement = createCaseManagementHandler(root, {
     applyEvaluation: async (id, content, hash) => {
-      return ok(businessEdit(root, id, [{ path: 'evaluation.md', content, expected_sha256: hash }]))
+      return ok(await businessEdit(root, id, [{ path: 'evaluation.md', content, expected_sha256: hash }]))
     },
     readRun: async (runId, signal) => {
       const result = await runRecord(root, 'show', { run_id: runId }, signal)
@@ -1886,14 +1840,13 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
               validateEvaluationEdit(root, readText(businessAgentPath(root, businessIdentity(selector).id, 'evaluation.md')), edit.content)
             }
           }
-          const result = businessEdit(root, selector, body.edits as JsonMap[], endpoint === 'edit/preview')
+          const result = await businessEdit(root, selector, body.edits as JsonMap[], endpoint === 'edit/preview', signal)
           if (endpoint === 'edit/apply') onChange?.()
           return ok(result)
         }
       }
-      if (endpoint === 'assets/build') assertVersionEditable(root, experimentIdField(body))
+      if (endpoint === 'assets/build') runtimeSource(root, stringField(body, 'experiment_id'))
       if (endpoint.startsWith('documents/') && endpoint !== 'documents/read') return ok(documentOperation(root, endpoint.slice('documents/'.length), body))
-      if (endpoint.startsWith('migrations/')) return await migrations(endpoint.slice('migrations/'.length) as any, body, signal)
       if (endpoint === 'assets/build-preview' || endpoint === 'assets/build') {
         const result = await assetBuild(endpoint === 'assets/build-preview' ? 'preview' : 'build', body, signal)
         return result.ok ? ok(result.value) : failure(new RpcError(result.error.code, result.error.message))
@@ -1905,16 +1858,6 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
       if (endpoint.startsWith('sdk/')) return await sdk(endpoint.slice(4), body, signal, peer)
       if (endpoint.startsWith('datasets/')) return ok(await datasets(endpoint, body, signal))
       if (endpoint.startsWith('training-servers/')) return trainingServers(endpoint.slice('training-servers/'.length), body, signal, peer)
-      if (endpoint.startsWith('compute-variants/')) {
-        const method = endpoint.slice('compute-variants/'.length)
-        const result = ['identity-preview', 'identity-apply'].includes(method) ? await variantIdentity(method, body, signal)
-          : method === 'prepare' ? await prepareComputeVariant(root, body, computeBuild, computeFreeze, signal)
-          : ['build-preview', 'build'].includes(method) ? await computeBuild(method === 'build-preview' ? 'preview' : 'build', body, signal)
-          : ['freeze-preview', 'freeze'].includes(method) ? await computeFreeze(method === 'freeze-preview' ? 'preview' : 'freeze', body, signal)
-            : await computeVariants(method, body, signal)
-        return result.ok ? ok(result.value) : failure(new RpcError(result.error.code, result.error.message,
-          'details' in result.error ? result.error.details as JsonMap : undefined))
-      }
       switch (endpoint) {
         case 'business/list': return ok(await businessListAsync(root, signal))
         case 'business/detail': return ok(businessDetail(root, optionalString(body, 'source') ?? agentIdField(body)))

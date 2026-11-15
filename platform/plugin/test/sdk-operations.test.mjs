@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 const program = resolve(new URL('../../../', import.meta.url).pathname)
 const base = join(program, '.local/sdk-operation-tests')
@@ -11,23 +14,18 @@ const compiled = mkdtempSync(join(base, 'compiled-'))
 await build({ entryPoints: [new URL('../src/sdk/operations.ts', import.meta.url).pathname], outfile: join(compiled, 'operations.mjs'), bundle: true, platform: 'node', format: 'esm' })
 await build({ entryPoints: [new URL('../src/sdk/worker.ts', import.meta.url).pathname], outfile: join(compiled, 'worker.mjs'), bundle: true, platform: 'node', format: 'esm' })
 const { createSdkHandler } = await import(`file://${join(compiled, 'operations.mjs')}`)
-process.env.HARNESS_PROGRAM_ROOT = program
-process.env.HARNESS_PYTHON ??= 'python3'
-const source = 'experiment:EXP-sdk-test-001-r123456abcdef'
-function fixture(t, { slow = false, fail = false, linger = false, business = false, modelPolicy } = {}) {
+test.after(() => rmSync(compiled, { recursive: true, force: true }))
+const source = 'business:sdk-test'
+function fixture(t, { slow = false, fail = false, linger = false, modelPolicy } = {}) {
   const root = mkdtempSync(join(base, 'workspace-'))
-  const candidate = business ? join(root, 'business/agents/sdk-test') : join(root, 'evolution/experiments', source.slice(11), 'candidate')
-  if (business) {
-    mkdirSync(join(root, 'config'), { recursive: true })
-    writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: join(root, 'business') }] }))
-  }
+  const business = createBusinessRepository(root, { id: 'sdk-test' })
+  const candidate = business.agent
   mkdirSync(join(candidate, 'sdk'), { recursive: true })
-  writeFileSync(join(candidate, '../change.yaml'), `agent_id: sdk-test\nexperiment_id: ${source.slice(11)}\n`)
   writeFileSync(join(candidate, 'harness.yaml'), 'agent: {id: sdk-test}\nloadable_assets:\n  profile: sdk\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: sdk-test\n  profile_patch: dsh/managed/sdk.patch.yml\ncredential_environment_keys: []\n')
   writeFileSync(join(candidate, 'sdk/README.md'), '# SDK 接入\n唯一指南正文。\n')
   writeFileSync(join(candidate, 'sdk/example.ts'), "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'\n")
   const cli = join(root, 'fake-cli.py')
-  writeFileSync(cli, `import json,sys,time,signal,os\nfrom pathlib import Path\na=sys.argv\nif 'down' in a: sys.exit(0)\np=Path(${JSON.stringify(root)})/'calls'\np.write_text(p.read_text()+'1' if p.exists() else '1')\nreg=Path(os.environ['HARNESS_ASSET_ROOT'])/'.local/instances/sdk-demo'\nreg.mkdir(parents=True,exist_ok=True)\n(reg/'instance.json').write_text(json.dumps({'profile':'sdk','source_id':'experiment:EXP-sdk-test-001-r123456abcdef','sdk_operation_id':os.environ.get('HARNESS_SDK_OPERATION_ID'),'asset_root':os.environ['HARNESS_ASSET_ROOT']}))\nprint(json.dumps({'event':'started'}),flush=True)\nsignal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\ntime.sleep(${slow ? '20' : '0.1'})\n${fail ? "print(json.dumps({'profile':'sdk','name':'sdk-demo','status':'failed','message':os.environ.get('SDK_TEST_KEY','failure')}),flush=True);sys.exit(1)" : "print(json.dumps({'name':'sdk-demo','profile':'sdk','status':'completed','session_id':'session-sdk-test','final_response':'SDK调用完成'}),flush=True)"}\n`)
+  writeFileSync(cli, `import json,sys,time,signal,os\nfrom pathlib import Path\na=sys.argv\nif 'stop' in a: sys.exit(0)\np=Path(${JSON.stringify(root)})/'calls'\np.write_text(p.read_text()+'1' if p.exists() else '1')\nreg=Path(os.environ['HARNESS_ASSET_ROOT'])/'.local/instances/sdk-demo'\nreg.mkdir(parents=True,exist_ok=True)\n(reg/'instance.json').write_text(json.dumps({'profile':'sdk','source_id':'${source}','sdk_operation_id':os.environ.get('HARNESS_SDK_OPERATION_ID'),'asset_root':os.environ['HARNESS_ASSET_ROOT']}))\nprint(json.dumps({'event':'started'}),flush=True)\nsignal.signal(signal.SIGTERM,lambda *_:sys.exit(0))\ntime.sleep(${slow ? '20' : '0.1'})\n${fail ? "print(json.dumps({'profile':'sdk','name':'sdk-demo','status':'failed','message':os.environ.get('SDK_TEST_KEY','failure')}),flush=True);sys.exit(1)" : "print(json.dumps({'name':'sdk-demo','profile':'sdk','status':'completed','session_id':'session-sdk-test','final_response':'SDK调用完成'}),flush=True)"}\n`)
   let worker = join(compiled, 'worker.mjs')
   if (linger) {
     const entry = join(root, 'worker.mjs')
@@ -152,14 +150,14 @@ test('复用已完成实例在准备阶段立即停止，只结束本次CLI而�
   mkdirSync(instance, { recursive: true })
   const old = { profile: 'sdk', source_id: source, sdk_operation_id: 'old-completed-operation', status: 'completed', asset_root: fx.root }
   writeFileSync(join(instance, 'instance.json'), JSON.stringify(old))
-  writeFileSync(fx.cli, readFileSync(fx.cli, 'utf8').replace("if 'down' in a: sys.exit(0)", `if 'down' in a: Path(${JSON.stringify(join(fx.root, 'downs'))}).write_text('1');sys.exit(0)`)
+  writeFileSync(fx.cli, readFileSync(fx.cli, 'utf8').replace("if 'stop' in a: sys.exit(0)", `if 'stop' in a: Path(${JSON.stringify(join(fx.root, 'stops'))}).write_text('1');sys.exit(0)`)
     .replace("reg=Path(os.environ", "time.sleep(20)\nreg=Path(os.environ"))
   assert.equal((await fx.rpc('start', request('sdk-preparing-stop'))).ok, true)
   while (!(await fx.rpc('status', { operation_id: 'sdk-preparing-stop' })).value.worker_pid) await new Promise(resolve => setTimeout(resolve, 20))
   await fx.rpc('stop', { operation_id: 'sdk-preparing-stop' })
   assert.equal((await terminal(fx.rpc, 'sdk-preparing-stop')).status, 'stopped')
   assert.deepEqual(JSON.parse(readFileSync(join(instance, 'instance.json'), 'utf8')), old)
-  assert.equal(existsSync(join(fx.root, 'downs')), false)
+  assert.equal(existsSync(join(fx.root, 'stops')), false)
 })
 
 test('超过1MiB的最终响应不会因分块读取丢失完成回执', async t => {
@@ -214,5 +212,5 @@ test('业务仓 SDK 入口读取当前主线并将真实资产目录交给模型
   assert.equal(projected, fx.candidate)
   assert.equal((await terminal(fx.rpc, 'sdk-business-main')).status, 'completed')
   assert.equal((await fx.rpc('list', { source: selected })).value.length, 1)
-  assert.equal((await fx.rpc('list', { source })).value.length, 0)
+  assert.equal((await fx.rpc('list', { source: 'business:other' })).value.length, 0)
 })

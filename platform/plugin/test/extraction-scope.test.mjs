@@ -52,7 +52,8 @@ test('决策抽样传输沿用业务校验，不投影原生工具Schema', async
   const f = fixture(t, { actualPlatformTools: true })
   const tool = (await f.toolSchemas(f.agent)).find(tool => tool.name === 'platform_agents')
   assert.ok(tool.parameters.properties.action.enum.includes('eval/start'))
-  assert.ok(tool.parameters.properties.action.enum.includes('compute-variants/create'))
+  assert.ok(tool.parameters.properties.action.enum.includes('business/read'))
+  assert.equal(tool.parameters.properties.action.enum.includes('compute-variants/create'), false)
   const common = { path: 'trace.jsonl', source_sha256: 'a'.repeat(64), decision_id: 'decision-fixed', action_name: 'respond', workflow: '材料核对', task: { id: 'check-input', semantics: 'recommended_decision' }, question_name: 'input_ready' }
   const variants = [
     { question: { type: 'choice', instructions: '当前应采取哪种动作？', criteria: { respond: '依据现有材料答复', query: '继续查询缺少的材料' } }, target: { label: 'respond', basis: '当前用户输入已包含必要材料。', probabilities: { respond: 0.7, query: 0.3 } } },
@@ -80,6 +81,7 @@ test('平台上下文保留完整原生工具、其他会话和原始注册', as
   }
   assert.deepEqual(await f.toolSchemas(f.other), otherBefore)
   const registered = f.ctx.tools.get('platform_agents', f.agent)
-  assert.ok(registered.parameters.properties.action.enum.includes('compute-variants/create'))
+  assert.ok(registered.parameters.properties.action.enum.includes('business/read'))
+  assert.equal(registered.parameters.properties.action.enum.includes('compute-variants/create'), false)
   assert.deepEqual(await f.toolSchemas(f.agent), before)
 })

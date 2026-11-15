@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { importPKCS8, SignJWT } from 'jose'
 
-const local = resolve('.local/agent-access-tests'); mkdirSync(local, { recursive: true })
+const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
+const local = join(pluginRoot, '.local/agent-access-tests'); mkdirSync(local, { recursive: true })
 const compiled = mkdtempSync(join(local, 'build-'))
-symlinkSync(resolve('node_modules'), join(compiled, 'node_modules'), 'dir')
-await build({ entryPoints: { index: 'src/agent-access/index.ts', connector: 'src/agent-access/connector.ts', registry: 'src/instances/external/registry.ts' }, outdir: compiled, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
+symlinkSync(join(pluginRoot, 'node_modules'), join(compiled, 'node_modules'), 'dir')
+await build({ entryPoints: { index: join(pluginRoot, 'src/agent-access/index.ts'), connector: join(pluginRoot, 'src/agent-access/connector.ts'), registry: join(pluginRoot, 'src/instances/external/registry.ts') }, outdir: compiled, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
 const { AccessError, AgentAccessService, createAgentAccessHandler, createAgentAccessManagement } = await import(`file://${join(compiled, 'index.mjs')}`)
 const { createResourceConnector } = await import(`file://${join(compiled, 'connector.mjs')}`)
 const { externalBindingDigest } = await import(`file://${join(compiled, 'registry.mjs')}`)

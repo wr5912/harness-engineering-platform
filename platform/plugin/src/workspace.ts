@@ -48,7 +48,7 @@ export function workspaceOwnsInstance(assetRoot: string, manifest: Record<string
   const initialized = existsSync(join(workspace.root, 'workspace.json'))
   const roots = [workspace.root, ...workspace.legacyRoots]
   // 实例必须声明当前 business source 和真实数据根；旧 Experiment/Candidate 挂载不再认领。
-  if (typeof manifest.source_id !== 'string' || !/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[a-f0-9]{40})?$/.test(manifest.source_id)) return false
+  if (typeof manifest.source_id !== 'string' || !/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s/\\]+)?$/.test(manifest.source_id)) return false
   if (manifest.source_ref !== undefined && (typeof manifest.source_ref !== 'string' || !/^git:[a-f0-9]{40}$/.test(manifest.source_ref))) return false
   if (manifest.workspace_id != null && (!initialized || manifest.workspace_id !== workspace.id)) return false
   if (typeof manifest.asset_root !== 'string' || !isAbsolute(manifest.asset_root) || !roots.includes(resolve(manifest.asset_root))) return false

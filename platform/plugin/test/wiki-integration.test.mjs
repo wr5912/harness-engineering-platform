@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { load as loadYaml } from 'js-yaml'
+import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+
+isolateBusinessEnvironment(test)
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const plugin = fileURLToPath(new URL('../', import.meta.url))
@@ -35,41 +38,22 @@ function assertLocalLinks(workspace, file) {
   }
 }
 
-test('Wiki 经真实资产接口形成可读独立副本，并按来源合同挂载；管理更新不传播到其他 Agent 或版本', async t => {
-  const temporary = mkdtempSync(join(tmpdir(), 'wiki-integration-'))
-  const root = join(temporary, 'data')
-  const previous = { HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT, HARNESS_ASSET_ROOT: process.env.HARNESS_ASSET_ROOT }
-  process.env.HARNESS_PROGRAM_ROOT = repo
-  process.env.HARNESS_ASSET_ROOT = root
-  t.after(() => {
-    for (const [name, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-    rmSync(temporary, { recursive: true, force: true })
-  })
-  const outfile = join(temporary, 'agents.mjs')
+test('Wiki经真实business资产接口形成独立副本，Git tag与其他Agent不随管理资料更新', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'wiki-integration-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const business = createBusinessRepository(root, { id: 'agent-one' })
+  const other = join(business.business, 'agents/agent-two')
+  cpSync(business.agent, other, { recursive: true })
+  write(join(other, 'harness.yaml'), readFileSync(join(other, 'harness.yaml'), 'utf8').replaceAll('agent-one', 'agent-two'))
+  renameSync(join(other, 'dsh/presets/agent-one'), join(other, 'dsh/presets/agent-two'))
+  write(join(business.business, 'manifest.yaml'), readFileSync(join(business.business, 'manifest.yaml'), 'utf8') + '- {agent_id: agent-two, path: agents/agent-two, status: active}\n')
+  const outfile = join(root, 'agents.mjs')
   await build({ entryPoints: [join(plugin, 'src/agents/index.ts')], outfile, bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
   const { createAgentsHandler } = await import(pathToFileURL(outfile).href)
-
-  const targets = [
-    { agent: 'agent-one', id: 'EXP-agent-one-001-r000000000001', active: 'EXP-agent-one-001-r000000000001' },
-    { agent: 'agent-one', id: 'EXP-agent-one-002-r000000000002', active: 'EXP-agent-one-001-r000000000001' },
-    { agent: 'agent-two', id: 'EXP-agent-two-001-r000000000003', active: 'EXP-agent-two-001-r000000000003' },
-  ]
-  for (const target of targets) {
-    target.candidate = join(root, 'evolution/experiments', target.id, 'candidate')
-    write(join(root, 'agents', target.agent, 'manifest.yaml'), `agent_id: ${target.agent}\nactive_experiment: ${target.active}\n`)
-    write(join(root, 'evolution/experiments', target.id, 'change.yaml'), `experiment_id: ${target.id}\nagent_id: ${target.agent}\nstatus: active\n`)
-    write(join(target.candidate, 'harness.yaml'), `loadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: ${target.agent}\n  profile_patch: dsh/managed/agent.patch.yml\ncredential_environment_keys: []\n`)
-    write(join(target.candidate, 'dsh/workspace/.env'), readFileSync(join(repo, 'runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env')))
-    write(join(target.candidate, 'dsh/workspace/AGENTS.md'), `# ${target.agent}\n\n按既有职责回答。\n`)
-    write(join(target.candidate, `dsh/presets/${target.agent}/agent.cordis.yml`), '[]\n')
-    write(join(target.candidate, 'dsh/managed/agent.patch.yml'), '[]\n')
-  }
+  const handler = createAgentsHandler(root)
+  const targets = [{ id: business.source, agent: 'agent-one', candidate: business.agent }, { id: 'business:agent-two', agent: 'agent-two', candidate: other }]
   const management = join(root, 'knowledge/maintenance')
-  const original = '检修前确认设备停机，等待 30 分钟。\n'
-  const originalSha = hash(original)
+  const original = '检修前确认设备停机，等待 30 分钟。\n', originalSha = hash(original)
   write(join(management, 'raw/guide.txt'), original)
   const documents = {
     'index.md': '# 检修知识\n\n[操作规程](wiki/guide.md)；[来源登记](sources.md)。\n',
@@ -78,69 +62,60 @@ test('Wiki 经真实资产接口形成可读独立副本，并按来源合同挂
     'readable/guide.md': `# 文本阅读副本\n\n## paragraph-1\n\n${original}`,
   }
   for (const [path, content] of Object.entries(documents)) write(join(management, path), content)
-
-  const handler = createAgentsHandler(root)
   for (const target of targets) {
-    const detail = await rpc(handler, 'detail', { agent_id: target.agent, ...(target.id !== target.active ? { experiment_id: target.id } : {}) })
+    const detail = await rpc(handler, 'detail', { agent_id: target.agent, experiment_id: target.id })
     assert.equal(detail.experiment.id, target.id)
-    assert.equal(detail.agent.manifest.active_experiment, target.active)
-    assert.equal(detail.selection.basis, target.id === target.active ? 'active_experiment' : 'explicit')
-    const harness = loadYaml((await rpc(handler, 'edit/read', { experiment_id: target.id, path: 'candidate/harness.yaml' })).content)
+    assert.equal(detail.path, target.candidate)
+    assert.equal(detail.harness.agent.id, target.agent)
+    const harness = loadYaml((await rpc(handler, 'edit/read', { experiment_id: target.id, path: 'harness.yaml' })).content)
     target.workspace = resolve(target.candidate, harness.loadable_assets.workspace)
-    assert.equal(detail.declared.source_contract.workspace, target.workspace, spawnSync('/usr/bin/python3', [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--source', `experiment:${target.id}`], {env:process.env,encoding:'utf8'}).stderr)
-    assert.equal(resolve(root, detail.declared.loadable_source.candidate_root, 'workspace'), target.workspace)
-
     const edits = []
     for (const path of Object.keys(documents)) {
-      const content = readFileSync(join(management, path), 'utf8')
-      const file = relative(root, join(target.workspace, 'knowledge/maintenance', path))
+      const file = `dsh/workspace/knowledge/maintenance/${path}`
       const before = await rpc(handler, 'edit/read', { experiment_id: target.id, path: file })
-      assert.equal(before.exists, false)
-      assert.equal(before.sha256, null)
-      edits.push({ path: file, content, expected_sha256: before.sha256 })
+      assert.equal(before.exists, false); assert.equal(before.sha256, null)
+      edits.push({ path: file, content: readFileSync(join(management, path), 'utf8'), expected_sha256: null })
     }
     const emptyHash = await handler('edit/apply', { experiment_id: target.id, edits: [{ ...edits[0], expected_sha256: '' }] }, new AbortController().signal)
-    assert.equal(emptyHash.ok, false)
-    assert.equal(emptyHash.error.code, 'conflict')
-    const rolePath = relative(root, join(target.workspace, 'AGENTS.md'))
-    const role = await rpc(handler, 'edit/read', { experiment_id: target.id, path: rolePath })
-    edits.push({ path: rolePath, content: `${role.content}\n检修相关问题先读取[检修知识](knowledge/maintenance/index.md)，再按需读取有关主题；资料不改变现有权限。\n`, expected_sha256: role.sha256 })
-    await rpc(handler, 'edit/preview', { experiment_id: target.id, edits })
+    assert.equal(emptyHash.ok, false); assert.equal(emptyHash.error.code, 'conflict')
+    const role = await rpc(handler, 'edit/read', { experiment_id: target.id, path: 'dsh/workspace/AGENTS.md' })
+    edits.push({ path: 'dsh/workspace/AGENTS.md', content: `${role.content}\n检修相关问题先读取[检修知识](knowledge/maintenance/index.md)，再按需读取有关主题；资料不改变现有权限。\n`, expected_sha256: role.sha256 })
+    const preview = await rpc(handler, 'edit/preview', { experiment_id: target.id, edits })
+    assert.equal(preview.dry_run, true)
     const saved = await rpc(handler, 'edit/apply', { experiment_id: target.id, edits })
     target.snapshot = new Map()
     for (const edit of edits) {
       const after = await rpc(handler, 'edit/read', { experiment_id: target.id, path: edit.path })
-      assert.equal(after.content, edit.content)
-      assert.equal(after.sha256, hash(edit.content))
-      assert.equal(saved.written.find(item => item.path === edit.path).sha256, after.sha256)
+      assert.equal(after.content, edit.content); assert.equal(after.sha256, hash(edit.content))
+      assert.equal(saved.written.find(item => item.path === after.path).sha256, after.sha256)
       target.snapshot.set(edit.path, after.sha256)
-      assertLocalLinks(target.workspace, join(root, edit.path))
+      assertLocalLinks(target.workspace, join(target.candidate, edit.path))
     }
   }
-
-  // 运行时挂载计划使用真实来源解析器，既不启动容器也不调用模型。
-  const planResult = spawnSync(process.env.HARNESS_PYTHON || 'python3', [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--source', `experiment:${targets[0].id}`, '--repo', root, '--mount-plan', 'subject'], { cwd: root, encoding: 'utf8' })
+  business.git(['add', '.']); business.git(['commit', '-m', '固定业务知识副本']); business.git(['tag', 'wiki-v1'])
+  const fixed = { ...targets[0], id: `${business.source}@wiki-v1` }
+  const readonly = await rpc(handler, 'detail', { agent_id: fixed.agent, experiment_id: fixed.id })
+  assert.equal(readonly.tag, 'wiki-v1')
+  const rejected = await handler('edit/apply', { experiment_id: fixed.id, edits: [{ path: 'dsh/workspace/knowledge/maintenance/wiki/guide.md', content: '# 不能覆盖固定来源', expected_sha256: fixed.snapshot.get('dsh/workspace/knowledge/maintenance/wiki/guide.md') }] }, new AbortController().signal)
+  assert.equal(rejected.ok, false); assert.equal(rejected.error.code, 'read_only')
+  const planResult = spawnSync(process.env.HEP_PYTHON, [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--source', targets[0].id, '--repo', root, '--mount-plan', 'subject'], { cwd: root, encoding: 'utf8' })
   assert.equal(planResult.status, 0, planResult.stderr)
   const workspaceMount = JSON.parse(planResult.stdout).mounts.find(item => item.purpose === 'harness-workspace')
   assert.deepEqual(workspaceMount, { host: targets[0].workspace, container: '/work/harness/workspace', mode: 'ro', purpose: 'harness-workspace' })
-
   const revised = original.replace('30 分钟', '60 分钟')
   write(join(management, 'raw/guide-v2.txt'), revised)
   write(join(management, 'sources.md'), documents['sources.md'] + `\n新版原件：guide-v2.txt；SHA-256：${hash(revised)}。\n`)
   write(join(management, 'wiki/guide.md'), documents['wiki/guide.md'].replace('30 分钟', '60 分钟'))
   write(join(management, 'readable/guide.md'), documents['readable/guide.md'].replace('30 分钟', '60 分钟'))
   assert.equal(hash(readFileSync(join(management, 'raw/guide.txt'))), originalSha)
-  for (const target of targets) {
+  for (const target of [...targets, fixed]) {
     for (const [path, expected] of target.snapshot) assert.equal((await rpc(handler, 'edit/read', { experiment_id: target.id, path })).sha256, expected)
   }
-
-  // 对选定新版本的后续修改也不能影响同 Agent 旧版本或另一个 Agent。
-  const selected = targets[1]
-  const selectedPath = relative(root, join(selected.workspace, 'knowledge/maintenance/wiki/guide.md'))
-  const before = await rpc(handler, 'edit/read', { experiment_id: selected.id, path: selectedPath })
-  await rpc(handler, 'edit/apply', { experiment_id: selected.id, edits: [{ path: selectedPath, content: before.content.replace('30 分钟', '60 分钟'), expected_sha256: before.sha256 }] })
-  assert.notEqual((await rpc(handler, 'edit/read', { experiment_id: selected.id, path: selectedPath })).sha256, before.sha256)
-  for (const target of [targets[0], targets[2]]) {
+  const selected = targets[0], path = 'dsh/workspace/knowledge/maintenance/wiki/guide.md'
+  const before = await rpc(handler, 'edit/read', { experiment_id: selected.id, path })
+  await rpc(handler, 'edit/apply', { experiment_id: selected.id, edits: [{ path, content: before.content.replace('30 分钟', '60 分钟'), expected_sha256: before.sha256 }] })
+  assert.notEqual((await rpc(handler, 'edit/read', { experiment_id: selected.id, path })).sha256, before.sha256)
+  for (const target of [fixed, targets[1]]) {
     for (const [path, expected] of target.snapshot) assert.equal((await rpc(handler, 'edit/read', { experiment_id: target.id, path })).sha256, expected)
   }
 })
