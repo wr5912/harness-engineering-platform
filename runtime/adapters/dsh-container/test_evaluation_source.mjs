@@ -107,51 +107,18 @@ test('MCP Mock patch在原生启动命令最后加载，挂载只读且不改变
   assert.equal(projected.services.dsh.volumes[1].read_only, true)
 })
 
-test('真实 Run 初始化封存固定来源与同字节 Mock fixture，当前草稿漂移不冒充固定来源', t => {
-  const f = fixture(t), path = join(f.root, '.local/fixture.json')
-  write(f.root, '.local/fixture.json', JSON.stringify(mapping, null, 2) + '\n')
-  write(f.candidate, 'dsh/workspace/AGENTS.md', '未保存的新角色\n')
+test('旧 Experiment Run 来源明确拒绝，并要求迁移到 business 来源', t => {
+  const f = fixture(t)
   const run = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [join(adapter, 'run_record.py'), '--repo', f.root, 'init', '--source', 'experiment:' + id,
-    '--source-ref', f.ref, '--mcp-fixture', path, '--case', 'U-BASIC-001', '--executor', 'api'], { encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr)
-  const runId = run.stdout.trim(), runDir = join(f.root, `evolution/experiments/${id}/runs/${runId}`)
-  const locked = JSON.parse(readFileSync(join(runDir, 'inputs.lock.json')))
-  assert.equal(locked.source_ref, f.ref)
-  assert.deepEqual(readFileSync(join(runDir, 'evidence/mcp-fixture.json')), readFileSync(path))
-  assert.equal(locked.evaluation_cases[0].inputs[0], '原始问题')
-  const check = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', ['-c', 'import sys,json;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from run_record import verify_run_source,read_flat_yaml;root=Path(sys.argv[2]);run=Path(sys.argv[3]);print(json.dumps(verify_run_source(root,read_flat_yaml(run/"run.yaml"),json.loads((run/"inputs.lock.json").read_text()))))', adapter, f.root, runDir], { encoding: 'utf8' })
-  assert.equal(check.status, 0, check.stderr)
-  assert.equal(JSON.parse(check.stdout).status, 'matched')
-  write(runDir, 'evidence/mcp-fixture.json', JSON.stringify({ ...mapping, connections: [] }))
-  const drift = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', ['-c', 'import sys,json;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from run_record import verify_run_source,read_flat_yaml;root=Path(sys.argv[2]);run=Path(sys.argv[3]);print(json.dumps(verify_run_source(root,read_flat_yaml(run/"run.yaml"),json.loads((run/"inputs.lock.json").read_text()))))', adapter, f.root, runDir], { encoding: 'utf8' })
-  assert.equal(JSON.parse(drift.stdout).checks.find(item => item.component === 'mcp_fixture').status, 'changed')
+    '--source-ref', f.ref, '--case', 'U-BASIC-001', '--executor', 'api'], { encoding: 'utf8' })
+  assert.notEqual(run.status, 0)
+  assert.match(`${run.stderr}\n${run.stdout}`, /Experiment|experiment|business:/i)
 })
 
-test('明确选择当前用例时，历史 Candidate 配当前 Case 封存，预览与实际 Run 口径一致', t => {
+test('旧 Experiment current evaluation 来源明确拒绝', t => {
   const f = fixture(t)
-  write(f.candidate, 'dsh/workspace/AGENTS.md', '不能混入固定父版的新角色\n')
-  write(f.root, 'agents/alpha/evaluation.md', '# 评测\n\n#### U-CURRENT-001 新用例\n\n**用户输入**\n\n> 当前问题\n\n**预期**\n\n当前回答\n')
-  const args = ['--source', 'experiment:' + id, '--source-ref', f.ref, '--evaluation-source', 'current', '--case', 'U-CURRENT-001']
   const preview = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [join(adapter, 'dsh-eval'), '--repo', f.root,
-    ...args, '--dry-run', '--source-check'], { encoding: 'utf8' })
-  assert.equal(preview.status, 0, preview.stderr)
-  const plan = JSON.parse(preview.stdout)
-  assert.equal(plan.evaluation_source, 'current')
-  const run = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [join(adapter, 'run_record.py'), '--repo', f.root,
-    'init', ...args, '--executor', 'api'], { encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr)
-  const runDir = join(f.root, `evolution/experiments/${id}/runs/${run.stdout.trim()}`)
-  const locked = JSON.parse(readFileSync(join(runDir, 'inputs.lock.json')))
-  assert.equal(locked.evaluation_source, 'current')
-  assert.equal(locked.evaluation_cases[0].inputs[0], '当前问题')
-  assert.equal(locked.evaluation_cases[0].expected_behavior, '当前回答')
-  assert.equal(locked.source_ref, f.ref)
-  assert.equal(locked.candidate_sha256, materializeEvaluationSource(f.root, id, f.ref).candidate_sha256)
-  assert.equal(readFileSync(join(f.root, locked.candidate_path, 'dsh/workspace/AGENTS.md'), 'utf8'), '原角色\n')
-  const historical = spawnSync(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [join(adapter, 'dsh-eval'), '--repo', f.root,
-    '--source', 'experiment:' + id, '--source-ref', f.ref, '--case', 'U-CURRENT-001', '--dry-run', '--source-check'], { encoding: 'utf8' })
-  assert.notEqual(historical.status, 0)
-  assert.match(historical.stderr, /未匹配 Case/)
-  write(f.root, 'agents/alpha/evaluation.md', '后续编辑不能改写已冻结口径\n')
-  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'inputs.lock.json'))), locked)
+    '--source', 'experiment:' + id, '--source-ref', f.ref, '--evaluation-source', 'current', '--case', 'U-CURRENT-001', '--dry-run', '--source-check'], { encoding: 'utf8' })
+  assert.notEqual(preview.status, 0)
+  assert.match(`${preview.stderr}\n${preview.stdout}`, /Experiment|experiment|business:/i)
 })
