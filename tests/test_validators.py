@@ -1,4 +1,5 @@
 from __future__ import annotations
+import pytest
 
 import argparse
 import hashlib
@@ -14,25 +15,29 @@ import sys
 import tarfile
 import tempfile
 import time
-import unittest
+
 from unittest import mock
 import uuid
 import zipfile
 from pathlib import Path
 from asset_fixture import historical_assets
+from business_fixture import create_business_agent, isolated_environment
 
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = historical_assets()
 INSPECT_SOURCE = ROOT / "runtime/research/inspect_source.py"
-VALIDATE_REPOSITORY = ROOT / "runtime/research/validate_repository.py"
-VALIDATE_EXPERIMENT = ROOT / "runtime/research/validate_experiment.py"
 EVALUATION_CONTRACT = ROOT / "runtime/research/evaluation_contract.py"
 RUN_RECORD = ROOT / "runtime/adapters/dsh-container/run_record.py"
 DSH_EVAL = ROOT / "runtime/adapters/dsh-container/dsh-eval"
 SCENARIO_ANALYSIS = ROOT / "runtime/adapters/dsh-container/scenario_analysis.py"
-EXPERIMENT_ID = "EXP-security-operations-expert-001"
 AGENT_ID = "security-operations-expert"
+
+
+@pytest.fixture(autouse=True)
+def isolated_business_environment():
+    with isolated_environment():
+        yield
 
 
 def run_json(script: Path, *args: object, cwd: Path = ROOT) -> tuple[subprocess.CompletedProcess[str], dict]:
@@ -60,34 +65,15 @@ def error_codes(payload: dict) -> set[str]:
 def copy_repository(destination: Path) -> Path:
     target = destination / "repo"
     ignored = shutil.ignore_patterns(".git", ".local", ".pytest_cache", ".code-review-graph", "__pycache__", "*.pyc", "node_modules")
-    shutil.copytree(
-        ROOT,
-        target,
-        ignore=lambda folder, names: set(ignored(folder, names)) | ({"agents", "evolution"} if Path(folder) == ROOT else {"fixtures"} if Path(folder) == ROOT / "tests" else set()),
-    )
-    # 副本仍运行真实 TypeScript 来源解析器，共用已安装的锁定依赖。
-    dependencies = ROOT / "platform/plugin/node_modules"
-    if not (dependencies / "js-yaml").is_dir():
-        raise RuntimeError("研究回归需要先在 platform/plugin 安装锁定依赖")
-    (target / "platform/plugin/node_modules").symlink_to(dependencies, target_is_directory=True)
-    # 兼容历史同根 fixture；真实业务资料来自显式数据工作区，程序不再持有副本。
-    for name in ("agents", "evolution"):
-        if not (target / name).exists():
-            shutil.copytree(ASSETS / name, target / name,
-                            ignore=shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc"))
-    catalog = target / "runtime/adapters/dsh-container/sources.json"
-    if not catalog.exists():
-        shutil.copyfile(ASSETS / "config/sources.json", catalog)
-    sites = target / "config/sites.json"
-    sites.parent.mkdir(parents=True, exist_ok=True)
-    if not sites.exists():
-        shutil.copyfile(ASSETS / "config/sites.json", sites)
-    default_model = target / "config/business-model-default.json"
-    if not default_model.exists():
-        default_model.write_text(json.dumps({
-            "schema_version": "1.2",
-            "default": {"provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "off"},
-        }) + "\n", encoding="utf-8")
+    shutil.copytree(ROOT, target, ignore=lambda folder, names: set(ignored(folder, names)) | ({"agents", "evolution"} if Path(folder) == ROOT else {"fixtures"} if Path(folder) == ROOT / "tests" else set()))
+    (target / "platform/plugin/node_modules").symlink_to(ROOT / "platform/plugin/node_modules", target_is_directory=True)
+    evaluation = "# 固定业务评测\n\n## 基础巡检\n\n" + "".join(
+        f"#### U-INS-{number:03} 固定用例 {number}\n\n" + ("**评估档位：** `fast`\n\n" if number in (1, 3) else "")
+        + f"**用户输入**\n\n> 核对固定材料 {number}。\n\n**预期**\n\n报告固定材料 {number} 的核对结果。\n\n" for number in range(1, 8))
+    create_business_agent(target, AGENT_ID, evaluation)
+    (target / "config/sites.json").write_text(json.dumps({"assistant": "/assistant/", "platform": "/hep/"}))
+    (target / "config/business-model-default.json").write_text(json.dumps({"schema_version": "1.2", "default": {"provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "off"}}))
+    os.environ["HARNESS_PROGRAM_ROOT"] = str(target)
     return target
 
 
@@ -102,115 +88,24 @@ def evaluation_case_ids(repository: Path, *, fast_only: bool = False) -> list[st
     spec = importlib.util.spec_from_file_location("evaluation_case_ids", EVALUATION_CONTRACT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    evaluation = module.load_evaluation(repository / "agents" / AGENT_ID / "evaluation.md")
+    evaluation = module.load_evaluation(repository / "business-agents/agents" / AGENT_ID / "evaluation.md")
     return [item["case_id"] for item in evaluation["catalog"] if item["fast"]] if fast_only else evaluation["case_ids"]
 
 
-def write_minimal_experiment(root: Path, *, status: str = "active", outcome: str | None = None,
-                             experiment_id: str = "EXP-example-agent-001-r0123456789ab") -> Path:
-    experiment = root / "evolution/experiments" / experiment_id
-    (experiment / "candidate").mkdir(parents=True)
-    evaluation = root / "agents/example-agent/evaluation.md"
-    evaluation.parent.mkdir(parents=True)
-    evaluation.write_text(
-        """# 示例评测
-
-#### U-EXAMPLE-001 最小研究输入
-
-**用户输入**
-
-> 最小输入。
-
-**预期**
-
-观察与输入一致。
-""",
-        encoding="utf-8",
-    )
-    lines = [
-        'schema_version: "1.0"',
-        f"experiment_id: {experiment_id}",
-        "agent_id: example-agent",
-        "baseline_ref: none:first-experiment",
-        f"status: {status}",
-    ]
-    if outcome is not None:
-        lines.append(f"outcome: {outcome}")
-    (experiment / "change.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (experiment / "hypothesis.md").write_text("# 假设\n\n比较一个具体变化。\n", encoding="utf-8")
-    (experiment / "candidate/harness.yaml").write_text(
-        'schema_version: "1.0"\n'
-        'loadable_assets:\n'
-        '  workspace: dsh/workspace\n'
-        '  preset_root: dsh/presets\n'
-        '  managed_root: dsh/managed\n'
-        '  preset_id: example-agent\n'
-        '  profile_patch: dsh/managed/base.patch.yml\n', encoding="utf-8")
-    for relative in ("workspace/AGENTS.md", "workspace/.env", "presets/example-agent/agent.cordis.yml", "managed/base.patch.yml"):
-        asset = experiment / "candidate/dsh" / relative
-        asset.parent.mkdir(parents=True, exist_ok=True)
-        asset.write_bytes((ROOT / "runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env").read_bytes()) if relative.endswith(".env") else asset.write_text("# 最小合同夹具\n", encoding="utf-8")
-    if status == "completed":
-        (experiment / "decision.md").write_text("# 决定\n\n根据观察停止本实验。\n", encoding="utf-8")
-    return experiment
+def write_business_agent(root: Path) -> Path:
+    return create_business_agent(root)
 
 
-def release_records(release: Path) -> list[dict]:
-    records = []
-    for path in sorted(release.rglob("*"), key=lambda item: item.relative_to(release).as_posix()):
-        relative = path.relative_to(release).as_posix()
-        if not path.is_file() or relative in {"manifest.yaml", "artifact-manifest.json"}:
-            continue
-        data = path.read_bytes()
-        records.append({"path": relative, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
-    return records
-
-
-def write_research_release(repository: Path, name: str = "security-operations-expert-v1.0.0") -> Path:
-    release = repository / "releases" / name
-    release.mkdir(parents=True)
-    (release / "harness.yaml").write_text('schema_version: "1.0"\nentry: dsh/workspace\n', encoding="utf-8")
-    (release / "runtime.yaml").write_text('schema_version: "1.0"\nruntime: dsh\n', encoding="utf-8")
-    (release / "evaluation.md").write_text("# 研究总结\n\n已记录限定范围的观察。\n", encoding="utf-8")
-    (release / "README.md").write_text("# Research Release\n\n用于复现研究，不是生产部署批准。\n", encoding="utf-8")
-    records = release_records(release)
-    raw = json.dumps(records, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    digest = hashlib.sha256(raw).hexdigest()
-    (release / "manifest.yaml").write_text(
-        "\n".join(
-            [
-                'schema_version: "1.0"',
-                f"release_id: {name}",
-                "agent_id: security-operations-expert",
-                'version: "1.0.0"',
-                f"source_experiment: {EXPERIMENT_ID}",
-                "source_commit: " + "a" * 40,
-                "evaluation_ref: evaluation.md",
-                'runtime_compatibility: "DSH test-runtime"',
-                f"artifact_digest: sha256:{digest}",
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (release / "artifact-manifest.json").write_text(
-        json.dumps({"schema_version": "1.0", "tree_sha256": digest, "files": records}, ensure_ascii=False, indent=2)
-        + "\n",
-        encoding="utf-8",
-    )
-    return release
-
-
-class SourceInspectorTests(unittest.TestCase):
+class TestSourceInspector:
     def test_clean_directory_is_read_without_execution(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source"
             source.mkdir()
             (source / "AGENTS.md").write_text("# 示例\n", encoding="utf-8")
             completed, payload = run_json(INSPECT_SOURCE, source)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(payload["schema_version"], "1.0")
-        self.assertFalse(payload["errors"])
+        assert (completed.returncode) == (0), completed.stderr
+        assert (payload["schema_version"]) == ("1.0")
+        assert not (payload["errors"])
 
     def test_zip_path_traversal_is_rejected_without_extracting(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -219,9 +114,9 @@ class SourceInspectorTests(unittest.TestCase):
             with zipfile.ZipFile(archive, "w") as handle:
                 handle.writestr("../escape.txt", "not extracted")
             completed, payload = run_json(INSPECT_SOURCE, archive)
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("PATH_TRAVERSAL", error_codes(payload))
-            self.assertFalse((root / "escape.txt").exists())
+            assert (completed.returncode) != (0)
+            assert ("PATH_TRAVERSAL") in (error_codes(payload))
+            assert not ((root / "escape.txt").exists())
 
     def test_tar_path_traversal_is_rejected_without_extracting(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -233,9 +128,9 @@ class SourceInspectorTests(unittest.TestCase):
                 handle.add(payload_file, arcname="../escape.txt")
             payload_file.unlink()
             completed, payload = run_json(INSPECT_SOURCE, archive)
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("PATH_TRAVERSAL", error_codes(payload))
-            self.assertFalse((root / "escape.txt").exists())
+            assert (completed.returncode) != (0)
+            assert ("PATH_TRAVERSAL") in (error_codes(payload))
+            assert not ((root / "escape.txt").exists())
 
     def test_sensitive_filename_is_reported_without_value(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -244,575 +139,47 @@ class SourceInspectorTests(unittest.TestCase):
             secret = "do-not-print-this-value"
             (source / ".env").write_text("TOKEN=" + secret, encoding="utf-8")
             completed, payload = run_json(INSPECT_SOURCE, source)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("SENSITIVE_FILENAME", {item["code"] for item in payload["warnings"]})
-        self.assertNotIn(secret, completed.stdout)
+        assert (completed.returncode) != (0)
+        assert ("SENSITIVE_FILENAME") in ({item["code"] for item in payload["warnings"]})
+        assert (secret) not in (completed.stdout)
 
 
-@unittest.skip("历史 Experiment/Candidate 仓库校验路径已停用；当前 business Harness 由业务仓检查覆盖")
-class RepositoryValidatorTests(unittest.TestCase):
-    def test_selected_experiment_keeps_target_checks_without_blocking_on_other_drafts(self) -> None:
+class TestRunRecord:
+    def test_run_index_groups_frozen_business_selectors_for_only_the_requested_agent(self) -> None:
+        module = runpy.run_path(str(RUN_RECORD))
         with tempfile.TemporaryDirectory() as temporary:
-            root = copy_repository(Path(temporary))
-            draft = write_minimal_experiment(root)
-            (root / "agents/example-agent/manifest.yaml").write_text("agent_id: example-agent\n", encoding="utf-8")
-            with (draft / "candidate/harness.yaml").open("a", encoding="utf-8") as output:
-                output.write("role_instructions:\n  example-agent: dsh/workspace/missing-role.md\n")
-            selected = root / "evolution/experiments" / EXPERIMENT_ID
-            _, full = run_json(VALIDATE_REPOSITORY, root)
-            self.assertFalse(full["valid"])
-            self.assertTrue(any(item["code"] == "EXPERIMENT_LOAD" and draft.name in item.get("path", "")
-                                for item in full["errors"]))
-            completed, scoped = run_json(VALIDATE_REPOSITORY, root, "--experiment", EXPERIMENT_ID)
-            self.assertEqual(completed.returncode, 0, scoped)
-            self.assertTrue(scoped["valid"])
-            self.assertIn(EXPERIMENT_ID, scoped["scope"])
-            _, draft_result = run_json(VALIDATE_REPOSITORY, root, "--experiment", draft.name)
-            self.assertIn("EXPERIMENT_LOAD", error_codes(draft_result))
-
-            harness = selected / "candidate/harness.yaml"
-            with harness.open("a", encoding="utf-8") as output:
-                output.write(f"role_instructions:\n  {AGENT_ID}: dsh/workspace/missing-role.md\n")
-            _, target_failure = run_json(VALIDATE_REPOSITORY, root, "--experiment", EXPERIMENT_ID)
-            self.assertIn("EXPERIMENT_LOAD", error_codes(target_failure))
-            self.assertFalse(any(draft.name in item.get("path", "") for item in target_failure["errors"]))
-            (selected / "candidate/unsafe-link").symlink_to(harness)
-            _, unsafe = run_json(VALIDATE_REPOSITORY, root, "--experiment", EXPERIMENT_ID)
-            self.assertIn("ASSET_SYMLINK", error_codes(unsafe))
-            manifest = root / "agents" / AGENT_ID / "manifest.yaml"
-            manifest.write_text("agent_id: wrong-agent\n", encoding="utf-8")
-            _, wrong_agent = run_json(VALIDATE_REPOSITORY, root, "--experiment", EXPERIMENT_ID)
-            self.assertIn("AGENT_ID", error_codes(wrong_agent))
-
-    def test_selected_experiment_must_have_a_valid_identity(self) -> None:
-        _, payload = run_json(VALIDATE_REPOSITORY, ROOT, "--experiment", "../outside")
-        self.assertIn("EXPERIMENT_SELECTION", error_codes(payload))
-
-    def test_experiment_validator_ignores_only_retired_cache_directories(self) -> None:
-        spec = importlib.util.spec_from_file_location("experiment_cache_validator", VALIDATE_REPOSITORY)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "workspace.json").write_text("{}", encoding="utf-8")
-            (root / ".gitignore").write_text("node_modules/\n__pycache__/\n", encoding="utf-8")
-            subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
-            experiment = root / "evolution/experiments/EXP-example-agent-999-r0123456789ab"
-            cache = experiment / "candidate/node_modules/cache.js"
-            cache.parent.mkdir(parents=True)
-            cache.write_text("cached", encoding="utf-8")
-
-            errors, warnings = [], []
-            module.validate_experiments(root, errors, warnings)
-            self.assertEqual(errors, [])
-            self.assertEqual(warnings, [])
-
-            notes = experiment / "notes.md"
-            notes.write_text("尚未完成的版本资料", encoding="utf-8")
-            for stage in ("untracked", "tracked-deleted", "git-failed"):
-                with self.subTest(stage=stage):
-                    if stage == "tracked-deleted":
-                        subprocess.run(["git", "-C", str(root), "add", "--", str(notes.relative_to(root))],
-                                       check=True, capture_output=True)
-                        notes.unlink()
-                    errors, warnings = [], []
-                    if stage == "git-failed":
-                        with mock.patch.object(module.subprocess, "run", side_effect=OSError("git unavailable")):
-                            module.validate_experiments(root, errors, warnings)
-                    else:
-                        module.validate_experiments(root, errors, warnings)
-                    self.assertIn("EXPERIMENT_CHANGE", error_codes({"errors": errors}))
-
-    def test_program_skill_check_does_not_require_data_business_skills(self) -> None:
-        spec = importlib.util.spec_from_file_location("program_repository_validator", VALIDATE_REPOSITORY)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for name in module.REQUIRED_SKILLS:
-                shutil.copytree(ROOT / ".agents/skills" / name, root / ".agents/skills" / name)
-            errors = []
-            module.validate_skills(root, errors)
-            self.assertEqual(errors, [])
-            self.assertNotIn("harness-evolution", module.REQUIRED_SKILLS)
-            self.assertNotIn("research-eval", module.REQUIRED_SKILLS)
-            shutil.rmtree(root / ".agents/skills/dsh-platform-development")
-            module.validate_skills(root, errors)
-            self.assertIn("SKILL_REQUIRED", error_codes({"errors": errors}))
-
-    def test_data_workspace_validates_without_copied_program_or_standards(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            write_minimal_experiment(root)
-            (root / "agents/example-agent/manifest.yaml").write_text("agent_id: example-agent\n")
-            (root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-fixture"}))
-            (root / "config").mkdir()
-            (root / "config/sources.json").write_text('{"schema_version":"1.1","sources":{}}')
-            completed, payload = run_json(VALIDATE_REPOSITORY, root)
-            self.assertEqual(completed.returncode, 0, payload)
-            self.assertFalse((root / ".agents").exists())
-            self.assertFalse((root / "docs").exists())
-
-    def test_current_repository_passes_project_contract(self) -> None:
-        # 程序合同由 HARNESS_PROGRAM_ROOT 定位，业务资产从独立数据根读取。
-        completed, payload = run_json(VALIDATE_REPOSITORY, ROOT)
-        self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False, indent=2))
-        self.assertTrue(payload["valid"])
-        self.assertIn("不代表 Experiment 结果", payload["scope"])
-
-    def test_project_contract_does_not_require_research_slogans(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            agents = repository / "AGENTS.md"
-            agents.write_text(
-                agents.read_text(encoding="utf-8").replace("Research Mode", "Harness 研究流程").replace("研究优先", "需求驱动"),
-                encoding="utf-8",
-            )
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertEqual(completed.returncode, 0, payload)
-        self.assertTrue(payload["valid"])
-
-    def test_project_contract_still_requires_core_principles(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            agents = repository / "AGENTS.md"
-            original = agents.read_text(encoding="utf-8")
-            for phrase in ("LLM API Key 禁止提交或推送", "禁止过度工程化和过度安全化"):
-                with self.subTest(phrase=phrase):
-                    agents.write_text(original.replace(phrase, ""), encoding="utf-8")
-                    completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-                    self.assertNotEqual(completed.returncode, 0)
-                    self.assertIn("RESEARCH_MODE", error_codes(payload))
-
-    def test_project_skill_metadata_and_references_are_required(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            skill = repository / ".agents/skills/continuous-dev-progress-vs-project-vision-gap-assessment"
-            metadata = skill / "agents/openai.yaml"
-            original = metadata.read_text(encoding="utf-8")
-            metadata.write_text(original.replace("allow_implicit_invocation: false", "allow_implicit_invocation: true"), encoding="utf-8")
-            (skill / "references/presentation-spec.md").unlink()
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-            metadata.write_text(original.replace("allow_implicit_invocation: false", 'allow_implicit_invocation: "false"'), encoding="utf-8")
-            typed_completed, typed_payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("SKILL_OPENAI", error_codes(payload))
-        self.assertIn("SKILL_RESOURCE", error_codes(payload))
-        self.assertTrue(any("此技能只允许显式调用" in item["message"] for item in payload["errors"]))
-        self.assertNotEqual(typed_completed.returncode, 0)
-        self.assertIn("SKILL_OPENAI", error_codes(typed_payload))
-        self.assertTrue(any("policy.allow_implicit_invocation 必须是 bool" in item["message"] for item in typed_payload["errors"]))
-
-    def test_llm_api_key_ignore_is_required(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            gitignore = repository / ".gitignore"
-            gitignore.write_text(
-                gitignore.read_text(encoding="utf-8").replace("*.llm-api-key", "*.local-key"),
-                encoding="utf-8",
-            )
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("LLM_KEY_IGNORE", error_codes(payload))
-
-    def test_agent_evaluation_source_is_required(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            (repository / "agents/security-operations-expert/evaluation.md").unlink()
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("AGENT_SOURCE", error_codes(payload))
-
-    def test_memory_must_be_explicit_true(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            config = repository / ".codex/config.toml"
-            config.write_text(config.read_text(encoding="utf-8").replace("memories = true", 'memories = "true"'), encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("MEMORY", error_codes(payload))
-
-    def test_acceptance_matrix_rejects_undeclared_path(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            matrix = repository / "docs/harness-engineering-platform项目验收矩阵.md"
-            matrix.write_text(matrix.read_text(encoding="utf-8") + "\n新增 `PA-99`。\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("MATRIX_COUNT", error_codes(payload))
-
-    def test_acceptance_matrix_rejects_missing_path_details(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            matrix = repository / "docs/harness-engineering-platform项目验收矩阵.md"
-            matrix.write_text(matrix.read_text(encoding="utf-8").replace("### PA-01 ", "### 准备 ", 1), encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("MATRIX_COUNT", error_codes(payload))
-
-    def test_plugin_build_dependencies_are_not_research_assets(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            cache = repository / "platform/plugin/node_modules"
-            self.assertTrue(cache.is_symlink())
-            output = repository / "platform/plugin/lib"
-            output.mkdir(exist_ok=True)
-            (output / "linked-build.js").symlink_to(repository / "README.md")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-            self.assertEqual(completed.returncode, 0, payload)
-            source = repository / "platform/plugin/src"
-            (source / "linked-source.ts").symlink_to(repository / "README.md")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-            self.assertIn("ASSET_SYMLINK", error_codes(payload))
-            (source / "linked-source.ts").unlink()
-            candidate_cache = repository / "evolution/experiments" / EXPERIMENT_ID / "candidate/dsh/workspace/node_modules"
-            candidate_cache.mkdir()
-            (candidate_cache / "linked-asset").symlink_to(repository / "README.md")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-            self.assertEqual(completed.returncode, 0, payload)
-            candidate_source = candidate_cache.parent / "linked-asset"
-            candidate_source.symlink_to(repository / "README.md")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-            self.assertIn("ASSET_SYMLINK", error_codes(payload))
-
-    def test_review_principles_link_is_required(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            agents = repository / "AGENTS.md"
-            agents.write_text(
-                agents.read_text(encoding="utf-8").replace(
-                    "](docs/项目审查原则.md)", "](docs/不存在.md)"
-                ),
-                encoding="utf-8",
-            )
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("REVIEW_LINK", error_codes(payload))
-
-    def test_retired_production_skill_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            retired = repository / ".agents/skills/delivery-review"
-            retired.mkdir()
-            (retired / "SKILL.md").write_text("---\nname: delivery-review\n---\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("RETIRED_SKILL", error_codes(payload))
-
-    def test_physical_baseline_and_current_are_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            (repository / "evolution/baselines").mkdir()
-            current = repository / "agents/security-operations-expert/current"
-            current.mkdir()
-            (current / "harness.yaml").write_text("value: duplicate\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        codes = error_codes(payload)
-        self.assertIn("BASELINES_FORBIDDEN", codes)
-        self.assertIn("CURRENT_FORBIDDEN", codes)
-
-    def test_invalid_experiment_baseline_reference_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            change = repository / f"evolution/experiments/{EXPERIMENT_ID}/change.yaml"
-            change.write_text(change.read_text(encoding="utf-8").replace("none:first-experiment", "latest"), encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("EXPERIMENT_BASELINE_REF", error_codes(payload))
-
-    def test_controlled_standard_hash_drift_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            controlled = repository / "docs/standards/Harness_Asset_Repository规范_v1.0.md"
-            controlled.write_text(controlled.read_text(encoding="utf-8") + "\nchanged\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("STANDARD_HASH", error_codes(payload))
-
-    def test_valid_research_release_passes_and_tamper_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = copy_repository(Path(temp))
-            release = write_research_release(repository)
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-            self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False, indent=2))
-            (release / "harness.yaml").write_text('schema_version: "1.0"\nentry: changed\n', encoding="utf-8")
-            completed, payload = run_json(VALIDATE_REPOSITORY, repository)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertTrue({"RELEASE_DIGEST", "RELEASE_ARTIFACT"} <= error_codes(payload))
-
-
-@unittest.skip("历史 Experiment/Candidate 评测路径已停用；当前 business Run 由运行时合同测试覆盖")
-class ResearchEvalTests(unittest.TestCase):
-    def test_variant_declaration_and_repository_load_share_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            identity = "VAR-example-agent-001-r0123456789ab"
-            experiment = write_minimal_experiment(root, experiment_id=identity)
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertEqual(error_codes(payload), {"COMPUTE_VARIANT"})
-            change = experiment / "change.yaml"
-            change.write_text(change.read_text() + "compute_variant: {kind: medium}\n", encoding="utf-8")
-            (root / "agents/example-agent/manifest.yaml").write_text(f"agent_id: example-agent\nactive_experiment: {identity}\n")
-            (root / "workspace.json").write_text('{"schemaVersion":1,"id":"workspace-fixture"}')
-            (root / "config").mkdir()
-            (root / "config/sources.json").write_text('{"schema_version":"1.1","sources":{}}')
-            completed, payload = run_json(VALIDATE_REPOSITORY, root)
-            self.assertEqual(completed.returncode, 0, payload)
-
-    def test_new_unsuffixed_experiment_is_rejected_even_after_git_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            repository = Path(temp)
-            experiment = write_minimal_experiment(repository, experiment_id="EXP-example-agent-001")
-            subprocess.run(["git", "init", "-q", str(repository)], check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(repository), "add", "."], check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(repository), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                            "commit", "-qm", "fixture"], check=True, capture_output=True)
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertEqual(error_codes(payload), {"EXPERIMENT_NAME"})
-        self.assertIn("固定历史身份", payload["errors"][0]["message"])
-
-    def test_historical_unsuffixed_experiment_keeps_original_identity(self) -> None:
-        for identity in ("EXP-security-operations-expert-013", "EXP-security-operations-expert-020"):
-            with self.subTest(identity=identity):
-                completed, payload = run_json(VALIDATE_EXPERIMENT, ASSETS / "evolution/experiments" / identity)
-                self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False))
-
-    def test_nested_version_features_and_fixed_fusion_sources(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            experiment = write_minimal_experiment(Path(temp))
-            change = experiment / "change.yaml"
-            change.write_text(change.read_text(encoding="utf-8") + "\nfeatures:\n"
-                              "  - id: route\n    title: 路由\n    description: 保留路由能力\n"
-                              "    source_refs: [EXP-test-agent-001]\n    evidence_refs: []\n"
-                              "fusion_sources:\n  - experiment_id: EXP-test-agent-002\n"
-                              f"    ref: git:{'a' * 40}\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False))
-            change.write_text(change.read_text(encoding="utf-8").replace(f"git:{'a' * 40}", "git:latest"), encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("FUSION_SOURCES", error_codes(payload))
-
-    def test_current_experiment_passes(self) -> None:
-        experiment = ASSETS / "evolution/experiments" / EXPERIMENT_ID
-        completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-        self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False, indent=2))
-        self.assertTrue(payload["valid"])
-
-    def test_active_minimal_experiment_passes(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            experiment = write_minimal_experiment(Path(temp))
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-        self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False, indent=2))
-
-    def test_completed_experiment_requires_outcome(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            experiment = write_minimal_experiment(Path(temp), status="completed")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("EXPERIMENT_OUTCOME", error_codes(payload))
-
-    def test_result_separates_execution_from_verdict_and_requires_evidence(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            experiment = write_minimal_experiment(Path(temp))
-            run_id = "run-" + str(uuid.uuid4())
-            run_dir = experiment / "runs" / run_id
-            run_dir.mkdir(parents=True)
-            (run_dir / "run.yaml").write_text(
-                "\n".join(
-                    [
-                        'schema_version: "2.0"',
-                        f"run_id: {run_id}",
-                        "experiment_id: EXP-example-agent-001-r0123456789ab",
-                        "agent_id: example-agent",
-                        "kind: research",
-                        "status: running",
-                        "evaluation_ref: agents/example-agent/evaluation.md",
-                    ]
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            evaluation = experiment.parents[2] / "agents/example-agent/evaluation.md"
-            (run_dir / "inputs.lock.json").write_text(
-                json.dumps(
-                    {
-                        "schema_version": "2.0",
-                        "run_id": run_id,
-                        "evaluation_sha256": case_contract_digest(evaluation, ["U-EXAMPLE-001"]),
-                        "evaluation_cases": [
-                            {
-                                "case_id": "U-EXAMPLE-001",
-                                "title": "最小研究输入",
-                                "inputs": ["最小输入。"],
-                                "expected_behavior": "观察与输入一致。",
-                            }
-                        ],
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            evidence = run_dir / "evidence/U-EXAMPLE-001/checks.json"
-            evidence.parent.mkdir(parents=True)
-            evidence.write_text('{"checked":true}\n', encoding="utf-8")
-            row = {
-                "run_id": run_id,
-                "trial_id": "trial-1",
-                "input_id": "U-EXAMPLE-001",
-                "execution_status": "completed",
-                "verdict": "passed",
-                "observation": "观察到预期变化",
-                "evidence_ref": "evidence/U-EXAMPLE-001",
-            }
-            (run_dir / "results.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False, indent=2))
-            del row["observation"]
-            (run_dir / "results.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("RESULT_FIELDS", error_codes(payload))
-
-    def test_running_and_sealed_runs_keep_frozen_evaluation(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            experiment = write_minimal_experiment(Path(temp), status="completed", outcome="adopt")
-            run_id = "run-" + str(uuid.uuid4())
-            run_dir = experiment / "runs" / run_id
-            run_dir.mkdir(parents=True)
-            (run_dir / "run.yaml").write_text(
-                "\n".join(
-                    [
-                        'schema_version: "2.0"',
-                        f"run_id: {run_id}",
-                        "experiment_id: EXP-example-agent-001-r0123456789ab",
-                        "agent_id: example-agent",
-                        "kind: research",
-                        "status: running",
-                        "evaluation_ref: agents/example-agent/evaluation.md",
-                    ]
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            evaluation = experiment.parents[2] / "agents/example-agent/evaluation.md"
-            old_digest = case_contract_digest(evaluation, ["U-EXAMPLE-001"])
-            (run_dir / "inputs.lock.json").write_text(
-                json.dumps(
-                    {
-                        "schema_version": "2.0",
-                        "run_id": run_id,
-                        "evaluation_sha256": old_digest,
-                        "evaluation_cases": [
-                            {
-                                "case_id": "U-EXAMPLE-001",
-                                "title": "最小研究输入",
-                                "inputs": ["最小输入。"],
-                                "expected_behavior": "观察与输入一致。",
-                            }
-                        ],
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            evidence = run_dir / "evidence/U-EXAMPLE-001/checks.json"
-            evidence.parent.mkdir(parents=True)
-            evidence.write_text('{"checked":true}\n', encoding="utf-8")
-            row = {
-                "run_id": run_id,
-                "trial_id": "trial-1",
-                "input_id": "U-EXAMPLE-001",
-                "execution_status": "completed",
-                "verdict": "passed",
-                "observation": "观察到预期变化",
-                "evidence_ref": "evidence/U-EXAMPLE-001",
-            }
-            (run_dir / "results.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
-            (run_dir / "summary.json").write_text(
-                json.dumps(
-                    {
-                        "schema_version": "2.0",
-                        "run_id": run_id,
-                        "trial_count": 1,
-                        "execution_status_counts": {"completed": 1, "error": 0, "skipped": 0},
-                        "verdict_counts": {"passed": 1, "failed": 0, "inconclusive": 0},
-                        "overall_verdict": "passed",
-                    }
-                ) + "\n",
-                encoding="utf-8",
-            )
-            changed_evaluation = evaluation.read_text(encoding="utf-8").replace(
-                "观察与输入一致。", "观察与当前输入一致。"
-            )
-            evaluation.write_text(changed_evaluation, encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False))
-            locked_path = run_dir / "inputs.lock.json"
-            original = locked_path.read_text(encoding="utf-8")
-            tampered = json.loads(original)
-            tampered["evaluation_cases"][0]["title"] = "篡改冻结标题"
-            locked_path.write_text(json.dumps(tampered), encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("RUN_EVALUATION_HASH", error_codes(payload))
-            locked_path.write_text(original, encoding="utf-8")
-            manifest = run_dir / "run.yaml"
-            manifest.write_text(
-                manifest.read_text(encoding="utf-8").replace("status: running", "status: completed")
-                + f"results_sha256: {hashlib.sha256((run_dir / 'results.jsonl').read_bytes()).hexdigest()}\n"
-                + f"summary_sha256: {hashlib.sha256((run_dir / 'summary.json').read_bytes()).hexdigest()}\n",
-                encoding="utf-8",
-            )
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-        self.assertEqual(completed.returncode, 0, json.dumps(payload, ensure_ascii=False, indent=2))
-
-    def test_local_plan_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            experiment = write_minimal_experiment(Path(temp))
-            (experiment / "evaluation").mkdir()
-            (experiment / "evaluation/plan.yaml").write_text("cases: []\n", encoding="utf-8")
-            completed, payload = run_json(VALIDATE_EXPERIMENT, experiment)
-            self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("EVALUATION_PLAN", error_codes(payload))
-
-
-@unittest.skip("历史 Experiment/Candidate Run 记录路径已停用；当前 business Run 由运行时合同测试覆盖")
-class RunRecordTests(unittest.TestCase):
-    def test_run_index_includes_exp_and_var_for_only_the_requested_agent(self) -> None:
-        spec = importlib.util.spec_from_file_location("variant_run_index", RUN_RECORD)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for identity in ("EXP-example-agent-001-r0123456789ab", "VAR-example-agent-002-r0123456789ab",
-                             "VAR-other-agent-001-r0123456789ab", "VAR-example-agent-child-001-r0123456789ab"):
-                experiment = root / "evolution/experiments" / identity
-                experiment.mkdir(parents=True)
-                (experiment / "change.yaml").write_text("status: active\ncompute_variant: {kind: medium}\n")
-            escaped = root / "evolution/experiments/VAR-example-agent-003-r0123456789ab"
-            escaped.symlink_to(root / "evolution/experiments/VAR-other-agent-001-r0123456789ab", target_is_directory=True)
-            rows = module.agent_experiments(root, "example-agent")
-            self.assertEqual([row["experiment_id"] for row in rows],
-                             ["EXP-example-agent-001-r0123456789ab", "VAR-example-agent-002-r0123456789ab"])
+            repo = Path(temporary)
+            sources = [("example-agent", "business:example-agent"), ("example-agent", "business:example-agent@v1"),
+                       ("other-agent", "business:other-agent"), ("example-agent-child", "business:example-agent-child")]
+            for agent, source in sources:
+                run_id = "run-" + str(uuid.uuid4())
+                path = repo / "evolution/runs" / run_id
+                path.mkdir(parents=True)
+                module["write_flat_yaml"](path / "run.yaml", {"run_id": run_id, "source_id": source, "agent_id": agent, "status": "completed"})
+            escaped = repo / "evolution/runs" / ("run-" + str(uuid.uuid4()))
+            escaped.symlink_to(path, target_is_directory=True)
+            rows = module["agent_experiments"](repo, "example-agent")
+            assert [row["experiment_id"] for row in rows] == ["business:example-agent", "business:example-agent@v1"]
+            assert all(len(row["runs"]) == 1 for row in rows)
 
     def test_finalization_detects_evaluator_implementation_change(self) -> None:
         spec = importlib.util.spec_from_file_location("run_record_implementation_test", RUN_RECORD)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        inputs = {"source_id": "experiment:test", "candidate_sha256": "a" * 64,
-                  "harness_trees": {name: {} for name in ("workspace", "presets", "managed")},
-                  "evaluation_implementation": {"driver": "original"}}
-        with mock.patch.object(module, "candidate_digest", return_value="a" * 64), \
-                mock.patch.object(module, "resolve", return_value={name: ROOT / name for name in ("workspace", "presets", "managed")}), \
-                mock.patch.object(module, "tree_digest", return_value={}), \
-                mock.patch.object(module, "evaluation_implementation", return_value={"driver": "changed"}):
-            result = module.verify_run_source(ROOT, {"experiment_id": EXPERIMENT_ID}, inputs)
-        self.assertEqual(result["status"], "changed")
-        self.assertEqual(result["checks"][-1]["component"], "evaluation_implementation")
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            create_business_agent(repo)
+            contract = module.resolve("business:example-agent", repo=repo)
+            inputs = {"source_id": contract["source_id"],
+                      "candidate_sha256": module.candidate_digest(Path(contract["reference_root"])),
+                      "harness_trees": {name: module.external_tree_digest(Path(contract[name]))
+                                        for name in ("workspace", "presets", "managed")},
+                      "evaluation_implementation": {"driver": "original"}}
+            with mock.patch.object(module, "evaluation_implementation", return_value={"driver": "changed"}):
+                result = module.verify_run_source(repo, {"source_id": contract["source_id"]}, inputs)
+        assert all(check["status"] == "matched" for check in result["checks"][:-1])
+        assert (result["status"]) == ("changed")
+        assert (result["checks"][-1]["component"]) == ("evaluation_implementation")
 
     def test_comparison_rejects_program_and_judge_drift_and_unknown_guard(self) -> None:
         view = {
@@ -835,15 +202,15 @@ class RunRecordTests(unittest.TestCase):
                                     capture_output=True, check=True)
             return json.loads(result.stdout)
         right = json.loads(json.dumps(view))
-        self.assertTrue(compare(right)["causal_comparable"])
+        assert (compare(right)["causal_comparable"])
         right["source"]["program_origin"] = {"commit": "d" * 40, "dirty": True}
         right["source"]["evaluation_implementation"]["judge"] = "e" * 64
         right["source"]["declared_guard"] = "/opt/dsh-managed/guard.mjs"
         comparison = compare(right)
-        self.assertFalse(comparison["causal_comparable"])
-        self.assertIn("program_origin: 平台程序提交不同", comparison["limits"])
-        self.assertIn("evaluation_implementation: 不同", comparison["limits"])
-        self.assertTrue(any("Guard 实际激活未验证" in item for item in comparison["limits"]))
+        assert not (comparison["causal_comparable"])
+        assert ("program_origin: 平台程序提交不同") in (comparison["limits"])
+        assert ("evaluation_implementation: 不同") in (comparison["limits"])
+        assert (any("Guard 实际激活未验证" in item for item in comparison["limits"]))
 
     def test_inspection_comparison_uses_tool_receipt_without_legacy_env(self) -> None:
         def view(run_id: str, calls: list[dict]) -> dict:
@@ -867,72 +234,61 @@ class RunRecordTests(unittest.TestCase):
         script = ROOT / "runtime/adapters/dsh-container/run-comparison.ts"
         compared = subprocess.run(["node", str(script)], input=json.dumps({"left": old, "right": new}),
                                   text=True, capture_output=True, check=False)
-        self.assertEqual(compared.returncode, 0, compared.stderr)
-        self.assertFalse(any("巡检服务依赖未确认可用" in item
+        assert (compared.returncode) == (0), compared.stderr
+        assert not (any("巡检服务依赖未确认可用" in item
                              for item in json.loads(compared.stdout)["limits"]))
         new["cases"][0]["tool_calls"] = []
         unconfirmed = subprocess.run(["node", str(script)], input=json.dumps({"left": old, "right": new}),
                                      text=True, capture_output=True, check=False)
-        self.assertEqual(unconfirmed.returncode, 0, unconfirmed.stderr)
-        self.assertFalse(any("巡检服务依赖" in item for item in json.loads(unconfirmed.stdout)["limits"]))
+        assert (unconfirmed.returncode) == (0), unconfirmed.stderr
+        assert not (any("巡检服务依赖" in item for item in json.loads(unconfirmed.stdout)["limits"]))
         new["cases"][0]["tool_calls"] = [{"name": None, "status": "ok"}]
         unnamed = subprocess.run(["node", str(script)], input=json.dumps({"left": old, "right": new}),
                                  text=True, capture_output=True, check=False)
-        self.assertEqual(unnamed.returncode, 0, unnamed.stderr)
-        self.assertFalse(any("巡检服务依赖" in item for item in json.loads(unnamed.stdout)["limits"]))
+        assert (unnamed.returncode) == (0), unnamed.stderr
+        assert not (any("巡检服务依赖" in item for item in json.loads(unnamed.stdout)["limits"]))
 
-    def test_init_captures_clean_git_before_creating_run(self) -> None:
-        spec = importlib.util.spec_from_file_location("run_record_contract", RUN_RECORD)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as temp:
-            repo = Path(temp)
-            experiment = repo / f"evolution/experiments/{EXPERIMENT_ID}"
-            experiment.mkdir(parents=True)
-            (experiment / "change.yaml").write_text("baseline_ref: none:first-experiment\n", encoding="utf-8")
-            (experiment / "candidate").mkdir()
-            (experiment / "candidate/basic.txt").write_text("最小 Candidate\n", encoding="utf-8")
-            (repo / "config").mkdir()
-            (repo / "config/business-model-default.json").write_text(json.dumps({"schema_version": "1.2",
-                "default": {"provider": "fixture", "model": "judge"}}))
-            (repo / f"agents/{AGENT_ID}").mkdir(parents=True)
-            (repo / f"agents/{AGENT_ID}/manifest.yaml").write_text(f"agent_id: {AGENT_ID}\n")
+    def test_init_captures_clean_data_git_and_independent_business_git_before_creating_run(self) -> None:
+        module = runpy.run_path(str(RUN_RECORD))
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            agent = create_business_agent(repo, AGENT_ID, "# 评测\n\n#### U-INS-001 固定用例\n**用户输入**\n> 固定输入。\n**预期**\n固定结果。\n")
+            (repo / "config/business-model-default.json").write_text(json.dumps({"schema_version": "1.2", "default": {"provider": "fixture", "model": "judge"}}))
+            (repo / ".gitignore").write_text("business-agents/\n.local/\nevolution/runs/\n")
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
-                            "user.email=test@example.invalid", "commit", "-qm", "initial"], check=True)
-            contract = {"experiment_id": EXPERIMENT_ID, "agent_id": AGENT_ID,
-                        "source_id": f"experiment:{EXPERIMENT_ID}", "source_kind": "experiment",
-                        "candidate_root": str(experiment / "candidate/dsh"),
-                        "workspace": str(repo), "presets": str(repo), "managed": str(repo),
-                        "config_markers": ["test"], "required_env_names": [], "optional_env_names": []}
-            args = argparse.Namespace(source=f"experiment:{EXPERIMENT_ID}", baseline_ref=None,
-                                      case=["U-INS-001"], selection_mode="explicit",
-                                      kind="research", model=None, executor="api", review_mode=None)
-            with mock.patch.object(module, "resolve", return_value=contract), \
-                    mock.patch.object(module, "load_evaluation", return_value={
-                        "case_ids": ["U-INS-001"], "cases": {"U-INS-001": {"case_id": "U-INS-001"}}, "catalog": [],
-                    }), \
-                    mock.patch.object(module, "tree_digest", return_value={}):
-                module.command_init(repo, args)
-            run_dir = next((experiment / "runs").iterdir())
-            inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
-            self.assertFalse(inputs["git_version"]["dirty"])
-            self.assertEqual(inputs["review_mode"], "none")
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "固定数据仓"], check=True)
+            args = argparse.Namespace(source=f"business:{AGENT_ID}", baseline_ref=None, case=["U-INS-001"], selection_mode="explicit", kind="research", model=None, executor="api", review_mode="none")
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                module["command_init"](repo, args)
+            inputs = json.loads((repo / "evolution/runs" / output.getvalue().strip() / "inputs.lock.json").read_text())
+            assert inputs["git_version"]["dirty"] is False
+            assert inputs["git_version"]["commit"] == subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            assert inputs["business_origin"]["repository"] == str(agent.parent.parent)
+            assert inputs["business_origin"]["commit"] == subprocess.check_output(["git", "-C", str(agent.parent.parent), "rev-parse", "HEAD"], text=True).strip()
+            assert inputs["review_mode"] == "none"
 
-    def test_historical_inspection_tool_failure_is_visible(self) -> None:
-        spec = importlib.util.spec_from_file_location("run_record_contract", RUN_RECORD)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        view = module.run_view(ASSETS, "run-548ae419-80a4-47dc-9fd2-94d972f29010", "U-INS-001")
-        case = view["cases"][0]
-        self.assertNotIn("mcp__inspection__list_executable_inspections", case["registered_tools"][0])
-        self.assertEqual(case["tool_calls"][0], {
-            "name": "mcp__inspection__list_executable_inspections",
-            "status": "error", "error_code": "UNKNOWN_TOOL",
-        })
-        successful = module.run_view(ASSETS, "run-548ae419-80a4-47dc-9fd2-94d972f29010", "U-INS-003")
-        self.assertEqual(successful["cases"][0]["tool_calls"][0]["status"], "ok")
+    def test_historical_inspection_tool_failure_remains_visible_in_canonical_run(self) -> None:
+        module = runpy.run_path(str(RUN_RECORD))
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = copy_repository(Path(temporary))
+            args = argparse.Namespace(source=f"business:{AGENT_ID}", baseline_ref=None, case=["U-INS-001", "U-INS-003"], selection_mode="explicit", kind="research", model=None, executor="api", review_mode="none")
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                module["command_init"](repo, args)
+            run_id = output.getvalue().strip()
+            for case_id, failed in [("U-INS-001", True), ("U-INS-003", False)]:
+                evidence = repo / "evolution/runs" / run_id / "evidence" / case_id
+                evidence.mkdir(parents=True)
+                (evidence / "response.json").write_text(json.dumps({"turns": [{"tool_names": ["registered-current-tool"]}]}))
+                (evidence / "checks.json").write_text("{}")
+                event = {"type": "tool/result", "data": {"message": {"source": {"callId": "call-1"}, "isError": failed}, **({"error": {"code": "UNKNOWN_TOOL"}} if failed else {})}}
+                (evidence / "tools.jsonl").write_text(json.dumps({"event": {"type": "tool/call", "data": {"callId": "call-1", "name": "mcp__inspection__list_executable_inspections"}}}) + "\n" + json.dumps({"event": event}) + "\n")
+            case = module["run_view"](repo, run_id, "U-INS-001")["cases"][0]
+            assert "mcp__inspection__list_executable_inspections" not in case["registered_tools"][0]
+            assert case["tool_calls"][0] == {"name": "mcp__inspection__list_executable_inspections", "status": "error", "error_code": "UNKNOWN_TOOL"}
+            assert module["run_view"](repo, run_id, "U-INS-003")["cases"][0]["tool_calls"][0]["status"] == "ok"
 
     def test_flat_yaml_round_trip_preserves_escaped_strings(self) -> None:
         spec = importlib.util.spec_from_file_location("run_record_contract", RUN_RECORD)
@@ -942,7 +298,7 @@ class RunRecordTests(unittest.TestCase):
             path = Path(temp) / "run.yaml"
             expected = {"schema_version": "2.0", "source_id": 'line\\break:"值"'}
             module.write_flat_yaml(path, expected)
-            self.assertEqual(module.read_flat_yaml(path), expected)
+            assert (module.read_flat_yaml(path)) == (expected)
 
     def test_report_distinguishes_skipped_from_execution_error(self) -> None:
         spec = importlib.util.spec_from_file_location("run_record_contract", RUN_RECORD)
@@ -966,7 +322,7 @@ class RunRecordTests(unittest.TestCase):
             "effective_verdict": "inconclusive",
         }
         manifest = {
-            "run_id": "run-test", "experiment_id": "EXP-test-001", "agent_id": "test",
+            "run_id": "run-test", "experiment_id": "business:test", "source_id": "business:test", "agent_id": "test",
             "status": "completed", "created_at": "2026-01-01T00:00:00Z",
             "finished_at": "2026-01-01T00:01:00Z",
         }
@@ -974,11 +330,11 @@ class RunRecordTests(unittest.TestCase):
             report = Path(temp) / "report.md"
             module.write_report(report, manifest, summary, rows, "api")
             text = report.read_text(encoding="utf-8")
-        self.assertIn("| 机器 Trial | 3 | 1 | 1 | 1 | 0 | 0 | 3 |", text)
-        self.assertIn("| `U-ONE` |  |  | 已完成 | 无法判定 | - | - | 已完成 |", text)
-        self.assertIn("| ~~`U-TWO`~~ |  |  | 已跳过 | 无法判定 | - | - | 未执行 |", text)
-        self.assertIn("| `U-THREE` |  |  | 执行错误 | 无法判定 | - | - | 执行错误 |", text)
-        self.assertNotIn("~~`U-THREE`~~", text)
+        assert ("| 机器 Trial | 3 | 1 | 1 | 1 | 0 | 0 | 3 |") in (text)
+        assert ("| `U-ONE` |  |  | 已完成 | 无法判定 | - | - | 已完成 |") in (text)
+        assert ("| ~~`U-TWO`~~ |  |  | 已跳过 | 无法判定 | - | - | 未执行 |") in (text)
+        assert ("| `U-THREE` |  |  | 执行错误 | 无法判定 | - | - | 执行错误 |") in (text)
+        assert ("~~`U-THREE`~~") not in (text)
 
     def test_lifecycle_records_and_seals_observations(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -986,15 +342,15 @@ class RunRecordTests(unittest.TestCase):
             init = subprocess.run(
                 [
                     sys.executable, str(repository / "runtime/adapters/dsh-container/run_record.py"),
-                    "--repo", str(repository), "init", "--source", f"experiment:{EXPERIMENT_ID}",
+                    "--repo", str(repository), "init", "--source", "business:security-operations-expert",
                     "--case", "U-INS-001", "--kind", "research", "--model", "deepseek-official",
                 ],
                 cwd=repository, text=True, capture_output=True, check=False, timeout=180,
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
-            self.assertEqual(init.returncode, 0, init.stderr)
+            assert (init.returncode) == (0), init.stderr
             run_id = init.stdout.strip()
-            run_dir = repository / f"evolution/experiments/{EXPERIMENT_ID}/runs/{run_id}"
+            run_dir = repository / f"evolution/runs/{run_id}"
             evidence = run_dir / "evidence/U-INS-001/checks.json"
             evidence.parent.mkdir(parents=True)
             evidence.write_text('{"loaded":true}\n', encoding="utf-8")
@@ -1021,59 +377,54 @@ class RunRecordTests(unittest.TestCase):
             )
             base = [sys.executable, str(repository / "runtime/adapters/dsh-container/run_record.py"), "--repo", str(repository)]
             record = subprocess.run(base + ["record", "--run", run_id, str(trial)], cwd=repository, text=True, capture_output=True, check=False, timeout=180)
-            self.assertEqual(record.returncode, 0, record.stderr)
+            assert (record.returncode) == (0), record.stderr
             finalize = subprocess.run(base + ["finalize", "--run", run_id, "--status", "completed"], cwd=repository, text=True, capture_output=True, check=False, timeout=180)
-            self.assertEqual(finalize.returncode, 0, finalize.stderr)
+            assert (finalize.returncode) == (0), finalize.stderr
             sealed = subprocess.run(base + ["record", "--run", run_id, str(trial)], cwd=repository, text=True, capture_output=True, check=False, timeout=180)
-            self.assertNotEqual(sealed.returncode, 0)
+            assert (sealed.returncode) != (0)
             summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-            self.assertEqual(summary["execution_status_counts"]["completed"], 1)
-            self.assertEqual(summary["machine_trial_verdict_counts"]["passed"], 1)
-            self.assertEqual(summary["machine_overall_verdict"], "passed")
-            self.assertEqual(summary["review_status"], "not_requested")
-            self.assertEqual(summary["effective_verdict"], "passed")
-            self.assertIn('baseline_ref: "none:first-experiment"', (run_dir / "run.yaml").read_text(encoding="utf-8"))
+            assert (summary["execution_status_counts"]["completed"]) == (1)
+            assert (summary["machine_trial_verdict_counts"]["passed"]) == (1)
+            assert (summary["machine_overall_verdict"]) == ("passed")
+            assert (summary["review_status"]) == ("not_requested")
+            assert (summary["effective_verdict"]) == ("passed")
+            assert ('baseline_ref: "none:first-business-run"') in ((run_dir / "run.yaml").read_text(encoding="utf-8"))
             inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
-            self.assertIn("git_version", inputs)
-            self.assertEqual(
-                [case["case_id"] for case in inputs["evaluation_cases"]],
-                ["U-INS-001"],
-            )
-            self.assertIn(
-                'evaluation_ref: "agents/security-operations-expert/evaluation.md"',
-                (run_dir / "run.yaml").read_text(encoding="utf-8"),
-            )
+            assert ("git_version") in (inputs)
+            assert ([case["case_id"] for case in inputs["evaluation_cases"]]) == (["U-INS-001"])
+            assert ('evaluation_ref: "agents/security-operations-expert/evaluation.md"') in ((run_dir / "run.yaml").read_text(encoding="utf-8"))
+            assert inputs["evaluation_path"] == str(repository / "business-agents/agents/security-operations-expert/evaluation.md")
             indexed = subprocess.run(base + ["index", "--agent", AGENT_ID], cwd=repository,
                                      text=True, capture_output=True, check=False, timeout=180)
-            self.assertEqual(indexed.returncode, 0, indexed.stderr)
-            self.assertIn(run_id, [item["run_id"] for experiment in json.loads(indexed.stdout)["experiments"]
+            assert (indexed.returncode) == (0), indexed.stderr
+            assert (run_id) in ([item["run_id"] for experiment in json.loads(indexed.stdout)["experiments"]
                                    for item in experiment["runs"]])
             shown = subprocess.run(base + ["show", "--run", run_id, "--case", "U-INS-001"],
                                    cwd=repository, text=True, capture_output=True, check=False, timeout=180)
-            self.assertEqual(shown.returncode, 0, shown.stderr)
+            assert (shown.returncode) == (0), shown.stderr
             view = json.loads(shown.stdout)
-            self.assertEqual(view["cases"][0]["frozen"]["case_id"], "U-INS-001")
-            self.assertEqual(view["cases"][0]["trials"][0]["verdict"], "passed")
-            self.assertEqual(view["cases"][0]["output"], ["请补充证据"])
-            self.assertEqual(view["cases"][0]["actual_routes"][0]["model"], "test-model")
-            self.assertTrue(view["cases"][0]["evidence"][0]["present"])
-            self.assertTrue(view["cases"][0]["raw_evidence"]["response.json"]["present"])
+            assert (view["cases"][0]["frozen"]["case_id"]) == ("U-INS-001")
+            assert (view["cases"][0]["trials"][0]["verdict"]) == ("passed")
+            assert (view["cases"][0]["output"]) == (["请补充证据"])
+            assert (view["cases"][0]["actual_routes"][0]["model"]) == ("test-model")
+            assert (view["cases"][0]["evidence"][0]["present"])
+            assert (view["cases"][0]["raw_evidence"]["response.json"]["present"])
             compared = subprocess.run(base + ["compare", "--left", run_id, "--right", run_id],
                                       cwd=repository, text=True, capture_output=True, check=False, timeout=180)
-            self.assertEqual(compared.returncode, 0, compared.stderr)
-            self.assertTrue(json.loads(compared.stdout)["comparable"])
+            assert (compared.returncode) == (0), compared.stderr
+            assert (json.loads(compared.stdout)["comparable"])
             old_report = (run_dir / "report.md").read_bytes()
-            invalid = subprocess.run(base + ["init", "--source", f"experiment:{EXPERIMENT_ID}",
+            invalid = subprocess.run(base + ["init", "--source", "business:security-operations-expert",
                                              "--case", "U-INS-001", "--compare-to", "run-invalid"],
                                      cwd=repository, text=True, capture_output=True, check=False, timeout=180)
-            self.assertNotEqual(invalid.returncode, 0)
-            next_run = subprocess.run(base + ["init", "--source", f"experiment:{EXPERIMENT_ID}",
+            assert (invalid.returncode) != (0)
+            next_run = subprocess.run(base + ["init", "--source", "business:security-operations-expert",
                                               "--case", "U-INS-001", "--model", "local-qwen",
                                               "--compare-to", run_id], cwd=repository, text=True,
                                       capture_output=True, check=False, timeout=180)
-            self.assertEqual(next_run.returncode, 0, next_run.stderr)
+            assert (next_run.returncode) == (0), next_run.stderr
             next_id = next_run.stdout.strip()
-            next_dir = repository / f"evolution/experiments/{EXPERIMENT_ID}/runs/{next_id}"
+            next_dir = repository / f"evolution/runs/{next_id}"
             next_evidence = next_dir / "evidence/U-INS-001"
             next_evidence.mkdir(parents=True)
             (next_evidence / "checks.json").write_text('{"loaded":true}\n', encoding="utf-8")
@@ -1083,23 +434,23 @@ class RunRecordTests(unittest.TestCase):
             next_record = subprocess.run(base + ["record", "--run", next_id, "-"],
                                          cwd=repository, text=True, capture_output=True, check=False,
                                          input=json.dumps(next_trial), timeout=180)
-            self.assertEqual(next_record.returncode, 0, next_record.stderr)
+            assert (next_record.returncode) == (0), next_record.stderr
             next_finalize = subprocess.run(base + ["finalize", "--run", next_id, "--status", "completed"],
                                            cwd=repository, text=True, capture_output=True,
                                            check=False, timeout=180)
-            self.assertEqual(next_finalize.returncode, 0, next_finalize.stderr)
+            assert (next_finalize.returncode) == (0), next_finalize.stderr
             report = (next_dir / "report.md").read_text(encoding="utf-8")
-            self.assertIn("## 与之前版本的对比", report)
-            self.assertIn("model: 不同", report)
-            self.assertIn("U-INS-001", report)
-            self.assertEqual((run_dir / "report.md").read_bytes(), old_report)
+            assert ("## 与之前版本的对比") in (report)
+            assert ("model: 不同") in (report)
+            assert ("U-INS-001") in (report)
+            assert ((run_dir / "report.md").read_bytes()) == (old_report)
             newer = subprocess.run(base + ["compare", "--left", run_id, "--right", next_id],
                                    cwd=repository, text=True, capture_output=True,
                                    check=False, timeout=180)
-            self.assertEqual(newer.returncode, 0, newer.stderr)
-            self.assertTrue(json.loads(newer.stdout)["comparable"])
-            self.assertFalse(json.loads(newer.stdout)["causal_comparable"])
-            self.assertIn("model: 不同", json.loads(newer.stdout)["limits"])
+            assert (newer.returncode) == (0), newer.stderr
+            assert (json.loads(newer.stdout)["comparable"])
+            assert not (json.loads(newer.stdout)["causal_comparable"])
+            assert ("model: 不同") in (json.loads(newer.stdout)["limits"])
 
     def test_unselected_input_is_rejected(self) -> None:
         spec = importlib.util.spec_from_file_location("run_record_contract", RUN_RECORD)
@@ -1114,7 +465,7 @@ class RunRecordTests(unittest.TestCase):
             "observation": "不应写入",
             "evidence_ref": "evidence/checks.json",
         }
-        with self.assertRaisesRegex(ValueError, "selected"):
+        with pytest.raises(ValueError, match="selected"):
             module.validate_trial_row(row["run_id"], row, {"U-INS-001"})
 
     def test_open_run_requires_full_case_snapshot(self) -> None:
@@ -1122,12 +473,17 @@ class RunRecordTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as temp:
-            run_dir = Path(temp)
+            root = Path(temp)
+            create_business_agent(root)
+            run_id = "run-" + str(uuid.uuid4())
+            run_dir = root / "evolution/runs" / run_id
+            run_dir.mkdir(parents=True)
+            module.write_flat_yaml(run_dir / "run.yaml", {"run_id": run_id, "status": "running", "agent_id": "example-agent", "source_id": "business:example-agent"})
             (run_dir / "inputs.lock.json").write_text(
-                json.dumps({"evaluation_selection": {"case_ids": ["T-LEGACY"]}}),
+                json.dumps({"source_id": "business:example-agent", "evaluation_selection": {"case_ids": ["U-EXAMPLE-001"]}}),
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "Case 锁定"):
+            with pytest.raises(ValueError, match="Case 锁定"):
                 module.selected_input_ids(run_dir)
 
     def test_execution_error_requires_inconclusive_verdict_and_reason(self) -> None:
@@ -1143,10 +499,10 @@ class RunRecordTests(unittest.TestCase):
             "observation": "legacy row",
             "evidence_ref": "evidence/checks.json",
         }
-        with self.assertRaisesRegex(ValueError, "inconclusive"):
+        with pytest.raises(ValueError, match="inconclusive"):
             module.validate_trial_row(base["run_id"], base)
         base["verdict"] = "inconclusive"
-        with self.assertRaisesRegex(ValueError, "failure_reason"):
+        with pytest.raises(ValueError, match="failure_reason"):
             module.validate_trial_row(base["run_id"], base)
 
     def test_completed_run_requires_every_selected_case(self) -> None:
@@ -1155,37 +511,32 @@ class RunRecordTests(unittest.TestCase):
             script = repository / "runtime/adapters/dsh-container/run_record.py"
             initialized = subprocess.run(
                 [sys.executable, str(script), "--repo", str(repository), "init",
-                 "--source", f"experiment:{EXPERIMENT_ID}", "--case", "U-INS-001"],
+                 "--source", "business:security-operations-expert", "--case", "U-INS-001"],
                 cwd=repository, text=True, capture_output=True, check=False, timeout=180,
             )
-            self.assertEqual(initialized.returncode, 0, initialized.stderr)
+            assert (initialized.returncode) == (0), initialized.stderr
             finalized = subprocess.run(
                 [sys.executable, str(script), "--repo", str(repository), "finalize",
                  "--run", initialized.stdout.strip(), "--status", "completed"],
                 cwd=repository, text=True, capture_output=True, check=False, timeout=180,
             )
-        self.assertNotEqual(finalized.returncode, 0)
-        self.assertIn("every selected Case", finalized.stderr)
+        assert (finalized.returncode) != (0)
+        assert ("every selected Case") in (finalized.stderr)
 
 
-@unittest.skip("历史 Experiment/Candidate DSH 评测路径已停用；当前 business 评测入口由运行时合同测试覆盖")
-class DshEvalTests(unittest.TestCase):
-    def test_concurrent_stop_keeps_ordered_completed_subset_and_checks_cause(self) -> None:
+class TestDshEval:
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_concurrent_stop_keeps_ordered_completed_subset_and_checks_cause(self, case_index_1) -> None:
         module = runpy.run_path(str(DSH_EVAL))
-        cases = [{"case_id": f"U-CASE-{index:03}"} for index in range(1, 5)]
-        rows = [{"case_id": item["case_id"], "execution_status": "error" if index == 0 else "completed",
-                 "verdict": "inconclusive" if index == 0 else "passed", "observation": "实际完成记录",
-                 "evidence_ref": "evidence/" + item["case_id"],
-                 **({"failure_reason": "identity-drift"} if index == 0 else {})}
-                for index, item in enumerate([cases[0], cases[2]])]
-        value = {"rows": rows, "stop_reason": "identity-drift"}
-        normalized, stop_reason = module["normalize_runtime_rows"](value, cases, "api")
-        self.assertEqual(list(normalized), ["U-CASE-001", "U-CASE-003"])
-        self.assertEqual(stop_reason, "identity-drift")
-        for invalid in ({**value, "rows": list(reversed(rows))}, {"rows": rows},
-                        {**value, "rows": [rows[1]]}):
-            with self.subTest(invalid=invalid), self.assertRaises(module["EvaluationError"]):
-                module["normalize_runtime_rows"](invalid, cases, "api")
+        cases = [{'case_id': f'U-CASE-{index:03}'} for index in range(1, 5)]
+        rows = [{'case_id': item['case_id'], 'execution_status': 'error' if index == 0 else 'completed', 'verdict': 'inconclusive' if index == 0 else 'passed', 'observation': '实际完成记录', 'evidence_ref': 'evidence/' + item['case_id'], **({'failure_reason': 'identity-drift'} if index == 0 else {})} for (index, item) in enumerate([cases[0], cases[2]])]
+        value = {'rows': rows, 'stop_reason': 'identity-drift'}
+        (normalized, stop_reason) = module['normalize_runtime_rows'](value, cases, 'api')
+        assert list(normalized) == ['U-CASE-001', 'U-CASE-003']
+        assert stop_reason == 'identity-drift'
+        invalid = tuple(({**value, 'rows': list(reversed(rows))}, {'rows': rows}, {**value, 'rows': [rows[1]]}))[case_index_1]
+        with pytest.raises(module['EvaluationError']):
+            module['normalize_runtime_rows'](invalid, cases, 'api')
 
     def test_markdown_export_prefers_verified_target_tool_artifact_and_rejects_bad_digest(self) -> None:
         module = runpy.run_path(str(DSH_EVAL))
@@ -1208,15 +559,15 @@ class DshEvalTests(unittest.TestCase):
             tools.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             module["export_response_artifacts"](run, [{"case_id": "U-CASE-001"}], {"U-CASE-001": {"execution_status": "completed"}}, "inspection-report.md")
             artifact = json.loads((run / "artifacts/index.json").read_text())["artifacts"][0]
-            self.assertEqual((run / artifact["path"]).read_bytes(), report.encode())
-            self.assertEqual(artifact["origin"], "tool-result")
-            self.assertEqual(artifact["source_call_id"], "actual-call")
-            self.assertEqual(artifact["source_kind"], "basic_mock")
-            self.assertEqual(artifact["source_sha256"], hashlib.sha256(tools.read_bytes()).hexdigest())
+            assert ((run / artifact["path"]).read_bytes()) == (report.encode())
+            assert (artifact["origin"]) == ("tool-result")
+            assert (artifact["source_call_id"]) == ("actual-call")
+            assert (artifact["source_kind"]) == ("basic_mock")
+            assert (artifact["source_sha256"]) == (hashlib.sha256(tools.read_bytes()).hexdigest())
             receipt["report_sha256"] = "0" * 64
             rows[-1]["event"]["data"]["message"]["content"][0]["text"] = json.dumps(receipt)
             tools.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-            with self.assertRaisesRegex(module["EvaluationError"], "tool-artifact-digest-mismatch"):
+            with pytest.raises(module["EvaluationError"], match="tool-artifact-digest-mismatch"):
                 module["exported_tool_markdown"](run, "U-CASE-001")
 
     REQUIRED_RUNTIME_ENV = (
@@ -1251,83 +602,65 @@ class DshEvalTests(unittest.TestCase):
                 resolve=lambda *_args, **_kwargs: roots,
             )}):
                 result = module._locked_harness(inputs)
-                self.assertEqual(result[0]["content"], "hello")
-                self.assertEqual(result[1]["content"], None)
-                self.assertTrue(result[1]["binary"])
+                assert (result[0]["content"]) == ("hello")
+                assert (result[1]["content"]) == (None)
+                assert (result[1]["binary"])
                 (roots["workspace"] / "model.wasm").write_bytes(b"changed")
-                with self.assertRaisesRegex(ValueError, "harness-lock-digest-mismatch"):
+                with pytest.raises(ValueError, match="harness-lock-digest-mismatch"):
                     module._locked_harness(inputs)
 
-    def test_locked_harness_uses_verified_sources_without_reinterpreting_legacy_runs(self) -> None:
-        spec = importlib.util.spec_from_file_location("scenario_analysis_build_test", SCENARIO_ANALYSIS)
+    @pytest.mark.parametrize('case_index_1', range(4))
+    def test_locked_harness_uses_verified_sources_without_reinterpreting_legacy_runs(self, case_index_1) -> None:
+        spec = importlib.util.spec_from_file_location('scenario_analysis_build_test', SCENARIO_ANALYSIS)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as temp:
-            experiment = Path(temp) / "experiment"
-            candidate = experiment / "candidate"
-            roots = {name: candidate / "dsh" / name for name in ("workspace", "presets", "managed")}
+            experiment = Path(temp) / 'experiment'
+            candidate = experiment / 'candidate'
+            roots = {name: candidate / 'dsh' / name for name in ('workspace', 'presets', 'managed')}
             for root in roots.values():
                 root.mkdir(parents=True)
-            files = {"plugin.ts": "export const business = 42\n", "plugin.mjs": "/* vendor */" * 5000,
-                     "handwritten.mjs": "export const handwritten = true\n"}
-            for path, content in files.items():
-                (roots["managed"] / path).write_text(content, encoding="utf-8")
+            files = {'plugin.ts': 'export const business = 42\n', 'plugin.mjs': '/* vendor */' * 5000, 'handwritten.mjs': 'export const handwritten = true\n'}
+            for (path, content) in files.items():
+                (roots['managed'] / path).write_text(content, encoding='utf-8')
             digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
-            source_path = "dsh/managed/plugin.ts"
-            sdk_path = "platform/plugin/src/workflows/runtime.ts"
-            sdk_content = "export const sdk = true\n"
-            build = {"esm_sha256": digest(files["plugin.mjs"]), "source_inputs_version": 1,
-                     "source_files": [{"path": source_path, "sha256": digest(files["plugin.ts"])}],
-                     "platform_sources": [{"path": sdk_path, "sha256": digest(sdk_content)}]}
-            review = {"schema_version": 1, "candidate_sha256": "frozen-candidate", "generated": [{
-                "path": "dsh/managed/plugin.mjs", "sha256": build["esm_sha256"], "build": build,
-            }], "sources": [
-                {"origin": "candidate", "path": source_path, "sha256": digest(files["plugin.ts"]), "content": files["plugin.ts"]},
-                {"origin": "platform", "path": sdk_path, "sha256": digest(sdk_content), "content": sdk_content},
-            ]}
-            inputs = {"source_id": "experiment:test", "candidate_sha256": "frozen-candidate", "harness_trees": {
-                name: {"files": [
-                    {"path": path, "size": len(content.encode()), "sha256": digest(content)}
-                    for path, content in files.items()
-                ] if name == "managed" else []}
-                for name in roots
-            }}
-            contract = {**roots, "experiment_root": experiment, "candidate_root": candidate / "dsh"}
-            with mock.patch.dict("sys.modules", {"source_contract": mock.Mock(resolve=lambda *_args, **_kwargs: contract)}):
+            source_path = 'dsh/managed/plugin.ts'
+            sdk_path = 'platform/plugin/src/workflows/runtime.ts'
+            sdk_content = 'export const sdk = true\n'
+            build = {'esm_sha256': digest(files['plugin.mjs']), 'source_inputs_version': 1, 'source_files': [{'path': source_path, 'sha256': digest(files['plugin.ts'])}], 'platform_sources': [{'path': sdk_path, 'sha256': digest(sdk_content)}]}
+            review = {'schema_version': 1, 'candidate_sha256': 'frozen-candidate', 'generated': [{'path': 'dsh/managed/plugin.mjs', 'sha256': build['esm_sha256'], 'build': build}], 'sources': [{'origin': 'candidate', 'path': source_path, 'sha256': digest(files['plugin.ts']), 'content': files['plugin.ts']}, {'origin': 'platform', 'path': sdk_path, 'sha256': digest(sdk_content), 'content': sdk_content}]}
+            inputs = {'source_id': 'experiment:test', 'candidate_sha256': 'frozen-candidate', 'harness_trees': {name: {'files': [{'path': path, 'size': len(content.encode()), 'sha256': digest(content)} for (path, content) in files.items()] if name == 'managed' else []} for name in roots}}
+            contract = {**roots, 'experiment_root': experiment, 'candidate_root': candidate / 'dsh'}
+            with mock.patch.dict('sys.modules', {'source_contract': mock.Mock(resolve=lambda *_args, **_kwargs: contract)}):
                 legacy = module._locked_harness(inputs)
-                self.assertEqual(legacy[1]["content"], files["plugin.mjs"])
-                self.assertNotIn("classification", legacy[1])
-                new_inputs = {**inputs, "harness_review": review}
+                assert legacy[1]['content'] == files['plugin.mjs']
+                assert 'classification' not in legacy[1]
+                new_inputs = {**inputs, 'harness_review': review}
                 current = module._locked_harness(new_inputs)
-                self.assertEqual(current[0]["content"], files["plugin.ts"])
-                self.assertEqual(current[1]["classification"], "generated")
-                self.assertIsNone(current[1]["content"])
-                self.assertEqual(current[1]["sha256"], build["esm_sha256"])
-                self.assertEqual(current[1]["build"], build)
-                self.assertEqual(current[2]["content"], files["handwritten.mjs"])
-                self.assertEqual(current[3]["content"], sdk_content)
-                self.assertEqual(len(current), 4)
-                fallback = module._locked_harness({**inputs, "harness_review": {
-                    "schema_version": 1, "generated": [], "sources": [],
-                }})
-                self.assertEqual(fallback[1]["content"], files["plugin.mjs"])
-                for mutation, expected in (("missing-sdk", "harness-review-source-incomplete"),
-                                           ("changed-source", "harness-review-source-mismatch"),
-                                           ("changed-candidate", "harness-review-candidate-mismatch"),
-                                           ("protected-source", "harness-review-protected-source")):
-                    changed = json.loads(json.dumps(review))
-                    if mutation == "missing-sdk":
-                        changed["sources"].pop()
-                    elif mutation == "changed-source":
-                        changed["sources"][0]["content"] = "changed"
-                    elif mutation == "protected-source":
-                        changed["sources"][0]["path"] = "dsh/managed/.env.json"
-                    else:
-                        changed["candidate_sha256"] = "changed"
-                    with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, expected):
-                        module._locked_harness({**inputs, "harness_review": changed})
-                (roots["managed"] / "plugin.mjs").write_text("changed", encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "harness-lock-digest-mismatch"):
+                assert current[0]['content'] == files['plugin.ts']
+                assert current[1]['classification'] == 'generated'
+                assert current[1]['content'] is None
+                assert current[1]['sha256'] == build['esm_sha256']
+                assert current[1]['build'] == build
+                assert current[2]['content'] == files['handwritten.mjs']
+                assert current[3]['content'] == sdk_content
+                assert len(current) == 4
+                fallback = module._locked_harness({**inputs, 'harness_review': {'schema_version': 1, 'generated': [], 'sources': []}})
+                assert fallback[1]['content'] == files['plugin.mjs']
+                (mutation, expected) = tuple((('missing-sdk', 'harness-review-source-incomplete'), ('changed-source', 'harness-review-source-mismatch'), ('changed-candidate', 'harness-review-candidate-mismatch'), ('protected-source', 'harness-review-protected-source')))[case_index_1]
+                changed = json.loads(json.dumps(review))
+                if mutation == 'missing-sdk':
+                    changed['sources'].pop()
+                elif mutation == 'changed-source':
+                    changed['sources'][0]['content'] = 'changed'
+                elif mutation == 'protected-source':
+                    changed['sources'][0]['path'] = 'dsh/managed/.env.json'
+                else:
+                    changed['candidate_sha256'] = 'changed'
+                with pytest.raises(ValueError, match=expected):
+                    module._locked_harness({**inputs, 'harness_review': changed})
+                (roots['managed'] / 'plugin.mjs').write_text('changed', encoding='utf-8')
+                with pytest.raises(ValueError, match='harness-lock-digest-mismatch'):
                     module._locked_harness(new_inputs)
 
     def test_readable_view_preserves_json_and_deduplicates_tool_content(self) -> None:
@@ -1385,17 +718,17 @@ class DshEvalTests(unittest.TestCase):
                 (run / "evidence/analysis/readable/manifest.json").read_text(encoding="utf-8")
             )
 
-        self.assertEqual(values[(1, 1)], plain)
-        self.assertEqual([values[(2, index)]["event"]["data"]["message"]["content"][0]["toolCallId"]
-                          for index in (1, 2)], ["call-a", "call-b"])
-        self.assertTrue(all(
+        assert (values[(1, 1)]) == (plain)
+        assert ([values[(2, index)]["event"]["data"]["message"]["content"][0]["toolCallId"]
+                          for index in (1, 2)]) == (["call-a", "call-b"])
+        assert (all(
             values[(2, index)]["event"]["data"]["message"]["content"][0]["content"]
             == {"$analysis_content_ref": digest} for index in (1, 2)
         ))
-        self.assertEqual(json.loads(restored), shared)
-        self.assertEqual(len(content_chunks), 1)
-        self.assertEqual(manifest["groups"][0]["content_refs"], 1)
-        self.assertTrue(all(item["bundle"] == "scene-01" for item in descriptors))
+        assert (json.loads(restored)) == (shared)
+        assert (len(content_chunks)) == (1)
+        assert (manifest["groups"][0]["content_refs"]) == (1)
+        assert (all(item["bundle"] == "scene-01" for item in descriptors))
 
     def test_finding_accepts_counterexample_and_empty_tool_evidence(self) -> None:
         spec = importlib.util.spec_from_file_location("scenario_analysis_finding_test", SCENARIO_ANALYSIS)
@@ -1423,8 +756,8 @@ class DshEvalTests(unittest.TestCase):
             parsed = module._parse_findings([finding], ["support", "counterexample"], run)
             (run / "evidence/counterexample/response.json").write_text("", encoding="utf-8")
 
-            self.assertEqual(parsed, [finding])
-            self.assertFalse(module._material_ref(
+            assert (parsed) == ([finding])
+            assert not (module._material_ref(
                 run, "evidence/counterexample/response.json",
             ))
 
@@ -1434,11 +767,11 @@ class DshEvalTests(unittest.TestCase):
         spec.loader.exec_module(module)
         expected = {"case_reviews": [], "findings": []}
 
-        self.assertEqual(module._parse_json_output(json.dumps(expected)), expected)
-        self.assertEqual(module._parse_json_output(
+        assert (module._parse_json_output(json.dumps(expected))) == (expected)
+        assert (module._parse_json_output(
             f"```json\n{json.dumps(expected)}\n```",
-        ), expected)
-        with self.assertRaises(json.JSONDecodeError):
+        )) == (expected)
+        with pytest.raises(json.JSONDecodeError):
             module._parse_json_output(f"结果如下：\n```json\n{json.dumps(expected)}\n```")
 
     def test_analysis_access_accepts_successful_empty_file_read(self) -> None:
@@ -1474,38 +807,36 @@ class DshEvalTests(unittest.TestCase):
 
         module._validate_evidence_access(raw, required)
         raw["tool_accesses"][1]["result"]["read"]["offset"] = 2
-        with self.assertRaisesRegex(ValueError, "analysis-tools-invalid"):
+        with pytest.raises(ValueError, match="analysis-tools-invalid"):
             module._validate_evidence_access(raw, required)
 
-    def test_analysis_access_keeps_recovered_parameter_errors_without_counting_failed_reads(self) -> None:
-        spec = importlib.util.spec_from_file_location("scenario_analysis_retry_test", SCENARIO_ANALYSIS)
+    @pytest.mark.parametrize('case_index_1', range(6))
+    def test_analysis_access_keeps_recovered_parameter_errors_without_counting_failed_reads(self, case_index_1) -> None:
+        spec = importlib.util.spec_from_file_location('scenario_analysis_retry_test', SCENARIO_ANALYSIS)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        path = "evidence/analysis/readable/scene-01/part-001.txt"
-        required = [{"bundle": "scene-01", "path": path, "total_lines": 2, "sha256": "0" * 64}]
-        failed = {"name": "read", "arguments": {"file_path": path, "offset": "1</tool_call>"},
-                  "result": {"is_error": True, "error_code": "INVALID_ARGS", "recovered_by": 1}}
-        success = {"name": "read", "arguments": {"file_path": f"/work/evaluation-run/{path}"},
-                   "result": {"is_error": False, "read": {
-                       "path": path, "offset": 1, "line_numbers": [1, 2], "total_lines": 2}}}
-        raw = {"tool_names": ["glob", "grep", "read"], "tool_accesses": [failed, success]}
+        path = 'evidence/analysis/readable/scene-01/part-001.txt'
+        required = [{'bundle': 'scene-01', 'path': path, 'total_lines': 2, 'sha256': '0' * 64}]
+        failed = {'name': 'read', 'arguments': {'file_path': path, 'offset': '1</tool_call>'}, 'result': {'is_error': True, 'error_code': 'INVALID_ARGS', 'recovered_by': 1}}
+        success = {'name': 'read', 'arguments': {'file_path': f'/work/evaluation-run/{path}'}, 'result': {'is_error': False, 'read': {'path': path, 'offset': 1, 'line_numbers': [1, 2], 'total_lines': 2}}}
+        raw = {'tool_names': ['glob', 'grep', 'read'], 'tool_accesses': [failed, success]}
         module._validate_evidence_access(raw, required)
-        for mutation in ("unrecovered", "different-file", "prior-success", "wrong-tool", "wrong-error", "partial"):
-            value = json.loads(json.dumps(raw))
-            if mutation == "unrecovered":
-                value["tool_accesses"].pop()
-            elif mutation == "different-file":
-                value["tool_accesses"][1]["arguments"]["file_path"] = "evidence/other.json"
-            elif mutation == "prior-success":
-                value["tool_accesses"][0]["result"]["recovered_by"] = 0
-            elif mutation == "wrong-tool":
-                value["tool_accesses"][0]["name"] = "grep"
-            elif mutation == "wrong-error":
-                value["tool_accesses"][0]["result"]["error_code"] = "FAILED"
-            else:
-                value["tool_accesses"][1]["result"]["read"]["line_numbers"] = [1]
-            with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, "analysis-"):
-                module._validate_evidence_access(value, required)
+        mutation = tuple(('unrecovered', 'different-file', 'prior-success', 'wrong-tool', 'wrong-error', 'partial'))[case_index_1]
+        value = json.loads(json.dumps(raw))
+        if mutation == 'unrecovered':
+            value['tool_accesses'].pop()
+        elif mutation == 'different-file':
+            value['tool_accesses'][1]['arguments']['file_path'] = 'evidence/other.json'
+        elif mutation == 'prior-success':
+            value['tool_accesses'][0]['result']['recovered_by'] = 0
+        elif mutation == 'wrong-tool':
+            value['tool_accesses'][0]['name'] = 'grep'
+        elif mutation == 'wrong-error':
+            value['tool_accesses'][0]['result']['error_code'] = 'FAILED'
+        else:
+            value['tool_accesses'][1]['result']['read']['line_numbers'] = [1]
+        with pytest.raises(ValueError, match='analysis-'):
+            module._validate_evidence_access(value, required)
 
     def runtime_fixture(self, root: Path, *, mode: str = "pass") -> tuple[Path, dict[str, str], Path]:
         repository = copy_repository(root)
@@ -1513,7 +844,7 @@ class DshEvalTests(unittest.TestCase):
         policy_file = root / "review-model-policy.json"
         policy_file.write_text(json.dumps({
             "agent_id": AGENT_ID,
-            "manifest_sha256": hashlib.sha256((repository / "agents" / AGENT_ID / "manifest.yaml").read_bytes()).hexdigest(),
+            "manifest_sha256": hashlib.sha256((repository / "business-agents/agents" / AGENT_ID / "harness.yaml").read_bytes()).hexdigest(),
             "business_model_revision": hashlib.sha256((repository / "config/business-model-default.json").read_bytes()).hexdigest(),
             "allowed": [{key: review_route[key] for key in ("provider", "model")}],
             "default": review_route, "credential_refs": [],
@@ -1528,7 +859,7 @@ class DshEvalTests(unittest.TestCase):
                 str(repository / "runtime/adapters/dsh-container/source_contract.py"),
                 "--repo", str(repository),
                 "--source",
-                "experiment:EXP-security-operations-expert-006",
+                "business:security-operations-expert",
             ],
             cwd=repository,
             text=True,
@@ -1788,7 +1119,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
     ) -> tuple[subprocess.CompletedProcess[str], dict]:
         command = [
             sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-            "--source", "experiment:EXP-security-operations-expert-006",
+            "--source", "business:security-operations-expert",
             "--executor", executor,
             "--timeout-seconds", "10",
         ]
@@ -1818,7 +1149,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
     def test_dry_run_has_no_runtime_side_effects(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository = copy_repository(Path(temp))
-            runs = repository / "evolution/experiments/EXP-security-operations-expert-006/runs"
+            runs = repository / "evolution/runs"
             before = set(runs.glob("run-*")) if runs.is_dir() else set()
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
             for name in self.REQUIRED_RUNTIME_ENV:
@@ -1826,50 +1157,49 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             completed = subprocess.run(
                 [
                     sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-                    "--source", "experiment:EXP-security-operations-expert-006",
+                    "--source", "business:security-operations-expert",
                     "--case", "U-INS-001", "--dry-run",
                 ],
                 cwd=repository, text=True, capture_output=True, check=False, timeout=180, env=env,
             )
             payload = json.loads(completed.stdout)
             after = set(runs.glob("run-*")) if runs.is_dir() else set()
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(payload["executor"], "api")
-        self.assertTrue(payload["runtime_required"])
+        assert (completed.returncode) == (0), completed.stderr
+        assert (payload["executor"]) == ("api")
+        assert (payload["runtime_required"])
         # 默认模型无需显式凭据；来源声明的可选凭据不构成运行必填项。
-        self.assertEqual(payload["preflight_scope"], "source-cases-and-model-policy")
-        self.assertEqual(payload["required_env_names"], [])
-        self.assertEqual(payload["missing_env_names"], [])
-        self.assertEqual(before, after)
+        assert (payload["preflight_scope"]) == ("source-cases-and-model-policy")
+        assert (payload["required_env_names"]) == ([])
+        assert (payload["missing_env_names"]) == ([])
+        assert (before) == (after)
 
     def test_explicit_export_copies_only_actual_final_response_before_sealing(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository, env, _ = self.runtime_fixture(Path(temp))
             completed, payload = self.run_eval(repository, env, "U-INS-001", export_response_markdown="inspection-report.md")
-            self.assertEqual(completed.returncode, 0, completed.stderr)
+            assert (completed.returncode) == (0), completed.stderr
             run = (repository / payload["summary"]).parent
             index = json.loads((run / "artifacts/index.json").read_text())
-            self.assertEqual(len(index["artifacts"]), 1)
+            assert (len(index["artifacts"])) == (1)
             artifact = index["artifacts"][0]
             output = (run / artifact["path"]).read_bytes()
             response = json.loads((run / artifact["source_evidence"]).read_text())
-            self.assertEqual(output, response["assistant_texts"][-1].encode("utf-8"))
-            self.assertEqual(artifact["sha256"], hashlib.sha256(output).hexdigest())
-            self.assertEqual(artifact["source_sha256"], hashlib.sha256((run / artifact["source_evidence"]).read_bytes()).hexdigest())
-            self.assertEqual(artifact["path"], "artifacts/U-INS-001/inspection-report.md")
-            (run / artifact["path"]).write_text("修改后的内容", encoding="utf-8")
-            checked, validation = run_json(repository / "runtime/research/validate_experiment.py", run.parents[1], cwd=repository)
-            self.assertNotEqual(checked.returncode, 0)
-            self.assertIn("RUN_ARTIFACT", error_codes(validation))
+            assert (output) == (response["assistant_texts"][-1].encode("utf-8"))
+            assert (artifact["sha256"]) == (hashlib.sha256(output).hexdigest())
+            assert (artifact["source_sha256"]) == (hashlib.sha256((run / artifact["source_evidence"]).read_bytes()).hexdigest())
+            assert (artifact["path"]) == ("artifacts/U-INS-001/inspection-report.md")
 
     def test_runtime_flow_seals_run_stops_instance_and_does_not_persist_auth_url(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             repository, env, command_log = self.runtime_fixture(root)
             expected_case_count = len(evaluation_case_ids(repository))
-            previous_run = "run-a739c37c-d72b-425f-9a65-ff064616c580"
-            previous_report = repository / f"evolution/experiments/EXP-security-operations-expert-008/runs/{previous_run}/report.md"
+            prior, prior_payload = self.run_eval(repository, env, "U-INS-001")
+            assert prior.returncode == 0, prior.stderr
+            previous_report = repository / prior_payload["report"]
+            previous_run = previous_report.parent.name
             old_report = previous_report.read_bytes()
+            command_log.unlink()
             completed, payload = self.run_eval(repository, env, "U-INS-001", compare_to=previous_run)
             run_dir = (repository / payload["summary"]).parent
             summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -1879,46 +1209,37 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             manifest = (run_dir / "run.yaml").read_text(encoding="utf-8")
             commands = [json.loads(line) for line in command_log.read_text(encoding="utf-8").splitlines()]
             persisted = b"\n".join(path.read_bytes() for path in run_dir.rglob("*") if path.is_file())
-            self.assertEqual(previous_report.read_bytes(), old_report)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(payload["executor"], "api")
-        self.assertEqual(payload["verdict"], "passed")
-        self.assertEqual(payload["review_status"], "not_requested")
-        self.assertEqual(
-            payload["cases"],
-            {"total": 1, "passed": 1, "failed": 0, "inconclusive": 0},
-        )
-        self.assertTrue(payload["instance_stopped"])
-        self.assertEqual(summary["machine_overall_verdict"], "passed")
-        self.assertEqual(summary["effective_verdict"], "passed")
-        self.assertEqual(summary["review_status"], "not_requested")
-        self.assertIn("# 测试评估报告", report)
-        self.assertIn("- Case 选择：`explicit`", report)
-        self.assertIn("`U-INS-001`", report)
-        self.assertIn("## Case 结果与证据复核", report)
-        self.assertIn("## 与之前版本的对比", report)
-        self.assertIn(f"[{previous_run}]", report)
-        self.assertIn(
-            "| Case | 输入 | 判定依据 | 执行状态 | 机器结论 | 复核结论 | 是否修正 | 判定说明 | 证据 |",
-            report,
-        )
-        self.assertIn("执行一次常规巡检。", report)
-        self.assertIn("通过", report)
-        self.assertIn("## 场景覆盖与归因", report)
-        self.assertIn("### 缺口与归因", report)
-        self.assertEqual(sum(len(scene["case_ids"]) for scene in analysis["scenes"]), expected_case_count)
-        self.assertEqual(sum(len(scene["selected_case_ids"]) for scene in analysis["scenes"]), 1)
-        self.assertEqual(analysis["review_status"], "not_requested")
-        self.assertEqual(
-            sum(scene["review_status"] == "not_evaluated" for scene in analysis["scenes"]),
-            len(analysis["scenes"]) - 1,
-        )
-        self.assertIn('executor": "api"', inputs)
-        self.assertIn(f'"compare_to_run_id": "{previous_run}"', inputs)
-        self.assertIn("report_sha256:", manifest)
-        self.assertEqual([command[0] for command in commands], ["up", "url", "down"])
-        self.assertNotIn("opaque-eval-auth-token", completed.stdout + completed.stderr)
-        self.assertNotIn(b"opaque-eval-auth-token", persisted)
+            assert (previous_report.read_bytes()) == (old_report)
+        assert (completed.returncode) == (0), completed.stderr
+        assert (payload["executor"]) == ("api")
+        assert (payload["verdict"]) == ("passed")
+        assert (payload["review_status"]) == ("not_requested")
+        assert (payload["cases"]) == ({"total": 1, "passed": 1, "failed": 0, "inconclusive": 0})
+        assert (payload["instance_stopped"])
+        assert (summary["machine_overall_verdict"]) == ("passed")
+        assert (summary["effective_verdict"]) == ("passed")
+        assert (summary["review_status"]) == ("not_requested")
+        assert ("# 测试评估报告") in (report)
+        assert ("- Case 选择：`explicit`") in (report)
+        assert ("`U-INS-001`") in (report)
+        assert ("## Case 结果与证据复核") in (report)
+        assert ("## 与之前版本的对比") in (report)
+        assert (f"[{previous_run}]") in (report)
+        assert ("| Case | 输入 | 判定依据 | 执行状态 | 机器结论 | 复核结论 | 是否修正 | 判定说明 | 证据 |") in (report)
+        assert ("核对固定材料 1。") in (report)
+        assert ("通过") in (report)
+        assert ("## 场景覆盖与归因") in (report)
+        assert ("### 缺口与归因") in (report)
+        assert (sum(len(scene["case_ids"]) for scene in analysis["scenes"])) == (expected_case_count)
+        assert (sum(len(scene["selected_case_ids"]) for scene in analysis["scenes"])) == (1)
+        assert (analysis["review_status"]) == ("not_requested")
+        assert (sum(scene["review_status"] == "not_evaluated" for scene in analysis["scenes"])) == (len(analysis["scenes"]) - 1)
+        assert ('executor": "api"') in (inputs)
+        assert (f'"compare_to_run_id": "{previous_run}"') in (inputs)
+        assert ("report_sha256:") in (manifest)
+        assert ([command[0] for command in commands]) == (["up", "url", "down"])
+        assert ("opaque-eval-auth-token") not in (completed.stdout + completed.stderr)
+        assert (b"opaque-eval-auth-token") not in (persisted)
 
     def test_case_failure_continues_and_returns_one(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1940,21 +1261,15 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             analysis = json.loads((run_dir / "analysis.json").read_text(encoding="utf-8"))
             report = (run_dir / "report.md").read_text(encoding="utf-8")
             commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
-        self.assertEqual(completed.returncode, 1, completed.stderr)
-        self.assertEqual(payload["executor"], "api")
-        self.assertEqual(payload["verdict"], "failed")
-        self.assertEqual(
-            payload["cases"],
-            {"total": 2, "passed": 1, "failed": 1, "inconclusive": 0},
-        )
-        self.assertEqual(
-            [row["input_id"] for row in results],
-            ["U-INS-001", "U-INS-002"],
-        )
-        self.assertEqual(commands, ["up", "url", "down"])
-        self.assertEqual(analysis["review_status"], "not_requested")
-        self.assertFalse(any(scene["findings"] for scene in analysis["scenes"]))
-        self.assertIn("未形成结构化缺口与根因假设；这不表示不存在缺口。", report)
+        assert (completed.returncode) == (1), completed.stderr
+        assert (payload["executor"]) == ("api")
+        assert (payload["verdict"]) == ("failed")
+        assert (payload["cases"]) == ({"total": 2, "passed": 1, "failed": 1, "inconclusive": 0})
+        assert ([row["input_id"] for row in results]) == (["U-INS-001", "U-INS-002"])
+        assert (commands) == (["up", "url", "down"])
+        assert (analysis["review_status"]) == ("not_requested")
+        assert not (any(scene["findings"] for scene in analysis["scenes"]))
+        assert ("未形成结构化缺口与根因假设；这不表示不存在缺口。") in (report)
 
     def test_browser_smoke_completes_without_business_verdict_or_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1963,13 +1278,13 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             run_dir = (repository / payload["summary"]).parent
             result = json.loads((run_dir / "results.jsonl").read_text(encoding="utf-8"))
             commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(payload["executor"], "browser")
-        self.assertEqual(payload["verdict"], "inconclusive")
-        self.assertEqual(payload["review_status"], "not_requested")
-        self.assertEqual(result["execution_status"], "completed")
-        self.assertEqual(result["verdict"], "inconclusive")
-        self.assertEqual(commands, ["up", "url", "down"])
+        assert (completed.returncode) == (0), completed.stderr
+        assert (payload["executor"]) == ("browser")
+        assert (payload["verdict"]) == ("inconclusive")
+        assert (payload["review_status"]) == ("not_requested")
+        assert (result["execution_status"]) == ("completed")
+        assert (result["verdict"]) == ("inconclusive")
+        assert (commands) == (["up", "url", "down"])
 
     def test_browser_refuses_business_review_and_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1980,40 +1295,32 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             judged, payload = self.run_eval(repository, env, "U-INS-001", executor="browser")
             result = json.loads((repository / payload["summary"]).parent.joinpath("results.jsonl")
                                 .read_text(encoding="utf-8"))
-        self.assertEqual(reviewed.returncode, 2, reviewed.stderr)
-        self.assertEqual(judged.returncode, 2, judged.stderr)
-        self.assertEqual(result["execution_status"], "error")
-        self.assertEqual(payload["verdict"], "inconclusive")
+        assert (reviewed.returncode) == (2), reviewed.stderr
+        assert (judged.returncode) == (2), judged.stderr
+        assert (result["execution_status"]) == ("error")
+        assert (payload["verdict"]) == ("inconclusive")
 
-    def test_invalid_full_review_preserves_evidence_and_fails_closed(self) -> None:
-        for analysis_mode in ("invalid", "failed-read", "partial-read"):
-            with self.subTest(analysis_mode=analysis_mode), tempfile.TemporaryDirectory() as temp:
-                repository, env, command_log = self.runtime_fixture(
-                    Path(temp), mode="case-failure",
-                )
-                env["TEST_ANALYSIS_MODE"] = analysis_mode
-                completed, payload = self.run_eval(repository, env, mode="full")
-                run_dir = (repository / payload["summary"]).parent
-                analysis = json.loads((run_dir / "analysis.json").read_text(encoding="utf-8"))
-                summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-                manifest = (run_dir / "run.yaml").read_text(encoding="utf-8")
-                commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
-                self.assertEqual(completed.returncode, 2, completed.stderr)
-                self.assertEqual(payload["verdict"], "inconclusive")
-                self.assertEqual(payload["review_status"], "failed")
-                self.assertEqual(analysis["review_status"], "failed")
-                self.assertTrue(all(
-                    scene["review_status"] == "failed" and scene["diagnostic"]
-                    for scene in analysis["scenes"] if scene["selected_case_ids"]
-                ))
-                self.assertEqual(
-                    {scene["diagnostic"]["stage"] for scene in analysis["scenes"]
-                     if scene["selected_case_ids"]},
-                    {"evidence-access"},
-                )
-                self.assertEqual(summary["effective_verdict"], "inconclusive")
-                self.assertIn('status: "failed"', manifest)
-                self.assertEqual(commands, ["up", "url", "up", "url", "down", "down"])
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_invalid_full_review_preserves_evidence_and_fails_closed(self, case_index_1) -> None:
+        analysis_mode = tuple(('invalid', 'failed-read', 'partial-read'))[case_index_1]
+        with tempfile.TemporaryDirectory() as temp:
+            (repository, env, command_log) = self.runtime_fixture(Path(temp), mode='case-failure')
+            env['TEST_ANALYSIS_MODE'] = analysis_mode
+            (completed, payload) = self.run_eval(repository, env, mode='full')
+            run_dir = (repository / payload['summary']).parent
+            analysis = json.loads((run_dir / 'analysis.json').read_text(encoding='utf-8'))
+            summary = json.loads((run_dir / 'summary.json').read_text(encoding='utf-8'))
+            manifest = (run_dir / 'run.yaml').read_text(encoding='utf-8')
+            commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
+            assert completed.returncode == 2, completed.stderr
+            assert payload['verdict'] == 'inconclusive'
+            assert payload['review_status'] == 'failed'
+            assert analysis['review_status'] == 'failed'
+            assert all((scene['review_status'] == 'failed' and scene['diagnostic'] for scene in analysis['scenes'] if scene['selected_case_ids']))
+            assert {scene['diagnostic']['stage'] for scene in analysis['scenes'] if scene['selected_case_ids']} == {'evidence-access'}
+            assert summary['effective_verdict'] == 'inconclusive'
+            assert 'status: "failed"' in manifest
+            assert commands == ['up', 'url', 'up', 'url', 'down', 'down']
 
     def test_full_review_covers_every_case_and_can_correct_machine_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2027,42 +1334,33 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             report = (run_dir / "report.md").read_text(encoding="utf-8")
             selected_scenes = [scene for scene in analysis["scenes"] if scene["selected_case_ids"]]
             commands = [json.loads(line) for line in command_log.read_text().splitlines()]
-        self.assertEqual(completed.returncode, 1, completed.stderr)
-        self.assertEqual(payload["review_status"], "completed")
-        self.assertEqual(payload["cases"], {
+        assert (completed.returncode) == (1), completed.stderr
+        assert (payload["review_status"]) == ("completed")
+        assert (payload["cases"]) == ({
             "total": expected_case_count, "passed": expected_case_count, "failed": 0, "inconclusive": 0,
         })
-        self.assertEqual(payload["reviewed_cases"], {
+        assert (payload["reviewed_cases"]) == ({
             "total": expected_case_count, "passed": expected_case_count - 1, "failed": 1, "inconclusive": 0,
         })
-        self.assertEqual(summary["machine_overall_verdict"], "passed")
-        self.assertEqual(summary["reviewed_overall_verdict"], "failed")
-        self.assertEqual(summary["effective_verdict"], "failed")
-        self.assertEqual(analysis["reviewed_case_count"], expected_case_count)
-        self.assertTrue(all(scene["review_status"] == "completed" for scene in selected_scenes))
-        self.assertEqual(
-            len({scene["analysis_session"]["session_id"] for scene in selected_scenes}),
-            len(selected_scenes),
-        )
-        self.assertTrue(all(not scene["findings"] for scene in selected_scenes))
-        self.assertTrue(analysis["source_diagnosis"]["findings"])
-        self.assertEqual(analysis["source_diagnosis"]["status"], "completed")
-        self.assertEqual(summary["schema_version"], "4.0")
-        self.assertNotIn("### 证据复核", report)
-        self.assertIn("## Case 结果与证据复核", report)
-        self.assertIn("原始机器观察保留在 [`results.jsonl`](results.jsonl)", report)
-        self.assertEqual(report.count("| `U-INS-001` |"), 1)
-        self.assertIn("### 缺口与归因", report)
-        self.assertIn("机器结论未表达场景证据中的能力边界", report)
-        self.assertIn("| 是 |", report)
-        self.assertEqual(
-            [command[0] for command in commands],
-            ["up", "url", "up", "url", "down", "down"],
-        )
-        self.assertEqual(
-            commands[2][commands[2].index("--analysis-workspace") + 1],
-            str(run_dir.resolve()),
-        )
+        assert (summary["machine_overall_verdict"]) == ("passed")
+        assert (summary["reviewed_overall_verdict"]) == ("failed")
+        assert (summary["effective_verdict"]) == ("failed")
+        assert (analysis["reviewed_case_count"]) == (expected_case_count)
+        assert (all(scene["review_status"] == "completed" for scene in selected_scenes))
+        assert (len({scene["analysis_session"]["session_id"] for scene in selected_scenes})) == (len(selected_scenes))
+        assert (all(not scene["findings"] for scene in selected_scenes))
+        assert (analysis["source_diagnosis"]["findings"])
+        assert (analysis["source_diagnosis"]["status"]) == ("completed")
+        assert (summary["schema_version"]) == ("4.0")
+        assert ("### 证据复核") not in (report)
+        assert ("## Case 结果与证据复核") in (report)
+        assert ("原始机器观察保留在 [`results.jsonl`](results.jsonl)") in (report)
+        assert (report.count("| `U-INS-001` |")) == (1)
+        assert ("### 缺口与归因") in (report)
+        assert ("机器结论未表达场景证据中的能力边界") in (report)
+        assert ("| 是 |") in (report)
+        assert ([command[0] for command in commands]) == (["up", "url", "up", "url", "down", "down"])
+        assert (commands[2][commands[2].index("--analysis-workspace") + 1]) == (str(run_dir.resolve()))
 
     def test_explicit_case_can_request_ai_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2072,12 +1370,12 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
             analysis = json.loads((run_dir / "analysis.json").read_text(encoding="utf-8"))
             commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(inputs["selection_mode"], "explicit")
-        self.assertEqual(inputs["review_mode"], "ai")
-        self.assertEqual(analysis["review_status"], "completed")
-        self.assertEqual(analysis["reviewed_case_count"], 1)
-        self.assertEqual(commands, ["up", "url", "up", "url", "down", "down"])
+        assert (completed.returncode) == (0), completed.stderr
+        assert (inputs["selection_mode"]) == ("explicit")
+        assert (inputs["review_mode"]) == ("ai")
+        assert (analysis["review_status"]) == ("completed")
+        assert (analysis["reviewed_case_count"]) == (1)
+        assert (commands) == (["up", "url", "up", "url", "down", "down"])
 
     def test_independent_review_does_not_require_target_model_request(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2087,11 +1385,11 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             inputs = json.loads((run_dir / "inputs.lock.json").read_text())
             analysis = json.loads((run_dir / "analysis.json").read_text())
             trace = [json.loads(line) for line in (run_dir / "evidence/U-INS-001/trace.jsonl").read_text().splitlines()]
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertFalse(any(row["event"]["type"] == "request/header" for row in trace))
-        self.assertEqual(analysis["review_status"], "completed")
+        assert (completed.returncode) == (0), completed.stderr
+        assert not (any(row["event"]["type"] == "request/header" for row in trace))
+        assert (analysis["review_status"]) == ("completed")
         session = next(scene["analysis_session"] for scene in analysis["scenes"] if scene["selected_case_ids"])
-        self.assertEqual(session["route"], inputs["review_contract"]["model_route"])
+        assert (session["route"]) == (inputs["review_contract"]["model_route"])
 
     def test_incomplete_source_diagnosis_preserves_completed_effect_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2100,13 +1398,13 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             completed, payload = self.run_eval(repository, env, "U-INS-001", review="ai")
             run_dir = (repository / payload["summary"]).parent
             summary = json.loads((run_dir / "summary.json").read_text())
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(summary["schema_version"], "4.0")
-        self.assertEqual(summary["review_status"], "completed")
-        self.assertEqual(summary["effective_verdict"], "passed")
-        self.assertEqual(summary["source_diagnosis"]["status"], "incomplete")
-        self.assertEqual(summary["source_diagnosis"]["conclusion"], "inconclusive")
-        self.assertLess(summary["source_diagnosis"]["read_parts"], summary["source_diagnosis"]["required_parts"])
+        assert (completed.returncode) == (0), completed.stderr
+        assert (summary["schema_version"]) == ("4.0")
+        assert (summary["review_status"]) == ("completed")
+        assert (summary["effective_verdict"]) == ("passed")
+        assert (summary["source_diagnosis"]["status"]) == ("incomplete")
+        assert (summary["source_diagnosis"]["conclusion"]) == ("inconclusive")
+        assert (summary["source_diagnosis"]["read_parts"]) < (summary["source_diagnosis"]["required_parts"])
 
     def test_review_recovered_read_is_preserved_in_evidence_and_report(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2118,14 +1416,14 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             scene = next(item for item in analysis["scenes"] if item["selected_case_ids"])
             access = json.loads((run_dir / scene["analysis_session"]["evidence_ref"]).read_text())["tool_accesses"]
             report = (run_dir / "report.md").read_text()
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(analysis["review_status"], "completed")
-        self.assertTrue(access[0]["result"]["is_error"])
-        self.assertEqual(access[0]["result"]["recovered_by"], 1)
-        self.assertNotIn("read", access[0]["result"])
-        self.assertIn("已恢复 1 次只读参数错误", report)
-        self.assertIn("[阅读核对记录]", report)
-        self.assertIn(scene["analysis_session"]["evidence_ref"], report)
+        assert (completed.returncode) == (0), completed.stderr
+        assert (analysis["review_status"]) == ("completed")
+        assert (access[0]["result"]["is_error"])
+        assert (access[0]["result"]["recovered_by"]) == (1)
+        assert ("read") not in (access[0]["result"])
+        assert ("已恢复 1 次只读参数错误") in (report)
+        assert ("[阅读核对记录]") in (report)
+        assert (scene["analysis_session"]["evidence_ref"]) in (report)
 
     def test_full_review_repairs_invalid_output_in_same_session(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2144,11 +1442,11 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
                 for path in attempts
             ]
 
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(analysis["review_status"], "completed")
-        self.assertEqual(analysis["reviewed_case_count"], expected_case_count)
-        self.assertEqual(len(attempts), sum(bool(scene["selected_case_ids"]) for scene in analysis["scenes"]))
-        self.assertTrue(all(first == repaired for first, repaired in sessions))
+        assert (completed.returncode) == (0), completed.stderr
+        assert (analysis["review_status"]) == ("completed")
+        assert (analysis["reviewed_case_count"]) == (expected_case_count)
+        assert (len(attempts)) == (sum(bool(scene["selected_case_ids"]) for scene in analysis["scenes"]))
+        assert (all(first == repaired for first, repaired in sessions))
 
     def test_manual_gap_is_rendered_without_starting_analysis_instance(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2156,13 +1454,13 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             script = repository / "runtime/adapters/dsh-container/run_record.py"
             base = [sys.executable, str(script), "--repo", str(repository)]
             init = subprocess.run(
-                base + ["init", "--source", "experiment:EXP-security-operations-expert-006",
+                base + ["init", "--source", "business:security-operations-expert",
                         "--case", "U-INS-001"], cwd=repository, env=env,
                 text=True, capture_output=True, check=False, timeout=180,
             )
-            self.assertEqual(init.returncode, 0, init.stderr)
+            assert (init.returncode) == (0), init.stderr
             run_id = init.stdout.strip()
-            run_dir = repository / f"evolution/experiments/EXP-security-operations-expert-006/runs/{run_id}"
+            run_dir = repository / f"evolution/runs/{run_id}"
             evidence = run_dir / "evidence/U-INS-001/response.json"
             evidence.parent.mkdir(parents=True)
             evidence.write_text(json.dumps({"assistant_text": "目标回复与预期不符"}), encoding="utf-8")
@@ -2174,7 +1472,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             record = subprocess.run(base + ["record", "--run", run_id, "-"],
                                     cwd=repository, env=env, input=json.dumps(row),
                                     text=True, capture_output=True, check=False, timeout=180)
-            self.assertEqual(record.returncode, 0, record.stderr)
+            assert (record.returncode) == (0), record.stderr
             gap = subprocess.run(
                 base + [
                     "gap", "--run", run_id, "--classification", "harness",
@@ -2183,24 +1481,24 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
                 ],
                 cwd=repository, env=env, text=True, capture_output=True, check=False, timeout=180,
             )
-            self.assertEqual(gap.returncode, 0, gap.stderr)
+            assert (gap.returncode) == (0), gap.stderr
             finalize = subprocess.run(base + ["finalize", "--run", run_id, "--status", "completed"],
                                       cwd=repository, env=env, text=True,
                                       capture_output=True, check=False, timeout=180)
-            self.assertEqual(finalize.returncode, 0, finalize.stderr)
+            assert (finalize.returncode) == (0), finalize.stderr
             analysis = json.loads((run_dir / "analysis.json").read_text(encoding="utf-8"))
             report = (run_dir / "report.md").read_text(encoding="utf-8")
-        self.assertFalse(command_log.exists())
-        self.assertEqual(analysis["review_status"], "not_requested")
-        self.assertIn("### 人工记录的研究缺口", report)
-        self.assertIn("巡检输出缺少证据字段", report)
-        self.assertIn("evidence/U-INS-001/response.json", report)
+        assert not (command_log.exists())
+        assert (analysis["review_status"]) == ("not_requested")
+        assert ("### 人工记录的研究缺口") in (report)
+        assert ("巡检输出缺少证据字段") in (report)
+        assert ("evidence/U-INS-001/response.json") in (report)
 
     def test_analysis_content_validation_rejects_tampered_counts(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository, env, _ = self.runtime_fixture(Path(temp), mode="case-failure")
             completed, payload = self.run_eval(repository, env, "U-INS-001")
-            self.assertEqual(completed.returncode, 1, completed.stderr)
+            assert (completed.returncode) == (1), completed.stderr
             run_dir = (repository / payload["summary"]).parent
             analysis_path = run_dir / "analysis.json"
             original_hash = hashlib.sha256(analysis_path.read_bytes()).hexdigest()
@@ -2213,12 +1511,13 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
                     original_hash, hashlib.sha256(analysis_path.read_bytes()).hexdigest()
                 ), encoding="utf-8",
             )
-            checked, verdict = run_json(
-                repository / "runtime/research/validate_experiment.py",
-                repository / "evolution/experiments/EXP-security-operations-expert-006", cwd=repository,
-            )
-        self.assertNotEqual(checked.returncode, 0)
-        self.assertIn("RUN_ANALYSIS", error_codes(verdict))
+            spec = importlib.util.spec_from_file_location("current_analysis_validation", SCENARIO_ANALYSIS)
+            analysis_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(analysis_module)
+            rows = [json.loads(line) for line in (run_dir / "results.jsonl").read_text().splitlines()]
+            inputs = json.loads((run_dir / "inputs.lock.json").read_text())
+            with pytest.raises(ValueError, match="场景事实或字段无效"):
+                analysis_module.validate_analysis(analysis, run_dir, rows, inputs)
 
     def test_fast_full_and_explicit_case_selection(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2227,7 +1526,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             expected_fast_case_ids = evaluation_case_ids(repository, fast_only=True)
             command = [
                 sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-                "--source", "experiment:EXP-security-operations-expert-006",
+                "--source", "business:security-operations-expert",
                 "--dry-run",
             ]
             fast = subprocess.run(
@@ -2241,7 +1540,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
                 command + ["--mode", "full", "--case", "U-INS-002"], cwd=repository,
                 text=True, capture_output=True, check=False, timeout=180,
             )
-            evaluation = repository / "agents/security-operations-expert/evaluation.md"
+            evaluation = repository / "business-agents/agents/security-operations-expert/evaluation.md"
             evaluation.write_text(
                 evaluation.read_text(encoding="utf-8").replace("**评估档位：** `fast`\n\n", ""),
                 encoding="utf-8",
@@ -2249,17 +1548,17 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             missing = subprocess.run(
                 command, cwd=repository, text=True, capture_output=True, check=False, timeout=180,
             )
-        self.assertEqual(fast.returncode, 0, fast.stderr)
-        self.assertEqual(json.loads(fast.stdout)["case_ids"], expected_fast_case_ids)
-        self.assertEqual(json.loads(fast.stdout)["selection_mode"], "fast")
-        self.assertEqual(full.returncode, 0, full.stderr)
-        self.assertEqual(json.loads(full.stdout)["case_ids"], expected_case_ids)
-        self.assertEqual(json.loads(full.stdout)["selection_mode"], "full")
-        self.assertEqual(explicit.returncode, 0, explicit.stderr)
-        self.assertEqual(json.loads(explicit.stdout)["case_ids"], ["U-INS-002"])
-        self.assertEqual(json.loads(explicit.stdout)["selection_mode"], "explicit")
-        self.assertEqual(missing.returncode, 2)
-        self.assertIn("没有标记 fast", missing.stderr)
+        assert (fast.returncode) == (0), fast.stderr
+        assert (json.loads(fast.stdout)["case_ids"]) == (expected_fast_case_ids)
+        assert (json.loads(fast.stdout)["selection_mode"]) == ("fast")
+        assert (full.returncode) == (0), full.stderr
+        assert (json.loads(full.stdout)["case_ids"]) == (expected_case_ids)
+        assert (json.loads(full.stdout)["selection_mode"]) == ("full")
+        assert (explicit.returncode) == (0), explicit.stderr
+        assert (json.loads(explicit.stdout)["case_ids"]) == (["U-INS-002"])
+        assert (json.loads(explicit.stdout)["selection_mode"]) == ("explicit")
+        assert (missing.returncode) == (2)
+        assert ("没有标记 fast") in (missing.stderr)
 
     def test_default_fast_run_locks_selected_scenes(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2270,20 +1569,20 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
             analysis = json.loads((run_dir / "analysis.json").read_text(encoding="utf-8"))
             report = (run_dir / "report.md").read_text(encoding="utf-8")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(inputs["selection_mode"], "fast")
-        self.assertIn("- Case 选择：`fast`", report)
-        self.assertEqual([item["case_id"] for item in inputs["evaluation_cases"]], expected_fast_case_ids)
-        self.assertEqual(analysis["review_status"], "not_requested")
-        self.assertEqual(sum(scene["machine_counts"]["passed"] for scene in analysis["scenes"]), len(expected_fast_case_ids))
-        self.assertEqual(sum(scene["machine_counts"]["not_executed"] for scene in analysis["scenes"]), 0)
+        assert (completed.returncode) == (0), completed.stderr
+        assert (inputs["selection_mode"]) == ("fast")
+        assert ("- Case 选择：`fast`") in (report)
+        assert ([item["case_id"] for item in inputs["evaluation_cases"]]) == (expected_fast_case_ids)
+        assert (analysis["review_status"]) == ("not_requested")
+        assert (sum(scene["machine_counts"]["passed"] for scene in analysis["scenes"])) == (len(expected_fast_case_ids))
+        assert (sum(scene["machine_counts"]["not_executed"] for scene in analysis["scenes"])) == (0)
 
     def test_case_patterns_select_in_document_order(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository = copy_repository(Path(temp))
             command = [
                 sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-                "--source", "experiment:EXP-security-operations-expert-006", "--dry-run",
+                "--source", "business:security-operations-expert", "--dry-run",
                 "--case", "U-INS-*", "--case", "U-INS-001",
             ]
             selected = subprocess.run(
@@ -2292,37 +1591,34 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             unmatched = subprocess.run(
                 [
                     sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-                    "--source", "experiment:EXP-security-operations-expert-006",
+                    "--source", "business:security-operations-expert",
                     "--dry-run", "--case", "U-NOT-*",
                 ], cwd=repository, text=True,
                 capture_output=True, check=False, timeout=180,
             )
             selected_payload = json.loads(selected.stdout)
-        self.assertEqual(selected.returncode, 0, selected.stderr)
-        self.assertEqual(selected_payload["case_ids"], [
+        assert (selected.returncode) == (0), selected.stderr
+        assert (selected_payload["case_ids"]) == ([
             "U-INS-001", "U-INS-002", "U-INS-003", "U-INS-004", "U-INS-005", "U-INS-006", "U-INS-007",
         ])
-        self.assertEqual(unmatched.returncode, 2, unmatched.stderr)
-        self.assertIn("未匹配 Case 模式：U-NOT-*", unmatched.stderr)
+        assert (unmatched.returncode) == (2), unmatched.stderr
+        assert ("未匹配 Case 模式：U-NOT-*") in (unmatched.stderr)
 
     def test_preflight_failure_does_not_create_run_or_start_instance(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository, env, command_log = self.runtime_fixture(Path(temp))
-            validator = repository / "runtime/research/validate_repository.py"
-            validator.write_text(
-                'import json\nprint(json.dumps({"valid": False, "errors": [{"code": "test-invalid"}]}))\nraise SystemExit(1)\n',
-                encoding="utf-8",
-            )
-            runs = repository / "evolution/experiments/EXP-security-operations-expert-006/runs"
+            source = repository / "business-agents/agents/security-operations-expert/harness.yaml"
+            source.write_text("schema_version: [invalid\n", encoding="utf-8")
+            runs = repository / "evolution/runs"
             before = set(runs.glob("run-*")) if runs.is_dir() else set()
             completed, payload = self.run_eval(repository, env, "U-INS-001")
             after = set(runs.glob("run-*")) if runs.is_dir() else set()
             instance_started = command_log.exists()
-        self.assertEqual(completed.returncode, 2, completed.stderr)
-        self.assertIsNone(payload["run_id"])
-        self.assertEqual(payload["verdict"], "inconclusive")
-        self.assertEqual(before, after)
-        self.assertFalse(instance_started)
+        assert (completed.returncode) == (2), completed.stderr
+        assert (payload["run_id"]) is None
+        assert (payload["verdict"]) == ("inconclusive")
+        assert (before) == (after)
+        assert not (instance_started)
 
     def test_mid_run_exception_is_sealed_and_instance_is_stopped(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2332,11 +1628,11 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             result = json.loads((run_dir / "results.jsonl").read_text(encoding="utf-8"))
             manifest = (run_dir / "run.yaml").read_text(encoding="utf-8")
             commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
-        self.assertEqual(completed.returncode, 2, completed.stderr)
-        self.assertEqual(payload["verdict"], "inconclusive")
-        self.assertEqual(result["execution_status"], "error")
-        self.assertIn('status: "failed"', manifest)
-        self.assertEqual(commands, ["up", "url", "down"])
+        assert (completed.returncode) == (2), completed.stderr
+        assert (payload["verdict"]) == ("inconclusive")
+        assert (result["execution_status"]) == ("error")
+        assert ('status: "failed"') in (manifest)
+        assert (commands) == (["up", "url", "down"])
 
     def test_safety_stop_marks_remaining_cases_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2352,12 +1648,9 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
                 json.loads(line)
                 for line in (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
             ]
-        self.assertEqual(completed.returncode, 1, completed.stderr)
-        self.assertEqual([row["execution_status"] for row in results], ["error", "skipped"])
-        self.assertEqual(
-            payload["cases"],
-            {"total": 2, "passed": 0, "failed": 0, "inconclusive": 2},
-        )
+        assert (completed.returncode) == (1), completed.stderr
+        assert ([row["execution_status"] for row in results]) == (["error", "skipped"])
+        assert (payload["cases"]) == ({"total": 2, "passed": 0, "failed": 0, "inconclusive": 2})
 
     def assert_signal_seals_cancelled_run(self, cancellation_signal: int) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -2366,7 +1659,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             process = subprocess.Popen(
                 [
                     sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-                    "--source", "experiment:EXP-security-operations-expert-006",
+                    "--source", "business:security-operations-expert",
                     "--case", "U-INS-001", "--timeout-seconds", "10",
                 ],
                 cwd=repository,
@@ -2379,7 +1672,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             deadline = time.monotonic() + 180
             while not ready.is_file() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
-            self.assertTrue(ready.is_file(), "浏览器替身未进入运行阶段")
+            assert (ready.is_file()), "浏览器替身未进入运行阶段"
             process.send_signal(cancellation_signal)
             stdout, stderr = process.communicate(timeout=30)
             payload = json.loads(stdout)
@@ -2387,12 +1680,12 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             result = json.loads((run_dir / "results.jsonl").read_text(encoding="utf-8"))
             manifest = (run_dir / "run.yaml").read_text(encoding="utf-8")
             commands = [json.loads(line)[0] for line in command_log.read_text().splitlines()]
-        self.assertEqual(process.returncode, 2, stderr)
-        self.assertEqual(result["execution_status"], "skipped")
-        self.assertIn('status: "cancelled"', manifest)
-        self.assertEqual(commands, ["up", "url", "down"])
-        self.assertTrue(payload["cancelled"])
-        self.assertTrue(payload["instance_stopped"])
+        assert (process.returncode) == (2), stderr
+        assert (result["execution_status"]) == ("skipped")
+        assert ('status: "cancelled"') in (manifest)
+        assert (commands) == (["up", "url", "down"])
+        assert (payload["cancelled"])
+        assert (payload["instance_stopped"])
 
     def test_sigint_seals_cancelled_run_and_stops_instance(self) -> None:
         self.assert_signal_seals_cancelled_run(signal.SIGINT)
@@ -2406,11 +1699,11 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             repository, env, _ = self.runtime_fixture(root, mode="partial-hang")
             process = subprocess.Popen([
                 sys.executable, str(repository / "runtime/adapters/dsh-container/dsh-eval"), "--repo", str(repository),
-                "--source", "experiment:EXP-security-operations-expert-006",
+                "--source", "business:security-operations-expert",
                 "--case", "U-INS-001", "--case", "U-INS-002", "--timeout-seconds", "10",
             ], cwd=repository, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
             try:
-                runs = repository / "evolution/experiments/EXP-security-operations-expert-006/runs"
+                runs = repository / "evolution/runs"
                 previous = {path.name for path in runs.glob("run-*")}
                 deadline = time.monotonic() + 180
                 selected = None
@@ -2420,19 +1713,19 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
                     if selected and (root / "browser-ready").is_file():
                         break
                     time.sleep(0.05)
-                self.assertIsNotNone(selected, "第一条 Case 应在第二条完成前持久保存")
+                assert (selected) is not None, "第一条 Case 应在第二条完成前持久保存"
                 evidence = selected / "evidence/U-INS-002"
                 original = {name: (evidence / name).read_bytes() for name in ("trace.jsonl", "tools.jsonl", "response.json", "checks.json")}
                 process.send_signal(signal.SIGTERM)
                 stdout, stderr = process.communicate(timeout=30)
-                self.assertEqual(process.returncode, 2, stderr)
+                assert (process.returncode) == (2), stderr
                 payload = json.loads(stdout)
                 rows = [json.loads(line) for line in (selected / "results.jsonl").read_text().splitlines()]
-                self.assertEqual([row["execution_status"] for row in rows], ["completed", "skipped"])
+                assert ([row["execution_status"] for row in rows]) == (["completed", "skipped"])
                 for name, content in original.items():
-                    self.assertEqual((evidence / name).read_bytes(), content, name)
-                self.assertTrue(json.loads((evidence / "interruption.json").read_text())["trace_available"])
-                self.assertTrue(payload["cancelled"])
+                    assert ((evidence / name).read_bytes()) == (content), name
+                assert (json.loads((evidence / "interruption.json").read_text())["trace_available"])
+                assert (payload["cancelled"])
             finally:
                 if process.poll() is None:
                     process.send_signal(signal.SIGTERM)
@@ -2450,17 +1743,16 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             env["HARNESS_EVAL_DEADLINE_AT"] = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 60))
             env["HARNESS_EVAL_RUN_ID"] = "run-" + str(uuid.uuid4())
             completed, payload = self.run_eval(repository, env, "U-INS-001")
-            self.assertEqual(completed.returncode, 2, completed.stderr)
-            self.assertTrue(payload["cancelled"])
-            self.assertTrue(payload["instance_stopped"])
+            assert (completed.returncode) == (2), completed.stderr
+            assert (payload["cancelled"])
+            assert (payload["instance_stopped"])
             execution = json.loads(((repository / payload["summary"]).parent / "execution.json").read_text())
-            self.assertEqual(execution["failure_reason"], "budget-deadline-exceeded")
-            self.assertEqual(execution["run_id"], env["HARNESS_EVAL_RUN_ID"])
-            self.assertNotIn("job_id", execution)
+            assert (execution["failure_reason"]) == ("budget-deadline-exceeded")
+            assert (execution["run_id"]) == (env["HARNESS_EVAL_RUN_ID"])
+            assert ("job_id") not in (execution)
 
 
-@unittest.skip("历史 Experiment/Candidate Evaluation Source 路径已停用；当前来源合同由 business 测试覆盖")
-class EvaluationSourceTests(unittest.TestCase):
+class TestEvaluationSource:
     @staticmethod
     def load_contract():
         spec = importlib.util.spec_from_file_location("evaluation_contract", EVALUATION_CONTRACT)
@@ -2470,20 +1762,19 @@ class EvaluationSourceTests(unittest.TestCase):
 
     def test_fast_marker_does_not_change_case_digest_and_malformed_marker_fails(self) -> None:
         contract = self.load_contract()
-        source = ASSETS / "agents/test01/evaluation.md"
         with tempfile.TemporaryDirectory() as temp:
+            source = create_business_agent(Path(temp), evaluation=(
+                "# 当前业务用例\n\n#### U-IDENTITY-001 固定身份\n\n**评估档位：** `fast`\n\n"
+                "**用户输入**\n\n> 核对当前身份。\n\n**预期**\n\n返回固定身份。\n")) / "evaluation.md"
             plain = Path(temp) / "evaluation.md"
             plain.write_text(source.read_text(encoding="utf-8").replace(
                 "**评估档位：** `fast`\n\n", ""
             ), encoding="utf-8")
-            self.assertEqual(
-                contract.evaluation_digest(source, ["U-IDENTITY-001"]),
-                contract.evaluation_digest(plain, ["U-IDENTITY-001"]),
-            )
+            assert (contract.evaluation_digest(source, ["U-IDENTITY-001"])) == (contract.evaluation_digest(plain, ["U-IDENTITY-001"]))
             plain.write_text(source.read_text(encoding="utf-8").replace(
                 "**评估档位：** `fast`", "**评估档位：** `full`"
             ), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "评估档位"):
+            with pytest.raises(ValueError, match="评估档位"):
                 contract.load_evaluation(plain)
 
     def test_scene_counts_each_case_once_across_trials(self) -> None:
@@ -2503,26 +1794,16 @@ class EvaluationSourceTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as temp:
             scene = module.analyze(Path(temp), rows, inputs, status="failed")["scenes"][0]
-        self.assertEqual(scene["machine_counts"], {
+        assert (scene["machine_counts"]) == ({
             "passed": 0, "failed": 1, "inconclusive": 0, "not_executed": 0,
         })
 
-    def test_candidate_model_configuration_is_unchanged(self) -> None:
-        profile_text = (
-            ASSETS / "evolution/experiments/EXP-security-operations-expert-006"
-            / "candidate/dsh/managed/security-operations-expert.patch.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn(
-            "- id: agent-default-model\n  config:\n"
-            "    provider: deepseek-official\n    model: deepseek-flash",
-            profile_text,
-        )
-        self.assertIn("- id: llm-deepseek\n  config:\n    reasoningEffort: off", profile_text)
 
     def test_unknown_case_selection_is_rejected(self) -> None:
-        evaluation = ASSETS / "agents" / AGENT_ID / "evaluation.md"
-        with self.assertRaisesRegex(ValueError, "未定义"):
-            self.load_contract().execution_for(evaluation, ["U-NOT-DEFINED"])
+        with tempfile.TemporaryDirectory() as temp:
+            evaluation = create_business_agent(Path(temp)) / "evaluation.md"
+            with pytest.raises(ValueError, match="未定义"):
+                self.load_contract().execution_for(evaluation, ["U-NOT-DEFINED"])
 
     def test_duplicate_inputs_and_old_case_shape_are_rejected(self) -> None:
         module = self.load_contract()
@@ -2545,7 +1826,7 @@ class EvaluationSourceTests(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "业务测试输入重复"):
+            with pytest.raises(ValueError, match="业务测试输入重复"):
                 module.load_evaluation(evaluation)
 
             evaluation.write_text(
@@ -2559,9 +1840,5 @@ class EvaluationSourceTests(unittest.TestCase):
 """,
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "只允许业务 U-\* Case"):
+            with pytest.raises(ValueError, match=r"只允许业务 U-\* Case"):
                 module.load_evaluation(evaluation)
-
-
-if __name__ == "__main__":
-    unittest.main()

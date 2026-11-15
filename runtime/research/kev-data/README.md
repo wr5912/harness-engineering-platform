@@ -22,4 +22,4 @@
 
 ## 验证
 
-在本目录执行 `python3 -m unittest discover -s tests -v`。跨仓训练交接测试另需 HARNESS_ASSET_ROOT 指向当前数据根，HARNESS_PROGRAM_ROOT 指向当前程序根。离线测试通过只证明转换及检查合同，不代表编码、训练、模型效果或业务验收通过。
+在本目录执行 `python3 -m pytest -q tests`。跨仓训练交接测试通过统一环境入口获取 HARNESS_MANAGER_DSH_HOME 和 HARNESS_PROGRAM_ROOT。离线测试通过只证明转换及检查合同，不代表编码、训练、模型效果或业务验收通过。

@@ -6,16 +6,15 @@
 
 ```bash
 # 项目技能、仓库合同和 Research Run
-python3 -m unittest discover -s tests -v
+platform/test.sh test-python
 
-# DSH 适配层
-python3 -m unittest discover -s runtime/adapters/dsh-container -p 'test_*.py' -v
-node --test runtime/adapters/dsh-container/test_startup_vector.mjs \
+# DSH 适配层的 Node 测试（统一环境由 with-env 入口加载）
+../tools/with-env.sh node --test runtime/adapters/dsh-container/test_startup_vector.mjs \
   runtime/adapters/dsh-container/test_tree_identity.mjs \
   runtime/adapters/dsh-container/test_module_boundary.mjs
 ```
 
-业务 Harness 的测试随资产保存在数据仓库 `agents/security-operations-expert/tests/`，运行方式见该仓库 README。
+业务 Harness 的测试随资产保存在业务仓库 `manager-workspace/business-agents/agents/security-operations-expert/tests/`，五仓 Python 测试统一运行工作区 `tools/test/python.sh`。
 
 `test_home_submounts.mjs` 读取容器内 `/proc/self/mountinfo`，只在核验容器中执行，不加入宿主机的 Node 批量测试。
 

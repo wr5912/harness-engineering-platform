@@ -30,7 +30,7 @@
 ```bash
 python3 reviewing-agent-skills/scripts/inspect_skill.py /path/to/target-skill
 python3 reviewing-agent-skills/scripts/inspect_skill.py /path/to/target-skill --format json
-python3 -m unittest discover -s reviewing-agent-skills/tests -v
+python3 -m pytest -q reviewing-agent-skills/tests
 ```
 
 - 脚本只读取目标文件，不执行目标 Skill 的代码；只做**启发式静态检查**，不代表模型能力评估。

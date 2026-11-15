@@ -1,8 +1,9 @@
 from __future__ import annotations
+import pytest
 
 import copy
 import importlib.util
-import unittest
+
 from pathlib import Path
 
 
@@ -26,45 +27,41 @@ def verification(*, implementation: bool, fixture: bool) -> dict:
     ]}
 
 
-class SourceVerificationTests(unittest.TestCase):
-    def test_only_locked_optional_components_are_accepted(self) -> None:
+class TestSourceVerification:
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_only_locked_optional_components_are_accepted(self, case_index_1) -> None:
         for implementation in (False, True):
-            for fixture in (False, True):
-                with self.subTest(implementation=implementation, fixture=fixture):
-                    value = verification(implementation=implementation, fixture=fixture)
-                    self.assertTrue(VALIDATOR.valid_source_verification(value, implementation, fixture))
-                    self.assertFalse(VALIDATOR.valid_source_verification(value, implementation, not fixture))
+            fixture = tuple((False, True))[case_index_1]
+            value = verification(implementation=implementation, fixture=fixture)
+            assert VALIDATOR.valid_source_verification(value, implementation, fixture)
+            assert not VALIDATOR.valid_source_verification(value, implementation, not fixture)
 
-    def test_locked_fixture_cannot_be_replaced_or_duplicated(self) -> None:
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_locked_fixture_cannot_be_replaced_or_duplicated(self, case_index_1) -> None:
         original = verification(implementation=True, fixture=True)
-        for component in ("workspace", "arbitrary_fixture"):
-            with self.subTest(component=component):
-                value = copy.deepcopy(original)
-                value["checks"][-1]["component"] = component
-                self.assertFalse(VALIDATOR.valid_source_verification(value, True, True))
+        component = tuple(('workspace', 'arbitrary_fixture'))[case_index_1]
+        value = copy.deepcopy(original)
+        value['checks'][-1]['component'] = component
+        assert not VALIDATOR.valid_source_verification(value, True, True)
 
     def test_changed_fixture_requires_changed_aggregate(self) -> None:
         value = verification(implementation=True, fixture=True)
         value["checks"][-1].update(status="changed", actual_sha256="b" * 64)
-        self.assertFalse(VALIDATOR.valid_source_verification(value, True, True))
+        assert not (VALIDATOR.valid_source_verification(value, True, True))
         value.update(status="changed", reason="source-changed")
-        self.assertTrue(VALIDATOR.valid_source_verification(value, True, True))
+        assert (VALIDATOR.valid_source_verification(value, True, True))
 
     def test_unavailable_fixture_keeps_failure_reason(self) -> None:
         value = verification(implementation=True, fixture=True)
         value["checks"][-1].update(status="unavailable", actual_sha256=None, error_type="FileNotFoundError")
         value.update(status="unavailable", reason="source-unavailable")
-        self.assertTrue(VALIDATOR.valid_source_verification(value, True, True))
+        assert (VALIDATOR.valid_source_verification(value, True, True))
         del value["checks"][-1]["error_type"]
-        self.assertFalse(VALIDATOR.valid_source_verification(value, True, True))
+        assert not (VALIDATOR.valid_source_verification(value, True, True))
 
-    def test_fixture_digest_and_check_fields_remain_strict(self) -> None:
-        for updates in ({"actual_sha256": "bad"}, {"unexpected": True}, {"status": "ignored"}):
-            with self.subTest(updates=updates):
-                value = verification(implementation=True, fixture=True)
-                value["checks"][-1].update(updates)
-                self.assertFalse(VALIDATOR.valid_source_verification(value, True, True))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_fixture_digest_and_check_fields_remain_strict(self, case_index_1) -> None:
+        updates = tuple(({'actual_sha256': 'bad'}, {'unexpected': True}, {'status': 'ignored'}))[case_index_1]
+        value = verification(implementation=True, fixture=True)
+        value['checks'][-1].update(updates)
+        assert not VALIDATOR.valid_source_verification(value, True, True)

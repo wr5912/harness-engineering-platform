@@ -1,4 +1,5 @@
 """启动器隔离测试；替换 DSH/pnpm 外部进程，保留真实 CLI、文件和端口路径。"""
+import pytest
 
 import hashlib
 import json
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import unittest
+
 import runpy
 import http.cookiejar
 import urllib.request
@@ -25,9 +26,12 @@ PLATFORM = Path(__file__).resolve().parent
 VERSION = "0.2.2-rc.2"
 
 
-class PlatformLauncherTests(unittest.TestCase):
-    def setUp(self):
+class TestPlatformLauncher:
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         self.temp = tempfile.TemporaryDirectory()
+        request.addfinalizer(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.repo = self.root / "repository with spaces"
         shutil.copytree(PLATFORM, self.repo / "platform", ignore=shutil.ignore_patterns("plugin"))
@@ -58,8 +62,19 @@ class PlatformLauncherTests(unittest.TestCase):
         (self.plugin / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for command in ("node", "git", "dirname"):
+        for command in ("git", "dirname"):
             (self.bin / command).symlink_to(shutil.which(command))
+        selected_node = os.environ.get("HEP_NODE") or os.environ.get("HARNESS_NODE") or shutil.which("node")
+        real_node = Path(selected_node).resolve()
+        if real_node == (PLATFORM / "bin/node").resolve():
+            raise RuntimeError("启动器测试需要统一环境选定的真实 Node.js，不能转发回命令适配器")
+        self.write_executable("node", f'''
+import json, os, sys
+if len(sys.argv) > 2 and sys.argv[1].endswith("/platform/deploy/cli.mts") and sys.argv[2] == "lfx-prepare":
+    print(json.dumps({{"python": sys.executable}}))
+    sys.exit(0)
+os.execv({str(real_node)!r}, [{str(real_node)!r}, *sys.argv[1:]])
+''')
         self.write_executable("ip", 'import os\nprint(os.environ.get("FAKE_ROUTE", \'[{"prefsrc":"127.0.0.1"}]\'))\n')
         self.trace = self.root / "dsh-trace.jsonl"
         self.pnpm_trace = self.root / "pnpm-trace.jsonl"
@@ -115,7 +130,18 @@ if sys.argv[1:] == ["run", "build"]:
     web.mkdir(parents=True, exist_ok=True)
     (web / "platform-webserver.mjs").write_text("export default class WebServer {}\n")
 ''')
-        self.env = {**os.environ, "PATH": str(self.bin), "HOME": str(self.root / "user"), "XDG_CONFIG_HOME": str(self.root / "user/.config"),
+        self.env = self.fixture_environment(os.environ)
+        self.home = self.assets / ".local/platform-home"
+        self.profile = self.home / "profiles" / "harness-platform"
+        self.cwd = self.root / "unrelated-cwd"
+        self.cwd.mkdir()
+        self.launcher = self.repo / "platform" / "dsh-platform-internal.py"
+
+    def fixture_environment(self, parent):
+        """隔离所有运行上下文，再绑定夹具自己的目录和工具。"""
+        inherited = {name: value for name, value in parent.items()
+                     if not name.startswith(("HARNESS_", "HEP_", "DSH_"))}
+        return {**inherited, "PATH": str(self.bin), "HOME": str(self.root / "user"), "XDG_CONFIG_HOME": str(self.root / "user/.config"),
                     # 统一入口优先读取 HEP_*；夹具必须显式绑定自己的工具，不能被
                     # 启动测试外层的 HEP_PNPM/HEP_NODE 污染。
                     "HEP_NODE": str(self.bin / "node"), "HEP_PYTHON": sys.executable, "HEP_PNPM": str(self.bin / "pnpm"),
@@ -123,14 +149,6 @@ if sys.argv[1:] == ["run", "build"]:
                     "XDG_STATE_HOME": str(self.root / "state"), "HARNESS_ASSET_ROOT": str(self.assets),
                     "DSH_HOME": str(self.root / "unrelated-dsh-home"),
                     "FAKE_DSH_TRACE": str(self.trace), "FAKE_PNPM_TRACE": str(self.pnpm_trace)}
-        self.home = self.assets / ".local/platform-home"
-        self.profile = self.home / "profiles" / "harness-platform"
-        self.cwd = self.root / "unrelated-cwd"
-        self.cwd.mkdir()
-        self.launcher = self.repo / "platform" / "dsh-platform-internal.py"
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def write_executable(self, name, code):
         path = self.bin / name
@@ -143,7 +161,43 @@ if sys.argv[1:] == ["run", "build"]:
 
     def prepare(self):
         result = self.run_cli("prepare")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
+
+    def test_fixture_does_not_inherit_or_mutate_an_external_runtime_home(self):
+        outside = self.root / "external-context"
+        profile = outside / "manager/profiles/harness-platform"
+        package = profile / "node_modules/@harness-engineering-platform/harness-platform"
+        package.parent.mkdir(parents=True)
+        package.symlink_to(outside / "original-plugin", target_is_directory=True)
+        sentinel = profile / "cordis.patch.yml"
+        sentinel.write_text("外部管理 HOME 不得被测试更改。\n")
+        poison = {**os.environ, **{name: str(outside / suffix) for name, suffix in {
+            "HARNESS_PROGRAM_ROOT": "program", "HEP_PROGRAM_ROOT": "program",
+            "HARNESS_ASSET_ROOT": "data", "HEP_ASSET_ROOT": "data",
+            "HARNESS_MANAGER_DSH_HOME": "manager", "HARNESS_MANAGER_WORKSPACE_ROOT": "workspace",
+            "HARNESS_BUSINESS_AGENTS_ROOT": "business", "HARNESS_INSTANCE_STATE_ROOT": "instances",
+            "HEP_ENV_FILE": "other-env.sh", "DSH_HOME": "manager",
+        }.items()}}
+        isolated = self.fixture_environment(poison)
+        assert isolated["HARNESS_ASSET_ROOT"] == str(self.assets)
+        for name in ("HARNESS_PROGRAM_ROOT", "HEP_PROGRAM_ROOT", "HARNESS_MANAGER_DSH_HOME",
+                     "HARNESS_MANAGER_WORKSPACE_ROOT", "HARNESS_BUSINESS_AGENTS_ROOT",
+                     "HARNESS_INSTANCE_STATE_ROOT", "HEP_ENV_FILE"):
+            assert name not in isolated
+        original_link = os.readlink(package)
+        original_patch = sentinel.read_bytes()
+        with mock.patch.dict(os.environ, poison, clear=True):
+            result = self.run_cli("prepare", env=isolated)
+            assert result.returncode == 0, result.stderr
+            with mock.patch.dict(os.environ, isolated, clear=True):
+                namespace = runpy.run_path(str(self.launcher))
+                assert namespace["platform_home"]() == self.home
+                with mock.patch("sys.stdout"):
+                    namespace["prepare"](namespace["platform_home"]())
+        assert os.readlink(package) == original_link
+        assert sentinel.read_bytes() == original_patch
+        own_package = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
+        assert own_package.resolve() == self.plugin.resolve()
 
     def configure_versioned_manager_home(self):
         """为 Profile 依赖回归测试准备一个独立的版本化管理助手 HOME。"""
@@ -198,40 +252,38 @@ if sys.argv[1:] == ["run", "build"]:
         session.write_text("retained")
         self.prepare()
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
-        self.assertEqual([call["args"] for call in calls],
-                         [["install", "--frozen-lockfile"], ["run", "build"]])
-        self.assertTrue(all(call["cwd"] == str(self.plugin) for call in calls))
+        assert ([call["args"] for call in calls]) == ([["install", "--frozen-lockfile"], ["run", "build"]])
+        assert (all(call["cwd"] == str(self.plugin) for call in calls))
         manifest = json.loads((self.profile / "package.json").read_text())
-        self.assertEqual(manifest["dsh"]["profile"]["bundles"],
-                         ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
+        assert (manifest["dsh"]["profile"]["bundles"]) == (["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
                           "@harness-engineering-platform/harness-platform"])
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
-        self.assertTrue(bundle.is_symlink())
-        self.assertEqual(bundle.resolve(), self.plugin)
-        self.assertEqual(manifest["dsh"]["profile"]["patchReload"], "startup")
+        assert (bundle.is_symlink())
+        assert (bundle.resolve()) == (self.plugin)
+        assert (manifest["dsh"]["profile"]["patchReload"]) == ("startup")
         patch = (self.profile / "harness-platform.patch.yml").read_text()
-        self.assertIn(json.dumps(str(self.plugin / "lib" / "index.js")), patch)
-        self.assertNotIn("{{HARNESS_PLATFORM_PLUGIN}}", patch)
-        self.assertIn(json.dumps(str(self.home / ".agents/skills")), patch)
-        self.assertNotIn(json.dumps(str(self.assets / ".agents/skills")), patch)
-        self.assertNotIn("management-skills", patch)
-        self.assertNotIn(str(self.repo / "platform/skills"), patch)
-        self.assertNotIn("{{HARNESS_PLATFORM_SKILLS}}", patch)
-        self.assertIn(json.dumps(str(self.web / "lib/platform-webserver.mjs")), patch)
-        self.assertNotIn("{{HARNESS_PLATFORM_WEBSERVER}}", patch)
-        self.assertIn("inject: [webStartup]", patch)
-        self.assertIn("- id: skill-filesystem\n  disabled: false\n  config:\n    includeDefaultRoots: false\n", patch)
-        self.assertEqual((self.profile / "cordis.patch.yml").read_text(), "[]\n")
-        self.assertEqual(self.mcp_store(), ({"schemaVersion": 1, "servers": [], "groups": []},
+        assert (json.dumps(str(self.plugin / "lib" / "index.js"))) in (patch)
+        assert ("{{HARNESS_PLATFORM_PLUGIN}}") not in (patch)
+        assert (json.dumps(str(self.home / ".agents/skills"))) in (patch)
+        assert (json.dumps(str(self.assets / ".agents/skills"))) not in (patch)
+        assert ("management-skills") not in (patch)
+        assert (str(self.repo / "platform/skills")) not in (patch)
+        assert ("{{HARNESS_PLATFORM_SKILLS}}") not in (patch)
+        assert (json.dumps(str(self.web / "lib/platform-webserver.mjs"))) in (patch)
+        assert ("{{HARNESS_PLATFORM_WEBSERVER}}") not in (patch)
+        assert ("inject: [webStartup]") in (patch)
+        assert ("- id: skill-filesystem\n  disabled: false\n  config:\n    includeDefaultRoots: false\n") in (patch)
+        assert ((self.profile / "cordis.patch.yml").read_text()) == ("[]\n")
+        assert (self.mcp_store()) == (({"schemaVersion": 1, "servers": [], "groups": []},
                                             {"schemaVersion": 1, "sharedToken": "", "servers": {}}))
         self.prepare()
-        self.assertEqual(session.read_text(), "retained")
-        self.assertFalse(Path(self.env["DSH_HOME"]).exists())
+        assert (session.read_text()) == ("retained")
+        assert not (Path(self.env["DSH_HOME"]).exists())
 
     def test_offline_knowledge_archive_selects_local_fetch_without_overwriting_native_settings(self):
         self.prepare()
         rendered = self.profile / "harness-platform.patch.yml"
-        self.assertNotIn("harness-offline-knowledge", rendered.read_text())
+        assert ("harness-offline-knowledge") not in (rendered.read_text())
         native = self.profile / "cordis.patch.yml"
         native.write_text("- id: retained-user-plugin\n  disabled: true\n")
         archive = self.assets / "knowledge/offline/index.json"
@@ -239,31 +291,30 @@ if sys.argv[1:] == ["run", "build"]:
         archive.write_text('{"schemaVersion":1,"kind":"harness-offline-knowledge","sources":[]}')
         self.prepare()
         patch = rendered.read_text()
-        self.assertIn("fetchProvider: harness-offline-knowledge", patch)
-        self.assertIn(json.dumps(str(archive)), patch)
-        self.assertIn(json.dumps(str(self.plugin / "lib/standalone-knowledge.js")), patch)
-        self.assertEqual(native.read_text(), "- id: retained-user-plugin\n  disabled: true\n")
+        assert ("fetchProvider: harness-offline-knowledge") in (patch)
+        assert (json.dumps(str(archive))) in (patch)
+        assert (json.dumps(str(self.plugin / "lib/standalone-knowledge.js"))) in (patch)
+        assert (native.read_text()) == ("- id: retained-user-plugin\n  disabled: true\n")
 
-    def test_native_plugin_registration_survives_start_and_prepare(self):
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_native_plugin_registration_survives_start_and_prepare(self, case_index_1):
         self.prepare()
-        path = self.profile / "package.json"
+        path = self.profile / 'package.json'
         manifest = json.loads(path.read_text())
-        manifest["dependencies"] = {"enabled-plugin": "github:owner/plugin#fixed-commit",
-                                    "disabled-plugin": "1.0.0"}
-        manifest["devDependencies"] = {"test-dependency": "1.0.0"}
-        manifest["dsh"]["profile"]["bundles"].append("enabled-plugin")
-        manifest["dsh"]["profile"]["compatibility"] = {"fixture": True}
+        manifest['dependencies'] = {'enabled-plugin': 'github:owner/plugin#fixed-commit', 'disabled-plugin': '1.0.0'}
+        manifest['devDependencies'] = {'test-dependency': '1.0.0'}
+        manifest['dsh']['profile']['bundles'].append('enabled-plugin')
+        manifest['dsh']['profile']['compatibility'] = {'fixture': True}
         path.write_text(json.dumps(manifest))
-        patch = "- id: enabled-plugin\n  config:\n    language: zh\n"
-        (self.profile / "cordis.patch.yml").write_text(patch)
-        for phase in ("installed", "prepared"):
-            with self.subTest(phase=phase):
-                if phase == "prepared":
-                    self.prepare()
-                result = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(path.read_text()), manifest)
-                self.assertEqual((self.profile / "cordis.patch.yml").read_text(), patch)
+        patch = '- id: enabled-plugin\n  config:\n    language: zh\n'
+        (self.profile / 'cordis.patch.yml').write_text(patch)
+        phase = tuple(('installed', 'prepared'))[case_index_1]
+        if phase == 'prepared':
+            self.prepare()
+        result = self.run_cli('start', '--dry-run', '--port', str(self.free_port()))
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text()) == manifest
+        assert (self.profile / 'cordis.patch.yml').read_text() == patch
 
     def test_versioned_profile_installs_declared_plugin_and_preserves_platform_bundle_link(self):
         manifest = self.configure_versioned_manager_home()
@@ -271,50 +322,50 @@ if sys.argv[1:] == ["run", "build"]:
         self.env["FAKE_PROFILE_INSTALL"] = "1"
         self.prepare()
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
-        self.assertEqual([call["args"] for call in calls], [
+        assert ([call["args"] for call in calls]) == ([
             ["install", "--frozen-lockfile"],
             ["install", "--frozen-lockfile"],
             ["run", "build"],
         ])
-        self.assertEqual(calls[0]["cwd"], str(self.profile))
-        self.assertEqual(calls[1]["cwd"], str(self.plugin))
-        self.assertEqual(json.loads((self.profile / "package.json").read_text()), manifest)
-        self.assertTrue((self.profile / "node_modules/dsh-think-zh/package.json").is_file())
+        assert (calls[0]["cwd"]) == (str(self.profile))
+        assert (calls[1]["cwd"]) == (str(self.plugin))
+        assert (json.loads((self.profile / "package.json").read_text())) == (manifest)
+        assert ((self.profile / "node_modules/dsh-think-zh/package.json").is_file())
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
-        self.assertTrue(bundle.is_symlink())
-        self.assertEqual(bundle.resolve(), self.plugin)
+        assert (bundle.is_symlink())
+        assert (bundle.resolve()) == (self.plugin)
 
     def test_versioned_profile_offline_requires_resolved_profile_dependencies(self):
         self.configure_versioned_manager_home()
         result = self.run_cli("prepare", "--offline")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("缺少 Profile 依赖锁", result.stderr)
+        assert (result.returncode) != (0)
+        assert ("缺少 Profile 依赖锁") in (result.stderr)
         installed_lock = self.profile / "node_modules/.pnpm/lock.yaml"
         installed_lock.parent.mkdir(parents=True)
         installed_lock.write_text((self.profile / "pnpm-lock.yaml").read_text(), encoding="utf-8")
         (self.plugin / "node_modules").mkdir()
         (self.web / "node_modules").mkdir()
         result = self.run_cli("prepare", "--offline")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
-        self.assertEqual([call["args"] for call in calls], [["run", "build"]])
+        assert ([call["args"] for call in calls]) == ([["run", "build"]])
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
-        self.assertTrue(bundle.is_symlink())
-        self.assertEqual(bundle.resolve(), self.plugin)
+        assert (bundle.is_symlink())
+        assert (bundle.resolve()) == (self.plugin)
 
-    def test_versioned_profile_start_rejects_unmaterialized_dependencies(self):
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_versioned_profile_start_rejects_unmaterialized_dependencies(self, case_index_1):
         self.configure_versioned_manager_home()
-        (self.plugin / "lib").mkdir()
-        for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js"):
-            (self.plugin / "lib" / name).write_text("export {}\n", encoding="utf-8")
-        (self.web / "lib").mkdir(parents=True)
-        (self.web / "lib/platform-webserver.mjs").write_text("export {}\n", encoding="utf-8")
-        for extra in ((), ("--applied",)):
-            with self.subTest(mode=extra or ("normal",)):
-                result = self.run_cli("start", *extra, "--dry-run", "--port", str(self.free_port()))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("缺少 Profile 依赖锁", result.stderr)
-                self.assertNotIn("Traceback", result.stderr)
+        (self.plugin / 'lib').mkdir()
+        for name in ('index.js', 'client.js', 'mcp-manager.js', 'platform-mcp-manager.js'):
+            (self.plugin / 'lib' / name).write_text('export {}\n', encoding='utf-8')
+        (self.web / 'lib').mkdir(parents=True)
+        (self.web / 'lib/platform-webserver.mjs').write_text('export {}\n', encoding='utf-8')
+        extra = tuple(((), ('--applied',)))[case_index_1]
+        result = self.run_cli('start', *extra, '--dry-run', '--port', str(self.free_port()))
+        assert result.returncode != 0
+        assert '缺少 Profile 依赖锁' in result.stderr
+        assert 'Traceback' not in result.stderr
 
     def test_prepare_restores_required_bundles_without_enabling_disabled_plugins(self):
         self.prepare()
@@ -326,39 +377,37 @@ if sys.argv[1:] == ["run", "build"]:
         manifest["dsh"]["profile"]["bundles"] = [required[-1], "enabled-plugin"]
         path.write_text(json.dumps(manifest))
         result = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Profile 与仓库模板不一致", result.stderr)
+        assert (result.returncode) != (0)
+        assert ("Profile 与仓库模板不一致") in (result.stderr)
         self.prepare()
         restored = json.loads(path.read_text())
-        self.assertTrue(restored["private"])
-        self.assertEqual(restored["dsh"]["profile"]["bundles"], required + ["enabled-plugin"])
-        self.assertEqual(restored["dependencies"], manifest["dependencies"])
+        assert (restored["private"])
+        assert (restored["dsh"]["profile"]["bundles"]) == (required + ["enabled-plugin"])
+        assert (restored["dependencies"]) == (manifest["dependencies"])
 
-    def test_invalid_native_manifest_is_preserved(self):
+    @pytest.mark.parametrize('case_index_1', range(6))
+    def test_invalid_native_manifest_is_preserved(self, case_index_1):
         self.prepare()
-        path = self.profile / "package.json"
-        for source in ("{", "[]", '{"dsh": null}', '{"dsh": {"profile": []}}',
-                       '{"dsh": {"profile": {"bundles": "plugin"}}}',
-                       '{"dsh": {"profile": {"bundles": [null]}}}'):
-            with self.subTest(source=source):
-                path.write_text(source)
-                for command in (("prepare",), ("start", "--dry-run", "--port", str(self.free_port()))):
-                    result = self.run_cli(*command)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("保留原配置", result.stderr)
-                    self.assertNotIn("Traceback", result.stderr)
-                    self.assertEqual(path.read_text(), source)
+        path = self.profile / 'package.json'
+        source = tuple(('{', '[]', '{"dsh": null}', '{"dsh": {"profile": []}}', '{"dsh": {"profile": {"bundles": "plugin"}}}', '{"dsh": {"profile": {"bundles": [null]}}}'))[case_index_1]
+        path.write_text(source)
+        for command in (('prepare',), ('start', '--dry-run', '--port', str(self.free_port()))):
+            result = self.run_cli(*command)
+            assert result.returncode != 0
+            assert '保留原配置' in result.stderr
+            assert 'Traceback' not in result.stderr
+            assert path.read_text() == source
 
     def test_prepare_offline_skips_pnpm_install(self):
         (self.plugin / "node_modules").mkdir()
         (self.web / "node_modules").mkdir()
         result = self.run_cli("prepare", "--offline")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
-        self.assertEqual([call["args"] for call in calls], [["run", "build"]])
-        self.assertEqual(calls[0]["verify_deps"], "false")
-        self.assertTrue((self.plugin / "lib/index.js").is_file())
-        self.assertTrue((self.web / "lib/platform-webserver.mjs").is_file())
+        assert ([call["args"] for call in calls]) == ([["run", "build"]])
+        assert (calls[0]["verify_deps"]) == ("false")
+        assert ((self.plugin / "lib/index.js").is_file())
+        assert ((self.web / "lib/platform-webserver.mjs").is_file())
 
     def test_model_credentials_only_enter_runtime_environment_with_explicit_values_first(self):
         credentials = self.assets / ".local/credentials/models.llm-api-key"
@@ -374,14 +423,14 @@ if sys.argv[1:] == ["run", "build"]:
         namespace = runpy.run_path(str(self.launcher))
         with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "fixture-explicit-key", "HARNESS_ASSET_ROOT": str(self.assets)}, clear=True):
             environment = namespace["runtime_environment"](self.home)
-            self.assertEqual(dict(os.environ), {"DEEPSEEK_API_KEY": "fixture-explicit-key", "HARNESS_ASSET_ROOT": str(self.assets)})
-        self.assertEqual(environment["DEEPSEEK_API_KEY"], "fixture-explicit-key")
-        self.assertEqual(environment["LOCAL_LLM_BASE_URL"], "http://127.0.0.1:8000")
-        self.assertEqual(environment["LOCAL_LLM_API_KEY"], "fixture-local-key")
-        self.assertEqual(environment["XIAOMI_TOKEN_PLAN_CN_API_KEY"], "fixture-mimo-key")
-        self.assertNotIn("UNRELATED_VALUE", environment)
-        self.assertEqual(environment["HARNESS_ASSET_ROOT"], str(self.assets))
-        self.assertEqual(credentials.read_text(), content)
+            assert (dict(os.environ)) == ({"DEEPSEEK_API_KEY": "fixture-explicit-key", "HARNESS_ASSET_ROOT": str(self.assets)})
+        assert (environment["DEEPSEEK_API_KEY"]) == ("fixture-explicit-key")
+        assert (environment["LOCAL_LLM_BASE_URL"]) == ("http://127.0.0.1:8000")
+        assert (environment["LOCAL_LLM_API_KEY"]) == ("fixture-local-key")
+        assert (environment["XIAOMI_TOKEN_PLAN_CN_API_KEY"]) == ("fixture-mimo-key")
+        assert ("UNRELATED_VALUE") not in (environment)
+        assert (environment["HARNESS_ASSET_ROOT"]) == (str(self.assets))
+        assert (credentials.read_text()) == (content)
 
     def test_physical_manager_workspace_is_native_cwd_and_data_remains_asset_root(self):
         manager = self.root / "manager-workspace"
@@ -396,10 +445,10 @@ if sys.argv[1:] == ["run", "build"]:
         (moved / "config/assistant-workspace.json").write_text(json.dumps({"workspaceRoot": ".."}))
         self.prepare()
         result = self.run_cli("start")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         trace = json.loads(self.trace.read_text().splitlines()[-1])
-        self.assertEqual(trace["cwd"], str(manager))
-        self.assertEqual(trace["repository"], str(moved))
+        assert (trace["cwd"]) == (str(manager))
+        assert (trace["repository"]) == (str(moved))
 
     def test_manager_home_is_discovered_outside_physical_business_workspace(self):
         manager = self.root / "manager-workspace"
@@ -411,8 +460,8 @@ if sys.argv[1:] == ["run", "build"]:
         (profile / "package.json").write_text('{}')
         namespace = runpy.run_path(str(self.launcher))
         with mock.patch.dict(os.environ, {"HARNESS_ASSET_ROOT": str(moved), "HOME": str(self.root)}, clear=True):
-            self.assertEqual(namespace["platform_home"](), home)
-            self.assertEqual(namespace["manager_workspace_root"](), manager)
+            assert (namespace["platform_home"]()) == (home)
+            assert (namespace["manager_workspace_root"]()) == (manager)
 
     def test_native_mcp_identity_moves_with_home_without_changing_configuration(self):
         self.prepare()
@@ -433,26 +482,26 @@ if sys.argv[1:] == ["run", "build"]:
         patch = self.profile / "cordis.patch.yml"
         patch.write_text(source)
         blocked = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        self.assertNotEqual(blocked.returncode, 0)
-        self.assertIn("尚未迁至数据工作区", blocked.stderr)
-        self.assertEqual(patch.read_text(), source)
-        self.assertNotIn("fixture-private-value", blocked.stderr)
+        assert (blocked.returncode) != (0)
+        assert ("尚未迁至数据工作区") in (blocked.stderr)
+        assert (patch.read_text()) == (source)
+        assert ("fixture-private-value") not in (blocked.stderr)
         self.prepare()
-        self.assertEqual(patch.read_text(), "- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
+        assert (patch.read_text()) == ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
         public, private = self.mcp_store()
-        self.assertEqual([server["id"] for server in public["servers"]], ["fixture-api"])
-        self.assertEqual([group["id"] for group in public["groups"]], ["fixture-group"])
-        self.assertNotIn("fixture-private-value", (self.assets / "config/mcp-manager.json").read_text())
-        self.assertEqual(private["servers"]["fixture-api"]["apiKey"], "fixture-private-value")
-        self.assertEqual(private["sharedToken"], "0" * 64)
-        self.assertEqual(stat.S_IMODE((self.assets / ".local/credentials/mcp-manager.json").stat().st_mode), 0o600)
+        assert ([server["id"] for server in public["servers"]]) == (["fixture-api"])
+        assert ([group["id"] for group in public["groups"]]) == (["fixture-group"])
+        assert ("fixture-private-value") not in ((self.assets / "config/mcp-manager.json").read_text())
+        assert (private["servers"]["fixture-api"]["apiKey"]) == ("fixture-private-value")
+        assert (private["sharedToken"]) == ("0" * 64)
+        assert (stat.S_IMODE((self.assets / ".local/credentials/mcp-manager.json").stat().st_mode)) == (0o600)
         digest = hashlib.sha256(source.encode()).hexdigest()
         backup = self.assets / ".local/credentials/mcp-manager-patch-backups" / f"{digest}.yml"
-        self.assertEqual(backup.read_bytes(), source.encode())
-        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        assert (backup.read_bytes()) == (source.encode())
+        assert (stat.S_IMODE(backup.stat().st_mode)) == (0o600)
         self.prepare()
-        self.assertEqual(patch.read_text(), "- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
-        self.assertEqual(self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode, 0)
+        assert (patch.read_text()) == ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
+        assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
 
     def test_native_mcp_identity_does_not_rewrite_an_unrelated_plugin(self):
         self.prepare()
@@ -460,9 +509,9 @@ if sys.argv[1:] == ["run", "build"]:
         patch = self.profile / "cordis.patch.yml"
         patch.write_text(source)
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("不属于已知平台 bundle", result.stderr)
-        self.assertEqual(patch.read_text(), source)
+        assert (result.returncode) != (0)
+        assert ("不属于已知平台 bundle") in (result.stderr)
+        assert (patch.read_text()) == (source)
 
     def test_prepare_restores_data_and_program_elsewhere_preserving_native_settings(self):
         self.prepare()
@@ -484,25 +533,25 @@ if sys.argv[1:] == ["run", "build"]:
         self.env["HARNESS_ASSET_ROOT"] = str(recovered)
         recovered_profile = recovered / ".local/platform-home/profiles/harness-platform"
         self.prepare()
-        self.assertEqual((recovered_profile / "cordis.patch.yml").read_text(), "# 保留全部用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n")
+        assert ((recovered_profile / "cordis.patch.yml").read_text()) == ("# 保留全部用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n")
         public = json.loads((recovered / "config/mcp-manager.json").read_text())
         private = json.loads((recovered / ".local/credentials/mcp-manager.json").read_text())
-        self.assertEqual(public["servers"][0]["id"], "retained")
-        self.assertEqual(public["groups"][0]["id"], "retained-group")
-        self.assertEqual(private["servers"]["retained"]["apiKey"], "fixture-private-value")
-        self.assertEqual((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve(), replacement / "platform/plugin")
+        assert (public["servers"][0]["id"]) == ("retained")
+        assert (public["groups"][0]["id"]) == ("retained-group")
+        assert (private["servers"]["retained"]["apiKey"]) == ("fixture-private-value")
+        assert ((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (replacement / "platform/plugin")
         patch = (recovered_profile / "harness-platform.patch.yml").read_text()
-        self.assertIn(str(recovered / ".local/platform-home/.agents/skills"), patch)
-        self.assertNotIn(json.dumps(str(recovered / ".agents/skills")), patch)
-        self.assertNotIn("management-skills", patch)
-        self.assertFalse((recovered / ".local/build-cache/management-skills").exists())
-        self.assertEqual((recovered / ".local/platform-home/sessions/retained-session").read_text(), "unchanged history")
-        self.assertEqual((self.profile / "cordis.patch.yml").read_text(), original)
-        self.assertEqual(old_bundle.resolve(), self.plugin)
+        assert (str(recovered / ".local/platform-home/.agents/skills")) in (patch)
+        assert (json.dumps(str(recovered / ".agents/skills"))) not in (patch)
+        assert ("management-skills") not in (patch)
+        assert not ((recovered / ".local/build-cache/management-skills").exists())
+        assert ((recovered / ".local/platform-home/sessions/retained-session").read_text()) == ("unchanged history")
+        assert ((self.profile / "cordis.patch.yml").read_text()) == (original)
+        assert (old_bundle.resolve()) == (self.plugin)
         self.prepare()
         result = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["repository"], str(replacement))
+        assert (result.returncode) == (0), result.stderr
+        assert (json.loads(result.stdout)["repository"]) == (str(replacement))
 
     def test_generated_links_restore_after_old_program_removed_but_preserve_unknown_objects(self):
         namespace = runpy.run_path(str(self.launcher))
@@ -511,20 +560,20 @@ if sys.argv[1:] == ["run", "build"]:
         missing = self.root / "removed-program/platform/plugin"
         target.symlink_to(missing, target_is_directory=True)
         namespace["link_program_asset"](target, source, Path("platform/plugin"))
-        self.assertEqual(target.resolve(), source)
+        assert (target.resolve()) == (source)
         target.unlink()
         unknown = self.root / "unrelated"
         unknown.mkdir()
         target.symlink_to(unknown, target_is_directory=True)
-        with self.assertRaises(namespace["PlatformError"]):
+        with pytest.raises(namespace["PlatformError"]):
             namespace["link_program_asset"](target, source, Path("platform/plugin"))
-        self.assertEqual(target.resolve(), unknown)
+        assert (target.resolve()) == (unknown)
         target.unlink()
         target.mkdir()
         (target / "keep").write_text("retain")
-        with self.assertRaises(namespace["PlatformError"]):
+        with pytest.raises(namespace["PlatformError"]):
             namespace["link_program_asset"](target, source, Path("platform/plugin"))
-        self.assertEqual((target / "keep").read_text(), "retain")
+        assert ((target / "keep").read_text()) == ("retain")
 
     def test_existing_unrelated_mcp_identity_is_rejected_before_bundle_relink(self):
         self.prepare()
@@ -535,31 +584,28 @@ if sys.argv[1:] == ["run", "build"]:
         patch = self.profile / "cordis.patch.yml"
         patch.write_text(source)
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("另一份程序", result.stderr)
-        self.assertEqual(patch.read_text(), source)
-        self.assertEqual((self.profile / "node_modules/@harness-engineering-platform/harness-platform").resolve(), self.plugin)
+        assert (result.returncode) != (0)
+        assert ("另一份程序") in (result.stderr)
+        assert (patch.read_text()) == (source)
+        assert ((self.profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (self.plugin)
 
-    def test_native_mcp_multiline_yaml_name_preserves_current_patch_bytes(self):
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_native_mcp_multiline_yaml_name_preserves_current_patch_bytes(self, case_index_1):
         self.prepare()
-        expected = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
-        # 原生 settings/update 的 YAML 序列化器将长双引号标量以反斜线折行。
+        expected = (self.profile / 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js').as_uri().replace('%40', '@')
         folded = '"' + expected[:60] + '\\\n    ' + expected[60:120] + '\\\n    ' + expected[120:] + '"'
-        source = ("# 保留原生用户配置\n- id: mcp-session-manager\n  name: " + folded + " # 保留同行说明\n"
-                  "  config:\n    sharedToken: '" + "f" * 64 + "'\n    groups: [{id: existing-group, members: []}]\n"
-                  "- id: agent-default-model\n  config: {reasoningEffort: max}\n")
-        patch = self.profile / "cordis.patch.yml"
-        for newline in ("\n", "\r\n"):
-            with self.subTest(newline=repr(newline)):
-                self.remove_mcp_store()
-                original = source.replace("\n", newline).encode()
-                patch.write_bytes(original)
-                self.prepare()
-                self.assertEqual(patch.read_bytes(), ("# 保留原生用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n").replace("\n", newline).encode())
-                self.assertEqual(self.mcp_store()[1]["sharedToken"], "f" * 64)
-                result = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn("fixture-private-value", result.stdout + result.stderr)
+        source = '# 保留原生用户配置\n- id: mcp-session-manager\n  name: ' + folded + " # 保留同行说明\n  config:\n    sharedToken: '" + 'f' * 64 + "'\n    groups: [{id: existing-group, members: []}]\n- id: agent-default-model\n  config: {reasoningEffort: max}\n"
+        patch = self.profile / 'cordis.patch.yml'
+        newline = tuple(('\n', '\r\n'))[case_index_1]
+        self.remove_mcp_store()
+        original = source.replace('\n', newline).encode()
+        patch.write_bytes(original)
+        self.prepare()
+        assert patch.read_bytes() == '# 保留原生用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n'.replace('\n', newline).encode()
+        assert self.mcp_store()[1]['sharedToken'] == 'f' * 64
+        result = self.run_cli('start', '--dry-run', '--port', str(self.free_port()))
+        assert result.returncode == 0, result.stderr
+        assert 'fixture-private-value' not in result.stdout + result.stderr
 
     def test_native_mcp_multiline_old_name_only_replaces_target_scalar(self):
         self.prepare()
@@ -574,12 +620,12 @@ if sys.argv[1:] == ["run", "build"]:
         patch = self.profile / "cordis.patch.yml"
         patch.write_text(source)
         blocked = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        self.assertIn("尚未迁至数据工作区", blocked.stderr)
-        self.assertNotIn("fixture-private-value", blocked.stderr)
+        assert ("尚未迁至数据工作区") in (blocked.stderr)
+        assert ("fixture-private-value") not in (blocked.stderr)
         self.prepare()
-        self.assertEqual(patch.read_text(), "- id: other-plugin\n  config: {name: preserved}\n")
-        self.assertEqual(self.mcp_store()[1]["servers"]["fixture-api"]["apiKey"], "fixture-private-value")
-        self.assertEqual(self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode, 0)
+        assert (patch.read_text()) == ("- id: other-plugin\n  config: {name: preserved}\n")
+        assert (self.mcp_store()[1]["servers"]["fixture-api"]["apiKey"]) == ("fixture-private-value")
+        assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
 
     def test_legacy_mcp_header_is_private_and_new_home_recovers_from_store(self):
         self.prepare()
@@ -599,19 +645,18 @@ if sys.argv[1:] == ["run", "build"]:
         private_path = self.assets / ".local/credentials/mcp-manager.json"
         public = public_path.read_bytes()
         private = private_path.read_bytes()
-        self.assertNotIn(b"fixture-private-header", public)
-        self.assertNotIn(b"Bearer", public)
-        self.assertEqual(self.mcp_store()[0]["servers"][0]["headers"], [{"name": "Authorization"}])
-        self.assertEqual(self.mcp_store()[1]["servers"]["fixture-http"]["headers"],
-                         {"Authorization": "Bearer fixture-private-header"})
-        self.assertEqual(patch.read_text(), "- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n")
+        assert (b"fixture-private-header") not in (public)
+        assert (b"Bearer") not in (public)
+        assert (self.mcp_store()[0]["servers"][0]["headers"]) == ([{"name": "Authorization"}])
+        assert (self.mcp_store()[1]["servers"]["fixture-http"]["headers"]) == ({"Authorization": "Bearer fixture-private-header"})
+        assert (patch.read_text()) == ("- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n")
         old_home = self.home.with_name("saved-platform-home")
         self.home.rename(old_home)
         self.prepare()
-        self.assertEqual((self.profile / "cordis.patch.yml").read_text(), "[]\n")
-        self.assertEqual(public_path.read_bytes(), public)
-        self.assertEqual(private_path.read_bytes(), private)
-        self.assertEqual(self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode, 0)
+        assert ((self.profile / "cordis.patch.yml").read_text()) == ("[]\n")
+        assert (public_path.read_bytes()) == (public)
+        assert (private_path.read_bytes()) == (private)
+        assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
 
     def test_existing_mcp_store_rejects_divergent_legacy_patch(self):
         self.prepare()
@@ -624,10 +669,10 @@ if sys.argv[1:] == ["run", "build"]:
         private_path = self.assets / ".local/credentials/mcp-manager.json"
         before = (public_path.read_bytes(), private_path.read_bytes())
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("冲突", result.stderr)
-        self.assertEqual(patch.read_text(), original)
-        self.assertEqual((public_path.read_bytes(), private_path.read_bytes()), before)
+        assert (result.returncode) != (0)
+        assert ("冲突") in (result.stderr)
+        assert (patch.read_text()) == (original)
+        assert ((public_path.read_bytes(), private_path.read_bytes())) == (before)
 
     def test_missing_private_mcp_credentials_are_initialized_for_ui_setup(self):
         self.prepare()
@@ -638,19 +683,18 @@ if sys.argv[1:] == ["run", "build"]:
         public_path.write_text(json.dumps(public))
         private_path.unlink()
         result = self.run_cli("prepare")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("已初始化为空", result.stdout)
-        self.assertEqual(json.loads(private_path.read_text()),
-                         {"schemaVersion": 1, "sharedToken": "", "servers": {}})
-        self.assertEqual(stat.S_IMODE(private_path.stat().st_mode), 0o600)
-        self.assertEqual(json.loads(public_path.read_text()), public)
+        assert (result.returncode) == (0), result.stderr
+        assert ("已初始化为空") in (result.stdout)
+        assert (json.loads(private_path.read_text())) == ({"schemaVersion": 1, "sharedToken": "", "servers": {}})
+        assert (stat.S_IMODE(private_path.stat().st_mode)) == (0o600)
+        assert (json.loads(public_path.read_text())) == (public)
         started = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        self.assertEqual(started.returncode, 0, started.stderr)
+        assert (started.returncode) == (0), started.stderr
 
     def test_mcp_credentials_migrate_bytes_and_share_save_lock_with_legacy_readers(self):
         self.prepare()
         namespace = runpy.run_path(str(self.launcher))
-        with mock.patch.dict(os.environ, self.env):
+        with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             paths["legacyFile"].unlink()
             paths["file"].rename(paths["legacyFile"])
@@ -660,78 +704,78 @@ if sys.argv[1:] == ["run", "build"]:
             locked = migrate.__globals__["migrate_mcp_patch_locked"]
 
             def inspect_locked(profile):
-                self.assertTrue(paths["legacyLock"].exists())
-                self.assertTrue(paths["legacyLock"].is_symlink())
-                self.assertEqual(paths["legacyLock"].stat().st_ino, paths["lock"].stat().st_ino)
-                self.assertEqual(paths["legacyFile"].read_bytes(), original)
+                assert (paths["legacyLock"].exists())
+                assert (paths["legacyLock"].is_symlink())
+                assert (paths["legacyLock"].stat().st_ino) == (paths["lock"].stat().st_ino)
+                assert (paths["legacyFile"].read_bytes()) == (original)
                 locked(profile)
 
             with mock.patch.dict(migrate.__globals__, {"migrate_mcp_patch_locked": inspect_locked}):
                 migrate(self.profile)
-            self.assertEqual(os.readlink(paths["legacyFile"]), "mcp-manager/credentials.json")
-            self.assertEqual(os.readlink(paths["legacyLock"]), "mcp-manager/credentials.lock")
-            self.assertFalse(paths["legacyLock"].exists())
-            self.assertFalse(paths["lock"].exists())
-            self.assertEqual(paths["file"].read_bytes(), original)
-            self.assertEqual(sorted(path.name for path in paths["directory"].iterdir()), ["credentials.json"])
-            self.assertEqual(stat.S_IMODE(paths["file"].stat().st_mode), 0o600)
+            assert (os.readlink(paths["legacyFile"])) == ("mcp-manager/credentials.json")
+            assert (os.readlink(paths["legacyLock"])) == ("mcp-manager/credentials.lock")
+            assert not (paths["legacyLock"].exists())
+            assert not (paths["lock"].exists())
+            assert (paths["file"].read_bytes()) == (original)
+            assert (sorted(path.name for path in paths["directory"].iterdir())) == (["credentials.json"])
+            assert (stat.S_IMODE(paths["file"].stat().st_mode)) == (0o600)
             if os.geteuid() == 0:
-                self.assertEqual(paths["file"].stat().st_uid, 1000)
-                self.assertEqual(stat.S_IMODE(paths["directory"].stat().st_mode), 0o711)
+                assert (paths["file"].stat().st_uid) == (1000)
+                assert (stat.S_IMODE(paths["directory"].stat().st_mode)) == (0o711)
             migrate(self.profile)
-            self.assertEqual(paths["file"].read_bytes(), original)
-            self.assertTrue(paths["legacyFile"].is_symlink())
+            assert (paths["file"].read_bytes()) == (original)
+            assert (paths["legacyFile"].is_symlink())
 
     def test_mcp_credentials_converge_identical_files_and_preserve_conflicts(self):
         self.prepare()
         namespace = runpy.run_path(str(self.launcher))
-        with mock.patch.dict(os.environ, self.env):
+        with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             original = paths["file"].read_bytes()
             paths["legacyFile"].unlink()
             paths["legacyFile"].write_bytes(original)
             namespace["migrate_mcp_patch"](self.profile)
-            self.assertTrue(paths["legacyFile"].is_symlink())
+            assert (paths["legacyFile"].is_symlink())
             paths["legacyFile"].unlink()
             conflict = original + b" \n"
             paths["legacyFile"].write_bytes(conflict)
-            with self.assertRaisesRegex(namespace["PlatformError"], "新旧凭据冲突"):
+            with pytest.raises(namespace["PlatformError"], match="新旧凭据冲突"):
                 namespace["migrate_mcp_patch"](self.profile)
-            self.assertEqual(paths["file"].read_bytes(), original)
-            self.assertEqual(paths["legacyFile"].read_bytes(), conflict)
-            self.assertFalse(paths["lock"].exists())
-            self.assertTrue(paths["legacyLock"].is_symlink())
+            assert (paths["file"].read_bytes()) == (original)
+            assert (paths["legacyFile"].read_bytes()) == (conflict)
+            assert not (paths["lock"].exists())
+            assert (paths["legacyLock"].is_symlink())
 
     def test_mcp_credentials_reject_untrusted_directory_before_creating_any_lock(self):
         self.prepare()
         namespace = runpy.run_path(str(self.launcher))
-        with mock.patch.dict(os.environ, self.env):
+        with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             paths["directory"].rename(paths["directory"].with_name("saved-mcp"))
             outside = self.root / "outside-credentials"
             outside.mkdir()
             paths["directory"].symlink_to(outside, target_is_directory=True)
-            with self.assertRaisesRegex(namespace["PlatformError"], "实体目录"):
+            with pytest.raises(namespace["PlatformError"], match="实体目录"):
                 namespace["migrate_mcp_patch"](self.profile)
-            self.assertEqual(list(outside.iterdir()), [])
-            self.assertTrue(paths["legacyLock"].is_symlink())
+            assert (list(outside.iterdir())) == ([])
+            assert (paths["legacyLock"].is_symlink())
 
     def test_mcp_credentials_preserve_other_writer_lock_and_release_own_failed_save(self):
         self.prepare()
         namespace = runpy.run_path(str(self.launcher))
-        with mock.patch.dict(os.environ, self.env):
+        with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             paths["lock"].write_text("fixture-held-lock")
-            with self.assertRaisesRegex(namespace["PlatformError"], "正在保存"):
+            with pytest.raises(namespace["PlatformError"], match="正在保存"):
                 namespace["migrate_mcp_patch"](self.profile)
-            self.assertEqual(paths["lock"].read_text(), "fixture-held-lock")
+            assert (paths["lock"].read_text()) == ("fixture-held-lock")
             paths["lock"].unlink()
             patch = self.profile / "cordis.patch.yml"
             patch.write_text("- id: mcp-session-manager\n  name: unrelated.mjs\n")
-            with self.assertRaises(namespace["PlatformError"]):
+            with pytest.raises(namespace["PlatformError"]):
                 namespace["migrate_mcp_patch"](self.profile)
-            self.assertFalse(paths["lock"].exists())
-            self.assertTrue(paths["legacyLock"].is_symlink())
+            assert not (paths["lock"].exists())
+            assert (paths["legacyLock"].is_symlink())
             patch.write_text("[]\n")
             namespace["migrate_mcp_patch"](self.profile)
 
@@ -746,12 +790,12 @@ if sys.argv[1:] == ["run", "build"]:
                     "    groups: []\n")
         patch.write_text(original)
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("地址含凭据", result.stderr)
-        self.assertNotIn("fixture-private", result.stderr)
-        self.assertEqual(patch.read_text(), original)
-        self.assertFalse((self.assets / "config/mcp-manager.json").exists())
-        self.assertFalse((self.assets / ".local/credentials/mcp-manager.json").exists())
+        assert (result.returncode) != (0)
+        assert ("地址含凭据") in (result.stderr)
+        assert ("fixture-private") not in (result.stderr)
+        assert (patch.read_text()) == (original)
+        assert not ((self.assets / "config/mcp-manager.json").exists())
+        assert not ((self.assets / ".local/credentials/mcp-manager.json").exists())
 
     def test_unknown_legacy_mcp_field_is_not_silently_discarded(self):
         self.prepare()
@@ -763,48 +807,40 @@ if sys.argv[1:] == ["run", "build"]:
                     "        futureCredential: fixture-private\n    groups: []\n")
         patch.write_text(original)
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("未知字段", result.stderr)
-        self.assertNotIn("fixture-private", result.stderr)
-        self.assertEqual(patch.read_text(), original)
-        self.assertFalse((self.assets / "config/mcp-manager.json").exists())
+        assert (result.returncode) != (0)
+        assert ("未知字段") in (result.stderr)
+        assert ("fixture-private") not in (result.stderr)
+        assert (patch.read_text()) == (original)
+        assert not ((self.assets / "config/mcp-manager.json").exists())
 
-    def test_legacy_mcp_missing_identity_or_duplicate_yaml_key_is_rejected(self):
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_legacy_mcp_missing_identity_or_duplicate_yaml_key_is_rejected(self, case_index_1):
         self.prepare()
         self.remove_mcp_store()
-        patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
-        for source, marker in (
-            ("- id: mcp-session-manager\n  config: {servers: [], groups: []}\n", "缺少 name"),
-            ("- id: mcp-session-manager\n  name: " + json.dumps(name)
-             + "\n  config:\n    servers: []\n    servers: []\n    groups: []\n", "重复"),
-        ):
-            with self.subTest(marker=marker):
-                patch.write_text(source)
-                result = self.run_cli("prepare")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(marker, result.stderr)
-                self.assertEqual(patch.read_text(), source)
-                self.assertFalse((self.assets / "config/mcp-manager.json").exists())
+        patch = self.profile / 'cordis.patch.yml'
+        name = (self.profile / 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js').as_uri().replace('%40', '@')
+        (source, marker) = tuple((('- id: mcp-session-manager\n  config: {servers: [], groups: []}\n', '缺少 name'), ('- id: mcp-session-manager\n  name: ' + json.dumps(name) + '\n  config:\n    servers: []\n    servers: []\n    groups: []\n', '重复')))[case_index_1]
+        patch.write_text(source)
+        result = self.run_cli('prepare')
+        assert result.returncode != 0
+        assert marker in result.stderr
+        assert patch.read_text() == source
+        assert not (self.assets / 'config/mcp-manager.json').exists()
 
-    def test_legacy_mcp_missing_native_default_fields_is_rejected(self):
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_legacy_mcp_missing_native_default_fields_is_rejected(self, case_index_1):
         self.prepare()
         self.remove_mcp_store()
-        patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
-        for config, marker in (
-            ("servers: [{id: fixture, enabled: true, specUrl: 'http://127.0.0.1:58001/openapi.json'}]\n    groups: []", "enabled/tools"),
-            ("servers: []\n    groups: [{id: fixture}]", "分组"),
-            ("servers: []\n    groups: [{id: fixture, members: [{serverId: fixture}]}]", "分组成员"),
-        ):
-            with self.subTest(marker=marker):
-                source = "- id: mcp-session-manager\n  name: " + json.dumps(name) + "\n  config:\n    " + config + "\n"
-                patch.write_text(source)
-                result = self.run_cli("prepare")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(marker, result.stderr)
-                self.assertEqual(patch.read_text(), source)
-                self.assertFalse((self.assets / "config/mcp-manager.json").exists())
+        patch = self.profile / 'cordis.patch.yml'
+        name = (self.profile / 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js').as_uri().replace('%40', '@')
+        (config, marker) = tuple((("servers: [{id: fixture, enabled: true, specUrl: 'http://127.0.0.1:58001/openapi.json'}]\n    groups: []", 'enabled/tools'), ('servers: []\n    groups: [{id: fixture}]', '分组'), ('servers: []\n    groups: [{id: fixture, members: [{serverId: fixture}]}]', '分组成员')))[case_index_1]
+        source = '- id: mcp-session-manager\n  name: ' + json.dumps(name) + '\n  config:\n    ' + config + '\n'
+        patch.write_text(source)
+        result = self.run_cli('prepare')
+        assert result.returncode != 0
+        assert marker in result.stderr
+        assert patch.read_text() == source
+        assert not (self.assets / 'config/mcp-manager.json').exists()
 
     def test_codex_retry_patch_preserves_other_settings_and_is_idempotent(self):
         import yaml
@@ -816,77 +852,77 @@ if sys.argv[1:] == ["run", "build"]:
         ):
             source = "- id: llm-openai-codex\n  config:\n" + config + "- id: other\n  config: !expr '{}'\n"
             result = normalize(source)
-            self.assertEqual(normalize(result), result)
-            self.assertTrue(result.endswith("- id: other\n  config: !expr '{}'\n"))
+            assert (normalize(result)) == (result)
+            assert (result.endswith("- id: other\n  config: !expr '{}'\n"))
             value = yaml.safe_load(result.split("- id: other")[0])[0]["config"]
-            self.assertEqual(value["retryPolicy"]["maxRetries"], 10)
-            self.assertNotIn("PI_AI_ERROR", value["retryPolicy"]["retryableCodes"])
-            self.assertEqual(value.get("foo"), "bar" if "foo" in config else None)
+            assert (value["retryPolicy"]["maxRetries"]) == (10)
+            assert ("PI_AI_ERROR") not in (value["retryPolicy"]["retryableCodes"])
+            assert (value.get("foo")) == ("bar" if "foo" in config else None)
         for config in ("{foo: bar, retryPolicy: {maxRetries: 17}}", "{foo: bar}", "{}"):
             result = normalize("- id: llm-openai-codex\n  config: " + config + "\n")
-            self.assertEqual(yaml.safe_load(result)[0]["config"]["retryPolicy"]["maxRetries"], 10)
+            assert (yaml.safe_load(result)[0]["config"]["retryPolicy"]["maxRetries"]) == (10)
 
     def test_missing_yaml_dependency_does_not_block_bootstrap_check(self):
         with mock.patch.dict(sys.modules, {"yaml": None}):
             namespace = runpy.run_path(str(self.launcher))
             with mock.patch.dict(os.environ, self.env, clear=True):
-                self.assertTrue(namespace["bootstrap_state"]()["ready"])
-            with self.assertRaises(namespace["PlatformError"]) as error:
+                assert (namespace["bootstrap_state"]()["ready"])
+            with pytest.raises(namespace["PlatformError"]) as error:
                 namespace["normalized_mcp_patch"](self.profile)
-            self.assertIn("Python 依赖 PyYAML", str(error.exception))
+            assert ("Python 依赖 PyYAML") in (str(error.value))
 
     def test_absent_model_credentials_preserve_launch_environment(self):
         namespace = runpy.run_path(str(self.launcher))
         with mock.patch.dict(os.environ, {"LOCAL_LLM_API_KEY": "fixture-explicit", "HARNESS_ASSET_ROOT": str(self.assets)}, clear=True):
             environment = namespace["runtime_environment"](self.home)
-        self.assertEqual(environment, {
+        assert (environment) == ({
             "LOCAL_LLM_API_KEY": "fixture-explicit",
             "DSH_HOME": str(self.home), "HARNESS_ASSET_ROOT": str(self.assets),
             "HARNESS_BUSINESS_AGENTS_ROOT": str(self.assets), "HARNESS_MANAGER_WORKSPACE_ROOT": str(self.assets),
             "HARNESS_PROGRAM_ROOT": str(self.repo), "HARNESS_PYTHON": sys.executable, "HARNESS_SITES_CONFIG": str(self.assets / "config/sites.json"),
         })
 
-    def test_invalid_model_credentials_never_disclose_contents(self):
-        credentials = self.assets / ".local/credentials/models.llm-api-key"
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_invalid_model_credentials_never_disclose_contents(self, case_index_1):
+        credentials = self.assets / '.local/credentials/models.llm-api-key'
         credentials.parent.mkdir(parents=True, exist_ok=True)
         namespace = runpy.run_path(str(self.launcher))
-        for content in ('{"DEEPSEEK_API_KEY": "fixture-sensitive"', '["fixture-sensitive"]', '{"DEEPSEEK_API_KEY": 123}'):
-            with self.subTest(content=content):
-                credentials.write_text(content)
-                with mock.patch.dict(os.environ, {"HARNESS_ASSET_ROOT": str(self.assets)}, clear=True), self.assertRaises(namespace["PlatformError"]) as error:
-                    namespace["runtime_environment"](self.home)
-                self.assertNotIn("fixture-sensitive", str(error.exception))
-                self.assertNotIn("123", str(error.exception))
+        content = tuple(('{"DEEPSEEK_API_KEY": "fixture-sensitive"', '["fixture-sensitive"]', '{"DEEPSEEK_API_KEY": 123}'))[case_index_1]
+        credentials.write_text(content)
+        with mock.patch.dict(os.environ, {'HARNESS_ASSET_ROOT': str(self.assets)}, clear=True), pytest.raises(namespace['PlatformError']) as error:
+            namespace['runtime_environment'](self.home)
+        assert 'fixture-sensitive' not in str(error.value)
+        assert '123' not in str(error.value)
 
     def test_dry_run_is_read_only_and_reports_runtime_contract(self):
         self.prepare()
         before = self.snapshot()
         port = self.free_port()
         result = self.run_cli("start", "--dry-run", "--port", str(port))
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         preview = json.loads(result.stdout)
-        self.assertEqual(preview["repository"], str(self.repo))
-        self.assertEqual(preview["home"], str(self.home))
-        self.assertEqual(preview["profile"], str(self.profile))
-        self.assertEqual(preview["plugin"], str(self.plugin / "lib" / "index.js"))
-        self.assertEqual(preview["patch"], str(self.profile / "harness-platform.patch.yml"))
-        self.assertEqual(preview["host"], "127.0.0.1")
-        self.assertEqual(preview["port"], port)
-        self.assertEqual(preview["base_url"], f"http://127.0.0.1:{port}/hep/")
-        self.assertEqual(preview["webserver"], str(self.web / "lib/platform-webserver.mjs"))
-        self.assertNotIn("--from-default-profile", preview["command"])
-        self.assertEqual(self.snapshot(), before)
-        self.assertFalse(self.trace.exists())
+        assert (preview["repository"]) == (str(self.repo))
+        assert (preview["home"]) == (str(self.home))
+        assert (preview["profile"]) == (str(self.profile))
+        assert (preview["plugin"]) == (str(self.plugin / "lib" / "index.js"))
+        assert (preview["patch"]) == (str(self.profile / "harness-platform.patch.yml"))
+        assert (preview["host"]) == ("127.0.0.1")
+        assert (preview["port"]) == (port)
+        assert (preview["base_url"]) == (f"http://127.0.0.1:{port}/hep/")
+        assert (preview["webserver"]) == (str(self.web / "lib/platform-webserver.mjs"))
+        assert ("--from-default-profile") not in (preview["command"])
+        assert (self.snapshot()) == (before)
+        assert not (self.trace.exists())
 
     def test_missing_workspace_dry_run_reports_browser_initialization_without_writes(self):
         missing = self.root / "missing data"
         result = self.run_cli("start", "--dry-run", env={**self.env, "HARNESS_ASSET_ROOT": str(missing)})
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         value = json.loads(result.stdout)
-        self.assertEqual(value["mode"], "initialization")
-        self.assertTrue(value["base_url"].endswith("/hep/"))
-        self.assertFalse(missing.exists())
-        self.assertFalse(self.trace.exists())
+        assert (value["mode"]) == ("initialization")
+        assert (value["base_url"].endswith("/hep/"))
+        assert not (missing.exists())
+        assert not (self.trace.exists())
 
     def test_browser_initialization_hands_selected_root_to_real_launcher_and_next_start(self):
         selected = self.root / "new selected data"
@@ -906,12 +942,12 @@ if sys.argv[1:] == ["run", "build"]:
                         access = Path(paths[-1]).read_text().strip()
                         break
                     time.sleep(0.03)
-                self.assertIsNotNone(access, log.read_text())
-                self.assertNotIn("?bootstrap=", log.read_text())
+                assert (access) is not None, log.read_text()
+                assert ("?bootstrap=") not in (log.read_text())
                 origin = f"http://127.0.0.1:{port}"
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
                 with opener.open(access, timeout=5) as response:
-                    self.assertEqual(response.status, 200)
+                    assert (response.status) == (200)
                 def request(endpoint, value):
                     req = urllib.request.Request(origin + "/hep/bootstrap/" + endpoint, data=json.dumps(value).encode(),
                                                  headers={"Content-Type": "application/json", "Origin": origin})
@@ -919,30 +955,30 @@ if sys.argv[1:] == ["run", "build"]:
                         return json.load(response)
                 payload = {"action": "new", "root": str(selected)}
                 preview = request("preview", payload)
-                self.assertTrue(preview["canApply"])
+                assert (preview["canApply"])
                 result = request("apply", {**payload, "previewRevision": preview["revision"], "account": {"username": "new-user", "password": "new-fixture-private"}})
-                self.assertTrue(result["ok"])
+                assert (result["ok"])
                 process.wait(timeout=15)
-                self.assertEqual(process.returncode, 0, log.read_text())
-                self.assertNotIn("new-fixture-private", log.read_text())
+                assert (process.returncode) == (0), log.read_text()
+                assert ("new-fixture-private") not in (log.read_text())
             finally:
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGTERM)
                     process.wait(timeout=5)
         trace = json.loads(self.trace.read_text().splitlines()[-1])
-        self.assertEqual(trace["repository"], str(selected))
-        self.assertEqual(trace["home"], str(selected / ".local/platform-home"))
+        assert (trace["repository"]) == (str(selected))
+        assert (trace["home"]) == (str(selected / ".local/platform-home"))
         later_env = dict(self.env)
         del later_env["HARNESS_ASSET_ROOT"]
         later = self.run_cli("start", "--dry-run", "--port", str(self.free_port()), env=later_env)
-        self.assertEqual(later.returncode, 0, later.stderr)
-        self.assertEqual(json.loads(later.stdout)["asset_root"], str(selected))
+        assert (later.returncode) == (0), later.stderr
+        assert (json.loads(later.stdout)["asset_root"]) == (str(selected))
 
     def test_dry_run_does_not_create_unprepared_home(self):
         result = self.run_cli("start", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("缺少插件构建产物", result.stderr)
-        self.assertFalse(self.home.exists())
+        assert (result.returncode) != (0)
+        assert ("缺少插件构建产物") in (result.stderr)
+        assert not (self.home.exists())
 
     def test_foreign_bundle_is_preserved_and_stale_link_blocks_start(self):
         self.prepare()
@@ -951,62 +987,62 @@ if sys.argv[1:] == ["run", "build"]:
         bundle.mkdir()
         (bundle / "keep").write_text("foreign")
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((bundle / "keep").read_text(), "foreign")
+        assert (result.returncode) != (0)
+        assert ((bundle / "keep").read_text()) == ("foreign")
         result = self.run_cli("start", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("bundle 未关联", result.stderr)
-        self.assertFalse(self.trace.exists())
+        assert (result.returncode) != (0)
+        assert ("bundle 未关联") in (result.stderr)
+        assert not (self.trace.exists())
 
     def test_missing_dsh_and_incompatible_version_fail_before_preparation(self):
         (self.bin / "dsh").unlink()
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("没有全局 dsh", result.stderr)
-        self.assertFalse(self.home.exists())
+        assert (result.returncode) != (0)
+        assert ("统一环境未找到 DSH") in (result.stderr)
+        assert not (self.home.exists())
         self.write_executable("dsh", 'print("0.3.0")\n')
         result = self.run_cli("prepare")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("不兼容", result.stderr)
-        self.assertFalse(self.home.exists())
-        self.assertFalse(self.pnpm_trace.exists())
+        assert (result.returncode) != (0)
+        assert ("不兼容") in (result.stderr)
+        assert not (self.home.exists())
+        assert not (self.pnpm_trace.exists())
 
     def test_missing_client_or_stale_profile_fails_without_start(self):
         self.prepare()
         (self.plugin / "lib" / "client.js").unlink()
         result = self.run_cli("start", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("client.js", result.stderr)
+        assert (result.returncode) != (0)
+        assert ("client.js") in (result.stderr)
         self.prepare()
         (self.profile / "harness-platform.patch.yml").write_text("[]\n")
         result = self.run_cli("start", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("与仓库模板不一致", result.stderr)
-        self.assertFalse(self.trace.exists())
+        assert (result.returncode) != (0)
+        assert ("与仓库模板不一致") in (result.stderr)
+        assert not (self.trace.exists())
 
     def test_build_failure_keeps_existing_profile(self):
         self.prepare()
         before = (self.profile / "harness-platform.patch.yml").read_bytes()
         (self.repo / "platform" / "profile" / "cordis.patch.yml").write_text("[]\n")
         result = self.run_cli("prepare", env={**self.env, "FAKE_PNPM_FAIL": "1"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("插件依赖安装失败（退出码 1）", result.stderr)
-        self.assertEqual((self.profile / "harness-platform.patch.yml").read_bytes(), before)
+        assert (result.returncode) != (0)
+        assert ("插件依赖安装失败（退出码 1）") in (result.stderr)
+        assert ((self.profile / "harness-platform.patch.yml").read_bytes()) == (before)
 
     def test_build_failure_reports_step_and_reason(self):
         self.prepare()
         result = self.run_cli("prepare", env={**self.env, "FAKE_PNPM_FAIL": "build"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("插件构建失败（退出码 1）：[ERR_PNPM_TEST_BUILD] fixture build failed", result.stderr)
-        self.assertIn("平台 Profile 未更新", result.stderr)
+        assert (result.returncode) != (0)
+        assert ("插件构建失败（退出码 1）：[ERR_PNPM_TEST_BUILD] fixture build failed") in (result.stderr)
+        assert ("平台 Profile 未更新") in (result.stderr)
 
     def test_missing_web_adapter_blocks_start(self):
         self.prepare()
         (self.web / "lib/platform-webserver.mjs").unlink()
         result = self.run_cli("start", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Web 基址适配构建产物", result.stderr)
-        self.assertFalse(self.trace.exists())
+        assert (result.returncode) != (0)
+        assert ("Web 基址适配构建产物") in (result.stderr)
+        assert not (self.trace.exists())
 
     def test_port_conflict_fails_and_does_not_select_another_port(self):
         self.prepare()
@@ -1015,9 +1051,9 @@ if sys.argv[1:] == ["run", "build"]:
             listener.listen()
             port = listener.getsockname()[1]
             result = self.run_cli("start", "--port", str(port))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"127.0.0.1:{port}", result.stderr)
-        self.assertFalse(self.trace.exists())
+        assert (result.returncode) != (0)
+        assert (f"127.0.0.1:{port}") in (result.stderr)
+        assert not (self.trace.exists())
 
     def test_foreground_interrupt_and_restart_reuse_home(self):
         self.prepare()
@@ -1036,44 +1072,44 @@ if sys.argv[1:] == ["run", "build"]:
                 deadline = time.monotonic() + 5
                 while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
-                self.assertTrue(ready.exists(), "替身 DSH 未启动")
+                assert (ready.exists()), "替身 DSH 未启动"
                 native_patch = (self.profile / "cordis.patch.yml").read_bytes()
-                self.assertIn(b"welcomeNoticeVersion", native_patch)
+                assert (b"welcomeNoticeVersion") in (native_patch)
                 process.send_signal(signal.SIGINT)
                 process.communicate(timeout=5)
-                self.assertEqual(process.returncode, 130)
+                assert (process.returncode) == (130)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.communicate()
-            self.assertEqual(session.read_text(), "retained")
+            assert (session.read_text()) == ("retained")
             preview = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-            self.assertEqual(preview.returncode, 0, preview.stderr)
+            assert (preview.returncode) == (0), preview.stderr
             self.prepare()
-            self.assertEqual((self.profile / "cordis.patch.yml").read_bytes(), native_patch)
+            assert ((self.profile / "cordis.patch.yml").read_bytes()) == (native_patch)
         calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
-        self.assertEqual(len(calls), 2)
+        assert (len(calls)) == (2)
         for call in calls:
-            self.assertEqual(call["home"], str(self.home))
-            self.assertEqual(call["repository"], str(self.assets))
-            self.assertEqual(call["runtime_entry"], str((self.bin / "dsh").resolve()))
-            self.assertEqual(call["args"][:6], ["--profile", "harness-platform", "--patch",
+            assert (call["home"]) == (str(self.home))
+            assert (call["repository"]) == (str(self.assets))
+            assert (call["runtime_entry"]) == (str((self.bin / "dsh").resolve()))
+            assert (call["args"][:6]) == (["--profile", "harness-platform", "--patch",
                              str(self.profile / "harness-platform.patch.yml"), "--host", "127.0.0.1"])
-            self.assertEqual(call["args"][-1], "--no-open")
+            assert (call["args"][-1]) == ("--no-open")
 
     def test_public_entry_uses_native_dsh_flags_while_runtime_keeps_local_http(self):
         self.prepare()
         port = self.free_port()
         public_url = "https://platform.example/hep/"
         result = self.run_cli("start", "--dry-run", "--port", str(port), "--public-url", public_url)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         preview = json.loads(result.stdout)
-        self.assertEqual(preview["base_url"], f"http://127.0.0.1:{port}/hep/")
-        self.assertEqual(preview["public_url"], public_url)
+        assert (preview["base_url"]) == (f"http://127.0.0.1:{port}/hep/")
+        assert (preview["public_url"]) == (public_url)
         command = preview["command"]
-        self.assertEqual(command[command.index("--public-url") + 1], public_url)
-        self.assertIn("platform.example", command[command.index("--trusted-host") + 1:])
-        self.assertIn(f"127.0.0.1:{port}", command[command.index("--trusted-host") + 1:])
+        assert (command[command.index("--public-url") + 1]) == (public_url)
+        assert ("platform.example") in (command[command.index("--trusted-host") + 1:])
+        assert (f"127.0.0.1:{port}") in (command[command.index("--trusted-host") + 1:])
 
     def test_stopped_server_time_wait_does_not_block_restart(self):
         self.prepare()
@@ -1085,50 +1121,46 @@ if sys.argv[1:] == ["run", "build"]:
             with socket.create_connection(("127.0.0.1", port)) as client:
                 connection, _ = listener.accept()
                 connection.close()
-                self.assertEqual(client.recv(1), b"")
+                assert (client.recv(1)) == (b"")
         result = self.run_cli("start", "--dry-run", "--port", str(port))
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
 
     def test_default_state_location_and_invalid_ports(self):
         env = self.env.copy()
         del env["XDG_STATE_HOME"]
         result = self.run_cli("prepare", env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         default_home = self.assets / ".local/platform-home"
-        self.assertTrue((default_home / "profiles" / "harness-platform" / "package.json").is_file())
+        assert ((default_home / "profiles" / "harness-platform" / "package.json").is_file())
         for port in ("0", "65536", "invalid"):
             result = self.run_cli("start", "--port", port)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("1 至 65535", result.stderr)
+            assert (result.returncode) != (0)
+            assert ("1 至 65535") in (result.stderr)
 
     def test_default_route_and_explicit_host_use_same_address_everywhere(self):
         self.prepare()
         env = {**self.env, "FAKE_ROUTE": '[{"prefsrc":"127.0.0.2"}]'}
         result = self.run_cli("start", "--dry-run", "--port", str(self.free_port()), env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         preview = json.loads(result.stdout)
-        self.assertEqual(preview["host"], "127.0.0.2")
-        self.assertEqual(preview["command"][preview["command"].index("--host") + 1], "127.0.0.2")
+        assert (preview["host"]) == ("127.0.0.2")
+        assert (preview["command"][preview["command"].index("--host") + 1]) == ("127.0.0.2")
         (self.bin / "ip").unlink()
         result = self.run_cli("start", "--host", "127.0.0.1", "--dry-run", "--port", str(self.free_port()))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["host"], "127.0.0.1")
+        assert (result.returncode) == (0), result.stderr
+        assert (json.loads(result.stdout)["host"]) == ("127.0.0.1")
         result = self.run_cli("start", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--host", result.stderr)
+        assert (result.returncode) != (0)
+        assert ("--host") in (result.stderr)
 
     def test_invalid_route_and_wildcard_hosts_fail_without_launch(self):
         self.prepare()
         for route in ('[]', 'invalid', '[{}]', '[{"prefsrc":"0.0.0.0"}]'):
             result = self.run_cli("start", "--dry-run", env={**self.env, "FAKE_ROUTE": route})
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("--host", result.stderr)
+            assert (result.returncode) != (0)
+            assert ("--host") in (result.stderr)
         for host in ("0.0.0.0", "::", "localhost", "bad", "224.0.0.1", "255.255.255.255"):
             result = self.run_cli("start", "--host", host)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("IPv4", result.stderr)
-        self.assertFalse(self.trace.exists())
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert (result.returncode) != (0)
+            assert ("IPv4") in (result.stderr)
+        assert not (self.trace.exists())

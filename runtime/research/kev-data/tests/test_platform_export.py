@@ -1,4 +1,5 @@
 """人工合成的离线回执测试；不读取用户轨迹，不执行训练或平台写入。"""
+import pytest
 import ast
 from copy import deepcopy
 import hashlib
@@ -9,7 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import unittest
+
 
 import platform_export as bridge
 
@@ -87,10 +88,12 @@ def envelope(number, partition, rows):
                 "content": "\n".join(json.dumps(row, ensure_ascii=False, allow_nan=False) for row in rows) + "\n"}}
 
 
-class BridgeTests(unittest.TestCase):
-    def setUp(self):
+class TestBridge:
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         self.temp = tempfile.TemporaryDirectory(prefix="synthetic-platform-bridge-")
-        self.addCleanup(self.temp.cleanup)
+        self.pytest_request.addfinalizer(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.rows = {name: [fixture_row(index + 1, name)] for index, name in enumerate(bridge.PARTITIONS)}
         self.manifest = self.root / "exports.json"
@@ -121,11 +124,11 @@ class BridgeTests(unittest.TestCase):
         output = output or self.output
         report = bridge.convert(self.manifest, output)
         if expected:
-            self.assertTrue(report["blocked"], report)
-            self.assertEqual(report["errors"][0]["code"], expected, report["errors"])
-            self.assertEqual(sorted(path.name for path in output.iterdir()), ["platform-bridge-report.json", "report.md"])
+            assert (report["blocked"]), report
+            assert (report["errors"][0]["code"]) == (expected), report["errors"]
+            assert (sorted(path.name for path in output.iterdir())) == (["platform-bridge-report.json", "report.md"])
         else:
-            self.assertFalse(report["blocked"], report["errors"])
+            assert not (report["blocked"]), report["errors"]
         return report
 
     def test_four_native_partitions_preserve_ids_review_and_inputs_deterministically(self):
@@ -135,28 +138,28 @@ class BridgeTests(unittest.TestCase):
         for name, source in self.rows.items():
             native = json.loads((self.output / (name + ".jsonl")).read_text())
             original = source[0]
-            self.assertEqual(set(native), {"state", "questions", "_meta"})
-            self.assertEqual(native["state"], original["state"])
-            self.assertEqual(bridge._native_input.record_key(native), bridge._native_input.record_key(original))
+            assert (set(native)) == ({"state", "questions", "_meta"})
+            assert (native["state"]) == (original["state"])
+            assert (bridge._native_input.record_key(native)) == (bridge._native_input.record_key(original))
             for key in ["id", "source_group_id", "group_history", "split"]:
-                self.assertEqual(native["_meta"][key], original["_meta"][key])
-            self.assertEqual(native["_meta"]["group_id"], native["_meta"]["bridge_group_id"])
-            self.assertEqual(native["_meta"]["platform"]["original_group_id"], original["_meta"]["group_id"])
-            self.assertEqual(native["_meta"]["variant"], "clean")
-            self.assertEqual(native["_meta"]["platform"]["targets"], original["targets"])
-            self.assertNotIn("target", native["questions"]["route"])
-            self.assertEqual(report["files"][name]["sha256"], bridge.sha((self.output / (name + ".jsonl")).read_bytes()))
-        self.assertEqual(before, {path: path.read_bytes() for path in before})
+                assert (native["_meta"][key]) == (original["_meta"][key])
+            assert (native["_meta"]["group_id"]) == (native["_meta"]["bridge_group_id"])
+            assert (native["_meta"]["platform"]["original_group_id"]) == (original["_meta"]["group_id"])
+            assert (native["_meta"]["variant"]) == ("clean")
+            assert (native["_meta"]["platform"]["targets"]) == (original["targets"])
+            assert ("target") not in (native["questions"]["route"])
+            assert (report["files"][name]["sha256"]) == (bridge.sha((self.output / (name + ".jsonl")).read_bytes()))
+        assert (before) == ({path: path.read_bytes() for path in before})
         again = self.root / "repeat"
         self.run_bridge(output=again)
-        self.assertEqual({path.name: path.read_bytes() for path in self.output.iterdir()}, {path.name: path.read_bytes() for path in again.iterdir()})
+        assert ({path.name: path.read_bytes() for path in self.output.iterdir()}) == ({path.name: path.read_bytes() for path in again.iterdir()})
         manifest = json.loads((self.output / "split-manifest.json").read_text())
-        self.assertTrue(report["ok"])
-        self.assertEqual(manifest["files"], report["files"])
-        self.assertEqual(manifest["input_manifest_sha256"], report["input_manifest_sha256"])
-        self.assertEqual(manifest["source_receipts"], report["receipts"])
-        self.assertEqual(manifest["partition_records"], {name: 1 for name in bridge.PARTITIONS})
-        self.assertEqual(manifest["allocation"], "preserved_platform_splits")
+        assert (report["ok"])
+        assert (manifest["files"]) == (report["files"])
+        assert (manifest["input_manifest_sha256"]) == (report["input_manifest_sha256"])
+        assert (manifest["source_receipts"]) == (report["receipts"])
+        assert (manifest["partition_records"]) == ({name: 1 for name in bridge.PARTITIONS})
+        assert (manifest["allocation"]) == ("preserved_platform_splits")
 
     def test_skill_context_sources_survive_bridge_without_changing_task_groups(self):
         for partition, rows in self.rows.items():
@@ -167,42 +170,40 @@ class BridgeTests(unittest.TestCase):
                 'content': 'Synthetic skill catalog: ' + partition})
             row['state']['messages'].append({'role': 'tool', 'source': {'kind': 'tool', 'callId': 'skill-load'},
                 'content': '<skill_content>SYNTHETIC_SKILL_BODY</skill_content>'})
-            self.assertEqual(bridge.source_group(row), original_group)
+            assert (bridge.source_group(row)) == (original_group)
             refresh_hash(row)
         self.save(); self.run_bridge()
         for partition, rows in self.rows.items():
             native = json.loads((self.output / (partition + '.jsonl')).read_text())
-            self.assertEqual(native['state'], rows[0]['state'])
-            self.assertEqual(native['_meta']['source_group_id'], rows[0]['_meta']['source_group_id'])
+            assert (native['state']) == (rows[0]['state'])
+            assert (native['_meta']['source_group_id']) == (rows[0]['_meta']['source_group_id'])
 
-    def test_invalid_or_private_message_sources_block(self):
-        for index, source in enumerate([None, {}, {'kind': ''}, {'kind': 'model', 'replayState': {'private': True}}]):
-            with self.subTest(source=source):
-                self.rows['train'] = [fixture_row(1)]
-                self.rows['train'][0]['state']['messages'][0]['source'] = source
-                refresh_hash(self.rows['train'][0]); self.save()
-                self.run_bridge('input_target_leakage', self.root / f'source-{index}')
+    @pytest.mark.parametrize('case_index_1', range(4))
+    def test_invalid_or_private_message_sources_block(self, case_index_1):
+        (index, source) = tuple(enumerate([None, {}, {'kind': ''}, {'kind': 'model', 'replayState': {'private': True}}]))[case_index_1]
+        self.rows['train'] = [fixture_row(1)]
+        self.rows['train'][0]['state']['messages'][0]['source'] = source
+        refresh_hash(self.rows['train'][0])
+        self.save()
+        self.run_bridge('input_target_leakage', self.root / f'source-{index}')
 
-    def test_suggested_unassigned_and_missing_decision_review_block(self):
-        for name, change, code in [
-            ("suggested", lambda row: row["targets"]["route"].update(status="suggested"), "unreviewed_target"),
-            ("unassigned", lambda row: row["_meta"].update(split="unassigned"), "split_mismatch"),
-            ("not_reviewed", lambda row: row["targets"]["route"].update(decision_time_reviewed=False), "unreviewed_target"),
-        ]:
-            with self.subTest(name=name):
-                self.rows["train"] = [fixture_row(1)]
-                change(self.rows["train"][0]); self.save()
-                self.run_bridge(code, self.root / name)
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_suggested_unassigned_and_missing_decision_review_block(self, case_index_1):
+        (name, change, code) = tuple([('suggested', lambda row: row['targets']['route'].update(status='suggested'), 'unreviewed_target'), ('unassigned', lambda row: row['_meta'].update(split='unassigned'), 'split_mismatch'), ('not_reviewed', lambda row: row['targets']['route'].update(decision_time_reviewed=False), 'unreviewed_target')])[case_index_1]
+        self.rows['train'] = [fixture_row(1)]
+        change(self.rows['train'][0])
+        self.save()
+        self.run_bridge(code, self.root / name)
 
     def test_reviewed_model_suggestion_stays_uncalibrated_in_every_partition(self):
         self.save(); self.run_bridge()
         for name in bridge.PARTITIONS:
             row = json.loads((self.output / (name + ".jsonl")).read_text())
             target = row["_meta"]["platform"]["targets"]["route"]
-            self.assertEqual(target["status"], "reviewed")
-            self.assertEqual(target["provenance"]["kind"], "model_suggestion")
-            self.assertEqual(target["provenance"]["calibration"], "uncalibrated")
-            self.assertNotIn("label_status", row["_meta"])
+            assert (target["status"]) == ("reviewed")
+            assert (target["provenance"]["kind"]) == ("model_suggestion")
+            assert (target["provenance"]["calibration"]) == ("uncalibrated")
+            assert ("label_status") not in (row["_meta"])
 
     def test_ai_delegated_review_and_annotation_preserved_without_human_or_gold(self):
         for number, rows in enumerate(self.rows.values()):
@@ -216,40 +217,32 @@ class BridgeTests(unittest.TestCase):
         for name in bridge.PARTITIONS:
             row = json.loads((self.output / (name + ".jsonl")).read_text())
             target = row["_meta"]["platform"]["targets"]["route"]
-            self.assertEqual(target, self.rows[name][0]["targets"]["route"])
-            self.assertEqual(target["review"], self.rows[name][0]["targets"]["route"]["review"])
-            self.assertEqual(target["provenance"]["kind"], "ai_annotation")
-            self.assertEqual(target["provenance"]["origin"]["calibration"], "uncalibrated")
+            assert (target) == (self.rows[name][0]["targets"]["route"])
+            assert (target["review"]) == (self.rows[name][0]["targets"]["route"]["review"])
+            assert (target["provenance"]["kind"]) == ("ai_annotation")
+            assert (target["provenance"]["origin"]["calibration"]) == ("uncalibrated")
 
-    def test_ai_review_rejects_missing_actor_wrong_purpose_and_changed_time(self):
-        for patch in [{"session_id": ""}, {"model": {}}, {"purpose": "gold"}, {"kind": "human"}, {"reviewed_at": "2026-10-28T00:00:00.000Z"}]:
-            with self.subTest(patch=patch):
-                target = fixture_row(1)["targets"]["route"]
-                target["review"] = {"kind": "ai_delegated", "session_id": "synthetic-reviewer",
-                    "model": {"provider": "synthetic", "model": "reviewer"}, "reviewed_at": STAMP,
-                    "purpose": "functional_validation", **patch}
-                with self.assertRaises(bridge.BridgeError) as error:
-                    bridge.validate_review(target)
-                self.assertEqual(error.exception.code, "invalid_ai_review")
+    @pytest.mark.parametrize('case_index_1', range(5))
+    def test_ai_review_rejects_missing_actor_wrong_purpose_and_changed_time(self, case_index_1):
+        patch = tuple([{'session_id': ''}, {'model': {}}, {'purpose': 'gold'}, {'kind': 'human'}, {'reviewed_at': '2026-10-28T00:00:00.000Z'}])[case_index_1]
+        target = fixture_row(1)['targets']['route']
+        target['review'] = {'kind': 'ai_delegated', 'session_id': 'synthetic-reviewer', 'model': {'provider': 'synthetic', 'model': 'reviewer'}, 'reviewed_at': STAMP, 'purpose': 'functional_validation', **patch}
+        with pytest.raises(bridge.BridgeError) as error:
+            bridge.validate_review(target)
+        assert error.value.code == 'invalid_ai_review'
 
-    def test_ai_review_requires_complete_input_proof_and_exact_binding(self):
-        for patch in [None, {"session_id": "forged"}, {"dataset_id": "forged"}, {"record_id": "forged"},
-                      {"run_id": "forged"}, {"path": "forged"}, {"trace_sha256": "f" * 64},
-                      {"source_bundle_sha256": "f" * 64}, {"state_sha256": "f" * 64},
-                      {"receipt_refs": []}, {"receipt_refs": [{"call_id": "synthetic", "call_seq": 3, "result_seq": 3}]},
-                      {"receipt_refs": [{"call_id": "synthetic", "call_seq": True, "result_seq": 3}]},
-                      {"receipt_refs": [{"call_id": "synthetic", "call_seq": 1, "result_seq": 3}] * 2},
-                      {"read_method": "datasets/source-fragments"}]:
-            with self.subTest(patch=patch):
-                row = fixture_row(1)
-                row["targets"]["route"]["review"] = ai_review(row)
-                if patch is None:
-                    del row["targets"]["route"]["review"]["input_evidence"]
-                else:
-                    row["targets"]["route"]["review"]["input_evidence"].update(patch)
-                with self.assertRaises(bridge.BridgeError) as error:
-                    bridge.validate_row(row, "train")
-                self.assertIn(error.exception.code, {"invalid_review_input", "review_input_mismatch"})
+    @pytest.mark.parametrize('case_index_1', range(14))
+    def test_ai_review_requires_complete_input_proof_and_exact_binding(self, case_index_1):
+        patch = tuple([None, {'session_id': 'forged'}, {'dataset_id': 'forged'}, {'record_id': 'forged'}, {'run_id': 'forged'}, {'path': 'forged'}, {'trace_sha256': 'f' * 64}, {'source_bundle_sha256': 'f' * 64}, {'state_sha256': 'f' * 64}, {'receipt_refs': []}, {'receipt_refs': [{'call_id': 'synthetic', 'call_seq': 3, 'result_seq': 3}]}, {'receipt_refs': [{'call_id': 'synthetic', 'call_seq': True, 'result_seq': 3}]}, {'receipt_refs': [{'call_id': 'synthetic', 'call_seq': 1, 'result_seq': 3}] * 2}, {'read_method': 'datasets/source-fragments'}])[case_index_1]
+        row = fixture_row(1)
+        row['targets']['route']['review'] = ai_review(row)
+        if patch is None:
+            del row['targets']['route']['review']['input_evidence']
+        else:
+            row['targets']['route']['review']['input_evidence'].update(patch)
+        with pytest.raises(bridge.BridgeError) as error:
+            bridge.validate_row(row, 'train')
+        assert error.value.code in {'invalid_review_input', 'review_input_mismatch'}
 
     def test_ai_review_batch_binding_matches_enclosing_export_receipt(self):
         row = self.rows["train"][0]
@@ -274,36 +267,37 @@ class BridgeTests(unittest.TestCase):
         self.save(); self.run_bridge()
         for partition in bridge.PARTITIONS:
             native = json.loads((self.output / (partition + ".jsonl")).read_text())
-            self.assertEqual(native["state"], self.rows[partition][0]["state"])
-            self.assertEqual(native["state"]["messages"][0]["source"]["kind"], "subagent")
-            self.assertEqual(native["state"]["messages"][1]["source"]["kind"], "context")
+            assert (native["state"]) == (self.rows[partition][0]["state"])
+            assert (native["state"]["messages"][0]["source"]["kind"]) == ("subagent")
+            assert (native["state"]["messages"][1]["source"]["kind"]) == ("context")
 
-    def test_message_source_rejects_replay_and_supervision_fields(self):
-        for source in [{}, {"kind": "model", "replayState": {"private": "hidden"}}, {"kind": "context", "label": "read"}]:
-            with self.subTest(source=source):
-                row = fixture_row(1)
-                row["state"]["messages"][0]["source"] = source
-                refresh_hash(row)
-                with self.assertRaises(bridge.BridgeError) as error:
-                    bridge.validate_row(row, "train")
-                self.assertEqual(error.exception.code, "input_target_leakage")
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_message_source_rejects_replay_and_supervision_fields(self, case_index_1):
+        source = tuple([{}, {'kind': 'model', 'replayState': {'private': 'hidden'}}, {'kind': 'context', 'label': 'read'}])[case_index_1]
+        row = fixture_row(1)
+        row['state']['messages'][0]['source'] = source
+        refresh_hash(row)
+        with pytest.raises(bridge.BridgeError) as error:
+            bridge.validate_row(row, 'train')
+        assert error.value.code == 'input_target_leakage'
 
-    def test_transitive_group_history_and_run_session_links_block_cross_split(self):
-        for relation in ["history", "run", "session"]:
-            with self.subTest(relation=relation):
-                self.rows = {name: [fixture_row(index + 1, name)] for index, name in enumerate(bridge.PARTITIONS)}
-                train, development, calibration = [self.rows[name][0] for name in ("train", "development", "calibration")]
-                if relation == "history":
-                    train["_meta"]["group_history"].append("old-A")
-                    calibration["_meta"]["group_history"] += ["old-A", "old-B"]
-                    development["_meta"]["group_history"].append("old-B")
-                elif relation == "run":
-                    development["_meta"]["run_id"] = train["_meta"]["run_id"]
-                else:
-                    development["_meta"]["cutoff"]["session_log"] = train["_meta"]["cutoff"]["session_log"]
-                    for ref in development["_meta"]["evidence_refs"]:
-                        ref["session_log"] = train["_meta"]["cutoff"]["session_log"]
-                self.save(); self.run_bridge("cross_partition_group", self.root / relation)
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_transitive_group_history_and_run_session_links_block_cross_split(self, case_index_1):
+        relation = tuple(['history', 'run', 'session'])[case_index_1]
+        self.rows = {name: [fixture_row(index + 1, name)] for (index, name) in enumerate(bridge.PARTITIONS)}
+        (train, development, calibration) = [self.rows[name][0] for name in ('train', 'development', 'calibration')]
+        if relation == 'history':
+            train['_meta']['group_history'].append('old-A')
+            calibration['_meta']['group_history'] += ['old-A', 'old-B']
+            development['_meta']['group_history'].append('old-B')
+        elif relation == 'run':
+            development['_meta']['run_id'] = train['_meta']['run_id']
+        else:
+            development['_meta']['cutoff']['session_log'] = train['_meta']['cutoff']['session_log']
+            for ref in development['_meta']['evidence_refs']:
+                ref['session_log'] = train['_meta']['cutoff']['session_log']
+        self.save()
+        self.run_bridge('cross_partition_group', self.root / relation)
 
     def test_duplicate_identity_and_canonical_state_cannot_create_independence(self):
         self.rows["development"][0]["_meta"]["id"] = self.rows["train"][0]["_meta"]["id"]
@@ -316,18 +310,15 @@ class BridgeTests(unittest.TestCase):
         refresh_hash(row); self.save()
         self.run_bridge("cross_partition_group", self.root / "canonical")
 
-    def test_state_and_question_supervision_leakage_and_future_refs_block(self):
-        changes = [
-            (lambda row: row["state"].update(targets=row["targets"]), "input_target_leakage"),
-            (lambda row: row["questions"]["route"].update(label="read"), "input_target_leakage"),
-            (lambda row: row["state"]["messages"][0].update(provenance={"label": "read"}), "input_target_leakage"),
-            (lambda row: row["_meta"]["evidence_refs"][0].update(line=11, seq=10), "future_visible_evidence"),
-        ]
-        for index, (change, code) in enumerate(changes):
-            with self.subTest(index=index):
-                self.rows["train"] = [fixture_row(1)]
-                change(self.rows["train"][0]); refresh_hash(self.rows["train"][0]); self.save()
-                self.run_bridge(code, self.root / f"leak-{index}")
+    @pytest.mark.parametrize('case_index_1', range(4))
+    def test_state_and_question_supervision_leakage_and_future_refs_block(self, case_index_1):
+        changes = [(lambda row: row['state'].update(targets=row['targets']), 'input_target_leakage'), (lambda row: row['questions']['route'].update(label='read'), 'input_target_leakage'), (lambda row: row['state']['messages'][0].update(provenance={'label': 'read'}), 'input_target_leakage'), (lambda row: row['_meta']['evidence_refs'][0].update(line=11, seq=10), 'future_visible_evidence')]
+        (index, (change, code)) = tuple(enumerate(changes))[case_index_1]
+        self.rows['train'] = [fixture_row(1)]
+        change(self.rows['train'][0])
+        refresh_hash(self.rows['train'][0])
+        self.save()
+        self.run_bridge(code, self.root / f'leak-{index}')
 
     def test_native_rendered_message_collision_cannot_cross_partitions(self):
         train, development = self.rows["train"][0], self.rows["development"][0]
@@ -337,9 +328,9 @@ class BridgeTests(unittest.TestCase):
             row["_meta"]["source_group_id"] = bridge.source_group(row)
             row["_meta"]["group_history"].append(row["_meta"]["source_group_id"])
             refresh_hash(row)
-        self.assertNotEqual(train["_meta"]["source_group_id"], development["_meta"]["source_group_id"])
-        self.assertNotEqual(bridge.content_hash(train), bridge.content_hash(development))
-        self.assertEqual(bridge._native_input.render(train["state"]), bridge._native_input.render(development["state"]))
+        assert (train["_meta"]["source_group_id"]) != (development["_meta"]["source_group_id"])
+        assert (bridge.content_hash(train)) != (bridge.content_hash(development))
+        assert (bridge._native_input.render(train["state"])) == (bridge._native_input.render(development["state"]))
         self.save()
         self.run_bridge("cross_partition_group")
 
@@ -354,14 +345,14 @@ class BridgeTests(unittest.TestCase):
         self.rows["train"].append(duplicate)
         self.save()
         self.run_bridge("conflicting_reviewed_labels")
-        self.assertEqual(duplicate["targets"]["route"]["provenance"]["kind"], "model_suggestion")
+        assert (duplicate["targets"]["route"]["provenance"]["kind"]) == ("model_suggestion")
 
     def test_business_labels_inside_past_message_content_are_preserved(self):
         row = self.rows["train"][0]
         row["state"]["messages"].append({"role": "tool", "content": {"label": "业务标签", "outcome": "PARTIAL", "result": {"count": 2}}})
         refresh_hash(row); self.save(); self.run_bridge()
         native = json.loads((self.output / "train.jsonl").read_text())
-        self.assertEqual(native["state"], row["state"])
+        assert (native["state"]) == (row["state"])
 
     def add_soft_types(self):
         row = self.rows["train"][0]
@@ -376,8 +367,8 @@ class BridgeTests(unittest.TestCase):
         self.add_soft_types(); self.save(); self.run_bridge()
         native = json.loads((self.output / "train.jsonl").read_text())
         for name, target in self.rows["train"][0]["targets"].items():
-            self.assertEqual(native["questions"][name]["target"], target["probabilities"])
-            self.assertEqual(type(native["questions"][name]["label"]), type(target["label"]))
+            assert (native["questions"][name]["target"]) == (target["probabilities"])
+            assert (type(native["questions"][name]["label"])) == (type(target["label"]))
         for index, probabilities in enumerate([{"read": 1.0}, {"read": 0.2, "stop": 0.9}, {"read": True, "stop": 0.0}]):
             self.rows["train"][0]["targets"]["route"]["probabilities"] = probabilities
             self.save(); self.run_bridge("invalid_probabilities", self.root / f"soft-{index}")
@@ -421,17 +412,17 @@ class BridgeTests(unittest.TestCase):
         manifest["partitions"]["test"] = []
         self.manifest.write_text(json.dumps(manifest))
         result = subprocess.run([sys.executable, str(Path(bridge.__file__)), str(self.manifest), "--out", str(self.output)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('当前不能继续', result.stdout)
-        self.assertIn('empty_partition', result.stdout)
-        self.assertTrue(json.loads((self.output / 'platform-bridge-report.json').read_text())["blocked"])
-        self.assertEqual(sorted(path.name for path in self.output.iterdir()), ["platform-bridge-report.json", "report.md"])
+        assert (result.returncode) == (1), result.stderr
+        assert ('当前不能继续') in (result.stdout)
+        assert ('empty_partition') in (result.stdout)
+        assert (json.loads((self.output / 'platform-bridge-report.json').read_text())["blocked"])
+        assert (sorted(path.name for path in self.output.iterdir())) == (["platform-bridge-report.json", "report.md"])
         existing = (self.output / "platform-bridge-report.json").read_bytes()
         existing_readable = (self.output / "report.md").read_bytes()
-        with self.assertRaisesRegex(bridge.BridgeError, "输出目录"):
+        with pytest.raises(bridge.BridgeError, match="输出目录"):
             bridge.convert(self.manifest, self.output)
-        self.assertEqual(existing, (self.output / "platform-bridge-report.json").read_bytes())
-        self.assertEqual(existing_readable, (self.output / "report.md").read_bytes())
+        assert (existing) == ((self.output / "platform-bridge-report.json").read_bytes())
+        assert (existing_readable) == ((self.output / "report.md").read_bytes())
 
     def test_default_and_json_cli_keep_identical_native_data(self):
         self.save()
@@ -439,41 +430,41 @@ class BridgeTests(unittest.TestCase):
         human = subprocess.run(command + [str(self.output)], capture_output=True, text=True, timeout=15)
         machine_out = self.root / 'json-output'
         machine = subprocess.run(command + [str(machine_out), '--json'], capture_output=True, text=True, timeout=15)
-        self.assertEqual(human.returncode, 0, human.stdout + human.stderr)
-        self.assertEqual(machine.returncode, 0, machine.stdout + machine.stderr)
-        self.assertIn('还需复核', human.stdout)
-        self.assertIn('转换 4 条记录、4 道题', human.stdout)
-        self.assertIn('编码长度尚未检查，训练尚未执行', human.stdout)
-        self.assertNotIn(self.rows['train'][0]['_meta']['trace_sha256'], human.stdout)
+        assert (human.returncode) == (0), human.stdout + human.stderr
+        assert (machine.returncode) == (0), machine.stdout + machine.stderr
+        assert ('还需复核') in (human.stdout)
+        assert ('转换 4 条记录、4 道题') in (human.stdout)
+        assert ('编码长度尚未检查，训练尚未执行') in (human.stdout)
+        assert (self.rows['train'][0]['_meta']['trace_sha256']) not in (human.stdout)
         payload = json.loads(machine.stdout)
-        self.assertEqual(payload['status'], 'ready')
-        self.assertFalse(payload['blocked'])
-        self.assertEqual(payload['errors'], [])
+        assert (payload['status']) == ('ready')
+        assert not (payload['blocked'])
+        assert (payload['errors']) == ([])
         for name in [*(partition + '.jsonl' for partition in bridge.PARTITIONS), 'split-manifest.json', 'platform-bridge-report.json', 'report.md']:
-            self.assertEqual((self.output / name).read_bytes(), (machine_out / name).read_bytes(), name)
+            assert ((self.output / name).read_bytes()) == ((machine_out / name).read_bytes()), name
         native = json.loads((machine_out / 'train.jsonl').read_text())
-        self.assertEqual(native['_meta']['platform']['targets'], self.rows['train'][0]['targets'])
+        assert (native['_meta']['platform']['targets']) == (self.rows['train'][0]['targets'])
         report = (machine_out / 'report.md').read_text()
-        self.assertIn('模型建议及未校准等原始状态保持原样', report)
-        self.assertNotIn('](http', report)
+        assert ('模型建议及未校准等原始状态保持原样') in (report)
+        assert ('](http') not in (report)
 
     def test_invalid_json_and_missing_file_keep_diagnostics_without_traceback(self):
         command = [sys.executable, str(Path(bridge.__file__)), str(self.manifest), '--out']
         self.manifest.write_text('{broken}\n', encoding='utf-8')
         broken = subprocess.run(command + [str(self.output)], capture_output=True, text=True, timeout=15)
-        self.assertEqual(broken.returncode, 1)
-        self.assertIn('当前不能继续', broken.stdout)
-        self.assertNotIn('Traceback', broken.stdout + broken.stderr)
+        assert (broken.returncode) == (1)
+        assert ('当前不能继续') in (broken.stdout)
+        assert ('Traceback') not in (broken.stdout + broken.stderr)
         report = json.loads((self.output / 'platform-bridge-report.json').read_text())
-        self.assertEqual(report['errors'][0]['code'], 'invalid_input')
-        self.assertIn(report['errors'][0]['message'], (self.output / 'report.md').read_text())
+        assert (report['errors'][0]['code']) == ('invalid_input')
+        assert (report['errors'][0]['message']) in ((self.output / 'report.md').read_text())
         self.manifest.unlink()
         missing_out = self.root / 'missing-input'
         missing = subprocess.run(command + [str(missing_out), '--json'], capture_output=True, text=True, timeout=15)
-        self.assertEqual(missing.returncode, 1)
+        assert (missing.returncode) == (1)
         payload = json.loads(missing.stdout)
-        self.assertEqual(payload['errors'][0]['code'], 'io_error')
-        self.assertTrue((missing_out / 'report.md').is_file())
+        assert (payload['errors'][0]['code']) == ('io_error')
+        assert ((missing_out / 'report.md').is_file())
 
     def test_cli_existing_output_keeps_all_previous_results(self):
         self.save()
@@ -481,11 +472,11 @@ class BridgeTests(unittest.TestCase):
         before = {path.name:path.read_bytes() for path in self.output.iterdir()}
         result = subprocess.run([sys.executable, str(Path(bridge.__file__)), str(self.manifest), '--out', str(self.output)],
                                 capture_output=True, text=True, timeout=15)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('当前不能继续', result.stdout)
-        self.assertIn('output_not_empty', result.stdout)
-        self.assertIn('未保存新的可读报告', result.stdout)
-        self.assertEqual(before, {path.name:path.read_bytes() for path in self.output.iterdir()})
+        assert (result.returncode) == (1)
+        assert ('当前不能继续') in (result.stdout)
+        assert ('output_not_empty') in (result.stdout)
+        assert ('未保存新的可读报告') in (result.stdout)
+        assert (before) == ({path.name:path.read_bytes() for path in self.output.iterdir()})
 
     def test_multiple_export_files_keep_rows_and_question_mapping(self):
         manifest = self.save()
@@ -496,12 +487,12 @@ class BridgeTests(unittest.TestCase):
             "dataset_id": wrapper["dataset_id"], "read_sha256": wrapper["read_sha256"]})
         self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
         report = self.run_bridge()
-        self.assertEqual(report["records"], 5)
-        self.assertEqual(report["files"]["train"]["records"], 2)
+        assert (report["records"]) == (5)
+        assert (report["files"]["train"]["records"]) == (2)
         mappings = [item for item in report["mappings"] if item["partition"] == "train"]
-        self.assertEqual([item["output_line"] for item in mappings], [1, 2])
-        self.assertEqual([item["record_id"] for item in mappings], [f"decision-{1:032x}", f"decision-{5:032x}"])
-        self.assertTrue(all(item["questions"] == ["route"] for item in mappings))
+        assert ([item["output_line"] for item in mappings]) == ([1, 2])
+        assert ([item["record_id"] for item in mappings]) == ([f"decision-{1:032x}", f"decision-{5:032x}"])
+        assert (all(item["questions"] == ["route"] for item in mappings))
 
     def test_native_calibration_groups_preserve_transitive_platform_links(self):
         """KEV 原生只读取 group_id；同分区的历史关联也必须进入同一个校准折。"""
@@ -516,17 +507,16 @@ class BridgeTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
         report = self.run_bridge()
         native = [json.loads(line) for line in (self.output / "calibration.jsonl").read_text().splitlines()]
-        self.assertEqual(len(native), 2)
-        self.assertNotEqual(native[0]["_meta"]["platform"]["original_group_id"], native[1]["_meta"]["platform"]["original_group_id"])
-        self.assertEqual(native[0]["_meta"]["group_id"], native[1]["_meta"]["group_id"])
-        self.assertEqual(native[0]["_meta"]["group_id"], native[1]["_meta"]["bridge_group_id"])
-        self.assertEqual(native[1]["_meta"]["group_history"], row["_meta"]["group_history"])
+        assert (len(native)) == (2)
+        assert (native[0]["_meta"]["platform"]["original_group_id"]) != (native[1]["_meta"]["platform"]["original_group_id"])
+        assert (native[0]["_meta"]["group_id"]) == (native[1]["_meta"]["group_id"])
+        assert (native[0]["_meta"]["group_id"]) == (native[1]["_meta"]["bridge_group_id"])
+        assert (native[1]["_meta"]["group_history"]) == (row["_meta"]["group_history"])
         mappings = [item for item in report["mappings"] if item["partition"] == "calibration"]
-        self.assertEqual([item["original_group_id"] for item in mappings],
-            [item["_meta"]["platform"]["original_group_id"] for item in native])
+        assert ([item["original_group_id"] for item in mappings]) == ([item["_meta"]["platform"]["original_group_id"] for item in native])
         output_manifest = json.loads((self.output / "split-manifest.json").read_text())
-        self.assertEqual(output_manifest["partition_groups"]["calibration"], 1)
-        self.assertEqual(output_manifest["group_members"][native[0]["_meta"]["group_id"]], sorted(item["_meta"]["id"] for item in native))
+        assert (output_manifest["partition_groups"]["calibration"]) == (1)
+        assert (output_manifest["group_members"][native[0]["_meta"]["group_id"]]) == (sorted(item["_meta"]["id"] for item in native))
 
     def test_platform_receipts_to_training_plan_cli_preserves_partitions_and_blocks_tampering(self):
         """执行两段真实 CLI，元数据均为合成夹具；只生成交接卡，不启动训练。"""
@@ -541,8 +531,8 @@ class BridgeTests(unittest.TestCase):
         source_bytes = {path: path.read_bytes() for path in self.root.glob("*.json")}
         converted = subprocess.run([sys.executable, str(Path(bridge.__file__)), str(self.manifest), "--out", str(self.output)],
             capture_output=True, text=True)
-        self.assertEqual(converted.returncode, 0, converted.stdout + converted.stderr)
-        self.assertEqual(source_bytes, {path: path.read_bytes() for path in source_bytes})
+        assert (converted.returncode) == (0), converted.stdout + converted.stderr
+        assert (source_bytes) == ({path: path.read_bytes() for path in source_bytes})
         metadata = self.root / "synthetic-training-config.json"
         metadata.write_text(json.dumps({"base_revision": "b" * 40, "args": {
             "base": "synthetic/base", "base_revision": "b" * 40, "lora": 16, "head_dim": 256,
@@ -557,33 +547,33 @@ class BridgeTests(unittest.TestCase):
             "training": {"calibration_folds": 2}}
         request_path = self.root / "synthetic-request.json"
         request_path.write_text(json.dumps(request), encoding="utf-8")
-        planner = Path(os.environ["HARNESS_ASSET_ROOT"]) / ".agents/skills/kev-training/scripts/training_plan.py"
+        planner = Path(os.environ["HARNESS_MANAGER_DSH_HOME"]) / ".agents/skills/kev-training/scripts/training_plan.py"
         command = [sys.executable, str(planner), "prepare", "--request", str(request_path), "--out"]
         handoff = self.root / "handoff"
         prepared = subprocess.run(command + [str(handoff)], capture_output=True, text=True)
-        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+        assert (prepared.returncode) == (0), prepared.stdout + prepared.stderr
         plan = json.loads((handoff / "training-plan.json").read_text())
-        self.assertEqual(plan["dataset"]["kind"], "platform-v2")
-        self.assertEqual(plan["dataset"]["files"]["calibration"]["groups"], 2)
-        self.assertEqual(plan["dataset"]["audit"]["sha256"], bridge.sha((self.output / "platform-bridge-report.json").read_bytes()))
+        assert (plan["dataset"]["kind"]) == ("platform-v2")
+        assert (plan["dataset"]["files"]["calibration"]["groups"]) == (2)
+        assert (plan["dataset"]["audit"]["sha256"]) == (bridge.sha((self.output / "platform-bridge-report.json").read_bytes()))
         for partition, item in plan["dataset"]["files"].items():
-            self.assertEqual(item["sha256"], bridge.sha((self.output / (partition + ".jsonl")).read_bytes()))
-        self.assertIn(str(self.output / "train.jsonl"), plan["commands"]["train"]["argv"])
-        self.assertIn(str(self.output / "test.jsonl"), plan["commands"]["final-test"]["argv"])
-        self.assertNotIn(str(self.output / "test.jsonl"), plan["commands"]["train"]["argv"])
-        self.assertEqual(plan["execution"]["training"], "not_run")
-        self.assertEqual(plan["execution"]["calibration"], "not_run")
-        self.assertFalse(Path(request["environment"]["run_root"]).exists())
-        self.assertEqual(json.loads((handoff / "stage-status.json").read_text())["status"], "requires_review")
+            assert (item["sha256"]) == (bridge.sha((self.output / (partition + ".jsonl")).read_bytes()))
+        assert (str(self.output / "train.jsonl")) in (plan["commands"]["train"]["argv"])
+        assert (str(self.output / "test.jsonl")) in (plan["commands"]["final-test"]["argv"])
+        assert (str(self.output / "test.jsonl")) not in (plan["commands"]["train"]["argv"])
+        assert (plan["execution"]["training"]) == ("not_run")
+        assert (plan["execution"]["calibration"]) == ("not_run")
+        assert not (Path(request["environment"]["run_root"]).exists())
+        assert (json.loads((handoff / "stage-status.json").read_text())["status"]) == ("requires_review")
         changed = self.output / "train.jsonl"
         changed.write_bytes(changed.read_bytes() + b"\n")
         blocked = self.root / "blocked-handoff"
         result = subprocess.run(command + [str(blocked)], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("platform_bridge_file_changed", (blocked / "stage-status.json").read_text())
-        self.assertFalse((blocked / "training-plan.json").exists())
+        assert (result.returncode) != (0), result.stdout
+        assert ("platform_bridge_file_changed") in ((blocked / "stage-status.json").read_text())
+        assert not ((blocked / "training-plan.json").exists())
 
-    @unittest.skipUnless(os.environ.get("KEV_UPSTREAM_ROOT"), "设置 KEV_UPSTREAM_ROOT 可核对固定上游的实际函数")
+    @pytest.mark.skipif(not (os.environ.get("KEV_UPSTREAM_ROOT")), reason="设置 KEV_UPSTREAM_ROOT 可核对固定上游的实际函数")
     def test_actual_upstream_loader_and_materializer(self):
         """执行上游原函数；跳过与此测试无关的 Hugging Face 数据集导入。"""
         self.add_soft_types(); self.save(); self.run_bridge()
@@ -599,14 +589,10 @@ class BridgeTests(unittest.TestCase):
             rows = namespace["load_records"](self.output / (partition + ".jsonl"))
             for row in rows:
                 request = namespace["api_request"](row)
-                self.assertEqual(set(request), {"state", "questions"})
-                self.assertTrue(all(set(question) <= {"type", "instructions", "criteria"} for question in request["questions"].values()))
+                assert (set(request)) == ({"state", "questions"})
+                assert (all(set(question) <= {"type", "instructions", "criteria"} for question in request["questions"].values()))
                 materialized = namespace["materialize"](row)
-                self.assertEqual(len(materialized["questions"]), len(row["questions"]))
+                assert (len(materialized["questions"])) == (len(row["questions"]))
                 if partition == "train":
-                    self.assertEqual([question["label"] for question in materialized["questions"]], [0, 0, 1])
-                    self.assertEqual(materialized["questions"][1]["target"], [0.7, 0.3])
-
-
-if __name__ == "__main__":
-    unittest.main()
+                    assert ([question["label"] for question in materialized["questions"]]) == ([0, 0, 1])
+                    assert (materialized["questions"][1]["target"]) == ([0.7, 0.3])

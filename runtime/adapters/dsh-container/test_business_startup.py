@@ -1,4 +1,5 @@
 """业务启动的 Python 接缝测试；实际渲染与权限决策由 TypeScript 测试覆盖。"""
+import pytest
 import contextlib
 import importlib.util
 import io
@@ -7,7 +8,7 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import tempfile
 import types
-import unittest
+
 import subprocess
 from unittest import mock
 
@@ -17,10 +18,12 @@ dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
 
 
-class BusinessStartupTest(unittest.TestCase):
-    def setUp(self):
+class TestBusinessStartup:
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
+        self.pytest_request.addfinalizer(temporary.cleanup)
         self.root = Path(temporary.name)
         self.state = self.root / "instances"
         self.contract = {"source_id": "business:soc", "source_kind": "business", "agent_id": "soc", "preset_id": "soc",
@@ -28,7 +31,7 @@ class BusinessStartupTest(unittest.TestCase):
                          "image": {"local_image_tag": "standard-image"}, "required_env_names": []}
         for target, value in [("REPO", self.root), ("STATE_ROOT", self.state), ("resolve", mock.Mock(return_value=self.contract)),
                               ("current_web_base_path", mock.Mock(return_value="/assistant/"))]:
-            patch = mock.patch.object(dev, target, value); patch.start(); self.addCleanup(patch.stop)
+            patch = mock.patch.object(dev, target, value); patch.start(); self.pytest_request.addfinalizer(patch.stop)
 
     def args(self, **values):
         defaults = dict(source="business:soc", mode="verification", name="business-test", port=53191, analysis_workspace=None,
@@ -53,137 +56,127 @@ class BusinessStartupTest(unittest.TestCase):
              mock.patch.object(dev, "run") as commands, contextlib.redirect_stdout(io.StringIO()) as output:
             contract, current = dev.prepare_up(args)
             dev._command_up(args, contract, current)
-        self.assertFalse(self.state.exists())
-        self.assertFalse(args.lan_access)
-        self.assertFalse(args.unsafe_no_auth)
-        self.assertTrue(args.skip_testing_notice)
+        assert not (self.state.exists())
+        assert not (args.lan_access)
+        assert not (args.unsafe_no_auth)
+        assert (args.skip_testing_notice)
         commands.assert_not_called()
         plan = json.loads(output.getvalue())
-        self.assertTrue(plan["business_control"]["scheduling_supported"])
-        self.assertEqual(plan["network"], "private bridge (host port 127.0.0.1 only)")
+        assert (plan["business_control"]["scheduling_supported"])
+        assert (plan["network"]) == ("private bridge (host port 127.0.0.1 only)")
 
-    def test_business_rejects_unsafe_flags_and_existing_unmanaged_home(self):
-        for changes in ({"unsafe_no_auth": True}, {"lan_access": True}, {"migrate_home": True}):
-            with self.subTest(changes=changes), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                dev.prepare_up(self.args(**changes))
-        home = self.state / "business-test/dsh-home"
-        home.mkdir(parents=True); (home / "old-session").write_text("preserve")
-        with self.helper(), mock.patch.object(dev, "read_model_policy", return_value={"source": "platform", "default": None}), \
-             contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_business_rejects_unsafe_flags_and_existing_unmanaged_home(self, case_index_1):
+        changes = tuple(({'unsafe_no_auth': True}, {'lan_access': True}, {'migrate_home': True}))[case_index_1]
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.prepare_up(self.args(**changes))
+        home = self.state / 'business-test/dsh-home'
+        home.mkdir(parents=True)
+        (home / 'old-session').write_text('preserve')
+        with self.helper(), mock.patch.object(dev, 'read_model_policy', return_value={'source': 'platform', 'default': None}), contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.prepare_up(self.args())
-        self.assertIn("只有无需认证的实例可以复用保留的 HOME", error.getvalue())
-        self.assertEqual((home / "old-session").read_text(), "preserve")
+        assert '只有无需认证的实例可以复用保留的 HOME' in error.getvalue()
+        assert (home / 'old-session').read_text() == 'preserve'
 
     def test_existing_registration_cannot_switch_business_boundary(self):
         for old_business, new_file in [(None, str(self.root / "launch.json")), ({"runtime_generation": "existing"}, None)]:
             manifest = {"port": 53191, **({"business_control": old_business} if old_business else {})}
             with mock.patch.object(dev, "existing_instance", return_value=(self.state, manifest)), \
-                 mock.patch.object(dev, "validate_existing_identity"), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                 mock.patch.object(dev, "validate_existing_identity"), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.prepare_up(self.args(business_control=new_file))
 
-    def test_retained_home_only_reused_for_anonymous_access_without_writes(self):
-        home = self.state / "business-test/dsh-home"
+    @pytest.mark.parametrize('case_index_1', range(4))
+    def test_retained_home_only_reused_for_anonymous_access_without_writes(self, case_index_1):
+        home = self.state / 'business-test/dsh-home'
         home.mkdir(parents=True)
-        session = home / "old-session"
-        session.write_text("preserve")
-        for development, access_mode in [(True, "anonymous"), (True, "authenticated"), (False, "anonymous"), (False, "authenticated")]:
-            launch = {"assetRoot": str(self.root), "sourceDigest": "sha256:fixed", "registered": False,
-                      "development": development, "identityMode": "development" if development else "published", "accessMode": access_mode}
-            with self.subTest(development=development, access_mode=access_mode), \
-                 mock.patch.object(dev, "business_helper", return_value=launch), \
-                 mock.patch.object(dev, "read_model_policy", return_value={"source": "platform", "default": None}):
-                if access_mode == "anonymous":
-                    contract, current = dev.prepare_up(self.args())
-                    self.assertIsNone(current)
-                    self.assertTrue(contract["business_control"]["runtime_generation"])
-                else:
-                    with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
-                        dev.prepare_up(self.args())
-                    self.assertIn("只有无需认证的实例可以复用保留的 HOME", error.getvalue())
-            self.assertEqual(session.read_text(), "preserve")
-            self.assertEqual(list(home.parent.iterdir()), [home])
-        home.rename(self.root / "original-home")
-        home.symlink_to(self.root / "original-home", target_is_directory=True)
-        with mock.patch.object(dev, "business_helper", return_value={**launch, "development": True, "accessMode": "anonymous"}), \
-             mock.patch.object(dev, "read_model_policy", return_value={"source": "platform", "default": None}), \
-             contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+        session = home / 'old-session'
+        session.write_text('preserve')
+        (development, access_mode) = tuple([(True, 'anonymous'), (True, 'authenticated'), (False, 'anonymous'), (False, 'authenticated')])[case_index_1]
+        launch = {'assetRoot': str(self.root), 'sourceDigest': 'sha256:fixed', 'registered': False, 'development': development, 'identityMode': 'development' if development else 'published', 'accessMode': access_mode}
+        with mock.patch.object(dev, 'business_helper', return_value=launch), mock.patch.object(dev, 'read_model_policy', return_value={'source': 'platform', 'default': None}):
+            if access_mode == 'anonymous':
+                (contract, current) = dev.prepare_up(self.args())
+                assert current is None
+                assert contract['business_control']['runtime_generation']
+            else:
+                with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
+                    dev.prepare_up(self.args())
+                assert '只有无需认证的实例可以复用保留的 HOME' in error.getvalue()
+        assert session.read_text() == 'preserve'
+        assert list(home.parent.iterdir()) == [home]
+        home.rename(self.root / 'original-home')
+        home.symlink_to(self.root / 'original-home', target_is_directory=True)
+        with mock.patch.object(dev, 'business_helper', return_value={**launch, 'development': True, 'accessMode': 'anonymous'}), mock.patch.object(dev, 'read_model_policy', return_value={'source': 'platform', 'default': None}), contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.prepare_up(self.args())
-        self.assertIn("只有无需认证的实例可以复用保留的 HOME", error.getvalue())
+        assert '只有无需认证的实例可以复用保留的 HOME' in error.getvalue()
 
-    def test_creation_policy_validates_retained_home_before_gateway_registration(self):
-        home = self.state / "business-test/dsh-home"
+    @pytest.mark.parametrize('case_index_1', range(3))
+    @pytest.mark.parametrize('case_index_2', range(3))
+    def test_creation_policy_validates_retained_home_before_gateway_registration(self, case_index_1, case_index_2):
+        home = self.state / 'business-test/dsh-home'
         home.mkdir(parents=True)
-        (home / "session").write_text("preserve")
-        for identity, access in [("development", "anonymous"), ("development", "authenticated"), ("published", "anonymous")]:
-            with self.subTest(identity=identity, access=access), self.helper(), \
-                 mock.patch.object(dev, "read_model_policy", return_value={"source": "platform", "default": None}):
-                args = self.args(business_access_mode=access, business_identity_mode=identity)
-                if access == "anonymous":
+        (home / 'session').write_text('preserve')
+        (identity, access) = tuple([('development', 'anonymous'), ('development', 'authenticated'), ('published', 'anonymous')])[case_index_1]
+        with self.helper(), mock.patch.object(dev, 'read_model_policy', return_value={'source': 'platform', 'default': None}):
+            args = self.args(business_access_mode=access, business_identity_mode=identity)
+            if access == 'anonymous':
+                dev.prepare_up(args)
+            else:
+                with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                     dev.prepare_up(args)
-                else:
-                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                        dev.prepare_up(args)
-        self.assertEqual((home / "session").read_text(), "preserve")
-        for changes in ({"business_control": None, "business_access_mode": "anonymous", "business_identity_mode": "development"},
-                        {"business_access_mode": "anonymous"}, {"business_identity_mode": "development"}):
-            with self.subTest(changes=changes), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                dev.prepare_up(self.args(**changes))
-        with mock.patch.object(dev, "existing_instance", return_value=(self.state, {})), \
-             contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            dev.prepare_up(self.args(business_access_mode="anonymous", business_identity_mode="development"))
+        assert (home / 'session').read_text() == 'preserve'
+        changes = tuple(({'business_control': None, 'business_access_mode': 'anonymous', 'business_identity_mode': 'development'}, {'business_access_mode': 'anonymous'}, {'business_identity_mode': 'development'}))[case_index_2]
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.prepare_up(self.args(**changes))
+        with mock.patch.object(dev, 'existing_instance', return_value=(self.state, {})), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.prepare_up(self.args(business_access_mode='anonymous', business_identity_mode='development'))
 
-    def test_development_refreshes_source_and_preserves_runtime_generation(self):
-        manifest = {"port": 53191, "business_control": {"runtime_generation": "existing", "source_digest": "sha256:old"}}
-        policy = {"agent_id": "soc", "source": "platform", "default": {"provider": "fixture", "model": "fixture"}, "allowed": []}
-        for development in (True, False):
-            with self.subTest(development=development), \
-                 mock.patch.object(dev, "existing_instance", return_value=(self.state, manifest)), \
-                 mock.patch.object(dev, "validate_existing_identity"), \
-                 mock.patch.object(dev, "read_model_policy", return_value=policy), \
-                 mock.patch.object(dev, "business_helper", return_value={"assetRoot": str(self.root), "sourceDigest": "sha256:new", "registered": True,
-                      "development": development, "identityMode": "development" if development else "published", "accessMode": "authenticated"}):
-                args = self.args(model_policy="policy.json", replace=True)
-                if development:
-                    contract, _ = dev.prepare_up(args)
-                    self.assertEqual(contract["business_control"]["source_digest"], "sha256:new")
-                    self.assertEqual(contract["business_control"]["runtime_generation"], "existing")
-                else:
-                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                        dev.prepare_up(args)
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_development_refreshes_source_and_preserves_runtime_generation(self, case_index_1):
+        manifest = {'port': 53191, 'business_control': {'runtime_generation': 'existing', 'source_digest': 'sha256:old'}}
+        policy = {'agent_id': 'soc', 'source': 'platform', 'default': {'provider': 'fixture', 'model': 'fixture'}, 'allowed': []}
+        development = tuple((True, False))[case_index_1]
+        with mock.patch.object(dev, 'existing_instance', return_value=(self.state, manifest)), mock.patch.object(dev, 'validate_existing_identity'), mock.patch.object(dev, 'read_model_policy', return_value=policy), mock.patch.object(dev, 'business_helper', return_value={'assetRoot': str(self.root), 'sourceDigest': 'sha256:new', 'registered': True, 'development': development, 'identityMode': 'development' if development else 'published', 'accessMode': 'authenticated'}):
+            args = self.args(model_policy='policy.json', replace=True)
+            if development:
+                (contract, _) = dev.prepare_up(args)
+                assert contract['business_control']['source_digest'] == 'sha256:new'
+                assert contract['business_control']['runtime_generation'] == 'existing'
+            else:
+                with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+                    dev.prepare_up(args)
 
     def test_creation_identity_reaches_preflight_and_renderer_before_registration(self):
         with self.helper() as helper, mock.patch.object(dev, "read_model_policy", return_value={"source": "platform", "default": None}):
             contract, _ = dev.prepare_up(self.args(business_access_mode="anonymous", business_identity_mode="development"))
-            self.assertEqual(helper.call_args.args[1]["identityMode"], "development")
-            self.assertEqual(helper.call_args.args[1]["accessMode"], "anonymous")
+            assert (helper.call_args.args[1]["identityMode"]) == ("development")
+            assert (helper.call_args.args[1]["accessMode"]) == ("anonymous")
             contract["patch"] = "/opt/dsh-managed/managed.patch.yml"
             with mock.patch.object(dev, "workspace_id", return_value="workspace-fixture"):
                 dev.render_business_instance(contract, "business-test", 53191, "compose-fixture")
-            self.assertEqual(helper.call_args.args[1]["identityMode"], "development")
-            self.assertEqual(helper.call_args.args[1]["accessMode"], "anonymous")
+            assert (helper.call_args.args[1]["identityMode"]) == ("development")
+            assert (helper.call_args.args[1]["accessMode"]) == ("anonymous")
 
     def test_business_environment_uses_instance_patch_in_current_and_historical_operations(self):
         contract = {**self.contract, "patch": "managed.patch.yml", "evaluation_patch": "evaluation.patch.yml", "business_control": {"source_digest": "fixed"}}
         current = dev.compose_env(contract, "verification", 53191, "business-test")
         historical = dev.instance_compose_env({"name": "business-test", "business_control": {"runtime_generation": "fixed"}})
         expected = str(self.state / "business-test/business.patch.yml")
-        self.assertEqual(current["DSH_BUSINESS_PATCH_HOST"], expected)
-        self.assertEqual(historical["DSH_BUSINESS_PATCH_HOST"], expected)
+        assert (current["DSH_BUSINESS_PATCH_HOST"]) == (expected)
+        assert (historical["DSH_BUSINESS_PATCH_HOST"]) == (expected)
 
-    def test_business_url_returns_only_verified_gateway_entry_without_owner_log_lookup(self):
-        manifest = {"agent_id": "soc", "business_control": {"runtime_generation": "fixed"}}
-        url = "http://business.localhost:53190/agents/soc/instances/business-test/"
-        for status in [200, 401]:
-            output = io.StringIO()
-            response = {"url": url, "ready": True, "httpStatus": status}
-            with self.subTest(status=status), mock.patch.object(dev, "load_instance", return_value=(self.state, manifest)), \
-                 mock.patch.object(dev, "require_docker_registration"), mock.patch.object(dev, "running_container"), \
-                 mock.patch.object(dev, "business_command", return_value=response) as run, \
-                 mock.patch.object(dev.urllib.request, "build_opener") as opener, contextlib.redirect_stdout(output):
-                dev.command_url(types.SimpleNamespace(name="business-test", non_interactive=False))
-            self.assertEqual(output.getvalue().strip(), url)
-            self.assertIn("--check-entry", run.call_args.args[0])
-            opener.assert_not_called()
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_business_url_returns_only_verified_gateway_entry_without_owner_log_lookup(self, case_index_1):
+        manifest = {'agent_id': 'soc', 'business_control': {'runtime_generation': 'fixed'}}
+        url = 'http://business.localhost:53190/agents/soc/instances/business-test/'
+        status = tuple([200, 401])[case_index_1]
+        output = io.StringIO()
+        response = {'url': url, 'ready': True, 'httpStatus': status}
+        with mock.patch.object(dev, 'load_instance', return_value=(self.state, manifest)), mock.patch.object(dev, 'require_docker_registration'), mock.patch.object(dev, 'running_container'), mock.patch.object(dev, 'business_command', return_value=response) as run, mock.patch.object(dev.urllib.request, 'build_opener') as opener, contextlib.redirect_stdout(output):
+            dev.command_url(types.SimpleNamespace(name='business-test', non_interactive=False))
+        assert output.getvalue().strip() == url
+        assert '--check-entry' in run.call_args.args[0]
+        opener.assert_not_called()
 
     def test_business_url_preserves_probe_failure_without_returning_link(self):
         manifest = {"agent_id": "soc", "business_control": {"runtime_generation": "fixed"}}
@@ -193,10 +186,10 @@ class BusinessStartupTest(unittest.TestCase):
         with mock.patch.object(dev, "load_instance", return_value=(self.state, manifest)), \
              mock.patch.object(dev, "require_docker_registration"), mock.patch.object(dev, "running_container"), \
              mock.patch.object(dev, "business_command", return_value=response), \
-             contextlib.redirect_stdout(output), contextlib.redirect_stderr(error), self.assertRaises(SystemExit):
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(error), pytest.raises(SystemExit):
             dev.command_url(types.SimpleNamespace(name="business-test", non_interactive=False))
-        self.assertEqual(output.getvalue(), "")
-        self.assertIn(response["detail"], error.getvalue())
+        assert (output.getvalue()) == ("")
+        assert (response["detail"]) in (error.getvalue())
 
     def test_business_url_reports_real_entry_error_without_node_warning(self):
         config = self.root / "config/business-access.json"
@@ -207,22 +200,18 @@ class BusinessStartupTest(unittest.TestCase):
         with mock.patch.object(dev, "load_instance", return_value=(self.state, manifest)), \
              mock.patch.object(dev, "require_docker_registration"), mock.patch.object(dev, "running_container"), \
              mock.patch.object(dev.urllib.request, "build_opener") as opener, \
-             contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+             contextlib.redirect_stderr(stderr), pytest.raises(SystemExit):
             dev.command_url(types.SimpleNamespace(name="business-test", non_interactive=False))
-        self.assertIn("实例未向业务网关开放", stderr.getvalue())
-        self.assertNotIn("Warning", stderr.getvalue())
-        self.assertNotIn("配置或来源文件解析失败", stderr.getvalue())
+        assert ("实例未向业务网关开放") in (stderr.getvalue())
+        assert ("Warning") not in (stderr.getvalue())
+        assert ("配置或来源文件解析失败") not in (stderr.getvalue())
         opener.assert_not_called()
 
     def test_business_helper_reports_safe_specific_failure_category(self):
         error = "BUSINESS_STARTUP_ERROR:业务来源 MCP manager 声明冲突或配置无效\n"
         result = subprocess.CompletedProcess([], 1, "", "private-secret-value\n" + error)
         stderr = io.StringIO()
-        with mock.patch.object(dev.subprocess, "run", return_value=result), contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+        with mock.patch.object(dev.subprocess, "run", return_value=result), contextlib.redirect_stderr(stderr), pytest.raises(SystemExit):
             dev.business_helper(str(self.root / "launch.json"), {"compose": "services: {}"})
-        self.assertIn("业务来源 MCP manager 声明冲突或配置无效", stderr.getvalue())
-        self.assertNotIn("private-secret-value", stderr.getvalue())
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert ("业务来源 MCP manager 声明冲突或配置无效") in (stderr.getvalue())
+        assert ("private-secret-value") not in (stderr.getvalue())

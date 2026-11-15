@@ -1,15 +1,16 @@
 """真实慢启动子进程必须收到全部输入，且轮询继续排空输出。"""
+import pytest
 
 import hashlib
 from pathlib import Path
 import sys
-import unittest
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scenario_analysis import run_cancellable_process
 
 
-class CancellableProcessInputTest(unittest.TestCase):
+class TestCancellableProcessInput:
     def test_large_input_survives_polling_during_slow_start(self):
         payload = "完整评测输入\n" * 32768
         polls = []
@@ -22,20 +23,13 @@ class CancellableProcessInputTest(unittest.TestCase):
             [sys.executable, "-c", program], input_text=payload, timeout=5,
             on_poll=lambda: polls.append(True),
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "x" * 131072 + hashlib.sha256(payload.encode()).hexdigest() + "\n")
-        self.assertGreaterEqual(len(polls), 3)
+        assert (result.returncode) == (0), result.stderr
+        assert (result.stdout) == ("x" * 131072 + hashlib.sha256(payload.encode()).hexdigest() + "\n")
+        assert (len(polls)) >= (3)
 
-    def test_empty_input_reaches_eof_with_and_without_polling(self):
-        for payload in (None, ""):
-            for callback in (None, lambda: None):
-                with self.subTest(payload=payload, polling=callback is not None):
-                    result = run_cancellable_process(
-                        [sys.executable, "-c", "import sys;print(repr(sys.stdin.read()))"],
-                        input_text=payload, timeout=5, on_poll=callback,
-                    )
-                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "''\n", ""))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_empty_input_reaches_eof_with_and_without_polling(self, case_index_1):
+        for payload in (None, ''):
+            callback = tuple((None, lambda : None))[case_index_1]
+            result = run_cancellable_process([sys.executable, '-c', 'import sys;print(repr(sys.stdin.read()))'], input_text=payload, timeout=5, on_poll=callback)
+            assert (result.returncode, result.stdout, result.stderr) == (0, "''\n", '')

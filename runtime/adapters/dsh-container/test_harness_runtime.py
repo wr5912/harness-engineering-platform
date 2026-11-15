@@ -1,4 +1,6 @@
 """业务来源的真实 Node 投影、持久项目副本与 Compose 装载合同。"""
+import re
+import pytest
 
 import importlib.util
 from importlib.machinery import SourceFileLoader
@@ -6,8 +8,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
-import unittest
+
 from unittest import mock
 
 
@@ -17,10 +20,12 @@ dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
 
 
-class HarnessRuntimeTest(unittest.TestCase):
-    def setUp(self):
+class TestHarnessRuntime:
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
+        self.pytest_request.addfinalizer(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.candidate = self.root / "candidate"
         self.target = self.root / "instance"
@@ -40,9 +45,9 @@ class HarnessRuntimeTest(unittest.TestCase):
         }))
         module = ADAPTER.parents[2] / "platform/plugin/src/models/harness-runtime.ts"
         result = subprocess.run([dev.NODE_EXECUTABLE, "--input-type=module", "-e", "import{readFileSync}from'node:fs';import{parseHarnessRuntime}from" + json.dumps(module.as_uri()) + ";console.log(JSON.stringify(parseHarnessRuntime(readFileSync(process.argv[1],'utf8'))))", str(self.candidate / "harness.yaml")], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        assert (result.returncode) == (0), result.stderr
         self.runtime = json.loads(result.stdout)
-        self.contract = {"candidate_source_root": str(self.candidate), "harness_runtime": self.runtime,
+        self.contract = {"agent_id": "sample", "candidate_source_root": str(self.candidate), "harness_runtime": self.runtime,
                          "model_policy": {"default": self.selected_model}}
 
     def write(self, path, content):
@@ -55,43 +60,43 @@ class HarnessRuntimeTest(unittest.TestCase):
         seed.chmod(0o444)
         projected = dev.prepare_harness_projection(self.contract, self.target)
         config = json.loads((self.target / "harness-runtime.json").read_text())
-        self.assertEqual(config["model_bindings"]["main"], self.selected_model)
-        self.assertEqual(config["model_bindings"]["presets"]["reviewer"], self.child_model)
-        self.assertEqual(self.runtime["model_bindings"]["main"], self.original_model)
+        assert (config["model_bindings"]["main"]) == (self.selected_model)
+        assert (config["model_bindings"]["presets"]["reviewer"]) == (self.child_model)
+        assert (self.runtime["model_bindings"]["main"]) == (self.original_model)
         main = (self.target / "runtime-presets/main/agent.cordis.yml").read_text()
-        self.assertIn("replacement", main)
-        self.assertIn("/opt/harness-candidate/dsh/workspace/AGENTS.md", main)
+        assert ("replacement") in (main)
+        assert ("/opt/harness-candidate/dsh/workspace/AGENTS.md") in (main)
         project = Path(projected["project_workspace_host"])
-        self.assertTrue(os.access(project / "source.ts", os.W_OK))
+        assert (os.access(project / "source.ts", os.W_OK))
         (project / "source.ts").write_text("export const total = 2\n")
         dev.prepare_harness_projection(self.contract, self.target)
-        self.assertEqual((project / "source.ts").read_text(), "export const total = 2\n")
-        self.assertEqual(seed.read_text(), "export const total = 1\n")
+        assert ((project / "source.ts").read_text()) == ("export const total = 2\n")
+        assert (seed.read_text()) == ("export const total = 1\n")
 
-    def test_standard_runtime_rejects_host_dependencies_and_keeps_project_mounts(self):
-        original = {"source": "/prepared/modules", "target": "/work/harness/workspace/project/node_modules", "read_only": True}
-        for dependency in ({"mounts": [original]}, {"environment": {"NODE_PATH": "/prepared/modules"}}):
-            with self.subTest(dependency=dependency):
-                self.contract["asset_dependencies"] = dependency
-                with mock.patch.object(dev, "fail", side_effect=RuntimeError) as rejected:
-                    with self.assertRaises(RuntimeError):
-                        dev.asset_dependency_mounts(self.contract)
-                self.assertIn("业务依赖必须由标准 Runtime 镜像提供", rejected.call_args.args[0])
-                self.assertEqual(self.contract["asset_dependencies"], dependency)
-        self.contract["asset_dependencies"] = {"mounts": [], "environment": {}}
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_standard_runtime_rejects_host_dependencies_and_keeps_project_mounts(self, case_index_1):
+        original = {'source': '/prepared/modules', 'target': '/work/harness/workspace/project/node_modules', 'read_only': True}
+        dependency = tuple(({'mounts': [original]}, {'environment': {'NODE_PATH': '/prepared/modules'}}))[case_index_1]
+        self.contract['asset_dependencies'] = dependency
+        with mock.patch.object(dev, 'fail', side_effect=RuntimeError) as rejected:
+            with pytest.raises(RuntimeError):
+                dev.asset_dependency_mounts(self.contract)
+        assert '业务依赖必须由标准 Runtime 镜像提供' in rejected.call_args.args[0]
+        assert self.contract['asset_dependencies'] == dependency
+        self.contract['asset_dependencies'] = {'mounts': [], 'environment': {}}
         mounts = dev.asset_dependency_mounts(self.contract)
-        self.assertEqual(mounts, [])
-        rendered = dev.render_compose((ADAPTER / "verification.compose.yaml").read_text(), mode="verification", name="migrated-role", project=dev.project_name("migrated-role"), port=18501, harness_runtime=True, project_workspace=True, dependency_mounts=mounts)
-        self.assertIn("working_dir: /work/project", rendered)
-        self.assertIn("DSH_PERMISSION_MODE=workspace-write", rendered)
-        self.assertIn("target: /opt/harness-candidate\n        read_only: true", rendered)
-        self.assertIn("target: /work/project\n        read_only: false", rendered)
-        self.assertNotIn("/prepared/modules", rendered)
-        self.assertNotIn("/work/project/node_modules", rendered)
-        legacy = dev.render_compose((ADAPTER / "verification.compose.yaml").read_text(), mode="verification", name="legacy-role", project=dev.project_name("legacy-role"), port=18502)
-        self.assertIn("working_dir: /work/harness/workspace", legacy)
-        self.assertIn("DSH_PERMISSION_MODE=read-only", legacy)
-        self.assertNotIn("target: /work/project", legacy)
+        assert mounts == []
+        rendered = dev.render_compose((ADAPTER / 'verification.compose.yaml').read_text(), mode='verification', name='migrated-role', project=dev.project_name('migrated-role'), port=18501, harness_runtime=True, project_workspace=True, dependency_mounts=mounts)
+        assert 'working_dir: /work/project' in rendered
+        assert 'DSH_PERMISSION_MODE=workspace-write' in rendered
+        assert 'target: /opt/harness-candidate\n        read_only: true' in rendered
+        assert 'target: /work/project\n        read_only: false' in rendered
+        assert '/prepared/modules' not in rendered
+        assert '/work/project/node_modules' not in rendered
+        legacy = dev.render_compose((ADAPTER / 'verification.compose.yaml').read_text(), mode='verification', name='legacy-role', project=dev.project_name('legacy-role'), port=18502)
+        assert 'working_dir: /work/harness/workspace' in legacy
+        assert 'DSH_PERMISSION_MODE=read-only' in legacy
+        assert 'target: /work/project' not in legacy
 
     def test_native_catalog_default_effort_projects_without_changing_source_binding(self):
         effective_child = {**self.child_model, "reasoningEffort": "off"}
@@ -100,23 +105,64 @@ class HarnessRuntimeTest(unittest.TestCase):
         }
         dev.prepare_harness_projection(self.contract, self.target)
         config = json.loads((self.target / "harness-runtime.json").read_text())
-        self.assertEqual(config["model_bindings"]["presets"]["reviewer"], effective_child)
-        self.assertEqual(self.runtime["model_bindings"]["presets"]["reviewer"], self.child_model)
-        self.assertRegex((self.target / "runtime-presets/reviewer/agent.cordis.yml").read_text(), r"reasoningEffort: ['\"]?off['\"]?")
+        assert (config["model_bindings"]["presets"]["reviewer"]) == (effective_child)
+        assert (self.runtime["model_bindings"]["presets"]["reviewer"]) == (self.child_model)
+        assert re.search(r"reasoningEffort: ['\"]?off['\"]?", (self.target / "runtime-presets/reviewer/agent.cordis.yml").read_text())
 
-    def test_preserved_project_cannot_be_adopted_by_different_source(self):
+    def test_preserved_project_cannot_be_adopted_by_different_agent_or_project(self):
         projected = dev.prepare_harness_projection(self.contract, self.target)
         project = Path(projected["project_workspace_host"])
         (project / "source.ts").write_text("operator edit\n")
-        other = {**self.contract, "candidate_source_root": str(self.root / "other-candidate")}
-        with self.assertRaises(SystemExit):
+        other = {**self.contract, "agent_id": "other-agent", "candidate_source_root": str(self.root / "other-candidate")}
+        with pytest.raises(SystemExit):
             dev.assert_project_workspace_origin(other, self.target)
-        with self.assertRaises(SystemExit):
+        with pytest.raises(SystemExit):
             dev.assert_project_workspace_origin({}, self.target)
-        self.assertEqual((project / "source.ts").read_text(), "operator edit\n")
+        with pytest.raises(SystemExit):
+            dev.assert_project_workspace_origin({**self.contract, "harness_runtime": {
+                **self.runtime, "project_workspace": {"path": "different-project"}}}, self.target)
+        assert ((project / "source.ts").read_text()) == ("operator edit\n")
         (self.target / "project-workspace-source.json").unlink()
-        with self.assertRaises(SystemExit):
+        with pytest.raises(SystemExit):
             dev.assert_project_workspace_origin(self.contract, self.target)
+
+    @pytest.mark.parametrize("legacy_receipt", [False, True])
+    def test_current_fixed_current_keeps_user_project_files_and_seed_origin(self, legacy_receipt):
+        projected = dev.prepare_harness_projection(self.contract, self.target)
+        project = Path(projected["project_workspace_host"])
+        (project / "source.ts").write_text("operator edit\n")
+        (project / ".user-data").write_bytes(b"\x00saved user data\xff")
+        origin_file = self.target / "project-workspace-source.json"
+        origin = json.loads(origin_file.read_text())
+        if legacy_receipt:
+            origin.pop("agent_id")
+            origin_file.write_text(json.dumps(origin))
+            (self.target / "instance.json").write_text(json.dumps({
+                "agent_id": "sample", "source_id": "business:sample", "candidate_source_root": str(self.candidate),
+                "harness_runtime": self.runtime, "home_directory": "/preserved/home", "port": 18501,
+            }))
+        fixed = self.root / "business-sources/fixed/agents/sample"
+        shutil.copytree(self.candidate, fixed)
+        (fixed / "dsh/workspace/project/source.ts").write_text("different version seed\n")
+        for candidate in [fixed, self.candidate]:
+            dev.prepare_harness_projection({**self.contract, "candidate_source_root": str(candidate)}, self.target)
+            assert (project / "source.ts").read_text() == "operator edit\n"
+            assert (project / ".user-data").read_bytes() == b"\x00saved user data\xff"
+            assert json.loads(origin_file.read_text()) == {**origin, "agent_id": "sample"}
+        assert (fixed / "dsh/workspace/project/source.ts").read_text() == "different version seed\n"
+
+    def test_legacy_project_origin_requires_real_matching_instance_registration(self):
+        dev.prepare_harness_projection(self.contract, self.target)
+        origin_file = self.target / "project-workspace-source.json"
+        origin = json.loads(origin_file.read_text()); origin.pop("agent_id")
+        origin_file.write_text(json.dumps(origin))
+        for manifest in [{}, {"agent_id": "sample", "candidate_source_root": "/unrelated", "harness_runtime": self.runtime},
+                         {"agent_id": "other-agent", "candidate_source_root": str(self.candidate), "harness_runtime": self.runtime}]:
+            (self.target / "instance.json").write_text(json.dumps(manifest))
+            with pytest.raises(SystemExit):
+                dev.assert_project_workspace_origin(self.contract, self.target)
+        assert json.loads(origin_file.read_text()) == origin
+        assert (self.target / "project-workspace/source.ts").read_text() == "export const total = 1\n"
 
     def test_interrupted_project_copy_does_not_publish_partial_workspace(self):
         def interrupted(source, destination):
@@ -124,13 +170,13 @@ class HarnessRuntimeTest(unittest.TestCase):
             (destination / "partial.ts").write_text("partial\n")
             raise OSError("interrupted copy")
         with mock.patch.object(dev.shutil, "copytree", side_effect=interrupted):
-            with self.assertRaises(OSError):
+            with pytest.raises(OSError):
                 dev.prepare_harness_projection(self.contract, self.target)
-        self.assertFalse((self.target / "project-workspace").exists())
-        self.assertFalse((self.target / "project-workspace.pending").exists())
-        self.assertTrue((self.target / "project-workspace-source.json").is_file())
+        assert not ((self.target / "project-workspace").exists())
+        assert not ((self.target / "project-workspace.pending").exists())
+        assert ((self.target / "project-workspace-source.json").is_file())
         dev.prepare_harness_projection(self.contract, self.target)
-        self.assertEqual((self.target / "project-workspace/source.ts").read_text(), "export const total = 1\n")
+        assert ((self.target / "project-workspace/source.ts").read_text()) == ("export const total = 1\n")
 
     def test_node_dependency_probe_runs_without_bundling_or_type_transform(self):
         business = self.root / "business"
@@ -147,10 +193,10 @@ class HarnessRuntimeTest(unittest.TestCase):
         result = subprocess.run([dev.NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"),
                                  "--dependencies", str(self.root), "business:sample"],
                                 capture_output=True, text=True, env=environment)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["status"], "ready")
-        self.assertEqual(json.loads(result.stdout)["mounts"], [])
-        self.assertNotIn("ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX", result.stderr)
+        assert (result.returncode) == (0), result.stderr
+        assert (json.loads(result.stdout)["status"]) == ("ready")
+        assert (json.loads(result.stdout)["mounts"]) == ([])
+        assert ("ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") not in (result.stderr)
 
     def test_private_runtime_files_mount_readonly_without_copying_home_or_exposing_content(self):
         identifier = "VAR-sample-001-r0123456789ab"
@@ -164,28 +210,24 @@ class HarnessRuntimeTest(unittest.TestCase):
         contract = {"experiment_id": identifier}
         with mock.patch.object(dev, "REPO", self.root):
             mounts = dev.runtime_mounts(contract)
-            self.assertEqual(mounts, [{"source": str(folder), "target": "/var/lib/dsh/private", "read_only": True}])
+            assert (mounts) == ([{"source": str(folder), "target": "/var/lib/dsh/private", "read_only": True}])
             rendered = dev.render_compose((ADAPTER / "verification.compose.yaml").read_text(), mode="verification", name="private-role", project=dev.project_name("private-role"), port=18501, dependency_mounts=mounts)
-            self.assertIn('target: "/var/lib/dsh/private"\n        read_only: true', rendered)
-            self.assertNotIn("private-test-value", rendered)
-            self.assertEqual(dev.runtime_mounts(contract, "analysis"), [])
+            assert ('target: "/var/lib/dsh/private"\n        read_only: true') in (rendered)
+            assert ("private-test-value") not in (rendered)
+            assert (dev.runtime_mounts(contract, "analysis")) == ([])
             managed = {**contract, "business_control": {"configured": True}}
-            self.assertEqual(dev.runtime_mounts(managed), mounts)
-            self.assertEqual(dev.runtime_mounts(managed, private_directory=folder), [])
-            self.assertEqual(dev.runtime_mounts({"experiment_id": "EXP-sample-002-r0123456789ab"}), [])
+            assert (dev.runtime_mounts(managed)) == (mounts)
+            assert (dev.runtime_mounts(managed, private_directory=folder)) == ([])
+            assert (dev.runtime_mounts({"experiment_id": "EXP-sample-002-r0123456789ab"})) == ([])
             secret.chmod(0o644)
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.runtime_mounts(contract)
             secret.unlink()
             secret.symlink_to(self.root / "outside")
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.runtime_mounts(contract)
 
     def test_project_only_legacy_instance_uses_volume_home_without_key_error(self):
         manifest = {"name": "legacy", "project_workspace_host": str(self.target / "project-workspace")}
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")):
-            self.assertEqual(dev.home_volume(manifest), (dev.project_name("legacy") + "-home", False))
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert (dev.home_volume(manifest)) == ((dev.project_name("legacy") + "-home", False))

@@ -1,4 +1,5 @@
 """SDK 模式的来源生成和 CLI 分流；运行行为另由真实标准容器验证。"""
+import pytest
 import contextlib
 import importlib.util
 from importlib.machinery import SourceFileLoader
@@ -7,7 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 import types
-import unittest
+
 from unittest import mock
 
 ADAPTER = Path(__file__).resolve().parent
@@ -16,22 +17,22 @@ dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
 
 
-class SdkModeTest(unittest.TestCase):
+class TestSdkMode:
     def test_sdk_creation_is_owned_by_business_agents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with self.assertRaisesRegex(ValueError, "business-agents"):
+            with pytest.raises(ValueError, match="business-agents"):
                 dev.create_harness("sdk-example", repo=root, profile="sdk")
 
     def test_web_creation_is_owned_by_business_agents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with self.assertRaisesRegex(ValueError, "business-agents"):
+            with pytest.raises(ValueError, match="business-agents"):
                 dev.create_harness("web-example", repo=root)
 
     def test_sdk_runner_rejects_web_before_inspecting_or_starting_containers(self):
         with mock.patch.object(dev, "resolve", return_value={"profile": "web"}), mock.patch.object(dev, "run") as execute:
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_sdk_run(types.SimpleNamespace(source="experiment:example"))
             execute.assert_not_called()
 
@@ -40,7 +41,7 @@ class SdkModeTest(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 dev.command_url(types.SimpleNamespace(name="sdk-example"))
-            self.assertIsNone(json.loads(output.getvalue())["url"])
+            assert (json.loads(output.getvalue())["url"]) is None
             inspect.assert_not_called()
 
     def test_invalid_session_id_fails_before_docker_or_state_creation(self):
@@ -48,7 +49,7 @@ class SdkModeTest(unittest.TestCase):
             path = Path(directory) / "input.json"
             path.write_text(json.dumps({"input": "test", "session_id": 17}))
             with mock.patch.object(dev, "resolve", return_value={"profile": "sdk"}), mock.patch.object(dev, "existing_instance") as inspect:
-                with self.assertRaises(SystemExit):
+                with pytest.raises(SystemExit):
                     dev.command_sdk_run(types.SimpleNamespace(source="experiment:example", instance="sdk-example", input_file=str(path)))
                 inspect.assert_not_called()
 
@@ -64,30 +65,26 @@ class SdkModeTest(unittest.TestCase):
                  mock.patch.object(dev, "validate_existing_identity"), \
                  mock.patch.object(dev, "require_docker_registration") as inspect, \
                  mock.patch.object(dev.subprocess, "Popen") as launch:
-                with self.assertRaises(SystemExit):
+                with pytest.raises(SystemExit):
                     dev.command_sdk_run(types.SimpleNamespace(source="experiment:example", instance="sdk-example", input_file=str(input_file)))
                 inspect.assert_not_called()
                 launch.assert_not_called()
-                self.assertFalse((target / "dsh-home").exists())
+                assert not ((target / "dsh-home").exists())
 
-    def test_existing_sdk_instance_must_keep_its_registered_plain_home(self):
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_existing_sdk_instance_must_keep_its_registered_plain_home(self, case_index_1):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
-            input_file = target / "input.json"
-            input_file.write_text(json.dumps({"input": "continue"}))
-            actual = target / "actual-home"
+            input_file = target / 'input.json'
+            input_file.write_text(json.dumps({'input': 'continue'}))
+            actual = target / 'actual-home'
             actual.mkdir()
-            (target / "dsh-home").symlink_to(actual, target_is_directory=True)
-            for recorded in (str(target / "dsh-home"), str(actual), None):
-                with self.subTest(recorded=recorded), \
-                     mock.patch.object(dev, "resolve", return_value={"profile": "sdk"}), \
-                     mock.patch.object(dev, "instance_dir", return_value=target), \
-                     mock.patch.object(dev, "existing_instance", return_value=(target, {"profile": "sdk", "home_directory": recorded})), \
-                     mock.patch.object(dev, "validate_existing_identity"), \
-                     mock.patch.object(dev, "require_docker_registration") as inspect:
-                    with self.assertRaises(SystemExit):
-                        dev.command_sdk_run(types.SimpleNamespace(source="experiment:example", instance="sdk-example", input_file=str(input_file)))
-                    inspect.assert_not_called()
+            (target / 'dsh-home').symlink_to(actual, target_is_directory=True)
+            recorded = tuple((str(target / 'dsh-home'), str(actual), None))[case_index_1]
+            with mock.patch.object(dev, 'resolve', return_value={'profile': 'sdk'}), mock.patch.object(dev, 'instance_dir', return_value=target), mock.patch.object(dev, 'existing_instance', return_value=(target, {'profile': 'sdk', 'home_directory': recorded})), mock.patch.object(dev, 'validate_existing_identity'), mock.patch.object(dev, 'require_docker_registration') as inspect:
+                with pytest.raises(SystemExit):
+                    dev.command_sdk_run(types.SimpleNamespace(source='experiment:example', instance='sdk-example', input_file=str(input_file)))
+                inspect.assert_not_called()
 
     def test_stop_marker_prevents_source_resolution_and_launch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -96,12 +93,12 @@ class SdkModeTest(unittest.TestCase):
             output = io.StringIO()
             with mock.patch.dict(dev.os.environ, {"HARNESS_SDK_STOP_FILE": str(marker)}), \
                  mock.patch.object(dev, "resolve") as resolve, contextlib.redirect_stdout(output):
-                with self.assertRaises(SystemExit):
+                with pytest.raises(SystemExit):
                     dev.command_sdk_run(types.SimpleNamespace(instance="sdk-example"))
                 resolve.assert_not_called()
                 receipt = json.loads(output.getvalue())
-                self.assertEqual(receipt["status"], "stopped")
-                self.assertFalse(receipt["runtime_started"])
+                assert (receipt["status"]) == ("stopped")
+                assert not (receipt["runtime_started"])
 
     def test_cancel_during_preparation_preserves_completed_instance_and_never_starts_node(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -128,11 +125,7 @@ class SdkModeTest(unittest.TestCase):
                  mock.patch.object(dev, "check_environment"), \
                  mock.patch.object(dev, "validate_image_identity", side_effect=preparing), \
                  mock.patch.object(dev.subprocess, "Popen") as launch, contextlib.redirect_stdout(io.StringIO()):
-                with self.assertRaises(SystemExit):
+                with pytest.raises(SystemExit):
                     dev.command_sdk_run(types.SimpleNamespace(source="experiment:example", instance="sdk-example", input_file=str(path)))
                 launch.assert_not_called()
-                self.assertEqual(recorded.read_bytes(), original)
-
-
-if __name__ == "__main__":
-    unittest.main()
+                assert (recorded.read_bytes()) == (original)

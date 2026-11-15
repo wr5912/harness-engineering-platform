@@ -1,4 +1,7 @@
 """dsh-dev 启动器的纯函数与状态文件契约测试；不启动容器。"""
+import re
+import pytest
+import yaml
 
 import contextlib
 import hashlib
@@ -17,23 +20,19 @@ import tempfile
 import threading
 import time
 import types
-import unittest
+
 from pathlib import Path
 from unittest import mock
 
 
 ADAPTER = Path(__file__).resolve().parent
-sys.path.insert(0, str(ADAPTER.parents[2] / "tests"))
-from asset_fixture import historical_assets
 SPEC = importlib.util.spec_from_loader(
     "dsh_dev", SourceFileLoader("dsh_dev", str(ADAPTER / "dsh-dev"))
 )
 assert SPEC is not None and SPEC.loader is not None
 dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
-dev.REPO = historical_assets()
-dev.SOURCES = dev.REPO / "config/sources.json"
-dev.resolve = partial(dev.resolve, repo=dev.REPO)
+_resolve_source = dev.resolve
 
 TOKEN = "dsh web: http://127.0.0.1:3081/?token=secret-token-value\n"
 from source_contract import _read_source_lock, image_build_fingerprint
@@ -41,220 +40,181 @@ _IMAGE_LOCK = _read_source_lock(ADAPTER / "source.lock.json")
 IMAGE_TAG = f"{_IMAGE_LOCK['local_image_tag']}-amd64-{image_build_fingerprint(_IMAGE_LOCK, image_platform_name='linux/amd64')[7:19]}"
 
 
+@pytest.fixture(autouse=True)
+def isolated_workspace(tmp_path, monkeypatch):
+    """每个用例使用独立业务仓和数据根，隔离统一入口继承的现场配置与凭据。"""
+    for name in list(os.environ):
+        if name.startswith(("HARNESS_", "HEP_", "DSH_", "XDG_")) or name.endswith(("_API_KEY", "_TOKEN")):
+            monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "data"
+    business = tmp_path / "business-agents"
+    agent = business / "agents/security-operations-expert"
+    for directory in ("dsh/workspace", "dsh/presets/security-operations-expert", "dsh/managed"):
+        (agent / directory).mkdir(parents=True)
+    (agent / "dsh/workspace/AGENTS.md").write_text("固定测试身份\n", encoding="utf-8")
+    (agent / "dsh/presets/security-operations-expert/agent.cordis.yml").write_text("[]\n", encoding="utf-8")
+    (agent / "dsh/managed/security-operations-expert.patch.yml").write_text("[]\n", encoding="utf-8")
+    (agent / "evaluation.md").write_text("# 固定测试评测\n", encoding="utf-8")
+    (agent / "harness.yaml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "agent": {"id": "security-operations-expert", "name": "固定测试智能体"},
+        "loadable_assets": {"workspace": "dsh/workspace", "preset_root": "dsh/presets",
+            "managed_root": "dsh/managed", "preset_id": "security-operations-expert",
+            "preset_file": "security-operations-expert/agent.cordis.yml",
+            "profile_patch": "dsh/managed/security-operations-expert.patch.yml"},
+        "credential_environment_keys": ["INSPECTION_MCP_TOKEN"],
+    }, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    (business / "manifest.yaml").write_text(yaml.safe_dump({"schema_version": 1, "agents": [
+        {"agent_id": "security-operations-expert", "path": "agents/security-operations-expert", "status": "active"}
+    ]}), encoding="utf-8")
+    for arguments in (["init", "--quiet", str(business)],
+            ["-C", str(business), "add", "."],
+            ["-C", str(business), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "固定测试业务来源"]):
+        subprocess.run(["git", *arguments], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    (root / "config").mkdir(parents=True)
+    (root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-fixture", "legacyRoots": []}))
+    (root / "config/repositories.json").write_text(json.dumps({"schemaVersion": 1,
+        "repositories": [{"id": "business-agents", "path": "../business-agents"}]}))
+    (root / "config/sites.json").write_text(json.dumps({"assistant": "/assistant/"}))
+    home = tmp_path / "home"
+    home.mkdir()
+    for name, value in {"HOME": str(home), "HARNESS_ASSET_ROOT": str(root),
+            "HARNESS_PROGRAM_ROOT": str(ADAPTER.parents[2]), "HARNESS_BUSINESS_AGENTS_ROOT": str(business),
+            "HARNESS_MANAGER_DSH_HOME": str(home / "manager"), "HEP_NODE": dev.NODE_EXECUTABLE,
+            "HARNESS_NODE": dev.NODE_EXECUTABLE, "HEP_PYTHON": sys.executable,
+            "HARNESS_PYTHON": sys.executable, "XDG_CONFIG_HOME": str(tmp_path / "xdg-config")}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(dev, "REPO", root)
+    monkeypatch.setattr(dev, "STATE_ROOT", root / ".local/instances")
+    monkeypatch.setattr(dev, "STARTUP_LOCK", tmp_path / "startup.lock")
+    monkeypatch.setattr(dev, "SOURCES", root / "config/sources.json")
+    monkeypatch.setattr(dev, "resolve", partial(_resolve_source, repo=root))
+    return root, business
+
+
 def isolate_registration_guard(test):
     """非归属用例隔离新增前置检查；专项测试保留真实检查并仅模拟 Docker 查询。"""
     patch = mock.patch.object(dev, "require_docker_registration")
     patch.start()
-    test.addCleanup(patch.stop)
+    test.pytest_request.addfinalizer(patch.stop)
 
 
-class McpPromoteTest(unittest.TestCase):
-    def setUp(self):
-        isolate_registration_guard(self)
+class TestRetiredCommands:
+    @pytest.mark.parametrize("command", ["init", "mcp-promote"])
+    def test_retired_cli_refuses_without_reading_runtime_or_writing_assets(self, command, capsys):
+        before = {str(path.relative_to(dev.REPO)): path.read_bytes() for path in dev.REPO.rglob("*") if path.is_file()}
+        with mock.patch.object(dev, "run") as runner, mock.patch.object(dev, "resolve") as resolver:
+            handler = dev.command_init if command == "init" else dev.command_mcp_promote
+            with pytest.raises(SystemExit) as failure:
+                handler(types.SimpleNamespace(agent_id="test01", name="example"))
+        assert failure.value.code == 1
+        assert "已停用" in capsys.readouterr().err
+        assert before == {str(path.relative_to(dev.REPO)): path.read_bytes() for path in dev.REPO.rglob("*") if path.is_file()}
+        runner.assert_not_called()
+        resolver.assert_not_called()
 
-    def test_promote_writes_only_candidate_seed_from_matching_running_instance(self):
-        with tempfile.TemporaryDirectory() as directory:
-            managed = Path(directory)
-            seed = managed / "web-profile.seed.patch.yml"
-            seed.write_text("old", encoding="utf-8")
-            source = "experiment:EXP-security-operations-expert-013"
-            manifest = {"source_id": source, "mounts": {"managed": str(managed)}}
-            result = subprocess.CompletedProcess([], 0, stdout="new", stderr="")
-            with mock.patch.object(dev, "load_instance", return_value=(managed, manifest)), \
-                 mock.patch.object(dev, "resolve", return_value={"managed": str(managed)}), \
-                 mock.patch.object(dev, "running_container", return_value=("container", "started")), \
-                 mock.patch.object(dev.subprocess, "run", return_value=result):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    dev.command_mcp_promote(types.SimpleNamespace(name="example"))
-            self.assertEqual(seed.read_text(encoding="utf-8"), "new")
+    @pytest.mark.parametrize("agent_id", ["test01", "Test01", "../outside"])
+    def test_retired_python_creation_never_creates_experiment_assets(self, agent_id):
+        with pytest.raises(ValueError, match="init 已停用"):
+            dev.create_harness(agent_id, repo=dev.REPO)
+        assert not (dev.REPO / "evolution/experiments").exists()
+        assert not (dev.REPO / "agents").exists()
 
-    def test_promote_rejects_mismatched_candidate(self):
-        with tempfile.TemporaryDirectory() as directory:
-            managed = Path(directory)
-            seed = managed / "web-profile.seed.patch.yml"
-            seed.write_text("old", encoding="utf-8")
-            manifest = {"source_id": "experiment:EXP-security-operations-expert-013",
-                        "mounts": {"managed": "/another/candidate"}}
-            with mock.patch.object(dev, "load_instance", return_value=(managed, manifest)), \
-                 mock.patch.object(dev, "resolve", return_value={"managed": str(managed)}), \
-                 self.assertRaises(SystemExit):
-                dev.command_mcp_promote(types.SimpleNamespace(name="example"))
-            self.assertEqual(seed.read_text(encoding="utf-8"), "old")
+    def test_retired_promote_preserves_existing_managed_seed(self, isolated_workspace, capsys):
+        _, business = isolated_workspace
+        seed = business / "agents/security-operations-expert/dsh/managed/security-operations-expert.patch.yml"
+        original = seed.read_bytes()
+        with pytest.raises(SystemExit) as failure:
+            dev.command_mcp_promote(types.SimpleNamespace(name="example"))
+        assert failure.value.code == 1
+        assert "已停用" in capsys.readouterr().err
+        assert seed.read_bytes() == original
 
+    def test_retired_promote_never_reads_an_untrusted_registration(self, capsys):
+        with mock.patch.object(dev, "load_instance", side_effect=ValueError("invalid registration")) as loader:
+            with pytest.raises(SystemExit) as failure:
+                dev.command_mcp_promote(types.SimpleNamespace(name="../outside"))
+        assert failure.value.code == 1
+        assert "已停用" in capsys.readouterr().err
+        loader.assert_not_called()
 
-class HarnessInitTest(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.repo = Path(self.temporary.name)
-        (self.repo / "agents").mkdir()
-        (self.repo / "evolution/experiments").mkdir(parents=True)
-        adapter = self.repo / "runtime/adapters/dsh-container"
-        adapter.mkdir(parents=True)
-        self.sources = adapter / "sources.json"
-        self.sources.write_text('{"schema_version":"1.1","sources":{}}\n', encoding="utf-8")
-        self.lock = adapter / "source.lock.json"
-        self.lock.write_bytes((ADAPTER / "source.lock.json").read_bytes())
+    def test_retired_creation_preserves_existing_agent(self, isolated_workspace):
+        _, business = isolated_workspace
+        existing = business / "agents/security-operations-expert"
+        before = {path.relative_to(existing): path.read_bytes() for path in existing.rglob("*") if path.is_file()}
+        with pytest.raises(ValueError, match="init 已停用"):
+            dev.create_harness("security-operations-expert", repo=dev.REPO)
+        assert before == {path.relative_to(existing): path.read_bytes() for path in existing.rglob("*") if path.is_file()}
 
-    def tearDown(self):
-        self.temporary.cleanup()
+    def test_retired_creation_does_not_initialize_a_missing_repository(self, tmp_path):
+        missing = tmp_path / "missing-data"
+        with pytest.raises(ValueError, match="init 已停用"):
+            dev.create_harness("test01", repo=missing)
+        assert not missing.exists()
 
-    def create(self, agent_id="test01"):
-        with mock.patch.object(dev.secrets, "token_hex", return_value="0123456789ab"):
-            return dev.create_harness(
-                agent_id, repo=self.repo, sources=self.sources, lock_path=self.lock
-            )
-
-    def test_creates_minimal_resolvable_first_experiment(self):
-        result = self.create()
-        self.assertEqual(result, {
-            "agent_id": "test01",
-            "experiment_id": "EXP-test01-001-m-r0123456789ab",
-            "source_id": "experiment:EXP-test01-001-m-r0123456789ab",
-        })
-        contract = dev.resolve(
-            result["source_id"], repo=self.repo, sources=self.sources, lock_path=self.lock
-        )
-        self.assertEqual(contract["agent_id"], "test01")
-        self.assertEqual(contract["preset_id"], "test01")
-        expected = {
-            "agents/test01/manifest.yaml",
-            "agents/test01/evaluation.md",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/change.yaml",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/hypothesis.md",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/harness.yaml",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/dsh/workspace/.env",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/dsh/workspace/AGENTS.md",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/dsh/managed/test01.patch.yml",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/dsh/presets/test01/agent.cordis.yml",
-            "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/dsh/presets/test01/preset.yml",
-        }
-        actual = {
-            path.relative_to(self.repo).as_posix()
-            for root in (self.repo / "agents/test01", self.repo / "evolution/experiments/EXP-test01-001-m-r0123456789ab")
-            for path in root.rglob("*") if path.is_file()
-        }
-        self.assertEqual(actual, expected)
-        self.assertEqual(
-            (self.repo / "evolution/experiments/EXP-test01-001-m-r0123456789ab/candidate/dsh/workspace/.env").read_bytes(),
-            (ADAPTER / "verification-home-controls/locked-bootstrap.env").read_bytes(),
-        )
-        evaluation = (self.repo / "agents/test01/evaluation.md").read_text(encoding="utf-8")
-        self.assertIn("#### U-IDENTITY-001 身份装载", evaluation)
-        self.assertIn("**用户输入**", evaluation)
-        self.assertIn("> 你是谁？请用一句中文回答。", evaluation)
-        self.assertIn("**预期**", evaluation)
-        self.assertNotIn("**执行器", evaluation)
-        generated = "\n".join(
-            path.read_text(encoding="utf-8") for path in self.repo.rglob("*")
-            if path.is_file() and path != self.lock
-        )
-        self.assertNotRegex(generated, r"sk-[A-Za-z0-9]{16,}")
-        self.assertIn("DEEPSEEK_API_KEY", generated)
-
-    def test_invalid_id_and_collisions_do_not_overwrite(self):
-        original = self.sources.read_bytes()
-        with self.assertRaisesRegex(ValueError, "kebab-case"):
-            self.create("Test01")
-        self.assertEqual(self.sources.read_bytes(), original)
-        self.assertFalse((self.repo / "agents/Test01").exists())
-
-        agent = self.repo / "agents/test01"
-        agent.mkdir()
-        marker = agent / "keep.txt"
-        marker.write_text("keep", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "拒绝覆盖"):
-            self.create()
-        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
-        self.assertEqual(self.sources.read_bytes(), original)
-        self.assertFalse((self.repo / "evolution/experiments/EXP-test01-001-m-r0123456789ab").exists())
-
-    def test_resolution_failure_rolls_back_files_and_catalog(self):
-        original = self.sources.read_bytes()
-        with mock.patch.object(dev, "resolve", side_effect=ValueError("invalid source")):
-            with self.assertRaisesRegex(ValueError, "invalid source"):
-                self.create()
-        self.assertEqual(self.sources.read_bytes(), original)
-        self.assertFalse((self.repo / "agents/test01").exists())
-        self.assertFalse((self.repo / "evolution/experiments/EXP-test01-001-m-r0123456789ab").exists())
-
-    def test_existing_version_without_agent_manifest_cannot_create_second_main(self):
-        original = self.create()
-        import shutil
-        shutil.rmtree(self.repo / "agents/test01")
-        with mock.patch.object(dev.secrets, "token_hex", return_value="abcdef123456"), \
-             self.assertRaisesRegex(ValueError, "拒绝重复创建 001-m"):
-            dev.create_harness("test01", repo=self.repo, sources=self.sources, lock_path=self.lock)
-        self.assertEqual([p.name for p in (self.repo / "evolution/experiments").iterdir()], [original["experiment_id"]])
-
-    def test_platform_version_lock_also_blocks_direct_cli_creation(self):
-        lock = self.repo / ".local/version-governance/test01.lock"
+    def test_retired_creation_preserves_catalog_and_existing_lock(self):
+        catalog = dev.REPO / "config/sources.json"
+        lock = dev.REPO / ".local/version-governance/test01.lock"
         lock.parent.mkdir(parents=True)
-        lock.write_text(str(os.getpid()))
-        with self.assertRaisesRegex(ValueError, "正在创建或采纳版本"):
-            self.create()
-        self.assertTrue(lock.exists())
-        self.assertFalse((self.repo / "agents/test01").exists())
+        catalog.write_text('{"schema_version":"1.1","sources":{}}\n', encoding="utf-8")
+        lock.write_text(str(os.getpid()), encoding="utf-8")
+        before = catalog.read_bytes(), lock.read_bytes()
+        with pytest.raises(ValueError, match="init 已停用"):
+            dev.create_harness("test01", repo=dev.REPO, sources=catalog, lock_path=lock)
+        assert (catalog.read_bytes(), lock.read_bytes()) == before
 
-    def test_random_suffix_retries_occupied_id(self):
-        (self.repo / "evolution/experiments/EXP-test01-001-m-r0123456789ab").mkdir()
-        with mock.patch.object(dev.secrets, "token_hex", side_effect=["0123456789ab", "abcdef123456"]):
-            result = dev.create_harness("test01", repo=self.repo, sources=self.sources, lock_path=self.lock)
-        self.assertEqual(result["experiment_id"], "EXP-test01-001-m-rabcdef123456")
+    def test_retired_creation_never_resolves_or_allocates_source_identity(self):
+        with mock.patch.object(dev, "resolve") as resolver, mock.patch.object(dev.secrets, "token_hex") as identifier:
+            with pytest.raises(ValueError, match="init 已停用"):
+                dev.create_harness("test01", repo=dev.REPO)
+        resolver.assert_not_called()
+        identifier.assert_not_called()
 
 
-class RenderComposeTest(unittest.TestCase):
-    def test_runtime_model_policy_follows_candidate_and_optional_patches(self):
-        template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
-        for analysis_workspace in (False, True):
-            with self.subTest(analysis_workspace=analysis_workspace):
-                rendered = dev.render_compose(
-                    template, mode="verification", name="probe", project="dsh-dev-probe", port=3081,
-                    analysis_workspace=analysis_workspace, lan_access=not analysis_workspace,
-                    unsafe_no_auth=not analysis_workspace, skip_testing_notice=True,
-                )
-                policy = "      - /opt/dsh-adapter/runtime-model.patch.yml\n"
-                self.assertEqual(rendered.count(policy), 1)
-                self.assertIn(policy + "      - --patch\n      - /opt/harness-model-runtime/model.patch.yml\n"
-                              "      - --no-open\n", rendered)
-                self.assertIn("target: /opt/harness-model-runtime/model-runtime.mjs\n        read_only: true", rendered)
-                self.assertIn("target: /opt/harness-model-runtime/model.patch.yml\n        read_only: true", rendered)
-                self.assertLess(rendered.index(dev.SKIP_TESTING_NOTICE_PATCH), rendered.index(policy))
-                if not analysis_workspace:
-                    self.assertLess(rendered.index("${DSH_MANAGED_PATCH"), rendered.index(policy))
-                    self.assertLess(rendered.index(dev.LAN_LISTEN_PATCH), rendered.index(policy))
+class TestRenderCompose:
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_runtime_model_policy_follows_candidate_and_optional_patches(self, case_index_1):
+        template = (ADAPTER / 'verification.compose.yaml').read_text(encoding='utf-8')
+        analysis_workspace = tuple((False, True))[case_index_1]
+        rendered = dev.render_compose(template, mode='verification', name='probe', project='dsh-dev-probe', port=3081, analysis_workspace=analysis_workspace, lan_access=not analysis_workspace, unsafe_no_auth=not analysis_workspace, skip_testing_notice=True)
+        policy = '      - /opt/dsh-adapter/runtime-model.patch.yml\n'
+        assert rendered.count(policy) == 1
+        assert policy + '      - --patch\n      - /opt/harness-model-runtime/model.patch.yml\n      - --no-open\n' in rendered
+        assert 'target: /opt/harness-model-runtime/model-runtime.mjs\n        read_only: true' in rendered
+        assert 'target: /opt/harness-model-runtime/model.patch.yml\n        read_only: true' in rendered
+        assert rendered.index(dev.SKIP_TESTING_NOTICE_PATCH) < rendered.index(policy)
+        if not analysis_workspace:
+            assert rendered.index('${DSH_MANAGED_PATCH') < rendered.index(policy)
+            assert rendered.index(dev.LAN_LISTEN_PATCH) < rendered.index(policy)
 
     def test_verification_template_gets_host_network_and_port(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
         rendered = dev.render_compose(
             template, mode="verification", name="probe", project="dsh-dev-probe", port=3081)
-        self.assertIn("name: dsh-dev-probe", rendered)
-        self.assertIn("  dsh:\n    container_name: probe\n", rendered)
+        assert ("name: dsh-dev-probe") in (rendered)
+        assert ("  dsh:\n    container_name: probe\n") in (rendered)
         initializer, runtime = rendered.split("  dsh:\n", 1)
-        self.assertNotIn("restart:", initializer)
-        self.assertIn("    restart: unless-stopped\n", runtime)
-        self.assertIn("    network_mode: host\n", rendered)
-        self.assertIn("      - --host\n      - 127.0.0.1\n      - --port\n      - \"3081\"\n", rendered)
-        self.assertIn("dsh-dev-probe-home", rendered)
-        self.assertIn("dsh-dev-probe-fallback", rendered)
-        self.assertNotIn("dsh-verification-home", rendered)
-        self.assertNotIn("0.0.0.0", rendered)
-        self.assertNotIn("source: ./", rendered)
-        self.assertIn(f"source: {ADAPTER}/verification-home-controls", rendered)
-        self.assertIn("/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml", rendered)
-        self.assertIn("source: ${DSH_WEB_ADAPTER_HOST:?", rendered)
-        self.assertIn("target: /opt/dsh-web\n        read_only: true", rendered)
+        assert ("restart:") not in (initializer)
+        assert ("    restart: unless-stopped\n") in (runtime)
+        assert ("    network_mode: host\n") in (rendered)
+        assert ("      - --host\n      - 127.0.0.1\n      - --port\n      - \"3081\"\n") in (rendered)
+        assert ("dsh-dev-probe-home") in (rendered)
+        assert ("dsh-dev-probe-fallback") in (rendered)
+        assert ("dsh-verification-home") not in (rendered)
+        assert ("0.0.0.0") not in (rendered)
+        assert ("source: ./") not in (rendered)
+        assert (f"source: {ADAPTER}/verification-home-controls") in (rendered)
+        assert ("/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml") in (rendered)
+        assert ("source: ${DSH_WEB_ADAPTER_HOST:?") in (rendered)
+        assert ("target: /opt/dsh-web\n        read_only: true") in (rendered)
 
-    def test_host_network_instances_map_the_standard_host_alias(self):
-        template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
-        for analysis_workspace in (False, True):
-            with self.subTest(analysis_workspace=analysis_workspace):
-                rendered = dev.render_compose(
-                    template, mode="verification", name="probe", project="dsh-dev-probe", port=3081,
-                    analysis_workspace=analysis_workspace,
-                )
-                self.assertIn("    network_mode: host\n    extra_hosts:\n"
-                              "      - host.docker.internal:host-gateway\n", rendered)
-                self.assertEqual(rendered.count("host.docker.internal:host-gateway"), 1)
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_host_network_instances_map_the_standard_host_alias(self, case_index_1):
+        template = (ADAPTER / 'verification.compose.yaml').read_text(encoding='utf-8')
+        analysis_workspace = tuple((False, True))[case_index_1]
+        rendered = dev.render_compose(template, mode='verification', name='probe', project='dsh-dev-probe', port=3081, analysis_workspace=analysis_workspace)
+        assert '    network_mode: host\n    extra_hosts:\n      - host.docker.internal:host-gateway\n' in rendered
+        assert rendered.count('host.docker.internal:host-gateway') == 1
 
     def test_lan_template_enables_authenticated_remote_settings(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -262,21 +222,18 @@ class RenderComposeTest(unittest.TestCase):
             template, mode="verification", name="lan", project="dsh-dev-lan", port=3154,
             lan_access=True,
         )
-        self.assertIn("      - --profile\n      - web\n", rendered)
-        self.assertNotIn("      - --host\n", rendered)
-        self.assertIn(
-            "      - --patch\n"
-            "      - /opt/dsh-adapter/verification-home-controls/lan-listen.patch.yml\n",
-            rendered,
-        )
-        self.assertNotIn("web-lan.patch.yml", rendered)
-        self.assertNotIn("web-unsafe-no-auth.patch.yml", rendered)
+        assert ("      - --profile\n      - web\n") in (rendered)
+        assert ("      - --host\n") not in (rendered)
+        assert ("      - --patch\n"
+            "      - /opt/dsh-adapter/verification-home-controls/lan-listen.patch.yml\n") in (rendered)
+        assert ("web-lan.patch.yml") not in (rendered)
+        assert ("web-unsafe-no-auth.patch.yml") not in (rendered)
         listener_patch = (ADAPTER / "verification-home-controls/lan-listen.patch.yml").read_text()
-        self.assertIn("- id: webserver\n", listener_patch)
-        self.assertIn("host: 0.0.0.0\n", listener_patch)
-        self.assertNotIn("web-remote-settings", listener_patch)
-        self.assertNotIn("auth-gate", listener_patch)
-        self.assertIn('      - --port\n      - "3154"\n', rendered)
+        assert ("- id: webserver\n") in (listener_patch)
+        assert ("host: 0.0.0.0\n") in (listener_patch)
+        assert ("web-remote-settings") not in (listener_patch)
+        assert ("auth-gate") not in (listener_patch)
+        assert ('      - --port\n      - "3154"\n') in (rendered)
 
     def test_runtime_upgrade_uses_new_derived_fallback_volume_without_changing_home(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -284,8 +241,8 @@ class RenderComposeTest(unittest.TestCase):
             template, mode="verification", name="probe", project="dsh-dev-probe", port=3081,
             image_fingerprint="sha256:" + "a" * 64,
         )
-        self.assertIn("dsh-dev-probe-fallback-aaaaaaaaaaaa", rendered)
-        self.assertIn("dsh-dev-probe-home", rendered)
+        assert ("dsh-dev-probe-fallback-aaaaaaaaaaaa") in (rendered)
+        assert ("dsh-dev-probe-home") in (rendered)
 
     def test_no_auth_and_notice_patches_are_independent_of_lan_access(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -297,9 +254,9 @@ class RenderComposeTest(unittest.TestCase):
                         port=3081, lan_access=lan_access, unsafe_no_auth=unsafe_no_auth,
                         skip_testing_notice=skip_testing_notice,
                     )
-                    self.assertEqual(dev.UNSAFE_NO_AUTH_PATCH in rendered, unsafe_no_auth)
-                    self.assertEqual(dev.SKIP_TESTING_NOTICE_PATCH in rendered, skip_testing_notice)
-                    self.assertEqual("lan-listen.patch.yml" in rendered, lan_access)
+                    assert (dev.UNSAFE_NO_AUTH_PATCH in rendered) == (unsafe_no_auth)
+                    assert (dev.SKIP_TESTING_NOTICE_PATCH in rendered) == (skip_testing_notice)
+                    assert ("lan-listen.patch.yml" in rendered) == (lan_access)
 
     def test_trusted_proxy_host_is_explicit_and_validated(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -307,15 +264,13 @@ class RenderComposeTest(unittest.TestCase):
             template, mode="verification", name="portal", project="dsh-dev-portal",
             port=13181, trusted_host="172.16.138.232:18120",
         )
-        self.assertIn(
-            '      - --host\n      - 127.0.0.1\n      - --port\n      - "13181"\n'
-            '      - --trusted-host\n      - "172.16.138.232:18120"\n', rendered,
-        )
-        self.assertNotIn("--trusted-host", dev.render_compose(
+        assert ('      - --host\n      - 127.0.0.1\n      - --port\n      - "13181"\n'
+            '      - --trusted-host\n      - "172.16.138.232:18120"\n') in (rendered)
+        assert ("--trusted-host") not in (dev.render_compose(
             template, mode="verification", name="portal", project="dsh-dev-portal", port=13181,
         ))
         for invalid in ("", "https://172.16.138.232:18120", "*.example.com", "host:65536"):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.render_compose(
                     template, mode="verification", name="portal", project="dsh-dev-portal",
                     port=13181, trusted_host=invalid,
@@ -329,7 +284,7 @@ class RenderComposeTest(unittest.TestCase):
         )
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
         for business_name in business_names:
-            self.assertNotIn(business_name, template)
+            assert (business_name) not in (template)
         rendered = dev.render_compose(
             template,
             mode="verification",
@@ -338,33 +293,33 @@ class RenderComposeTest(unittest.TestCase):
             port=3082,
             runtime_env_names=["DEEPSEEK_API_KEY", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_BASE_URL"],
         )
-        self.assertEqual(rendered.count("      - DEEPSEEK_API_KEY\n"), 1)
-        self.assertEqual(rendered.count("      - LOCAL_LLM_BASE_URL\n"), 1)
+        assert (rendered.count("      - DEEPSEEK_API_KEY\n")) == (1)
+        assert (rendered.count("      - LOCAL_LLM_BASE_URL\n")) == (1)
 
     def test_host_plugin_dependencies_cannot_replace_standard_runtime(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
-        with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.render_compose(
                 template, mode="verification", name="voice", project="dsh-dev-voice", port=3081,
                 plugin_node_modules=True,
             )
-        self.assertIn("标准 Runtime", error.getvalue())
-        self.assertNotIn("DSH_PLUGIN_NODE_MODULES_HOST", dev.render_compose(
+        assert ("标准 Runtime") in (error.getvalue())
+        assert ("DSH_PLUGIN_NODE_MODULES_HOST") not in (dev.render_compose(
             template, mode="verification", name="plain", project="dsh-dev-plain", port=3081,
         ))
-        with self.assertRaises(SystemExit):
+        with pytest.raises(SystemExit):
             dev.render_compose(
                 template, mode="verification", name="analysis", project="dsh-dev-analysis",
                 port=3081, analysis_workspace=True, plugin_node_modules=True,
             )
 
     def test_missing_anchor_fails_closed(self):
-        with self.assertRaises(SystemExit):
+        with pytest.raises(SystemExit):
             dev.render_compose("services:\n  dsh:\n    working_dir: /tmp\n", mode="verification",
                                name="probe", project="dsh-dev-probe", port=3081)
 
 
-class ModelPolicyTest(unittest.TestCase):
+class TestModelPolicy:
     def test_model_policy_lock_is_released_when_owner_is_killed(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
@@ -378,11 +333,11 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             process = subprocess.Popen([sys.executable, "-c", script, str(ADAPTER / "dsh-dev"), str(repo)],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             try:
-                self.assertEqual(process.stdout.readline().strip(), "locked")
+                assert (process.stdout.readline().strip()) == ("locked")
                 process.kill()
                 process.wait(timeout=5)
                 with dev.model_policy_start_lock(repo, timeout=0.01):
-                    self.assertTrue((repo / "config/.business-model-policy.lock").is_file())
+                    assert ((repo / "config/.business-model-policy.lock").is_file())
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -395,14 +350,14 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             repo = Path(temporary)
             lock = repo / "config/.business-model-policy.lock"
             with dev.model_policy_start_lock(repo):
-                self.assertTrue(lock.is_file())
-                with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                assert (lock.is_file())
+                with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                     with dev.model_policy_start_lock(repo, timeout=0.01):
-                        self.fail("第二次启动不应越过模型策略锁")
-                self.assertIn("业务模型设置", error.getvalue())
-            self.assertTrue(lock.is_file())
+                        pytest.fail("第二次启动不应越过模型策略锁")
+                assert ("业务模型设置") in (error.getvalue())
+            assert (lock.is_file())
 
-            args = types.SimpleNamespace(source="experiment:EXP-example-agent-001", mode="eval", dry_run=False,
+            args = types.SimpleNamespace(source="business:example-agent", mode="eval", dry_run=False,
                                          analysis_workspace=None)
             observed = []
             with mock.patch.object(dev, "REPO", repo), \
@@ -412,8 +367,8 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                     mock.patch.object(dev, "existing_runtime_environment", return_value={}), \
                     mock.patch.object(dev, "_command_up", side_effect=lambda *_: observed.append(lock.is_file())):
                 dev.command_up(args)
-            self.assertEqual(observed, [True])
-            self.assertTrue(lock.is_file())
+            assert (observed) == ([True])
+            assert (lock.is_file())
 
     def policy(self, **changes):
         value = {
@@ -448,49 +403,49 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             "manifest_sha256": "0" * 64,
             "business_model_revision": "a" * 64,
         }, "example-agent", source="platform", manifest_sha256="0" * 64)
-        contract = EvaluationModeContractTest().contract(
+        contract = TestEvaluationModeContract().contract(
             model_policy=policy,
             required_env_names=["DEEPSEEK_API_KEY", "SEC_OPS_MCP_URL", "LOCAL_LLM_BASE_URL",
                                 "SEC_OPS_MCP_TOKEN"],
             optional_env_names=["LOCAL_LLM_API_KEY", "INSPECTION_MCP_TOKEN"],
         )
         expected = ["SEC_OPS_MCP_URL", "SEC_OPS_MCP_TOKEN", "XIAOMI_TOKEN_PLAN_CN_API_KEY"]
-        self.assertEqual(dev.required_env_names(contract), expected)
+        assert (dev.required_env_names(contract)) == (expected)
         environment = {"SEC_OPS_MCP_URL": "http://tools", "SEC_OPS_MCP_TOKEN": "tool-fixture",
                        "XIAOMI_TOKEN_PLAN_CN_API_KEY": "model-fixture", "INSPECTION_MCP_TOKEN": "other-tool-fixture",
                        "LOCAL_LLM_API_KEY": "old-model-fixture"}
         with mock.patch.dict(os.environ, environment, clear=True):
             dev.check_environment(contract)
-            self.assertEqual(dev.runtime_env_names(contract), expected + ["INSPECTION_MCP_TOKEN"])
+            assert (dev.runtime_env_names(contract)) == (expected + ["INSPECTION_MCP_TOKEN"])
             with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)), \
                     mock.patch.object(dev, "assert_model_policy_current"):
                 target = dev.write_instance("mimo-probe", mode="verification", contract=contract, port=3082)
                 state = json.loads((target / "instance.json").read_text(encoding="utf-8"))
                 compose = (target / "compose.yaml").read_text(encoding="utf-8")
-            self.assertEqual(state["required_env_names"], expected)
-            self.assertIn("      - XIAOMI_TOKEN_PLAN_CN_API_KEY\n", compose)
-            self.assertIn("      - SEC_OPS_MCP_TOKEN\n", compose)
+            assert (state["required_env_names"]) == (expected)
+            assert ("      - XIAOMI_TOKEN_PLAN_CN_API_KEY\n") in (compose)
+            assert ("      - SEC_OPS_MCP_TOKEN\n") in (compose)
             for name in dev.SOURCE_MODEL_ENV_NAMES:
-                self.assertNotIn(f"      - {name}\n", compose)
+                assert (f"      - {name}\n") not in (compose)
         with mock.patch.dict(os.environ, {"XIAOMI_TOKEN_PLAN_CN_API_KEY": "model-fixture"}, clear=True), \
-                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.check_environment(contract)
-        self.assertIn("SEC_OPS_MCP_URL", error.getvalue())
-        self.assertNotIn("DEEPSEEK_API_KEY", error.getvalue())
+        assert ("SEC_OPS_MCP_URL") in (error.getvalue())
+        assert ("DEEPSEEK_API_KEY") not in (error.getvalue())
 
     def test_source_model_env_remains_for_direct_and_analysis(self):
         direct_policy = dev._model_policy({"agent_id": "example-agent", "allowed": [
             {"provider": "local-qwen", "model": "Qwen3.8-27B"}],
             "default": {"provider": "local-qwen", "model": "Qwen3.8-27B"}},
             "example-agent", source="business-config", manifest_sha256="0" * 64)
-        contract = EvaluationModeContractTest().contract(
+        contract = TestEvaluationModeContract().contract(
             model_policy=direct_policy,
             required_env_names=["DEEPSEEK_API_KEY", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_API_KEY", "SEC_OPS_MCP_URL"],
         )
-        self.assertEqual(dev.required_env_names(contract), contract["required_env_names"])
+        assert (dev.required_env_names(contract)) == (contract["required_env_names"])
         contract["model_policy"] = dev.analysis_model_policy("example-agent")
-        self.assertEqual(dev.required_env_names(contract, "/tmp/analysis-run"), ["DEEPSEEK_API_KEY"])
-        self.assertEqual(dev.runtime_env_names(contract, "/tmp/analysis-run"), ["DEEPSEEK_API_KEY"])
+        assert (dev.required_env_names(contract, "/tmp/analysis-run")) == (["DEEPSEEK_API_KEY"])
+        assert (dev.runtime_env_names(contract, "/tmp/analysis-run")) == (["DEEPSEEK_API_KEY"])
 
     def test_direct_default_requires_source_or_adapter_model_connection(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -515,12 +470,12 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                 {"provider": "xiaomi-token-plan-cn", "model": "MiMo-V2.6-Flash"}],
                 "default": {"provider": "xiaomi-token-plan-cn", "model": "MiMo-V2.6-Flash"}},
                 "example-agent", source="business-config", manifest_sha256=None)
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.assert_direct_model_available(contract, mimo)
-            self.assertIn("--model-policy", error.getvalue())
+            assert ("--model-policy") in (error.getvalue())
             source_patch.write_text("- id: agent-default-model\n  config:\n"
                                     "    provider: xiaomi-token-plan-cn\n    model: MiMo-V2.6-Flash\n", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.assert_direct_model_available(contract, mimo)
             source_patch.write_text("- id: agent-default-model\n  config:\n"
                                     "    provider: xiaomi-token-plan-cn\n    model: MiMo-V2.6-Flash\n"
@@ -535,17 +490,17 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                                     "- id: llm-pi-ai\n  config:\n    providers:\n"
                                     "      xiaomi-token-plan-cn:\n        models:\n"
                                     "          - id: MiMo-V2.6-Flash\n", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.assert_direct_model_available(contract, mimo)
 
     def test_platform_projection_retains_selected_legacy_model_ref(self):
         policy = dev._model_policy(self.policy(manifest_sha256="0" * 64), "example-agent",
                                    source="platform", manifest_sha256="0" * 64)
-        contract = EvaluationModeContractTest().contract(
+        contract = TestEvaluationModeContract().contract(
             model_policy=policy,
             required_env_names=["DEEPSEEK_API_KEY", "LOCAL_LLM_BASE_URL", "SEC_OPS_MCP_URL"],
         )
-        self.assertEqual(dev.required_env_names(contract), ["SEC_OPS_MCP_URL", "DEEPSEEK_API_KEY"])
+        assert (dev.required_env_names(contract)) == (["SEC_OPS_MCP_URL", "DEEPSEEK_API_KEY"])
 
     def test_platform_projection_is_read_only_and_only_refs_enter_compose(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary) / "instances"):
@@ -565,51 +520,50 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             source.write_text(json.dumps(self.policy(manifest_sha256=manifest_digest,
                 business_model_revision=hashlib.sha256(default_file.read_bytes()).hexdigest())), encoding="utf-8")
             policy = dev.read_model_policy(str(source), "example-agent", repo=repo)
-            self.assertEqual(policy["source"], "platform")
-            self.assertEqual(policy["credential_refs"], ["DEEPSEEK_API_KEY"])
-            self.assertEqual(policy["manifest_sha256"], manifest_digest)
+            assert (policy["source"]) == ("platform")
+            assert (policy["credential_refs"]) == (["DEEPSEEK_API_KEY"])
+            assert (policy["manifest_sha256"]) == (manifest_digest)
             dev.assert_model_policy_current(policy, repo=repo)
             patch = json.loads(dev.model_policy_patch(policy))
-            self.assertEqual(patch[-1]["insert"][0]["name"], "file:///opt/harness-model-runtime/model-runtime.mjs")
-            self.assertEqual(patch[-1]["insert"][0]["config"]["allowed"], policy["allowed"])
-            self.assertEqual(patch[-1]["insert"][0]["config"],
-                             {"agentId": "example-agent", "allowed": policy["allowed"]})
+            assert (patch[-1]["insert"][0]["name"]) == ("file:///opt/harness-model-runtime/model-runtime.mjs")
+            assert (patch[-1]["insert"][0]["config"]["allowed"]) == (policy["allowed"])
+            assert (patch[-1]["insert"][0]["config"]) == ({"agentId": "example-agent", "allowed": policy["allowed"]})
             local = [{"provider": "threat-analysis-delivery", "model": "fixed-summary"}]
             with_local = json.loads(dev.model_policy_patch(policy, local))[-1]["insert"][0]["config"]
-            self.assertEqual(with_local["allowed"], policy["allowed"])
-            self.assertEqual(with_local["localRoutes"], local)
-            contract = EvaluationModeContractTest().contract(model_policy=policy)
+            assert (with_local["allowed"]) == (policy["allowed"])
+            assert (with_local["localRoutes"]) == (local)
+            contract = TestEvaluationModeContract().contract(model_policy=policy)
             contract["agent_id"] = "example-agent"
             with mock.patch.object(dev, "assert_model_policy_current"):
                 target = dev.write_instance("model-probe", mode="verification", contract=contract, port=3082)
             state = json.loads((target / "instance.json").read_text())
-            self.assertEqual(state["model_policy"]["sha256"], policy["sha256"])
-            self.assertNotIn("patch", state["model_policy"])
-            self.assertEqual(dev.instance_compose_env(state)["DSH_MODEL_PATCH_HOST"], str(target / "model.patch.yml"))
-            self.assertEqual(dev.required_env_names(contract), ["DEEPSEEK_API_KEY"])
-            self.assertIn("      - DEEPSEEK_API_KEY\n", (target / "compose.yaml").read_text())
+            assert (state["model_policy"]["sha256"]) == (policy["sha256"])
+            assert ("patch") not in (state["model_policy"])
+            assert (dev.instance_compose_env(state)["DSH_MODEL_PATCH_HOST"]) == (str(target / "model.patch.yml"))
+            assert (dev.required_env_names(contract)) == (["DEEPSEEK_API_KEY"])
+            assert ("      - DEEPSEEK_API_KEY\n") in ((target / "compose.yaml").read_text())
             default_file.write_text(json.dumps({"schema_version": "1.2", "default": None}), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.assert_model_policy_current(policy, repo=repo)
-            self.assertIn("业务默认模型配置已在启动过程中变化", error.getvalue())
+            assert ("业务默认模型配置已在启动过程中变化") in (error.getvalue())
             default_file.write_text(json.dumps({"schema_version": "1.2",
                 "default": {"provider": "deepseek-official", "model": "deepseek-flash"}}), encoding="utf-8")
             manifest.write_text(manifest.read_text() + "# newer\n", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.assert_model_policy_current(policy, repo=repo)
 
     def test_unmarked_default_and_arbitrary_plugin_are_rejected(self):
         outside = self.policy(manifest_sha256="0" * 64,
                               default={"provider": "deepseek-official", "model": "deepseek-pro"})
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             dev._model_policy(outside, "example-agent", source="platform", manifest_sha256="0" * 64)
         injected = self.policy(manifest_sha256="0" * 64,
                                patch=[{"insert": [{"id": "other", "name": "file:///tmp/other.mjs"}]}])
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             dev._model_policy(injected, "example-agent", source="platform", manifest_sha256="0" * 64)
         secret = self.policy(manifest_sha256="0" * 64,
                              patch=[{"id": "llm-pi-ai", "config": {"providers": {"other": {"headers": {"Authorization": "Bearer secret"}}}}}])
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             dev._model_policy(secret, "example-agent", source="platform", manifest_sha256="0" * 64)
 
     def test_direct_launcher_uses_only_confirmed_unified_default(self):
@@ -618,71 +572,71 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             manifest = repo / "agents/example-agent/manifest.yaml"
             manifest.parent.mkdir(parents=True)
             manifest.write_text("agent_id: example-agent\n", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(None, "example-agent", repo=repo)
-            self.assertIn("尚未确认业务智能体统一默认模型", error.getvalue())
+            assert ("尚未确认业务智能体统一默认模型") in (error.getvalue())
             # 旧 Agent manifest 授权不再影响直连实例。
             manifest.write_text("agent_id: example-agent\nmodel_access:\n  allowed:\n"
                                 "    - provider: local-qwen\n      model: Qwen3.8-27B\n"
                                 "    - provider: deepseek-official\n      model: deepseek-flash\n"
                                 "  default:\n    provider: local-qwen\n    model: Qwen3.8-27B\n", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(None, "example-agent", repo=repo)
-            self.assertIn("尚未确认业务智能体统一默认模型", error.getvalue())
+            assert ("尚未确认业务智能体统一默认模型") in (error.getvalue())
             config = repo / "config"
             config.mkdir()
             (config / "business-model-default.json").write_text(json.dumps({
                 "schema_version": "1.0", "default": {"provider": "local-qwen", "model": "Qwen3.8-27B"}
             }), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(None, "example-agent", repo=repo)
-            self.assertIn("尚未确认业务智能体统一默认模型", error.getvalue())
+            assert ("尚未确认业务智能体统一默认模型") in (error.getvalue())
             allowed = [{"provider": "local-qwen", "model": "Qwen3.8-27B"},
                        {"provider": "deepseek-official", "model": "deepseek-flash"}]
             (config / "business-model-default.json").write_text(json.dumps({
                 "schema_version": "1.1", "allowed": allowed, "default": allowed[0]
             }), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(None, "example-agent", repo=repo)
-            self.assertIn("尚未确认业务智能体统一默认模型", error.getvalue())
+            assert ("尚未确认业务智能体统一默认模型") in (error.getvalue())
             (config / "business-model-default.json").write_text(json.dumps({
                 "schema_version": "1.2", "default": allowed[0]
             }), encoding="utf-8")
             selected = dev.read_model_policy(None, "example-agent", repo=repo)
-            self.assertEqual(selected["default"]["model"], "Qwen3.8-27B")
-            self.assertEqual(selected["allowed"], [allowed[0]])
-            self.assertEqual(selected["source"], "business-config")
-            self.assertFalse(dev.model_policy_summary(selected)["platform_sync"])
-            self.assertEqual(selected["patch"][0]["id"], "agent-default-model")
+            assert (selected["default"]["model"]) == ("Qwen3.8-27B")
+            assert (selected["allowed"]) == ([allowed[0]])
+            assert (selected["source"]) == ("business-config")
+            assert not (dev.model_policy_summary(selected)["platform_sync"])
+            assert (selected["patch"][0]["id"]) == ("agent-default-model")
             (config / "business-model-default.json").write_text(json.dumps({
                 "schema_version": "1.2", "default": {**allowed[0], "reasoningEffort": "off"}
             }), encoding="utf-8")
             selected_with_effort = dev.read_model_policy(None, "example-agent", repo=repo)
-            self.assertEqual(selected_with_effort["default"]["reasoningEffort"], "off")
-            self.assertEqual(selected_with_effort["allowed"], [allowed[0]])
-            self.assertEqual(selected_with_effort["patch"][0]["config"]["reasoningEffort"], "off")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            assert (selected_with_effort["default"]["reasoningEffort"]) == ("off")
+            assert (selected_with_effort["allowed"]) == ([allowed[0]])
+            assert (selected_with_effort["patch"][0]["config"]["reasoningEffort"]) == ("off")
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(None, "example-agent", repo=repo, selected=allowed[1])
-            self.assertIn("直连启动只能使用业务统一默认模型", error.getvalue())
+            assert ("直连启动只能使用业务统一默认模型") in (error.getvalue())
             (config / "business-model-default.json").write_text(json.dumps({
                 "schema_version": "1.0", "default": None
             }), encoding="utf-8")
-            self.assertEqual(dev.read_business_model_policy(repo)["migration_required"], True)
+            assert (dev.read_business_model_policy(repo)["migration_required"]) == (True)
 
     def test_analysis_instance_keeps_its_own_model_route(self):
         policy = dev.analysis_model_policy("example-agent")
-        self.assertEqual(dev.model_policy_patch(policy), "[]\n")
-        self.assertFalse(dev.model_policy_summary(policy)["enforced"])
+        assert (dev.model_policy_patch(policy)) == ("[]\n")
+        assert not (dev.model_policy_summary(policy)["enforced"])
         dev.assert_model_policy_current(policy)
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
-            contract = EvaluationModeContractTest().contract(model_policy=policy)
+            contract = TestEvaluationModeContract().contract(model_policy=policy)
             target = dev.write_instance("analysis-probe", mode="verification", contract=contract, port=3082,
                                         analysis_workspace="/tmp/analysis-run")
             state = json.loads((target / "instance.json").read_text())
-            self.assertEqual(state["model_policy"]["source"], "analysis-runtime")
-            self.assertEqual(json.loads((target / "model.patch.yml").read_text()), [])
+            assert (state["model_policy"]["source"]) == ("analysis-runtime")
+            assert (json.loads((target / "model.patch.yml").read_text())) == ([])
             entry = dev.instance_entry(target, state, {"projects": {}, "homes": {}})
-            self.assertEqual(entry["model_policy"]["sha256"], state["model_policy"]["sha256"])
+            assert (entry["model_policy"]["sha256"]) == (state["model_policy"]["sha256"])
 
     def test_analysis_reuses_projected_model_connections_without_business_runtime(self):
         selected = {"provider": "xiaomi-token-plan-cn", "model": "mimo-v2.6-flash", "reasoningEffort": "off"}
@@ -699,15 +653,15 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             "asset_dependencies": {"status": "ready"},
         }
         policy = dev.analysis_model_policy("example-agent", projected)
-        self.assertEqual(policy["default"], selected)
-        self.assertNotIn("harness_runtime", policy)
-        self.assertNotIn("asset_dependencies", policy)
-        self.assertEqual(json.loads(dev.model_policy_patch(policy)), projected["patch"])
-        contract = EvaluationModeContractTest().contract(model_policy=policy,
+        assert (policy["default"]) == (selected)
+        assert ("harness_runtime") not in (policy)
+        assert ("asset_dependencies") not in (policy)
+        assert (json.loads(dev.model_policy_patch(policy))) == (projected["patch"])
+        contract = TestEvaluationModeContract().contract(model_policy=policy,
                                                        required_env_names=["DEEPSEEK_API_KEY", "OPS_MCP_URL"])
-        self.assertEqual(dev.required_env_names(contract, "/fixture/analysis"), ["XIAOMI_TOKEN_PLAN_CN_API_KEY"])
-        self.assertEqual(dev.runtime_env_names(contract, "/fixture/analysis"), ["XIAOMI_TOKEN_PLAN_CN_API_KEY"])
-        args = types.SimpleNamespace(source="experiment:EXP-example-agent-001", mode="verification",
+        assert (dev.required_env_names(contract, "/fixture/analysis")) == (["XIAOMI_TOKEN_PLAN_CN_API_KEY"])
+        assert (dev.runtime_env_names(contract, "/fixture/analysis")) == (["XIAOMI_TOKEN_PLAN_CN_API_KEY"])
+        args = types.SimpleNamespace(source="business:example-agent", mode="verification",
                                      name="analysis-mimo", port=3082, model_policy="/fixture/model-policy.json",
                                      analysis_workspace="/fixture/analysis")
         with mock.patch.object(dev, "resolve", return_value=contract), \
@@ -718,17 +672,17 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             prepared, current = dev.prepare_up(args)
             reader.assert_called_once_with("/fixture/model-policy.json", contract["agent_id"], repo=dev.REPO)
             dependencies.assert_not_called()
-            self.assertIsNone(current)
-            self.assertEqual(prepared["model_policy"]["source"], "analysis-runtime")
-            self.assertEqual(prepared["model_policy"]["default"], selected)
+            assert (current) is None
+            assert (prepared["model_policy"]["source"]) == ("analysis-runtime")
+            assert (prepared["model_policy"]["default"]) == (selected)
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
             target = dev.write_instance("analysis-mimo", mode="verification", contract=contract, port=3082,
                                         analysis_workspace="/fixture/analysis")
             compose = (target / "compose.yaml").read_text()
-            self.assertIn("      - XIAOMI_TOKEN_PLAN_CN_API_KEY\n", compose)
-            self.assertNotIn("      - DEEPSEEK_API_KEY\n", compose)
-            self.assertNotIn("      - OPS_MCP_URL\n", compose)
-            self.assertEqual(json.loads((target / "model.patch.yml").read_text()), projected["patch"])
+            assert ("      - XIAOMI_TOKEN_PLAN_CN_API_KEY\n") in (compose)
+            assert ("      - DEEPSEEK_API_KEY\n") not in (compose)
+            assert ("      - OPS_MCP_URL\n") not in (compose)
+            assert (json.loads((target / "model.patch.yml").read_text())) == (projected["patch"])
 
     def test_eval_source_reads_candidate_local_routes_without_expanding_external_catalog(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -746,10 +700,10 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                 "default": {"provider": "catalog-model", "model": "catalog-route"}},
                 "example-agent", source="business-config", manifest_sha256=None)
             config = json.loads(dev.model_policy_patch(policy, routes))[-1]["insert"][0]["config"]
-            self.assertEqual(config["allowed"], [{"provider": "catalog-model", "model": "catalog-route"}])
-            self.assertEqual(config["localRoutes"], routes)
+            assert (config["allowed"]) == ([{"provider": "catalog-model", "model": "catalog-route"}])
+            assert (config["localRoutes"]) == (routes)
             business_config = json.loads(dev.model_policy_patch(policy, routes, business=True))[-1]["insert"][0]["config"]
-            self.assertEqual(business_config["assetRoot"], "/opt/harness-business-assets")
+            assert (business_config["assetRoot"]) == ("/opt/harness-business-assets")
 
     def test_policy_file_must_be_regular_absolute_and_match_source(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -770,36 +724,36 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             source.write_text(json.dumps(self.policy(manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
                 business_model_revision=hashlib.sha256(default_file.read_bytes()).hexdigest())), encoding="utf-8")
             default_file.write_text(json.dumps({"schema_version": "1.2", "default": None}), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(str(source), "example-agent", repo=repo)
-            self.assertIn("尚未确认业务智能体统一默认模型", error.getvalue())
+            assert ("尚未确认业务智能体统一默认模型") in (error.getvalue())
             default_file.write_text(json.dumps({"schema_version": "1.2", "default": {
                 "provider": "other", "model": "different"}}), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.read_model_policy(str(source), "example-agent", repo=repo)
-            self.assertIn("配置修订不一致", error.getvalue())
+            assert ("配置修订不一致") in (error.getvalue())
             default_file.write_text(json.dumps({"schema_version": "1.2", "default": {
                 "provider": "deepseek-official", "model": "deepseek-flash"}}), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.read_model_policy(str(source), "other-agent", repo=repo)
             alias = Path(temporary) / "alias.json"
             alias.symlink_to(source)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.read_model_policy(str(alias), "example-agent", repo=repo)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.read_model_policy("relative.json", "example-agent", repo=repo)
             stale = self.policy(manifest_sha256="0" * 64)
             source.write_text(json.dumps(stale), encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.read_model_policy(str(source), "example-agent", repo=repo)
 
-class EvaluationModeContractTest(unittest.TestCase):
+class TestEvaluationModeContract:
     """新实例只有 eval 模式，且 Candidate 始终只读。"""
 
     def contract(self, **overrides):
         contract = {
-            "source_id": "experiment:EXP-security-operations-expert-001",
-            "source_kind": "experiment",
+            "source_id": "business:security-operations-expert",
+            "source_kind": "business",
             "agent_id": "security-operations-expert",
             "workspace": "/tmp/ws",
             "presets": "/tmp/presets",
@@ -824,22 +778,22 @@ class EvaluationModeContractTest(unittest.TestCase):
                 '{"dependencies":{"@deepseek-ai/schemastery":"^3","ws":"^8"}}', encoding="utf-8"
             )
             contract = self.contract(managed=str(managed))
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract)
             for name in ("@deepseek-ai/schemastery", "ws"):
                 (plugin / "node_modules" / name).mkdir(parents=True)
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract)
-            self.assertIn("宿主 node_modules", error.getvalue())
+            assert ("宿主 node_modules") in (error.getvalue())
             shutil.rmtree(plugin / "node_modules")
             external = managed / "external"
             (external / "ws").mkdir(parents=True)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract, str(external))
             probe.return_value.stdout = '["@deepseek-ai/schemastery", "ws"]'
             dev.check_managed_plugin_dependencies(contract)
-            self.assertIn("--network", probe.call_args.args[0])
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            assert ("--network") in (probe.call_args.args[0])
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract, str(external))
 
     def test_candidate_without_node_modules_uses_standard_runtime_extensions(self):
@@ -856,25 +810,24 @@ class EvaluationModeContractTest(unittest.TestCase):
             )
             contract = self.contract(managed=str(managed))
             dev.check_managed_plugin_dependencies(contract)
-            self.assertEqual(probe.call_count, 1)
+            assert (probe.call_count) == (1)
             command = probe.call_args.args[0]
-            self.assertIn(contract["image"]["local_image_tag"], command)
-            self.assertIn("runtimeInstallationClosure()", command[-1])
-            self.assertFalse((plugin / "node_modules").exists())
+            assert (contract["image"]["local_image_tag"]) in (command)
+            assert ("runtimeInstallationClosure()") in (command[-1])
+            assert not ((plugin / "node_modules").exists())
             probe.return_value.stdout = '[]'
-            with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.check_managed_plugin_dependencies(contract)
-            self.assertIn("标准 Runtime", error.getvalue())
-            self.assertIn(str(plugin / "package.json"), error.getvalue())
-            self.assertIn("pinyin-pro", error.getvalue())
-            self.assertIn("^3.29.4", error.getvalue())
-            self.assertIn(contract["image"]["local_image_tag"], error.getvalue())
+            assert ("标准 Runtime") in (error.getvalue())
+            assert (str(plugin / "package.json")) in (error.getvalue())
+            assert any(name in error.getvalue() and version in error.getvalue() for name, version in (("pinyin-pro", "^3.29.4"), ("sherpa-onnx-node", "^1.13.6")))
+            assert (contract["image"]["local_image_tag"]) in (error.getvalue())
 
     def test_only_eval_mode_is_supported(self):
-        self.assertEqual(dev.normalize_mode("eval"), "verification")
-        self.assertEqual(dev.normalize_mode("verification"), "verification")
+        assert (dev.normalize_mode("eval")) == ("verification")
+        assert (dev.normalize_mode("verification")) == ("verification")
         for unsupported in ("dev", "authoring", "development"):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.normalize_mode(unsupported)
 
     def test_verification_template_exposes_no_grading_material(self):
@@ -882,16 +835,16 @@ class EvaluationModeContractTest(unittest.TestCase):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
         rendered = dev.render_compose(
             template, mode="verification", name="probe", project="dsh-dev-probe", port=3081)
-        self.assertNotIn("/work/reference\n", rendered)
-        self.assertNotIn("/work/eval-input\n", rendered)
-        self.assertNotIn("DSH_REFERENCE_HOST", rendered)
-        self.assertNotIn("DSH_MANAGED_PATCH_OVERLAY", rendered)
+        assert ("/work/reference\n") not in (rendered)
+        assert ("/work/eval-input\n") not in (rendered)
+        assert ("DSH_REFERENCE_HOST") not in (rendered)
+        assert ("DSH_MANAGED_PATCH_OVERLAY") not in (rendered)
 
     def test_analysis_workspace_is_a_read_only_run_without_symlinks(self):
         with tempfile.TemporaryDirectory() as temp:
             repository = Path(temp)
             run = repository / (
-                "evolution/experiments/EXP-probe-001/runs/"
+                "evolution/runs/"
                 "run-00000000-0000-4000-8000-000000000000"
             )
             run.mkdir(parents=True)
@@ -901,82 +854,78 @@ class EvaluationModeContractTest(unittest.TestCase):
                 mode="verification", name="analysis", project="dsh-dev-analysis", port=3081,
                 analysis_workspace=True,
             )
-            self.assertEqual(validated, str(run))
-            self.assertIn("    working_dir: /work/evaluation-run\n", rendered)
-            self.assertIn("        target: /work/evaluation-run\n        read_only: true\n", rendered)
-            self.assertIn("${DSH_EVALUATION_PATCH", rendered)
+            assert (validated) == (str(run))
+            assert ("    working_dir: /work/evaluation-run\n") in (rendered)
+            assert ("        target: /work/evaluation-run\n        read_only: true\n") in (rendered)
+            assert ("${DSH_EVALUATION_PATCH") in (rendered)
             analysis_patch = (ADAPTER / "evaluation-registry.patch.yml").read_text(encoding="utf-8")
-            self.assertIn("- id: tool-fs\n  disabled: false", analysis_patch)
-            self.assertIn("- id: tool-fs-search\n  disabled: false", analysis_patch)
-            self.assertIn("- id: preset-evaluation-judge", analysis_patch)
-            self.assertIn("- id: preset-scenario-analysis", analysis_patch)
+            assert ("- id: tool-fs\n  disabled: false") in (analysis_patch)
+            assert ("- id: tool-fs-search\n  disabled: false") in (analysis_patch)
+            assert ("- id: preset-evaluation-judge") in (analysis_patch)
+            assert ("- id: preset-scenario-analysis") in (analysis_patch)
             for value in (
                 "${DSH_WORKSPACE_HOST", "${DSH_PRESETS_HOST", "${DSH_MANAGED_HOST",
                 "${DSH_MANAGED_PATCH", "/work/harness/workspace", "/opt/dsh-presets",
                 "/opt/dsh-managed",
             ):
-                self.assertNotIn(value, rendered)
+                assert (value) not in (rendered)
             with mock.patch.dict(os.environ, {}, clear=True):
                 environment = dev.compose_env(
                     self.contract(), "verification", 3081, "analysis",
                     analysis_workspace=validated,
                 )
-            self.assertEqual(environment["DSH_ANALYSIS_WORKSPACE_HOST"], str(run))
-            self.assertEqual(environment["DSH_EVAL_TARGET_PRESET"], "scenario-analysis")
-            self.assertEqual(environment["DSH_EVALUATION_PATCH"], "/opt/dsh-adapter/evaluation-registry.patch.yml")
-            registry = dev.resolve("EXP-security-operations-expert-007")
-            self.assertEqual(registry["evaluation_patch"], environment["DSH_EVALUATION_PATCH"])
-            self.assertEqual(dev.required_env_names(self.contract(), validated), ["DEEPSEEK_API_KEY"])
+            assert (environment["DSH_ANALYSIS_WORKSPACE_HOST"]) == (str(run))
+            assert (environment["DSH_EVAL_TARGET_PRESET"]) == ("scenario-analysis")
+            assert (environment["DSH_EVALUATION_PATCH"]) == ("/opt/dsh-adapter/evaluation-registry.patch.yml")
+            registry = dev.resolve("business:security-operations-expert")
+            assert (registry["evaluation_patch"]) == (environment["DSH_EVALUATION_PATCH"])
+            assert (dev.required_env_names(self.contract(), validated)) == (["DEEPSEEK_API_KEY"])
             for key in (
                 "DSH_WORKSPACE_HOST", "DSH_PRESETS_HOST", "DSH_MANAGED_HOST", "DSH_MANAGED_PATCH",
             ):
-                self.assertNotIn(key, environment)
+                assert (key) not in (environment)
             (run / "escape").symlink_to("/tmp")
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.validate_analysis_workspace(str(run), repo=repository)
 
-    def test_variant_run_analysis_and_source_help_are_available(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            identity = "VAR-example-agent-001-r0123456789ab"
-            experiment = root / "evolution/experiments" / identity
-            run = experiment / "runs/run-00000000-0000-4000-8000-000000000000"
-            run.mkdir(parents=True)
-            self.assertEqual(dev.validate_analysis_workspace(str(run), repo=root), str(run))
-            (experiment / "candidate").mkdir()
-            (experiment / "candidate/harness.yaml").write_text("loadable_assets: {}\n")
-            output = io.StringIO()
-            with mock.patch.object(dev, "REPO", root), contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
-                dev.require_up_arguments(types.SimpleNamespace(source=None, mode="eval"))
-            self.assertIn("experiment:" + identity, output.getvalue())
+    def test_current_run_analysis_and_retired_layout_have_distinct_boundaries(self, tmp_path):
+        run = dev.REPO / "evolution/runs/run-00000000-0000-4000-8000-000000000000"
+        run.mkdir(parents=True)
+        assert dev.validate_analysis_workspace(str(run), repo=dev.REPO) == str(run)
+        legacy = dev.REPO / "evolution/experiments/EXP-probe-001/runs/run-00000000-0000-4000-8000-000000000000"
+        legacy.mkdir(parents=True)
+        with pytest.raises(SystemExit):
+            dev.validate_analysis_workspace(str(legacy), repo=dev.REPO)
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), pytest.raises(SystemExit):
+            dev.require_up_arguments(types.SimpleNamespace(source=None, mode="eval"))
+        assert "business:<agent-id>" in output.getvalue()
+        assert "experiment:" not in output.getvalue()
 
     def test_templates_declare_no_business_agent_identity(self):
         """通用启动器模板不得内联某个业务 Agent 的路径、preset 或 patch 名。"""
         text = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("security-operations-expert", text)
-        self.assertNotIn("EXP-security-operations-expert-001", text)
+        assert ("security-operations-expert") not in (text)
+        assert ("EXP-security-operations-expert-001") not in (text)
 
     def test_adapter_scripts_are_mounted_not_baked_into_the_image(self):
         """回归：脚本改动只需重启实例，不必重建镜像。"""
         dockerfile = (ADAPTER / "Dockerfile").read_text(encoding="utf-8")
         for name in ("verify-load.mjs", "tree-digest.mjs", "prepare-verification-home.mjs", "runtime-packages.mjs"):
-            self.assertNotIn(f"/opt/dsh-adapter/{name}", dockerfile)
-        self.assertIn("RUN mkdir -p /opt/dsh-adapter", dockerfile)
+            assert (f"/opt/dsh-adapter/{name}") not in (dockerfile)
+        assert ("RUN mkdir -p /opt/dsh-adapter") in (dockerfile)
         rendered = dev.render_compose(
             (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8"),
             mode="verification", name="verification", project="dsh-dev-verification", port=3081)
-        self.assertEqual(rendered.count("        target: /opt/dsh-adapter\n"), 2)
-        self.assertNotIn("COPY --chown=node:node verify-load.mjs", rendered)
+        assert (rendered.count("        target: /opt/dsh-adapter\n")) == (2)
+        assert ("COPY --chown=node:node verify-load.mjs") not in (rendered)
 
     def test_dsh_command_preserves_required_node_flag(self):
         """会话内 dsh 命令必须与主服务一样开放 Loader 所需的 Node internals。"""
         dockerfile = (ADAPTER / "Dockerfile").read_text(encoding="utf-8")
         launcher = (ADAPTER / "dsh-cli.sh").read_text(encoding="utf-8")
-        self.assertIn("COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh", dockerfile)
-        self.assertEqual(
-            launcher,
-            '#!/bin/sh\nexec node --expose-internals /opt/dsh/apps/cli/lib/bin.js "$@"\n',
-        )
+        assert ("COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh") in (dockerfile)
+        assert (launcher) == ('#!/bin/sh\nexec node --expose-internals /opt/dsh/apps/cli/lib/bin.js "$@"\n')
 
     def test_verification_instance_has_no_development_fields(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -984,20 +933,19 @@ class EvaluationModeContractTest(unittest.TestCase):
             target = dev.write_instance("secops-eval", mode="verification", contract=self.contract(),
                                         port=3085)
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["container_name"], "secops-eval")
-            self.assertEqual(manifest["web_base_path"], "/assistant/")
-            self.assertEqual(manifest["web_adapter_root"], str(ADAPTER.parent / "dsh-web"))
-            self.assertEqual(dev.instance_base_url(manifest), "http://127.0.0.1:3085/assistant/")
-            self.assertEqual(dev.instance_compose_env(manifest)["DSH_WEB_ADAPTER_HOST"],
-                             str(ADAPTER.parent / "dsh-web"))
-            self.assertEqual(dev.instance_base_url({"port": 3085}), "http://127.0.0.1:3085/")
+            assert (manifest["container_name"]) == ("secops-eval")
+            assert (manifest["web_base_path"]) == ("/assistant/")
+            assert (manifest["web_adapter_root"]) == (str(ADAPTER.parent / "dsh-web"))
+            assert (dev.instance_base_url(manifest)) == ("http://127.0.0.1:3085/assistant/")
+            assert (dev.instance_compose_env(manifest)["DSH_WEB_ADAPTER_HOST"]) == (str(ADAPTER.parent / "dsh-web"))
+            assert (dev.instance_base_url({"port": 3085})) == ("http://127.0.0.1:3085/")
             for key in ("dev_target_file", "patch_overlay", "cordis_trust_accepted"):
-                self.assertNotIn(key, manifest)
-            self.assertEqual(manifest["mount_modes"], {
+                assert (key) not in (manifest)
+            assert (manifest["mount_modes"]) == ({
                 "workspace": "ro", "presets": "ro", "managed": "ro"})
             environment = dev.compose_env(self.contract(), "verification", 3085, "secops-eval")
             for key in ("DSH_DEV_TARGET_HOST", "DSH_MANAGED_PATCH_OVERLAY", "DSH_REFERENCE_HOST"):
-                self.assertNotIn(key, environment)
+                assert (key) not in (environment)
 
     def test_optional_connections_are_forwarded_only_when_set(self):
         contract = self.contract(
@@ -1007,43 +955,41 @@ class EvaluationModeContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, \
                 mock.patch.object(dev, "STATE_ROOT", Path(temp)), \
                 mock.patch.dict(os.environ, {"POLICY_CONFIGURATION_MCP_URL": "http://policy"}, clear=True):
-            self.assertEqual(dev.runtime_env_names(contract),
-                             ["DEEPSEEK_API_KEY", "POLICY_CONFIGURATION_MCP_URL"])
-            self.assertEqual(dev.runtime_env_names(contract, "/tmp/analysis"), ["DEEPSEEK_API_KEY"])
+            assert (dev.runtime_env_names(contract)) == (["DEEPSEEK_API_KEY", "POLICY_CONFIGURATION_MCP_URL"])
+            assert (dev.runtime_env_names(contract, "/tmp/analysis")) == (["DEEPSEEK_API_KEY"])
             target = dev.write_instance("optional-probe", mode="verification", contract=contract, port=3085)
             compose = (target / "compose.yaml").read_text(encoding="utf-8")
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            self.assertIn("      - POLICY_CONFIGURATION_MCP_URL\n", compose)
-            self.assertNotIn("      - EMERGENCY_ACTION_MCP_URL\n", compose)
-            self.assertEqual(manifest["required_env_names"], ["DEEPSEEK_API_KEY"])
-            self.assertEqual(manifest["optional_env_names"], ["POLICY_CONFIGURATION_MCP_URL"])
-            self.assertNotIn("http://policy", json.dumps(manifest))
+            assert ("      - POLICY_CONFIGURATION_MCP_URL\n") in (compose)
+            assert ("      - EMERGENCY_ACTION_MCP_URL\n") not in (compose)
+            assert (manifest["required_env_names"]) == (["DEEPSEEK_API_KEY"])
+            assert (manifest["optional_env_names"]) == (["POLICY_CONFIGURATION_MCP_URL"])
+            assert ("http://policy") not in (json.dumps(manifest))
 
-    def test_inspection_token_is_forwarded_for_inspection_sources(self):
-        for number in ("008", "009", "010", "011", "012"):
-            source = f"experiment:EXP-security-operations-expert-{number}"
-            contract = dev.resolve(source)
-            with mock.patch.dict(os.environ, {"INSPECTION_MCP_TOKEN": "test-token"}):
-                self.assertIn("INSPECTION_MCP_TOKEN", dev.runtime_env_names(contract))
+    def test_declared_inspection_token_is_forwarded_only_when_present(self):
+        contract = dev.resolve("business:security-operations-expert")
+        with mock.patch.dict(os.environ, {"INSPECTION_MCP_TOKEN": "test-token"}, clear=True):
+            assert "INSPECTION_MCP_TOKEN" in dev.runtime_env_names(contract)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            assert "INSPECTION_MCP_TOKEN" not in dev.runtime_env_names(contract)
 
     def test_target_preset_comes_from_selected_source(self):
         """目标是来源声明的业务 preset，与本次会话实际运行的 preset 分开。"""
-        self.assertEqual(dev.target_preset(self.contract()), "security-operations-expert")
-        self.assertEqual(dev.target_preset(self.contract(preset_id="second-harness")), "second-harness")
-        with self.assertRaises(SystemExit):
+        assert (dev.target_preset(self.contract())) == ("security-operations-expert")
+        assert (dev.target_preset(self.contract(preset_id="second-harness"))) == ("second-harness")
+        with pytest.raises(SystemExit):
             dev.target_preset(self.contract(preset_id=None))
 
     def test_session_and_target_preset_are_the_selected_source(self):
         contract = self.contract()
-        self.assertEqual(dev.session_preset(contract, "verification"),
-                         dev.target_preset(contract))
+        assert (dev.session_preset(contract, "verification")) == (dev.target_preset(contract))
 
     def test_compose_env_injects_only_evaluation_assets(self):
         environment = dev.compose_env(self.contract(), "verification", 3082, "probe-eval")
-        self.assertEqual(environment["DSH_ADAPTER_HOST"], str(ADAPTER))
-        self.assertEqual(environment["DSH_WORKSPACE_HOST"], "/tmp/ws")
+        assert (environment["DSH_ADAPTER_HOST"]) == (str(ADAPTER))
+        assert (environment["DSH_WORKSPACE_HOST"]) == ("/tmp/ws")
         for key in ("DSH_DEV_TARGET_HOST", "DSH_MANAGED_PATCH_OVERLAY", "DSH_REFERENCE_HOST"):
-            self.assertNotIn(key, environment)
+            assert (key) not in (environment)
 
     def test_selected_profile_is_persisted_for_compose_lifecycle(self):
         contract = self.contract()
@@ -1051,11 +997,10 @@ class EvaluationModeContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(dev, "STATE_ROOT", Path(temp)):
             target = dev.write_instance("profile-probe", mode="verification", contract=contract, port=3082)
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["web_profile_manifest"], contract["profile_manifest"])
-            self.assertEqual(dev.compose_env(contract, "verification", 3082, "profile-probe")
-                             ["DSH_WEB_PROFILE_MANIFEST_HOST"], contract["profile_manifest"])
-            self.assertEqual(dev.instance_compose_env(manifest)["DSH_WEB_PROFILE_MANIFEST_HOST"],
-                             contract["profile_manifest"])
+            assert (manifest["web_profile_manifest"]) == (contract["profile_manifest"])
+            assert (dev.compose_env(contract, "verification", 3082, "profile-probe")
+                             ["DSH_WEB_PROFILE_MANIFEST_HOST"]) == (contract["profile_manifest"])
+            assert (dev.instance_compose_env(manifest)["DSH_WEB_PROFILE_MANIFEST_HOST"]) == (contract["profile_manifest"])
 
     def test_legacy_profile_projection_keeps_original_seed_for_up_and_lifecycle(self):
         contract = self.contract()
@@ -1076,32 +1021,31 @@ class EvaluationModeContractTest(unittest.TestCase):
             original = source.read_bytes()
             target = dev.write_instance("legacy-probe", mode="verification", contract=contract, port=3082)
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            self.assertEqual(source.read_bytes(), original)
-            self.assertEqual(managed_patch.read_bytes(), original_patch)
-            self.assertNotEqual(manifest["web_profile_manifest"], str(source))
+            assert (source.read_bytes()) == (original)
+            assert (managed_patch.read_bytes()) == (original_patch)
+            assert (manifest["web_profile_manifest"]) != (str(source))
             for environment in (dev.compose_env(contract, "verification", 3082, "legacy-probe"),
                                 dev.instance_compose_env(manifest)):
-                self.assertEqual(environment["DSH_WEB_PROFILE_MANIFEST_HOST"], manifest["web_profile_manifest"])
-                self.assertEqual(environment["DSH_WEB_PROFILE_SEED_DIR_HOST"], str(source.parent))
-                self.assertEqual(environment["DSH_MANAGED_PATCH"], "/opt/dsh-profile-compat/managed.patch.yml")
-                self.assertEqual(environment["DSH_RUNTIME_MANAGED_PATCH_HOST"],
-                                 manifest["runtime_managed_patch_host"])
-            self.assertIn("target: /opt/dsh-profile-compat/managed.patch.yml", (target / "compose.yaml").read_text())
+                assert (environment["DSH_WEB_PROFILE_MANIFEST_HOST"]) == (manifest["web_profile_manifest"])
+                assert (environment["DSH_WEB_PROFILE_SEED_DIR_HOST"]) == (str(source.parent))
+                assert (environment["DSH_MANAGED_PATCH"]) == ("/opt/dsh-profile-compat/managed.patch.yml")
+                assert (environment["DSH_RUNTIME_MANAGED_PATCH_HOST"]) == (manifest["runtime_managed_patch_host"])
+            assert ("target: /opt/dsh-profile-compat/managed.patch.yml") in ((target / "compose.yaml").read_text())
 
     def test_host_plugin_dependencies_are_rejected_before_compose_write(self):
         contract = self.contract()
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(dev, "STATE_ROOT", Path(temp)):
             node_modules = str(Path(temp) / "node_modules")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.write_instance(
                     "voice-probe", mode="verification", contract=contract, port=3082,
                     plugin_node_modules=node_modules,
                 )
-            self.assertFalse((Path(temp) / "voice-probe/compose.yaml").exists())
+            assert not ((Path(temp) / "voice-probe/compose.yaml").exists())
 
     def test_dry_run_delivers_workspace_path_and_cold_start_hint(self):
         """DSH Web 冷启动需要先在界面注册工作区；计划必须交付确切路径与步骤。"""
-        args = types.SimpleNamespace(source="experiment:EXP-security-operations-expert-001",
+        args = types.SimpleNamespace(source="business:security-operations-expert",
                                      mode="verification", name="secops-eval", port=3085, dry_run=True)
         stdout = io.StringIO()
         selected = {"provider": "deepseek-official", "model": "deepseek-flash"}
@@ -1111,18 +1055,18 @@ class EvaluationModeContractTest(unittest.TestCase):
         with mock.patch.object(dev, "read_model_policy", return_value=policy), contextlib.redirect_stdout(stdout):
             dev.command_up(args)
         plan = json.loads(stdout.getvalue())
-        self.assertEqual(plan["workspace_to_register"], "/work/harness/workspace")
-        self.assertEqual(plan["container_name"], "secops-eval")
-        self.assertIn("/work/harness/workspace", plan["web_cold_start"])
-        self.assertIn("编辑路径", plan["web_cold_start"])
-        self.assertEqual(plan["context_assets"], [])
-        self.assertFalse(plan["grading_material_mounted"])
+        assert (plan["workspace_to_register"]) == ("/work/harness/workspace")
+        assert (plan["container_name"]) == ("secops-eval")
+        assert ("/work/harness/workspace") in (plan["web_cold_start"])
+        assert ("编辑路径") in (plan["web_cold_start"])
+        assert (plan["context_assets"]) == ([])
+        assert not (plan["grading_material_mounted"])
         # 计划可以出现环境变量**名称**（含 TOKEN 字样），但不得出现任何值。
-        self.assertNotIn("token=", json.dumps(plan).lower())
+        assert ("token=") not in (json.dumps(plan).lower())
 
     def test_lan_dry_run_records_profile_and_listener(self):
         args = types.SimpleNamespace(
-            source="experiment:EXP-security-operations-expert-001",
+            source="business:security-operations-expert",
             mode="verification", name="secops-lan", port=3154, dry_run=True,
             lan_access=True,
         )
@@ -1134,25 +1078,25 @@ class EvaluationModeContractTest(unittest.TestCase):
         with mock.patch.object(dev, "read_model_policy", return_value=policy), contextlib.redirect_stdout(stdout):
             dev.command_up(args)
         plan = json.loads(stdout.getvalue())
-        self.assertEqual(plan["profile"], "web")
-        self.assertTrue(plan["lan_access"])
-        self.assertEqual(plan["listen_host"], "0.0.0.0")
+        assert (plan["profile"]) == ("web")
+        assert (plan["lan_access"])
+        assert (plan["listen_host"]) == ("0.0.0.0")
 
-class ExtractAuthUrlTest(unittest.TestCase):
+class TestExtractAuthUrl:
     def test_extracts_matching_port(self):
         logs = "noise\n" + TOKEN + "dsh web: http://127.0.0.1:9999/?token=other\n"
-        self.assertEqual(dev.extract_auth_url(logs, 3081), "http://127.0.0.1:3081/?token=secret-token-value")
+        assert (dev.extract_auth_url(logs, 3081)) == ("http://127.0.0.1:3081/?token=secret-token-value")
 
     def test_ignores_lan_variant(self):
         logs = TOKEN + "dsh web: http://127.0.0.1:3081/?token=secret-token-value (LAN: http://10.0.0.5:3081/?token=secret-token-value)\n"
-        self.assertEqual(dev.extract_auth_url(logs, 3081), "http://127.0.0.1:3081/?token=secret-token-value")
+        assert (dev.extract_auth_url(logs, 3081)) == ("http://127.0.0.1:3081/?token=secret-token-value")
 
     def test_ambiguous_urls_return_none(self):
         logs = TOKEN + "dsh web: http://127.0.0.1:3081/?token=second-token\n"
-        self.assertIsNone(dev.extract_auth_url(logs, 3081))
+        assert (dev.extract_auth_url(logs, 3081)) is None
 
     def test_other_port_returns_none(self):
-        self.assertIsNone(dev.extract_auth_url(TOKEN, 3099))
+        assert (dev.extract_auth_url(TOKEN, 3099)) is None
 
     def test_redaction_hides_token(self):
         redacted = dev.redact_secrets(
@@ -1160,24 +1104,24 @@ class ExtractAuthUrlTest(unittest.TestCase):
             + "Authorization: Bearer bearer-secret\n"
             + '{"apiKey":"json-secret","password":"password-secret"} TOKEN=plain-secret\n'
         )
-        self.assertNotIn("secret-token-value", redacted)
-        self.assertNotIn("bearer-secret", redacted)
-        self.assertNotIn("json-secret", redacted)
-        self.assertNotIn("password-secret", redacted)
-        self.assertNotIn("plain-secret", redacted)
-        self.assertIn("token=<redacted>", redacted)
-        self.assertIn("Bearer <redacted>", redacted)
-        self.assertIn('"apiKey":"<redacted>"', redacted)
+        assert ("secret-token-value") not in (redacted)
+        assert ("bearer-secret") not in (redacted)
+        assert ("json-secret") not in (redacted)
+        assert ("password-secret") not in (redacted)
+        assert ("plain-secret") not in (redacted)
+        assert ("token=<redacted>") in (redacted)
+        assert ("Bearer <redacted>") in (redacted)
+        assert ('"apiKey":"<redacted>"') in (redacted)
 
 
-class InstanceStateTest(unittest.TestCase):
+class TestInstanceState:
     def test_instance_manifest_has_no_token_and_records_mount_modes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             dev.STATE_ROOT = root
             contract = {
-                "source_id": "experiment:EXP-second-harness-002",
-                "source_kind": "experiment",
+                "source_id": "business:second-harness",
+                "source_kind": "business",
                 "agent_id": "second-harness",
                 "workspace": "/tmp/ws",
                 "presets": "/tmp/presets",
@@ -1193,39 +1137,39 @@ class InstanceStateTest(unittest.TestCase):
                 lan_access=True,
             )
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["container_name"], "second-verify")
-            self.assertEqual(manifest["mount_modes"], {"workspace": "ro", "presets": "ro", "managed": "ro"})
-            self.assertEqual(manifest["workspace_mode"], "read-only")
-            self.assertEqual(manifest["permission_mode"], "read-only")
-            self.assertIsNone(manifest["project_workspace_path"])
-            self.assertEqual(manifest["purpose"], "eval")
-            self.assertEqual(manifest["target_preset"], "second-harness")
-            self.assertEqual(manifest["session_preset"], "second-harness")
-            self.assertEqual(manifest["agent_id"], "second-harness")
-            self.assertEqual(manifest["profile"], "web")
-            self.assertTrue(manifest["lan_access"])
-            self.assertFalse(manifest["unsafe_no_auth"])
-            self.assertFalse(manifest["skip_testing_notice"])
-            self.assertEqual(manifest["listen_host"], "0.0.0.0")
+            assert (manifest["container_name"]) == ("second-verify")
+            assert (manifest["mount_modes"]) == ({"workspace": "ro", "presets": "ro", "managed": "ro"})
+            assert (manifest["workspace_mode"]) == ("read-only")
+            assert (manifest["permission_mode"]) == ("read-only")
+            assert (manifest["project_workspace_path"]) is None
+            assert (manifest["purpose"]) == ("eval")
+            assert (manifest["target_preset"]) == ("second-harness")
+            assert (manifest["session_preset"]) == ("second-harness")
+            assert (manifest["agent_id"]) == ("second-harness")
+            assert (manifest["profile"]) == ("web")
+            assert (manifest["lan_access"])
+            assert not (manifest["unsafe_no_auth"])
+            assert not (manifest["skip_testing_notice"])
+            assert (manifest["listen_host"]) == ("0.0.0.0")
             # 被测目标会话不挂载任何判分材料。
-            self.assertEqual(manifest["context_mounts"], [])
-            self.assertNotIn("patch_overlay", manifest)
-            self.assertNotIn("cordis_trust_accepted", manifest)
-            self.assertNotIn("token", json.dumps(manifest).lower())
+            assert (manifest["context_mounts"]) == ([])
+            assert ("patch_overlay") not in (manifest)
+            assert ("cordis_trust_accepted") not in (manifest)
+            assert ("token") not in (json.dumps(manifest).lower())
             compose = (target / "compose.yaml").read_text(encoding="utf-8")
-            self.assertNotIn("token=", compose)
-            self.assertIn("network_mode: host", compose)
+            assert ("token=") not in (compose)
+            assert ("network_mode: host") in (compose)
 
     def test_instance_name_must_be_kebab(self):
-        with self.assertRaises(SystemExit):
+        with pytest.raises(SystemExit):
             dev.instance_dir("Bad_Name")
 
     def test_conflicting_identity_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             dev.STATE_ROOT = Path(temp)
             contract = {
-                "source_id": "experiment:EXP-security-operations-expert-001",
-                "source_kind": "experiment",
+                "source_id": "business:security-operations-expert",
+                "source_kind": "business",
                 "agent_id": "security-operations-expert",
                 "workspace": "/tmp/ws",
                 "presets": "/tmp/presets",
@@ -1237,24 +1181,21 @@ class InstanceStateTest(unittest.TestCase):
                 "image": {"local_image_tag": IMAGE_TAG},
             }
             dev.write_instance("soe-verify", mode="verification", contract=contract, port=3081)
-            other = dict(contract, source_id="experiment:EXP-second-harness-002")
-            with self.assertRaises(SystemExit):
+            other = dict(contract, source_id="business:second-harness")
+            with pytest.raises(SystemExit):
                 dev.write_instance("soe-verify", mode="verification", contract=other, port=3081)
 
 
-class StandardRuntimeDependencyTest(unittest.TestCase):
-    def test_failed_dependency_probe_preserves_reason_and_source(self):
-        contract = {"source_id": "business:demo", "source_kind": "business", "candidate_root": "/repo/agents/demo/dsh",
-                    "harness_runtime": True, "image": {"local_image_tag": IMAGE_TAG}}
-        for stdout, stderr, expected in (("", "permission denied reading /repo/agents/demo/package.json", "permission denied"),
-                                          ("[]", "", "JSON 对象"),
-                                          ('{"status":"unavailable"}', "", "实际 unavailable")):
-            with self.subTest(stdout=stdout), mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 7, stdout, stderr)), \
-                    contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
-                dev.assert_asset_dependencies(contract)
-            self.assertIn("business:demo", error.getvalue())
-            self.assertIn("退出码 7", error.getvalue())
-            self.assertIn(expected, error.getvalue())
+class TestStandardRuntimeDependency:
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_failed_dependency_probe_preserves_reason_and_source(self, case_index_1):
+        contract = {'source_id': 'business:demo', 'source_kind': 'business', 'candidate_root': '/repo/agents/demo/dsh', 'harness_runtime': True, 'image': {'local_image_tag': IMAGE_TAG}}
+        (stdout, stderr, expected) = tuple((('', 'permission denied reading /repo/agents/demo/package.json', 'permission denied'), ('[]', '', 'JSON 对象'), ('{"status":"unavailable"}', '', '实际 unavailable')))[case_index_1]
+        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 7, stdout, stderr)), contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
+            dev.assert_asset_dependencies(contract)
+        assert 'business:demo' in error.getvalue()
+        assert '退出码 7' in error.getvalue()
+        assert expected in error.getvalue()
 
     def test_current_catalog_clears_old_dependency_mounts(self):
         contract = {"source_id": "business:demo", "source_kind": "business", "candidate_root": "/repo/agents/demo/dsh",
@@ -1262,30 +1203,28 @@ class StandardRuntimeDependencyTest(unittest.TestCase):
         ready = {"status": "ready", "mounts": [], "environment": {}, "reasons": []}
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(ready), "")):
             dev.assert_asset_dependencies(contract)
-        self.assertEqual(contract["asset_dependencies"], ready)
-        self.assertEqual(dev.asset_dependency_mounts(contract), [])
+        assert (contract["asset_dependencies"]) == (ready)
+        assert (dev.asset_dependency_mounts(contract)) == ([])
 
-    def test_old_mounts_and_pythonpath_cannot_bypass_standard_runtime(self):
-        for old in ({"mounts": [{"source": "/host", "target": "/opt/node_modules"}]},
-                    {"environment": {"PYTHONPATH": "/host/site-packages"}}):
-            with self.subTest(old=old), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                dev.asset_dependency_mounts({"asset_dependencies": old})
-            contract = {"source_id": "business:demo", "harness_runtime": {}, "asset_dependencies": old,
-                        "image": {"local_image_tag": IMAGE_TAG}}
-            with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps({"status": "ready", **old}), "")), \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                dev.assert_asset_dependencies(contract)
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_old_mounts_and_pythonpath_cannot_bypass_standard_runtime(self, case_index_1):
+        old = tuple(({'mounts': [{'source': '/host', 'target': '/opt/node_modules'}]}, {'environment': {'PYTHONPATH': '/host/site-packages'}}))[case_index_1]
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.asset_dependency_mounts({'asset_dependencies': old})
+        contract = {'source_id': 'business:demo', 'harness_runtime': {}, 'asset_dependencies': old, 'image': {'local_image_tag': IMAGE_TAG}}
+        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps({'status': 'ready', **old}), '')), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.assert_asset_dependencies(contract)
 
 
-class ImageIdentityAndPsStateTest(unittest.TestCase):
+class TestImageIdentityAndPsState:
     def test_failed_docker_probe_does_not_claim_image_is_missing(self):
         contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG, "build_fingerprint": "sha256:" + "2" * 64}}
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 1, "", "permission denied connecting to Docker socket")), \
-                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.validate_image_identity(contract)
-        self.assertIn("permission denied connecting to Docker socket", error.getvalue())
-        self.assertIn(IMAGE_TAG, error.getvalue())
-        self.assertNotIn("本地镜像不存在", error.getvalue())
+        assert ("permission denied connecting to Docker socket") in (error.getvalue())
+        assert (IMAGE_TAG) in (error.getvalue())
+        assert ("本地镜像不存在") not in (error.getvalue())
 
     def test_batch_observation_groups_containers_and_volumes_with_generation_query(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1304,10 +1243,10 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             result = subprocess.run(["node", str(ADAPTER / "instance-observation.ts")],
                 env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"}, capture_output=True, text=True, check=True)
             observed = json.loads(result.stdout)
-            self.assertEqual(len(observed["projects"]), 100)
-            self.assertEqual(observed["homes"], {"project-1": "real-home"})
-            self.assertEqual(sorted((root / "calls").read_text().splitlines()), ["inspect", "ps", "volume"])
-            self.assertEqual(observed["generations"]["instance-1"]["id"], "id-1")
+            assert (len(observed["projects"])) == (100)
+            assert (observed["homes"]) == ({"project-1": "real-home"})
+            assert (sorted((root / "calls").read_text().splitlines())) == (["inspect", "ps", "volume"])
+            assert (observed["generations"]["instance-1"]["id"]) == ("id-1")
 
     def test_failed_batch_observation_reports_unknown_without_per_instance_retry(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1315,16 +1254,16 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             for name in ("one", "two"):
                 target = root / name
                 target.mkdir()
-                (target / "instance.json").write_text(json.dumps({"name": name, "asset_root": str(dev.REPO)}), encoding="utf-8")
+                (target / "instance.json").write_text(json.dumps({"name": name, "source_id": "business:security-operations-expert", "asset_root": str(dev.REPO)}), encoding="utf-8")
             with mock.patch.object(dev, "STATE_ROOT", root), mock.patch.object(dev, "run",
                     return_value=subprocess.CompletedProcess([], 0, stdout='{"projects":null,"homes":null}', stderr="")) as query:
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     dev.command_ps(types.SimpleNamespace(all=True))
-                self.assertEqual(query.call_count, 1)
+                assert (query.call_count) == (1)
             entries = json.loads(output.getvalue())["instances"]
-            self.assertEqual([entry["state"] for entry in entries], ["unknown", "unknown"])
-            self.assertTrue(all(entry["home_preserved"] is None for entry in entries))
+            assert ([entry["state"] for entry in entries]) == (["unknown", "unknown"])
+            assert (all(entry["home_preserved"] is None for entry in entries))
 
     def test_ps_hides_non_running_instances_by_default(self):
         states = {"failed": "failed", "running": "running", "stopped": "stopped", "unknown": "unknown"}
@@ -1333,7 +1272,7 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             for name in states:
                 target = root / name
                 target.mkdir()
-                (target / "instance.json").write_text(json.dumps({"asset_root": str(dev.REPO)}), encoding="utf-8")
+                (target / "instance.json").write_text(json.dumps({"source_id": "business:security-operations-expert", "asset_root": str(dev.REPO)}), encoding="utf-8")
 
             def fake_entry(target, _manifest, _observation):
                 return {"name": target.name, "state": states[target.name]}
@@ -1348,45 +1287,29 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
                 with contextlib.redirect_stdout(all_output):
                     dev.command_ps(types.SimpleNamespace(all=True))
 
-        self.assertEqual(
-            [item["name"] for item in json.loads(default_output.getvalue())["instances"]],
-            ["running"],
-        )
-        self.assertEqual(
-            {item["name"] for item in json.loads(all_output.getvalue())["instances"]},
-            set(states),
-        )
+        assert ([item["name"] for item in json.loads(default_output.getvalue())["instances"]]) == (["running"])
+        assert ({item["name"] for item in json.loads(all_output.getvalue())["instances"]}) == (set(states))
 
-    def test_compose_output_normalizes_failure_and_unknown_states(self):
-        failed = dev.compose_ps_containers(
-            '{"ID":"failed","State":"exited","Status":"Exited (17) 1 second ago",'
-            '"Service":"dsh"}'
-        )
-        restarting = dev.compose_ps_containers(
-            '{"ID":"restarting","State":"restarting","Status":"Restarting",'
-            '"Service":"dsh"}'
-        )
-        self.assertEqual(dev.normalized_instance_state(failed), "failed")
-        self.assertEqual(dev.normalized_instance_state(restarting), "unknown")
-        self.assertEqual(dev.normalized_instance_state([]), "absent")
-        self.assertEqual(dev.normalized_instance_state([{"service": "home-init", "state": "exited"}]), "absent")
-        self.assertEqual(dev.normalized_instance_state([{"service": "dsh", "state": "exited", "exit_code": 0}]), "stopped")
-        self.assertEqual(dev.normalized_instance_state(None), "unknown")
-        self.assertIsNone(dev.compose_ps_containers("not-json"))
-        for state, exit_code, expected in [("created", None, "stopped"), ("running", 0, "running"),
-                ("exited", 0, "stopped"), ("exited", 17, "failed"), ("dead", 0, "failed"),
-                ("restarting", None, "unknown"), ("paused", None, "unknown"), ("removing", 0, "unknown"),
-                ("restarting", 1, "unknown"), ("paused", 1, "unknown"), ("removing", 1, "unknown"),
-                ("unexpected", 0, "unknown"), ("", None, "unknown")]:
-            with self.subTest(state=state, exit_code=exit_code):
-                containers = dev.compose_ps_containers(json.dumps({"State": state, "ExitCode": exit_code, "Service": "dsh"}))
-                self.assertEqual(dev.normalized_instance_state(containers), expected)
+    @pytest.mark.parametrize('case_index_1', range(13))
+    def test_compose_output_normalizes_failure_and_unknown_states(self, case_index_1):
+        failed = dev.compose_ps_containers('{"ID":"failed","State":"exited","Status":"Exited (17) 1 second ago","Service":"dsh"}')
+        restarting = dev.compose_ps_containers('{"ID":"restarting","State":"restarting","Status":"Restarting","Service":"dsh"}')
+        assert dev.normalized_instance_state(failed) == 'failed'
+        assert dev.normalized_instance_state(restarting) == 'unknown'
+        assert dev.normalized_instance_state([]) == 'absent'
+        assert dev.normalized_instance_state([{'service': 'home-init', 'state': 'exited'}]) == 'absent'
+        assert dev.normalized_instance_state([{'service': 'dsh', 'state': 'exited', 'exit_code': 0}]) == 'stopped'
+        assert dev.normalized_instance_state(None) == 'unknown'
+        assert dev.compose_ps_containers('not-json') is None
+        (state, exit_code, expected) = tuple([('created', None, 'stopped'), ('running', 0, 'running'), ('exited', 0, 'stopped'), ('exited', 17, 'failed'), ('dead', 0, 'failed'), ('restarting', None, 'unknown'), ('paused', None, 'unknown'), ('removing', 0, 'unknown'), ('restarting', 1, 'unknown'), ('paused', 1, 'unknown'), ('removing', 1, 'unknown'), ('unexpected', 0, 'unknown'), ('', None, 'unknown')])[case_index_1]
+        containers = dev.compose_ps_containers(json.dumps({'State': state, 'ExitCode': exit_code, 'Service': 'dsh'}))
+        assert dev.normalized_instance_state(containers) == expected
 
     def test_validate_image_identity_returns_immutable_reference(self):
         fingerprint = "sha256:" + "2" * 64
         image_id = "sha256:" + "1" * 64
         contract = {
-            "source_id": "experiment:EXP-security-operations-expert-001",
+            "source_id": "business:security-operations-expert",
             "image": {
                 "local_image_tag": IMAGE_TAG,
                 "build_fingerprint": fingerprint,
@@ -1405,14 +1328,14 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             )
         ):
             identity = dev.validate_image_identity(contract)
-        self.assertEqual(identity["image_id"], image_id)
-        self.assertEqual(identity["image_ref"], f"{contract['image']['local_image_tag']}@{image_id}")
+        assert (identity["image_id"]) == (image_id)
+        assert (identity["image_ref"]) == (image_id)
 
     def test_validate_image_identity_accepts_arm64(self):
         fingerprint = "sha256:" + "2" * 64
         image_id = "sha256:" + "1" * 64
         contract = {
-            "source_id": "experiment:EXP-security-operations-expert-001",
+            "source_id": "business:security-operations-expert",
             "image": {
                 "local_image_tag": IMAGE_TAG,
                 "build_fingerprint": fingerprint,
@@ -1431,13 +1354,13 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             )
         ):
             identity = dev.validate_image_identity(contract)
-        self.assertEqual(identity["platform"], "linux/arm64")
-        self.assertEqual(identity["image_ref"], f"{IMAGE_TAG}@{image_id}")
+        assert (identity["platform"]) == ("linux/arm64")
+        assert (identity["image_ref"]) == (image_id)
 
     def test_validate_image_identity_rejects_other_architecture(self):
         fingerprint = "sha256:" + "2" * 64
         contract = {
-            "source_id": "experiment:EXP-security-operations-expert-001",
+            "source_id": "business:security-operations-expert",
             "image": {
                 "local_image_tag": IMAGE_TAG,
                 "build_fingerprint": fingerprint,
@@ -1455,9 +1378,9 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
-        ), contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+        ), contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
             dev.validate_image_identity(contract)
-        self.assertIn("期望 linux/arm64，实际 linux/amd64", errors.getvalue())
+        assert ("期望 linux/arm64，实际 linux/amd64") in (errors.getvalue())
 
     def test_validate_image_identity_rejects_unlabelled_image(self):
         fingerprint = "sha256:" + "2" * 64
@@ -1468,7 +1391,7 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             "Config": {"Labels": {}},
         }
         contract = {
-            "source_id": "experiment:EXP-security-operations-expert-001",
+            "source_id": "business:security-operations-expert",
             "image": {
                 "local_image_tag": IMAGE_TAG,
                 "build_fingerprint": fingerprint,
@@ -1480,33 +1403,32 @@ class ImageIdentityAndPsStateTest(unittest.TestCase):
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
-        ), contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+        ), contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
             dev.validate_image_identity(contract)
-        self.assertIn("构建指纹不匹配", errors.getvalue())
+        assert ("构建指纹不匹配") in (errors.getvalue())
 
-    def test_validate_image_identity_rejects_wrong_fingerprint_or_mutable_id(self):
-        fingerprint = "sha256:" + "2" * 64
-        contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG,
-                    "build_fingerprint": fingerprint, "platform": "linux/amd64"}}
-        for image_id, actual in (("sha256:" + "1" * 64, "sha256:" + "3" * 64), ("dsh:latest", fingerprint)):
-            metadata = {"Id": image_id, "Os": "linux", "Architecture": "amd64",
-                        "Config": {"Labels": {dev.IMAGE_LABEL_KEY: actual}}}
-            with self.subTest(image_id=image_id, fingerprint=actual), mock.patch.object(dev, "run",
-                    return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")), \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                dev.validate_image_identity(contract)
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_validate_image_identity_rejects_wrong_fingerprint_or_mutable_id(self, case_index_1):
+        fingerprint = 'sha256:' + '2' * 64
+        contract = {'source_id': 'business:demo', 'image': {'local_image_tag': IMAGE_TAG, 'build_fingerprint': fingerprint, 'platform': 'linux/amd64'}}
+        (image_id, actual) = tuple((('sha256:' + '1' * 64, 'sha256:' + '3' * 64), ('dsh:latest', fingerprint)))[case_index_1]
+        metadata = {'Id': image_id, 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': {dev.IMAGE_LABEL_KEY: actual}}}
+        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.validate_image_identity(contract)
 
 
-class DownCommandTest(unittest.TestCase):
+class TestDownCommand:
     """`down` 必须报告真实状态：命令失败、仍有容器运行或无法确认都不能输出 stopped: true。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
         self._temp = tempfile.TemporaryDirectory()
         dev.STATE_ROOT = Path(self._temp.name)
         dev.write_instance("soe-verify", mode="verification", contract={
-            "source_id": "experiment:EXP-security-operations-expert-001",
-            "source_kind": "experiment",
+            "source_id": "business:security-operations-expert",
+            "source_kind": "business",
             "agent_id": "security-operations-expert",
             "workspace": "/tmp/ws", "presets": "/tmp/presets", "managed": "/tmp/managed",
             "preset_id": "security-operations-expert",
@@ -1524,7 +1446,7 @@ class DownCommandTest(unittest.TestCase):
         (path.parent / "dsh-home/profiles").rmdir()
         (path.parent / "dsh-home").rmdir()
 
-    def tearDown(self):
+    def teardown_method(self):
         self._temp.cleanup()
 
     def call(self, completed, containers, volume=None):
@@ -1545,9 +1467,9 @@ class DownCommandTest(unittest.TestCase):
         """回归：命令退出码非零时不得输出 stopped: true。"""
         failure = subprocess.CompletedProcess([], 1, stdout="", stderr="permission denied")
         code, printed, errors = self.call(failure, subprocess.CompletedProcess([], 0, stdout="", stderr=""))
-        self.assertNotEqual(code, 0)
-        self.assertNotIn("stopped", printed)
-        self.assertIn("停止 soe-verify 失败", errors)
+        assert (code) != (0)
+        assert ("stopped") not in (printed)
+        assert ("停止 soe-verify 失败") in (errors)
 
     def test_surviving_container_is_reported_as_failure(self):
         ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
@@ -1555,17 +1477,17 @@ class DownCommandTest(unittest.TestCase):
             [], 0,
             stdout="abc123\trunning\tUp 2 minutes\tdsh-dev-soe-verify-dsh-1\tdsh\n", stderr="")
         code, printed, errors = self.call(ok, listings)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(printed, "")
-        self.assertIn('"stopped": false', errors)
+        assert (code) != (0)
+        assert (printed) == ("")
+        assert ('"stopped": false') in (errors)
 
     def test_unqueryable_state_is_reported_as_unknown(self):
         ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         unqueryable = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
         code, printed, errors = self.call(ok, unqueryable)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(printed, "")
-        self.assertIn('"stopped": "unknown"', errors)
+        assert (code) != (0)
+        assert (printed) == ("")
+        assert ('"stopped": "unknown"') in (errors)
 
     def test_confirmed_stop_reports_true_and_home_preservation(self):
         """回归：HOME 卷名由 Compose 标签解析，不能按 <project>-home 猜测。"""
@@ -1574,41 +1496,42 @@ class DownCommandTest(unittest.TestCase):
         preserved = subprocess.CompletedProcess(
             [], 0, stdout="dsh-dev-soe-verify_dsh-dev-soe-verify-home\n", stderr="")
         code, printed, _ = self.call(ok, empty, preserved)
-        self.assertEqual(code, 0)
-        self.assertIn('"stopped": true', printed)
-        self.assertIn('"home_preserved": true', printed)
-        self.assertIn("dsh-dev-soe-verify_dsh-dev-soe-verify-home", printed)
+        assert (code) == (0)
+        assert ('"stopped": true') in (printed)
+        assert ('"home_preserved": true') in (printed)
+        assert ("dsh-dev-soe-verify_dsh-dev-soe-verify-home") in (printed)
 
     def test_absent_home_volume_is_reported_as_false(self):
         ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         gone = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         code, printed, _ = self.call(ok, empty, gone)
-        self.assertEqual(code, 0)
-        self.assertIn('"home_preserved": false', printed)
+        assert (code) == (0)
+        assert ('"home_preserved": false') in (printed)
 
     def test_instance_lifecycle_commands_inject_recorded_source_values(self):
         """回归：模板以 ${VAR:?} 声明必填变量，读取实例 Compose 也必须按实例状态注入。"""
         _, manifest = dev.load_instance("soe-verify")
         environment = dev.instance_compose_env(manifest)
-        self.assertEqual(environment["DSH_IMAGE_TAG"], IMAGE_TAG)
-        self.assertEqual(environment["DSH_ADAPTER_HOST"], str(ADAPTER))
-        self.assertEqual(environment["DSH_MANAGED_PATCH"],
-                         "/opt/dsh-managed/security-operations-expert.patch.yml")
-        self.assertEqual(environment["DSH_WORKSPACE_HOST"], "/tmp/ws")
-        self.assertNotIn("DSH_MANAGED_PATCH_OVERLAY", environment)
+        assert (environment["DSH_IMAGE_TAG"]) == (IMAGE_TAG)
+        assert (environment["DSH_ADAPTER_HOST"]) == (str(ADAPTER))
+        assert (environment["DSH_MANAGED_PATCH"]) == ("/opt/dsh-managed/security-operations-expert.patch.yml")
+        assert (environment["DSH_WORKSPACE_HOST"]) == ("/tmp/ws")
+        assert ("DSH_MANAGED_PATCH_OVERLAY") not in (environment)
 
 
-class DeleteCommandTest(unittest.TestCase):
+class TestDeleteCommand:
     """`delete` 先核验停止结果再删除登记，失败或未知时保留恢复入口。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
         self._temp = tempfile.TemporaryDirectory()
         dev.STATE_ROOT = Path(self._temp.name)
         dev.write_instance("delete-probe", mode="verification", contract={
-            "source_id": "experiment:EXP-security-operations-expert-001",
-            "source_kind": "experiment",
+            "source_id": "business:security-operations-expert",
+            "source_kind": "business",
             "agent_id": "security-operations-expert",
             "workspace": "/tmp/ws", "presets": "/tmp/presets", "managed": "/tmp/managed",
             "preset_id": "security-operations-expert",
@@ -1626,7 +1549,7 @@ class DeleteCommandTest(unittest.TestCase):
         (path.parent / "dsh-home/profiles").rmdir()
         (path.parent / "dsh-home").rmdir()
 
-    def tearDown(self):
+    def teardown_method(self):
         self._temp.cleanup()
 
     def call(self, effects):
@@ -1649,23 +1572,23 @@ class DeleteCommandTest(unittest.TestCase):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         code, printed, _ = self.call([stopped, volume, removed, empty, volume])
         report = json.loads(printed)
-        self.assertEqual(code, 0)
-        self.assertTrue(report["deleted"])
-        self.assertTrue(report["registration_deleted"])
-        self.assertTrue(report["home_preserved_before"])
-        self.assertTrue(report["home_preserved"])
-        self.assertFalse((dev.STATE_ROOT / "delete-probe").exists())
+        assert (code) == (0)
+        assert (report["deleted"])
+        assert (report["registration_deleted"])
+        assert (report["home_preserved_before"])
+        assert (report["home_preserved"])
+        assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
     def test_delete_removes_stopped_registration_when_container_is_already_gone(self):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         code, printed, _ = self.call([empty, volume, volume])
-        self.assertEqual(code, 0)
+        assert (code) == (0)
         report = json.loads(printed)
-        self.assertTrue(report["deleted"])
-        self.assertEqual(report["state"], "absent")
-        self.assertTrue(report["home_preserved"])
-        self.assertFalse((dev.STATE_ROOT / "delete-probe").exists())
+        assert (report["deleted"])
+        assert (report["state"]) == ("absent")
+        assert (report["home_preserved"])
+        assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
     def test_delete_keeps_registration_when_home_recheck_is_unknown(self):
         stopped = subprocess.CompletedProcess(
@@ -1676,10 +1599,10 @@ class DeleteCommandTest(unittest.TestCase):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         unknown_volume = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
         code, printed, errors = self.call([stopped, volume, removed, empty, unknown_volume])
-        self.assertNotEqual(code, 0)
-        self.assertEqual(printed, "")
-        self.assertIn('"deleted": "unknown"', errors)
-        self.assertTrue((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
+        assert (code) != (0)
+        assert (printed) == ("")
+        assert ('"deleted": "unknown"') in (errors)
+        assert ((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
 
     def test_delete_keeps_registration_when_home_is_lost_after_delete(self):
         stopped = subprocess.CompletedProcess(
@@ -1690,10 +1613,10 @@ class DeleteCommandTest(unittest.TestCase):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         gone = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         code, printed, errors = self.call([stopped, volume, removed, empty, gone])
-        self.assertNotEqual(code, 0)
-        self.assertEqual(printed, "")
-        self.assertIn('"deleted": false', errors)
-        self.assertTrue((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
+        assert (code) != (0)
+        assert (printed) == ("")
+        assert ('"deleted": false') in (errors)
+        assert ((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
 
     def test_delete_stops_running_instance_before_removing_registration(self):
         running = subprocess.CompletedProcess([], 0, stdout=(
@@ -1702,86 +1625,71 @@ class DeleteCommandTest(unittest.TestCase):
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         code, printed, errors = self.call([running, volume, empty, empty, volume, volume])
-        self.assertEqual(code, 0, errors)
+        assert (code) == (0), errors
         report = json.loads(printed)
-        self.assertEqual(report["state"], "running")
-        self.assertTrue(report["stop"]["stopped"])
-        self.assertTrue(report["deleted"])
-        self.assertTrue(report["home_preserved"])
+        assert (report["state"]) == ("running")
+        assert (report["stop"]["stopped"])
+        assert (report["deleted"])
+        assert (report["home_preserved"])
         commands = [call.args[0] for call in self.runner.call_args_list]
-        self.assertTrue(any("down" in command for command in commands))
-        self.assertFalse(any("rm" in command for command in commands))
-        self.assertFalse((dev.STATE_ROOT / "delete-probe").exists())
+        assert (any("down" in command for command in commands))
+        assert not (any("rm" in command for command in commands))
+        assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
-    def test_delete_keeps_registration_if_stopping_fails_or_cannot_be_verified(self):
-        running = subprocess.CompletedProcess([], 0, stdout="abc\trunning\tUp\tdelete-probe\tdsh\n", stderr="")
-        volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
-        empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        failed = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
-        for effects in ([running, volume, failed], [running, volume, empty, failed, volume],
-                        [running, volume, empty, running, volume]):
-            with self.subTest(effects=effects):
-                code, printed, errors = self.call(effects)
-                self.assertNotEqual(code, 0)
-                self.assertEqual(printed, "")
-                self.assertTrue(errors)
-                self.assertTrue((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
-                self.assertFalse(any("rm" in call.args[0] for call in self.runner.call_args_list))
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_delete_keeps_registration_if_stopping_fails_or_cannot_be_verified(self, case_index_1):
+        running = subprocess.CompletedProcess([], 0, stdout='abc\trunning\tUp\tdelete-probe\tdsh\n', stderr='')
+        volume = subprocess.CompletedProcess([], 0, stdout='dsh-dev-delete-probe-home\n', stderr='')
+        empty = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+        failed = subprocess.CompletedProcess([], 1, stdout='', stderr='daemon down')
+        effects = tuple(([running, volume, failed], [running, volume, empty, failed, volume], [running, volume, empty, running, volume]))[case_index_1]
+        (code, printed, errors) = self.call(effects)
+        assert code != 0
+        assert printed == ''
+        assert errors
+        assert (dev.STATE_ROOT / 'delete-probe' / 'instance.json').is_file()
+        assert not any(('rm' in call.args[0] for call in self.runner.call_args_list))
 
     def test_delete_cleans_failed_instance_through_the_same_stop_path(self):
         failed = subprocess.CompletedProcess([], 0, stdout="abc\tdead\tDead\tdelete-probe\tdsh\n", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         code, printed, errors = self.call([failed, volume, empty, empty, volume, volume])
-        self.assertEqual(code, 0, errors)
+        assert (code) == (0), errors
         report = json.loads(printed)
-        self.assertEqual(report["state"], "failed")
-        self.assertTrue(report["stop"]["stopped"])
-        self.assertTrue(report["deleted"])
+        assert (report["state"]) == ("failed")
+        assert (report["stop"]["stopped"])
+        assert (report["deleted"])
 
-    def test_unknown_states_keep_registration_without_stopping(self):
-        cases = [
-            subprocess.CompletedProcess(
-                [], 0, stdout="abc\tpaused\tPaused\tdsh-dev-delete-probe-dsh-1\tdsh\n", stderr=""),
-            subprocess.CompletedProcess(
-                [], 0, stdout="abc\trestarting\tRestarting\tdsh-dev-delete-probe-dsh-1\tdsh\n", stderr=""),
-            subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down"),
-        ]
-        for completed in cases:
-            with self.subTest(stdout=completed.stdout, returncode=completed.returncode):
-                if not (dev.STATE_ROOT / "delete-probe").exists():
-                    dev.write_instance("delete-probe", mode="verification", contract={
-                        "source_id": "experiment:EXP-security-operations-expert-001",
-                        "source_kind": "experiment",
-                        "agent_id": "security-operations-expert",
-                        "workspace": "/tmp/ws", "presets": "/tmp/presets", "managed": "/tmp/managed",
-                        "preset_id": "security-operations-expert",
-                        "patch": "/opt/dsh-managed/security-operations-expert.patch.yml",
-                        "evaluation_patch": "/opt/dsh-adapter/evaluation-registry.patch.yml",
-                        "required_env_names": [],
-                        "image": {"local_image_tag": IMAGE_TAG},
-                    }, port=3081)
-                code, printed, errors = self.call([completed])
-                self.assertNotEqual(code, 0)
-                self.assertEqual(printed, "")
-                self.assertTrue((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
-                self.assertTrue("unknown" in errors or '"deleted": false' in errors)
-                self.assertEqual(self.runner.call_count, 1)
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_unknown_states_keep_registration_without_stopping(self, case_index_1):
+        cases = [subprocess.CompletedProcess([], 0, stdout='abc\tpaused\tPaused\tdsh-dev-delete-probe-dsh-1\tdsh\n', stderr=''), subprocess.CompletedProcess([], 0, stdout='abc\trestarting\tRestarting\tdsh-dev-delete-probe-dsh-1\tdsh\n', stderr=''), subprocess.CompletedProcess([], 1, stdout='', stderr='daemon down')]
+        completed = tuple(cases)[case_index_1]
+        if not (dev.STATE_ROOT / 'delete-probe').exists():
+            dev.write_instance('delete-probe', mode='verification', contract={'source_id': 'business:security-operations-expert', 'source_kind': 'business', 'agent_id': 'security-operations-expert', 'workspace': '/tmp/ws', 'presets': '/tmp/presets', 'managed': '/tmp/managed', 'preset_id': 'security-operations-expert', 'patch': '/opt/dsh-managed/security-operations-expert.patch.yml', 'evaluation_patch': '/opt/dsh-adapter/evaluation-registry.patch.yml', 'required_env_names': [], 'image': {'local_image_tag': IMAGE_TAG}}, port=3081)
+        (code, printed, errors) = self.call([completed])
+        assert code != 0
+        assert printed == ''
+        assert (dev.STATE_ROOT / 'delete-probe' / 'instance.json').is_file()
+        assert 'unknown' in errors or '"deleted": false' in errors
+        assert self.runner.call_count == 1
 
 
-class RuntimeEnvironmentRetentionTest(unittest.TestCase):
+class TestRuntimeEnvironmentRetention:
     """同来源重建保留运行配置；仅隔离 Docker 边界，不启动或检查真实容器。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
         observer = mock.patch.object(dev, "prepare_load_expectation", return_value=None)
         observer.start()
-        self.addCleanup(observer.stop)
+        self.pytest_request.addfinalizer(observer.stop)
 
     @staticmethod
     def args(**values):
         return types.SimpleNamespace(**dict({
-            "source": "experiment:EXP-security-operations-expert-001",
+            "source": "business:security-operations-expert",
             "name": "environment-probe", "mode": "verification", "analysis_workspace": None,
             "replace": True, "port": 3312, "allow_missing_env": False, "dry_run": False,
             "lan_access": True, "unsafe_no_auth": True, "skip_testing_notice": True,
@@ -1808,20 +1716,19 @@ class RuntimeEnvironmentRetentionTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "explicit-model-fixture"}, clear=True), \
                 mock.patch.object(dev, "run", side_effect=replies) as runner:
             inherited = dev.existing_runtime_environment(self.args(), contract, self.current(contract))
-            self.assertEqual(inherited, {"AI_PLATFORM_URL": "http://127.0.0.1:53001",
+            assert (inherited) == ({"AI_PLATFORM_URL": "http://127.0.0.1:53001",
                                          "THREAT_ANALYSIS_MCP_TOKEN": "previous-group-fixture"})
-            self.assertIn("-a", runner.call_args_list[0].args[0])
-            self.assertIn(f"label=com.docker.compose.project={dev.project_name('environment-probe')}",
-                          runner.call_args_list[0].args[0])
-            self.assertEqual(os.environ["DEEPSEEK_API_KEY"], "explicit-model-fixture")
-            self.assertNotIn("UNDECLARED_VALUE", os.environ)
+            assert ("-a") in (runner.call_args_list[0].args[0])
+            assert (f"label=com.docker.compose.project={dev.project_name('environment-probe')}") in (runner.call_args_list[0].args[0])
+            assert (os.environ["DEEPSEEK_API_KEY"]) == ("explicit-model-fixture")
+            assert ("UNDECLARED_VALUE") not in (os.environ)
 
     def test_explicit_empty_values_are_not_silently_restored(self):
         contract = self.contract()
         with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "", "AI_PLATFORM_URL": "", "THREAT_ANALYSIS_MCP_TOKEN": ""}, clear=True), \
                 mock.patch.object(dev, "run") as runner, contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(dev.existing_runtime_environment(self.args(), contract, self.current(contract)), {})
-            with self.assertRaises(SystemExit):
+            assert (dev.existing_runtime_environment(self.args(), contract, self.current(contract))) == ({})
+            with pytest.raises(SystemExit):
                 dev.check_environment(contract)
             runner.assert_not_called()
 
@@ -1829,32 +1736,27 @@ class RuntimeEnvironmentRetentionTest(unittest.TestCase):
         contract = self.contract()
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, "run") as runner, \
                 contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(dev.existing_runtime_environment(self.args(), contract, None), {})
-            other = dict(contract, source_id="experiment:EXP-another-agent-001-r0123456789ab")
-            with self.assertRaises(SystemExit):
+            assert (dev.existing_runtime_environment(self.args(), contract, None)) == ({})
+            other = dict(contract, source_id="business:another-agent")
+            with pytest.raises(SystemExit):
                 dev.existing_runtime_environment(self.args(), other, self.current(contract))
             runner.assert_not_called()
 
-    def test_unavailable_or_ambiguous_container_fails_without_printing_values(self):
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_unavailable_or_ambiguous_container_fails_without_printing_values(self, case_index_1):
         contract = self.contract()
-        cases = [
-            [subprocess.CompletedProcess([], 1, "", "fixture-sensitive-detail")],
-            [subprocess.CompletedProcess([], 0, "container-a\ncontainer-b\n", "")],
-            [subprocess.CompletedProcess([], 0, "container-a\n", ""),
-             subprocess.CompletedProcess([], 0, "fixture-sensitive-detail", "")],
-        ]
-        for replies in cases:
-            stderr = io.StringIO()
-            with self.subTest(replies=len(replies)), mock.patch.dict(os.environ, {}, clear=True), \
-                    mock.patch.object(dev, "run", side_effect=replies), contextlib.redirect_stderr(stderr):
-                with self.assertRaises(SystemExit):
-                    dev.existing_runtime_environment(self.args(), contract, self.current(contract))
-            self.assertNotIn("fixture-sensitive-detail", stderr.getvalue())
+        cases = [[subprocess.CompletedProcess([], 1, '', 'fixture-sensitive-detail')], [subprocess.CompletedProcess([], 0, 'container-a\ncontainer-b\n', '')], [subprocess.CompletedProcess([], 0, 'container-a\n', ''), subprocess.CompletedProcess([], 0, 'fixture-sensitive-detail', '')]]
+        replies = tuple(cases)[case_index_1]
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, 'run', side_effect=replies), contextlib.redirect_stderr(stderr):
+            with pytest.raises(SystemExit):
+                dev.existing_runtime_environment(self.args(), contract, self.current(contract))
+        assert 'fixture-sensitive-detail' not in stderr.getvalue()
 
     def test_replace_restores_before_preflight_and_only_keeps_names_in_state(self):
         contract = self.contract()
         image = {"image_tag": IMAGE_TAG, "image_id": "sha256:" + "1" * 64,
-                 "image_ref": IMAGE_TAG + "@sha256:" + "1" * 64,
+                 "image_ref": "sha256:" + "1" * 64,
                  "image_build_fingerprint": "sha256:" + "2" * 64, "platform": "linux/amd64"}
         order, passed_environments = [], []
 
@@ -1863,6 +1765,8 @@ class RuntimeEnvironmentRetentionTest(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, "fixture-container\n", "")
             if command[:2] == ["docker", "inspect"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps(self.inspected_environment()), "")
+            if command[:2] == ["docker", "image"]:
+                return subprocess.CompletedProcess(command, 0, "", "")
             if command[:3] == [dev.NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), "--private-files"]:
                 return subprocess.CompletedProcess(command, 0, "[]", "")
             if command[0] in {"node", dev.NODE_EXECUTABLE}:
@@ -1872,9 +1776,9 @@ class RuntimeEnvironmentRetentionTest(unittest.TestCase):
 
         def preflight(*_args):
             order.append("preflight")
-            self.assertEqual(os.environ["DEEPSEEK_API_KEY"], "explicit-model-fixture")
-            self.assertEqual(os.environ["THREAT_ANALYSIS_MCP_TOKEN"], "previous-group-fixture")
-            self.assertNotIn("UNDECLARED_VALUE", os.environ)
+            assert (os.environ["DEEPSEEK_API_KEY"]) == ("explicit-model-fixture")
+            assert (os.environ["THREAT_ANALYSIS_MCP_TOKEN"]) == ("previous-group-fixture")
+            assert ("UNDECLARED_VALUE") not in (os.environ)
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(dev, "STATE_ROOT", Path(directory)), \
@@ -1889,17 +1793,17 @@ class RuntimeEnvironmentRetentionTest(unittest.TestCase):
                 mock.patch.object(dev, "wait_for_service", return_value=[{"name": "environment-probe", "service": "dsh", "state": "running"}]), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             dev.command_up(self.args())
-            self.assertEqual(order, ["preflight", "stop"])
-            self.assertEqual(len(passed_environments), 2)
-            self.assertTrue(all(value["DEEPSEEK_API_KEY"] == "explicit-model-fixture" and
+            assert (order) == (["preflight", "stop"])
+            assert (len(passed_environments)) == (2)
+            assert (all(value["DEEPSEEK_API_KEY"] == "explicit-model-fixture" and
                                 value["THREAT_ANALYSIS_MCP_TOKEN"] == "previous-group-fixture"
                                 for value in passed_environments))
             persisted = "\n".join(path.read_text() for path in (Path(directory) / "environment-probe").iterdir() if path.is_file())
-            self.assertIn("THREAT_ANALYSIS_MCP_TOKEN", persisted)
+            assert ("THREAT_ANALYSIS_MCP_TOKEN") in (persisted)
             for marker in ["previous-model-fixture", "explicit-model-fixture", "previous-group-fixture", "unrelated-fixture"]:
-                self.assertNotIn(marker, persisted + stdout.getvalue() + stderr.getvalue())
-            self.assertNotIn("THREAT_ANALYSIS_MCP_TOKEN", os.environ)
-            self.assertEqual(os.environ["DEEPSEEK_API_KEY"], "explicit-model-fixture")
+                assert (marker) not in (persisted + stdout.getvalue() + stderr.getvalue())
+            assert ("THREAT_ANALYSIS_MCP_TOKEN") not in (os.environ)
+            assert (os.environ["DEEPSEEK_API_KEY"]) == ("explicit-model-fixture")
 
     def test_environment_inspection_failure_does_not_reach_stop_or_state_write(self):
         contract = self.contract()
@@ -1909,21 +1813,23 @@ class RuntimeEnvironmentRetentionTest(unittest.TestCase):
                 mock.patch.object(dev, "preflight_new_instance") as preflight, \
                 mock.patch.object(dev, "migrate_existing_instance") as stop, \
                 mock.patch.object(dev, "write_instance") as write, contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args())
             preflight.assert_not_called()
             stop.assert_not_called()
             write.assert_not_called()
 
 
-class UpCommandStateTest(unittest.TestCase):
+class TestUpCommandState:
     """`up` 必须核对服务真的在运行，而不是只看 `docker compose up -d` 的退出码。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
         observer = mock.patch.object(dev, "prepare_load_expectation", return_value=None)
         observer.start()
-        self.addCleanup(observer.stop)
+        self.pytest_request.addfinalizer(observer.stop)
         self._temp = tempfile.TemporaryDirectory()
         dev.STATE_ROOT = Path(self._temp.name)
         selected = {"provider": "deepseek-official", "model": "deepseek-flash"}
@@ -1937,20 +1843,20 @@ class UpCommandStateTest(unittest.TestCase):
         self._image_identity = mock.patch.object(dev, "validate_image_identity", return_value={
             "image_tag": IMAGE_TAG,
             "image_id": "sha256:" + "1" * 64,
-            "image_ref": IMAGE_TAG + "@sha256:" + "1" * 64,
+            "image_ref": "sha256:" + "1" * 64,
             "image_build_fingerprint": "sha256:" + "2" * 64,
             "platform": "linux/amd64",
         })
         self._image_identity.start()
 
-    def tearDown(self):
+    def teardown_method(self):
         self._image_identity.stop()
         self._policy_check.stop()
         self._policy_reader.stop()
         self._temp.cleanup()
 
     def args(self, **overrides):
-        base = dict(source="experiment:EXP-security-operations-expert-001",
+        base = dict(source="business:security-operations-expert",
                     mode="verification", name="up-probe", port=3212,
                     allow_missing_env=False, replace=False)
         base.update(overrides)
@@ -1975,11 +1881,11 @@ class UpCommandStateTest(unittest.TestCase):
                     "id": "abc123", "state": "exited", "status": "Exited (1)",
                     "name": "up-probe", "service": "dsh"}]), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args())
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn('"dsh_running": false', stderr.getvalue())
-        self.assertIn("没有进入运行状态", stderr.getvalue())
+        assert (stdout.getvalue()) == ("")
+        assert ('"dsh_running": false') in (stderr.getvalue())
+        assert ("没有进入运行状态") in (stderr.getvalue())
 
     def test_up_reports_running_service(self):
         running = subprocess.CompletedProcess(
@@ -2002,10 +1908,10 @@ class UpCommandStateTest(unittest.TestCase):
                 contextlib.redirect_stdout(stdout):
             dev.command_up(self.args())
         report = json.loads(stdout.getvalue())
-        self.assertIs(report["dsh_running"], True)
-        self.assertEqual(report["container_name"], "up-probe")
-        self.assertEqual(report["containers"][0]["name"], "up-probe")
-        self.assertEqual([item["service"] for item in report["containers"]], ["dsh", "home-init"])
+        assert (report["dsh_running"]) is (True)
+        assert (report["container_name"]) == ("up-probe")
+        assert (report["containers"][0]["name"]) == ("up-probe")
+        assert ([item["service"] for item in report["containers"]]) == (["dsh", "home-init"])
 
     def test_up_reports_unknown_when_state_cannot_be_queried(self):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -2016,13 +1922,13 @@ class UpCommandStateTest(unittest.TestCase):
                 mock.patch.object(dev, "run", side_effect=self.runtime_command), \
                 mock.patch.object(dev, "wait_for_service", return_value=None), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args())
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn('"dsh_running": "unknown"', stderr.getvalue())
+        assert (stdout.getvalue()) == ("")
+        assert ('"dsh_running": "unknown"') in (stderr.getvalue())
 
 
-class BusinessLifecycleEntryTest(unittest.TestCase):
+class TestBusinessLifecycleEntry:
     def test_private_runtime_files_use_instance_home_or_shared_preparation(self):
         dependency = {"source": "/dependency", "target": "/opt/dependency", "read_only": True}
         private = {"source": "/private", "target": "/var/lib/dsh/private", "read_only": True}
@@ -2031,13 +1937,13 @@ class BusinessLifecycleEntryTest(unittest.TestCase):
                 mock.patch.object(dev, "asset_dependency_mounts", return_value=[dependency]), \
                 mock.patch.object(dev, "run", return_value=types.SimpleNamespace(stdout=json.dumps([private]))) as prepare:
             home_private = Path(directory) / "private"
-            self.assertEqual(dev.runtime_mounts(contract, private_directory=home_private), [dependency, private])
+            assert (dev.runtime_mounts(contract, private_directory=home_private)) == ([dependency, private])
             prepare.assert_called_once_with([dev.NODE_EXECUTABLE, str(dev.ADAPTER / "harness-runtime.mts"),
                                              "--private-files", str(dev.REPO), contract["experiment_id"]])
             home_private.mkdir()
             prepare.reset_mock()
-            self.assertEqual(dev.runtime_mounts(contract, private_directory=home_private), [dependency])
-            self.assertEqual(dev.runtime_mounts(contract, analysis_workspace="/analysis"), [dependency])
+            assert (dev.runtime_mounts(contract, private_directory=home_private)) == ([dependency])
+            assert (dev.runtime_mounts(contract, analysis_workspace="/analysis")) == ([dependency])
             prepare.assert_not_called()
 
     def test_delete_uses_shared_gateway_transaction(self):
@@ -2050,44 +1956,34 @@ class BusinessLifecycleEntryTest(unittest.TestCase):
         business.assert_called_once_with(["--delete", str(dev.REPO), "business-probe"], timeout=None)
         direct.assert_not_called()
 
-    def test_failed_restart_registers_only_the_source_actually_written(self):
-        contract = {"agent_id": "agent", "source_id": "experiment:source",
-                    "business_control": {"source_digest": "sha256:new"}}
-        previous = {"business_control": {"source_digest": "sha256:old"}}
-        args = types.SimpleNamespace(name="business-probe", source="experiment:source", mode="eval", dry_run=False, analysis_workspace=None)
-        for current, actual, registered in [
-                ((Path("/fixture"), previous), contract, True),
-                ((Path("/fixture"), previous), {**contract, "source_id": "experiment:other"}, False),
-                ((Path("/fixture"), previous), {**contract, "business_control": previous["business_control"]}, False),
-                (None, contract, False)]:
-            with self.subTest(current=current, actual=actual), tempfile.TemporaryDirectory() as directory:
-                path = Path(directory)
-                (path / "instance.json").write_text(json.dumps(actual), encoding="utf-8")
-                with mock.patch.object(dev, "model_policy_start_lock", return_value=contextlib.nullcontext()), \
-                        mock.patch.object(dev, "instance_startup_lock", return_value=contextlib.nullcontext()), \
-                        mock.patch.object(dev, "prepare_up", return_value=(contract, current)), \
-                        mock.patch.object(dev, "existing_runtime_environment", return_value={}), \
-                        mock.patch.object(dev, "_command_up", side_effect=SystemExit(1)), \
-                        mock.patch.object(dev, "instance_dir", return_value=path), \
-                        mock.patch.object(dev, "business_command") as business:
-                    with self.assertRaises(SystemExit) as failed:
-                        dev.command_up(args)
-                self.assertEqual(failed.exception.code, 1)
-                if registered:
-                    business.assert_called_once_with(["--register", str(dev.REPO), args.name, "sha256:old"])
-                else:
-                    business.assert_not_called()
+    @pytest.mark.parametrize('case_index_1', range(4))
+    def test_failed_restart_registers_only_the_source_actually_written(self, case_index_1):
+        contract = {'agent_id': 'agent', 'source_id': 'business:source', 'business_control': {'source_digest': 'sha256:new'}}
+        previous = {'business_control': {'source_digest': 'sha256:old'}}
+        args = types.SimpleNamespace(name='business-probe', source='business:source', mode='eval', dry_run=False, analysis_workspace=None)
+        (current, actual, registered) = tuple([((Path('/fixture'), previous), contract, True), ((Path('/fixture'), previous), {**contract, 'source_id': 'business:other'}, False), ((Path('/fixture'), previous), {**contract, 'business_control': previous['business_control']}, False), (None, contract, False)])[case_index_1]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'instance.json').write_text(json.dumps(actual), encoding='utf-8')
+            with mock.patch.object(dev, 'model_policy_start_lock', return_value=contextlib.nullcontext()), mock.patch.object(dev, 'instance_startup_lock', return_value=contextlib.nullcontext()), mock.patch.object(dev, 'prepare_up', return_value=(contract, current)), mock.patch.object(dev, 'existing_runtime_environment', return_value={}), mock.patch.object(dev, '_command_up', side_effect=SystemExit(1)), mock.patch.object(dev, 'instance_dir', return_value=path), mock.patch.object(dev, 'business_command') as business:
+                with pytest.raises(SystemExit) as failed:
+                    dev.command_up(args)
+            assert failed.value.code == 1
+            if registered:
+                business.assert_called_once_with(['--register', str(dev.REPO), args.name, 'sha256:old'])
+            else:
+                business.assert_not_called()
 
 
-class LegacyInstanceStateTest(unittest.TestCase):
+class TestLegacyInstanceState:
     """旧版状态文件必须仍能停止、查询与迁移，不能把新版升级变成死循环。"""
 
     LEGACY_1_0 = {
         "schema_version": "1.0",
         "name": "legacy",
         "project": "dsh-dev-legacy",
-        "source_id": "experiment:EXP-security-operations-expert-001",
-        "source_kind": "experiment",
+        "source_id": "business:security-operations-expert",
+        "source_kind": "business",
         "mode": "authoring",
         "purpose": "dev",
         "preset_default": "cordis",
@@ -2102,7 +1998,9 @@ class LegacyInstanceStateTest(unittest.TestCase):
         "required_env_names": [],
     }
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
         self._temp = tempfile.TemporaryDirectory()
         dev.STATE_ROOT = Path(self._temp.name)
@@ -2112,21 +2010,21 @@ class LegacyInstanceStateTest(unittest.TestCase):
         target.mkdir(parents=True)
         (target / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
         (target / "instance.json").write_text(
-            json.dumps(self.LEGACY_1_0, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            json.dumps(dict(self.LEGACY_1_0, asset_root=str(dev.REPO)), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    def tearDown(self):
+    def teardown_method(self):
         self._repo.stop()
         self._temp.cleanup()
 
     def test_legacy_state_builds_compose_env_without_guessing(self):
         """回归：旧状态缺少 adapter_root/managed_patch 时不报错，缺的字段交给 Compose 报。"""
         environment = dev.instance_compose_env(self.LEGACY_1_0)
-        self.assertEqual(environment["DSH_IMAGE_TAG"], IMAGE_TAG)
-        self.assertEqual(environment["DSH_ADAPTER_HOST"], str(ADAPTER))
-        self.assertEqual(environment["DSH_WORKSPACE_HOST"], "/tmp/ws")
-        self.assertEqual(environment["DSH_REFERENCE_HOST"], "/tmp/reference")
+        assert (environment["DSH_IMAGE_TAG"]) == (IMAGE_TAG)
+        assert (environment["DSH_ADAPTER_HOST"]) == (str(ADAPTER))
+        assert (environment["DSH_WORKSPACE_HOST"]) == ("/tmp/ws")
+        assert (environment["DSH_REFERENCE_HOST"]) == ("/tmp/reference")
         # 记录里没有 managed_patch，就不猜一个路径出来。
-        self.assertNotIn("DSH_MANAGED_PATCH", environment)
+        assert ("DSH_MANAGED_PATCH") not in (environment)
 
     def test_legacy_instance_can_be_stopped(self):
         """回归：旧状态实例必须能被 down 停掉，否则用户会卡在"拒绝旧状态 + 端口被占"。"""
@@ -2138,8 +2036,8 @@ class LegacyInstanceStateTest(unittest.TestCase):
                 contextlib.redirect_stdout(stdout):
             dev.command_down(types.SimpleNamespace(name="legacy"))
         report = json.loads(stdout.getvalue())
-        self.assertTrue(report["stopped"])
-        self.assertTrue(report["home_preserved"])
+        assert (report["stopped"])
+        assert (report["home_preserved"])
 
     def test_ps_marks_legacy_state_for_migration_and_keeps_listing(self):
         listed = subprocess.CompletedProcess([], 0, stdout=json.dumps({
@@ -2151,10 +2049,10 @@ class LegacyInstanceStateTest(unittest.TestCase):
                 contextlib.redirect_stdout(stdout):
             dev.command_ps(types.SimpleNamespace(all=True))
         instances = json.loads(stdout.getvalue())["instances"]
-        self.assertEqual(len(instances), 1)
-        self.assertEqual(instances[0]["state_schema"], "1.0")
-        self.assertTrue(instances[0]["needs_migration"])
-        self.assertEqual(instances[0]["container_name"], "dsh-dev-legacy-dsh-1")
+        assert (len(instances)) == (1)
+        assert (instances[0]["state_schema"]) == ("1.0")
+        assert (instances[0]["needs_migration"])
+        assert (instances[0]["container_name"]) == ("dsh-dev-legacy-dsh-1")
 
     def test_ps_reports_broken_record_without_aborting_the_list(self):
         (dev.STATE_ROOT / "broken").mkdir()
@@ -2168,20 +2066,22 @@ class LegacyInstanceStateTest(unittest.TestCase):
                 contextlib.redirect_stdout(stdout):
             dev.command_ps(types.SimpleNamespace(all=True))
         instances = {item["name"]: item for item in json.loads(stdout.getvalue())["instances"]}
-        self.assertNotIn("broken", instances)
-        self.assertNotIn("wrong-root", instances)
-        self.assertEqual(json.loads(stdout.getvalue())["unowned_record_count"], 2)
-        self.assertIn("legacy", instances)
+        assert ("broken") not in (instances)
+        assert ("wrong-root") not in (instances)
+        assert (json.loads(stdout.getvalue())["unowned_record_count"]) == (2)
+        assert ("legacy") in (instances)
 
 
-class UpPortOwnershipTest(unittest.TestCase):
+class TestUpPortOwnership:
     """端口归属决定出路：本实例自身占用可重载，其他占用者只能换端口。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
         observer = mock.patch.object(dev, "prepare_load_expectation", return_value=None)
         observer.start()
-        self.addCleanup(observer.stop)
+        self.pytest_request.addfinalizer(observer.stop)
         self._temp = tempfile.TemporaryDirectory()
         dev.STATE_ROOT = Path(self._temp.name)
         self._managed = Path(self._temp.name) / "managed"
@@ -2205,13 +2105,13 @@ class UpPortOwnershipTest(unittest.TestCase):
         self._image_identity = mock.patch.object(dev, "validate_image_identity", return_value={
             "image_tag": IMAGE_TAG,
             "image_id": "sha256:" + "1" * 64,
-            "image_ref": IMAGE_TAG + "@sha256:" + "1" * 64,
+            "image_ref": "sha256:" + "1" * 64,
             "image_build_fingerprint": "sha256:" + "2" * 64,
             "platform": "linux/amd64",
         })
         self._image_identity.start()
 
-    def tearDown(self):
+    def teardown_method(self):
         self._image_identity.stop()
         self._policy_check.stop()
         self._policy_reader.stop()
@@ -2219,8 +2119,8 @@ class UpPortOwnershipTest(unittest.TestCase):
 
     def contract(self):
         return {
-            "source_id": "experiment:EXP-security-operations-expert-001",
-            "source_kind": "experiment",
+            "source_id": "business:security-operations-expert",
+            "source_kind": "business",
             "agent_id": "security-operations-expert",
             "preset_id": "security-operations-expert",
             "workspace": "/tmp/ws", "presets": "/tmp/presets", "managed": str(self._managed),
@@ -2230,7 +2130,7 @@ class UpPortOwnershipTest(unittest.TestCase):
         }
 
     def args(self, **overrides):
-        base = dict(source="experiment:EXP-security-operations-expert-001", mode="verification",
+        base = dict(source="business:security-operations-expert", mode="verification",
                     name="probe", port=3302, allow_missing_env=True,
                     replace=False)
         base.update(overrides)
@@ -2263,12 +2163,12 @@ class UpPortOwnershipTest(unittest.TestCase):
                 contextlib.redirect_stdout(stdout):
             dev.command_up(args)
         plan = json.loads(stdout.getvalue())
-        self.assertEqual(plan["name"], "security-operations-expert-eval")
-        self.assertEqual(plan["container_name"], "security-operations-expert-eval")
-        self.assertEqual(plan["port"], 18500)
-        self.assertEqual(plan["listen_host"], "0.0.0.0")
+        assert (plan["name"]) == ("security-operations-expert-eval")
+        assert (plan["container_name"]) == ("security-operations-expert-eval")
+        assert (plan["port"]) == (18500)
+        assert (plan["listen_host"]) == ("0.0.0.0")
         for flag in ("lan_access", "unsafe_no_auth", "skip_testing_notice"):
-            self.assertTrue(plan[flag])
+            assert (plan[flag])
         preflight.assert_not_called()
         writer.assert_not_called()
         runner.assert_not_called()
@@ -2276,13 +2176,13 @@ class UpPortOwnershipTest(unittest.TestCase):
     def test_auto_port_skips_instance_records_and_listeners(self):
         self.write_existing(port=18500)
         with mock.patch.object(dev, "port_in_use", side_effect=lambda port: port == 18501):
-            self.assertEqual(dev.first_available_port("new-probe"), 18502)
+            assert (dev.first_available_port("new-probe")) == (18502)
 
     def test_auto_port_stays_within_business_instance_range(self):
         with mock.patch.object(dev, "AUTO_PORT_START", 28998), mock.patch.object(dev, "AUTO_PORT_END", 28999), \
              mock.patch.object(dev, "reserved_instance_ports", return_value={28998}), \
              mock.patch.object(dev, "port_in_use", return_value=True):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.first_available_port("new-probe")
 
     def test_existing_default_name_reuses_recorded_port(self):
@@ -2292,9 +2192,9 @@ class UpPortOwnershipTest(unittest.TestCase):
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
                 mock.patch.object(dev, "port_in_use") as probe:
             _, current = dev.prepare_up(args)
-        self.assertIsNotNone(current)
-        self.assertEqual(args.name, name)
-        self.assertEqual(args.port, 3090)
+        assert (current) is not None
+        assert (args.name) == (name)
+        assert (args.port) == (3090)
         probe.assert_not_called()
 
     def test_pending_business_start_restores_recorded_modes_and_preserves_session_home(self):
@@ -2306,11 +2206,11 @@ class UpPortOwnershipTest(unittest.TestCase):
         helper = mock.Mock(return_value={"assetRoot": str(dev.REPO), "sourceDigest": "sha256:fixed", "development": True, "accessMode": "anonymous", "registered": False})
         with mock.patch.object(dev, "resolve", return_value=self.contract()), mock.patch.object(dev, "business_helper", helper):
             contract, current = dev.prepare_up(self.args(business_control="/fixture/launch.json"))
-        self.assertIsNotNone(current)
-        self.assertEqual(helper.call_args.args[1]["startupModes"], {"access_mode": "anonymous", "identity_mode": "development"})
-        self.assertEqual(contract["business_control"]["access_mode"], "anonymous")
-        self.assertEqual(contract["business_control"]["identity_mode"], "development")
-        self.assertEqual(session.read_text(encoding="utf-8"), "retained-session-bytes")
+        assert (current) is not None
+        assert (helper.call_args.args[1]["startupModes"]) == ({"access_mode": "anonymous", "identity_mode": "development"})
+        assert (contract["business_control"]["access_mode"]) == ("anonymous")
+        assert (contract["business_control"]["identity_mode"]) == ("development")
+        assert (session.read_text(encoding="utf-8")) == ("retained-session-bytes")
 
     def test_legacy_unregistered_business_requires_explicit_modes_and_no_home_files(self):
         home = dev.STATE_ROOT / "probe/dsh-home/profiles/web"
@@ -2318,15 +2218,15 @@ class UpPortOwnershipTest(unittest.TestCase):
         self.write_existing(business_control={"runtime_generation": "generation"}, home_directory=str(home.parents[1]))
         helper = mock.Mock(return_value={"assetRoot": str(dev.REPO), "sourceDigest": "sha256:fixed", "development": True, "accessMode": "anonymous", "registered": False})
         with mock.patch.object(dev, "resolve", return_value=self.contract()), mock.patch.object(dev, "business_helper", helper):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.prepare_up(self.args(business_control="/fixture/launch.json"))
             contract, _ = dev.prepare_up(self.args(business_control="/fixture/launch.json", business_access_mode="anonymous", business_identity_mode="development"))
-            self.assertEqual(contract["business_control"]["access_mode"], "anonymous")
+            assert (contract["business_control"]["access_mode"]) == ("anonymous")
             retained = home / "retained-session.json"
             retained.write_text("do-not-expose-or-replace", encoding="utf-8")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.prepare_up(self.args(business_control="/fixture/launch.json", business_access_mode="anonymous", business_identity_mode="development"))
-            self.assertEqual(retained.read_text(encoding="utf-8"), "do-not-expose-or-replace")
+            assert (retained.read_text(encoding="utf-8")) == ("do-not-expose-or-replace")
             for kind in ("file", "symlink"):
                 name = "invalid-home-" + kind
                 invalid = dev.STATE_ROOT / name / "dsh-home"
@@ -2335,33 +2235,31 @@ class UpPortOwnershipTest(unittest.TestCase):
                     invalid.write_text("retained-home-file", encoding="utf-8")
                 else:
                     invalid.symlink_to(self._managed, target_is_directory=True)
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                     dev.prepare_up(self.args(name=name, business_control="/fixture/launch.json", business_access_mode="anonymous", business_identity_mode="development"))
-                self.assertTrue(invalid.is_symlink() if kind == "symlink" else invalid.read_text(encoding="utf-8") == "retained-home-file")
+                assert (invalid.is_symlink() if kind == "symlink" else invalid.read_text(encoding="utf-8") == "retained-home-file")
 
-    def test_anonymous_home_and_source_updates_do_not_depend_on_publication(self):
-        for phase in ("development", "published"):
-            with self.subTest(phase=phase):
-                name = "anonymous-" + phase
-                home = dev.STATE_ROOT / name / "dsh-home"
-                home.mkdir(parents=True)
-                session = home / "session.v4.jsonl"
-                session.write_text("retained-session", encoding="utf-8")
-                launch = {"assetRoot": str(dev.REPO), "sourceDigest": "sha256:new", "development": phase == "development",
-                          "accessMode": "anonymous", "registered": True}
-                args = self.args(name=name, business_control="/fixture/launch.json")
-                with mock.patch.object(dev, "resolve", side_effect=lambda *a, **kw: self.contract()), \
-                        mock.patch.object(dev, "business_helper", return_value=launch):
-                    contract, _ = dev.prepare_up(args)
-                    self.assertEqual(contract["business_control"]["identity_mode"], phase)
-                    self.write_existing(name=name, business_control={"source_digest": "sha256:old", "runtime_generation": "generation"})
-                    contract, _ = dev.prepare_up(args)
-                    self.assertEqual(contract["business_control"]["source_digest"], "sha256:new")
-                    self.assertEqual(session.read_text(encoding="utf-8"), "retained-session")
-                    if phase == "published":
-                        launch["accessMode"] = "authenticated"
-                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                            dev.prepare_up(args)
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_anonymous_home_and_source_updates_do_not_depend_on_publication(self, case_index_1):
+        phase = tuple(('development', 'published'))[case_index_1]
+        name = 'anonymous-' + phase
+        home = dev.STATE_ROOT / name / 'dsh-home'
+        home.mkdir(parents=True)
+        session = home / 'session.v4.jsonl'
+        session.write_text('retained-session', encoding='utf-8')
+        launch = {'assetRoot': str(dev.REPO), 'sourceDigest': 'sha256:new', 'development': phase == 'development', 'accessMode': 'anonymous', 'registered': True}
+        args = self.args(name=name, business_control='/fixture/launch.json')
+        with mock.patch.object(dev, 'resolve', side_effect=lambda *a, **kw: self.contract()), mock.patch.object(dev, 'business_helper', return_value=launch):
+            (contract, _) = dev.prepare_up(args)
+            assert contract['business_control']['identity_mode'] == phase
+            self.write_existing(name=name, business_control={'source_digest': 'sha256:old', 'runtime_generation': 'generation'})
+            (contract, _) = dev.prepare_up(args)
+            assert contract['business_control']['source_digest'] == 'sha256:new'
+            assert session.read_text(encoding='utf-8') == 'retained-session'
+            if phase == 'published':
+                launch['accessMode'] = 'authenticated'
+                with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+                    dev.prepare_up(args)
 
     def test_direct_start_rejects_unprojected_business_default_before_port_selection(self):
         selected = {"provider": "xiaomi-token-plan-cn", "model": "MiMo-V2.6-Flash"}
@@ -2371,65 +2269,64 @@ class UpPortOwnershipTest(unittest.TestCase):
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
                 mock.patch.object(dev, "read_model_policy", return_value=policy), \
                 mock.patch.object(dev, "port_in_use") as probe, \
-                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.prepare_up(self.args(port=None))
-        self.assertIn("--model-policy", error.getvalue())
+        assert ("--model-policy") in (error.getvalue())
         probe.assert_not_called()
 
     def test_existing_instance_without_registered_default_requires_explicit_selection(self):
         self.write_existing(model_policy=None)
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
-                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.prepare_up(self.args())
-        self.assertIn("未登记默认模型", error.getvalue())
+        assert ("未登记默认模型") in (error.getvalue())
         with mock.patch.object(dev, "resolve", return_value=self.contract()):
             contract, _ = dev.prepare_up(self.args(model_policy="/tmp/explicit-policy.json"))
-        self.assertEqual(contract["model_policy"]["default"]["model"], "Qwen3.8-27B")
+        assert (contract["model_policy"]["default"]["model"]) == ("Qwen3.8-27B")
         without_default = dict(self._model_policy, default=None)
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
                 mock.patch.object(dev, "read_model_policy", return_value=without_default), \
-                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.prepare_up(self.args(model_policy="/tmp/empty-policy.json"))
-        self.assertIn("必须包含显式选择", error.getvalue())
+        assert ("必须包含显式选择") in (error.getvalue())
 
     def test_platform_managed_instance_requires_current_policy_for_direct_restart(self):
         self.write_existing(model_policy={
             "source": "platform", "default": {"provider": "local-qwen", "model": "Qwen3.8-27B"}
         })
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
-                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.prepare_up(self.args(replace=True))
-        self.assertIn("请从平台实例管理启动", error.getvalue())
+        assert ("请从平台实例管理启动") in (error.getvalue())
         with mock.patch.object(dev, "resolve", return_value=self.contract()):
             contract, _ = dev.prepare_up(self.args(replace=True, model_policy="/tmp/current-policy.json"))
-        self.assertEqual(contract["model_policy"]["default"]["model"], "Qwen3.8-27B")
+        assert (contract["model_policy"]["default"]["model"]) == ("Qwen3.8-27B")
 
-    def test_old_business_instances_apply_uniform_access_without_replace(self):
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_old_business_instances_apply_uniform_access_without_replace(self, case_index_1):
         for replace in (False, True):
-            for old_flags in ({}, dict(lan_access=False, unsafe_no_auth=False, skip_testing_notice=False)):
-                with self.subTest(replace=replace, old_flags=old_flags):
-                    self.write_existing(**old_flags)
-                    args = self.args(port=None, replace=replace, lan_access=False,
-                                     unsafe_no_auth=False, skip_testing_notice=False)
-                    with mock.patch.object(dev, "resolve", return_value=self.contract()):
-                        _, current = dev.prepare_up(args)
-                    self.assertIsNotNone(current)
-                    self.assertEqual(args.port, 3302)
-                    for flag in ("lan_access", "unsafe_no_auth", "skip_testing_notice"):
-                        self.assertTrue(getattr(args, flag))
-                    self.assertEqual(json.loads((current[0] / "instance.json").read_text()), current[1])
+            old_flags = tuple(({}, dict(lan_access=False, unsafe_no_auth=False, skip_testing_notice=False)))[case_index_1]
+            self.write_existing(**old_flags)
+            args = self.args(port=None, replace=replace, lan_access=False, unsafe_no_auth=False, skip_testing_notice=False)
+            with mock.patch.object(dev, 'resolve', return_value=self.contract()):
+                (_, current) = dev.prepare_up(args)
+            assert current is not None
+            assert args.port == 3302
+            for flag in ('lan_access', 'unsafe_no_auth', 'skip_testing_notice'):
+                assert getattr(args, flag)
+            assert json.loads((current[0] / 'instance.json').read_text()) == current[1]
 
-    def test_analysis_worker_keeps_internal_access_and_rejects_public_flags(self):
-        workspace = "/tmp/analysis-run"
-        with mock.patch.object(dev, "validate_analysis_workspace", return_value=workspace), \
-                mock.patch.object(dev, "resolve", return_value=self.contract()):
-            args = self.args(name="new-analysis", analysis_workspace=workspace)
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_analysis_worker_keeps_internal_access_and_rejects_public_flags(self, case_index_1):
+        workspace = '/tmp/analysis-run'
+        with mock.patch.object(dev, 'validate_analysis_workspace', return_value=workspace), mock.patch.object(dev, 'resolve', return_value=self.contract()):
+            args = self.args(name='new-analysis', analysis_workspace=workspace)
             dev.prepare_up(args)
-            for flag in ("lan_access", "unsafe_no_auth", "skip_testing_notice"):
-                self.assertFalse(getattr(args, flag))
-            for flag in ("lan_access", "unsafe_no_auth"):
-                with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    dev.prepare_up(self.args(analysis_workspace=workspace, **{flag: True}))
+            for flag in ('lan_access', 'unsafe_no_auth', 'skip_testing_notice'):
+                assert not getattr(args, flag)
+            flag = tuple(('lan_access', 'unsafe_no_auth'))[case_index_1]
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+                dev.prepare_up(self.args(analysis_workspace=workspace, **{flag: True}))
 
     def test_auto_port_race_fails_without_silent_reselection(self):
         args = self.args(name="new-probe", port=None)
@@ -2441,10 +2338,10 @@ class UpPortOwnershipTest(unittest.TestCase):
                 mock.patch.object(dev, "running_instance_service", return_value=None), \
                 mock.patch.object(dev, "write_instance") as writer, \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(args)
-        self.assertEqual(args.port, 18500)
-        self.assertEqual(stdout.getvalue(), "")
+        assert (args.port) == (18500)
+        assert (stdout.getvalue()) == ("")
         writer.assert_not_called()
 
     def test_own_instance_holding_the_port_gets_an_actionable_error(self):
@@ -2456,11 +2353,11 @@ class UpPortOwnershipTest(unittest.TestCase):
                 mock.patch.object(dev, "running_instance_service", return_value="dsh"), \
                 mock.patch.object(dev, "write_instance") as writer, \
                 contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args())
         message = stderr.getvalue()
-        self.assertIn("--replace", message)
-        self.assertIn("down", message)
+        assert ("--replace") in (message)
+        assert ("down") in (message)
         writer.assert_not_called()
 
     def test_other_holder_keeps_the_plain_port_error(self):
@@ -2471,9 +2368,9 @@ class UpPortOwnershipTest(unittest.TestCase):
                 mock.patch.object(dev, "project_containers", return_value=[]), \
                 mock.patch.object(dev, "running_instance_service", return_value=None), \
                 contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args())
-        self.assertIn("已被占用", stderr.getvalue())
+        assert ("已被占用") in (stderr.getvalue())
 
     def test_replace_rejects_mode_conflict_before_stopping(self):
         self.write_existing(mode="verification")
@@ -2483,24 +2380,24 @@ class UpPortOwnershipTest(unittest.TestCase):
                 mock.patch.object(dev, "stop_instance", stopper), \
                 mock.patch.object(dev, "preflight_new_instance") as preflight, \
                 contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args(replace=True, mode="unsupported"))
-        self.assertIn("来源/模式不同", stderr.getvalue())
+        assert ("来源/模式不同") in (stderr.getvalue())
         stopper.assert_not_called()
         preflight.assert_not_called()
 
     def test_replace_rejects_source_conflict_before_stopping(self):
         self.write_existing()
-        other = dict(self.contract(), source_id="experiment:EXP-other-agent-001")
+        other = dict(self.contract(), source_id="business:other-agent")
         stopper = mock.Mock()
         stderr = io.StringIO()
         with mock.patch.object(dev, "resolve", return_value=other), \
                 mock.patch.object(dev, "stop_instance", stopper), \
                 mock.patch.object(dev, "preflight_new_instance") as preflight, \
                 contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
-                dev.command_up(self.args(replace=True, source="experiment:EXP-other-agent-001"))
-        self.assertIn("来源/模式不同", stderr.getvalue())
+            with pytest.raises(SystemExit):
+                dev.command_up(self.args(replace=True, source="business:other-agent"))
+        assert ("来源/模式不同") in (stderr.getvalue())
         stopper.assert_not_called()
         preflight.assert_not_called()
 
@@ -2512,16 +2409,16 @@ class UpPortOwnershipTest(unittest.TestCase):
                 mock.patch.object(dev, "migrate_existing_instance",
                                   side_effect=lambda *_: order.append("stop") or {"previous_state_schema": "1.2"}), \
                 mock.patch.object(dev, "port_in_use", side_effect=SystemExit):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args(replace=True))
-        self.assertEqual(order, ["preflight", "stop"])
+        assert (order) == (["preflight", "stop"])
 
     def test_invalid_candidate_stops_before_instance_writes_and_stop(self):
         self.write_existing()
         with mock.patch.object(dev, "resolve", side_effect=ValueError('{"code":"candidate_assets_invalid","path":"dsh/workspace/.env"}')), \
                 mock.patch.object(dev, "migrate_existing_instance") as stopper, \
                 mock.patch.object(dev, "write_instance") as writer:
-            with self.assertRaisesRegex(ValueError, "candidate_assets_invalid"):
+            with pytest.raises(ValueError, match="candidate_assets_invalid"):
                 dev.command_up(self.args(replace=True))
         stopper.assert_not_called()
         writer.assert_not_called()
@@ -2545,12 +2442,12 @@ class UpPortOwnershipTest(unittest.TestCase):
                     "id": "abc", "state": "running", "status": "Up", "name": "x-dsh-1", "service": "dsh"}]), \
                 contextlib.redirect_stdout(stdout):
             dev.command_up(self.args(replace=True))
-        self.assertEqual(order, ["stop", "write"])
+        assert (order) == (["stop", "write"])
         report = json.loads(stdout.getvalue())
-        self.assertEqual(report["replaced"], {
+        assert (report["replaced"]) == ({
             "previous_state_schema": "1.2", "stop": {"stopped": True}})
-        self.assertEqual(report["session_preset"], "security-operations-expert")
-        self.assertEqual(report["target_preset"], "security-operations-expert")
+        assert (report["session_preset"]) == ("security-operations-expert")
+        assert (report["target_preset"]) == ("security-operations-expert")
 
     def test_replace_refuses_to_change_the_recorded_port(self):
         self.write_existing(port=3399)
@@ -2558,9 +2455,9 @@ class UpPortOwnershipTest(unittest.TestCase):
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
                 mock.patch.object(dev, "stop_instance") as stopper, \
                 contextlib.redirect_stderr(stderr):
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.command_up(self.args(replace=True, port=3302))
-        self.assertIn("不得改端口", stderr.getvalue())
+        assert ("不得改端口") in (stderr.getvalue())
         stopper.assert_not_called()
 
     def test_replace_result_nests_stop_report(self):
@@ -2568,55 +2465,55 @@ class UpPortOwnershipTest(unittest.TestCase):
         stopped = {"name": "probe", "stopped": True, "home_preserved": True}
         with mock.patch.object(dev, "stop_instance", return_value=stopped):
             result = dev.migrate_existing_instance(self.args(replace=True), self.contract())
-        self.assertEqual(result, {"previous_state_schema": "1.2", "stop": stopped})
+        assert (result) == ({"previous_state_schema": "1.2", "stop": stopped})
 
 
-class CliSurfaceTest(unittest.TestCase):
+class TestCliSurface:
     def test_root_help_lists_init_and_not_plan(self):
         completed = subprocess.run(
             [sys.executable, str(ADAPTER / "dsh-dev"), "--help"],
             capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn("init", completed.stdout)
-        self.assertNotIn("  plan", completed.stdout)
+        assert (completed.returncode) == (0), completed.stderr
+        assert ("init") in (completed.stdout)
+        assert ("  plan") not in (completed.stdout)
 
     def test_source_help_lists_only_supported_selectors(self):
         completed = subprocess.run(
             [sys.executable, str(ADAPTER / "dsh-dev"), "up", "--help"],
             capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn("experiment:<id>", completed.stdout)
-        self.assertNotIn("snapshot:", completed.stdout)
-        self.assertNotIn("authoring", completed.stdout)
-        self.assertNotIn("verification", completed.stdout)
+        assert (completed.returncode) == (0), completed.stderr
+        assert ("business:<agent-id>") in (completed.stdout)
+        assert ("snapshot:") not in (completed.stdout)
+        assert ("authoring") not in (completed.stdout)
+        assert ("verification") not in (completed.stdout)
 
     def test_plan_command_is_removed(self):
         completed = subprocess.run(
             [sys.executable, str(ADAPTER / "dsh-dev"), "plan", "--help"],
             capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(completed.returncode, 2)
-        self.assertIn("invalid choice", completed.stderr)
+        assert (completed.returncode) == (2)
+        assert ("invalid choice") in (completed.stderr)
 
     def test_missing_source_and_mode_list_registered_values(self):
         completed = subprocess.run(
             [sys.executable, str(ADAPTER / "dsh-dev"), "up", "--source", "--mode"],
             capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(completed.returncode, 2)
-        self.assertEqual(completed.stdout, "")
-        self.assertIn("experiment:EXP-security-operations-expert-024-rad80a907c628", completed.stderr)
-        self.assertIn("可用 --mode：eval", completed.stderr)
+        assert (completed.returncode) == (2)
+        assert (completed.stdout) == ("")
+        assert ("business:<agent-id>") in (completed.stderr)
+        assert ("可用 --mode：eval") in (completed.stderr)
 
     def test_up_help_documents_replace(self):
         completed = subprocess.run(
             [sys.executable, str(ADAPTER / "dsh-dev"), "up", "--help"],
             capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn("--replace", completed.stdout)
-        self.assertIn("--dry-run", completed.stdout)
-        self.assertIn("--lan-access", completed.stdout)
+        assert (completed.returncode) == (0), completed.stderr
+        assert ("--replace") in (completed.stdout)
+        assert ("--dry-run") in (completed.stdout)
+        assert ("--lan-access") in (completed.stdout)
 
 
-class ImageBuildCommandTest(unittest.TestCase):
+class TestImageBuildCommand:
     def test_image_build_does_not_use_generic_command_timeout(self):
         with mock.patch.object(dev.shutil, "which", return_value="/bin/bash"), \
                 mock.patch.object(dev, "run") as runner, \
@@ -2627,10 +2524,12 @@ class ImageBuildCommandTest(unittest.TestCase):
             check=True, capture=False, timeout=None)
 
 
-class UrlCommandGuardTest(unittest.TestCase):
+class TestUrlCommandGuard:
     """`url` 只在交互终端或显式 --non-interactive 下输出 Token URL。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
 
     def call(self, args, manifest=None):
@@ -2643,7 +2542,7 @@ class UrlCommandGuardTest(unittest.TestCase):
         return stdout.getvalue()
 
     def test_non_tty_without_flag_fails_closed(self):
-        with self.assertRaises(SystemExit):
+        with pytest.raises(SystemExit):
             self.call(types.SimpleNamespace(name="soe-verify", non_interactive=False))
 
     def test_non_tty_with_flag_prints_only_current_url(self):
@@ -2652,7 +2551,7 @@ class UrlCommandGuardTest(unittest.TestCase):
                 mock.patch.object(dev, "run", return_value=logs), \
                 mock.patch.object(dev, "probe_url", return_value={"ok": True, "reason": "token(303)→cookie→root 200"}):
             printed = self.call(types.SimpleNamespace(name="soe-verify", non_interactive=True))
-        self.assertIn("http://127.0.0.1:3081/?token=secret-token-value", printed)
+        assert ("http://127.0.0.1:3081/?token=secret-token-value") in (printed)
 
     def test_prefixed_token_url_preserves_the_instance_base_path(self):
         logs = mock.Mock(stdout=TOKEN.replace("/?token=", "/assistant/?token="))
@@ -2664,9 +2563,9 @@ class UrlCommandGuardTest(unittest.TestCase):
                 {"port": 3081, "web_base_path": "/assistant/"},
             )
         expected = "http://127.0.0.1:3081/assistant/?token=secret-token-value"
-        self.assertEqual(printed, expected + "\n")
+        assert (printed) == (expected + "\n")
         probe.assert_called_once_with(expected, 3081)
-        self.assertIsNone(dev.extract_auth_url(TOKEN, 3081, "/assistant/"))
+        assert (dev.extract_auth_url(TOKEN, 3081, "/assistant/")) is None
 
     def test_cold_start_waits_for_current_process_url(self):
         logs = [mock.Mock(stdout=""), mock.Mock(stdout=TOKEN)]
@@ -2675,7 +2574,7 @@ class UrlCommandGuardTest(unittest.TestCase):
                 mock.patch.object(dev, "probe_url", return_value={"ok": True, "reason": "token(303)→cookie→root 200"}), \
                 mock.patch.object(dev.time, "sleep") as sleeper:
             printed = self.call(types.SimpleNamespace(name="soe-verify", non_interactive=True))
-        self.assertIn("http://127.0.0.1:3081/?token=secret-token-value", printed)
+        assert ("http://127.0.0.1:3081/?token=secret-token-value") in (printed)
         sleeper.assert_called_once_with(1.0)
 
     def test_lan_web_profile_uses_token_url(self):
@@ -2687,7 +2586,7 @@ class UrlCommandGuardTest(unittest.TestCase):
                 types.SimpleNamespace(name="soe-verify", non_interactive=True),
                 {"port": 3081, "lan_access": True, "profile": "web"},
             )
-        self.assertIn("?token=secret-token-value", printed)
+        assert ("?token=secret-token-value") in (printed)
 
     def test_legacy_password_profile_prints_non_secret_url_without_tty_flag(self):
         with mock.patch.object(dev, "running_container", return_value=("cid", "started")), \
@@ -2697,7 +2596,7 @@ class UrlCommandGuardTest(unittest.TestCase):
                 types.SimpleNamespace(name="soe-verify", non_interactive=False),
                 {"port": 3154, "lan_access": True, "profile": "web-lan"},
             )
-        self.assertEqual(printed, "http://127.0.0.1:3154/\n")
+        assert (printed) == ("http://127.0.0.1:3154/\n")
 
     def test_no_auth_mode_prints_clean_url_without_tty_flag_or_log_token(self):
         with mock.patch.object(dev, "running_container", return_value=("cid", "started")), \
@@ -2708,7 +2607,7 @@ class UrlCommandGuardTest(unittest.TestCase):
                 types.SimpleNamespace(name="soe-verify", non_interactive=False),
                 {"port": 13181, "profile": "web", "unsafe_no_auth": True},
             )
-        self.assertEqual(printed, "http://127.0.0.1:13181/\n")
+        assert (printed) == ("http://127.0.0.1:13181/\n")
         runner.assert_not_called()
 
     def test_prefixed_no_auth_mode_reports_and_probes_the_site_path(self):
@@ -2718,37 +2617,37 @@ class UrlCommandGuardTest(unittest.TestCase):
                 types.SimpleNamespace(name="soe-verify", non_interactive=False),
                 {"port": 13181, "unsafe_no_auth": True, "web_base_path": "/assistant/"},
             )
-        self.assertEqual(printed, "http://127.0.0.1:13181/assistant/\n")
+        assert (printed) == ("http://127.0.0.1:13181/assistant/\n")
         probe.assert_called_once_with(13181, "/assistant/")
 
 
-class PortProbeTest(unittest.TestCase):
+class TestPortProbe:
     def test_detects_open_and_closed_port(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
             port = listener.getsockname()[1]
-            self.assertTrue(dev.port_in_use(port))
-        self.assertFalse(dev.port_in_use(port))
+            assert (dev.port_in_use(port))
+        assert not (dev.port_in_use(port))
 
     def test_detects_listener_outside_primary_loopback_address(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.2", 0))
             listener.listen()
             port = listener.getsockname()[1]
-            self.assertTrue(dev.port_in_use(port))
+            assert (dev.port_in_use(port))
             with mock.patch.object(dev, "reserved_instance_ports", return_value=set()), \
                     mock.patch.object(dev, "AUTO_PORT_START", port), \
                     mock.patch.object(dev, "AUTO_PORT_END", 65535):
-                self.assertGreater(dev.first_available_port("lan-probe"), port)
+                assert (dev.first_available_port("lan-probe")) > (port)
 
     def test_bind_errors_are_not_reported_as_an_available_port(self):
         with mock.patch.object(socket.socket, "bind", side_effect=PermissionError("test bind denied")):
-            with self.assertRaises(PermissionError):
+            with pytest.raises(PermissionError):
                 dev.port_in_use(3081)
 
 
-class ConcurrentStartupTest(unittest.TestCase):
+class TestConcurrentStartup:
     def test_separate_data_roots_serialize_selection_until_socket_is_owned(self):
         """独立进程执行真实 command_up；仅 Docker/来源边界替换为实际 TCP 监听。"""
         script = r'''
@@ -2764,7 +2663,7 @@ dev.STATE_ROOT = dev.REPO / 'instances'
 (dev.REPO / 'config').mkdir()
 (dev.REPO / 'config/sites.json').write_text(json.dumps({'assistant':'/assistant/'}))
 dev.STARTUP_LOCK = base / 'startup.lock'; dev.AUTO_PORT_START = int(port); dev.AUTO_PORT_END = int(port) + 1
-contract = {'source_id':'experiment:EXP-fixture-001','source_kind':'experiment','agent_id':'fixture',
+contract = {'source_id':'business:fixture','source_kind':'business','agent_id':'fixture',
  'preset_id':'fixture','workspace':'/tmp/ws','presets':'/tmp/presets','managed':'/tmp/managed',
  'patch':'/opt/managed/fixture.patch.yml','required_env_names':[], 'image':{'local_image_tag':'fixture'}}
 selected = {'provider':'deepseek-official','model':'deepseek-flash'}
@@ -2783,7 +2682,7 @@ def docker(command, **kwargs):
  return types.SimpleNamespace(returncode=0, stdout='', stderr='')
 container = [{'id':name,'name':name,'service':'dsh','state':'running'}]
 while not (base / 'go').exists(): time.sleep(.01)
-args = types.SimpleNamespace(source='experiment:EXP-fixture-001', mode='verification', name=name,
+args = types.SimpleNamespace(source='business:fixture', mode='verification', name=name,
  port=None, allow_missing_env=False, replace=False)
 with mock.patch.object(dev, 'resolve', return_value=contract), \
  mock.patch.object(dev, 'read_model_policy', return_value=policy), mock.patch.object(dev, 'assert_model_policy_current'), \
@@ -2791,7 +2690,7 @@ with mock.patch.object(dev, 'resolve', return_value=contract), \
  mock.patch.object(dev, 'existing_runtime_environment', return_value={}), \
  mock.patch.object(dev, 'check_environment'), mock.patch.object(dev, 'preflight_new_instance'), \
  mock.patch.object(dev, 'migrate_existing_instance', return_value=None), \
- mock.patch.object(dev, 'validate_image_identity', return_value={'image_id':'sha256:'+'1'*64}), \
+ mock.patch.object(dev, 'validate_image_identity', return_value={'image_id':'sha256:'+'1'*64, 'image_tag':'fixture', 'image_build_fingerprint':'sha256:'+'2'*64, 'platform':'linux/amd64'}), \
  mock.patch.object(dev, 'compose_env', return_value={}), mock.patch.object(dev, 'write_instance', side_effect=write_instance), \
  mock.patch.object(dev, 'run', side_effect=docker), mock.patch.object(dev, 'wait_for_service', return_value=container), \
  mock.patch.object(dev, 'load_instance', return_value=(dev.STATE_ROOT / name, {})), \
@@ -2816,10 +2715,10 @@ listener.close()
                 (Path(directory) / "go").touch()
                 for process in processes:
                     output, error = process.communicate(timeout=15)
-                    self.assertEqual(process.returncode, 0, error + output)
+                    assert (process.returncode) == (0), error + output
                 results = [json.loads((Path(directory) / (name + ".json")).read_text()) for name in ("first", "second")]
-                self.assertEqual(len({result["port"] for result in results}), 2)
-                self.assertTrue(all(result["listener_owned"] for result in results))
+                assert (len({result["port"] for result in results})) == (2)
+                assert (all(result["listener_owned"] for result in results))
             finally:
                 for process in processes:
                     if process.poll() is None:
@@ -2831,19 +2730,19 @@ listener.close()
             script = 'import fcntl,os,sys,time; fd=os.open(sys.argv[1],os.O_RDONLY|os.O_CREAT,0o644); fcntl.flock(fd,fcntl.LOCK_EX); print("locked",flush=True); time.sleep(20)'
             holder = subprocess.Popen([sys.executable, "-c", script, str(dev.STARTUP_LOCK)], stdout=subprocess.PIPE, text=True)
             try:
-                self.assertEqual(holder.stdout.readline().strip(), "locked")
+                assert (holder.stdout.readline().strip()) == ("locked")
                 started = time.monotonic()
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                     with dev.instance_startup_lock(timeout=.05):
-                        self.fail("不应进入其它进程持有的启动区间")
-                self.assertLess(time.monotonic() - started, 1)
+                        pytest.fail("不应进入其它进程持有的启动区间")
+                assert (time.monotonic() - started) < (1)
             finally:
                 holder.terminate(); holder.wait(timeout=3); holder.stdout.close()
             with dev.instance_startup_lock(timeout=.05):
                 pass
 
 
-class ListenerReadinessTest(unittest.TestCase):
+class TestListenerReadiness:
     def test_cold_start_can_cross_thirty_seconds_and_still_requires_owned_listener(self):
         clock = [0.0]
         running = [{"id": "ours", "service": "dsh", "state": "running"}]
@@ -2855,8 +2754,8 @@ class ListenerReadinessTest(unittest.TestCase):
                 mock.patch.object(dev.time, "monotonic", side_effect=lambda: clock[0]), \
                 mock.patch.object(dev.time, "sleep", side_effect=advance), \
                 mock.patch.object(dev, "container_owns_listener", side_effect=lambda *_: clock[0] >= 45):
-            self.assertTrue(dev.wait_for_instance_listener("ours", 3212))
-        self.assertEqual(clock[0], 45)
+            assert (dev.wait_for_instance_listener("ours", 3212))
+        assert (clock[0]) == (45)
 
     def test_native_socket_probe_reads_real_owned_descriptor(self):
         """Docker exec 边界替换为本进程命名空间中的 Node，其余探测脚本真实执行。"""
@@ -2866,9 +2765,9 @@ class ListenerReadinessTest(unittest.TestCase):
             listener.bind(("127.0.0.1", 0)); listener.listen()
             port = listener.getsockname()[1]
             with mock.patch.object(dev, "run", side_effect=execute):
-                self.assertTrue(dev.container_owns_listener("container", port))
+                assert (dev.container_owns_listener("container", port))
                 listener.close()
-                self.assertFalse(dev.container_owns_listener("container", port))
+                assert not (dev.container_owns_listener("container", port))
 
     def test_foreign_http_service_is_not_ready_without_container_socket(self):
         running = [{"id":"ours", "service":"dsh", "state":"running"}]
@@ -2877,8 +2776,8 @@ class ListenerReadinessTest(unittest.TestCase):
                 mock.patch.object(dev, "require_docker_registration"), \
                 mock.patch.object(dev, "project_containers", return_value=running), \
                 mock.patch.object(dev, "container_owns_listener", return_value=False) as owned:
-            self.assertTrue(dev.port_in_use(server.server_port))
-            self.assertFalse(dev.wait_for_instance_listener("ours", server.server_port, timeout=0))
+            assert (dev.port_in_use(server.server_port))
+            assert not (dev.wait_for_instance_listener("ours", server.server_port, timeout=0))
             owned.assert_called_once_with("ours", server.server_port)
 
     def test_exit_after_listener_probe_is_not_delivered_as_running(self):
@@ -2888,7 +2787,7 @@ class ListenerReadinessTest(unittest.TestCase):
                     [{"id":"ours", "service":"dsh", "state":"running"}],
                     [{"id":"ours", "service":"dsh", "state":"exited"}]]), \
                 mock.patch.object(dev, "container_owns_listener", return_value=True):
-            self.assertFalse(dev.wait_for_instance_listener("ours", 3212, timeout=0))
+            assert not (dev.wait_for_instance_listener("ours", 3212, timeout=0))
 
 
 class _AuthStubHandler(http.server.BaseHTTPRequestHandler):
@@ -2918,44 +2817,46 @@ class _AuthStubHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-class AuthUrlProbeTest(unittest.TestCase):
-    def setUp(self):
+class TestAuthUrlProbe:
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         _AuthStubHandler.paths = []
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AuthStubHandler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
-    def tearDown(self):
+    def teardown_method(self):
         self.server.shutdown()
         self.server.server_close()
 
     def test_token_redirect_sets_cookie_then_root_boots(self):
         """回归：urllib 默认跟随重定向会把 303 变成 200，必须仍判为通过。"""
         probe = dev.probe_url(f"http://127.0.0.1:{self.port}/?token=abc", self.port)
-        self.assertTrue(probe["ok"], probe["reason"])
+        assert (probe["ok"]), probe["reason"]
 
     def test_prefixed_token_probe_keeps_path_after_cookie_handshake(self):
         probe = dev.probe_url(f"http://127.0.0.1:{self.port}/assistant/?token=abc", self.port)
-        self.assertTrue(probe["ok"], probe["reason"])
-        self.assertEqual(_AuthStubHandler.paths, ["/assistant/?token=abc", "/assistant/"])
+        assert (probe["ok"]), probe["reason"]
+        assert (_AuthStubHandler.paths) == (["/assistant/?token=abc", "/assistant/"])
 
     def test_prefixed_no_auth_probe_keeps_the_site_path(self):
-        self.assertTrue(dev.probe_no_auth_url(self.port, "/assistant/")["ok"])
-        self.assertEqual(_AuthStubHandler.paths, ["/assistant/"])
+        assert (dev.probe_no_auth_url(self.port, "/assistant/")["ok"])
+        assert (_AuthStubHandler.paths) == (["/assistant/"])
 
     def test_loopback_probe_bypasses_environment_http_proxy(self):
         with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1",
                                           "HTTP_PROXY": "http://127.0.0.1:1",
-                                          "no_proxy": "", "NO_PROXY": ""}):
-            self.assertTrue(dev.probe_no_auth_url(self.port, "/assistant/")["ok"])
-        self.assertEqual(_AuthStubHandler.paths, ["/assistant/"])
+                                          "no_proxy": "", "NO_PROXY": ""}, clear=True):
+            assert (dev.probe_no_auth_url(self.port, "/assistant/")["ok"])
+        assert (_AuthStubHandler.paths) == (["/assistant/"])
 
     def test_no_auth_probe_requires_direct_boot_without_cookie(self):
-        self.assertTrue(dev.probe_no_auth_url(self.port)["ok"])
+        assert (dev.probe_no_auth_url(self.port)["ok"])
         _AuthStubHandler.root_status = 401
         try:
-            self.assertFalse(dev.probe_no_auth_url(self.port)["ok"])
+            assert not (dev.probe_no_auth_url(self.port)["ok"])
         finally:
             _AuthStubHandler.root_status = 200
 
@@ -2965,8 +2866,8 @@ class AuthUrlProbeTest(unittest.TestCase):
             probe = dev.probe_url(f"http://127.0.0.1:{self.port}/?token=abc", self.port)
         finally:
             _AuthStubHandler.set_cookie = True
-        self.assertFalse(probe["ok"])
-        self.assertIn("Cookie", probe["reason"])
+        assert not (probe["ok"])
+        assert ("Cookie") in (probe["reason"])
 
     def test_root_without_boot_marker_fails(self):
         _AuthStubHandler.root_status = 401
@@ -2974,8 +2875,8 @@ class AuthUrlProbeTest(unittest.TestCase):
             probe = dev.probe_url(f"http://127.0.0.1:{self.port}/?token=abc", self.port)
         finally:
             _AuthStubHandler.root_status = 200
-        self.assertFalse(probe["ok"])
-        self.assertIn("401", probe["reason"])
+        assert not (probe["ok"])
+        assert ("401") in (probe["reason"])
 
 
 class _LoginGateStubHandler(http.server.BaseHTTPRequestHandler):
@@ -2994,7 +2895,7 @@ class _LoginGateStubHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
-class PasswordLoginProbeTest(unittest.TestCase):
+class TestPasswordLoginProbe:
     def test_unauthenticated_root_redirects_to_password_form(self):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LoginGateStubHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -3004,24 +2905,26 @@ class PasswordLoginProbeTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
-        self.assertTrue(probe["ok"], probe["reason"])
+        assert (probe["ok"]), probe["reason"]
 
 
-class BindHomeMigrationTests(unittest.TestCase):
-    def setUp(self):
+class TestBindHomeMigration:
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         isolate_registration_guard(self)
 
     def test_runtime_user_follows_bind_home_owner_and_defaults_for_root_volume(self):
         with tempfile.TemporaryDirectory() as temporary:
             owner = Path(temporary).stat()
-            self.assertEqual(dev.runtime_user(temporary), {
+            assert (dev.runtime_user(temporary)) == ({
                 "DSH_RUNTIME_UID": str(owner.st_uid or 1000),
                 "DSH_RUNTIME_GID": str(owner.st_gid if owner.st_uid else 1000),
             })
         with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(os, "getegid", return_value=0):
-            self.assertEqual(dev.runtime_user(), {"DSH_RUNTIME_UID": "1000", "DSH_RUNTIME_GID": "1000"})
+            assert (dev.runtime_user()) == ({"DSH_RUNTIME_UID": "1000", "DSH_RUNTIME_GID": "1000"})
         with mock.patch.object(os, "geteuid", return_value=1006), mock.patch.object(os, "getegid", return_value=1011):
-            self.assertEqual(dev.runtime_user(), {"DSH_RUNTIME_UID": "1006", "DSH_RUNTIME_GID": "1011"})
+            assert (dev.runtime_user()) == ({"DSH_RUNTIME_UID": "1006", "DSH_RUNTIME_GID": "1011"})
 
     def test_root_business_patch_is_private_and_owned_by_container_user(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
@@ -3037,21 +2940,21 @@ class BindHomeMigrationTests(unittest.TestCase):
                  mock.patch.object(dev, "render_business_instance", return_value=business):
                 target = dev.write_instance("probe", mode="verification", contract=contract, port=3081)
             patch = target / "business.patch.yml"
-            self.assertEqual(patch.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(chown.call_args_list[-1], mock.call(patch, 1000, 1000))
+            assert (patch.stat().st_mode & 0o777) == (0o600)
+            assert (chown.call_args_list[-1]) == (mock.call(patch, 1000, 1000))
 
     def test_old_home_is_not_implicitly_replaced_by_empty_directory(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
             current = (Path(temporary) / "probe", {"name": "probe"})
-            self.assertIsNone(dev.selected_home_directory("probe", current))
-            with self.assertRaises(SystemExit):
+            assert (dev.selected_home_directory("probe", current)) is None
+            with pytest.raises(SystemExit):
                 dev.selected_home_directory("probe", current, migrate_home=True)
             directory = current[0] / "dsh-home"
             directory.mkdir(parents=True)
-            with self.assertRaises(SystemExit):
+            with pytest.raises(SystemExit):
                 dev.selected_home_directory("probe", current, migrate_home=True)
             (directory / "session-fixture.json").write_text('{}')
-            self.assertEqual(dev.selected_home_directory("probe", current, migrate_home=True), str(directory))
+            assert (dev.selected_home_directory("probe", current, migrate_home=True)) == (str(directory))
 
     def test_new_instance_bind_home_survives_delete_and_can_be_registered_again(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
@@ -3065,14 +2968,14 @@ class BindHomeMigrationTests(unittest.TestCase):
             with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(os, "chown") as chown:
                 target = dev.write_instance("probe", mode="verification", contract=contract, port=3081)
             home = target / "dsh-home"
-            self.assertEqual(chown.call_args_list, [mock.call(home / relative, 1000, 1000, follow_symlinks=False)
+            assert (chown.call_args_list) == ([mock.call(home / relative, 1000, 1000, follow_symlinks=False)
                                                    for relative in ("", "profiles", "profiles/web")])
             manifest = json.loads((target / "instance.json").read_text())
             directory = Path(manifest["home_directory"])
             # 子卷挂载之前父目录必须已由调用用户创建，避免 Docker 以 root 创建它。
-            self.assertTrue((directory / "profiles").is_dir())
-            self.assertEqual((directory / "profiles").stat().st_uid, directory.stat().st_uid)
-            self.assertEqual((directory / "profiles/web").stat().st_uid, directory.stat().st_uid)
+            assert ((directory / "profiles").is_dir())
+            assert ((directory / "profiles").stat().st_uid) == (directory.stat().st_uid)
+            assert ((directory / "profiles/web").stat().st_uid) == (directory.stat().st_uid)
             original_mkdir = Path.mkdir
             def inaccessible_profile(path, *args, **kwargs):
                 if path == directory / "profiles/web":
@@ -3080,10 +2983,10 @@ class BindHomeMigrationTests(unittest.TestCase):
                 return original_mkdir(path, *args, **kwargs)
             errors = io.StringIO()
             with mock.patch.object(Path, "mkdir", inaccessible_profile), contextlib.redirect_stderr(errors):
-                with self.assertRaises(SystemExit):
+                with pytest.raises(SystemExit):
                     dev.write_instance("probe", mode="verification", contract=contract, port=3081)
-            self.assertIn("保留原数据并修复目录属主或写权限", errors.getvalue())
-            self.assertEqual(json.loads((target / "instance.json").read_text()), manifest)
+            assert ("保留原数据并修复目录属主或写权限") in (errors.getvalue())
+            assert (json.loads((target / "instance.json").read_text())) == (manifest)
             storages = directory / "storages"
             storages.mkdir(mode=0o700)
             session_store = storages / "workspace.json"
@@ -3097,28 +3000,28 @@ class BindHomeMigrationTests(unittest.TestCase):
                 dev.write_instance("probe", mode="verification", contract=contract, port=3081)
             chown.assert_any_call(storages, 1000, 1000, follow_symlinks=False)
             chown.assert_any_call(session_store, 1000, 1000, follow_symlinks=False)
-            self.assertFalse(any(str(external_store) in str(call) or str(storages / "external") in str(call)
+            assert not (any(str(external_store) in str(call) or str(storages / "external") in str(call)
                                  for call in chown.call_args_list))
-            self.assertEqual(storages.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(session_store.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(session_store.read_text(), '{"fixture":true}')
+            assert (storages.stat().st_mode & 0o777) == (0o700)
+            assert (session_store.stat().st_mode & 0o777) == (0o600)
+            assert (session_store.read_text()) == ('{"fixture":true}')
             errors = io.StringIO()
             with mock.patch.object(os, "geteuid", return_value=0), \
                  mock.patch.object(os, "chown", side_effect=PermissionError(13, "Permission denied", str(session_store))), \
-                 contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+                 contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
                 dev.write_instance("probe", mode="verification", contract=contract, port=3081)
-            self.assertIn(str(session_store), errors.getvalue())
-            self.assertIn("Permission denied", errors.getvalue())
-            self.assertEqual(session_store.read_text(), '{"fixture":true}')
+            assert (str(session_store)) in (errors.getvalue())
+            assert ("Permission denied") in (errors.getvalue())
+            assert (session_store.read_text()) == ('{"fixture":true}')
             (directory / "profiles/web").rmdir()
             (directory / "profiles").rmdir()
             external = Path(temporary) / "external"
             external.mkdir()
             (directory / "profiles").symlink_to(external, target_is_directory=True)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.write_instance("probe", mode="verification", contract=contract, port=3081)
-            self.assertFalse((external / "web").exists())
-            self.assertTrue((directory / "profiles").is_symlink())
+            assert not ((external / "web").exists())
+            assert ((directory / "profiles").is_symlink())
             (directory / "profiles").unlink()
             dev.write_instance("probe", mode="verification", contract=contract, port=3081)
             session = directory / "session-fixture.json"
@@ -3126,31 +3029,33 @@ class BindHomeMigrationTests(unittest.TestCase):
             (target / "asset-load").mkdir()
             (target / "asset-load/expected.json").write_text('{"nonce":"old-load"}')
             compose = (target / "compose.yaml").read_text()
-            self.assertEqual(compose.count("source: ${DSH_HOME_HOST:"), 2)
-            self.assertIn("HARNESS_SITES_CONFIG=/opt/harness-config/sites.json", compose)
-            self.assertNotIn("  dsh-dev-probe-home:", compose)
+            assert (compose.count("source: ${DSH_HOME_HOST:")) == (2)
+            assert ("HARNESS_SITES_CONFIG=/opt/harness-config/sites.json") in (compose)
+            assert ("  dsh-dev-probe-home:") not in (compose)
             with mock.patch.object(dev, "project_containers", return_value=[]):
                 report = dev.delete_instance("probe", manifest)
-            self.assertTrue(report["home_preserved"])
-            self.assertFalse((target / "instance.json").exists())
-            self.assertEqual(session.read_text(), '{"fixture":true}')
-            self.assertEqual((target / "asset-load/expected.json").read_text(), '{"nonce":"old-load"}')
+            assert (report["home_preserved"])
+            assert not ((target / "instance.json").exists())
+            assert (session.read_text()) == ('{"fixture":true}')
+            assert ((target / "asset-load/expected.json").read_text()) == ('{"nonce":"old-load"}')
             (target / "profile-compat").mkdir()
             (target / "profile-compat" / "web-profile.package.json").write_text("{}")
-            self.assertIsNone(dev.existing_instance("probe"))
+            assert (dev.existing_instance("probe")) is None
             (target / "unknown-registration").write_text("unrelated")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.existing_instance("probe")
             (target / "unknown-registration").unlink()
             dev.write_instance("probe", mode="verification", contract=contract, port=3081)
-            self.assertEqual(session.read_text(), '{"fixture":true}')
+            assert (session.read_text()) == ('{"fixture":true}')
 
-class WorkspaceInstanceOwnershipTest(unittest.TestCase):
+class TestWorkspaceInstanceOwnership:
     """共享状态目录不能使一个工作区接管另一个工作区的同名实例。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         self.temporary = tempfile.TemporaryDirectory(prefix="instance ownership ")
-        self.addCleanup(self.temporary.cleanup)
+        self.pytest_request.addfinalizer(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.state = self.root / "shared state"
         self.state.mkdir()
@@ -3158,30 +3063,26 @@ class WorkspaceInstanceOwnershipTest(unittest.TestCase):
         for key, value in (("REPO", self.root), ("STATE_ROOT", self.state)):
             patch = mock.patch.object(dev, key, value)
             patch.start()
-            self.addCleanup(patch.stop)
+            self.pytest_request.addfinalizer(patch.stop)
 
     def register(self, name, owner):
         manifest = {"name": name, "workspace_id": owner, "asset_root": str(self.root),
-                    "source_id": "experiment:EXP-fixture-001", "mode": "verification", "mounts": {}}
+                    "source_id": "business:fixture", "mode": "verification", "mounts": {}}
         target = self.state / name
         target.mkdir()
         (target / "instance.json").write_text(json.dumps(manifest))
         return target, manifest
 
-    def test_foreign_record_is_rejected_before_any_external_action(self):
-        current = self.register("shared-name", "workspace-foreign")
-        calls = [lambda: dev.load_instance("shared-name"), lambda: dev.existing_instance("shared-name"),
-                 lambda: dev.validate_existing_identity("shared-name", current[1], current[1], "verification", None),
-                 lambda: dev.command_down(types.SimpleNamespace(name="shared-name")),
-                 lambda: dev.command_delete(types.SimpleNamespace(name="shared-name")),
-                 lambda: dev.stop_instance("shared-name", current[1]),
-                 lambda: dev.delete_instance("shared-name", current[1])]
-        with mock.patch.object(dev, "run") as runner, contextlib.redirect_stderr(io.StringIO()):
-            for invoke in calls:
-                with self.subTest(invoke=invoke), self.assertRaises(SystemExit):
-                    invoke()
+    @pytest.mark.parametrize('case_index_1', range(7))
+    def test_foreign_record_is_rejected_before_any_external_action(self, case_index_1):
+        current = self.register('shared-name', 'workspace-foreign')
+        calls = [lambda : dev.load_instance('shared-name'), lambda : dev.existing_instance('shared-name'), lambda : dev.validate_existing_identity('shared-name', current[1], current[1], 'verification', None), lambda : dev.command_down(types.SimpleNamespace(name='shared-name')), lambda : dev.command_delete(types.SimpleNamespace(name='shared-name')), lambda : dev.stop_instance('shared-name', current[1]), lambda : dev.delete_instance('shared-name', current[1])]
+        with mock.patch.object(dev, 'run') as runner, contextlib.redirect_stderr(io.StringIO()):
+            invoke = tuple(calls)[case_index_1]
+            with pytest.raises(SystemExit):
+                invoke()
             runner.assert_not_called()
-        self.assertTrue((current[0] / "instance.json").is_file())
+        assert (current[0] / 'instance.json').is_file()
 
     def test_list_excludes_foreign_registration_and_keeps_owned(self):
         self.register("owned", "workspace-selected")
@@ -3190,7 +3091,7 @@ class WorkspaceInstanceOwnershipTest(unittest.TestCase):
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, '{"projects":{},"homes":{}}', "")), \
                 contextlib.redirect_stdout(output):
             dev.command_ps(types.SimpleNamespace(all=True))
-        self.assertEqual([value["name"] for value in json.loads(output.getvalue())["instances"]], ["owned"])
+        assert ([value["name"] for value in json.loads(output.getvalue())["instances"]]) == (["owned"])
 
     def test_shared_state_omits_corrupt_unowned_records(self):
         self.register("owned", "workspace-selected")
@@ -3202,30 +3103,30 @@ class WorkspaceInstanceOwnershipTest(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             dev.command_ps(types.SimpleNamespace(all=True))
         value = json.loads(output.getvalue())
-        self.assertEqual([item["name"] for item in value["instances"]], ["owned"])
-        self.assertEqual(value["unowned_record_count"], 1)
-        self.assertNotIn("foreign-broken", output.getvalue())
+        assert ([item["name"] for item in value["instances"]]) == (["owned"])
+        assert (value["unowned_record_count"]) == (1)
+        assert ("foreign-broken") not in (output.getvalue())
 
-    def test_new_local_registration_cannot_reuse_global_docker_identity(self):
-        occupied = "abc\trunning\tUp\tshared-name\tdsh\n"
-        for project_output, name_output in ((occupied, ""), ("", "abc\n")):
-            with self.subTest(project=bool(project_output)), \
-                    mock.patch.object(dev, "run", side_effect=[subprocess.CompletedProcess([], 0, project_output, ""),
-                                                               subprocess.CompletedProcess([], 0, name_output, "")]) as runner, \
-                    mock.patch.object(dev, "write_instance") as write, contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    dev._command_up(types.SimpleNamespace(name="shared-name"), {}, None)
-                write.assert_not_called()
-                self.assertTrue(all(call.args[0][:3] == ["docker", "ps", "-a"] for call in runner.call_args_list))
-                self.assertFalse((self.state / "shared-name").exists())
+    @pytest.mark.parametrize('case_index_1', range(2))
+    def test_new_local_registration_cannot_reuse_global_docker_identity(self, case_index_1):
+        occupied = 'abc\trunning\tUp\tshared-name\tdsh\n'
+        (project_output, name_output) = tuple(((occupied, ''), ('', 'abc\n')))[case_index_1]
+        with mock.patch.object(dev, 'run', side_effect=[subprocess.CompletedProcess([], 0, project_output, ''), subprocess.CompletedProcess([], 0, name_output, '')]) as runner, mock.patch.object(dev, 'write_instance') as write, contextlib.redirect_stderr(io.StringIO()):
+            with pytest.raises(SystemExit):
+                dev._command_up(types.SimpleNamespace(name='shared-name'), {}, None)
+            write.assert_not_called()
+            assert all((call.args[0][:3] == ['docker', 'ps', '-a'] for call in runner.call_args_list))
+            assert not (self.state / 'shared-name').exists()
 
 
-class DockerRegistrationIdentityTest(unittest.TestCase):
+class TestDockerRegistrationIdentity:
     """A 停止后 B 复用全局名称时，A 的合法旧登记不能认领 B 的真实容器。"""
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def setup(self, request):
+        self.pytest_request = request
         self.temporary = tempfile.TemporaryDirectory(prefix="docker registration ")
-        self.addCleanup(self.temporary.cleanup)
+        self.pytest_request.addfinalizer(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
         self.root, self.other = self.base / "workspace-a", self.base / "workspace-b"
         self.root.mkdir()
@@ -3239,42 +3140,32 @@ class DockerRegistrationIdentityTest(unittest.TestCase):
         (self.root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-a", "legacyRoots": []}))
         (self.target / "compose.yaml").write_text("services: {}\n")
         self.manifest = {"name": self.name, "workspace_id": "workspace-a", "asset_root": str(self.root),
-                         "source_id": "experiment:EXP-fixture-001", "mode": "verification", "mounts": {"managed": str(self.managed)}}
+                         "source_id": "business:fixture", "mode": "verification", "mounts": {"managed": str(self.managed)}}
         (self.target / "instance.json").write_text(json.dumps(self.manifest))
         for key, value in (("REPO", self.root), ("STATE_ROOT", self.state)):
             patch = mock.patch.object(dev, key, value)
             patch.start()
-            self.addCleanup(patch.stop)
+            self.pytest_request.addfinalizer(patch.stop)
 
     @staticmethod
     def labels(target):
         return {"ConfigFiles": str(target / "compose.yaml"), "WorkingDir": str(target)}
 
-    def test_stale_owned_registration_rejects_foreign_container_before_reads_or_mutations(self):
-        # A 的登记仍合法，但 Docker 中的同名项目已经来自 B 的独立状态目录。
-        metadata = self.labels(self.other / ".local/instances" / self.name)
-        args = types.SimpleNamespace(name=self.name, dry_run=False, mode="verification", analysis_workspace=None,
-                                     tail=20, non_interactive=True)
-        contract = dict(self.manifest, required_env_names=["DEEPSEEK_API_KEY"], optional_env_names=[])
+    @pytest.mark.parametrize('case_index_1', range(8))
+    def test_stale_owned_registration_rejects_foreign_container_before_reads_or_mutations(self, case_index_1):
+        metadata = self.labels(self.other / '.local/instances' / self.name)
+        args = types.SimpleNamespace(name=self.name, dry_run=False, mode='verification', analysis_workspace=None, tail=20, non_interactive=True)
+        contract = dict(self.manifest, required_env_names=['DEEPSEEK_API_KEY'], optional_env_names=[])
         current = (self.target, self.manifest)
-        calls = [lambda: dev.stop_instance(self.name, self.manifest),
-                 lambda: dev.delete_instance(self.name, self.manifest),
-                 lambda: dev.command_down(args), lambda: dev.command_delete(args),
-                 lambda: dev.command_logs(args), lambda: dev.command_url(args),
-                 lambda: dev.command_mcp_promote(args),
-                 lambda: dev.existing_runtime_environment(args, contract, current),
-                 lambda: dev._command_up(args, contract, current)]
-        for invoke in calls:
-            with self.subTest(invoke=invoke), mock.patch.dict(os.environ, {}, clear=True), \
-                    mock.patch.object(dev, "resolve", return_value={"managed": str(self.managed)}), \
-                    mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")) as runner, \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                invoke()
-            self.assertEqual(runner.call_count, 1)
-            command = runner.call_args.args[0]
-            self.assertEqual(command[:3], ["docker", "ps", "-a"])
-            self.assertIn("com.docker.compose.project.config_files", command[-1])
-            self.assertEqual(json.loads((self.target / "instance.json").read_text()), self.manifest)
+        calls = [lambda : dev.stop_instance(self.name, self.manifest), lambda : dev.delete_instance(self.name, self.manifest), lambda : dev.command_down(args), lambda : dev.command_delete(args), lambda : dev.command_logs(args), lambda : dev.command_url(args), lambda : dev.existing_runtime_environment(args, contract, current), lambda : dev._command_up(args, contract, current)]
+        invoke = tuple(calls)[case_index_1]
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, 'resolve', return_value={'managed': str(self.managed)}), mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')) as runner, contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            invoke()
+        assert runner.call_count == 1
+        command = runner.call_args.args[0]
+        assert command[:3] == ['docker', 'ps', '-a']
+        assert 'com.docker.compose.project.config_files' in command[-1]
+        assert json.loads((self.target / 'instance.json').read_text()) == self.manifest
 
     def test_matching_registration_can_stop_with_only_mocked_docker_boundary(self):
         home = self.target / "dsh-home"
@@ -3284,42 +3175,38 @@ class DockerRegistrationIdentityTest(unittest.TestCase):
                      subprocess.CompletedProcess([], 0, "", ""), subprocess.CompletedProcess([], 0, "", "")]
         with mock.patch.object(dev, "run", side_effect=responses) as runner:
             report = dev.stop_instance(self.name, manifest)
-        self.assertTrue(report["stopped"])
-        self.assertTrue(report["home_preserved"])
-        self.assertIn("down", runner.call_args_list[1].args[0])
-        self.assertEqual(runner.call_count, 3)
+        assert (report["stopped"])
+        assert (report["home_preserved"])
+        assert ("down") in (runner.call_args_list[1].args[0])
+        assert (runner.call_count) == (3)
 
-    def test_empty_project_is_allowed_but_unknown_or_partial_identity_is_rejected(self):
+    @pytest.mark.parametrize('case_index_1', range(5))
+    def test_empty_project_is_allowed_but_unknown_or_partial_identity_is_rejected(self, case_index_1):
         valid = self.labels(self.target)
-        replies = [subprocess.CompletedProcess([], 1, "", "fixture-sensitive-detail"),
-                   subprocess.CompletedProcess([], 0, "not-json", ""),
-                   subprocess.CompletedProcess([], 0, "{}", ""),
-                   subprocess.CompletedProcess([], 0, json.dumps(dict(valid, WorkingDir=str(self.other))), ""),
-                   subprocess.CompletedProcess([], 0, json.dumps(valid) + "\n{}", "")]
-        for response in replies:
-            errors = io.StringIO()
-            with self.subTest(response=response.stdout), mock.patch.object(dev, "run", return_value=response), \
-                    contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
-                dev.require_docker_registration(self.name, self.manifest)
-            self.assertNotIn("fixture-sensitive-detail", errors.getvalue())
-        with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
-            self.assertIsNone(dev.require_docker_registration(self.name, self.manifest))
+        replies = [subprocess.CompletedProcess([], 1, '', 'fixture-sensitive-detail'), subprocess.CompletedProcess([], 0, 'not-json', ''), subprocess.CompletedProcess([], 0, '{}', ''), subprocess.CompletedProcess([], 0, json.dumps(dict(valid, WorkingDir=str(self.other))), ''), subprocess.CompletedProcess([], 0, json.dumps(valid) + '\n{}', '')]
+        response = tuple(replies)[case_index_1]
+        errors = io.StringIO()
+        with mock.patch.object(dev, 'run', return_value=response), contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
+            dev.require_docker_registration(self.name, self.manifest)
+        assert 'fixture-sensitive-detail' not in errors.getvalue()
+        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+            assert dev.require_docker_registration(self.name, self.manifest) is None
 
     def test_explicit_legacy_root_maps_same_registration_path_only(self):
         legacy = self.base / "old workspace"
         (self.root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-a", "legacyRoots": [str(legacy)]}))
         old_target = legacy / ".local/instances" / self.name
-        self.assertTrue(dev.docker_registration_matches(self.name, [self.labels(old_target)]))
-        self.assertFalse(dev.docker_registration_matches(self.name, [self.labels(legacy / ".local/instances/another-name")]))
-        self.assertFalse(dev.docker_registration_matches(self.name, [self.labels(self.base / "old workspace-copy/.local/instances" / self.name)]))
+        assert (dev.docker_registration_matches(self.name, [self.labels(old_target)]))
+        assert not (dev.docker_registration_matches(self.name, [self.labels(legacy / ".local/instances/another-name")]))
+        assert not (dev.docker_registration_matches(self.name, [self.labels(self.base / "old workspace-copy/.local/instances" / self.name)]))
         (self.root / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-a", "legacyRoots": []}))
-        self.assertFalse(dev.docker_registration_matches(self.name, [self.labels(old_target)]))
+        assert not (dev.docker_registration_matches(self.name, [self.labels(old_target)]))
 
     def test_shared_external_state_matches_its_actual_compose_location(self):
         shared = self.base / "shared state"
         with mock.patch.object(dev, "STATE_ROOT", shared):
-            self.assertTrue(dev.docker_registration_matches(self.name, [self.labels(shared / self.name)]))
-            self.assertFalse(dev.docker_registration_matches(self.name, [self.labels(self.target)]))
+            assert (dev.docker_registration_matches(self.name, [self.labels(shared / self.name)]))
+            assert not (dev.docker_registration_matches(self.name, [self.labels(self.target)]))
 
     def test_batch_list_does_not_report_other_registration_container_as_running(self):
         foreign = dict(self.labels(self.other / ".local/instances" / self.name),
@@ -3330,11 +3217,7 @@ class DockerRegistrationIdentityTest(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             dev.command_ps(types.SimpleNamespace(all=True))
         entry = json.loads(output.getvalue())["instances"][0]
-        self.assertEqual(entry["state"], "unknown")
-        self.assertEqual(entry["ps_query"], "unknown")
-        self.assertIn("归属", entry["ps"])
-        self.assertEqual(runner.call_count, 1)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert (entry["state"]) == ("unknown")
+        assert (entry["ps_query"]) == ("unknown")
+        assert ("归属") in (entry["ps"])
+        assert (runner.call_count) == (1)

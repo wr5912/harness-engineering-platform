@@ -1,11 +1,12 @@
 """当前 business-agents 来源合同的确定性测试。"""
+import pytest
 
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import unittest
+
 from pathlib import Path
 from unittest.mock import patch
 
@@ -54,16 +55,16 @@ class BusinessSourceFixture:
         self.temporary.cleanup()
 
 
-class SourceContractTest(unittest.TestCase):
+class TestSourceContract:
     @classmethod
-    def setUpClass(cls):
+    def setup_class(cls):
         cls.fixture = BusinessSourceFixture()
         cls.old_environment = os.environ.copy()
         os.environ["HARNESS_BUSINESS_AGENTS_ROOT"] = str(cls.fixture.business)
         os.environ["HARNESS_ASSET_ROOT"] = str(cls.fixture.data)
 
     @classmethod
-    def tearDownClass(cls):
+    def teardown_class(cls):
         os.environ.clear()
         os.environ.update(cls.old_environment)
         cls.fixture.close()
@@ -73,26 +74,26 @@ class SourceContractTest(unittest.TestCase):
 
     def test_business_source_resolves_complete_contract(self):
         result = self.resolve()
-        self.assertEqual(result["source_id"], "business:security-operations-expert")
-        self.assertEqual(result["source_kind"], "business")
-        self.assertEqual(result["agent_id"], "security-operations-expert")
-        self.assertTrue(result["candidate_root"].endswith("business-agents/agents/security-operations-expert/dsh"))
-        self.assertEqual(result["patch"], "/opt/dsh-managed/security-operations-expert.patch.yml")
-        self.assertEqual(result["preset"], "/opt/dsh-presets/security-operations-expert/agent.cordis.yml")
-        self.assertEqual(result["required_env_names"], [])
-        self.assertEqual(result["optional_env_names"], ["SAMPLE_API_KEY"])
-        self.assertNotIn("SAMPLE_API_KEY=", json.dumps(result))
+        assert (result["source_id"]) == ("business:security-operations-expert")
+        assert (result["source_kind"]) == ("business")
+        assert (result["agent_id"]) == ("security-operations-expert")
+        assert (result["candidate_root"].endswith("business-agents/agents/security-operations-expert/dsh"))
+        assert (result["patch"]) == ("/opt/dsh-managed/security-operations-expert.patch.yml")
+        assert (result["preset"]) == ("/opt/dsh-presets/security-operations-expert/agent.cordis.yml")
+        assert (result["required_env_names"]) == ([])
+        assert (result["optional_env_names"]) == (["SAMPLE_API_KEY"])
+        assert ("SAMPLE_API_KEY=") not in (json.dumps(result))
 
     def test_default_source_uses_current_business_catalog(self):
         result = self.resolve("")
-        self.assertEqual(result["source_id"], "business:security-operations-expert")
-        self.assertEqual(result["source_kind"], "business")
+        assert (result["source_id"]) == ("business:security-operations-expert")
+        assert (result["source_kind"]) == ("business")
 
-    def test_legacy_selectors_fail_before_filesystem_lookup(self):
-        for selector in ("experiment:EXP-example-001", "EXP-example-001", "candidate:old"):
-            with self.subTest(selector=selector):
-                with self.assertRaises(ValueError):
-                    source_contract.resolve(selector, repo=Path("/does/not/exist"))
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_legacy_selectors_fail_before_filesystem_lookup(self, case_index_1):
+        selector = tuple(('experiment:EXP-example-001', 'EXP-example-001', 'candidate:old'))[case_index_1]
+        with pytest.raises(ValueError):
+            source_contract.resolve(selector, repo=Path('/does/not/exist'))
 
     def test_business_source_does_not_fallback_to_data_root(self):
         with tempfile.TemporaryDirectory(prefix="dsh-business-missing-") as directory:
@@ -100,7 +101,7 @@ class SourceContractTest(unittest.TestCase):
             (root / "agents/security-operations-expert/evaluation.md").parent.mkdir(parents=True)
             (root / "agents/security-operations-expert/evaluation.md").write_text("不应被读取\n", encoding="utf-8")
             with patch.dict(os.environ, {"HARNESS_BUSINESS_AGENTS_ROOT": str(root)}):
-                with self.assertRaisesRegex(ValueError, "harness.yaml"):
+                with pytest.raises(ValueError, match="harness.yaml"):
                     source_contract.resolve("business:security-operations-expert", repo=self.fixture.data)
 
     def test_missing_harness_is_rejected(self):
@@ -110,7 +111,7 @@ class SourceContractTest(unittest.TestCase):
             agent.mkdir(parents=True)
             (agent / "evaluation.md").write_text("评测\n", encoding="utf-8")
             with patch.dict(os.environ, {"HARNESS_BUSINESS_AGENTS_ROOT": str(business)}):
-                with self.assertRaisesRegex(ValueError, "harness.yaml"):
+                with pytest.raises(ValueError, match="harness.yaml"):
                     source_contract.resolve("business:missing-agent", repo=self.fixture.data)
 
     def test_nested_symlink_and_hardlink_assets_are_rejected(self):
@@ -123,7 +124,7 @@ class SourceContractTest(unittest.TestCase):
         original["loadable_assets"]["profile_patch"] = "dsh/managed/linked.patch.yml"
         (agent / "harness.yaml").write_text(yaml.safe_dump(original), encoding="utf-8")
         try:
-            with self.assertRaisesRegex(ValueError, "source file"):
+            with pytest.raises(ValueError, match="source file"):
                 self.resolve()
         finally:
             (agent / "dsh/managed/linked.patch.yml").unlink()
@@ -140,31 +141,34 @@ class SourceContractTest(unittest.TestCase):
         hardlink = agent / "dsh/managed/shared.patch.yml"
         hardlink.hardlink_to(patch_file)
         try:
-            with self.assertRaisesRegex(ValueError, "source file"):
+            with pytest.raises(ValueError, match="source file"):
                 self.resolve()
         finally:
             hardlink.unlink()
 
-    def test_supported_linux_hosts_select_expected_images(self):
-        images = {}
-        for machine, expected in (("x86_64", "linux/amd64"), ("amd64", "linux/amd64"),
-                                  ("aarch64", "linux/arm64"), ("arm64", "linux/arm64")):
-            with self.subTest(machine=machine), patch.object(source_contract.platform, "system", return_value="Linux"), \
-                    patch.object(source_contract.platform, "machine", return_value=machine):
-                image = self.resolve()["image"]
-                self.assertEqual(image["platform"], expected)
-                self.assertIn("-" + expected.split("/")[1] + "-", image["local_image_tag"])
-                images[machine] = image
-        self.assertEqual(images["x86_64"]["build_fingerprint"], images["amd64"]["build_fingerprint"])
-        self.assertEqual(images["aarch64"]["build_fingerprint"], images["arm64"]["build_fingerprint"])
-        self.assertNotEqual(images["x86_64"]["build_fingerprint"], images["aarch64"]["build_fingerprint"])
+    @pytest.mark.parametrize('case_index_1', range(4))
+    def test_supported_linux_hosts_select_expected_images(self, case_index_1):
+        (machine, expected) = tuple((('x86_64', 'linux/amd64'), ('amd64', 'linux/amd64'), ('aarch64', 'linux/arm64'), ('arm64', 'linux/arm64')))[case_index_1]
+        with patch.object(source_contract.platform, 'system', return_value='Linux'), patch.object(source_contract.platform, 'machine', return_value=machine):
+            image = self.resolve()['image']
+            assert image['platform'] == expected
+            assert '-' + expected.split('/')[1] + '-' in image['local_image_tag']
 
-    def test_unsupported_hosts_fail_closed(self):
-        for system, machine in (("Linux", "riscv64"), ("Darwin", "arm64"), ("Windows", "AMD64")):
-            with self.subTest(system=system, machine=machine), patch.object(source_contract.platform, "system", return_value=system), \
-                    patch.object(source_contract.platform, "machine", return_value=machine):
-                with self.assertRaisesRegex(ValueError, "unsupported DSH image host"):
-                    self.resolve()
+    def test_architecture_aliases_share_fingerprint_and_platforms_remain_distinct(self):
+        images = {}
+        for machine in ("x86_64", "amd64", "aarch64", "arm64"):
+            with patch.object(source_contract.platform, "system", return_value="Linux"), patch.object(source_contract.platform, "machine", return_value=machine):
+                images[machine] = self.resolve()["image"]
+        assert images["x86_64"]["build_fingerprint"] == images["amd64"]["build_fingerprint"]
+        assert images["aarch64"]["build_fingerprint"] == images["arm64"]["build_fingerprint"]
+        assert images["x86_64"]["build_fingerprint"] != images["aarch64"]["build_fingerprint"]
+
+    @pytest.mark.parametrize('case_index_1', range(3))
+    def test_unsupported_hosts_fail_closed(self, case_index_1):
+        (system, machine) = tuple((('Linux', 'riscv64'), ('Darwin', 'arm64'), ('Windows', 'AMD64')))[case_index_1]
+        with patch.object(source_contract.platform, 'system', return_value=system), patch.object(source_contract.platform, 'machine', return_value=machine):
+            with pytest.raises(ValueError, match='unsupported DSH image host'):
+                self.resolve()
 
     def test_env_name_cli_returns_names_without_values(self):
         completed = subprocess.run(
@@ -173,13 +177,9 @@ class SourceContractTest(unittest.TestCase):
             env={**os.environ, "HARNESS_ASSET_ROOT": str(self.fixture.data),
                  "HARNESS_BUSINESS_AGENTS_ROOT": str(self.fixture.business)},
         )
-        self.assertEqual(completed.stdout.splitlines(), self.resolve()["required_env_names"])
-        self.assertNotIn("=", completed.stdout)
+        assert (completed.stdout.splitlines()) == (self.resolve()["required_env_names"])
+        assert ("=") not in (completed.stdout)
 
     def test_instance_desired_source_rejects_legacy_manifest(self):
-        with self.assertRaisesRegex(ValueError, "incompatible legacy source"):
+        with pytest.raises(ValueError, match="incompatible legacy source"):
             source_contract.instance_desired_source({"source_id": "experiment:EXP-example-001"})
-
-
-if __name__ == "__main__":
-    unittest.main()
