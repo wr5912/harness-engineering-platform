@@ -116,7 +116,10 @@ if sys.argv[1:] == ["run", "build"]:
     (web / "platform-webserver.mjs").write_text("export default class WebServer {}\n")
 ''')
         self.env = {**os.environ, "PATH": str(self.bin), "HOME": str(self.root / "user"), "XDG_CONFIG_HOME": str(self.root / "user/.config"),
-                    "HARNESS_PYTHON": sys.executable,
+                    # 统一入口优先读取 HEP_*；夹具必须显式绑定自己的工具，不能被
+                    # 启动测试外层的 HEP_PNPM/HEP_NODE 污染。
+                    "HEP_NODE": str(self.bin / "node"), "HEP_PYTHON": sys.executable, "HEP_PNPM": str(self.bin / "pnpm"),
+                    "HARNESS_NODE": str(self.bin / "node"), "HARNESS_PYTHON": sys.executable,
                     "XDG_STATE_HOME": str(self.root / "state"), "HARNESS_ASSET_ROOT": str(self.assets),
                     "DSH_HOME": str(self.root / "unrelated-dsh-home"),
                     "FAKE_DSH_TRACE": str(self.trace), "FAKE_PNPM_TRACE": str(self.pnpm_trace)}
