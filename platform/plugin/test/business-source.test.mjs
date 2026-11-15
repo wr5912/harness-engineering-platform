@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { businessList, businessListAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
+import { businessCurrentSourceId, businessList, businessListAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
 import { candidateDigest, sourceInfo } from '../src/tasks/files.ts'
 
 test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag 只读且旧研究来源停用', async t => {
@@ -21,6 +21,7 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.invalid']); git(['add', '.']); git(['commit', '-m', 'business main'])
   const commit = git(['rev-parse', 'HEAD']), list = businessList(data)
   assert.deepEqual(list.errors, {}); assert.equal(list.agents.length, 1)
+  assert.equal(businessCurrentSourceId(data, 'test-agent'), `business:test-agent@${commit}`)
   assert.deepEqual(await businessListAsync(data), list)
   const current = list.agents[0]
   assert.equal(current.commit, commit); assert.equal(current.asset_commit, commit); assert.equal(current.dirty, false)
@@ -43,7 +44,11 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   writeFileSync(join(experiment, 'candidate/harness.yaml'), harness.replace('main.patch.yml', 'research.patch.yml'))
   assert.throws(() => runtimeSource(data, 'experiment:EXP-test-agent-001'), /研究版本已停用/)
   assert.equal(runtimeSource(data, 'business:test-agent').patch, 'main.patch.yml')
-  assert.throws(() => runtimeSource(data, 'business:test-agent', commit), /固定提交/)
+  const warnings = [], originalError = console.error
+  console.error = (...args) => warnings.push(args.join(' '))
+  try { assert.equal(runtimeSource(data, 'business:test-agent', commit).source_id, 'business:test-agent') }
+  finally { console.error = originalError }
+  assert.match(warnings.join('\n'), /warning.*固定提交与业务 Git tag 不一致/)
   git(['tag', 'release/v1'])
   assert.deepEqual(await businessListAsync(data), businessList(data))
   const tagged = businessList(data).agents[0].versions[0]

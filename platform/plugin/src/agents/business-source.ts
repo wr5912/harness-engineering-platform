@@ -45,6 +45,12 @@ export function businessVersions(root: string, id: string) {
   })
 }
 
+/** 当前工作树也使用完整提交身份，便于数据仓实例登记与运行时来源统一核对。 */
+export function businessCurrentSourceId(root: string, id: string): string {
+  if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
+  return `business:${id}@${git(businessAgentsRoot(root), ['rev-parse', 'HEAD'])}`
+}
+
 /** Git tag 只物化为本机运行缓存，业务仓仍是唯一资产来源。 */
 export function businessSource(root: string, selector: string): Record<string, any> {
   const { id, tag } = businessIdentity(selector)
