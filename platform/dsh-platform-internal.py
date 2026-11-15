@@ -205,20 +205,20 @@ def check_profile_dependencies(profile):
             raise PlatformError(f"离线模式缺少 Profile 依赖：{name}；请先完成在线 prepare。")
 
 
-def global_dsh(home):
-    executable = shutil.which("dsh")
+def runtime_dsh(home):
+    executable = os.environ.get("HEP_DSH") or shutil.which("dsh")
     if not executable:
-        raise PlatformError("PATH 中没有全局 dsh；请先安装系统全局 DSH。")
+        raise PlatformError("统一环境未找到 DSH；请先准备平台运行资源。")
     try:
         result = subprocess.run(
             [executable, "--version"], capture_output=True, text=True,
             env=runtime_environment(home), check=True, timeout=10,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise PlatformError("无法读取全局 dsh 版本。") from exc
+        raise PlatformError("无法读取已选择的 DSH 版本。") from exc
     version = result.stdout.strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version):
-        raise PlatformError("全局 dsh --version 未返回有效版本。")
+        raise PlatformError("已选择的 DSH --version 未返回有效版本。")
     manifest_path = PLUGIN / "package.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -233,7 +233,7 @@ def global_dsh(home):
                     if required != version]
     if incompatible:
         raise PlatformError(
-            f"全局 DSH {version} 与插件精确 peerDependencies 不兼容："
+            f"已选择的 DSH {version} 与插件精确 peerDependencies 不兼容："
             + ", ".join(incompatible)
         )
     return str(Path(executable).absolute()), version
@@ -948,11 +948,38 @@ def build_command(label, command, **options):
     raise PlatformError(f"{label}失败（退出码 {result.returncode}）{reason}；平台 Profile 未更新。")
 
 
+def synchronize_runtime_image_references(home):
+    """登记当前工作区的镜像引用；不影响无 Docker 时的平台管理功能。"""
+    docker = shutil.which("docker")
+    if not docker:
+        return
+    try:
+        available = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"],
+                                   capture_output=True, text=True, timeout=10)
+        if available.returncode:
+            return
+        result = subprocess.run([node_executable(), str(REPO / "platform/deploy/cli.mts"),
+                                 "runtime-image-sync", "--program-root", str(REPO),
+                                 "--data-root", str(asset_root())], env=runtime_environment(home),
+                                capture_output=True, text=True, timeout=120)
+        if result.returncode:
+            print(f"警告：Runtime 镜像引用登记未完成：{result.stderr.strip() or result.stdout.strip()}", file=sys.stderr)
+            return
+        reference = json.loads(result.stdout)
+        for warning in reference.get("warnings", []):
+            print(f"警告：{warning}", file=sys.stderr)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"警告：Runtime 镜像引用登记未完成：{exc}", file=sys.stderr)
+
+
 def prepare(home, offline=False):
     if offline:
         os.environ["HEP_OFFLINE"] = "1"
     check_workspace()
-    executable, version = global_dsh(home)
+    if (REPO / "platform/mcp/lfx/requirements.txt").is_file():
+        build_command("LFX 运行环境准备", [node_executable(), str(REPO / "platform/deploy/cli.mts"),
+                      "lfx-prepare", "--program-root", str(REPO)] + (["--offline"] if offline else []))
+    executable, version = runtime_dsh(home)
     profile = home / "profiles" / PROFILE_NAME
     versioned = repository_home(home)
     if versioned:
@@ -964,7 +991,7 @@ def prepare(home, offline=False):
             manifest.read_text(encoding="utf-8") if manifest.exists() else rendered["package.json"],
             rendered["package.json"],
         )
-    pnpm = shutil.which("pnpm")
+    pnpm = os.environ.get("HEP_PNPM") or shutil.which("pnpm")
     if not pnpm:
         raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
     if not (PLUGIN / "pnpm-lock.yaml").is_file():
@@ -1015,6 +1042,7 @@ def prepare(home, offline=False):
                           for path in inputs if path.is_file()},
                "overlaySha256": hashlib.sha256((profile / PLATFORM_PATCH).read_bytes()).hexdigest()}
     (profile / "harness-platform.sources.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
+    synchronize_runtime_image_references(home)
     print(f"平台准备完成：DSH {version} ({executable})")
     print(f"Profile：{profile}")
     print("启动：./platform/dsh-platform start")
@@ -1100,7 +1128,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         initialize_from_browser(host, port)
         home = platform_home()
     workspace = check_workspace()
-    executable, version = global_dsh(home)
+    executable, version = runtime_dsh(home)
     profile = home / "profiles" / PROFILE_NAME
     if applied:
         # 故障恢复使用已应用的 Profile，不重新解析尚在编辑的扩展源码。

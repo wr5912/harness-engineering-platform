@@ -46,3 +46,10 @@ test('显式容器依赖锚点不替换平台 Runtime 来源', t => {
   assert.equal(runtimeRequire('@deepseek-ai/dsh-scope', anchor).resolve('@deepseek-ai/dsh-scope'), target)
   assert.equal(process.env.HARNESS_DSH_ENTRY, f.entry)
 })
+
+test('显式 Runtime 缺少模块时不混入其他安装的同名模块', t => {
+  const f = fixture(t)
+  assert.throws(() => runtimeRequire('@deepseek-ai/dsh-tools'), error =>
+    error.message.includes(f.entry) && error.message.includes('同一锁定 Runtime'))
+  assert.equal(process.env.HARNESS_DSH_ENTRY, f.entry)
+})

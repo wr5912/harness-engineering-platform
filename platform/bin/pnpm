@@ -1,0 +1,19 @@
+#!/bin/sh
+# 只执行统一环境已经选定的工具，不再次查找或加载环境。
+hep_command_target=${HEP_PNPM:-}
+case "$hep_command_target" in
+  */*) ;;
+  *) echo "hep: 请先加载统一环境并提供 HEP_PNPM 可执行文件路径" >&2; exit 2 ;;
+esac
+if [ ! -f "$hep_command_target" ] || [ ! -x "$hep_command_target" ]; then
+  echo "hep: HEP_PNPM 指向的文件不可执行" >&2
+  exit 2
+fi
+hep_command_directory=${0%/*}
+for hep_command_name in node python python3 pnpm dsh; do
+  if [ "$hep_command_target" -ef "$hep_command_directory/$hep_command_name" ]; then
+    echo "hep: HEP_PNPM 不能指向统一命令适配器自身" >&2
+    exit 2
+  fi
+done
+exec "$hep_command_target" "$@"

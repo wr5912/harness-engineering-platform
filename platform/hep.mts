@@ -9,7 +9,7 @@ const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'test'
 const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
-const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython, HEP_ENV_ACTIVE: '1', HEP_ENV_VERSION: process.env.HEP_ENV_VERSION || '1' }
+const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
 
 const domains: Record<Domain, { description: string; command: string[] }> = {
   platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: [effectiveNode, join(PLATFORM_ROOT, 'lifecycle.mts')] },

@@ -1,4 +1,12 @@
 # 开发和安装入口共用；安装环境是安装器生成的工具定位，不是另一套启动配置。
+hep_env_absolute() {
+  case "$1" in
+    ''|/*) printf '%s\n' "$1" ;;
+    '~') printf '%s\n' "$HOME" ;;
+    '~/'*) printf '%s/%s\n' "$HOME" "${1#??}" ;;
+    *) printf '%s/%s\n' "$PWD" "$1" ;;
+  esac
+}
 HEP_ENV_SOURCE=${BASH_SOURCE:-$0}
 HEP_ROOT=$(CDPATH= cd -- "$(dirname -- "$HEP_ENV_SOURCE")/.." && pwd -P)
 export HEP_ROOT
@@ -14,6 +22,9 @@ if [ -z "${HARNESS_MANAGER_DSH_HOME:-}" ]; then
   HEP_SOURCE_MANAGER_HOME=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)/platform-manager-dsh-home
   if [ -d "$HEP_SOURCE_MANAGER_HOME" ]; then HARNESS_MANAGER_DSH_HOME="$HEP_SOURCE_MANAGER_HOME"; fi
 fi
+HARNESS_PROGRAM_ROOT=$(hep_env_absolute "$HARNESS_PROGRAM_ROOT")
+HARNESS_ASSET_ROOT=$(hep_env_absolute "${HARNESS_ASSET_ROOT:-}")
+HARNESS_MANAGER_DSH_HOME=$(hep_env_absolute "${HARNESS_MANAGER_DSH_HOME:-}")
 export HARNESS_PROGRAM_ROOT HARNESS_ASSET_ROOT HARNESS_MANAGER_DSH_HOME HEP_PROGRAM_ROOT="$HARNESS_PROGRAM_ROOT" HEP_ASSET_ROOT="${HARNESS_ASSET_ROOT:-}"
 if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then
   HEP_ENV_FILE="$HEP_ROOT/bin/hep-env.sh"
@@ -27,6 +38,7 @@ if [ -n "${HEP_NODE:-}" ] && { [ ! -f "$HEP_NODE" ] || [ ! -x "$HEP_NODE" ]; }; 
 fi
 if [ -z "${HEP_NODE:-}" ]; then HEP_NODE="$HEP_ROOT/runtime/node/bin/node"; fi
 if [ ! -x "$HEP_NODE" ]; then HEP_NODE="$(command -v node || true)"; fi
+HEP_NODE=$(hep_env_absolute "$HEP_NODE")
 if [ -z "$HEP_NODE" ] || ! "$HEP_NODE" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)'; then
   echo "hep: 需要可执行的 Node.js 24.9 或更新版本" >&2
   exit 2
@@ -38,6 +50,7 @@ if [ -n "${HEP_PYTHON:-}" ] && { [ ! -f "$HEP_PYTHON" ] || [ ! -x "$HEP_PYTHON" 
 fi
 if [ -z "${HEP_PYTHON:-}" ]; then HEP_PYTHON="$HEP_ROOT/runtime/python/bin/python3"; fi
 if [ ! -x "$HEP_PYTHON" ]; then HEP_PYTHON="$(command -v python3.10 || command -v python3 || true)"; fi
+HEP_PYTHON=$(hep_env_absolute "$HEP_PYTHON")
 if [ -z "$HEP_PYTHON" ] || ! "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
   echo "hep: 需要可执行的 Python 3.10 或更新版本" >&2
   exit 2
@@ -51,12 +64,8 @@ else
   HEP_PNPM="$HEP_ROOT/runtime/pnpm/bin/pnpm"
   if [ ! -x "$HEP_PNPM" ]; then HEP_PNPM="$(command -v pnpm || true)"; fi
 fi
+HEP_PNPM=$(hep_env_absolute "${HEP_PNPM:-}")
 export HEP_NODE HARNESS_NODE="$HEP_NODE" HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON" HEP_PNPM HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
 PATH="$(dirname -- "$HEP_NODE"):$(dirname -- "$HEP_PYTHON")${HEP_PNPM:+:$(dirname -- "$HEP_PNPM")}:$HEP_ROOT/bin:${PATH:-}"
 export PATH
-
-# 开发工作树可使用初始化安装的 CLI；所有入口继承同一 PATH。
-if [ -x "$HEP_ROOT/.local/dsh-cli/node_modules/.bin/dsh" ]; then
-  PATH="$HEP_ROOT/.local/dsh-cli/node_modules/.bin:$PATH"
-  export PATH
-fi
+. "$HEP_ROOT/platform/runtime-env.sh" || { return 2 2>/dev/null || exit 2; }

@@ -4,8 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** 解析当前进程真正装载的 Runtime；不把系统 shell 包装器当成 Node 包入口。 */
 export function runtimeRequire(name: string, containerManifest?: string): NodeRequire {
-  const candidates = containerManifest ? [containerManifest] : [
-    process.env.HARNESS_DSH_ENTRY,
+  const selected = containerManifest || process.env.HARNESS_DSH_ENTRY
+  const candidates = selected ? [selected] : [
     process.argv[1],
     fileURLToPath(import.meta.url),
     new URL('../../../../platform/plugin/package.json', import.meta.url).pathname,
@@ -29,7 +29,7 @@ export function runtimeRequire(name: string, containerManifest?: string): NodeRe
       return anchor
     }
   }
-  throw new Error(`Web 路径适配器无法从当前 Runtime 解析 ${name}`)
+  throw new Error(`Web 路径适配器无法从当前 Runtime${selected ? `（${selected}）` : ''}解析 ${name}；请准备同一锁定 Runtime 的完整依赖`)
 }
 
 export async function runtimeModule(name: string, containerManifest?: string): Promise<any> {

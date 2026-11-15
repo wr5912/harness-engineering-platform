@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -46,11 +46,10 @@ async function runtime() {
   if (starting) return starting
   starting = new Promise<NonNullable<typeof processState>>((resolve, reject) => {
     const directory = join(programRoot(), 'platform/mcp/lfx')
-    const lock = readFileSync(join(directory, 'requirements.txt'))
-    const python = join(programRoot(), '.local/lfx', createHash('sha256').update(lock).digest('hex'), 'bin/python')
-    if (!existsSync(python)) return reject(new Error('LFX 运行环境未安装，请通过平台更新工具安装锁定依赖'))
+    const python = process.env.HEP_LFX_PYTHON
+    if (!python || !existsSync(python)) return reject(new Error('LFX 运行环境未准备；请执行 ./platform/hep platform prepare，启动入口会统一加载 HEP_LFX_PYTHON'))
     const key = randomUUID(), child = spawn(python, [join(directory, 'server.py')], { stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, LANGFLOW_API_KEY: key, DO_NOT_TRACK: '1', LANGFLOW_DO_NOT_TRACK: 'true' } })
+      env: { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1', LANGFLOW_API_KEY: key, DO_NOT_TRACK: '1', LANGFLOW_DO_NOT_TRACK: 'true' } })
     const timer = setTimeout(() => { child.kill(); reject(new Error('LFX 启动超时')) }, 60_000)
     child.stderr?.resume() // 第三方错误正文可能包含参数，不进入普通日志。
     const lines = createInterface({ input: child.stdout! })
