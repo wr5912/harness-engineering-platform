@@ -50,7 +50,7 @@ class PlatformLauncherTests(unittest.TestCase):
         (self.assets / ".local/credentials/admin.json").write_text('{"username":"fixture","password":"fixture-password"}')
         subprocess.run([shutil.which("git"), "init", "--quiet", str(self.assets)], check=True)
         (self.plugin / "package.json").write_text(json.dumps({
-            "name": "@ai-agent-harness/harness-platform", "peerDependencies": {
+            "name": "@harness-engineering-platform/harness-platform", "peerDependencies": {
                 "@deepseek-ai/dsh-client-connection": VERSION,
                 "@deepseek-ai/cordis": "4.0.5",
             },
@@ -156,7 +156,7 @@ if sys.argv[1:] == ["run", "build"]:
             },
             "dsh": {"profile": {"bundles": [
                 "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
-                "@ai-agent-harness/harness-platform", "dsh-think-zh",
+                "@harness-engineering-platform/harness-platform", "dsh-think-zh",
             ], "patchReload": "startup"}},
         }
         (profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -201,8 +201,8 @@ if sys.argv[1:] == ["run", "build"]:
         manifest = json.loads((self.profile / "package.json").read_text())
         self.assertEqual(manifest["dsh"]["profile"]["bundles"],
                          ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
-                          "@ai-agent-harness/harness-platform"])
-        bundle = self.profile / "node_modules/@ai-agent-harness/harness-platform"
+                          "@harness-engineering-platform/harness-platform"])
+        bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         self.assertTrue(bundle.is_symlink())
         self.assertEqual(bundle.resolve(), self.plugin)
         self.assertEqual(manifest["dsh"]["profile"]["patchReload"], "startup")
@@ -277,7 +277,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.assertEqual(calls[1]["cwd"], str(self.plugin))
         self.assertEqual(json.loads((self.profile / "package.json").read_text()), manifest)
         self.assertTrue((self.profile / "node_modules/dsh-think-zh/package.json").is_file())
-        bundle = self.profile / "node_modules/@ai-agent-harness/harness-platform"
+        bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         self.assertTrue(bundle.is_symlink())
         self.assertEqual(bundle.resolve(), self.plugin)
 
@@ -295,7 +295,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
         self.assertEqual([call["args"] for call in calls], [["run", "build"]])
-        bundle = self.profile / "node_modules/@ai-agent-harness/harness-platform"
+        bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         self.assertTrue(bundle.is_symlink())
         self.assertEqual(bundle.resolve(), self.plugin)
 
@@ -415,11 +415,11 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         self.remove_mcp_store()  # 模拟已有原生 Patch 首次升级，新 Store 尚不存在。
         old_profile = self.root / "old home/profiles/harness-platform"
-        bundle = old_profile / "node_modules/@ai-agent-harness/harness-platform"
+        bundle = old_profile / "node_modules/@harness-engineering-platform/harness-platform"
         bundle.parent.mkdir(parents=True)
         bundle.symlink_to(self.plugin, target_is_directory=True)
         previous = (bundle / "lib/mcp-manager.js").as_uri().replace("%40", "@")
-        expected = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        expected = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         source = ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n"
                   "- id: mcp-session-manager\n  name: " + json.dumps(previous) + "\n"
                   "  config:\n    servers:\n      - id: fixture-api\n        apiKey: fixture-private-value\n"
@@ -464,7 +464,7 @@ if sys.argv[1:] == ["run", "build"]:
     def test_prepare_restores_data_and_program_elsewhere_preserving_native_settings(self):
         self.prepare()
         self.remove_mcp_store()
-        old_bundle = self.profile / "node_modules/@ai-agent-harness/harness-platform"
+        old_bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         previous = (old_bundle / "lib/mcp-manager.js").as_uri().replace("%40", "@")
         original = ("# 保留全部用户配置\n- id: mcp-session-manager\n  name: " + json.dumps(previous)
                     + "\n  config:\n    servers: [{id: retained, apiKey: fixture-private-value, enabled: true, tools: {mode: all, names: []}, specUrl: 'http://127.0.0.1:58001/openapi.json'}]\n"
@@ -487,7 +487,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.assertEqual(public["servers"][0]["id"], "retained")
         self.assertEqual(public["groups"][0]["id"], "retained-group")
         self.assertEqual(private["servers"]["retained"]["apiKey"], "fixture-private-value")
-        self.assertEqual((recovered_profile / "node_modules/@ai-agent-harness/harness-platform").resolve(), replacement / "platform/plugin")
+        self.assertEqual((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve(), replacement / "platform/plugin")
         patch = (recovered_profile / "harness-platform.patch.yml").read_text()
         self.assertIn(str(recovered / ".local/platform-home/.agents/skills"), patch)
         self.assertNotIn(json.dumps(str(recovered / ".agents/skills")), patch)
@@ -525,7 +525,7 @@ if sys.argv[1:] == ["run", "build"]:
 
     def test_existing_unrelated_mcp_identity_is_rejected_before_bundle_relink(self):
         self.prepare()
-        unrelated = self.root / "unrelated home/profiles/harness-platform/node_modules/@ai-agent-harness/harness-platform/lib"
+        unrelated = self.root / "unrelated home/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib"
         unrelated.mkdir(parents=True)
         (unrelated / "mcp-manager.js").write_text("unrelated")
         source = "- id: mcp-session-manager\n  name: " + json.dumps((unrelated / "mcp-manager.js").as_uri().replace("%40", "@")) + "\n  config: {servers: []}\n"
@@ -535,11 +535,11 @@ if sys.argv[1:] == ["run", "build"]:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("另一份程序", result.stderr)
         self.assertEqual(patch.read_text(), source)
-        self.assertEqual((self.profile / "node_modules/@ai-agent-harness/harness-platform").resolve(), self.plugin)
+        self.assertEqual((self.profile / "node_modules/@harness-engineering-platform/harness-platform").resolve(), self.plugin)
 
     def test_native_mcp_multiline_yaml_name_preserves_current_patch_bytes(self):
         self.prepare()
-        expected = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        expected = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         # 原生 settings/update 的 YAML 序列化器将长双引号标量以反斜线折行。
         folded = '"' + expected[:60] + '\\\n    ' + expected[60:120] + '\\\n    ' + expected[120:] + '"'
         source = ("# 保留原生用户配置\n- id: mcp-session-manager\n  name: " + folded + " # 保留同行说明\n"
@@ -561,8 +561,8 @@ if sys.argv[1:] == ["run", "build"]:
     def test_native_mcp_multiline_old_name_only_replaces_target_scalar(self):
         self.prepare()
         self.remove_mcp_store()
-        previous = (self.root / "old missing home/profiles/harness-platform/node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
-        expected = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        previous = (self.root / "old missing home/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        expected = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         folded = '"' + previous[:70] + '\\\n    ' + previous[70:] + '"'
         source = ("- name: " + folded + " # 原路径\n  id: mcp-session-manager\n"
                   "  config:\n    servers: [{id: fixture-api, apiKey: fixture-private-value, enabled: true, tools: {mode: all, names: []}, specUrl: 'http://127.0.0.1:58001/openapi.json'}]\n"
@@ -582,7 +582,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         self.remove_mcp_store()
         patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         source = ("- id: mcp-session-manager\n  name: " + json.dumps(name) + "\n  config:\n"
                   "    servers:\n      - id: fixture-http\n        enabled: true\n        tools: {mode: all, names: []}\n"
                   "        url: http://127.0.0.1:58001/mcp\n"
@@ -613,7 +613,7 @@ if sys.argv[1:] == ["run", "build"]:
     def test_existing_mcp_store_rejects_divergent_legacy_patch(self):
         self.prepare()
         patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         original = ("- id: mcp-session-manager\n  name: " + json.dumps(name)
                     + "\n  config: {servers: [{id: concurrent, enabled: true, tools: {mode: all, names: []}, specUrl: 'http://127.0.0.1:58001/openapi.json'}], groups: []}\n")
         patch.write_text(original)
@@ -736,7 +736,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         self.remove_mcp_store()
         patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         original = ("- id: mcp-session-manager\n  name: " + json.dumps(name) + "\n  config:\n    servers:\n"
                     "      - id: fixture-api\n        enabled: true\n        tools: {mode: all, names: []}\n"
                     "        specUrl: 'http://127.0.0.1:58001/openapi.json?api_key=fixture-private'\n"
@@ -754,7 +754,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         self.remove_mcp_store()
         patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         original = ("- id: mcp-session-manager\n  name: " + json.dumps(name) + "\n  config:\n    servers:\n"
                     "      - id: fixture-api\n        specUrl: http://127.0.0.1:58001/openapi.json\n"
                     "        futureCredential: fixture-private\n    groups: []\n")
@@ -770,7 +770,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         self.remove_mcp_store()
         patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         for source, marker in (
             ("- id: mcp-session-manager\n  config: {servers: [], groups: []}\n", "缺少 name"),
             ("- id: mcp-session-manager\n  name: " + json.dumps(name)
@@ -788,7 +788,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         self.remove_mcp_store()
         patch = self.profile / "cordis.patch.yml"
-        name = (self.profile / "node_modules/@ai-agent-harness/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
         for config, marker in (
             ("servers: [{id: fixture, enabled: true, specUrl: 'http://127.0.0.1:58001/openapi.json'}]\n    groups: []", "enabled/tools"),
             ("servers: []\n    groups: [{id: fixture}]", "分组"),
@@ -943,7 +943,7 @@ if sys.argv[1:] == ["run", "build"]:
 
     def test_foreign_bundle_is_preserved_and_stale_link_blocks_start(self):
         self.prepare()
-        bundle = self.profile / "node_modules/@ai-agent-harness/harness-platform"
+        bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         bundle.unlink()
         bundle.mkdir()
         (bundle / "keep").write_text("foreign")

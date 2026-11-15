@@ -1,6 +1,24 @@
 export const instanceTheme = `
 .harness-instances-page{container:hep-instances / inline-size;width:100%;min-width:0;padding:20px var(--hep-page-padding) 28px;color:var(--hep-text);font-size:14px;line-height:1.6}
 .instance-page-heading{padding:4px 0 8px}
+.instance-page-heading-actions{display:flex;align-items:center;gap:8px;flex:none}
+.runtime-image-dialog{width:min(1280px,calc(100vw - 32px));max-width:none;max-height:84vh}
+.runtime-image-dialog .instance-dialog-content{overflow:auto}
+.runtime-image-current-card{display:grid;gap:5px;width:100%;padding:16px;border:1px solid var(--hep-border);border-radius:12px;background:var(--hep-surface);box-sizing:border-box}
+.runtime-image-current-card strong{overflow-wrap:anywhere;font-size:15px}
+.runtime-image-current-card small,.runtime-image-current-card code{overflow-wrap:anywhere;color:var(--hep-muted);font-size:12px}
+.runtime-image-list-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px}
+.runtime-image-table-toolbar{display:flex;align-items:flex-end;gap:12px;margin:18px 0 12px}
+.runtime-image-table-toolbar .instance-search-field{flex:1;min-width:220px}
+.runtime-image-table-wrap{width:100%;overflow-x:hidden;border:1px solid var(--hep-border);border-radius:10px}
+.runtime-image-table{width:100%;border-collapse:collapse;table-layout:fixed}
+.runtime-image-table th,.runtime-image-table td{padding:11px 12px;border-bottom:1px solid var(--hep-border);text-align:left;vertical-align:middle}
+.runtime-image-table th{background:var(--hep-surface-hover);color:var(--hep-muted);font-size:12px;font-weight:600;white-space:nowrap}
+.runtime-image-table tr:last-child td{border-bottom:0}
+.runtime-image-table th:nth-child(1){width:76px}.runtime-image-table th:nth-child(2){width:28%}.runtime-image-table th:nth-child(3){width:72px}.runtime-image-table th:nth-child(4){width:145px}.runtime-image-table th:nth-child(5){width:125px}.runtime-image-table th:nth-child(6){width:190px}
+.runtime-image-table td code{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runtime-image-table td:nth-child(2) code{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.runtime-image-table td:last-child{white-space:normal}.runtime-image-table td:last-child .instance-button{margin:2px 6px 2px 0}
 .harness-instances-page .instance-page-heading h1{font-size:26px;line-height:1.35;margin:7px 0 7px;letter-spacing:-.025em}
 .instance-page-heading p{font-size:13px}
 .instance-eyebrow{display:flex;align-items:center;gap:7px;color:var(--hep-link);font-size:11px;letter-spacing:.08em;font-weight:600}
@@ -103,6 +121,7 @@ export const instanceTheme = `
 .instance-embed-notes li+li{margin-top:8px}
 .instance-log-content{margin:0;max-height:420px;min-height:160px;overflow:auto;padding:20px;border:1px solid var(--hep-border);border-radius:var(--hep-control-radius);font-size:13px;line-height:1.7;background:var(--hep-surface-muted);white-space:pre}
 .instance-dialog{box-sizing:border-box;width:min(640px,calc(100vw - 32px));max-height:85dvh;padding:0;border:1px solid var(--hep-border);border-radius:16px;color:var(--hep-text);background:var(--hep-popover-bg,var(--hep-surface));box-shadow:var(--hep-dialog-shadow,0 24px 72px #07182e29);overflow:hidden}
+.instance-dialog.runtime-image-dialog{width:min(1280px,calc(100vw - 32px));max-width:none;max-height:84vh}
 .instance-dialog[open]{display:flex;flex-direction:column;animation:hep-enter var(--hep-motion) var(--hep-ease)}
 .instance-dialog::backdrop{background:var(--hep-backdrop,#14273e55)}
 .instance-dialog-heading,.instance-dialog-actions{flex:none;padding:20px 24px}
@@ -167,6 +186,7 @@ export const instanceTheme = `
 .harness-instances-page .instance-state-overview .hep-overview-chart-legend>li>button{padding:10px}
 .instance-state-overview .hep-overview-chart-legend strong{font-size:20px}
 .harness-instances-page .instance-page-heading h1{font-size:23px}
+  .instance-page-heading-actions{width:100%;justify-content:flex-start}
   .instance-filter-panel,.instance-detail-header,.instance-detail-body{padding:16px}
   .instance-list-heading{padding:16px}
   .instance-detail-tabs{padding:0 16px;gap:20px}
@@ -179,6 +199,11 @@ export const instanceTheme = `
   .instance-dialog-content{padding:12px 16px}
   .instance-dialog-actions{flex-wrap:wrap}
   .instance-dialog-actions button{flex:1 1 150px}
+  .runtime-image-dialog{width:calc(100vw - 20px);max-height:90vh}
+  .runtime-image-table-wrap{overflow-x:auto}
+  .runtime-image-table{min-width:900px}
+  .runtime-image-table-toolbar{align-items:stretch;flex-wrap:wrap}
+  .runtime-image-table-toolbar>*{flex:1 1 100%}
   .instance-preview-item dl>div{grid-template-columns:minmax(0,1fr);gap:0}
   .instance-reference-card dl>div{grid-template-columns:100px minmax(0,1fr);gap:8px}
 }

@@ -64,7 +64,7 @@ CONTAINER_WORKSPACE = "/work/harness/workspace"
 CONTAINER_REFERENCE = "/work/reference"
 CONTAINER_EVAL_INPUT = "/work/eval-input"
 IMAGE_FINGERPRINT_VERSION = "3"
-IMAGE_LABEL_KEY = "org.ai-agent-harness.dsh.image-build-fingerprint"
+IMAGE_LABEL_KEY = "org.harness-engineering-platform.dsh.image-build-fingerprint"
 # source_contract.py 只在宿主读取来源，不进入镜像；路径/目录调整不能改变 Runtime 镜像身份。
 IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "stage-standalone.mts")
 IMAGE_ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
@@ -360,7 +360,7 @@ def _read_source_lock(lock_path: Path) -> dict:
             or lock.get("cli_package") != "@deepseek-ai/dsh" \
             or not re.fullmatch(r"pnpm@[0-9]+(?:\.[0-9]+){2}", lock["package_manager"]) \
             or not re.fullmatch(r"node:[^@]+@sha256:[0-9a-f]{64}", lock["node_base"]) \
-            or lock["local_image_tag"] != "ai-agent-harness/dsh:" + lock["commit"][:9] \
+            or lock["local_image_tag"] != "hep_standard_image:" + lock["commit"][:9] \
             or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", lock["cli_version"]):
         raise ValueError("invalid DSH build source or image identity")
     return lock

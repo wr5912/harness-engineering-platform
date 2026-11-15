@@ -98,7 +98,7 @@ function fixture() {
     pnpm_lock_sha256: '4'.repeat(64),
     package_manager: 'pnpm@10.0.0',
     node_base: `node:20@sha256:${'5'.repeat(64)}`,
-    local_image_tag: 'ai-agent-harness/dsh:21638c563',
+    local_image_tag: 'hep_standard_image:21638c563',
     cli_version: '0.2.2-rc.2',
     cli_package: '@deepseek-ai/dsh',
   }, null, 2) + '\n')

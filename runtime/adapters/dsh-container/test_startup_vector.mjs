@@ -8,7 +8,7 @@ const expected = ['node', '--expose-internals', '/opt/dsh/apps/cli/lib/bin.js']
 // 模板不含任何仓库内默认路径：来源相关的值必须由调用方注入。这里用占位值，
 // 先断言"不注入即失败关闭"，再用占位值核对启动向量本身。
 const required = {
-  DSH_IMAGE_TAG: 'ai-agent-harness/dsh:000000000',
+  DSH_IMAGE_TAG: 'hep_standard_image:000000000',
   DSH_ADAPTER_HOST: '/tmp/placeholder/adapter',
   DSH_WEB_ADAPTER_HOST: '/tmp/placeholder/dsh-web',
   DSH_WEB_PROFILE_MANIFEST_HOST: '/tmp/placeholder/web-profile.package.json',

@@ -69,14 +69,14 @@
 
 | 目录与分支 | 任务及修改范围 | 完成标志与验收路径 |
 | --- | --- | --- |
-| `ai-agent-harness` / `feat/platform-stage1-foundation` | 公共 RPC 合同、Host 分流、四页导航、首页及正确名称的 Logo；维护构建、原生认证集成、文档与最终验证。 | 三个模块通过同一认证通道接入，首页数据与真实索引一致；认证、卸载、构建与浏览器证据可核查。`PA-12`。 |
-| `ai-agent-harness-copy1` / `feat/platform-stage1-agents` | `src/agents/` 与对应测试；版本创建、继承/融合查看、特性声明与实例观察、Candidate/评估/Decision 编辑、Case 评测与 Run/轨迹查看。 | 固定父来源可恢复；编辑摘要冲突拒绝写入；评测复用原入口；已有 Run 不改写。`PA-03/04/08/10/12`。 |
-| `ai-agent-harness-copy2` / `feat/platform-stage1-instances` | `src/instances/`、对应测试及必要的 `dsh-dev` 生命周期切片；单项和批量启停、重启、删除、详情与日志。 | 实际状态可追溯；未知状态拒绝操作；批量逐项回执；两台共用镜像但 HOME/端口独立，删除一台不影响另一台并保留 HOME。`PA-04/05/06/12`。 |
-| `ai-agent-harness-copy3` / `feat/platform-stage1-mcp` | `src/mcp/` 与对应测试；OpenAPI/MCP 登记、发现、调用、固定只读组合、流程展示和 MCP Gateway。 | GUI 与 Gateway 使用同一执行器；真实协议生命周期和两步 HTTP 调用有回执；失败不伪装成功。`PA-12`、`T12/UI-04`。 |
+| `harness-engineering-platform` / `feat/platform-stage1-foundation` | 公共 RPC 合同、Host 分流、四页导航、首页及正确名称的 Logo；维护构建、原生认证集成、文档与最终验证。 | 三个模块通过同一认证通道接入，首页数据与真实索引一致；认证、卸载、构建与浏览器证据可核查。`PA-12`。 |
+| `harness-engineering-platform-copy1` / `feat/platform-stage1-agents` | `src/agents/` 与对应测试；版本创建、继承/融合查看、特性声明与实例观察、Candidate/评估/Decision 编辑、Case 评测与 Run/轨迹查看。 | 固定父来源可恢复；编辑摘要冲突拒绝写入；评测复用原入口；已有 Run 不改写。`PA-03/04/08/10/12`。 |
+| `harness-engineering-platform-copy2` / `feat/platform-stage1-instances` | `src/instances/`、对应测试及必要的 `dsh-dev` 生命周期切片；单项和批量启停、重启、删除、详情与日志。 | 实际状态可追溯；未知状态拒绝操作；批量逐项回执；两台共用镜像但 HOME/端口独立，删除一台不影响另一台并保留 HOME。`PA-04/05/06/12`。 |
+| `harness-engineering-platform-copy3` / `feat/platform-stage1-mcp` | `src/mcp/` 与对应测试；OpenAPI/MCP 登记、发现、调用、固定只读组合、流程展示和 MCP Gateway。 | GUI 与 Gateway 使用同一执行器；真实协议生命周期和两步 HTTP 调用有回执；失败不伪装成功。`PA-12`、`T12/UI-04`。 |
 
 先将公共合同提交分发给三个目录，随后三个模块可并行实现和测试。各目录只修改自己的功能文件；公共入口、依赖和文档由基础分支维护。基础分支依次合入实例、智能体和 MCP 的功能提交，再进行跨模块认证、浏览器与现有 CLI 回归。功能测试可以并行，集成入口修改和合入必须串行。
 
-自动化通过、真实 Docker 生命周期、受控原生认证/浏览器、完整全局 DSH 启动及外部业务验收分别记录。当前完成状态、阻断和后续支持需求只在[项目验收矩阵](../ai-agent-harness项目验收矩阵.md)维护；本节维护任务分工及完成标准。
+自动化通过、真实 Docker 生命周期、受控原生认证/浏览器、完整全局 DSH 启动及外部业务验收分别记录。当前完成状态、阻断和后续支持需求只在[项目验收矩阵](../harness-engineering-platform项目验收矩阵.md)维护；本节维护任务分工及完成标准。
 
 ## 跨框架接入工作切片
 

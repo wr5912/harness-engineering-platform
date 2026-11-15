@@ -1,4 +1,4 @@
-name: ai-agent-harness-dsh-verification
+name: harness-engineering-platform-dsh-verification
 
 services:
   home-init:

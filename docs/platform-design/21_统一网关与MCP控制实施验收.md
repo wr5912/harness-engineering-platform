@@ -4,12 +4,12 @@
 
 ## EXP-024 融合与 MCP 迁移实机核对（2026-10-21）
 
-本轮在程序和数据工作区的 `feat/AGENT-security-operations-expert-fusion` 分支实施，尚未提交、推送或创建 Tag。只读盘点 `/home/admin/Downloads/ai-agent-harness-main` 后，将旧并行版本仍有效的调度说明、应急防火墙、结构化目标与研判报告资产融入 `EXP-security-operations-expert-024-rad80a907c628` 的 Candidate，保留当前版本的 MCP 分组 v2、受控身份与既有证据合同。此处的来源与合同检查不能代替相应业务 Case 的执行结果。
+本轮在程序和数据工作区的 `feat/AGENT-security-operations-expert-fusion` 分支实施，尚未提交、推送或创建 Tag。只读盘点 `/home/admin/Downloads/harness-engineering-platform-main` 后，将旧并行版本仍有效的调度说明、应急防火墙、结构化目标与研判报告资产融入 `EXP-security-operations-expert-024-rad80a907c628` 的 Candidate，保留当前版本的 MCP 分组 v2、受控身份与既有证据合同。此处的来源与合同检查不能代替相应业务 Case 的执行结果。
 
 | 核对对象 | 2026-10-21 的观察 |
 |---|---|
 | 平台与端口 | 原 3090 平台已停止；使用原数据根和平台账号重新 `prepare` 并在 18120 装载系统全局 DSH `0.2.1-rc.2`，业务网关仍监听 53105。实例默认端口按占用从 18500–28999 选择；本轮实例曾分配 18500、18501、18502、18503、18505，其中首次诊断实例 18500 已停止。 |
-| 固定来源与实例 | 首次诊断实例 `security-operations-expert-fusion` 绑定当时 EXP-024 的来源 ID 和摘要，复用标准镜像 `ai-agent-harness/dsh:687f282e8-b9bce5f1fe5f`，使用独立 HOME；同名重启仍使用 18500。旧 EXP-021 实例与 HOME 保留。后续 Candidate 能力修订需要新的来源摘要和实例回执。 |
+| 固定来源与实例 | 首次诊断实例 `security-operations-expert-fusion` 绑定当时 EXP-024 的来源 ID 和摘要，复用标准镜像 `harness-engineering-platform/dsh:687f282e8-b9bce5f1fe5f`，使用独立 HOME；同名重启仍使用 18500。旧 EXP-021 实例与 HOME 保留。后续 Candidate 能力修订需要新的来源摘要和实例回执。 |
 | 业务入口 | 网关曾使用 `/agents/security-operations-expert/instances/security-operations-expert-fusion/` 精确定位首次诊断实例。Mock 用户登录后，真实 DSH Web 完成引导、工作区登记和新 Session 创建，`session/list` 回读该 Session；浏览器无页面脚本错误。重启后短暂的 503 随实例回执建立而恢复，不作为长期可用性证明。 |
 | MCP 管理 | 旧“`MCP配置管理`”中的服务与分组迁入数据根唯一配置 `config/mcp-manager.json`，当前保存 14 个服务、4 个分组，其中 12 个服务启用；凭据仍由本地忽略文件管理。18120 的真实“`MCP 管理`”页面显示 15 项服务，其中一项是已发布组合的只读投影；选择 `mock-threat-report` 并执行“发现工具与资源”后看到 `save_persistence_result`。列表中的 `mock-soc-readonly` 已按参考原型调整为卡片式条目，但显示真实连接状态“连接待检查”；见[桌面截图](../../platform/plugin/test/evidence/mcp-reference-card-20261021-desktop.png)和[窄屏截图](../../platform/plugin/test/evidence/mcp-reference-card-20261021-mobile.png)。这证明页面、管理接口与该 Mock 服务的发现链，不证明私网 SOC 上游可用。 |
 | 开发调试入口 | `test-daily-inspection-assistant` 在 18501 以开发调试、需个人登录模式创建。其 Candidate 没有 MCP 种子，启动器改为保留 DSH 原生装载，消除此前“业务来源缺少 MCP 配置种子”导致的创建失败；真实网关登录后可创建并回读 DSH Session。`security-operations-expert-fusion-v2` 在 18502 以开发调试、匿名模式创建，访问链接仍经 53105 网关；后续 Candidate 更新后，新摘要由 `security-operations-expert-fusion-v3` 在 18505 装载，原 v2 的固定来源登记保留。开发实例不要求发布身份签名，但来源固定、网关至 Runtime 的签名通道和现有用户访问规则继续生效。 |

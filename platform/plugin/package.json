@@ -1,5 +1,5 @@
 {
-  "name": "@ai-agent-harness/harness-platform",
+  "name": "@harness-engineering-platform/harness-platform",
   "version": "0.1.0",
   "private": true,
   "description": "基于 DSH 的 Harness 工程平台：智能体资产、评测、实例与 MCP 工具管理",

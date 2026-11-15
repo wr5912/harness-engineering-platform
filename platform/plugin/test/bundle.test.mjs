@@ -9,7 +9,7 @@ test('客户端产物使用 DSH ModuleLoader 和共享 React，导出可装载�
   vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
     window: { __ModuleLoader__: { load: value => { registration = value } } },
   })
-  assert.equal(registration.id, '@ai-agent-harness/harness-platform')
+  assert.equal(registration.id, '@harness-engineering-platform/harness-platform')
   const dependencies = []
   const require = createRequire(import.meta.url)
   const plugin = registration.factory(name => {

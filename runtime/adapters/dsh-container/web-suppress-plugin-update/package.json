@@ -1,0 +1,17 @@
+{
+  "name": "dsh-web-suppress-plugin-update",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "inject": ["slots"],
+      "platform": "web"
+    }
+  }
+}

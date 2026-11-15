@@ -10,7 +10,7 @@
 
 | 对象 | 本轮实际定位与状态 |
 | --- | --- |
-| 原程序工作区 | `/home/admin/work/ai-agent-harness-copy1`，分支 `feat/PLATFORM-langgraph-compute-variants`；业务验收时未在此提交或推送 |
+| 原程序工作区 | `/home/admin/work/harness-engineering-platform-copy1`，分支 `feat/PLATFORM-langgraph-compute-variants`；业务验收时未在此提交或推送 |
 | 隔离程序 | `/tmp/hep-langgraph-20261016/program`；第一阶段使用干净技术提交 `30a05d6cc6deba3a11f475a0b342ad8d919d1601`，第二阶段使用干净技术提交 `93c3428141172363837e94e42ed5bd891e71476d`，第三阶段使用干净技术提交 `5f42c9c64f6fd8e4fdf57223960573bdb288abde`，均为隔离本地快照 |
 | 隔离数据 | `/tmp/hep-langgraph-20261016/data`；本轮 Run 和冻结均在此进行，未推送 |
 | 继承来源 | `EXP-security-operations-expert-021-rdd331f9f2e30`，固定数据提交 `8f1c88ba14227bda685bd374150bf95e91df41e2` |
@@ -161,7 +161,7 @@
 
 归档时隔离服务入口为 `http://127.0.0.1:3115/hep/`，Node PID `3604038`，日志 `/tmp/hep-langgraph-20261016/platform-final.log`；停止命令为 `kill -TERM 3604038`。正式 `3090` 未切换。最后重启只复核已有证据，第三阶段四个业务 Run 的程序来源仍是此前明确记录的 `5f42c9c64f6fd8e4fdf57223960573bdb288abde`。
 
-归档后首次 LAN 人工查看使用 [024 算力变体页面](http://10.0.160.32:3115/hep/#/agents?agent_id=security-operations-expert&experiment_id=EXP-security-operations-expert-024-r290c02339cb3&tab=compute-variants)，也可进入[管理对话](http://10.0.160.32:3115/hep/#/conversations)后从原生侧栏选择已有会话；管理对话地址没有指定 Session 的深链接参数，沿用原平台登录账号。当时监听 `10.0.160.32:3115`，Node PID `3622071`，日志 `/tmp/hep-langgraph-20261016/platform-lan-review.log`，停止命令为 `kill -TERM 3622071`；正式 `3090` 未切换，临时程序技术提交未修改。这是首次 LAN 观察时的历史定位，后续同页变体浏览与独立名称验收已经重启隔离服务；当前入口、装载来源、进程和日志统一见[项目验收矩阵 PA-12](../ai-agent-harness项目验收矩阵.md#pa-12-全局-dsh-平台启动认证与研究工具)。
+归档后首次 LAN 人工查看使用 [024 算力变体页面](http://10.0.160.32:3115/hep/#/agents?agent_id=security-operations-expert&experiment_id=EXP-security-operations-expert-024-r290c02339cb3&tab=compute-variants)，也可进入[管理对话](http://10.0.160.32:3115/hep/#/conversations)后从原生侧栏选择已有会话；管理对话地址没有指定 Session 的深链接参数，沿用原平台登录账号。当时监听 `10.0.160.32:3115`，Node PID `3622071`，日志 `/tmp/hep-langgraph-20261016/platform-lan-review.log`，停止命令为 `kill -TERM 3622071`；正式 `3090` 未切换，临时程序技术提交未修改。这是首次 LAN 观察时的历史定位，后续同页变体浏览与独立名称验收已经重启隔离服务；当前入口、装载来源、进程和日志统一见[项目验收矩阵 PA-12](../harness-engineering-platform项目验收矩阵.md#pa-12-全局-dsh-平台启动认证与研究工具)。
 
 [LAN 浏览器实测](/tmp/hep-langgraph-20261016/lan-review-links.json)已直接打开该 024 深链接，五阶段均显示“已验证”，实际比较及 27.27% 请求改善可见，客户端错误为零；观察浏览器已关闭。这次仅复核现有证据，没有发送模型消息或修改归档原件。
 
@@ -178,4 +178,4 @@
 | 管理任务交付与最终界面复核 | 已完成；实际任务80次、源码一致、刷新恢复同一比较回执；未捕获待确认卡 |
 | 人员确认 `end` | 未确认，当前仍是探索性 Experiment |
 
-本记录保留实际失败、修复、生成、正式比较和归档身份，原始 Run 保持不变。本轮尚不构成 Research Release 复现或正式服务发布验收，`PA-10/PA-12` 的对应边界见[项目验收矩阵](../ai-agent-harness项目验收矩阵.md)。
+本记录保留实际失败、修复、生成、正式比较和归档身份，原始 Run 保持不变。本轮尚不构成 Research Release 复现或正式服务发布验收，`PA-10/PA-12` 的对应边界见[项目验收矩阵](../harness-engineering-platform项目验收矩阵.md)。

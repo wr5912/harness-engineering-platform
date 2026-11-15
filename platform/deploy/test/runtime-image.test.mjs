@@ -8,20 +8,35 @@ import { updateRuntimeInstance } from '../runtime-image.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
 
-test('runtime-image-list 返回本机镜像身份而不依赖镜像标签唯一性', t => {
+test('runtime-image-list 返回完整诊断并标记当前 HEP 标准镜像', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-image-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, 'bin')
   mkdirSync(bin, { recursive: true })
   const docker = join(bin, 'docker')
   const node = process.execPath.replaceAll('\\', '\\\\').replaceAll("'", "'\\''")
+  const identityResult = spawnSync('/usr/bin/python3.10', [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', 'linux/amd64'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(identityResult.status, 0, identityResult.stderr)
+  const identity = JSON.parse(identityResult.stdout)
+  const expectedTag = identity.tag
+  const expectedFingerprint = identity.fingerprint
+  const expectedVersion = expectedTag.split(':').at(-1)
+  mkdirSync(join(root, '.local/runtime-images'), { recursive: true })
+  writeFileSync(join(root, '.local/runtime-images/registry.json'), JSON.stringify({
+    schemaVersion: 1, environment: 'lab',
+    selected: { id: `sha256:${'legacy'.padEnd(64, '0')}`, tag: 'legacy/runtime:old', arch: 'amd64', fingerprint: 'sha256:legacy' },
+    previousByInstance: {},
+  }))
   writeFileSync(docker, `#!/bin/sh
 if [ "$1" = image ] && [ "$2" = ls ]; then
-  printf '%s\\n' '{"Repository":"fixture/runtime","Tag":"v1"}'
+  printf '%s\\n' '{"Repository":"hep_standard_image","Tag":"${expectedVersion}"}' '{"Repository":"fixture/runtime","Tag":"v1"}'
   exit 0
 fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then
-  exec '${node}' -e 'console.log(JSON.stringify([{Id:"sha256:${'a'.repeat(64)}",Architecture:"amd64",Os:"linux",Config:{Labels:{"org.ai-agent-harness.dsh.image-build-fingerprint":"fixture"}},RepoTags:["fixture/runtime:v1"]}]))'
+  if [ "$3" = "${expectedTag}" ]; then
+    exec '${node}' -e 'console.log(JSON.stringify([{Id:"sha256:${'a'.repeat(64)}",Architecture:"amd64",Os:"linux",Config:{Labels:{"org.harness-engineering-platform.dsh.image-build-fingerprint":"${expectedFingerprint}"}},RepoTags:["fixture/runtime:v1","${expectedTag}"]}]))'
+  fi
+  exec '${node}' -e 'console.log(JSON.stringify([{Id:"sha256:${'b'.repeat(64)}",Architecture:"amd64",Os:"linux",Config:{Labels:{"org.harness-engineering-platform.dsh.image-build-fingerprint":"wrong"}},RepoTags:["fixture/runtime:v1"]}]))'
 fi
 exit 2
 `, { mode: 0o755 })
@@ -31,9 +46,15 @@ exit 2
   })
   assert.equal(result.status, 0, result.stderr)
   const report = JSON.parse(result.stdout)
-  assert.equal(report.items.length, 1)
-  assert.equal(report.items[0].id, `sha256:${'a'.repeat(64)}`)
-  assert.equal(report.items[0].tags[0], 'fixture/runtime:v1')
+  assert.equal(report.items.length, 2)
+  const standard = report.items.find(item => item.id === `sha256:${'a'.repeat(64)}`)
+  const unrelated = report.items.find(item => item.id === `sha256:${'b'.repeat(64)}`)
+  assert.equal(report.expected.tag, expectedTag)
+  assert.equal(report.selected, null)
+  assert.equal(standard.tag, expectedTag)
+  assert.equal(standard.standard, true)
+  assert.equal(standard.tags.includes(expectedTag), true)
+  assert.equal(unrelated.standard, false)
 })
 
 test('runtime-image-prune 只返回保护清单，不自动删除 Docker 镜像', t => {

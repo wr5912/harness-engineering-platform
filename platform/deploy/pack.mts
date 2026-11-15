@@ -138,7 +138,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
     }
   }
   // prepare 在目标机重建平台链接。
-  removeTree(join(target, profile, 'node_modules/@ai-agent-harness/harness-platform'))
+  removeTree(join(target, profile, 'node_modules/@harness-engineering-platform/harness-platform'))
   return repository
 }
 

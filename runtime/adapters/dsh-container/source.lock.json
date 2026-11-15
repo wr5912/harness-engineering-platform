@@ -8,5 +8,5 @@
   "package_manager": "pnpm@11.28.5",
   "pnpm_lock_sha256": "be2834e3ef72341b8874a4b8c5359957449973585f0a49bc4fb4526298bca6a7",
   "node_base": "node:24-bookworm-slim@sha256:2fe369e969550cde8e867afc3fe370b260140cab4a23d467074295b42163d553",
-  "local_image_tag": "ai-agent-harness/dsh:ddac96760"
+  "local_image_tag": "hep_standard_image:ddac96760"
 }

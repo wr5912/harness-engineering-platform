@@ -169,7 +169,7 @@ def check_repository_profile(profile):
     try:
         manifest = json.loads((profile / "package.json").read_text())
         bundles = manifest["dsh"]["profile"]["bundles"]
-        required = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@ai-agent-harness/harness-platform"]
+        required = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@harness-engineering-platform/harness-platform"]
         if not all(item in bundles for item in required):
             raise ValueError()
         for name in ("cordis.patch.yml", "pnpm-workspace.yaml", "pnpm-lock.yaml"):
@@ -368,7 +368,7 @@ def merged_profile_manifest(source, template):
 
 
 def check_profile(profile, rendered):
-    bundle = profile / "node_modules" / "@ai-agent-harness" / "harness-platform"
+    bundle = profile / "node_modules" / "@harness-engineering-platform" / "harness-platform"
     if not bundle.is_symlink() or bundle.resolve() != PLUGIN:
         raise PlatformError("平台 bundle 未关联到当前仓库；请重新运行 prepare。")
     for name, content in rendered.items():
@@ -438,10 +438,10 @@ def normalized_mcp_patch(profile, source=None):
         raise PlatformError("检查原生 MCP 配置需要 Python 依赖 PyYAML；请为启动器使用的 Python 安装 PyYAML 后重试。") from None
     patch = profile / "cordis.patch.yml"
     source = patch.read_bytes().decode("utf-8") if source is None else source
-    target = profile / "node_modules/@ai-agent-harness/harness-platform/lib/platform-mcp-manager.js"
+    target = profile / "node_modules/@harness-engineering-platform/harness-platform/lib/platform-mcp-manager.js"
     # DSH 使用 Node 的 pathToFileURL；其包名中的 @ 保持原样，不能按 Path.as_uri 编码。
     expected = "file://" + quote(str(target.absolute()), safe="/:@!$&'()*+,;=")
-    suffix = "/profiles/harness-platform/node_modules/@ai-agent-harness/harness-platform/lib/"
+    suffix = "/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib/"
     # 原生序列化器可能将长 URL 折为多行；只解析节点位置，不执行配置标签。
     try:
         document = yaml.compose(source, Loader=yaml.SafeLoader)
@@ -890,7 +890,7 @@ def migrate_mcp_patch_locked(profile):
 
 
 def link_bundle(profile):
-    bundle = profile / "node_modules" / "@ai-agent-harness" / "harness-platform"
+    bundle = profile / "node_modules" / "@harness-engineering-platform" / "harness-platform"
     bundle.parent.mkdir(parents=True, exist_ok=True)
     link_program_asset(bundle, PLUGIN, Path("platform/plugin"))
 
@@ -1108,7 +1108,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         if repository_home(home):
             check_repository_profile(profile)
             check_profile_dependencies(profile)
-        bundle = profile / "node_modules/@ai-agent-harness/harness-platform"
+        bundle = profile / "node_modules/@harness-engineering-platform/harness-platform"
         if not bundle.is_symlink() or bundle.resolve() != PLUGIN:
             raise PlatformError("已应用 Profile 的平台链接不属于当前程序目录。")
         for name in ("package.json", "pnpm-workspace.yaml", PLATFORM_PATCH, "cordis.patch.yml"):
@@ -1120,7 +1120,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         if repository_home(home):
             check_repository_profile(profile)
             check_profile_dependencies(profile)
-            bundle = profile / "node_modules/@ai-agent-harness/harness-platform"
+            bundle = profile / "node_modules/@harness-engineering-platform/harness-platform"
             if not bundle.is_symlink() or bundle.resolve() != PLUGIN:
                 raise PlatformError("原生 Profile 尚未关联当前程序，请运行 prepare。")
             check_mcp_store()

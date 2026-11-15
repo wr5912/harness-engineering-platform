@@ -42,7 +42,7 @@ REQUIRED_ROOT_FILES = (
     "CHANGELOG.md",
     ".gitignore",
     ".codex/config.toml",
-    "docs/ai-agent-harness项目验收矩阵.md",
+    "docs/harness-engineering-platform项目验收矩阵.md",
     "docs/项目审查原则.md",
     "docs/AI纠错经验总结.md",
     "docs/项目术语表.md",
@@ -58,7 +58,7 @@ REQUIRED_SKILLS = {
     ),
 }
 RETIRED_SKILLS = {"baseline-eval", "security-control-boundary", "delivery-review", "dsh-release-verify"}
-PROJECT_MATRIX = "docs/ai-agent-harness项目验收矩阵.md"
+PROJECT_MATRIX = "docs/harness-engineering-platform项目验收矩阵.md"
 PROJECT_REVIEW = "docs/项目审查原则.md"
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 ADAPTER = Path(__file__).resolve().parents[1] / "adapters/dsh-container"

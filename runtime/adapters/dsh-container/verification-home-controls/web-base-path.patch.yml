@@ -22,3 +22,5 @@
         surfaceContext: true
         publicUrl: !!js ctx.webStartup.publicUrl
         trustedHosts: !!js ctx.webStartup.trustedHosts
+    - id: web-suppress-plugin-update
+      name: /opt/dsh-adapter/web-suppress-plugin-update/index.js

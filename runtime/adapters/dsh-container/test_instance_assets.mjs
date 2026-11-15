@@ -69,7 +69,8 @@ test('适配层实际装载的固定模型配置与引导配置变化进入摘�
   manifest.adapter_root = join(root, 'adapter')
   const files = ['runtime-compat/index.js', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'instance-assets.ts', 'instance-load.patch.yml',
     'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
-    'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']
+    'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json',
+    'web-suppress-plugin-update/package.json', 'web-suppress-plugin-update/index.js', 'web-suppress-plugin-update/client.js']
   for (const file of files) put(`adapter/${file}`)
   for (const file of ['runtime-model.patch.yml', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']) {
     const before = source().digest; put(`adapter/${file}`, 'changed'); assert.notEqual(source().digest, before, file)

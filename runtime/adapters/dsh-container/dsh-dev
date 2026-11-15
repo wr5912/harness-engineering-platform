@@ -784,7 +784,7 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
         fallback_suffix = "-" + image_fingerprint[7:19]
     text = template
     replacements = [
-        (f"name: ai-agent-harness-dsh-{mode}", f"name: {project}"),
+        (f"name: harness-engineering-platform-dsh-{mode}", f"name: {project}"),
         (f"dsh-{mode}-home", f"{project}-home"),
         (f"dsh-{mode}-trusted-fallback", f"{project}-fallback{fallback_suffix}"),
     ]

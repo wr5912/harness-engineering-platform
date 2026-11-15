@@ -76,7 +76,7 @@ task_candidate_root="$("$task_python" "$task_adapter_dir/source_contract.py" --s
 task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.local_image_tag)"
 task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.build_fingerprint)"
 task_image_platform_expected="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.platform)"
-task_image_label_key="org.ai-agent-harness.dsh.image-build-fingerprint"
+task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
 task_patch="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field patch)"
 if [[ -n "$task_frozen_root" ]]; then
   task_candidate_root="$task_frozen_root"

@@ -435,7 +435,7 @@ class RepositoryValidatorTests(unittest.TestCase):
     def test_acceptance_matrix_rejects_undeclared_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository = copy_repository(Path(temp))
-            matrix = repository / "docs/ai-agent-harness项目验收矩阵.md"
+            matrix = repository / "docs/harness-engineering-platform项目验收矩阵.md"
             matrix.write_text(matrix.read_text(encoding="utf-8") + "\n新增 `PA-99`。\n", encoding="utf-8")
             completed, payload = run_json(VALIDATE_REPOSITORY, repository)
         self.assertNotEqual(completed.returncode, 0)
@@ -444,7 +444,7 @@ class RepositoryValidatorTests(unittest.TestCase):
     def test_acceptance_matrix_rejects_missing_path_details(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repository = copy_repository(Path(temp))
-            matrix = repository / "docs/ai-agent-harness项目验收矩阵.md"
+            matrix = repository / "docs/harness-engineering-platform项目验收矩阵.md"
             matrix.write_text(matrix.read_text(encoding="utf-8").replace("### PA-01 ", "### 准备 ", 1), encoding="utf-8")
             completed, payload = run_json(VALIDATE_REPOSITORY, repository)
         self.assertNotEqual(completed.returncode, 0)
@@ -1549,9 +1549,9 @@ if sys.argv[1] == "url":
     print("http://127.0.0.1:3090/?token=opaque-eval-auth-token")
 elif sys.argv[1] == "up":
     print(json.dumps({{
-        "image_tag": "ai-agent-harness/dsh:test",
+        "image_tag": "hep_standard_image:test",
         "image_id": "sha256:{'a' * 64}",
-        "image_ref": "ai-agent-harness/dsh:test@sha256:{'a' * 64}",
+        "image_ref": "hep_standard_image:test@sha256:{'a' * 64}",
         "image_build_fingerprint": "{image_fingerprint}",
         "platform": "{image_platform}",
     }}))

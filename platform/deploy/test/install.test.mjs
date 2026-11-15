@@ -302,7 +302,7 @@ test('包内 Git 可用时优先使用，包内和系统均不可用时明确失
 
 test('Docker 归档识别标签、ID、多标签同镜像，并拒绝歧义和身份不符', () => {
   const fakeBin = join(root, 'docker-bin'), id = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify([{Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.ai-agent-harness.dsh.image-build-fingerprint':'expected'}}}]));\n`, true)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify([{Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));\n`, true)
   const previous = process.env.PATH
   process.env.PATH = fakeBin + ':' + previous
   try {
@@ -340,7 +340,7 @@ test('Docker 归档识别标签、ID、多标签同镜像，并拒绝歧义和�
 
 test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入归档', () => {
   const fakeBin = join(root, 'reuse-image-bin'), id = 'sha256:' + 'c'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='image' && a[1]==='inspect') console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.ai-agent-harness.dsh.image-build-fingerprint':'expected'}}}])); else process.exit(1);\n`, true)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='image' && a[1]==='inspect') console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}])); else process.exit(1);\n`, true)
   const previous = process.env.PATH
   process.env.PATH = fakeBin + ':' + previous
   try {
@@ -352,7 +352,7 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
 test('打包前从 Docker 归档核对标签、配置摘要、架构和构建指纹', () => {
   const dir = join(root, 'archive-fixture'), archive = join(root, 'archive-fixture.tar')
   const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: {
-    'org.ai-agent-harness.dsh.image-build-fingerprint': 'expected',
+    'org.harness-engineering-platform.dsh.image-build-fingerprint': 'expected',
   } } })
   const digest = createHash('sha256').update(config).digest('hex')
   write(join(dir, `${digest}.json`), config)

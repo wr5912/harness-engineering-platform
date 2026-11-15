@@ -114,7 +114,7 @@ if [[ -n "$task_arch" ]]; then
   task_image_build_fingerprint="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
 fi
 task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --image-input-digests)"
-task_image_label_key="org.ai-agent-harness.dsh.image-build-fingerprint"
+task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
 task_source_repository="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.repository)"
 if [[ -z "$task_evidence_file" ]]; then
   if [[ "$task_source_id" == business:* ]]; then

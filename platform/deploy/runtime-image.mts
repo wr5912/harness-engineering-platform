@@ -46,15 +46,27 @@ function instanceNameOf(value: string): string {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new Error(`实例名无效：${value}`)
   return value
 }
-function record(info: ImageInfo, arch: Arch, fingerprint?: string): RuntimeImageRecord {
-  return { id: info.id, tag: info.repoTags?.[0], arch, os: info.os, fingerprint }
+function record(info: ImageInfo, arch: Arch, fingerprint?: string, tag = info.repoTags?.[0]): RuntimeImageRecord {
+  return { id: info.id, tag, arch, os: info.os, fingerprint }
 }
 function expected(programRoot: string, arch: Arch) {
   return expectedImage(resolve(programRoot), arch)
 }
+function runtimeImageWarnings(info: ImageInfo, identity: { tag: string; fingerprint: string }, arch: Arch): string[] {
+  return [
+    ...verifyImageInfo(info, { arch, fingerprint: identity.fingerprint }),
+    ...(info.repoTags?.includes(identity.tag) ? [] : [`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}`]),
+  ]
+}
+function selectedRuntimeImage(state: RuntimeImageState, identity: { tag: string; fingerprint: string }, arch: Arch): RuntimeImageRecord | null {
+  const selected = state.selected
+  if (!selected || selected.tag !== identity.tag || selected.fingerprint !== identity.fingerprint || selected.arch !== arch) return null
+  return selected
+}
 export function listRuntimeImages(programRoot: string, dataRoot: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64') {
   const state = readState(dataRoot, environment)
   const output = run('docker', ['image', 'ls', '--format', '{{json .}}'])
+  const identity = expected(programRoot, arch)
   const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, warnings: string[] }> = []
   for (const line of output.split('\n').filter(Boolean)) {
     const row = JSON.parse(line) as { Repository?: string, Tag?: string }
@@ -64,18 +76,19 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
     try { info = inspectImage(tag) } catch { continue }
     if (seen.has(info.id)) continue
     seen.add(info.id)
-    const fingerprint = info.labels?.['org.ai-agent-harness.dsh.image-build-fingerprint']
-    const identity = expected(programRoot, arch)
-    const warnings = verifyImageInfo(info, { arch, fingerprint: identity.fingerprint }).filter(Boolean)
-    items.push({ ...record(info, arch, fingerprint), tags: info.repoTags ?? [tag], standard: warnings.length === 0, warnings })
+    const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
+    const warnings = runtimeImageWarnings(info, identity, arch)
+    const displayTag = info.repoTags?.includes(identity.tag) ? identity.tag : tag
+    items.push({ ...record(info, arch, fingerprint, displayTag), tags: info.repoTags ?? [displayTag], standard: warnings.length === 0, warnings })
   }
-  return { schemaVersion: 1, environment, selected: state.selected ?? null, items }
+  return { schemaVersion: 1, environment, expected: identity, selected: selectedRuntimeImage(state, identity, arch), items }
 }
 export function inspectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64') {
   const info = inspectImage(target)
   const expectedIdentity = expected(programRoot, arch)
-  const warnings = verifyImageInfo(info, { arch, fingerprint: expectedIdentity.fingerprint })
-  return { schemaVersion: 1, environment, image: { ...record(info, arch, info.labels?.['org.ai-agent-harness.dsh.image-build-fingerprint']), warnings, standard: !warnings.length } }
+  const warnings = runtimeImageWarnings(info, expectedIdentity, arch)
+  const displayTag = info.repoTags?.includes(expectedIdentity.tag) ? expectedIdentity.tag : info.repoTags?.[0]
+  return { schemaVersion: 1, environment, image: { ...record(info, arch, info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], displayTag), warnings, standard: !warnings.length } }
 }
 export function importRuntimeImage(programRoot: string, dataRoot: string, archive: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64') {
   const identity = expected(programRoot, arch)
@@ -84,9 +97,9 @@ export function importRuntimeImage(programRoot: string, dataRoot: string, archiv
 }
 export function selectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64') {
   const info = inspectImage(target), identity = expected(programRoot, arch)
-  const warnings = verifyImageInfo(info, { arch, fingerprint: identity.fingerprint })
+  const warnings = runtimeImageWarnings(info, identity, arch)
   const state = readState(dataRoot, environment)
-  const selected = record(info, arch, identity.fingerprint)
+  const selected = record(info, arch, identity.fingerprint, info.repoTags?.includes(identity.tag) ? identity.tag : info.repoTags?.[0])
   if (warnings.length) return { schemaVersion: 1, environment, selected: state.selected ?? null, warning: '镜像未通过标准 Runtime 校验，未设为默认镜像', warnings, candidate: selected }
   state.selected = { ...selected, selectedAt: new Date().toISOString() }
   writeState(dataRoot, state)

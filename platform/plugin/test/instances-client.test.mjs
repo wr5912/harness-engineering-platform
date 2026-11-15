@@ -276,6 +276,7 @@ test('非空实例列表保留原型的搜索、状态筛选与表格层级，�
   const labels = ui.nodes(filter).filter(node => node.type === 'label')
   assert.deepEqual(labels.map(node => ui.text(node).slice(0, 2)), ['搜索', '状态', '登记', '资产'])
   assert.ok(ui.nodes().some(node => node.type === 'table' && node.props.className === 'instance-table'))
+  assert.ok(ui.button('切换镜像'), '实例列表应提供镜像切换入口')
   assert.match(ui.text(), /basic-instance.*共 1 条记录/)
   ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '搜索实例').props.onChange({ target: { value: 'basic-agent' } })
   ui.render()
@@ -1228,4 +1229,35 @@ test('可见托管实例页每30秒只读检查、focus与恢复可见立即检�
   ui.setActive(true); await ui.settle(); assert.equal(count(), before + 1)
   before = count(); ui.invalidate(); await ui.settle(); assert.equal(count(), before + 1, '保留事件刷新')
   assert.equal(ui.calls.filter(call => call.endpoint === 'instances/run').length, 0)
+})
+
+test('标准 Runtime 镜像只从实例页标题入口读取，并在弹窗过滤无关镜像', async () => {
+  const expectedTag = 'hep_standard_image:locked-amd64'
+  const ui = page({ respond(endpoint, payload) {
+    if (endpoint === 'instances/runtime-images/list') return { ok: true, value: {
+      expected: { tag: expectedTag, fingerprint: 'sha256:expected' },
+      selected: null,
+      items: [
+        { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [], tags: [expectedTag] },
+        { id: 'sha256:unrelated', tag: 'postgres:latest', arch: 'amd64', fingerprint: 'sha256:other', standard: false, warnings: ['镜像标签不符'], tags: ['postgres:latest'] },
+      ],
+    } }
+    if (endpoint === 'instances/runtime-images/select') return { ok: true, value: { selected: { id: 'sha256:standard', tag: expectedTag, arch: 'amd64', fingerprint: 'sha256:expected', standard: true, warnings: [] } } }
+  } })
+  await ui.settle()
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/runtime-images/list'), false)
+  const opener = ui.button('标准 Runtime 镜像')
+  assert.ok(opener)
+  await opener.props.onClick({ currentTarget: { focus() {} } }); await ui.settle()
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/runtime-images/list').length, 1)
+  assert.match(ui.text(), new RegExp(expectedTag.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.doesNotMatch(ui.text(), /postgres:latest/)
+  assert.ok(ui.button('设为默认'))
+  assert.equal(ui.button('切换实例镜像'), undefined)
+  await ui.button('设为默认').props.onClick(); await ui.settle()
+  const selected = ui.calls.find(call => call.endpoint === 'instances/runtime-images/select')
+  assert.deepEqual(JSON.parse(JSON.stringify(selected?.payload)), { image: expectedTag })
+  const close = ui.nodes().find(node => node.type === 'button' && node.props?.['aria-label'] === '关闭标准 Runtime 镜像选择')
+  await close.props.onClick(); ui.render()
+  assert.doesNotMatch(ui.text(), /postgres:latest/)
 })

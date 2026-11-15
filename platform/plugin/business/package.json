@@ -1,5 +1,5 @@
 {
-  "name": "@ai-agent-harness/business-host",
+  "name": "@harness-engineering-platform/business-host",
   "version": "0.1.0",
   "private": true,
   "type": "module",

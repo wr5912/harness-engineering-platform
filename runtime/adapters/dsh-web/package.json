@@ -1,5 +1,5 @@
 {
-  "name": "@ai-agent-harness/dsh-web",
+  "name": "@harness-engineering-platform/dsh-web",
   "version": "0.1.0",
   "private": true,
   "type": "module",

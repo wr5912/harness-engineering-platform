@@ -1,5 +1,5 @@
 {
-  "name": "@ai-agent-harness/dsh-schedule-compat",
+  "name": "@harness-engineering-platform/dsh-schedule-compat",
   "version": "0.1.0",
   "private": true,
   "type": "module"
