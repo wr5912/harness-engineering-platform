@@ -153,8 +153,8 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const out = resolve(options.out)
   mkdirSync(out, { recursive: true })
   const { commit, dirty } = commitOf(programRoot)
-  if (dirty && !options.allowDirty && !options.includeWorkingTree) {
-    throw new Error('工作树存在未提交改动；请提交，或显式使用 --include-working-tree / --allow-dirty')
+  if (dirty && !options.includeWorkingTree) {
+    console.error('pack: 工作树存在未提交改动；默认打包 HEAD 快照，并在 manifest 标记 dirty=true；如需包含工作树请使用 --include-working-tree')
   }
   if (!options.assetsDir || !existsSync(join(options.assetsDir, 'dsh', 'apps', 'cli', 'lib', 'bin.js'))) {
     throw new Error('离线资源缺少已构建的 DSH CLI：--assets-dir dsh/apps/cli/lib/bin.js')

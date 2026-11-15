@@ -1764,9 +1764,9 @@ def running_dsh_image_id(name: str) -> tuple[str | None, bool]:
 
 
 def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = None,
-                            replace: bool = False) -> dict:
+                            replace: bool = False, override: dict | None = None) -> dict:
     """在停机或写状态前确认标签指向带正确构建指纹的平台镜像。"""
-    image = contract.get("image") or {}
+    image = {**(contract.get("image") or {}), **(override or {})}
     tag = image.get("local_image_tag")
     expected_fingerprint = image.get("build_fingerprint")
     expected_platform = image.get("platform")
@@ -1799,6 +1799,9 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
         )
     if platform != expected_platform:
         fail(f"镜像 {tag} 平台不匹配（期望 {expected_platform}，实际 {platform}）")
+    expected_id = (override or {}).get("image_id") or (override or {}).get("id")
+    if expected_id and image_id != expected_id:
+        fail(f"镜像 {tag} ID 不匹配（期望 {expected_id}，实际 {image_id}）")
     if current is not None:
         name = current[1].get("name") or current[0].name
         running_id, query_failed = running_dsh_image_id(name)
@@ -2098,7 +2101,14 @@ def _command_up(args: argparse.Namespace, contract: dict,
     else:
         check_environment(contract, args.analysis_workspace)
     mcp_sync = sync_source_mcp(contract, current[1]) if getattr(args, "apply_source_mcp", False) else None
-    identity = validate_image_identity(contract, current=current, replace=getattr(args, "replace", False))
+    override = {key: value for key, value in {
+        "local_image_tag": getattr(args, "image_tag", None),
+        "image_id": getattr(args, "image_id", None),
+        "build_fingerprint": getattr(args, "image_fingerprint", None),
+        "platform": getattr(args, "image_platform", None),
+    }.items() if value}
+    identity = validate_image_identity(contract, current=current, replace=getattr(args, "replace", False), override=override or None)
+    contract["image"] = {**contract.get("image", {}), **override, "local_image_tag": identity["image_tag"], "build_fingerprint": identity["image_build_fingerprint"], "platform": identity["platform"]}
     if args.analysis_workspace is None:
         assert_asset_dependencies(contract, identity["image_id"])
     # Compose 插值与模板结构都可以在停旧实例前检查；明显无效的新配置不得先触发停机。
@@ -3225,6 +3235,10 @@ def main() -> None:
     up.add_argument("--dry-run", action="store_true", help="只输出实例计划，不写状态、不调用 Docker")
     up.add_argument("--replace", action="store_true",
                     help="先停止同名实例自身的容器（保留 HOME 数据卷）再启动；用于重载配置或迁移旧状态")
+    up.add_argument("--image-tag", help="已验证的 Runtime 镜像 tag；配合 --replace 切换实例镜像")
+    up.add_argument("--image-id", help="已验证的 Runtime immutable Image ID")
+    up.add_argument("--image-fingerprint", help="Runtime 构建指纹")
+    up.add_argument("--image-platform", help="Runtime 镜像平台，例如 linux/amd64")
     up.add_argument("--migrate-home", action="store_true",
                     help="将已复制到登记目录 dsh-home/ 的原 HOME 切换为 bind 挂载；旧数据卷保留")
     up.add_argument("--allow-missing-env", action="store_true",

@@ -70,6 +70,15 @@ function validateOptions(command: string, options: Options): void {
     'agent-update': ['prefix', 'data-root', 'remote-data-root', 'ssh', 'manifest'],
     update: ['prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare'],
     'mcp-migrate': ['program-root', 'data-root'],
+    'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
+    'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
+    'runtime-image-validate': ['program-root', 'data-root', 'environment', 'arch', 'image'],
+    'runtime-image-import': ['program-root', 'data-root', 'environment', 'arch', 'archive'],
+    'runtime-image-select': ['program-root', 'data-root', 'environment', 'arch', 'image'],
+    'runtime-image-usage': ['data-root', 'image-id'],
+    'runtime-image-update-instance': ['program-root', 'data-root', 'environment', 'instance', 'image-id', 'image-tag', 'arch', 'fingerprint'],
+    'runtime-image-rollback': ['program-root', 'data-root', 'environment', 'instance'],
+    'runtime-image-prune': ['data-root', 'environment'],
   }
   const flags: Record<string, string[]> = {
     'agent-refresh-linked': [],
@@ -84,10 +93,11 @@ function validateOptions(command: string, options: Options): void {
     'agent-update': ['dry-run'],
     update: ['dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only'],
     'mcp-migrate': ['dry-run'],
+    'runtime-image-prune': ['dry-run'],
   }
   if (!values[command]) throw new Error(`未知命令：${command}`)
   for (const [key, value] of Object.entries(options)) {
-    if (['help', 'json', ...flags[command]].includes(key)) {
+    if (['help', 'json', ...(flags[command] ?? [])].includes(key)) {
       if (value !== true && value !== 'true' && value !== 'false') throw new Error(`选项 --${key} 只能使用 true 或 false`)
     } else if (values[command].includes(key)) {
       if (typeof value !== 'string' || !value) throw new Error(`选项 --${key} 需要值`)
@@ -119,6 +129,9 @@ function usage(): string {
 
   dsh-deploy mcp-migrate [--program-root <目录>] [--data-root <目录>] [--dry-run] [--json]
     将当前 MCP 配置、组合与运行数据归拢到数据根 mcp；核对空闲后激活，失败恢复。
+
+  dsh-deploy runtime-image-{list|inspect|validate|import|select|usage|update-instance|rollback|prune}
+    管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改五仓源码。
 
   dsh-deploy update [选项]
     --program-root <目录>       当前已准备的本机源码工作区，默认当前仓库
@@ -257,6 +270,26 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const report = await migrateMcp({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!), dryRun: flag(options, 'dry-run') })
       console.log(JSON.stringify(report, null, 2))
       return report.status === 'busy' ? 1 : 0
+    }
+    if (command.startsWith('runtime-image-')) {
+      const program = resolve(text(options, 'program-root', REPO)!), dataRoot = resolve(text(options, 'data-root', defaultAssetRoot())!), environment = text(options, 'environment', 'lab')!
+      const arch = text(options, 'arch') ? archOf(text(options, 'arch')) : (process.arch === 'arm64' ? 'arm64' : 'amd64') as Arch
+      const image = text(options, 'image')
+      const { listRuntimeImages, inspectRuntimeImage, importRuntimeImage, selectRuntimeImage, runtimeImageUsage, updateRuntimeInstance, rollbackRuntimeInstance, pruneRuntimeImages } = await import('./runtime-image.mts')
+      let result: unknown
+      if (command === 'runtime-image-list') result = listRuntimeImages(program, dataRoot, environment, arch)
+      else if (command === 'runtime-image-inspect' || command === 'runtime-image-validate') { if (!image) throw new Error(`${command} 需要 --image`); result = inspectRuntimeImage(program, dataRoot, image, environment, arch) }
+      else if (command === 'runtime-image-import') { const archive = text(options, 'archive'); if (!archive) throw new Error('runtime-image-import 需要 --archive'); result = importRuntimeImage(program, dataRoot, archive, environment, arch) }
+      else if (command === 'runtime-image-select') { if (!image) throw new Error('runtime-image-select 需要 --image'); result = selectRuntimeImage(program, dataRoot, image, environment, arch) }
+      else if (command === 'runtime-image-usage') { const imageId = text(options, 'image-id'); if (!imageId) throw new Error('runtime-image-usage 需要 --image-id'); result = runtimeImageUsage(dataRoot, imageId) }
+      else if (command === 'runtime-image-update-instance') {
+        const instance = text(options, 'instance'), imageId = text(options, 'image-id'), imageTag = text(options, 'image-tag'), fingerprint = text(options, 'fingerprint')
+        if (!instance || !imageId || !imageTag || !fingerprint) throw new Error('runtime-image-update-instance 需要 --instance、--image-id、--image-tag、--fingerprint')
+        result = updateRuntimeInstance(program, dataRoot, instance, { id: imageId, tag: imageTag, fingerprint, arch }, environment)
+      } else if (command === 'runtime-image-rollback') { const instance = text(options, 'instance'); if (!instance) throw new Error('runtime-image-rollback 需要 --instance'); result = rollbackRuntimeInstance(program, dataRoot, instance, environment) }
+      else result = pruneRuntimeImages(dataRoot, environment)
+      console.log(JSON.stringify(result, null, 2))
+      return 0
     }
     if (command === 'update') {
       if (['ssh', 'prefix', 'remote-data-root', 'minimal-data', 'install-deps', 'start', 'cancel-prepare'].some(key => options[key] !== undefined)) {
