@@ -48,8 +48,8 @@ test('迁移只包含完整固定资产，残片和缺失版本不阻塞或被�
   assert.equal(existsSync(join(root, `evolution/experiments/${absent.to}`)), false)
   assert.equal(versionSource(root, main.from, preview.source_ref.slice(4)).agent_id, 'security-operations-expert')
   assert.equal(versionSource(root, main.to).agent_id, 'security-operations-expert')
-  assert.equal(instanceDesiredSource(root, { source_id: `experiment:${main.from}` }), `experiment:${main.to}`)
-  assert.equal(instanceDesiredSource(root, { source_id: `experiment:${main.from}`, source_ref: preview.source_ref }), `experiment:${main.from}`)
+  assert.equal(instanceDesiredSource(root, { source_id: `experiment:${main.from}` }), 'business:security-operations-expert')
+  assert.equal(instanceDesiredSource(root, { source_id: `experiment:${main.from}`, source_ref: preview.source_ref }), 'business:security-operations-expert')
   assert.equal(readFileSync(join(root, source, 'runs/run-historical/observations.md'), 'utf8'), `historical ${main.from}\n`)
   const config = JSON.parse(readFileSync(join(root, 'config/sources.json'), 'utf8'))
   assert.equal(config.sources[main.to].path, `evolution/experiments/${main.to}/candidate`)
@@ -77,18 +77,29 @@ test('迁移保留工作稿及未跟踪源码，固定历史不受影响，也�
   assert.equal(spawnSync('git', ['show', `${plan.source_ref.slice(4)}:${source}/candidate/dsh/workspace/AGENTS.md`], { cwd: root, encoding: 'utf8' }).stdout, 'fixture rules\n')
 })
 
-test('未提交的身份说明和目标冲突阻止迁移，不能重写来源', async t => {
+test('dirty研究说明只提醒并继续迁移，目标冲突仍阻止迁移', async t => {
   const { root, write, main, source } = fixture(t)
   write(`${source}/change.yaml`, `agent_id: security-operations-expert\nexperiment_id: ${main.from}\nstatus: draft\n`)
-  let plan = version027MigrationPreview(root)
-  assert.equal(plan.ready, false)
-  assert.equal(plan.inventory[0].status, 'blocked')
-  assert.match(plan.inventory[0].reason, /版本身份和研究说明/)
-  await assert.rejects(applyVersion027Migration(root, { confirmed: true, expected_plan_sha256: plan.plan_sha256 }), /预检未通过/)
-  assert.ok(existsSync(join(root, source, 'candidate/dsh/workspace/AGENTS.md')))
-  write(`evolution/experiments/${main.to}/existing.txt`, 'existing target\n')
-  plan = version027MigrationPreview(root)
-  assert.match(plan.inventory[0].reason, /目标已存在/)
+  const warnings = [], originalError = console.error
+  console.error = (...args) => warnings.push(args.join(' '))
+  let plan
+  try { plan = version027MigrationPreview(root) } finally { console.error = originalError }
+  assert.equal(plan.ready, true)
+  assert.equal(plan.inventory[0].status, 'ready')
+  assert.ok(warnings.some(item => /研究说明存在未提交修改/.test(item)), warnings.join('\n'))
+  const result = await applyVersion027Migration(root, { confirmed: true, expected_plan_sha256: plan.plan_sha256 })
+  assert.equal(result.migrated, true)
+  assert.equal(existsSync(join(root, source, 'candidate')), false)
+  assert.equal(existsSync(join(root, `evolution/experiments/${main.to}/candidate`)), true)
+
+  const conflict = fixture(t)
+  conflict.write(`evolution/experiments/${conflict.main.to}/existing.txt`, 'existing target\n')
+  const blocked = version027MigrationPreview(conflict.root)
+  assert.equal(blocked.ready, false)
+  assert.equal(blocked.inventory[0].status, 'blocked')
+  assert.match(blocked.inventory[0].reason, /目标已存在/)
+  await assert.rejects(applyVersion027Migration(conflict.root, { confirmed: true, expected_plan_sha256: blocked.plan_sha256 }), /预检未通过/)
+  assert.ok(existsSync(join(conflict.root, conflict.source, 'candidate/dsh/workspace/AGENTS.md')))
 })
 
 test('预览后工作稿变化拒绝迁移，保留新修改', async t => {
