@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { cpSync } from 'node:fs'
 import { bundledGlibcWarnings, isGlibcLibrary, run } from './fsutil.mts'
@@ -36,7 +36,12 @@ export function assertGitBundle(source: string): void {
 }
 
 export function collectSystemGit(destination: string): GitBundleResult {
-  const git = which('git')
+  const git = realpathSync(which('git'))
+  // 已安装平台将随包入口置于 PATH；入口脚本必须和其二进制、辅助程序一起迁移。
+  const installedBundle = dirname(git)
+  if (existsSync(join(installedBundle, 'root', 'usr', 'bin', 'git'))) {
+    return copyGitBundle(installedBundle, destination)
+  }
   let version = 'unknown'
   try { version = run(git, ['--version']).trim() }
   catch (error) { console.warn(`git warning: 版本信息不可读取：${error instanceof Error ? error.message : String(error)}`) }

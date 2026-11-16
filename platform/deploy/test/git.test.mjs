@@ -92,6 +92,35 @@ test('不同 PATH 来源统一包内 Git 布局，复制后不依赖原二进制
   }
 })
 
+test('从已安装平台的 PATH 再次收集 Git，保留完整资源且不依赖原安装目录', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-git-repack-'))
+  const originalPath = process.env.PATH
+  try {
+    const installed = join(root, 'installed git')
+    collectSystemGit(installed)
+    writeFileSync(join(installed, 'root/usr/lib/git-core/git-hep-fixture'), '#!/bin/sh\necho bundled-helper\n', { mode: 0o755 })
+    process.env.PATH = `${installed}:${originalPath || '/usr/bin:/bin'}`
+    const collected = collectSystemGit(join(root, 'repacked git'))
+    rmSync(installed, { recursive: true, force: true })
+    assert.deepEqual(readFileSync(join(root, 'repacked git/root/usr/bin/git')).subarray(0, 4), Buffer.from([0x7f, 0x45, 0x4c, 0x46]))
+    assert.match(run(collected.path, ['--version']), /^git version /)
+    assert.equal(run(collected.path, ['hep-fixture']).trim(), 'bundled-helper')
+    const repository = join(root, 'repository'), archive = join(root, 'source.bundle'), restored = join(root, 'restored')
+    run(collected.path, ['init', '-b', 'main', repository])
+    writeFileSync(join(repository, 'asset'), 'repacked asset\n')
+    run(collected.path, ['-C', repository, 'add', '.'])
+    run(collected.path, ['-C', repository, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture'])
+    run(collected.path, ['-C', repository, 'bundle', 'create', archive, '--all'])
+    run(collected.path, ['bundle', 'list-heads', archive, 'HEAD'])
+    run(collected.path, ['clone', archive, restored])
+    assert.equal(readFileSync(join(restored, 'asset'), 'utf8'), 'repacked asset\n')
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('安装器生成工具与三个入口不污染程序Git，源码修改及普通新增文件仍可见', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-installed-git-'))
   try {

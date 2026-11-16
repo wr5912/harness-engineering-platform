@@ -629,6 +629,8 @@
 
 ### PA-13 离线一键打包与安装部署
 
+- **Git 资源重复打包（2026-11-16）**：从已安装平台的 PATH 收集 Git 时，完整复用入口、二进制、辅助程序和运行库。相关测试 7 项通过，包含删除原安装目录后的离线归档、恢复及辅助程序执行；本轮 ARM64 平台安装尚未完成。
+
 - **精简独立包（2026-11-14 UTC）**：交付原生 `harness/`、`agent`、`config/`、通用镜像和 `manifest.json`，维护帮助进入工具，配置说明集中在配置目录。AMD64 Web 与 SDK 的真实模型、外部 Harness、会话保留及平台 MCP 链路的版本、结果与覆盖边界记录在[数据仓验收回执](https://github.com/wr5912/harness-engineering-platform-data/blob/main/deliverables/standalone-compact-20261114/acceptance.json)。
 
 - **独立包平台连接实测（2026-11-13）**：AMD64 原生 Harness 包完成新装、资产与运行器升级、重启及会话保留；包内无 LFX、组合执行器或冻结流程。Web/SDK Compose 显式设置可写 `HOME=/var/lib/dsh`，平台端 LFX 实际上传 201、执行 200。部署测试 184 项、插件测试 1861 项通过；插件全量中跳过的真实浏览器用例已单独通过。真实外部业务仅覆盖只读基线，不代表全部组合效果通过。
