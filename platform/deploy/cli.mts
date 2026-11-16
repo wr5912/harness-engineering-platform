@@ -65,6 +65,7 @@ function validateOptions(command: string, options: Options): void {
     pack: ['out', 'program-root', 'data-root', 'assets-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
     'release-plan': ['program-root', 'data-root', 'environment'],
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id'],
+    'docker-resources-prepare': ['arch', 'out', 'source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
     install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url'],
     verify: ['prefix', 'data-root', 'url'],
@@ -90,6 +91,7 @@ function validateOptions(command: string, options: Options): void {
     'agent-preview': ['update-assets'], 'agent-pack': [], 'agent-prepare': [],
     pack: ['no-image', 'no-data', 'allow-dirty', 'include-working-tree', 'allow-fixture-data', 'keep-staging'],
     'release-plan': [],
+    'docker-resources-prepare': ['offline'],
     'lfx-prepare': ['offline'],
     install: ['dry-run', 'skip-image', 'skip-prepare', 'strict-paths', 'allow-fixture-data', 'start', 'update'],
     verify: [],
@@ -195,6 +197,9 @@ function usage(): string {
   dsh-deploy lfx-prepare [--program-root <目录>] [--arch amd64|arm64] [--offline]
     准备锁定 LFX 环境；平台 prepare 自动调用，与完整离线包共用依赖装配。
 
+  dsh-deploy docker-resources-prepare --arch amd64|arm64 --out <目录> [--source-directory <已准备目录>] [--offline]
+    只准备并校验目标架构的 Docker/Compose 静态资源；可跨主机复用，不构建 Web 或 Runtime 镜像。
+
   dsh-deploy pack [选项]
     --out <目录>                 输出目录，默认 ./dist
     --program-root <目录>        程序仓库根，默认当前仓库
@@ -251,6 +256,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (!command || command === '--help' || flag(options, 'help')) { console.log(usage()); return 0 }
     validateOptions(command, options)
     const { prepareBuildEnvironment } = await import('../build-env.mts')
+    if (command === 'docker-resources-prepare') {
+      const targetArch = text(options, 'arch'), out = text(options, 'out')
+      if (!targetArch || !out) throw new Error('docker-resources-prepare 需要 --arch amd64|arm64 和 --out')
+      const arch = archOf(targetArch), source = text(options, 'source-directory')
+      const { prepareDockerResources } = await import('./docker-resources.mts')
+      const controller = new AbortController(), cancel = () => controller.abort(new Error('Docker 资源准备已取消'))
+      process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
+      try {
+        const result = await prepareDockerResources(arch, resolve(out), { signal: controller.signal,
+          sourceDirectory: source ? resolve(source) : undefined, offline: flag(options, 'offline'),
+          onProgress: value => console.error(value.message) })
+        console.log(JSON.stringify(result, null, 2))
+        return 0
+      } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
+    }
     if (command === 'agent-runtime-update') {
       const prefix = text(options, 'prefix'), program = resolve(text(options, 'program-root', REPO)!)
       if (!prefix) throw new Error('agent-runtime-update 需要 --prefix')

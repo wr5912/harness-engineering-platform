@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+
+const repository = fileURLToPath(new URL('../../..', import.meta.url))
+const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-docker-resource-cli-')), program = join(root, 'program'), forbidden = join(root, 'forbidden')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const file of ['platform/deploy/cli.mts', 'platform/build-env.mts', 'platform/deploy/docker-resources.mts',
+    'platform/deploy/manifest.mts', 'platform/deploy/download.mts', 'platform/deploy/agent/process.mts', 'platform/plugin/src/redact.ts']) {
+    mkdirSync(dirname(join(program, file)), { recursive: true })
+    copyFileSync(join(repository, file), join(program, file))
+  }
+  const bin = join(root, 'bin'); mkdirSync(bin)
+  for (const name of ['pnpm', 'npm', 'docker']) writeFileSync(join(bin, name), `#!/bin/sh\ntouch '${forbidden}'\nexit 99\n`, { mode: 0o755 })
+  const invoke = args => spawnSync(process.execPath, [join(program, 'platform/deploy/cli.mts'), ...args], {
+    encoding: 'utf8', timeout: 20_000, env: { ...process.env, PATH: bin + ':' + process.env.PATH },
+  })
+  return { root, program, forbidden, invoke }
+}
+function binary() {
+  const bytes = Buffer.alloc(120)
+  bytes.writeUInt32BE(0x7f454c46); bytes[4] = 2; bytes[5] = 1
+  bytes.writeUInt16LE(arch === 'amd64' ? 62 : 183, 18)
+  bytes.writeBigUInt64LE(64n, 32); bytes.writeUInt16LE(56, 54); bytes.writeUInt16LE(1, 56); bytes.writeUInt32LE(1, 64)
+  return bytes
+}
+
+test('正式 CLI 在无插件依赖/源码锁的环境跨架构准备并复用已校验离线资源，不构建镜像', t => {
+  const f = fixture(t), source = join(f.root, 'source'), unpacked = join(f.root, 'unpacked'), out = join(f.root, 'output')
+  mkdirSync(source); mkdirSync(join(unpacked, 'docker'), { recursive: true })
+  for (const name of ['containerd', 'containerd-shim-runc-v2', 'ctr', 'docker', 'dockerd', 'docker-init', 'docker-proxy', 'runc']) writeFileSync(join(unpacked, 'docker', name), binary(), { mode: 0o755 })
+  writeFileSync(join(source, 'docker-compose'), binary(), { mode: 0o755 })
+  execFileSync('tar', ['-czf', join(source, 'docker-29.1.5.tgz'), '-C', unpacked, 'docker'])
+  const prepared = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--source-directory', source, '--offline'])
+  assert.equal(prepared.status, 0, prepared.stderr)
+  const manifest = JSON.parse(prepared.stdout)
+  assert.equal(manifest.arch, arch)
+  assert.equal(manifest.sources.docker.kind, 'provided-directory')
+  assert.deepEqual(readdirSync(out).sort(), ['SHA256SUMS', 'docker-29.1.5.tgz', 'docker-compose', 'manifest.json'].sort())
+  rmSync(source, { recursive: true })
+  const cached = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--offline'])
+  assert.equal(cached.status, 0, cached.stderr)
+  assert.deepEqual(JSON.parse(cached.stdout), manifest)
+  assert.equal(existsSync(f.forbidden), false)
+  assert.equal(existsSync(join(f.program, 'platform/plugin/lib')), false)
+})
+
+test('帮助、参数和离线缺失资源均在实际前置条件处反馈，不准备构建依赖', t => {
+  const f = fixture(t), out = join(f.root, 'output')
+  const help = f.invoke(['docker-resources-prepare', '--help'])
+  assert.equal(help.status, 0)
+  assert.match(help.stdout, /docker-resources-prepare --arch amd64\|arm64/)
+  for (const args of [[], ['--arch', 'riscv64', '--out', out], ['--arch', arch], ['--arch', arch, '--out', out, '--other']]) {
+    const result = f.invoke(['docker-resources-prepare', ...args])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /需要 --arch|--arch 只能是|不支持的选项/)
+    assert.equal(existsSync(out), false)
+  }
+  const offline = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--offline'])
+  assert.equal(offline.status, 1)
+  assert.match(offline.stderr, /离线准备缺少 Docker\/Compose 静态资源/)
+  assert.equal(existsSync(out), false)
+  assert.equal(existsSync(f.forbidden), false)
+})
