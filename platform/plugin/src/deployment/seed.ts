@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { McpConfigStore } from '../mcp/store.ts'
+import { mcpCredentialFile } from '../mcp/credential-path.ts'
 import { assertStandaloneVersionSupported } from '../agents/version-source.ts'
 import { runtimeSource } from '../agents/business-source.ts'
 import { workspaceConfigPath } from '../workspace.ts'
@@ -33,8 +34,17 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
     const mcp = harnessMcpConnections(join(candidate, 'managed'), source.patch)
     if (platformGroupUrl) mcp.servers = mcp.servers.map(server => bindPlatformGroupConnection(server, platformGroupUrl) ?? server)
     // 只提供 Harness 已声明的平台入口凭据，不复制平台连接拓扑或下游密钥。
-    const platformToken = existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))
-      ? new McpConfigStore(assetRoot, () => {}).view().value.sharedToken : ''
+    let platformToken = ''
+    if (existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))) {
+      // 平台下游凭据属于可选的本地运行状态；公开 MCP 配置存在时，缺凭据仍可导出，
+      // 目标环境可在安装后通过 launcher configure 或平台管理页补齐授权。
+      const credentialPath = mcpCredentialFile(assetRoot)
+      if (existsSync(credentialPath)) {
+        const value = new McpConfigStore(assetRoot, () => {}).view().value
+        platformToken = value.sharedToken
+        if (!platformToken) notices.push('平台 MCP 分组 Token 尚未配置；已保留公开连接，安装后可重新配置授权。')
+      } else notices.push('平台 MCP 本地凭据尚未配置；已保留公开连接，安装后可重新配置授权。')
+    }
     for (const server of mcp.servers) {
       if (!server.url || server.enabled === false) continue
       const url = new URL(server.url)

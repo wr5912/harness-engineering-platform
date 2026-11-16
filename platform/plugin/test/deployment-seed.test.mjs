@@ -49,6 +49,16 @@ test('原生分组统一绑定当前平台，只向绑定后的平台入口补�
   assert.equal(servers[6].enabled, false)
 })
 
+test('公开 MCP 配置存在但本地凭据缺失时仍可导出连接并给出补充提醒', async t => {
+  const f = fixture(t)
+  write(join(f.data, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+  native(f, [{ id: 'current', url: 'http://platform.test/hep/mcp/groups/current/v2' }])
+  const result = await invoke(f, project, id => `http://platform.test/hep/mcp/groups/${id}/v2`)
+  assert.equal(result.seed.mcp.servers[0].url, 'http://platform.test/hep/mcp/groups/current/v2')
+  assert.equal(result.seed.mcp.servers[0].headers, undefined)
+  assert.ok(result.notices.some(notice => notice.includes('本地凭据尚未配置')))
+})
+
 test('业务代码和 Profile 中的 JS 表达式只作为资产数据读取，不执行', async t => {
   const f = fixture(t), marker = join(f.root, 'must-not-execute')
   write(join(f.candidate, 'dsh/managed/business.mjs'), `throw new Error('must not import business code')`)
