@@ -69,7 +69,7 @@ export async function agentCommand(command: string, args: string[], options: { s
       options.signal?.removeEventListener('abort', abort)
       if (options.signal?.aborted) reject(options.signal.reason ?? new Error('导出已取消'))
       else if (failed) reject(new Error(`${command} 无法执行：${publicOutput(failed.message)}`))
-      else if (code !== 0) { const detail = (stderr.trim() || publicOutput(stdout.trim())).slice(-4000); reject(new Error(`${command} 执行失败（${code}）${detail ? `：${detail}` : ''}`)) }
+      else if (code !== 0) { const detail = (stderr.trim() || publicOutput(stdout.trim())).slice(-4000); reject(new Error(`${command} 执行失败（${code}）${detail ? `：${detail}` : ''}`, { cause: { exitCode: code } })) }
       else resolve(stdout)
     })
     child.stdin.on('error', () => {})

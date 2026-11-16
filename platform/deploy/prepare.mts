@@ -10,6 +10,7 @@ import type { AgentPackageHooks } from './agent/types.mts'
 import { prepareDockerResources } from './docker-resources.mts'
 import { standardNodeModulesRoot } from './standard-dependencies.mts'
 import { ensureBuildHost } from './build-host.mts'
+import { downloadFile } from './download.mts'
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
 export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}) {
@@ -92,7 +93,7 @@ export async function selectRuntimePython(programRoot: string, arch: Arch, selec
     const machine = arch === 'amd64' ? 'x86_64' : 'aarch64'
     const archive = join(staging, 'python.tar.gz')
     const name = `cpython-${runtime.version}+${runtime.release}-${machine}-unknown-linux-gnu-install_only_stripped.tar.gz`
-    await agentCommand('curl', ['--fail', '--silent', '--show-error', '--location', '--retry', '2', '--retry-all-errors', '--output', archive, `https://github.com/astral-sh/python-build-standalone/releases/download/${runtime.release}/${encodeURIComponent(name)}`], { signal: hooks.signal })
+    await downloadFile(`https://github.com/astral-sh/python-build-standalone/releases/download/${runtime.release}/${encodeURIComponent(name)}`, archive, { signal: hooks.signal })
     if (sha256File(archive) !== runtime.sha256[arch]) throw new Error('下载的 Python 运行时摘要不符，请重新准备资源')
     await agentCommand('tar', ['-xzf', archive, '-C', staging, '--strip-components=1'], { signal: hooks.signal })
     rmSync(archive)

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { agentCommand } from './agent/process.mts'
+import { downloadFile } from './download.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
 import { prepareDockerResources } from './docker-resources.mts'
 import { sha256File, type Arch } from './manifest.mts'
@@ -46,7 +47,7 @@ export async function ensureBuildHost(programRoot: string, hooks: BuildHostHooks
     const staging = mkdtempSync(join(cache, '.download-')), partial = join(staging, 'docker-buildx')
     try {
       const url = `https://github.com/docker/buildx/releases/download/v${buildxResource.version}/buildx-v${buildxResource.version}.linux-${arch}`
-      await command('curl', ['--fail', '--location', '--progress-bar', '--retry', '2', '--connect-timeout', '15', '--output', partial, url], { signal: hooks.signal })
+      await downloadFile(url, partial, { signal: hooks.signal, command })
       if (sha256File(partial) !== expected) throw new Error('Buildx 官方发行包 SHA256 不匹配，未安装插件')
       chmodSync(partial, 0o755); renameSync(partial, binary)
     } finally { rmSync(staging, { recursive: true, force: true }) }

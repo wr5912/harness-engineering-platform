@@ -55,6 +55,23 @@ test('官方资源按固定版本与架构下载、校验并形成可直接离�
   assert.deepEqual(cached, result)
 })
 
+test('默认 Docker/Compose 下载复用系统旧 curl 参数并核对摘要，不需要升级宿主工具', async t => {
+  const f = await fixture(t), urls = []
+  const command = async (name, args, options) => {
+    if (name !== 'curl') return f.command(name, args, options)
+    assert.equal(args.includes('--retry-all-errors'), false)
+    const url = args.at(-1), target = args[args.indexOf('--output') + 1]
+    urls.push(url)
+    if (url.endsWith('.sha256')) writeFileSync(target, `${sha256File(join(f.source, 'docker-compose'))}  docker-compose-linux\n`)
+    else copyFileSync(join(f.source, url.includes('download.docker.com') ? 'docker-29.1.5.tgz' : 'docker-compose'), target)
+    return ''
+  }
+  const result = await prepareDockerResources(arch, f.output, { reuseLocal: false, command })
+  assert.equal(urls.length, 3)
+  assert.equal(result.sources.compose.upstreamSha256, sha256File(join(f.source, 'docker-compose')))
+  assert.deepEqual(result.files.map(file => file.path).sort(), ['SHA256SUMS', 'docker-29.1.5.tgz', 'docker-compose', 'manifest.json'].sort())
+})
+
 test('静态 ELF 校验拒绝架构混用、宿主动态加载器和共享库依赖', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-docker-elf-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

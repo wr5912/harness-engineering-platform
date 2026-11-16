@@ -45,7 +45,8 @@ test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显
   const declaration = join(f.program, 'platform/mcp/lfx/python-runtime.json')
   const metadata = { version: '3.12.11', release: 'fixture', sha256: { amd64: sha256File(archive) } }
   write(declaration, JSON.stringify(metadata))
-  write(join(bin, 'curl'), `#!${process.execPath}\nconst fs=require('fs');fs.copyFileSync(${JSON.stringify(archive)},process.argv[process.argv.indexOf('--output')+1])\n`, 0o755)
+  const portableCurl = `#!${process.execPath}\nif(process.argv.includes('--retry-all-errors'))process.exit(2);const fs=require('fs');fs.copyFileSync(${JSON.stringify(archive)},process.argv[process.argv.indexOf('--output')+1])\n`
+  write(join(bin, 'curl'), portableCurl, 0o755)
   process.env.PATH = bin + ':' + originalPath
   await assert.rejects(selectRuntimePython(f.program, 'amd64', old), /实际版本为 3\.10.*需要 Python 3\.12/)
   const python = await selectRuntimePython(f.program, 'amd64')
@@ -56,7 +57,7 @@ test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显
   rmSync(join(f.program, '.local/python-runtimes'), { recursive: true })
   metadata.sha256.amd64 = '0'.repeat(64)
   write(declaration, JSON.stringify(metadata))
-  write(join(bin, 'curl'), `#!${process.execPath}\nconst fs=require('fs');fs.copyFileSync(${JSON.stringify(archive)},process.argv[process.argv.indexOf('--output')+1])\n`, 0o755)
+  write(join(bin, 'curl'), portableCurl, 0o755)
   await assert.rejects(selectRuntimePython(f.program, 'amd64'), /摘要不符/)
 })
 

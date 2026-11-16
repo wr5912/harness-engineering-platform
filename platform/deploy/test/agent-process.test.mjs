@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import test from 'node:test'
+import { agentCommand } from '../agent/process.mts'
 
 const implementation = new URL('../agent/process.mts', import.meta.url).href
 function execute(source, options = {}) {
@@ -60,4 +61,8 @@ test('没有可见输出的命令定期报告真实耗时，输出不暴露参�
   assert.equal(result.code, 0)
   assert.match(result.stderr, /仍在执行（已用时 1[56] 秒）/)
   assert.equal(result.stderr.includes('argument-secret'), false)
+})
+
+test('实际失败退出码以结构化 cause 返回，不靠日志文字判断网络重试', async () => {
+  await assert.rejects(agentCommand(process.execPath, ['-e', 'process.exit(56)']), error => error.cause?.exitCode === 56)
 })

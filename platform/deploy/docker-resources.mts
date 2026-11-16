@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { agentCommand } from './agent/process.mts'
+import { downloadFile } from './download.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
 import { collectEntries, sha256File, verifyEntries, writeChecksums, type Arch, type FileEntry } from './manifest.mts'
 
@@ -86,7 +87,7 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
   const command = hooks.command ?? agentCommand
   const download = hooks.download ?? (async (url: string, target: string) => {
     if (hooks.offline) throw new Error(`离线准备缺少 Docker 资源：${basename(target)}；请先在联网打包机准备或指定 sourceDirectory`)
-    await command('curl', ['--fail', '--silent', '--show-error', '--location', '--retry', '2', '--retry-all-errors', '--output', target, url], { signal: hooks.signal })
+    await downloadFile(url, target, { signal: hooks.signal, command })
   })
   const hostArch: Arch | undefined = process.platform === 'linux' ? process.arch === 'x64' ? 'amd64' : process.arch === 'arm64' ? 'arm64' : undefined : undefined
   const probe = async (path: string, args: string[], expected: string) => {
