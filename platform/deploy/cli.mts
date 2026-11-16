@@ -250,6 +250,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const { command, options } = parse(argv)
     if (!command || command === '--help' || flag(options, 'help')) { console.log(usage()); return 0 }
     validateOptions(command, options)
+    const { prepareBuildEnvironment } = await import('../build-env.mts')
     if (command === 'agent-runtime-update') {
       const prefix = text(options, 'prefix'), program = resolve(text(options, 'program-root', REPO)!)
       if (!prefix) throw new Error('agent-runtime-update 需要 --prefix')
@@ -318,9 +319,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return report.status === 'busy' ? 1 : 0
     }
     if (command === 'lfx-prepare') {
-      const { prepareLfxRuntime } = await import('./prepare.mts')
       const arch = text(options, 'arch', process.arch === 'arm64' ? 'arm64' : 'amd64')
       if (arch !== 'amd64' && arch !== 'arm64') throw new Error('LFX 架构必须为 amd64 或 arm64')
+      if (flag(options, 'offline')) process.env.HEP_OFFLINE = '1'
+      await prepareBuildEnvironment(command, resolve(text(options, 'program-root', REPO)!))
+      const { prepareLfxRuntime } = await import('./prepare.mts')
       const result = await prepareLfxRuntime({ programRoot: resolve(text(options, 'program-root', REPO)!), arch, python: text(options, 'python'), offline: flag(options, 'offline') })
       console.log(JSON.stringify(result))
       return 0
@@ -354,6 +357,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         resourcesDir: text(options, 'resources-dir'), out: text(options, 'out'), expectedCandidateSha256: text(options, 'expected-candidate-sha256'),
         evidenceDir: text(options, 'evidence-dir'),
       }
+      await prepareBuildEnvironment(command, input.programRoot)
       if (command === 'agent-preview') {
         const { previewAgentPackage } = await import('./agent/pack.mts')
         const preview = previewAgentPackage(input)
@@ -425,15 +429,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
     }
     if (command === 'release-plan' || command === 'release-prepare') {
-      const { releasePlan } = await import('./release-config.mts')
       const environment = text(options, 'environment')
       if (!environment) throw Error('release-plan 需要 --environment')
       const programRoot = resolve(text(options, 'program-root', REPO)!), dataRoot = resolve(text(options, 'data-root', defaultAssetRoot())!)
+      const kind = text(options, 'kind', 'platform'), agentId = text(options, 'agent-id')
+      if (command === 'release-prepare' && !['platform', 'agent', 'all'].includes(kind!)) throw new Error('--kind 只能是 platform、agent 或 all')
+      if (command === 'release-prepare' && kind !== 'platform' && !agentId) throw new Error('独立包需要 --agent-id')
+      await prepareBuildEnvironment(command, programRoot)
+      const { releasePlan } = await import('./release-config.mts')
       if (command === 'release-prepare') {
         const plan = releasePlan(programRoot, dataRoot, environment)
-        const kind = text(options, 'kind', 'platform'), agentId = text(options, 'agent-id')
-        if (!['platform', 'agent', 'all'].includes(kind!)) throw new Error('--kind 只能是 platform、agent 或 all')
-        if (kind !== 'platform' && !agentId) throw new Error('独立包需要 --agent-id')
         const { prepareRuntimeImage, preparePlatformResources } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
@@ -455,6 +460,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 0
     }
     if (command === 'pack') {
+      archOf(text(options, 'arch'))
+      await prepareBuildEnvironment(command, resolve(text(options, 'program-root', REPO)!))
       const { pack } = await import('./pack.mts')
       const result = pack({
         programRoot: resolve(text(options, 'program-root', REPO) as string),

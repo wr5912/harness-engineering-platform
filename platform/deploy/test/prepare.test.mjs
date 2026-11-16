@@ -12,10 +12,16 @@ import { sha256File } from '../manifest.mts'
 
 test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显式旧版本与损坏下载给出具体错误', async t => {
   const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH
-  t.after(() => { process.env.PATH = originalPath })
+  const originalPython = { HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: process.env.HARNESS_PYTHON }
+  t.after(() => {
+    process.env.PATH = originalPath
+    for (const [name, value] of Object.entries(originalPython)) { if (value === undefined) delete process.env[name]; else process.env[name] = value }
+  })
   for (const name of ['python3', 'python3.12']) write(join(bin, name), '#!/bin/sh\nexit 1\n', 0o755)
   const old = join(bin, 'python3.10')
   write(old, `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,10]}))\n`, 0o755)
+  process.env.HEP_PYTHON = old
+  process.env.HARNESS_PYTHON = old
   const payload = join(f.root, 'payload'), archive = join(f.root, 'python.tar.gz')
   write(join(payload, 'python/bin/python3'), `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,12]}))\n`, 0o755)
   execFileSync('tar', ['-czf', archive, '-C', payload, 'python'])

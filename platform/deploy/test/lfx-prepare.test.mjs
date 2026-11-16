@@ -31,8 +31,10 @@ function fixture(t) {
     write(executable, `#!${process.execPath}
 const fs=require('node:fs'), args=process.argv.slice(2), settings=JSON.parse(fs.readFileSync(${JSON.stringify(config)}));
 const append=value=>fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(value)+'\\n');
+if(args[0]==='-m'&&args[1]==='venv') { append({action:'installer'}); const target=args[2]+'/bin/python3';fs.mkdirSync(args[2]+'/bin',{recursive:true});fs.copyFileSync(process.argv[1],target);fs.chmodSync(target,0o755);process.exit(0) }
+if(args[0]==='-m'&&args[1]==='pip'&&args[2]==='--version') { if(settings.pipMissing)process.exit(1);console.log('pip-fixture');process.exit(0) }
 if(args[0]==='-m'&&args[1]==='pip') {
- append({action:'pip',args}); if(settings.pipFailure) { console.error('fixture-pip-failure'); process.exit(17) }
+ append({action:'pip',args,executable:process.argv[1]}); if(settings.pipFailure) { console.error('fixture-pip-failure'); process.exit(17) }
  for(const line of fs.readFileSync(args[args.indexOf('-r')+1],'utf8').split('\\n')) { const pin=line.match(/^([A-Za-z0-9_.-]+)==([^\\s]+)$/); if(pin) settings.installed[pin[1]]=pin[2] }
  fs.writeFileSync(${JSON.stringify(config)},JSON.stringify(settings)); process.exit(0)
 }
@@ -174,4 +176,29 @@ test('真实外部venv即使持有同SHA标记，也从importlib.metadata核对�
   await assert.rejects(f.prepare({ offline: true }), /httpx==0\.28\.1 \(actual 0\.27\.0\)/)
   assert.deepEqual(readFileSync(runtime.configuration), before)
   assert.deepEqual(readFileSync(f.marker(runtime.directory)), marker)
+})
+
+test('重新收集资源复用完整已管理LFX，不要求运行环境携带pip且不修改来源', async t => {
+  const f = fixture(t), source = f.python(f.managed), target = join(f.root, 'export/python')
+  f.write(f.marker(f.managed), sha256File(f.requirements))
+  f.write(f.config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.28.1' }, pipMissing: true }))
+  const before = readFileSync(source)
+  const prepared = await f.prepare({ python: source, target })
+  assert.equal(prepared.python, join(target, 'bin/python3'))
+  assert.deepEqual(readFileSync(prepared.python), before)
+  assert.deepEqual(readFileSync(source), before)
+  assert.equal(f.calls().some(call => ['installer', 'pip'].includes(call.action)), false)
+  assert.ok(f.calls().some(call => call.code?.includes('problems=[]')))
+})
+
+test('兼容Python缺pip时使用私有venv安装，完成后不携带安装环境或改写基础解释器', async t => {
+  const f = fixture(t), before = readFileSync(f.source)
+  f.write(f.config, JSON.stringify({ installed: {}, pipMissing: true }))
+  const prepared = await f.prepare({})
+  assert.equal(existsSync(prepared.python), true)
+  assert.equal(f.calls().filter(call => call.action === 'installer').length, 1)
+  const installed = f.calls().find(call => call.action === 'pip')
+  assert.ok(installed.executable.includes('/.installer/bin/python3'))
+  assert.deepEqual(readFileSync(f.source), before)
+  assert.equal(existsSync(join(f.managed, '.installer')), false)
 })

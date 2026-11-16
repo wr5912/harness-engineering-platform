@@ -1,0 +1,74 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { delimiter, dirname, join, resolve } from 'node:path'
+
+const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare', 'lfx-prepare'])
+
+async function execute(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv): Promise<void> {
+  await new Promise<void>((done, fail) => {
+    const child = spawn(command, args, { cwd, env: environment, stdio: ['ignore', 2, 2] })
+    child.once('error', error => fail(new Error(`构建依赖准备无法执行 ${command}：${error.message}`)))
+    child.once('close', (code, signal) => code === 0 ? done() : fail(new Error(`构建依赖准备失败（${code ?? signal}）：${command}`)))
+  })
+}
+
+function compatiblePnpm(candidate: string | undefined, root: string, environment: NodeJS.ProcessEnv): candidate is string {
+  if (!candidate) return false
+  const shim = join(root, 'platform/bin/pnpm')
+  try { if (existsSync(shim) && realpathSync(candidate) === realpathSync(shim)) return false } catch { /* PATH 名称由 spawn 查找。 */ }
+  const result = spawnSync(candidate, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
+  const version = /^(\d+)\./.exec(result.stdout?.trim() ?? '')
+  return result.status === 0 && Boolean(version && Number(version[1]) >= 9)
+}
+
+function dependenciesReady(root: string): boolean {
+  const directory = join(root, 'platform/plugin'), manifest = join(directory, 'package.json')
+  try {
+    if (!readFileSync(join(directory, 'pnpm-lock.yaml')).equals(readFileSync(join(directory, 'node_modules/.pnpm/lock.yaml')))) return false
+    const require = createRequire(manifest), pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies })) {
+      if (!existsSync(join(directory, 'node_modules', name))) return false
+      try { if (!existsSync(require.resolve(name))) return false } catch { if (!existsSync(require.resolve(`${name}/package.json`))) return false }
+    }
+    return true
+  } catch { return false }
+}
+
+/** 构建前置只在打包机准备；安装与运行沿用包内环境，不在目标机下载。 */
+export async function prepareBuildEnvironment(command: string, programRoot: string, environment: NodeJS.ProcessEnv = process.env): Promise<void> {
+  if (!buildCommands.has(command)) return
+  const root = resolve(programRoot), lock = JSON.parse(readFileSync(join(root, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+  const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
+  if (!match) throw new Error('Runtime 来源锁必须声明固定 pnpm 版本')
+  const cache = join(root, '.local/toolchain/pnpm', match[1]), cached = join(cache, 'node_modules/pnpm/bin/pnpm.cjs')
+  let selected = environment.HEP_PNPM
+  if (!compatiblePnpm(selected, root, environment)) selected = compatiblePnpm(cached, root, environment) ? cached : undefined
+  if (!selected) {
+    if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少可用的 pnpm，请先在打包机联网准备构建依赖')
+    const npm = join(dirname(environment.HEP_NODE || process.execPath), 'npm')
+    const npmCommand = existsSync(npm) ? npm : 'npm'
+    const npmProbe = spawnSync(npmCommand, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
+    if (npmProbe.status !== 0) throw new Error('当前 Node 运行时缺少 npm；请使用包含 npm 的 Node.js 发行包准备构建工具')
+    const parent = dirname(cache)
+    mkdirSync(parent, { recursive: true })
+    const staging = mkdtempSync(join(parent, '.pnpm-'))
+    try {
+      console.error(`hep: 正在准备 ${lock.package_manager}，安装到项目私有缓存`)
+      await execute(npmCommand, ['install', '--prefix', staging, '--no-audit', '--no-fund', '--ignore-scripts', '--package-lock=false', lock.package_manager], root, environment)
+      const executable = join(staging, 'node_modules/pnpm/bin/pnpm.cjs')
+      if (!compatiblePnpm(executable, root, environment)) throw new Error('下载的 pnpm 无法执行，构建缓存未发布')
+      rmSync(cache, { recursive: true, force: true })
+      renameSync(staging, cache)
+      selected = cached
+    } finally { rmSync(staging, { recursive: true, force: true }) }
+  }
+  environment.HEP_PNPM = selected
+  environment.PATH = `${dirname(selected)}${delimiter}${environment.PATH ?? ''}`
+  if (dependenciesReady(root)) return
+  if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少与当前锁匹配的插件依赖，请在打包机联网准备后重新打包')
+  console.error('hep: 正在按锁准备完整平台插件依赖（pnpm install --frozen-lockfile）')
+  await execute(selected, ['install', '--frozen-lockfile'], join(root, 'platform/plugin'), environment)
+  if (!dependenciesReady(root)) throw new Error('平台插件依赖准备后仍不完整，请核对上方 pnpm 原始输出')
+  console.error('hep: 平台构建依赖已就绪')
+}

@@ -19,8 +19,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 from workspace_paths import PROGRAM_ROOT, asset_root, source_catalog, workspace_id
 
 
