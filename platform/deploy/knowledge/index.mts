@@ -67,6 +67,25 @@ function classification(url: URL, line: string): KnowledgeReference['kind'] {
   return 'ambiguous'
 }
 
+function markdownOutsideCode(text: string): string[] {
+  const blank = (value: string) => value.replace(/[^\r\n]/g, ' ')
+  let fence: { marker: string; length: number } | undefined
+  const visible = text.split(/\r?\n/).map(line => {
+    if (fence) {
+      if (new RegExp(`^ {0,3}${fence.marker}{${fence.length},}[ \\t]*$`).test(line)) fence = undefined
+      return blank(line)
+    }
+    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (opening && (opening[1][0] !== '`' || !opening[2].includes('`'))) {
+      fence = { marker: opening[1][0], length: opening[1].length }
+      return blank(line)
+    }
+    return line
+  }).join('\n')
+  // 等长反引号包围的代码可跨行；保留位置供真实引用报告行号。
+  return visible.replace(/(?<![\\`])(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, blank).split('\n')
+}
+
 /** 仅检查已选对象的真实文件；不联网，也不执行 Skill 或配置。 */
 export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online' | 'offline'; requiredUrls?: string[] }): KnowledgeInspection {
   const roots = input.roots.map(root => ({ ...root, root: resolve(root.root) }))
@@ -85,6 +104,7 @@ export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online'
       if (!TEXT_EXTENSIONS.has(extname(file).toLowerCase()) || lstatSync(file).size > 2 * 1024 * 1024) continue
       const text = readFileSync(file, 'utf8')
       if (text.includes('\0')) continue
+      const markdown = markdownOutsideCode(text)
       for (const [offset, line] of text.split(/\r?\n/).entries()) {
         for (const match of line.matchAll(/https?:\/\/[^\s<>"'`\])}]+/gi)) {
           const candidate = match[0].replace(/[.,，。；;]+$/, ''), normalized = safeUrl(candidate)
@@ -98,7 +118,7 @@ export function inspectKnowledge(input: { roots: KnowledgeRoot[]; mode: 'online'
           references.push({ source, line: offset + 1, url: normalized, kind, required })
         }
         // Markdown 的明确本地依赖不能越过已选对象边界读取。
-        for (const [, target] of line.matchAll(/\]\(([^)]+)\)/g)) {
+        for (const [, target] of markdown[offset].matchAll(/\]\(([^)]+)\)/g)) {
           const path = target.split(/\s+['"]/)[0].split('#')[0]
           if (!path || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(path) || path.includes('${')) continue
           let decoded: string

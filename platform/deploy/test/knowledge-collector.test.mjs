@@ -57,6 +57,33 @@ test('在线包保留本地来源且不抓取互联网，明确服务与模糊�
   assert.ok(result.warnings.some(item => item.code === 'static_coverage'))
 })
 
+test('代码中的文件引用示例不成为离线依赖，真实本地链接仍递归收集并核对', async t => {
+  const f = fixture(t)
+  f.write('SKILL.md', [
+    '返回真实 `[报告文件名](file_path)` 宿主引用。',
+    '``示例含 ` 字符：[报告](other_path)``',
+    '`跨行示例',
+    '[报告](multiline_path)`',
+    '````markdown',
+    '```',
+    '[示例](fenced_path)',
+    '````',
+    '~~~markdown',
+    '[示例](tilde_path)',
+    '~~~',
+    '[真实 `文档`](references/reporting.md)',
+    '[真实缺失](references/missing.md)',
+  ].join('\n'))
+  f.write('references/reporting.md', '[无扩展名](../README)\n返回 `[报告文件名](file_path)`。')
+  f.write('README', '本地原件')
+  const result = await collectKnowledge({ ...f, roots: [{ root: f.root, label: 'business', include: ['SKILL.md'] }], mode: 'offline' })
+  assert.deepEqual(result.missing.map(({ line, message }) => ({ line, message })), [
+    { line: 13, message: '本地引用未包含在所选资产中：references/missing.md' },
+  ])
+  const inspection = inspectKnowledge({ roots: [{ root: f.root, label: 'business', include: ['SKILL.md'] }], mode: 'offline' })
+  assert.deepEqual(inspection.files, ['business/SKILL.md', 'business/references/reporting.md', 'business/README'])
+})
+
 test('离线归档实际HTTP正文、PDF和DOCX，原件摘要、页段定位及HTML均保留', async t => {
   const f = fixture(t), s = await server(t)
   const skill = ['guide.md', 'page.html', 'manual.pdf', 'manual.docx'].map(path => `[参考](${s.base}/${path})`).join('\n')
