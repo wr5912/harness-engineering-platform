@@ -1,5 +1,5 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { networkInterfaces } from 'node:os'
 import { run, safeRelative } from './fsutil.mts'
 
@@ -27,7 +27,7 @@ export function snapshotRepository(source: string, target: string, bundle: strin
     // bundle 保留原始历史；工作树快照不会生成提交或带入被忽略的缓存和 HOME。
     run('git', ['-C', source, 'bundle', 'create', bundle, 'HEAD', '--tags'])
     // bundle 不携带浅克隆边界；离线恢复必须同时保留原始 shallow 信息。
-    const shallow = run('git', ['-C', source, 'rev-parse', '--path-format=absolute', '--git-path', 'shallow']).trim()
+    const shallow = resolve(source, run('git', ['-C', source, 'rev-parse', '--git-path', 'shallow']).trim())
     if (existsSync(shallow)) writeFileSync(`${bundle}.shallow`, readFileSync(shallow))
     restoreRepository(target, bundle, commit, origin, !workingTree)
     if (workingTree) {
@@ -53,7 +53,8 @@ export function snapshotRepository(source: string, target: string, bundle: strin
 export function restoreRepository(target: string, bundle: string, commit: string, origin: string, checkout = false): void {
   if (existsSync(join(target, '.git'))) throw new Error(`目标已有 Git 元数据：${target}`)
   const git = (args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', target, ...args])
-  git(['init', '--quiet', '-b', 'main'])
+  git(['init', '--quiet'])
+  git(['symbolic-ref', 'HEAD', 'refs/heads/main'])
   if (existsSync(`${bundle}.shallow`)) writeFileSync(join(target, '.git/shallow'), readFileSync(`${bundle}.shallow`))
   git(['fetch', '--quiet', bundle, 'HEAD', 'refs/tags/*:refs/tags/*'])
   git(['reset', checkout ? '--hard' : '--mixed', commit])

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import test from 'node:test'
 import { run } from '../fsutil.mts'
 import { restoreRepository, snapshotRepository } from '../repository.mts'
@@ -12,7 +12,7 @@ test('仓库快照保留历史和 origin，排除工作树改动；安装不覆�
     const source = join(root, 'source'), snapshot = join(root, 'snapshot'), installed = join(root, 'installed')
     mkdirSync(source)
     const git = (...args) => run('git', ['-C', source, ...args]).trim()
-    git('init', '-b', 'main')
+    git('init'); git('symbolic-ref', 'HEAD', 'refs/heads/main')
     git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
     git('remote', 'add', 'origin', 'https://example.invalid/repository.git')
     writeFileSync(join(source, 'asset'), 'first')
@@ -48,7 +48,7 @@ test('当前工作树快照包含增改删、链接和可执行权限，排除�
     const source = join(root, 'source'), target = join(root, 'snapshot')
     mkdirSync(source)
     const git = (...args) => run('git', ['-C', source, ...args]).trim()
-    git('init', '-b', 'main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
+    git('init'); git('symbolic-ref', 'HEAD', 'refs/heads/main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
     git('remote', 'add', 'origin', 'https://example.invalid/repository.git')
     writeFileSync(join(source, '.gitignore'), '.local/\n*.llm-api-key\n')
     writeFileSync(join(source, 'changed'), 'old'); writeFileSync(join(source, 'deleted'), 'old')
@@ -82,7 +82,7 @@ test('浅克隆离线快照保留提交、标签和历史边界，可在无原�
     const upstream = join(root, 'upstream'), source = join(root, 'source')
     mkdirSync(upstream)
     const git = (...args) => run('git', ['-C', upstream, ...args]).trim()
-    git('init', '-b', 'main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
+    git('init'); git('symbolic-ref', 'HEAD', 'refs/heads/main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
     writeFileSync(join(upstream, 'asset'), 'first'); git('add', '.'); git('commit', '-m', 'first')
     writeFileSync(join(upstream, 'asset'), 'second'); git('commit', '-am', 'second'); git('tag', 'v2')
     run('git', ['clone', '--quiet', '--depth', '1', `file://${upstream}`, source])
@@ -98,4 +98,57 @@ test('浅克隆离线快照保留提交、标签和历史边界，可在无原�
     assert.equal(run('git', ['-C', installed, 'rev-list', '--count', 'HEAD']).trim(), '1')
     run('git', ['-C', installed, 'fsck', '--no-reflogs'])
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('旧 Git 参数下普通浅克隆与 linked worktree 均可打包并脱离来源恢复', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-legacy-git-'))
+  const previousPath = process.env.PATH
+  const actualGit = run('sh', ['-c', 'command -v git']).trim()
+  t.after(() => { process.env.PATH = previousPath; rmSync(root, { recursive: true, force: true }) })
+  const bin = join(root, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'git'), `#!${process.execPath}
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+if (args.some(value => value.startsWith('--path-format')) || args.includes('init') && args.some(value => value === '-b' || value.startsWith('--initial-branch'))) {
+  console.error('旧 Git 不支持该参数'); process.exit(129);
+}
+const result = spawnSync(${JSON.stringify(actualGit)}, args, { stdio: 'inherit' });
+if (result.error) throw result.error;
+process.exit(result.status ?? 1);
+`, { mode: 0o755 })
+  process.env.PATH = `${bin}:${previousPath ?? ''}`
+  const upstream = join(root, 'upstream'), source = join(root, 'source'), linked = join(root, 'linked')
+  mkdirSync(upstream)
+  const git = (...args) => run('git', ['-C', upstream, ...args]).trim()
+  git('init', '--quiet'); git('symbolic-ref', 'HEAD', 'refs/heads/main')
+  git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
+  for (const value of ['first', 'second']) {
+    writeFileSync(join(upstream, 'asset'), value)
+    git('add', '.'); git('commit', '-m', value)
+  }
+  git('tag', 'v2')
+  run('git', ['clone', '--quiet', '--depth', '1', `file://${upstream}`, source])
+  run('git', ['-C', source, 'worktree', 'add', '--quiet', '--detach', linked, 'HEAD'])
+  assert.equal(statSync(join(linked, '.git')).isFile(), true, 'linked worktree 使用 gitfile，不能硬拼 .git/shallow')
+  const snapshots = []
+  for (const [label, directory] of [['shallow', source], ['linked', linked]]) {
+    const bundle = join(root, `${label}.bundle`), snapshot = join(root, `${label}-snapshot`)
+    const result = snapshotRepository(relative(process.cwd(), directory), snapshot, bundle)
+    assert.equal(existsSync(`${bundle}.shallow`), true, label)
+    assert.equal(run('git', ['-C', snapshot, 'symbolic-ref', '--short', 'HEAD']).trim(), 'main')
+    assert.equal(run('git', ['-C', snapshot, 'rev-parse', '--is-shallow-repository']).trim(), 'true')
+    snapshots.push({ label, bundle, ...result })
+  }
+  for (const directory of [linked, source, upstream]) rmSync(directory, { recursive: true, force: true })
+  for (const item of snapshots) {
+    const installed = join(root, `${item.label}-installed`)
+    mkdirSync(installed)
+    restoreRepository(installed, item.bundle, item.commit, item.origin, true)
+    assert.equal(readFileSync(join(installed, 'asset'), 'utf8'), 'second')
+    assert.equal(run('git', ['-C', installed, 'symbolic-ref', '--short', 'HEAD']).trim(), 'main')
+    assert.equal(run('git', ['-C', installed, 'rev-parse', 'v2']).trim(), item.commit)
+    assert.equal(run('git', ['-C', installed, 'rev-list', '--count', 'HEAD']).trim(), '1')
+    run('git', ['-C', installed, 'fsck', '--no-reflogs'])
+  }
 })
