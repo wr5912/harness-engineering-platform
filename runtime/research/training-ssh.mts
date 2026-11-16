@@ -225,16 +225,17 @@ export function readForwardMappings(file: string): ForwardMapping[] {
   requireValue(new Set(mappings.map(mapping => mapping.local_port)).size === mappings.length, 'FORWARD_LOCAL_PORT_DUPLICATE')
   return mappings
 }
-function localProcess(pid: number): { start: string; argv: string[]; state: string } | undefined {
+function localProcess(pid: number, readArguments = true): { start: string; argv: string[]; state: string } | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-    return { start: fields[19]!, state: fields[0]!, argv: readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean) }
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
+    return { start: fields[19]!, state: fields[0]!, argv: readArguments ? readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean) : [] }
+  } catch (error) { if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined; throw error }
 }
 function forwardProcess(receipt: Receipt) {
   if (!receipt.pid || !receipt.start_time) return undefined
   const actual = localProcess(receipt.pid)
-  if (!actual || actual.state === 'Z') return undefined
+  // 进程退出时 cmdline 可先于 stat 清空；该窗口不能当作稳定的 PID 身份错配。
+  if (!actual || actual.state === 'Z' || actual.state === 'X' || actual.argv.length === 0) return undefined
   // OpenSSH保持前台；脚本测试边界可有解释器前缀，完整SSH参数必须逐项相等。
   requireValue(actual.start === receipt.start_time && JSON.stringify(actual.argv.slice(-receipt.ssh_argv!.length)) === JSON.stringify(receipt.ssh_argv), 'LOCAL_FORWARD_PROCESS_IDENTITY_MISMATCH')
   return actual
@@ -253,12 +254,19 @@ function ownedListeningPorts(pid: number) {
   return ports
 }
 function observeForward(receipt: Receipt) {
-  if (!forwardProcess(receipt)) { receipt.status = receipt.status === 'failed' ? 'failed' : receipt.pid ? 'closed' : 'unknown'; receipt.listeners_verified = false; return receipt }
-  let ports: Set<number>
-  try { ports = ownedListeningPorts(receipt.pid!) }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; receipt.status = 'closed'; receipt.listeners_verified = false; return receipt }
-  receipt.listeners_verified = receipt.mappings!.every(mapping => ports.has(mapping.local_port))
-  receipt.status = receipt.status === 'stopping' ? 'stopping' : receipt.listeners_verified ? 'running' : 'starting'
+  try {
+    if (!forwardProcess(receipt)) { receipt.status = receipt.status === 'failed' ? 'failed' : receipt.pid ? 'closed' : 'unknown'; receipt.listeners_verified = false; return receipt }
+    const ports = ownedListeningPorts(receipt.pid!)
+    receipt.listeners_verified = receipt.mappings!.every(mapping => ports.has(mapping.local_port))
+    receipt.status = receipt.status === 'stopping' ? 'stopping' : receipt.listeners_verified ? 'running' : 'starting'
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? ''
+    if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(code)) throw error
+    // /proc 观察失效不能覆盖 owner 随后取得的真实 SSH 退出结果。
+    if (code === 'ENOENT' || code === 'ESRCH') receipt.status = 'closed'
+    else if (receipt.status !== 'stopping') receipt.status = 'unknown'
+    receipt.listeners_verified = false
+  }
   return receipt
 }
 function loadForwardReceipt(root: string, file: string): Receipt {
@@ -334,8 +342,12 @@ export async function forwardPorts(root: string, serverId: string, mappingsFile:
     // 立即订阅失败，启动阶段也不留下unhandled rejection。
     let ended = false
     void finished.then(() => { ended = true }, () => { ended = true })
+    await new Promise<void>((done, fail) => {
+      child!.once('spawn', done)
+      child!.once('error', () => fail(new Error('SSH_FORWARD_START_FAILED')))
+    })
     receipt.pid = child.pid
-    if (receipt.pid) receipt.start_time = localProcess(receipt.pid)?.start
+    if (receipt.pid) receipt.start_time = localProcess(receipt.pid, false)?.start
     const binding = forwardBinding(receipt)
     control = createServer(socket => {
       let raw = '', handled = false

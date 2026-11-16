@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -160,13 +160,60 @@ test('forward无默认bind、越界端口拒绝；端口占用以真实SSH失败
   writeFileSync(mappings, JSON.stringify([{ bind_address: '127.0.0.1', local_port: listener.address().port, remote_port: 18881 }]))
   const failed = f.run('forward', '--server-id', f.server.id, '--mappings', mappings, '--receipt', receipt)
   assert.equal(failed.status, 1, failed.stderr)
-  assert.equal(JSON.parse(readFileSync(receipt)).status, 'failed')
-  assert.equal(JSON.parse(readFileSync(receipt)).exit_code, 255)
-  assert.equal(JSON.parse(readFileSync(receipt)).listeners_verified, false)
+  const saved = JSON.parse(readFileSync(receipt))
+  assert.equal(saved.status, 'failed')
+  assert.equal(saved.exit_code, 255, JSON.stringify({ error: saved.error, signal: saved.exit_signal, stderr: failed.stderr }))
+  assert.equal(saved.listeners_verified, false)
   assert.equal(f.run('status', '--receipt', receipt).status, 255)
   assert.equal(JSON.parse(readFileSync(receipt)).status, 'failed')
   const wire = JSON.parse(readFileSync(join(f.root, 'wire.jsonl'), 'utf8').trim())
   assert.equal(existsSync(wire.askpass), false)
+})
+
+test('SSH快速退出及进程观察不可用仍保存真实255，稳定非空PID身份错配仍拒绝', async t => {
+  for (const mode of ['empty', 'missing', 'denied', 'fd-denied', 'mismatch']) await t.test(mode, async t => {
+    const f = fixture(t), mappings = join(f.root, 'mappings.json'), receipt = join(f.root, 'forward.json')
+    const observed = join(f.root, 'proc-observed.json'), loader = join(f.root, 'proc-fixture.mjs')
+    const listener = createServer()
+    await new Promise(done => listener.listen(0, '127.0.0.1', done)); t.after(() => listener.close())
+    writeFileSync(mappings, JSON.stringify([{ bind_address: '127.0.0.1', local_port: listener.address().port, remote_port: 18881 }]))
+    writeFileSync(loader, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+const original=fs.readFileSync; let count=0;
+fs.readFileSync=function(path,...args) {
+  const value=original.call(this,path,...args);
+  if(/^\\/proc\\/\\d+\\/cmdline$/.test(String(path)) && ++count>=1) {
+    fs.writeFileSync(${JSON.stringify(observed)},JSON.stringify({mode:${JSON.stringify(mode)},count}));
+    if(${JSON.stringify(mode)}==='missing' && count===1)throw Object.assign(new Error('process exited'),{code:'ESRCH'});
+    if(${JSON.stringify(mode)}==='denied' && count===1)throw Object.assign(new Error('process not observable'),{code:'EACCES'});
+    if(${JSON.stringify(mode)}==='empty' && count===1)return '';
+    if(${JSON.stringify(mode)}==='mismatch')return 'other-process\\0';
+  }
+  return value;
+};
+const readDirectory=fs.readdirSync; let directoryRead=false;
+fs.readdirSync=function(path,...args) {
+  if(${JSON.stringify(mode)}==='fd-denied' && !directoryRead && /^\\/proc\\/\\d+\\/fd$/.test(String(path))) {
+    directoryRead=true; fs.writeFileSync(${JSON.stringify(observed)},JSON.stringify({mode:'fd-denied'}));
+    throw Object.assign(new Error('process not observable'),{code:'EACCES'});
+  }
+  return readDirectory.call(this,path,...args);
+}; syncBuiltinESMExports();\n`)
+    const failed = spawnSync(process.execPath, ['--import', loader, '--experimental-strip-types', cli, 'forward', '--asset-root', f.root,
+      '--server-id', f.server.id, '--mappings', mappings, '--receipt', receipt], { encoding: 'utf8', env: f.env, timeout: 15000 })
+    assert.equal(failed.status, 1, failed.stderr)
+    assert.ok(existsSync(observed), '必须经过真实进程状态读取分支')
+    const saved = JSON.parse(readFileSync(receipt))
+    assert.equal(saved.status, 'failed')
+    assert.equal(saved.listeners_verified, false)
+    if (mode === 'mismatch') assert.equal(saved.error, 'LOCAL_FORWARD_PROCESS_IDENTITY_MISMATCH')
+    else {
+      assert.equal(saved.exit_code, 255, JSON.stringify({ error: saved.error, stderr: failed.stderr }))
+      assert.equal(f.run('status', '--receipt', receipt).status, 255)
+      assert.notEqual(saved.error, 'LOCAL_FORWARD_PROCESS_IDENTITY_MISMATCH')
+    }
+    assert.ok(readdirSync(join(f.root, '.local/training-ssh')).every(name => !name.startsWith('askpass-')))
+    assert.equal((failed.stdout + failed.stderr + readFileSync(receipt)).includes(f.password), false)
+  })
 })
 
 test('forward cancel只停止已核验的本地SSH，读取closed回执不再连接远端', async t => {
