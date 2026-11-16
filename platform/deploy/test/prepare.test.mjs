@@ -1,21 +1,39 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { collectPython, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
+import { collectPnpm, collectPython, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { assertNoBundledGlibc } from '../fsutil.mts'
 import { fixture, write } from './agent-fixture.mjs'
 import { sha256File } from '../manifest.mts'
 
+test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据实际声明生成可迁移入口', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-pnpm-portable-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const [kind, entry] of [['symlink', 'bin/pnpm.cjs'], ['launcher', 'bin/pnpm.mjs']]) {
+    const prefix = join(root, kind), source = join(prefix, 'lib/node_modules/pnpm')
+    write(join(source, 'package.json'), JSON.stringify({ name: 'pnpm', bin: { pnpm: entry } }))
+    write(join(source, entry), `console.log('pnpm-${kind}')\n`)
+    const executable = join(prefix, 'bin/pnpm')
+    write(executable, '#!/bin/sh\nexit 1\n', 0o755)
+    if (kind === 'symlink') { rmSync(executable); symlinkSync(join(source, entry), executable) }
+    const target = join(root, 'relocated', kind)
+    collectPnpm(executable, target)
+    rmSync(prefix, { recursive: true })
+    assert.equal(execFileSync(join(target, 'bin/pnpm'), ['--version'], { encoding: 'utf8' }).trim(), `pnpm-${kind}`)
+  }
+})
+
 test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显式旧版本与损坏下载给出具体错误', async t => {
-  const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH
-  t.after(() => { process.env.PATH = originalPath })
+  const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH, originalPython = process.env.HEP_PYTHON
+  t.after(() => { process.env.PATH = originalPath; if (originalPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = originalPython })
   for (const name of ['python3', 'python3.12']) write(join(bin, name), '#!/bin/sh\nexit 1\n', 0o755)
   const old = join(bin, 'python3.10')
   write(old, `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,10]}))\n`, 0o755)
+  process.env.HEP_PYTHON = old
   const payload = join(f.root, 'payload'), archive = join(f.root, 'python.tar.gz')
   write(join(payload, 'python/bin/python3'), `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,12]}))\n`, 0o755)
   execFileSync('tar', ['-czf', archive, '-C', payload, 'python'])
