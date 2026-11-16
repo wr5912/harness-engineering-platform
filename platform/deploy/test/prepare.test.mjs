@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { collectPnpm, collectPython, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
+import { collectPnpm, collectPython, preparePip, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { assertNoBundledGlibc } from '../fsutil.mts'
 import { fixture, write } from './agent-fixture.mjs'
@@ -81,4 +81,28 @@ test('收集的 Python 使用包内标准库及附加共享库，保留目标系
   const actual = JSON.parse(result)
   assert.equal(actual.prefix, root)
   assert.ok(actual.json.startsWith(root + '/'))
+})
+
+test('无 pip 的已安装解释器在打包副本中恢复 pip，源环境保持不变且副本可离线安装 wheel', { skip: !process.env.HEP_PYTHON }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-python-repack-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const env = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
+  const run = (python, args) => execFileSync(python, args, { encoding: 'utf8', env }).trim()
+  const source = join(root, 'installed'), target = join(root, 'package'), python = join(source, 'bin/python3')
+  collectPython(process.env.HEP_PYTHON, source)
+  assert.equal(run(python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"]), 'None')
+  collectPython(python, target)
+  const installer = await preparePip(python, join(target, 'bin/python3'))
+  assert.equal(installer, join(target, 'bin/python3'))
+  assert.equal(run(python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"]), 'None')
+  assert.ok(run(installer, ['-m', 'pip', '--version']).includes(target))
+  const wheel = join(root, 'hep_probe-1.0-py3-none-any.whl')
+  run(installer, ['-c', `import zipfile,sys
+with zipfile.ZipFile(sys.argv[1], 'w') as wheel:
+ wheel.writestr('hep_probe.py', 'VALUE=42\\n')
+ wheel.writestr('hep_probe-1.0.dist-info/METADATA', 'Metadata-Version: 2.1\\nName: hep-probe\\nVersion: 1.0\\n')
+ wheel.writestr('hep_probe-1.0.dist-info/WHEEL', 'Wheel-Version: 1.0\\nGenerator: hep-test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
+ wheel.writestr('hep_probe-1.0.dist-info/RECORD', '')`, wheel])
+  run(installer, ['-m', 'pip', 'install', '--no-index', '--disable-pip-version-check', wheel])
+  assert.equal(run(installer, ['-c', 'import hep_probe; print(hep_probe.VALUE)']), '42')
 })

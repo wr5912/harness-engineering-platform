@@ -151,6 +151,19 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
+/** 已安装平台的解释器不携带 pip；仅在本次打包副本中引导安装器。 */
+export async function preparePip(sourcePython: string, stagingPython: string, hooks: AgentPackageHooks = {}): Promise<string> {
+  const env = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
+  try { run(sourcePython, ['-c', 'import pip'], { env }); return sourcePython } catch { /* 标准库副本可通过 ensurepip 引导。 */ }
+  try {
+    await agentCommand(stagingPython, ['-m', 'ensurepip', '--upgrade', '--default-pip'], { signal: hooks.signal, env })
+    run(stagingPython, ['-c', 'import pip'], { env })
+    return stagingPython
+  } catch (error) {
+    throw new Error(`打包解释器 ${sourcePython} 不含 pip，且无法在资源副本 ${stagingPython} 中通过 ensurepip 准备 pip：${error instanceof Error ? error.message : String(error)}；原解释器未修改`)
+  }
+}
+
 /** 研发准备和离线出包共用同一套 LFX 依赖装配。 */
 export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch; target?: string; python?: string; offline?: boolean }, hooks: AgentPackageHooks = {}) {
   const requirements = join(input.programRoot, 'platform/mcp/lfx/requirements.txt')
@@ -210,7 +223,8 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   try {
     const info = collectPython(python, staging)
     hooks.onProgress?.({ stage: 'resources', message: '正在准备锁定 LFX Python 依赖' })
-    await agentCommand(python, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', join(staging, `lib/python${info.version}/site-packages`), '-r', requirements], { signal: hooks.signal })
+    const installer = await preparePip(python, join(staging, 'bin/python3'), hooks)
+    await agentCommand(installer, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', join(staging, `lib/python${info.version}/site-packages`), '-r', requirements], { signal: hooks.signal })
     const problem = validate(join(staging, 'bin/python3'), true)
     if (problem) throw new Error(`LFX ${expected} 环境装配后与完整依赖锁不匹配：${problem}；原有环境保留`)
     writeFileSync(join(staging, '.hep-requirements-sha256'), digest)
