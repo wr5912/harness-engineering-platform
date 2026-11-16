@@ -7,6 +7,7 @@ import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManag
 import { workspaceIdentity, instanceStateRoot, workspaceLocalPath, workspaceOwnsCwd, mcpLocalPath } from '../plugin/src/workspace.ts'
 import { managerHome } from '../manager-home.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
+import { redactText } from '../plugin/src/redact.ts'
 
 export type UpdateOptions = { programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean }
 type ServiceState = NonNullable<ReturnType<typeof managedState>>
@@ -94,7 +95,10 @@ function processEnvironment(pid: number): NodeJS.ProcessEnv {
 function command(program: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; log?: string; timeout?: number }) {
   const result = spawnSync(program, args, { cwd: options.cwd, env: options.env, encoding: 'utf8', timeout: options.timeout ?? 120_000, maxBuffer: 16 * 1024 * 1024 })
   if (options.log) writeFileSync(options.log, (result.stdout ?? '') + (result.stderr ?? ''), { mode: 0o600 })
-  if (result.error || result.status !== 0) throw new Error(`更新步骤未完成：${program.split('/').at(-1)}（退出码 ${result.status ?? 'unknown'}）${options.log ? `；详见 ${options.log}` : ''}`)
+  if (result.error || result.status !== 0) {
+    const detail = redactText((result.stderr || result.error?.message || '').trim()).slice(-4000)
+    throw new Error(`更新步骤未完成：${program.split('/').at(-1)}（退出码 ${result.status ?? 'unknown'}）${options.log ? `；详见 ${options.log}` : detail ? `\n${detail}` : ''}`)
+  }
   return result.stdout
 }
 function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv) {
@@ -106,7 +110,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
   }
   if (options.clientOnly) return {}
   // 只调用现有渲染与兼容检查，不调用会修改运行目录的 prepare。
-  const script = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('platform_update_source',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nhome=m.platform_home();m.global_dsh(home);r=m.rendered_profile();p=home/'profiles'/m.PROFILE_NAME\na=(p/'package.json').read_text();r['package.json']=m.merged_profile_manifest(a,r['package.json'])\nassert json.loads(a)==json.loads(r['package.json']), 'Profile依赖合同变化，需要prepare'\nassert (p/'pnpm-workspace.yaml').read_text()==r['pnpm-workspace.yaml'], 'Profile模板变化，需要prepare'\nassert (p/'node_modules/@harness-engineering-platform/harness-platform').resolve()==m.PLUGIN, 'Profile程序链接不符'\nassert m.normalized_mcp_patch(p)==(p/'cordis.patch.yml').read_text(), '用户Patch需要prepare'\nprint(json.dumps({'overlay':r[m.PLATFORM_PATCH],'userPatch':m.normalized_retry_patch((p/'cordis.patch.yml').read_text()),'extensions':[{'entry':str(m.extension_entry(e)),'output':str(m.extension_output(e,path_only=True))} for e in m.workspace_extensions()]}))\n`
+  const script = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('platform_update_source',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nhome=m.platform_home();m.runtime_dsh(home);r=m.rendered_profile();p=home/'profiles'/m.PROFILE_NAME\na=(p/'package.json').read_text();r['package.json']=m.merged_profile_manifest(a,r['package.json'])\nassert json.loads(a)==json.loads(r['package.json']), 'Profile依赖合同变化，需要prepare'\nif m.repository_home(home): m.check_repository_profile(p);m.check_profile_dependencies(p)\nelse: assert (p/'pnpm-workspace.yaml').read_text()==r['pnpm-workspace.yaml'], 'Profile模板变化，需要prepare'\nassert (p/'node_modules/@harness-engineering-platform/harness-platform').resolve()==m.PLUGIN, 'Profile程序链接不符'\nassert m.normalized_mcp_patch(p)==(p/'cordis.patch.yml').read_text(), '用户Patch需要prepare'\nprint(json.dumps({'overlay':r[m.PLATFORM_PATCH],'userPatch':m.normalized_retry_patch((p/'cordis.patch.yml').read_text()),'extensions':[{'entry':str(m.extension_entry(e)),'output':str(m.extension_output(e,path_only=True))} for e in m.workspace_extensions()]}))\n`
   const value = JSON.parse(command(environment.HEP_PYTHON || environment.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', script, join(options.programRoot, 'platform/dsh-platform-internal.py')], { cwd: options.programRoot, env: environment }))
   const path = join(managerHome(options.dataRoot), 'profiles/harness-platform/harness-platform.patch.yml')
   // 依赖与 Runtime 合同已在上方核对；渲染后的模板与程序制品一起暂存、应用和回滚。

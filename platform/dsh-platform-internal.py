@@ -256,8 +256,6 @@ def rendered_profile(extension_outputs=None, include_extensions=True):
             "{{HARNESS_PLATFORM_SKILL_DIRS}}", json.dumps([str(path) for path in skill_dirs])
         ).replace(
             "{{HARNESS_PLATFORM_WEBSERVER}}", json.dumps(str(WEB / "lib" / "platform-webserver.mjs"))
-        ).replace(
-            "{{HARNESS_WORKSPACE_FILES}}", json.dumps(str(REPO / "runtime" / "adapters" / "dsh-container" / "workspace-files" / "lib" / "index.js"))
         )
     for extension in workspace_extensions():
         if not include_extensions:
