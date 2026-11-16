@@ -43,11 +43,23 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
 function packageRoot(executable: string, name: string): string {
   let root = dirname(realpathSync(executable))
   while (root !== dirname(root)) {
-    const manifest = join(root, 'package.json')
-    if (existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).name === name) return root
+    for (const candidate of [root, join(root, 'lib/node_modules', name)]) {
+      const manifest = join(candidate, 'package.json')
+      if (existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).name === name) return candidate
+    }
     root = dirname(root)
   }
   throw new Error(`无法从统一环境入口 ${executable} 定位 ${name} 安装包`)
+}
+
+export function collectPnpm(executable: string, target: string) {
+  const source = packageRoot(executable, 'pnpm')
+  const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+  const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pnpm
+  if (!entry || !existsSync(join(source, entry))) throw new Error(`pnpm 安装包 ${source} 缺少 package.json 声明的运行入口：${entry ?? '未声明'}`)
+  copyTree(source, join(target, 'lib/node_modules/pnpm'))
+  mkdirSync(join(target, 'bin'), { recursive: true })
+  writeFileSync(join(target, 'bin/pnpm'), `#!/bin/sh\nexec node "$(dirname -- "$0")/../lib/node_modules/pnpm/${entry}" "$@"\n`, { mode: 0o755 })
 }
 
 /** LFX 的部署解释器独立于研发工具 Python；本机没有支持版本时在打包端获取便携运行时。 */
@@ -244,7 +256,10 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
   const packageFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']
   const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...['platform/plugin', 'runtime/adapters/dsh-web'].flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
-  const digest = JSON.stringify({ format: 2, arch: input.arch, image: image.id, python, node: process.version, contracts: contracts.map(file => sha256File(file)) })
+  const pnpm = process.env.HEP_PNPM
+  if (!pnpm) throw new Error('统一环境入口尚未提供 HEP_PNPM')
+  const digest = JSON.stringify({ format: 3, arch: input.arch, image: image.id, python, node: process.version,
+    pnpm: sha256File(join(packageRoot(pnpm, 'pnpm'), 'package.json')), contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
   if (existsSync(ready) && readFileSync(ready, 'utf8') === digest) return
   mkdirSync(dirname(assetsDir), { recursive: true })
@@ -253,11 +268,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     hooks.onProgress?.({ stage: 'resources', message: '正在收集 Node、pnpm 和 Python 离线运行时' })
     mkdirSync(join(staging, 'node/bin'), { recursive: true })
     copyFileSync(process.execPath, join(staging, 'node/bin/node'))
-    const pnpm = process.env.HEP_PNPM
-    if (!pnpm) throw new Error('统一环境入口尚未提供 HEP_PNPM')
-    copyTree(packageRoot(pnpm, 'pnpm'), join(staging, 'pnpm/lib/node_modules/pnpm'))
-    mkdirSync(join(staging, 'pnpm/bin'), { recursive: true })
-    writeFileSync(join(staging, 'pnpm/bin/pnpm'), '#!/bin/sh\nexec node "$(dirname -- "$0")/../lib/node_modules/pnpm/bin/pnpm.cjs" "$@"\n', { mode: 0o755 })
+    collectPnpm(pnpm, join(staging, 'pnpm'))
     await prepareLfxRuntime({ programRoot, arch: input.arch, python, target: join(staging, 'python') }, hooks)
     copyTree(standardNode.root, join(staging, 'standard-node'))
     hooks.onProgress?.({ stage: 'resources', message: '正在收集标准镜像中的锁定 DSH' })
