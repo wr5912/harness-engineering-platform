@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { buildxResource } from '../build-host.mts'
+import { baseArchiveFixture } from './base-image-fixture.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
@@ -14,7 +15,8 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-docker-resource-cli-')), program = join(root, 'program'), forbidden = join(root, 'forbidden')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const file of ['platform/deploy/cli.mts', 'platform/build-env.mts', 'platform/deploy/docker-resources.mts', 'platform/deploy/build-host.mts',
-    'platform/deploy/manifest.mts', 'platform/deploy/download.mts', 'platform/deploy/agent/process.mts', 'platform/plugin/src/redact.ts']) {
+    'platform/deploy/manifest.mts', 'platform/deploy/download.mts', 'platform/deploy/agent/process.mts', 'platform/plugin/src/redact.ts',
+    'platform/deploy/base-image-resources.mts', 'platform/deploy/image.mts', 'platform/deploy/fsutil.mts']) {
     mkdirSync(dirname(join(program, file)), { recursive: true })
     copyFileSync(join(repository, file), join(program, file))
   }
@@ -64,6 +66,18 @@ test('正式 CLI 在无插件依赖/源码锁的环境跨架构准备并复用�
   const reusedBuildx = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--buildx-out', builderOutput, '--offline'])
   assert.equal(reusedBuildx.status, 0, reusedBuildx.stderr)
   assert.deepEqual(JSON.parse(reusedBuildx.stdout), JSON.parse(withBuildx.stdout))
+  const baseSource = baseArchiveFixture(join(f.root, 'base-source')), baseOutput = join(f.root, 'base-cache')
+  mkdirSync(join(f.program, 'runtime/adapters/dsh-container'), { recursive: true })
+  writeFileSync(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: baseSource.reference }))
+  const withBase = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--base-image-out', baseOutput,
+    '--base-image-source-directory', dirname(baseSource.archive), '--offline'])
+  assert.equal(withBase.status, 0, withBase.stderr)
+  assert.equal(JSON.parse(withBase.stdout).baseImage.id, baseSource.digest)
+  assert.equal(JSON.parse(withBase.stdout).baseImage.arch, arch)
+  rmSync(dirname(baseSource.archive), { recursive: true })
+  const reusedBase = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--base-image-out', baseOutput, '--offline'])
+  assert.equal(reusedBase.status, 0, reusedBase.stderr)
+  assert.deepEqual(JSON.parse(reusedBase.stdout), JSON.parse(withBase.stdout))
   assert.equal(existsSync(f.forbidden), false)
   assert.equal(existsSync(join(f.program, 'platform/plugin/lib')), false)
 })
@@ -74,10 +88,11 @@ test('帮助、参数和离线缺失资源均在实际前置条件处反馈，�
   assert.equal(help.status, 0)
   assert.match(help.stdout, /docker-resources-prepare --arch amd64\|arm64/)
   for (const args of [[], ['--arch', 'riscv64', '--out', out], ['--arch', arch], ['--arch', arch, '--out', out, '--other'],
-    ['--arch', arch, '--out', out, '--buildx-source-directory', 'missing'], ['--arch', arch, '--out', out, '--buildx-out', join(out, 'buildx')]]) {
+    ['--arch', arch, '--out', out, '--buildx-source-directory', 'missing'], ['--arch', arch, '--out', out, '--buildx-out', join(out, 'buildx')],
+    ['--arch', arch, '--out', out, '--base-image-source-directory', 'missing'], ['--arch', arch, '--out', out, '--base-image-out', out]]) {
     const result = f.invoke(['docker-resources-prepare', ...args])
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /需要 --arch|--arch 只能是|不支持的选项|需要同时指定 --buildx-out|互不包含的专用输出目录/)
+    assert.match(result.stderr, /需要 --arch|--arch 只能是|不支持的选项|需要同时指定 --(?:buildx|base-image)-out|互不包含的专用输出目录/)
     assert.equal(existsSync(out), false)
   }
   const offline = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--offline'])

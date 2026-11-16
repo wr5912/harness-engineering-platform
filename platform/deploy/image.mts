@@ -59,15 +59,54 @@ export function assertImageSource(programRoot: string, arch: Arch, image: { tag?
   }
 }
 
-export function inspectImageArchive(archive: string, tag: string): ImageInfo {
+export function inspectImageArchive(archive: string, tag: string, arch?: Arch): ImageInfo {
+  const archiveMembers = new Set(run('tar', ['-tf', archive]).split('\n'))
+  const readBlob = (digest: string): any => {
+    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`镜像归档 ${archive} 的 OCI 清单摘要格式无效：${digest}`)
+    const body = run('tar', ['-xOf', archive, `blobs/sha256/${digest.slice(7)}`])
+    const actual = `sha256:${sha256Text(body)}`
+    if (actual !== digest) throw new Error(`镜像归档 ${archive} 的 OCI 清单摘要不符：期望 ${digest}，实际 ${actual}`)
+    return JSON.parse(body)
+  }
+  const referenceDigest = /@(sha256:[0-9a-f]{64})$/.exec(tag)?.[1]
+  if (referenceDigest) {
+    if (!archiveMembers.has('index.json')) throw new Error(`镜像归档 ${archive} 无法证明固定基础镜像 ${tag}；需要保留原始 OCI 索引和目标架构内容的归档`)
+    const content = run('tar', ['-xOf', archive, 'index.json']), index = JSON.parse(content)
+    const root = `sha256:${sha256Text(content)}` === referenceDigest ? index
+      : index.manifests?.some((entry: any) => entry.digest === referenceDigest) ? readBlob(referenceDigest) : undefined
+    if (!root) throw new Error(`镜像归档 ${archive} 的 OCI 索引无法唯一定位固定镜像 ${tag}`)
+    const matches: Array<{ architecture?: string; os?: string; config?: { Labels?: Record<string, string> } }> = []
+    const visit = (image: any) => {
+      if (image.config?.digest) {
+        const config = readBlob(image.config.digest)
+        if (!arch || config.os === 'linux' && config.architecture === arch) {
+          for (const layer of image.layers ?? []) if (!/^sha256:[0-9a-f]{64}$/.test(layer.digest) || !archiveMembers.has(`blobs/sha256/${layer.digest.slice(7)}`)) throw new Error(`镜像归档 ${archive} 缺少目标平台的完整镜像层：${layer.digest}`)
+          matches.push(config)
+        }
+      } else for (const child of image.manifests ?? []) {
+        if (arch && (child.platform?.os && child.platform.os !== 'linux' || child.platform?.architecture && child.platform.architecture !== arch)) continue
+        if (!archiveMembers.has(`blobs/sha256/${String(child.digest).slice(7)}`)) throw new Error(`镜像归档 ${archive} 的 linux/${arch ?? '目标'} 平台不完整：缺少 OCI 清单 ${child.digest}`)
+        visit(readBlob(child.digest))
+      }
+    }
+    visit(root)
+    if (matches.length !== 1) throw new Error(`镜像归档 ${archive} 的 linux/${arch ?? '目标'} 平台不符：期望唯一配置，实际匹配 ${matches.length} 项`)
+    const config = matches[0]
+    return { id: referenceDigest, arch: config.architecture, os: config.os, labels: config.config?.Labels ?? {}, repoTags: [] }
+  }
   const manifest = JSON.parse(run('tar', ['-xOf', archive, 'manifest.json'])) as Array<{
     Config: string
     RepoTags?: string[]
   }>
-  const entries = Array.isArray(manifest) ? manifest.filter(entry => entry.RepoTags?.includes(tag)) : []
+  const tagged = Array.isArray(manifest) ? manifest.filter(entry => entry.RepoTags?.includes(tag)) : []
+  const configuration = (entry: { Config: string }) => {
+    if (!/^(?:blobs\/sha256\/)?[0-9a-f]{64}(?:\.json)?$/.test(entry.Config)) throw new Error(`镜像归档 ${archive} 的配置路径无效：${entry.Config}`)
+    return JSON.parse(run('tar', ['-xOf', archive, entry.Config])) as { architecture?: string; os?: string }
+  }
+  const entries = arch ? tagged.filter(entry => { const value = configuration(entry); return value.architecture === arch && value.os === 'linux' }) : tagged
   if (entries.length !== 1) {
     const actual = Array.isArray(manifest) ? manifest.flatMap(entry => entry.RepoTags ?? []) : []
-    throw new Error(`镜像归档 ${archive} 的标准标签不符：期望 ${tag} 唯一匹配，实际匹配 ${entries.length} 项，归档标签 ${actual.length ? actual.join(', ') : '缺失'}；请使用当前版本的标准 Runtime 镜像重新准备安装资源`)
+    throw new Error(`镜像归档 ${archive} 的标准标签${arch ? `及 linux/${arch} 平台` : ''}不符：期望 ${tag} 唯一匹配，实际匹配 ${entries.length} 项，归档标签 ${actual.length ? actual.join(', ') : '缺失'}；请使用当前版本的标准 Runtime 镜像重新准备安装资源`)
   }
   const configPath = entries[0].Config
   const match = /^(?:blobs\/sha256\/)?([0-9a-f]{64})(?:\.json)?$/.exec(configPath)
@@ -81,25 +120,20 @@ export function inspectImageArchive(archive: string, tag: string): ImageInfo {
     config?: { Labels?: Record<string, string> }
   }
   let id = `sha256:${match[1]}`
-  try {
+  if (archiveMembers.has('index.json')) {
     const index = JSON.parse(run('tar', ['-xOf', archive, 'index.json'])) as {
       manifests?: Array<{ digest: string }>
     }
-    const readBlob = (digest: string): { config?: { digest?: string }; manifests?: Array<{ digest: string }> } => {
-      if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`镜像归档 ${archive} 的 OCI 清单摘要格式无效：期望 sha256: 加 64 位小写十六进制，实际 ${digest}`)
-      const body = run('tar', ['-xOf', archive, `blobs/sha256/${digest.slice(7)}`])
-      const actual = `sha256:${sha256Text(body)}`
-      if (actual !== digest) throw new Error(`镜像归档 ${archive} 的 OCI 清单摘要不符：期望 ${digest}，实际 ${actual}；请重新导出未损坏的标准镜像归档`)
-      return JSON.parse(body)
-    }
     const matches = (index.manifests ?? []).filter(entry => {
       const image = readBlob(entry.digest)
-      return image.config?.digest === id || image.manifests?.some(child => readBlob(child.digest).config?.digest === id)
+      return image.config?.digest === id || image.manifests?.some((child: any) => {
+        const platform = child.platform
+        if (platform?.os && platform.os !== config.os || platform?.architecture && platform.architecture !== config.architecture) return false
+        return readBlob(child.digest).config?.digest === id
+      })
     })
     if (matches.length !== 1) throw new Error(`镜像归档 ${archive} 的 OCI 索引无法唯一定位标准镜像：期望配置 ${id} 唯一匹配，实际匹配 ${matches.length} 项`)
     id = matches[0].digest
-  } catch (error) {
-    if (!(error instanceof Error) || !error.message.includes('index.json')) throw error
   }
   return {
     id,

@@ -11,6 +11,7 @@ import { prepareDockerResources } from './docker-resources.mts'
 import { standardNodeModulesRoot } from './standard-dependencies.mts'
 import { ensureBuildHost } from './build-host.mts'
 import { downloadFile } from './download.mts'
+import { cachedBaseImage } from './base-image-resources.mts'
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
 export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}) {
@@ -26,7 +27,9 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   try { image = inspectImage(expected.tag) } catch { /* 当前标准镜像尚未构建。 */ }
   if (!image || verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) {
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
-    await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : [])], { signal: hooks.signal, cwd: programRoot })
+    const baseImage = cachedBaseImage(programRoot, arch)
+    await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
+      ...(baseImage ? ['--base-image-archive', baseImage] : [])], { signal: hooks.signal, cwd: programRoot })
     image = inspectImage(expectedImage(programRoot, arch).tag)
   }
   const problems = verifyImageInfo(image, { arch, fingerprint: expectedImage(programRoot, arch).fingerprint })

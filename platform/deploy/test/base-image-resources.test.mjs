@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import test from 'node:test'
+import { baseImageSource, cachedBaseImage, prepareBaseImageResources } from '../base-image-resources.mts'
+import { inspectImageArchive } from '../image.mts'
+import { prepareRuntimeImage } from '../prepare.mts'
+import { baseArchiveFixture } from './base-image-fixture.mjs'
+
+const write = (path, value, mode) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value, mode ? { mode } : {}) }
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-base-image-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const input = baseArchiveFixture(join(root, 'source')), program = join(root, 'program')
+  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: input.reference }))
+  return { root, input, program, cache: baseImageSource(program, 'arm64').cache }
+}
+
+test('多架构归档按真实 config 选平台并保留官方根摘要，离线导入和缓存复用不访问 Docker', async t => {
+  const f = fixture(t), command = async () => { throw Error('离线准备不得执行外部 Docker') }
+  assert.equal(inspectImageArchive(f.input.archive, f.input.reference, 'arm64').arch, 'arm64')
+  assert.equal(inspectImageArchive(f.input.archive, f.input.reference, 'amd64').arch, 'amd64')
+  const imported = await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true, command })
+  assert.equal(imported.id, f.input.digest)
+  assert.equal(cachedBaseImage(f.program, 'arm64'), imported.archive)
+  rmSync(dirname(f.input.archive), { recursive: true })
+  assert.deepEqual(await prepareBaseImageResources(f.program, 'arm64', f.cache, { offline: true, command }), imported)
+  assert.deepEqual(readdirSync(f.cache), ['node-base.tar'])
+})
+
+test('Docker 导出的空 manifest.json 兼容桥不影响纯 OCI 固定根摘要和平台解析', async t => {
+  const f = fixture(t), input = baseArchiveFixture(join(f.root, 'pure-oci'), { pureOci: true })
+  assert.deepEqual(JSON.parse(readFileSync(join(input.directory, 'manifest.json'), 'utf8')), [])
+  assert.equal(inspectImageArchive(input.archive, input.reference, 'arm64').id, input.digest)
+  assert.equal(inspectImageArchive(input.archive, input.reference, 'amd64').arch, 'amd64')
+  const result = await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(input.archive), offline: true })
+  assert.equal(result.id, input.digest)
+})
+
+test('错架构、配置摘要损坏与不匹配的根摘要不发布，失败保留既有缓存，纯 legacy 不冒充 OCI 证明', async t => {
+  const f = fixture(t), command = async () => { throw Error('提供资源不能回退联网') }
+  for (const [name, options, error] of [['arch', { available: ['amd64'] }, /平台不完整/], ['config', { corruptConfig: 'arm64' }, /摘要不符/], ['legacy', { legacy: true }, /无法证明固定基础镜像/]]) {
+    const input = baseArchiveFixture(join(f.root, name), options), output = join(f.root, name + '-output')
+    write(join(output, 'node-base.tar'), '保留原缓存')
+    await assert.rejects(prepareBaseImageResources(f.program, 'arm64', output, { sourceDirectory: dirname(input.archive), offline: true, command }), error)
+    assert.equal(readFileSync(join(output, 'node-base.tar'), 'utf8'), '保留原缓存')
+    assert.deepEqual(readdirSync(output), ['node-base.tar'])
+    if (options.legacy) assert.equal(inspectImageArchive(input.archive, 'node:fixture', 'arm64').arch, 'arm64')
+  }
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: 'node:fixture@sha256:' + 'e'.repeat(64) }))
+  await assert.rejects(prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true, command }), /OCI 索引无法唯一定位/)
+  assert.equal(existsSync(join(f.cache, 'node-base.tar')), false)
+})
+
+test('正式资源准备使用旧 Docker save 参数，缺少平台时才拉取固定 digest，不改 tag', async t => {
+  const f = fixture(t), absent = baseArchiveFixture(join(f.root, 'host-only'), { available: ['amd64'] }), calls = []
+  let pulled = false
+  const command = async (name, args) => {
+    calls.push([name, ...args]); assert.equal(name, 'docker')
+    if (args[0] === 'pull') { assert.deepEqual(args, ['pull', '--platform', 'linux/arm64', f.input.reference]); pulled = true }
+    else { assert.equal(args[0], 'save'); assert.equal(args.includes('--platform'), false); copyFileSync(pulled ? f.input.archive : absent.archive, args[2]) }
+    return ''
+  }
+  await prepareBaseImageResources(f.program, 'arm64', f.cache, { command })
+  assert.deepEqual(calls.map(call => call[1]), ['save', 'pull', 'save'])
+  assert.equal(cachedBaseImage(f.program, 'arm64'), join(f.cache, 'node-base.tar'))
+  const missing = join(f.root, 'missing')
+  await assert.rejects(prepareBaseImageResources(f.program, 'arm64', missing, { offline: true, command }), /离线准备缺少/)
+  assert.equal(existsSync(missing), false)
+})
+
+test('路径含 index.json 不能掩盖已有 OCI 索引的损坏，只有真实 legacy 归档才使用配置身份', t => {
+  const f = fixture(t), input = baseArchiveFixture(join(f.root, 'index.json-path'))
+  const manifest = JSON.parse(readFileSync(join(input.directory, 'manifest.json'), 'utf8')).map(entry => ({ ...entry, RepoTags: ['node:fixture'] }))
+  writeFileSync(join(input.directory, 'manifest.json'), JSON.stringify(manifest))
+  const rootBlob = join(input.directory, 'blobs/sha256', input.digest.slice(7))
+  writeFileSync(rootBlob, readFileSync(rootBlob, 'utf8') + ' ')
+  execFileSync('tar', ['-cf', input.archive, '-C', input.directory, ...readdirSync(input.directory)])
+  assert.throws(() => inspectImageArchive(input.archive, 'node:fixture', 'arm64'), /OCI 清单摘要不符/)
+})
+
+test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导入交给已有构建工具', async t => {
+  const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH, built = join(f.root, 'built'), argsFile = join(f.root, 'build-args')
+  t.after(() => { process.env.PATH = originalPath })
+  await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true })
+  const fingerprint = 'sha256:' + 'a'.repeat(64), tag = 'fixture/runtime:fixed'
+  const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
+  const digest = createHash('sha256').update(config).digest('hex'), runtimeFiles = join(f.root, 'runtime-files'), runtimeArchive = join(f.root, 'runtime.tar')
+  write(join(runtimeFiles, digest + '.json'), config)
+  write(join(runtimeFiles, 'manifest.json'), JSON.stringify([{ Config: digest + '.json', RepoTags: [tag], Layers: [] }]))
+  execFileSync('tar', ['-cf', runtimeArchive, '-C', runtimeFiles, 'manifest.json', digest + '.json'])
+  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps(${JSON.stringify({ tag, fingerprint })}))\n`)
+  write(join(f.program, 'platform/deploy/bootstrap-docker.sh'), '#!/bin/sh\nexit 0\n', 0o755)
+  write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ntouch '${built}'\n`, 0o755)
+  const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }
+  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);\n`, 0o755)
+  process.env.PATH = bin + ':' + originalPath
+  await prepareRuntimeImage(f.program, 'arm64', join(f.root, 'published/runtime.tar'))
+  const args = readFileSync(argsFile, 'utf8').trim().split('\n')
+  assert.equal(args[args.indexOf('--base-image-archive') + 1], join(f.cache, 'node-base.tar'))
+  assert.ok(existsSync(join(f.root, 'published/runtime.tar')))
+})
