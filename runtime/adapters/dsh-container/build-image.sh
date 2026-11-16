@@ -14,16 +14,17 @@ task_build_network=""
 task_node="$HEP_NODE"
 task_python="$HEP_PYTHON"
 task_pnpm="${HEP_PNPM:-}"
-# 默认复用基础镜像的 Debian 源，镜像站只在调用方明确选择时使用。
-task_apt_mirror="http://deb.debian.org/debian"
+# 下载源已经由统一环境入口选择，构建阶段与宿主使用同一份选择。
+task_apt_mirror="$HEP_APT_MIRROR"
 task_apt_mirror_selected=""
-task_npm_registry="https://registry.npmmirror.com"
+task_npm_registry="$HEP_NPM_REGISTRY"
+task_pip_index_url="$HEP_PIP_INDEX_URL"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
       printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--apt-mirror http://mirrors.aliyun.com/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian]\n' "$0"
-      printf 'Build locked official DSH source. APT defaults to Debian official; Aliyun and TUNA are optional mirrors.\n'
+      printf 'Build locked official DSH source. APT defaults to Aliyun with one Debian official fallback; --apt-mirror keeps the explicit selection.\n'
       printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
       ;;
@@ -199,12 +200,25 @@ if [[ -n "$task_base_image_archive" ]]; then
   docker tag "${task_node_base##*@}" "${task_node_base%@*}"
 fi
 printf 'hep: 正在核验基础镜像与软件源\n' >&2
-docker run --rm -i --platform "$task_platform" --network "$task_build_network" \
-  --env http_proxy --env https_proxy --env no_proxy \
-  --env HTTP_PROXY --env HTTPS_PROXY --env NO_PROXY \
-  --entrypoint sh \
-  "$task_node_base" \
-  -s -- "$task_apt_mirror" < "$task_adapter_dir/apt-mirror.sh" >&2
+task_check_apt_mirror() {
+  docker run --rm -i --platform "$task_platform" --network "$task_build_network" \
+    --env http_proxy --env https_proxy --env no_proxy \
+    --env HTTP_PROXY --env HTTPS_PROXY --env NO_PROXY \
+    --entrypoint sh \
+    "$task_node_base" \
+    -s -- "$task_apt_mirror" < "$task_adapter_dir/apt-mirror.sh" >&2
+}
+if task_check_apt_mirror; then
+  :
+elif [[ -z "$task_apt_mirror_selected" && "$task_apt_mirror" == http://mirrors.aliyun.com/debian ]]; then
+  # 每次使用全新基础容器，避免把已修改的源文件作为后备源的输入。
+  printf 'hep: 阿里云 APT 源核验失败，正在核验 Debian 官方后备源\n' >&2
+  task_apt_mirror=http://deb.debian.org/debian
+  task_check_apt_mirror
+else
+  printf 'hep: APT 源核验失败，请检查所选源或网络后重试\n' >&2
+  exit 1
+fi
 
 printf 'hep: 正在构建 %s 标准 Runtime 镜像\n' "$task_platform" >&2
 docker buildx build \
@@ -220,6 +234,8 @@ docker buildx build \
   --build-arg "DSH_NODE_BASE=$task_node_base" \
   --build-arg "DSH_APT_MIRROR=$task_apt_mirror" \
   --build-arg "DSH_NPM_REGISTRY=$task_npm_registry" \
+  --build-arg "DSH_PIP_INDEX_URL=$task_pip_index_url" \
+  --build-arg "PIP_NO_INDEX=${PIP_NO_INDEX:-}" \
   --build-arg http_proxy --build-arg https_proxy --build-arg no_proxy \
   --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
   --load \

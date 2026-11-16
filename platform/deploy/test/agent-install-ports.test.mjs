@@ -18,12 +18,12 @@ function fixture(t, mappings = '') {
   mkdirSync(join(source, 'images')); mkdirSync(join(source, 'offline'))
   writeFileSync(join(source, 'images/dsh-runtime.tar'), 'fixture-image')
   writeFileSync(join(source, 'offline/docker.tgz'), 'fixture-docker')
-  const files = ['install.sh', 'runtime/bundle.env', 'standalone_agent_launcher']
+  const files = ['install.sh', 'runtime/bootstrap-docker.sh', 'runtime/bundle.env', 'standalone_agent_launcher']
   writeFileSync(join(source, 'SHA256SUMS'), files.map(path => `${createHash('sha256').update(readFileSync(join(source, path))).digest('hex')}  ${path}`).join('\n') + '\n')
   writeFileSync(join(bin, 'docker'), `#!/bin/bash
 printf '%s\\n' "$*" >> "$PORT_TEST_DOCKER_LOG"
 case "$1" in
-  compose) if [ "$2 $3 $4" = 'up --help ' ]; then echo --wait; fi; exit 0 ;;
+  compose) if [ "$2" = up ] && [ "$3" = --help ]; then echo '  --wait  等待服务就绪'; fi; exit 0 ;;
   info|load) exit 0 ;;
   ps) if [ -n "$PORT_TEST_MAPPINGS" ]; then echo fixture-id; fi ;;
   inspect) if [ "$PORT_TEST_INSPECT_FAIL" = 1 ]; then exit 1; fi; printf '%s\\n' "$PORT_TEST_MAPPINGS" ;;

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { buildxResource, ensureBuildHost } from '../build-host.mts'
+import { buildxResource, ensureBuildHost, prepareBuildxResources } from '../build-host.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-build-host-')), arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -100,4 +100,28 @@ test('已有不可用Buildx文件原样保留，不覆盖用户配置', async t 
     if (name === 'curl') writeFileSync(args[args.indexOf('--output') + 1], f.payload)
     return 'ready'
   } }), /原文件保留/)
+})
+
+test('Buildx 固定资源可独立离线导入和缓存复用，错误摘要、异架构及缺失资源不发布', async t => {
+  const f = fixture(t), arch = process.arch === 'arm64' ? 'arm64' : 'amd64', other = arch === 'amd64' ? 'arm64' : 'amd64'
+  const source = join(f.root, 'source'), cache = join(f.root, 'cache')
+  mkdirSync(source); writeFileSync(join(source, 'docker-buildx'), f.payload)
+  const command = async () => { throw Error('离线资源准备不得启动命令或访问网络') }
+  const ready = await prepareBuildxResources(arch, cache, { sourceDirectory: source, offline: true, command })
+  assert.equal(ready.sha256, buildxResource.sha256[arch])
+  assert.deepEqual(readFileSync(ready.path), f.payload)
+  rmSync(source, { recursive: true })
+  assert.deepEqual(await prepareBuildxResources(arch, cache, { offline: true, command }), ready)
+  assert.deepEqual(readdirSync(cache), ['docker-buildx'])
+  await assert.rejects(prepareBuildxResources(other, join(f.root, 'wrong-arch'), { sourceDirectory: cache, offline: true, command }), /SHA256 不匹配/)
+  assert.deepEqual(readdirSync(join(f.root, 'wrong-arch')), [])
+  const missing = join(f.root, 'missing')
+  await assert.rejects(prepareBuildxResources(arch, missing, { offline: true, command }), /离线准备缺少/)
+  assert.equal(existsSync(missing), false)
+  const broken = join(f.root, 'broken'); mkdirSync(broken); writeFileSync(join(broken, 'docker-buildx'), '损坏缓存')
+  await assert.rejects(prepareBuildxResources(arch, broken, { sourceDirectory: broken, offline: true, command }), /SHA256 不匹配/)
+  assert.equal(readFileSync(join(broken, 'docker-buildx'), 'utf8'), '损坏缓存')
+  assert.deepEqual(readdirSync(broken), ['docker-buildx'])
+  const controller = new AbortController(); controller.abort()
+  await assert.rejects(prepareBuildxResources(arch, cache, { signal: controller.signal, offline: true, command }), error => error.name === 'AbortError')
 })

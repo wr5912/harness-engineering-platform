@@ -1,0 +1,112 @@
+"""统一环境与镜像构建实际子进程使用同一下载源，默认 APT 有限后备。"""
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+
+ADAPTER = Path(__file__).resolve().parent
+ENVIRONMENT = ADAPTER.parents[2] / "platform/runtime-env.sh"
+ALIYUN = "http://mirrors.aliyun.com/debian"
+OFFICIAL = "http://deb.debian.org/debian"
+
+
+def clean_environment(tmp_path):
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("HEP_", "HARNESS_", "PIP_", "npm_", "NPM_", "COREPACK_"))}
+    env.update(PATH="/usr/bin:/bin", HARNESS_PROGRAM_ROOT=str(tmp_path), HEP_NODE=os.environ["HEP_NODE"])
+    return env
+
+
+@pytest.mark.parametrize("chosen,expected_npm,expected_pip", [
+    ({}, "https://registry.npmmirror.com", "https://mirrors.aliyun.com/pypi/simple/"),
+    ({"npm_config_registry": "https://npm.example/", "PIP_INDEX_URL": "https://pip.example/simple"}, "https://npm.example/", "https://pip.example/simple"),
+    ({"NPM_CONFIG_REGISTRY": "https://npm-upper.example/", "COREPACK_NPM_REGISTRY": "https://ignored.example/"}, "https://npm-upper.example/", "https://mirrors.aliyun.com/pypi/simple/"),
+    ({"COREPACK_NPM_REGISTRY": "https://corepack.example/"}, "https://corepack.example/", "https://mirrors.aliyun.com/pypi/simple/"),
+    ({"HEP_NPM_REGISTRY": "https://chosen.example/", "npm_config_registry": "https://other.example/", "HEP_PIP_INDEX_URL": "https://chosen-pip.example/simple", "PIP_INDEX_URL": "https://other-pip.example/simple"}, "https://chosen.example/", "https://chosen-pip.example/simple"),
+])
+def test_environment_exports_sources_to_real_child_process(tmp_path, chosen, expected_npm, expected_pip):
+    env = clean_environment(tmp_path)
+    env.update(chosen, PIP_NO_INDEX="1")
+    result = subprocess.run(["bash", "-eu", "-c", '. "$1"; "$HEP_NODE" -e "console.log(JSON.stringify(process.env))"', "sources", str(ENVIRONMENT)], env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    inherited = json.loads(result.stdout)
+    for name in ("HEP_NPM_REGISTRY", "npm_config_registry", "NPM_CONFIG_REGISTRY", "COREPACK_NPM_REGISTRY"):
+        assert inherited[name] == expected_npm
+    assert inherited["HEP_PIP_INDEX_URL"] == inherited["PIP_INDEX_URL"] == expected_pip
+    assert inherited["HEP_APT_MIRROR"] == ALIYUN
+    assert inherited["PIP_NO_INDEX"] == "1"
+
+
+@pytest.mark.parametrize("selected,failed,expected,attempts", [
+    ("", "", 0, [ALIYUN]),
+    ("", ALIYUN, 0, [ALIYUN, OFFICIAL]),
+    ("", "all", 1, [ALIYUN, OFFICIAL]),
+    ("1", ALIYUN, 1, [ALIYUN]),
+])
+def test_build_preflight_falls_back_only_for_default_and_forwards_sources(tmp_path, selected, failed, expected, attempts):
+    source = (ADAPTER / "build-image.sh").read_text()
+    start = source.index("printf 'hep: 正在核验基础镜像与软件源")
+    end = source.index('\ntask_image_id=', start)
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/bash\nif [ "$1" = run ]; then printf "%s\\n" "${@: -1}" >> "$ATTEMPTS"; [ "$FAIL_MIRROR" != all ] && [ "${@: -1}" != "$FAIL_MIRROR" ]; else printf "%s\\n" "$@" > "$BUILD_ARGS"; fi\n')
+    docker.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ATTEMPTS": str(tmp_path / "attempts"), "BUILD_ARGS": str(tmp_path / "args"), "FAIL_MIRROR": failed}
+    setup = f'''task_platform=linux/arm64
+task_build_network=default
+task_node_base=node@sha256:fixture
+task_adapter_dir="$1"
+task_apt_mirror={ALIYUN}
+task_apt_mirror_selected="$2"
+task_npm_registry=https://npm.example/
+task_pip_index_url=https://pip.example/simple
+task_source_dir=source
+task_standalone_dir=standalone
+task_source_commit=commit
+task_lock_sha=sha
+task_cli_version=version
+task_package_manager=pnpm@10
+task_image_label_key=fingerprint
+task_image_build_fingerprint=fixed
+task_image_tag=runtime:fixture
+'''
+    result = subprocess.run(["bash", "-eu", "-c", setup + source[start:end], "preflight", str(ADAPTER), selected], env=env, capture_output=True, text=True)
+    assert result.returncode == expected, result.stderr
+    assert (tmp_path / "attempts").read_text().splitlines() == attempts
+    args_file = tmp_path / "args"
+    if expected:
+        assert not args_file.exists()
+    else:
+        args = args_file.read_text().splitlines()
+        assert f"DSH_APT_MIRROR={attempts[-1]}" in args
+        assert "DSH_NPM_REGISTRY=https://npm.example/" in args
+        assert "DSH_PIP_INDEX_URL=https://pip.example/simple" in args
+
+
+@pytest.mark.parametrize("mirror,security", [(ALIYUN, "http://mirrors.aliyun.com/debian-security"), (OFFICIAL, "http://deb.debian.org/debian-security")])
+def test_apt_source_rewrite_retains_signed_metadata_validation(tmp_path, mirror, security):
+    sources = tmp_path / "debian.sources"
+    sources.write_text("Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bookworm bookworm-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: bookworm-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n")
+    script = (ADAPTER / "apt-mirror.sh").read_text().replace("task_sources=/etc/apt/sources.list.d/debian.sources", 'task_sources="$TEST_SOURCES"')
+    apt = tmp_path / "apt-get"
+    apt.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$APT_ARGS"\nexit "${APT_STATUS:-0}"\n')
+    apt.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TEST_SOURCES": str(sources), "APT_ARGS": str(tmp_path / "apt-args")}
+    result = subprocess.run(["sh", "-eu", "-s", "--", mirror], input=script, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    content = sources.read_text()
+    assert f"URIs: {mirror}\n" in content and f"URIs: {security}\n" in content
+    assert content.count("Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg") == 2
+    assert "Suites: bookworm-security" in content
+    args = (tmp_path / "apt-args").read_text()
+    assert "APT::Update::Error-Mode=any" in args
+    assert "AllowInsecure" not in args and "Check-Valid-Until=false" not in args
+
+
+def test_final_image_installs_from_selected_npm_and_pip_sources():
+    runtime = (ADAPTER / "Dockerfile").read_text().split("FROM ${DSH_NODE_BASE}")[-1]
+    assert 'npm ci --omit=dev --registry="$DSH_NPM_REGISTRY"' in runtime
+    assert 'pip install --index-url "$DSH_PIP_INDEX_URL" --no-cache-dir --require-hashes' in runtime
+    assert "ARG PIP_NO_INDEX" in runtime
+    assert "registry.npmmirror.com" not in runtime

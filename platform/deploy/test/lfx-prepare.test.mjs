@@ -44,7 +44,8 @@ if(code.includes('if sys.version_info[:2] <')) {
  const minimum=JSON.parse('['+code.match(/if sys.version_info\\[:2\\] < \\((\\d+, \\d+)\\)/)[1]+']'),actual=settings.pythonVersion||[3,12];
  if(actual[0]<minimum[0]||actual[0]===minimum[0]&&actual[1]<minimum[1]) {console.error('Python '+actual.join('.')+' is below required '+minimum.join('.'));process.exit(1)}
 }
-if(code.includes('sysconfig.get_path')) console.log(JSON.stringify({executable:process.argv[1],stdlib:${JSON.stringify(stdlib)},version:'3.12'}));
+if(code.includes('sysconfig.get_path("purelib")')) console.log(JSON.stringify(settings.purelib||require('node:path').join(require('node:path').dirname(require('node:path').dirname(process.argv[1])),'lib/python3.12/site-packages')));
+else if(code.includes('sysconfig.get_path')) console.log(JSON.stringify({executable:process.argv[1],stdlib:${JSON.stringify(stdlib)},version:'3.12'}));
 else if(code.includes('sys.version_info')&&code.includes('json.dumps')) console.log(JSON.stringify({executable:process.argv[1],version:settings.pythonVersion||[3,12]}));
 else if(code.includes('problems=[]')) {
  const pins=JSON.parse(JSON.parse(code.match(/json.loads\\((.*)\\):/)[1]));
@@ -201,4 +202,13 @@ test('兼容Python缺pip时使用私有venv安装，完成后不携带安装环�
   assert.ok(installed.executable.includes('/.installer/bin/python3'))
   assert.deepEqual(readFileSync(f.source), before)
   assert.equal(existsSync(join(f.managed, '.installer')), false)
+})
+
+test('解释器声明的纯库路径超出装配目录时在运行pip前退出，保留来源环境', async t => {
+  const f = fixture(t), before = readFileSync(f.source), outside = join(f.root, 'external-site')
+  f.write(f.config, JSON.stringify({ installed: {}, purelib: outside }))
+  await assert.rejects(f.prepare({}), error => error.message.includes('Python 依赖目录不在装配环境内') && error.message.includes(outside))
+  assert.equal(f.calls().some(call => ['installer', 'pip'].includes(call.action)), false)
+  assert.equal(existsSync(outside), false)
+  assert.deepEqual(readFileSync(f.source), before)
 })

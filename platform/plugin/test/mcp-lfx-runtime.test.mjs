@@ -19,7 +19,7 @@ test('LFX服务禁用用户site，同名用户包不能覆盖运行资源且不�
     rmSync(root, { recursive: true, force: true })
   })
   const clean = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined }
-  const info = spawnSync(process.env.HEP_PYTHON || 'python3', ['-c', 'import json,sys; print(json.dumps({"python":sys._base_executable,"version":"%d.%d"%sys.version_info[:2]}))'], { encoding: 'utf8', env: clean })
+  const info = spawnSync(process.env.HEP_PYTHON || 'python3', ['-c', 'import json,os,sys; print(json.dumps({"python":os.path.realpath(sys._base_executable),"version":"%d.%d"%sys.version_info[:2]}))'], { encoding: 'utf8', env: clean })
   assert.equal(info.status, 0, info.stderr)
   const base = JSON.parse(info.stdout), user = join(root, 'user'), bundled = join(root, 'resources/site')
   const userSite = join(user, 'lib', `python${base.version}`, 'site-packages')
@@ -40,6 +40,9 @@ test('LFX服务禁用用户site，同名用户包不能覆盖运行资源且不�
   await assert.rejects(workflow.execute({}, { engine: 'lfx' }, { shared: { lfxBundle: {} } }), /LFX 进程已退出/)
   assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), { value: 'bundled', user_site: false })
   assert.equal(process.env.PYTHONNOUSERSITE, '0')
+  const after = spawnSync(base.python, [probe], { encoding: 'utf8', env: { ...clean, PYTHONUSERBASE: user, PYTHONNOUSERSITE: '0' } })
+  assert.equal(after.status, 0, after.stderr)
+  assert.deepEqual(JSON.parse(after.stdout), { value: 'user', user_site: true })
 })
 
 test('写入工作流的只读声明保存在固定版本及公开目录，原有巡检保持只读', () => {

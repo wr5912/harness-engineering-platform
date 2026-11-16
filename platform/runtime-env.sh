@@ -1,6 +1,16 @@
 # 业务运行环境由源码与安装包的统一入口加载，不依赖调用命令的 cwd。
 PYTHONDONTWRITEBYTECODE=${PYTHONDONTWRITEBYTECODE:-1}
 export PYTHONDONTWRITEBYTECODE
+# 下载源与运行环境一同生效；显式选择沿用到 npm、pnpm、Corepack 和 pip 的子进程。
+HEP_NPM_REGISTRY=${HEP_NPM_REGISTRY:-${npm_config_registry:-${NPM_CONFIG_REGISTRY:-${COREPACK_NPM_REGISTRY:-https://registry.npmmirror.com}}}}
+npm_config_registry=$HEP_NPM_REGISTRY
+NPM_CONFIG_REGISTRY=$HEP_NPM_REGISTRY
+COREPACK_NPM_REGISTRY=$HEP_NPM_REGISTRY
+HEP_PIP_INDEX_URL=${HEP_PIP_INDEX_URL:-${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}}
+PIP_INDEX_URL=$HEP_PIP_INDEX_URL
+HEP_APT_MIRROR=${HEP_APT_MIRROR:-http://mirrors.aliyun.com/debian}
+export HEP_NPM_REGISTRY npm_config_registry NPM_CONFIG_REGISTRY COREPACK_NPM_REGISTRY
+export HEP_PIP_INDEX_URL PIP_INDEX_URL HEP_APT_MIRROR
 case "$(uname -m)" in aarch64|arm64) HEP_RUNTIME_ARCH=arm64 ;; *) HEP_RUNTIME_ARCH=amd64 ;; esac
 
 # 同一 DSH 安装同时提供 CLI 和模块；不能混用 PATH 中的另一版本。

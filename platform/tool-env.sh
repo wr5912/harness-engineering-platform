@@ -73,6 +73,9 @@ if [ -z "$HEP_PYTHON" ] || ! "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if
   echo "hep: 需要可执行的 Python 3.10 或更新版本" >&2
   exit 2
 fi
+if [ -n "${HEP_PNPM:-}" ] && [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; then
+  unset HEP_PNPM
+fi
 if [ -n "${HEP_PNPM:-}" ]; then
   if [ ! -f "$HEP_PNPM" ] || [ ! -x "$HEP_PNPM" ]; then
     echo "hep: HEP_PNPM 指向的文件不可执行：$HEP_PNPM" >&2
@@ -80,7 +83,15 @@ if [ -n "${HEP_PNPM:-}" ]; then
   fi
 else
   HEP_PNPM="$HEP_ROOT/runtime/pnpm/bin/pnpm"
+  if { [ ! -x "$HEP_PNPM" ] || [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; } && [ -f "$HEP_ROOT/platform/build-env.mts" ]; then
+    HEP_PNPM=$(HEP_NODE="$HEP_NODE" PATH="$(dirname -- "$HEP_NODE"):$PATH" "$HEP_NODE" --input-type=module -e '
+      const { pathToFileURL } = await import("node:url")
+      const { preparedPnpm } = await import(pathToFileURL(process.argv[1]))
+      process.stdout.write(typeof preparedPnpm === "function" ? preparedPnpm(process.argv[2]) ?? "" : "")
+    ' "$HEP_ROOT/platform/build-env.mts" "$HEP_ROOT")
+  fi
   if [ ! -x "$HEP_PNPM" ]; then HEP_PNPM="$(command -v pnpm || true)"; fi
+  if [ -n "$HEP_PNPM" ] && [ "$HEP_PNPM" -ef "$HEP_ROOT/platform/bin/pnpm" ]; then HEP_PNPM=; fi
 fi
 HEP_PNPM=$(hep_env_absolute "${HEP_PNPM:-}")
 export HEP_NODE HARNESS_NODE="$HEP_NODE" HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON" HEP_PNPM HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1

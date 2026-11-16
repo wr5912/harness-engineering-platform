@@ -8,9 +8,9 @@ ARG DSH_CLIENT_COMMIT_HASH
 ARG DSH_LOCK_SHA256
 ARG DSH_CLI_VERSION
 ARG DSH_PACKAGE_MANAGER
-# 构建期默认保留 Debian 官方源；镜像站可显式指定，npm/pnpm 使用 registry.npmmirror.com。
-ARG DSH_APT_MIRROR=http://deb.debian.org/debian
-ARG DSH_NPM_REGISTRY=https://registry.npmmirror.com
+# 下载源由统一环境入口选择并通过 build-image.sh 传入两个阶段。
+ARG DSH_APT_MIRROR
+ARG DSH_NPM_REGISTRY
 ENV COREPACK_HOME=/opt/corepack
 
 # 基础镜像使用 Debian HTTP 源与 debian-archive-keyring 签名验证；
@@ -25,7 +25,7 @@ WORKDIR /opt/dsh
 COPY --from=dsh_source / /opt/dsh
 ENV NODE_USE_ENV_PROXY=1
 
-# corepack 下载包管理器、pnpm 解析依赖都走同一个国内 registry；
+# corepack 下载包管理器、pnpm 解析依赖都走同一个 registry；
 # 依赖仍按 pnpm-lock.yaml 的完整性摘要校验，换源不改变锁定内容。
 RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sharing=shared \
     test -n "$DSH_CLIENT_COMMIT_HASH" \
@@ -40,8 +40,8 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && printf 'registry=%s\n' "$DSH_NPM_REGISTRY" > .npmrc \
     && test "$(pnpm config get registry | sed 's:/$::')" = "${DSH_NPM_REGISTRY%/}" \
     && pnpm install --frozen-lockfile \
-    # 官方聚合构建默认并发多个高内存 gate；共享开发主机按原生开关串行构建。
-    && DSH_GATE_CONCURRENCY=1 DSH_CLIENT_COMMIT_HASH="$DSH_CLIENT_COMMIT_HASH" pnpm run build \
+    # 原生 artifacts 范围保留全部产物编译与打包；测试及脚本的聚合检查由独立验证执行。
+    && DSH_GATE_CONCURRENCY=1 DSH_CLIENT_COMMIT_HASH="$DSH_CLIENT_COMMIT_HASH" pnpm run build --scope artifacts \
     && test -s apps/cli/lib/bin.js \
     && rm -rf /opt/dsh/.git /opt/dsh/.npmrc
 
@@ -54,7 +54,10 @@ COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh
 
 # 评测复用 Playwright、镜像内中文字体；固定流程使用 Python 标准库和时区数据。
-ARG DSH_APT_MIRROR=http://deb.debian.org/debian
+ARG DSH_APT_MIRROR
+ARG DSH_NPM_REGISTRY
+ARG DSH_PIP_INDEX_URL
+ARG PIP_NO_INDEX
 COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
 RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
     && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
@@ -69,9 +72,10 @@ RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
 # 平台开发适配器仍可 bind 挂载；独立运行的通用适配器和依赖属于共享标准镜像。
 COPY --from=standalone_runtime / /opt/dsh-standalone/
 RUN cd /opt/dsh-standalone/dependencies \
-    && npm ci --omit=dev --registry=https://registry.npmmirror.com \
+    && test -n "$DSH_NPM_REGISTRY" && test -n "$DSH_PIP_INDEX_URL" \
+    && npm ci --omit=dev --registry="$DSH_NPM_REGISTRY" \
     && python3 -m venv /opt/dsh-standalone/python-env \
-    && /opt/dsh-standalone/python-env/bin/pip install --no-cache-dir --require-hashes -r requirements.txt \
+    && /opt/dsh-standalone/python-env/bin/pip install --index-url "$DSH_PIP_INDEX_URL" --no-cache-dir --require-hashes -r requirements.txt \
     && ln -s dependencies/node_modules /opt/dsh-standalone/node_modules \
     && mkdir -p /opt/harness-model-runtime \
     && ln -s /opt/dsh-standalone/model-binding-runtime.js /opt/harness-model-runtime/model-binding-runtime.mjs
