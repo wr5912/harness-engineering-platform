@@ -184,5 +184,15 @@ await build({
   footer: { js: 'return module.exports;}});' },
 })
 
+const filesOutput = outputArgument >= 0 ? resolve(outputDirectory, 'workspace-files/lib') : resolve('../../runtime/adapters/dsh-container/workspace-files/lib')
+await esbuild({ entryPoints: ['src/workspace-files/index.ts'], outfile: join(filesOutput, 'index.js'),
+  bundle: true, platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
+await esbuild({ entryPoints: ['src/workspace-files/client.tsx'], outfile: join(filesOutput, 'client.js'),
+  bundle: true, platform: 'browser', target: 'es2022', format: 'cjs', legalComments: 'none',
+  external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'],
+  banner: { js: 'window.__ModuleLoader__.load({id:"hep-workspace-files",factory:(require)=>{const module={exports:{}};const exports=module.exports;' },
+  footer: { js: 'return module.exports;}});' },
+})
+
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

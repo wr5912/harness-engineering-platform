@@ -110,6 +110,7 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
         { id: 'standalone-settings', name: '@deepseek-ai/dsh-api-settings-controller' },
         { id: 'harness-sdk-preset', name: join(runtimeDirectory(root), 'sdk-preset.mts'), config: { presetId: config.presetId } },
       ] : [
+        { id: 'hep-workspace-files', name: join(runtimeDirectory(root), 'workspace-files/lib/index.js') },
         { id: 'connection', name: join(connection, 'index.mjs'), disabled: false, inject: ['webStartup'], config: { trustedHosts: { __dshExpression: 'ctx.webStartup.trustedHosts' } } },
         { id: 'webserver', name: join(runtimeDirectory(root), 'web/container-webserver.mjs'), disabled: false, inject: ['webStartup'], config: { host: { __dshExpression: "ctx.webStartup.host ?? '127.0.0.1'" }, port: { __dshExpression: 'ctx.webStartup.port ?? 3080' } } },
         { id: 'web-runtime', name: join(runtimeDirectory(root), 'web/container-web-app.mjs'), disabled: false, inject: ['webStartup'], config: {
