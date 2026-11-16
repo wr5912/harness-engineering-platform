@@ -14,7 +14,19 @@ if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
       "$HARNESS_PROGRAM_ROOT/.local/dsh-cli/node_modules/.bin/dsh"; do
       if [ -f "$HEP_DSH_CANDIDATE" ]; then HARNESS_DSH_ENTRY=$HEP_DSH_CANDIDATE; break; fi
     done
-    if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then HARNESS_DSH_ENTRY=$(command -v dsh || true); fi
+    if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
+      HEP_DSH_CANDIDATE=$(command -v dsh || true)
+      if [ -f "$HEP_DSH_CANDIDATE" ] && [ -x "$HEP_DSH_CANDIDATE" ]; then
+        # PATH 可能来自上次生效的本仓或其他工作树；工具转发脚本不是 DSH 本体。
+        HARNESS_DSH_ENTRY=$("$HEP_NODE" -e '
+          const fs = require("node:fs");
+          const candidate = fs.realpathSync(process.argv[1]), shim = process.argv[2];
+          if (fs.existsSync(shim) && fs.statSync(candidate).size === fs.statSync(shim).size
+            && fs.readFileSync(candidate).equals(fs.readFileSync(shim))) process.exit(0);
+          process.stdout.write(candidate);
+        ' "$HEP_DSH_CANDIDATE" "$HARNESS_PROGRAM_ROOT/platform/bin/dsh")
+      fi
+    fi
   fi
 fi
 if [ -n "${HARNESS_DSH_ENTRY:-}" ]; then
