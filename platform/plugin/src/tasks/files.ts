@@ -1,6 +1,7 @@
 import { VERSION_ID } from '../version-id.ts'
 import { createHash, randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { lstat, readFile, readdir } from 'node:fs/promises'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { versionIdentity } from '../agents/version-source.ts'
@@ -63,6 +64,27 @@ export function candidateDigest(candidate: string): string {
     hash.update(JSON.stringify([entry, mode, sha256(readFileSync(join(candidate, entry)))]))
   }
   return hash.digest('hex')
+}
+
+/** HTTP 查询逐文件异步读取，摘要顺序、执行位与同步装配合同相同。 */
+export async function candidateSnapshotAsync(candidate: string, signal?: AbortSignal) {
+  const hash = createHash('sha256'), files: string[] = []
+  async function walk(path: string) {
+    for (const name of (await readdir(join(candidate, path))).sort()) {
+      signal?.throwIfAborted()
+      if (EXCLUDED.has(name) || name.endsWith('.llm-api-key')) continue
+      const rel = path ? `${path}/${name}` : name, file = join(candidate, rel)
+      const stat = await lstat(file)
+      if (stat.isSymbolicLink()) throw new Error('Candidate 不能包含符号链接')
+      if (stat.isDirectory()) await walk(rel)
+      else if (stat.isFile()) {
+        files.push(rel)
+        hash.update(JSON.stringify([rel, stat.mode & 0o111 ? 0o755 : 0o644, sha256(await readFile(file, { signal }))]))
+      }
+    }
+  }
+  await walk('')
+  return { files: files.sort(), digest: `sha256:${hash.digest('hex')}` }
 }
 
 /** 一次读取固定树与全部 blob；不检出、不执行来源内容。 */

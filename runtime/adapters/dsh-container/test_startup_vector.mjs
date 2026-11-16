@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const adapterDir = dirname(fileURLToPath(import.meta.url))
 const expected = ['node', '--expose-internals', '/opt/dsh/apps/cli/lib/bin.js']
+// 原生 Web 按插件文件的最近 package.json 发现客户端；评测工具不能继承管理端客户端声明。
+const evaluationWait = '/opt/harness-evaluation/evaluation-wait.mjs'
+assert.ok(readFileSync(join(adapterDir, 'evaluation-registry.patch.yml'), 'utf8').includes(`name: ${evaluationWait}`))
 // 模板不含任何仓库内默认路径：来源相关的值必须由调用方注入。这里用占位值，
 // 先断言"不注入即失败关闭"，再用占位值核对启动向量本身。
 const required = {
@@ -49,7 +53,7 @@ for (const mode of ['verification']) {
   assert.ok(config.services.dsh.volumes.some(volume =>
     volume.target === '/opt/dsh-web' && volume.source === required.DSH_WEB_ADAPTER_HOST && volume.read_only))
   for (const service of [config.services.dsh, config.services['home-init']]) assert.ok(service.volumes.some(volume =>
-    volume.target === '/opt/harness-platform/lib/evaluation-wait.mjs' && volume.source === required.DSH_EVALUATION_WAIT_HOST && volume.read_only))
+    volume.target === evaluationWait && volume.source === required.DSH_EVALUATION_WAIT_HOST && volume.read_only))
   const managedModules = config.services.dsh.volumes.find(volume => volume.target === '/opt/node_modules')
   assert.equal(managedModules.read_only, true)
   assert.equal(config.services['home-init'].volumes.find(volume => volume.target === '/var/lib/dsh/profiles/node_modules').source, managedModules.source)

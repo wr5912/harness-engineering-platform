@@ -53,7 +53,7 @@ import { containsLiteralLlmKey } from '../tasks/llm-key.ts'
 import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/mcp-fixture.mts'
 import { createInstancesHandler } from '../instances/index.ts'
 import { inheritedLoadableAssets, assertVersionIdentity, versionIdentity, versionSource, versionSources } from './version-source.ts'
-import { businessList, businessListAsync, businessSource, businessDetail, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource } from './business-source.ts'
+import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource } from './business-source.ts'
 import { inspectLegacy, readResearchReference, validateResearch } from './research.ts'
 import { currentVariantProjection } from './variant-identity.ts'
 import { applyVersion027Migration, version027MigrationPreview } from './version-migration.ts'
@@ -264,10 +264,10 @@ function listAgents(root: string, experiments = listExperiments(root)) {
 }
 
 /** 只投影已启用版本的资产描述；发现 Skill 不表示运行实例已装载或可执行。 */
-function agentDescription(root: string, payload: JsonMap) {
+async function agentDescription(root: string, payload: JsonMap, signal?: AbortSignal) {
   const agentId = agentIdField(payload)
   const selector = optionalString(payload, 'source_id') ?? `business:${agentId}`
-  const detail = businessDetail(root, selector)
+  const detail = await businessDetailAsync(root, selector, signal)
   if (detail.id !== agentId) throw new RpcError('invalid_source', '来源不属于该智能体')
   const experimentId = detail.source_id, base = detail.path
   const source = { candidate: base }
@@ -411,8 +411,8 @@ function assertUniqueResolved(edits: { rel: string }[]) {
   }
 }
 
-function list(root: string) {
-  const source = businessList(root)
+async function list(root: string, signal?: AbortSignal) {
+  const source = await businessListAsync(root, signal)
   const agents = source.agents.map(agent => ({ ...agent, source_id: agent.source_id, active_experiment: agent.source_id,
     version_count: agent.versions.length, manifest: { name: agent.name, description: agent.notes, active_experiment: agent.source_id } }))
   const experiments = source.agents.flatMap(agent => [
@@ -434,7 +434,7 @@ function list(root: string) {
 async function businessManagementDetail(root: string, payload: JsonMap, signal?: AbortSignal) {
   const id = agentIdField(payload), selector = optionalString(payload, 'source_id') ?? optionalString(payload, 'experiment_id') ?? `business:${id}`
   if (!selector.startsWith('business:') || businessIdentity(selector).id !== id) throw new RpcError('invalid_request', '请选择该业务智能体的当前工作树或 Git tag')
-  const value = businessDetail(root, selector)
+  const value = await businessDetailAsync(root, selector, signal)
   const evaluation = await loadEvaluation(root, id, signal, selector).catch(error => ({ path: `agents/${id}/evaluation.md`, cases: [], error: redact((error as Error).message) }))
   return ok({ ...value, source_id: value.source_id, agent: { id, name: value.name, manifest: { description: value.notes } },
     experiment: { id: value.source_id, agent_id: id, change: {} }, evaluation,
@@ -1860,7 +1860,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
       if (endpoint.startsWith('training-servers/')) return trainingServers(endpoint.slice('training-servers/'.length), body, signal, peer)
       switch (endpoint) {
         case 'business/list': return ok(await businessListAsync(root, signal))
-        case 'business/detail': return ok(businessDetail(root, optionalString(body, 'source') ?? agentIdField(body)))
+        case 'business/detail': return ok(await businessDetailAsync(root, optionalString(body, 'source') ?? agentIdField(body), signal))
         case 'business/read': return ok(businessRead(root, optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
         case 'versions/migration-plan': return ok(version027MigrationPreview(root))
         case 'versions/migration-apply': {
@@ -1877,8 +1877,8 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
           if (body.confirmed !== true) throw new RpcError('confirmation_required', '请先确认资产装配方案')
           return ok(await applyTaskAssembly(root, body as unknown as TaskAssemblyInput))
         }
-        case 'list': return list(root)
-        case 'description': return agentDescription(root, body)
+        case 'list': return await list(root, signal)
+        case 'description': return await agentDescription(root, body, signal)
         case 'detail': return await businessManagementDetail(root, body, signal)
         case 'create': return await createExperiment(root, body)
         case 'new': return await createAgent(root, body, signal)

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { businessList, businessListAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
+import { businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
 import { candidateDigest, sourceInfo } from '../src/tasks/files.ts'
 import { resolveHarnessRuntime } from '../src/models/harness-runtime.ts'
 import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
@@ -54,8 +54,11 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   finally { console.error = originalError }
   assert.match(warnings.join('\n'), /warning.*固定提交与业务 Git tag 不一致/)
   git(['tag', 'release/v1'])
+  git(['tag', '-a', 'release/annotated', '-m', 'annotated release'])
   assert.deepEqual(await businessListAsync(data), businessList(data))
-  const tagged = businessList(data).agents[0].versions[0]
+  assert.deepEqual(await businessDetailAsync(data, 'test-agent'), businessDetail(data, 'test-agent'))
+  assert.deepEqual(await businessDetailAsync(data, 'test-agent@release%2Fannotated'), businessDetail(data, 'test-agent@release%2Fannotated'))
+  const tagged = businessList(data).agents[0].versions.find(version => version.tag === 'release/v1')
   assert.equal(tagged.tag, 'release/v1')
   assert.equal(tagged.source_id, 'business:test-agent@release%2Fv1')
   assert.equal(businessRead(data, tagged.source_id, 'harness.yaml').content, harness)
@@ -72,6 +75,27 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   await assert.rejects(() => businessEdit(data, 'business:test-agent', edits), /资产已变化/)
   assert.throws(() => businessRead(data, 'test-agent', '../other'), /不在业务/)
 
+})
+
+test('慢 Git 查询期间事件循环继续处理心跳，取消后终止查询', async t => {
+  const f = businessFixture(t)
+  const bin = join(f.root, 'slow-git-bin')
+  mkdirSync(bin)
+  const gitPath = join(bin, 'git')
+  writeFileSync(gitPath, '#!/bin/sh\nsleep 0.1\nexec /usr/bin/git "$@"\n')
+  chmodSync(gitPath, 0o755)
+  const previous = process.env.PATH
+  process.env.PATH = bin + ':' + previous
+  let ticks = 0
+  const timer = setInterval(() => ticks++, 10)
+  t.after(() => { clearInterval(timer); process.env.PATH = previous })
+  const list = await businessListAsync(f.root)
+  assert.equal(list.agents[0].versions[0].tag, 'evaluation/v1')
+  assert.ok(ticks >= 5, `查询期间仅处理 ${ticks} 次心跳`)
+  const controller = new AbortController()
+  const pending = businessListAsync(f.root, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, /abort/i)
 })
 
 const adapter = new URL('../../../runtime/adapters/dsh-container/', import.meta.url).pathname
