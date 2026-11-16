@@ -6,9 +6,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path'
 import { ENCODING_LIMITS, HASH_CONTRACT, KEV_COMMIT, SERVING_ENV, emitKevServing, encodingProbeWire, pythonBootstrap } from './kev-serving.mts'
 
-const upstream = process.env.KEV_UPSTREAM_ROOT ?? '/home/admin/harness-engineering-platform-data/.local/medium-security-transfer/kev'
-const python = process.env.KEV_TEST_PYTHON ?? '/usr/bin/python3.10'
-const hasApi = existsSync(join(upstream, 'kev/api.py'))
+const upstream = process.env.KEV_UPSTREAM_ROOT
+const python = process.env.HEP_LFX_PYTHON || process.env.HEP_PYTHON
+assert.ok(upstream && existsSync(join(upstream, 'kev/api.py')), '请通过 platform/test.sh test-research 准备并加载固定 KEV 源码')
+assert.ok(python, '请通过统一环境入口选择已有 Python Runtime')
 const digest = value => createHash('sha256').update(value).digest('hex')
 const serving = { run: '/models/locked-unit-checkpoint', base: 'Qwen/Qwen3.5-0.8B-Base', temperature: 1.25, dtype: 'float32', backend: 'torch', device: 'cuda' }
 const questions = Object.fromEntries(['route', 'evidence', 'priority'].map(key => [key, { type: 'choice', instructions: '固定测试问题', criteria: { a: '甲', b: '乙' } }]))
@@ -94,7 +95,7 @@ def native_service(api_key=""):
     return serve, model, stats, card
 `
 
-test('生成物固定官方出处与FP32部署身份，原始探针JSON字节可直接发送', { skip: !hasApi }, t => {
+test('生成物固定官方出处与FP32部署身份，原始探针JSON字节可直接发送', t => {
   const emitted = emitKevServing({ kevRoot: upstream, runtimeKevRoot: '/remote/official-kev', serving })
   assert.equal(emitted.config.encoder_revision, KEV_COMMIT)
   assert.equal(emitted.config.kev_root, '/remote/official-kev')
@@ -111,7 +112,7 @@ test('生成物固定官方出处与FP32部署身份，原始探针JSON字节可
   assert.deepEqual(result, { state_sha256: wire.state_sha256, questions_sha256: wire.questions_sha256 })
 })
 
-test('Node数值与Unicode原token跨Python解析仍保留完全相同的SHA', { skip: !hasApi }, t => {
+test('Node数值与Unicode原token跨Python解析仍保留完全相同的SHA', t => {
   const f = fixture(t)
   const cases = [null, false, -0, 1, 1e21, 1e-7, Number.MIN_VALUE, { text: '中文😀\u2028e\u0301', escaped: '\\"\n', list: [1e21, 1e-7, -0, false] }]
     .map(state => encodingProbeWire({ state, questions }))
@@ -125,7 +126,7 @@ print(json.dumps(result))`, cases)
   assert.deepEqual(hashes, cases.map(({ state_sha256, questions_sha256 }) => ({ state_sha256, questions_sha256 })))
 })
 
-test('只读编码端点使用同进程模型公开encoder，零forward且精确报告边界预算', { skip: !hasApi }, t => {
+test('只读编码端点使用同进程模型公开encoder，零forward且精确报告边界预算', t => {
   const f = fixture(t), request = encodingProbeWire({ model: 'kev-latest', state: { facts: '字段保持原文' }, questions })
   const result = f.run(String.raw`
 serve, model, stats, card = native_service()
@@ -152,7 +153,7 @@ print(json.dumps(result))`, request)
   assert.equal(result.length, result.actual_length)
 })
 
-test('模型请求保留官方usage、响应ID和HTTP语义，追加proof后重算长度', { skip: !hasApi }, t => {
+test('模型请求保留官方usage、响应ID和HTTP语义，追加proof后重算长度', t => {
   const f = fixture(t), request = encodingProbeWire({ model: 'kev-latest', state: '测试', questions })
   const result = f.run(String.raw`
 serve, model, stats, card = native_service()
@@ -177,7 +178,7 @@ print(json.dumps(result))`, request)
   assert.deepEqual(result.native, { native: true })
 })
 
-test('state、branch、packed及截断拒绝均在业务forward之前并保留实际测量', { skip: !hasApi }, t => {
+test('state、branch、packed及截断拒绝均在业务forward之前并保留实际测量', t => {
   const f = fixture(t), request = encodingProbeWire({ model: 'kev-latest', state: '预算拒绝', questions })
   const result = f.run(String.raw`
 out = []
@@ -204,7 +205,7 @@ print(json.dumps(out))`, request)
   assert.equal(result[2].body.harness_encoding.packed_tokens, 2049)
 })
 
-test('非法JSON、重复键、非finite及孤立surrogate拒绝，不进入编码或forward', { skip: !hasApi }, t => {
+test('非法JSON、重复键、非finite及孤立surrogate拒绝，不进入编码或forward', t => {
   const f = fixture(t)
   const raw = [
     '{"state":{},"state":{},"questions":{}}', '{"state":{"x":1,"x":2},"questions":{}}',
@@ -224,7 +225,7 @@ with TestClient(serve.app) as client:
   assert.equal(result.forwards, 0)
 })
 
-test('原生Bearer认证拒绝保持401，编码端点也不能绕过；合法认证正常预检', { skip: !hasApi }, t => {
+test('原生Bearer认证拒绝保持401，编码端点也不能绕过；合法认证正常预检', t => {
   const f = fixture(t), request = encodingProbeWire({ state: '认证测试', questions })
   const result = f.run(String.raw`
 serve, model, stats, card = native_service("UNIT_ONLY_NOT_REAL_CREDENTIAL")
@@ -243,7 +244,7 @@ with TestClient(serve.app) as client:
   assert.equal(result.forwards, 0)
 })
 
-test('通过预检后的原生HTTP失败保留实际状态和usage，不伪造未调用', { skip: !hasApi }, t => {
+test('通过预检后的原生HTTP失败保留实际状态和usage，不伪造未调用', t => {
   const f = fixture(t), request = encodingProbeWire({ state: '原生失败', questions })
   const result = f.run(String.raw`
 serve, model, stats, card = native_service()
@@ -261,7 +262,7 @@ with TestClient(serve.app) as client:
   assert.equal(result.length, result.actual_length)
 })
 
-test('固定官方ContextOverflow保留已知state量且不执行forward', { skip: !hasApi }, t => {
+test('固定官方ContextOverflow保留已知state量且不执行forward', t => {
   const f = fixture(t), request = encodingProbeWire({ state: '原生严格编码拒绝', questions })
   const result = f.run(String.raw`
 import ast
@@ -286,7 +287,7 @@ with TestClient(serve.app) as client:
   assert.equal(result.body.harness_encoding.model_invocation, false)
 })
 
-test('禁止输入变换和截断配置；实际加载身份不符时启动失败', { skip: !hasApi }, t => {
+test('禁止输入变换和截断配置；实际加载身份不符时启动失败', t => {
   const f = fixture(t)
   const result = f.run(String.raw`
 rejected = []
@@ -338,7 +339,7 @@ test('探针构造拒绝非无损JSON及不完整请求，不用序列化悄悄�
   assert.throws(() => encodingProbeWire({ state: {}, questions, label: 'not-an-input-field' }), /REQUEST_FIELDS_REQUIRED/)
 })
 
-test('生成bootstrap的摘要、环境、来源与argv漂移均在上游模型导入前拒绝', { skip: !hasApi }, t => {
+test('生成bootstrap的摘要、环境、来源与argv漂移均在上游模型导入前拒绝', t => {
   mkdirSync(resolve('.local'), { recursive: true })
   const root = mkdtempSync(resolve('.local/kev-serving-main-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

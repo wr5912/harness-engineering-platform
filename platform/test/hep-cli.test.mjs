@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { tmpdir } from 'node:os'
@@ -39,7 +39,11 @@ test('clean archive can show dsh-deploy help before dependency installation', ()
     const archive = join(root, 'platform.tar')
     const files = run('git', ['ls-files', '-co', '--exclude-standard', '-z'])
     assert.equal(files.status, 0, files.stderr)
-    const packed = spawnSync('tar', ['--null', '-T', '-', '-cf', archive], { cwd: project, input: files.stdout, encoding: 'utf8' })
+    const current = files.stdout.split('\0').filter(path => {
+      if (!path) return false
+      try { lstatSync(join(project, path)); return true } catch (error) { if (error.code === 'ENOENT') return false; throw error }
+    }).join('\0') + '\0'
+    const packed = spawnSync('tar', ['--null', '-T', '-', '-cf', archive], { cwd: project, input: current, encoding: 'utf8' })
     assert.equal(packed.status, 0, packed.stderr)
     const checkout = join(root, 'platform')
     mkdirSync(checkout)
@@ -61,17 +65,21 @@ test('unknown hep command has a machine-readable error', () => {
   assert.equal(value.error.code, 'unknown_command')
 })
 
-test('hep mcp exposes read-only catalog and composition receipts', () => {
-  const dataRoot = join(project, '..', 'harness-engineering-platform-data')
+test('hep mcp exposes read-only catalog and composition receipts', t => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'hep-cli-mcp-'))
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
+  mkdirSync(join(dataRoot, 'mcp'))
+  writeFileSync(join(dataRoot, 'mcp/manager.json'), JSON.stringify({ servers: [{ id: 'fixture-service' }], groups: [{ id: 'fixture-group' }] }))
+  writeFileSync(join(dataRoot, 'mcp/current-manifest.json'), JSON.stringify({ registered_count: 1, compositions: [{ id: 'fixture-composition' }] }))
   const catalog = run(hep, ['mcp', 'catalog', '--data-root', dataRoot, '--json'])
   assert.equal(catalog.status, 0, catalog.stderr)
   const catalogValue = JSON.parse(catalog.stdout)
   assert.equal(catalogValue.status, 'succeeded')
-  assert.equal(catalogValue.value.registered_count, 11)
-  assert.ok(catalogValue.value.manager.server_ids.includes('ai-soc-master'))
-  const shown = run(hep, ['mcp', 'show', '--data-root', dataRoot, '--id', 'inspection-baseline', '--json'])
+  assert.equal(catalogValue.value.registered_count, 1)
+  assert.deepEqual(catalogValue.value.manager.server_ids, ['fixture-service'])
+  const shown = run(hep, ['mcp', 'show', '--data-root', dataRoot, '--id', 'fixture-composition', '--json'])
   assert.equal(shown.status, 0, shown.stderr)
   const shownValue = JSON.parse(shown.stdout)
-  assert.equal(shownValue.value.composition.id, 'inspection-baseline')
+  assert.equal(shownValue.value.composition.id, 'fixture-composition')
 })
 

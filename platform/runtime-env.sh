@@ -52,6 +52,15 @@ else
 fi
 export HEP_LFX_PYTHON
 
+# 可选研究上游只定位已准备的固定源码；联网准备由显式测试入口负责。
+if [ -z "${KEV_UPSTREAM_ROOT:-}" ] && [ -f "$HARNESS_PROGRAM_ROOT/.local/research-upstreams/kev/kev/api.py" ]; then
+  KEV_UPSTREAM_ROOT="$HARNESS_PROGRAM_ROOT/.local/research-upstreams/kev"
+fi
+if [ -n "${KEV_UPSTREAM_ROOT:-}" ]; then
+  case "$KEV_UPSTREAM_ROOT" in /*) ;; *) KEV_UPSTREAM_ROOT="$PWD/$KEV_UPSTREAM_ROOT" ;; esac
+  export KEV_UPSTREAM_ROOT
+fi
+
 # Node 的原生 fetch 与 CLI 子进程沿用已配置代理；本机服务直接访问。
 if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
   if [ -z "${NODE_USE_ENV_PROXY+x}" ]; then NODE_USE_ENV_PROXY=1; fi

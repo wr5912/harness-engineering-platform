@@ -22,6 +22,8 @@ usage() {
   platform/test.sh test-python 执行平台 Python 全量测试（LFX 使用独立 Runtime）
   platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
   platform/test.sh test-plugin 执行插件构建和全部 Node 测试
+  platform/test.sh test-runtime 执行宿主 Runtime、CLI 与 Web 适配测试，自动选取标准镜像
+  platform/test.sh test-research 准备固定 KEV 源码并执行全部研究 Node 与原生 API 回归
   platform/test.sh test-business-access 执行业务访问合同测试
   platform/test.sh test        执行 test-fast 与插件全量测试
 EOF
@@ -39,7 +41,37 @@ run_pnpm() {
 
 test_python() {
   cd "$ROOT"
+  prepare_research
   run_python -m pytest -q platform/test_dsh_platform.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py .agents/skills/reviewing-agent-skills/tests "$@"
+}
+
+prepare_research() {
+  cd "$ROOT"
+  local task_upstream="${KEV_UPSTREAM_ROOT:-$ROOT/.local/research-upstreams/kev}" task_commit
+  task_commit=$(run_node --input-type=module -e 'import { KEV_COMMIT } from "./runtime/research/kev-serving.mts"; process.stdout.write(KEV_COMMIT)')
+  if [[ ! -d "$task_upstream/.git" ]]; then
+    [[ ! -e "$task_upstream" ]] || { echo "test: KEV 源码路径已存在但不是 Git 仓库：$task_upstream" >&2; return 2; }
+    mkdir -p "$(dirname -- "$task_upstream")"
+    git init -q "$task_upstream"
+    git -C "$task_upstream" remote add origin https://github.com/jaredpalmer/kev.git
+    git -C "$task_upstream" config remote.origin.promisor true
+    git -C "$task_upstream" config remote.origin.partialclonefilter blob:none
+  fi
+  if [[ "$(git -C "$task_upstream" rev-parse --verify HEAD 2>/dev/null || true)" != "$task_commit" ]]; then
+    [[ "$task_upstream" == "$ROOT/.local/research-upstreams/kev" ]] || { echo "test: 已指定 KEV 源码不是所需固定提交：$task_commit" >&2; return 2; }
+    git -C "$task_upstream" fetch --filter=blob:none --depth=1 origin "$task_commit"
+    git -C "$task_upstream" sparse-checkout init --cone
+    git -C "$task_upstream" sparse-checkout set kev
+    git -c core.hooksPath=/dev/null -C "$task_upstream" checkout -q --detach "$task_commit"
+  fi
+  # 新准备目录通过同一环境机制自动发现，不临时拼接业务命令的环境变量。
+  source "$ENV_FILE"
+}
+
+test_research() {
+  prepare_research
+  run_node --test --test-concurrency=1 runtime/research/test_*.mjs
+  run_python -m pytest -q runtime/research/kev-data/tests/test_native_input.py runtime/research/kev-data/tests/test_platform_export.py -k 'actual_native_render_and_request_mapping or actual_upstream_loader_and_materializer'
 }
 
 test_deploy() {
@@ -49,7 +81,16 @@ test_deploy() {
 
 test_runtime() {
   cd "$ROOT"
-  run_node --test --test-concurrency=1 runtime/adapters/dsh-container/test_startup_vector.mjs
+  local task_image_json task_runtime_image task_file
+  local -a task_tests=()
+  task_image_json=$(run_python runtime/adapters/dsh-container/source_contract.py --image-identity-for "linux/$HEP_RUNTIME_ARCH")
+  task_runtime_image=$(run_node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$task_image_json")
+  for task_file in runtime/adapters/dsh-container/test_*.mjs; do
+    # 此挂载证明仅读取被测容器的 /proc，由真实 Harness 驱动在容器内执行。
+    [[ "$task_file" == */test_home_submounts.mjs ]] || task_tests+=("$task_file")
+  done
+  task_tests+=(platform/test_lifecycle.mjs platform/test/*.test.mjs runtime/adapters/dsh-web/test/*.test.mjs)
+  HARNESS_TEST_DSH_IMAGE="$task_runtime_image" run_node --test --test-concurrency=1 "${task_tests[@]}"
 }
 
 test_plugin() {
@@ -83,6 +124,9 @@ case "${1:-help}" in
   test-runtime)
     test_runtime
     ;;
+  test-research)
+    test_research
+    ;;
   test-plugin)
     test_plugin
     ;;
@@ -96,11 +140,13 @@ case "${1:-help}" in
     test_python
     test_deploy
     test_runtime
+    test_research
     ;;
   test)
     test_python
     test_deploy
     test_runtime
+    test_research
     run_pnpm --dir "$ROOT/platform/plugin" run check
     test_plugin
     ;;
