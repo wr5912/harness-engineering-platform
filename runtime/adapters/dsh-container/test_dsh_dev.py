@@ -1729,6 +1729,29 @@ class TestDeleteCommand:
 class TestRuntimeEnvironmentRetention:
     """同来源重建保留运行配置；仅隔离 Docker 边界，不启动或检查真实容器。"""
 
+    def test_template_defaults_and_explicit_empty_values_reach_compose(self):
+        contract = dict(self.contract(), environment_defaults={"AI_PLATFORM_URL": "http://default.test", "OPTIONAL_MODEL": ""})
+        contract["optional_env_names"].append("OPTIONAL_MODEL")
+        with mock.patch.dict(os.environ, {"AI_PLATFORM_URL": ""}, clear=True):
+            names = dev.runtime_env_names(contract)
+            environment = dev.compose_env(contract, "verification", 18000, "environment-probe")
+        assert "AI_PLATFORM_URL" in names
+        assert "OPTIONAL_MODEL" in names
+        assert environment["AI_PLATFORM_URL"] == ""
+        assert environment["OPTIONAL_MODEL"] == ""
+        with mock.patch.dict(os.environ, {}, clear=True):
+            assert dev.compose_env(contract, "verification", 18000, "environment-probe")["AI_PLATFORM_URL"] == "http://default.test"
+
+    def test_removed_declaration_is_not_recovered_from_previous_container(self):
+        contract = self.contract()
+        contract["optional_env_names"].remove("THREAT_ANALYSIS_MCP_TOKEN")
+        replies = [subprocess.CompletedProcess([], 0, "fixture-container\n", ""),
+                   subprocess.CompletedProcess([], 0, json.dumps(self.inspected_environment()), "")]
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, "run", side_effect=replies):
+            inherited = dev.existing_runtime_environment(self.args(), contract, self.current(contract))
+        assert "THREAT_ANALYSIS_MCP_TOKEN" not in inherited
+        assert inherited["AI_PLATFORM_URL"] == "http://127.0.0.1:53001"
+
     @pytest.fixture(autouse=True)
     def setup(self, request):
         self.pytest_request = request

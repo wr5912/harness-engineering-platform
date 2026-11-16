@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { parseEnv } from 'node:util'
 import test from 'node:test'
@@ -12,13 +11,24 @@ import { zipExtract } from '../fsutil.mts'
 import { fixture, write, command } from './agent-fixture.mjs'
 
 function declare(f) {
-  const path = join(f.candidate, 'harness.yaml')
-  const yaml = createRequire(new URL('../../plugin/package.json', import.meta.url))('js-yaml')
-  const harness = yaml.load(readFileSync(path, 'utf8'))
-  harness.credential_environment_keys = [...new Set([...(harness.credential_environment_keys ?? []), 'INSPECTION_ASSET_URL'])]
-  write(path, yaml.dump(harness))
   write(join(f.candidate, 'dsh/workspace/deployment.env.example'), '# 现场台账入口\nINSPECTION_ASSET_URL=\n')
 }
+
+test('公开模板单独声明参数和默认值，删除声明后不再从持久配置导出', t => {
+  const f = fixture(t)
+  const path = join(f.candidate, 'dsh/workspace/deployment.env.example')
+  write(path, 'NOTIFICATIONS_URL=nats://notifications.test:4222\nOPTIONAL_MODEL=\n')
+  let snapshot = inspectAgentSnapshot(f.input)
+  assert.ok(snapshot.source.optional_env_names.includes('NOTIFICATIONS_URL'))
+  assert.equal(agentSeed(snapshot).environment.NOTIFICATIONS_URL, 'nats://notifications.test:4222')
+  assert.equal(agentSeed(snapshot).environment.OPTIONAL_MODEL, '')
+  write(path, 'REPLACEMENT_URL=https://replacement.test\n')
+  snapshot = inspectAgentSnapshot(f.input)
+  const seed = agentSeed(snapshot, {}, { NOTIFICATIONS_URL: 'nats://stale.test:4222' })
+  assert.equal(snapshot.source.optional_env_names.includes('NOTIFICATIONS_URL'), false)
+  assert.equal(seed.environment.NOTIFICATIONS_URL, undefined)
+  assert.equal(seed.environment.REPLACEMENT_URL, 'https://replacement.test')
+})
 
 test('持久runtimeEnvironment按数据根读取，独立seed只承接来源声明参数', t => {
   const f = fixture(t); declare(f)

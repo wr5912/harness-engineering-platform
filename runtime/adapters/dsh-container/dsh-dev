@@ -631,7 +631,7 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
                 image_id: str | None = None, analysis_workspace: str | None = None,
                 plugin_node_modules: str | None = None) -> dict:
     normalize_mode(mode)
-    environment = dict(os.environ)
+    environment = {**contract.get("environment_defaults", {}), **os.environ}
     environment.update({
         "DSH_IMAGE_TAG": image_reference(contract["image"]["local_image_tag"], image_id),
         **runtime_user(contract.get("reload_manifest", {}).get("home_directory") or str(instance_dir(name) / "dsh-home")),
@@ -718,7 +718,8 @@ def runtime_env_names(contract: dict, analysis_workspace: str | None = None) -> 
     required = required_env_names(contract, analysis_workspace)
     if analysis_workspace:
         return required
-    optional = [name for name in source_optional_env_names(contract) if os.environ.get(name)]
+    optional = [name for name in source_optional_env_names(contract)
+                if name in os.environ or name in contract.get("environment_defaults", {})]
     return list(dict.fromkeys(required + optional + list(contract.get("asset_dependencies", {}).get("environment", {}))))
 
 
@@ -2941,7 +2942,8 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         try:
             _sdk_cancel_checkpoint(args)
             child = subprocess.Popen([NODE_EXECUTABLE, str(ADAPTER / "sdk-instance.mts"), str(launch_path)],
-                                     env={**os.environ, **contract.get("asset_dependencies", {}).get("environment", {})})
+                                     env={**contract.get("environment_defaults", {}), **os.environ,
+                                          **contract.get("asset_dependencies", {}).get("environment", {})})
             args.sdk_process_started = True
             if cancelled:
                 child.send_signal(cancelled)

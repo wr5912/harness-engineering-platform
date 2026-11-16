@@ -279,6 +279,7 @@ def _experiment_contract(
         "config_markers": item["config_markers"],
         "required_env_names": item["required_env_names"],
         "optional_env_names": optional_env_names,
+        "environment_defaults": item.get("environment_defaults", {}),
         "image": image,
     }
     if item.get("harness_runtime"):

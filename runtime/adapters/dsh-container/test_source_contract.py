@@ -89,6 +89,16 @@ class TestSourceContract:
         assert (result["source_id"]) == ("business:security-operations-expert")
         assert (result["source_kind"]) == ("business")
 
+    def test_public_environment_template_survives_host_contract_projection(self):
+        path = self.fixture.agent / "dsh/workspace/deployment.env.example"
+        try:
+            path.write_text("NOTIFICATIONS_URL=nats://notifications.test:4222\nOPTIONAL_MODEL=\n", encoding="utf-8")
+            result = self.resolve()
+            assert result["optional_env_names"] == ["SAMPLE_API_KEY", "NOTIFICATIONS_URL", "OPTIONAL_MODEL"]
+            assert result["environment_defaults"] == {"NOTIFICATIONS_URL": "nats://notifications.test:4222", "OPTIONAL_MODEL": ""}
+        finally:
+            path.unlink(missing_ok=True)
+
     @pytest.mark.parametrize('case_index_1', range(3))
     def test_legacy_selectors_fail_before_filesystem_lookup(self, case_index_1):
         selector = tuple(('experiment:EXP-example-001', 'EXP-example-001', 'candidate:old'))[case_index_1]

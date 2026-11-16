@@ -10,6 +10,35 @@ import { VERSION_ID, isVariantIdentity, validVersionId, versionRole } from '../s
 
 const id = 'EXP-test-agent-001'
 const manifest = 'loadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: test-agent\n  profile_patch: dsh/managed/test.patch.yml\ncredential_environment_keys: [TEST_TOKEN]\n'
+test('环境合同从同一版本的公开模板和凭据名生成，增删变量不借用其他版本', t => {
+  const root = mkdtempSync(join(tmpdir(), 'version-environment-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const exp = join(root, 'evolution/experiments', id), workspace = join(exp, 'candidate/dsh/workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(exp, 'change.yaml'), `agent_id: test-agent\nexperiment_id: ${id}\n`)
+  writeFileSync(join(exp, 'candidate/harness.yaml'), manifest)
+  const file = join(workspace, 'deployment.env.example')
+  writeFileSync(file, '# 公开业务参数\nNOTIFICATIONS_URL=nats://notifications.test:4222\nOPTIONAL_MODEL=\n')
+  const git = args => {
+    const value = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: root, encoding: 'utf8' })
+    assert.equal(value.status, 0, value.stderr); return value.stdout.trim()
+  }
+  git(['init']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.invalid'])
+  git(['add', '.']); git(['commit', '-m', 'fixed environment contract'])
+  const fixed = git(['rev-parse', 'HEAD'])
+  const original = versionSource(root, id)
+  assert.deepEqual(original.optional_env_names, ['TEST_TOKEN', 'NOTIFICATIONS_URL', 'OPTIONAL_MODEL'])
+  assert.deepEqual(original.environment_defaults, { NOTIFICATIONS_URL: 'nats://notifications.test:4222', OPTIONAL_MODEL: '' })
+  writeFileSync(file, 'REPLACEMENT_URL=https://replacement.test\n')
+  assert.deepEqual(versionSource(root, id).optional_env_names, ['TEST_TOKEN', 'REPLACEMENT_URL'])
+  assert.deepEqual(versionSource(root, id, fixed).environment_defaults, original.environment_defaults)
+  writeFileSync(file, 'invalid_name=example\n')
+  assert.throws(() => versionSource(root, id), /deployment\.env\.example.*无效环境变量名：invalid_name/)
+  rmSync(file)
+  assert.deepEqual(versionSource(root, id).optional_env_names, ['TEST_TOKEN'])
+  assert.deepEqual(versionSource(root, id, fixed).optional_env_names, original.optional_env_names)
+})
+
 test('m/f 角色共用当前与固定来源解析，VAR 及旧 Agent 编号合同保持不变', t => {
   const root = mkdtempSync(join(tmpdir(), 'version-roles-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

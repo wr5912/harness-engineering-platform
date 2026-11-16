@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { VERSION_ID } from '../version-id.ts'
 import { parseHarnessRuntime } from '../models/harness-runtime.ts'
@@ -101,6 +102,12 @@ export function harnessSource(agentId: string, base: string, harness: MapValue |
   if (!patch.startsWith('dsh/managed/')) throw new Error('profile_patch 必须位于 dsh/managed')
   const names = harness?.credential_environment_keys ?? [...(legacy?.required_env_names ?? []), ...(legacy?.optional_env_names ?? [])]
   if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(name))) throw new Error('credential_environment_keys 必须是环境变量名称列表')
+  const environmentPath = `${base}/dsh/workspace/deployment.env.example`
+  const environmentText = read(environmentPath, true)
+  const defaults = environmentText === undefined ? {} : parseEnv(environmentText)
+  for (const name of Object.keys(defaults)) {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error(`${environmentPath} 包含无效环境变量名：${name}；请使用大写字母、数字和下划线，且以字母开头`)
+  }
   // 完整Candidate中约定位置的Profile也是该版本资产；旧声明未列出时仍须继承。
   // 固定提交经同一read读取，不能从当前工作树或另一份登记补齐。
   const conventionalProfile = `dsh/managed/${runtimeProfile}-profile.package.json`
@@ -115,7 +122,8 @@ export function harnessSource(agentId: string, base: string, harness: MapValue |
     patch: patch.slice('dsh/managed/'.length),
     preset: assets ? relative(assets.preset_file ?? `${presetId}/agent.cordis.yml`) : relative(legacy!.preset),
     guard: assets?.guard ? relative(assets.guard) : legacy?.guard ?? null,
-    config_markers: ['/opt/dsh-presets'], required_env_names: [], optional_env_names: [...new Set(names)],
+    config_markers: ['/opt/dsh-presets'], required_env_names: [], optional_env_names: [...new Set([...names, ...Object.keys(defaults)])],
+    environment_defaults: defaults,
     ...(profile ? { profile_manifest: `${base}/${relative(profile)}` } : {}),
   }
 }
