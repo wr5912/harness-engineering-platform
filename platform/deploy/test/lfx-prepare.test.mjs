@@ -36,7 +36,12 @@ if(args[0]==='-m'&&args[1]==='pip'&&args[2]==='--version') { if(settings.pipMiss
 if(args[0]==='-m'&&args[1]==='pip') {
  append({action:'pip',args,executable:process.argv[1]}); if(settings.pipFailure) { console.error('fixture-pip-failure'); process.exit(17) }
  for(const line of fs.readFileSync(args[args.indexOf('-r')+1],'utf8').split('\\n')) { const pin=line.match(/^([A-Za-z0-9_.-]+)==([^\\s]+)$/); if(pin) settings.installed[pin[1]]=pin[2] }
- fs.writeFileSync(${JSON.stringify(config)},JSON.stringify(settings)); process.exit(0)
+ fs.writeFileSync(${JSON.stringify(config)},JSON.stringify(settings));
+ if(settings.progressFile) {
+  console.log('Collecting pinned-package https://example.test/wheel?token=fixture-private-value');
+  setTimeout(()=>{fs.writeFileSync(settings.progressFile,'finished');process.exit(0)},150)
+ } else process.exit(0)
+ return
 }
 
 const code=args[1]||''; append({action:'probe',executable:process.argv[1],code,userSite:process.env.PYTHONNOUSERSITE});
@@ -98,6 +103,27 @@ test('当前完整锁标记复用，依赖锁只改transitive版本也会在已�
   assert.equal(result.python, selected)
   assert.equal(f.calls().filter(call => call.action === 'pip').length, 1)
   assert.equal(readFileSync(f.marker(f.managed), 'utf8'), sha256File(f.requirements))
+})
+
+test('LFX 安装 stdout 在子命令结束前回显到 stderr，凭据脱敏且装配结果保持可解析', async t => {
+  const f = fixture(t), completed = join(f.root, 'pip-finished'), write = process.stderr.write
+  f.write(f.config, JSON.stringify({ installed: {}, progressFile: completed }))
+  let output = '', visibleBeforeExit = false
+  process.stderr.write = function(chunk, ...args) {
+    const text = String(chunk)
+    output += text
+    if (text.includes('Collecting pinned-package')) visibleBeforeExit = !existsSync(completed)
+    return write.call(this, chunk, ...args)
+  }
+  try {
+    const result = await f.prepare({})
+    assert.equal(result.python, join(f.managed, 'bin/python3'))
+    assert.equal(visibleBeforeExit, true)
+    assert.equal(existsSync(completed), true)
+    assert.match(output, /Collecting pinned-package/)
+    assert.equal(output.includes('fixture-private-value'), false)
+    assert.match(output, /REDACTED/)
+  } finally { process.stderr.write = write }
 })
 
 test('旧完整平台资源按prepared.json真实contracts SHA复用，不补写新marker', async t => {

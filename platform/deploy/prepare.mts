@@ -29,7 +29,7 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
     const baseImage = cachedBaseImage(programRoot, arch)
     await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
-      ...(baseImage ? ['--base-image-archive', baseImage] : [])], { signal: hooks.signal, cwd: programRoot })
+      ...(baseImage ? ['--base-image-archive', baseImage] : [])], { signal: hooks.signal, cwd: programRoot, capture: false })
     image = inspectImage(expectedImage(programRoot, arch).tag)
   }
   const problems = verifyImageInfo(image, { arch, fingerprint: expectedImage(programRoot, arch).fingerprint })
@@ -229,11 +229,11 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
         try { run(python, ['-m', 'pip', '--version'], { env: environment }) }
         catch {
           hooks.onProgress?.({ stage: 'resources', message: '正在准备隔离的 Python 依赖安装环境' })
-          await agentCommand(python, ['-m', 'venv', installer], { signal: hooks.signal, env: environment })
+          await agentCommand(python, ['-m', 'venv', installer], { signal: hooks.signal, env: environment, capture: false })
           installPython = join(installer, 'bin/python3')
         }
         hooks.onProgress?.({ stage: 'resources', message: '正在准备锁定 LFX Python 依赖' })
-        await agentCommand(installPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', packages, '-r', requirements], { signal: hooks.signal, env: environment })
+        await agentCommand(installPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', packages, '-r', requirements], { signal: hooks.signal, env: environment, capture: false })
       } finally { rmSync(installer, { recursive: true, force: true }) }
     }
     const problem = validate(join(staging, 'bin/python3'), true)
@@ -290,7 +290,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
       [join(home, profile), join(staging, 'data/.local/platform-home', profile)],
     ]) {
       for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
-      await agentCommand(pnpm, ['install', '--frozen-lockfile'], { signal: hooks.signal, cwd: target })
+      await agentCommand(pnpm, ['install', '--frozen-lockfile'], { signal: hooks.signal, cwd: target, capture: false })
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
     writeFileSync(join(staging, 'prepared.json'), digest)
