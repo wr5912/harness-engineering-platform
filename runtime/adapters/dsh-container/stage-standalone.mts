@@ -10,6 +10,7 @@ export function stageStandalone(target: string, program = resolve(dirname(fileUR
   const adapter = join(program, 'runtime/adapters/dsh-container')
   for (const file of sdkFiles) cpSync(join(adapter, file), join(target, file))
   cpSync(join(adapter, 'runtime-compat'), join(target, 'runtime-compat'), { recursive: true })
+  cpSync(join(adapter, 'workspace-files'), join(target, 'workspace-files'), { recursive: true })
   cpSync(join(adapter, 'standalone-deps'), join(target, 'dependencies'), { recursive: true, filter: source => !source.includes('/node_modules') })
   const web = join(program, 'runtime/adapters/dsh-web/lib')
   const manifestPath = join(web, 'build.outputs.json')

@@ -24,3 +24,5 @@
         trustedHosts: !!js ctx.webStartup.trustedHosts
     - id: web-suppress-plugin-update
       name: /opt/dsh-adapter/web-suppress-plugin-update/index.js
+    - id: hep-workspace-files
+      name: /opt/dsh-adapter/workspace-files/lib/index.js

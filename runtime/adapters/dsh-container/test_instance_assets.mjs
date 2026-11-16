@@ -82,9 +82,11 @@ test('适配层实际装载的固定模型配置与引导配置变化进入摘�
   const files = ['runtime-compat/index.js', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'instance-assets.ts', 'instance-load.patch.yml',
     'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
     'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json',
-    'web-suppress-plugin-update/package.json', 'web-suppress-plugin-update/index.js', 'web-suppress-plugin-update/client.js']
+    'web-suppress-plugin-update/package.json', 'web-suppress-plugin-update/index.js', 'web-suppress-plugin-update/client.js',
+    'workspace-files/package.json', 'workspace-files/lib/index.js', 'workspace-files/lib/client.js']
   for (const file of files) put(`adapter/${file}`)
-  for (const file of ['runtime-model.patch.yml', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']) {
+  for (const file of ['runtime-model.patch.yml', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json',
+    'workspace-files/lib/client.js']) {
     const before = source().digest; put(`adapter/${file}`, 'changed'); assert.notEqual(source().digest, before, file)
   }
 })

@@ -264,6 +264,9 @@ if sys.argv[1:] == ["run", "build"]:
         patch = (self.profile / "harness-platform.patch.yml").read_text()
         assert (json.dumps(str(self.plugin / "lib" / "index.js"))) in (patch)
         assert ("{{HARNESS_PLATFORM_PLUGIN}}") not in (patch)
+        assert "- id: hep-workspace-files\n" in patch
+        assert "- id: workspace-files\n" not in patch, "不能替换原生 workspaceFiles 远程服务"
+        assert "{{HARNESS_WORKSPACE_FILES}}" not in patch
         assert (json.dumps(str(self.home / ".agents/skills"))) in (patch)
         assert (json.dumps(str(self.assets / ".agents/skills"))) not in (patch)
         assert ("management-skills") not in (patch)

@@ -79,7 +79,7 @@ RUN cd /opt/dsh-standalone/dependencies \
     && ln -s dependencies/node_modules /opt/dsh-standalone/node_modules \
     && mkdir -p /opt/harness-model-runtime \
     && ln -s /opt/dsh-standalone/model-binding-runtime.js /opt/harness-model-runtime/model-binding-runtime.mjs
-ENV PYTHONPATH=/opt/dsh-standalone/python-env/lib/python3.11/site-packages
+ENV PATH=/opt/dsh-standalone/python-env/bin:${PATH}
 # 平台实例通过只读卷装载 /opt/dsh-adapter；独立实例使用镜像内的通用适配器。
 RUN mkdir -p /opt/dsh-adapter \
       /var/lib/dsh/profiles/node_modules \

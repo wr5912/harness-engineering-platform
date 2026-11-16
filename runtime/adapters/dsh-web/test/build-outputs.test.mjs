@@ -27,7 +27,7 @@ test('构建清单可复现，镜像只装入当前输出并保留旧进程文�
   mkdirSync(join(program, 'platform/plugin/lib'), { recursive: true })
   for (const file of runtimeFiles) writeFileSync(join(program, 'platform/plugin/lib', file), 'export {}')
   for (const file of sdkFiles) writeFileSync(join(adapter, file), '')
-  for (const directory of ['standalone-deps', 'runtime-compat']) mkdirSync(join(adapter, directory))
+  for (const directory of ['standalone-deps', 'runtime-compat', 'workspace-files']) mkdirSync(join(adapter, directory))
   cpSync(first, join(program, 'runtime/adapters/dsh-web/lib'), { recursive: true })
   const staged = join(temporary, 'staged')
   stageStandalone(staged, program)
