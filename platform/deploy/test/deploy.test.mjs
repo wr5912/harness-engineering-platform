@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -542,13 +542,23 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     for (const path of ['.local/build-cache', 'mcp/.local/cache', '.local/platform-service', '.local/platform-home/profiles/harness-platform/node_modules']) assert.equal(existsSync(join(target, path)), false)
     write(join(source, '.local/artifacts/agent-deployments/export.zip'), 'installation archive')
     write(join(source, '.local/asset-dependencies/old/node_modules/cache'), 'dependency cache')
-    copyDataState(source, target, false, ['.local/artifacts/agent-deployments', '.local/asset-dependencies'])
+    const installed = '.local/acceptance/custom-name/installed'
+    write(join(source, installed, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', schemaVersion: 2 }))
+    write(join(source, installed, 'state/home/sessions/private'), 'standalone session')
+    symlinkSync('/opt/standalone/harness/dsh/managed/runtime.mjs', join(source, installed, 'state/home/runtime.mjs'))
+    write(join(source, '.local/records/manifest.json'), '{"kind":"evaluation"}')
+    copyDataState(source, target, false, ['.local/artifacts/agent-deployments', '.local/asset-dependencies'], true)
     assert.equal(existsSync(join(target, '.local/artifacts/agent-deployments')), false)
     assert.equal(existsSync(join(target, '.local/asset-dependencies')), false)
+    assert.equal(existsSync(join(target, installed)), false)
+    assert.equal(readFileSync(join(source, installed, 'state/home/sessions/private'), 'utf8'), 'standalone session')
+    assert.equal(readFileSync(join(target, '.local/records/manifest.json'), 'utf8'), '{"kind":"evaluation"}')
     assert.equal(readFileSync(join(target, 'mcp/.local/runs/one.json'), 'utf8'), 'mcp/.local/runs/one.json')
     // 更新保留现场状态时，不套用打包的介质排除项。
     copyDataState(source, target, false)
     assert.equal(readFileSync(join(target, '.local/artifacts/agent-deployments/export.zip'), 'utf8'), 'installation archive')
+    assert.equal(readFileSync(join(target, installed, 'state/home/sessions/private'), 'utf8'), 'standalone session')
+    assert.equal(readlinkSync(join(target, installed, 'state/home/runtime.mjs')), '/opt/standalone/harness/dsh/managed/runtime.mjs')
   } finally {
     if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous
     if (previousAssetRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousAssetRoot

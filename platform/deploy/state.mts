@@ -45,13 +45,19 @@ export function initializeDeploymentInstanceState(target: string): void {
   }
 }
 
-export function copyDataState(source: string, target: string, includeHome = true, excluded: readonly string[] = []): void {
+export function copyDataState(source: string, target: string, includeHome = true, excluded: readonly string[] = [], excludeStandaloneDeployments = false): void {
   for (const path of dataStatePaths) {
     if (!existsSync(join(source, path))) continue
     rmSync(join(target, path), { recursive: true, force: true })
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
       if (excluded.some(root => name === root || name.startsWith(root + '/'))) return false
+      // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
+      if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
+        let manifest: any
+        try { manifest = JSON.parse(readFileSync(join(file, 'manifest.json'), 'utf8')) } catch { /* 其他数据文件由原有复制流程处理。 */ }
+        if (manifest?.kind === 'standalone-agent') return false
+      }
       if (!includeHome && (name === '.local/platform-home' || name.startsWith('.local/platform-home/'))) return false
       if (regenerated.some(root => name === root || name.startsWith(root + '/'))) return false
       return !name.startsWith('.local/platform-home/') || !homeTransient.has(basename(file))
