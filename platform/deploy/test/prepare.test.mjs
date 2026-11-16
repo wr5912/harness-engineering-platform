@@ -4,12 +4,54 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
+import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { bundledGlibcWarnings } from '../fsutil.mts'
 import { fixture, write } from './agent-fixture.mjs'
 import { sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
+import { collectKnowledge } from '../knowledge/index.mts'
+
+test('平台资源镜像更新保留知识原始index与正文，新资源提交后现有知识消费者仍离线复用', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-platform-knowledge-refresh-')), assets = join(root, 'assets'), staging = join(root, 'staging')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const cache = join(assets, 'knowledge'), body = join(cache, 'sources/guide/body.txt'), url = 'https://docs.fixture.test/manual.txt'
+  write(body, '固定原始知识字节\n保留换行与正文。\n')
+  const source = { url, finalUrl: url, path: 'sources/guide/body.txt', sha256: sha256File(body), format: 'text', representation: 'original-bytes', acquiredAt: '2026-11-15T00:00:00Z' }
+  const index = JSON.stringify({ schemaVersion: 1, kind: 'harness-offline-knowledge', mode: 'offline', indexPath: 'index.json', sources: [source], references: [], missing: [], warnings: [] }, null, 2) + '\n'
+  write(join(cache, 'index.json'), index)
+  const bytes = readFileSync(body)
+  write(join(assets, 'prepared.json'), '{"image":"old-image"}')
+  write(join(assets, 'node/bin/node'), '旧运行时')
+  write(join(staging, 'prepared.json'), '{"image":"new-image"}')
+  write(join(staging, 'node/bin/node'), '新运行时')
+  replacePlatformResources(assets, staging)
+  assert.equal(readFileSync(join(assets, 'prepared.json'), 'utf8'), '{"image":"new-image"}')
+  assert.equal(readFileSync(join(assets, 'node/bin/node'), 'utf8'), '新运行时')
+  assert.equal(readFileSync(join(cache, 'index.json'), 'utf8'), index)
+  assert.deepEqual(readFileSync(body), bytes)
+  write(join(root, 'source/README.md'), `[原有资料](${url})\n`)
+  let fetched = 0
+  const result = await collectKnowledge({ roots: [{ root: join(root, 'source'), label: 'source' }, { root: cache, label: 'prepared-knowledge', include: [] }], mode: 'offline', outDir: join(root, 'collected'), fetcher: async () => { fetched++; throw new Error('不应重新联网') } })
+  assert.equal(fetched, 0)
+  assert.equal(result.sources.length, 1)
+  assert.equal(result.sources[0].sha256, source.sha256)
+  assert.deepEqual(readFileSync(join(root, 'collected', result.sources[0].path)), bytes)
+})
+
+test('平台资源交换实际失败时恢复旧运行时与完整知识缓存', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-platform-knowledge-rollback-')), assets = join(root, 'assets'), staging = join(assets, 'incoming')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  write(join(assets, 'prepared.json'), '{"image":"original-image"}')
+  write(join(assets, 'knowledge/index.json'), '{"kind":"harness-offline-knowledge"}\n')
+  write(join(assets, 'knowledge/sources/body.txt'), '原始资料，不丢失\n')
+  write(join(staging, 'prepared.json'), '{"image":"new-image"}')
+  // 将原目录移走后，嵌入式 staging 原路径真实消失，触发第二次 rename 的系统错误。
+  assert.throws(() => replacePlatformResources(assets, staging), error => error.code === 'ENOENT')
+  assert.equal(readFileSync(join(assets, 'prepared.json'), 'utf8'), '{"image":"original-image"}')
+  assert.equal(readFileSync(join(assets, 'knowledge/index.json'), 'utf8'), '{"kind":"harness-offline-knowledge"}\n')
+  assert.equal(readFileSync(join(assets, 'knowledge/sources/body.txt'), 'utf8'), '原始资料，不丢失\n')
+})
 
 test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据实际声明生成可迁移入口', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-pnpm-portable-'))

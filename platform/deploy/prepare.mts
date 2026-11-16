@@ -267,6 +267,16 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
+/** 运行时刷新保留独立的知识原字节，交换失败时恢复整个旧资源目录。 */
+export function replacePlatformResources(assetsDir: string, staging: string): void {
+  const knowledge = join(assetsDir, 'knowledge')
+  if (existsSync(knowledge)) copyTree(knowledge, join(staging, 'knowledge'))
+  const previous = `${assetsDir}.previous-${randomUUID()}`
+  if (existsSync(assetsDir)) renameSync(assetsDir, previous)
+  try { renameSync(staging, assetsDir) } catch (error) { if (existsSync(previous)) renameSync(previous, assetsDir); throw error }
+  rmSync(previous, { recursive: true, force: true })
+}
+
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
 export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string }, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
@@ -314,9 +324,6 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
     writeFileSync(join(staging, 'prepared.json'), digest())
-    const previous = `${assetsDir}.previous-${randomUUID()}`
-    if (existsSync(assetsDir)) renameSync(assetsDir, previous)
-    try { renameSync(staging, assetsDir) } catch (error) { if (existsSync(previous)) renameSync(previous, assetsDir); throw error }
-    rmSync(previous, { recursive: true, force: true })
+    replacePlatformResources(assetsDir, staging)
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
