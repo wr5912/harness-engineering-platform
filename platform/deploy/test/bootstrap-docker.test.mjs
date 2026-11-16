@@ -1,93 +1,132 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 
-test('Docker 引导复用已有安装，缺少资源或非 root 时在写入系统前停止', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-docker-bootstrap-'))
-  const script = new URL('../bootstrap-docker.sh', import.meta.url).pathname
-  const bin = join(root, 'bin'), log = join(root, 'commands')
-  mkdirSync(bin)
-  const write = (name, value) => writeFileSync(join(bin, name), '#!/bin/sh\n' + value, { mode: 0o755 })
-  const execute = () => spawnSync('/bin/bash', [script, join(root, 'missing-resources')], {
-    env: { ...process.env, PATH: bin, HEP_TEST_LOG: log }, encoding: 'utf8',
-  })
-  try {
-    write('id', 'echo 0\n')
-    write('systemctl', 'echo "systemctl $*" >> "$HEP_TEST_LOG"\n')
-    let result = execute()
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /Docker 离线资源应包含/)
-    write('docker', 'echo "docker $*" >> "$HEP_TEST_LOG"\n')
-    result = execute()
-    assert.equal(result.status, 0, result.stderr)
-    assert.equal(readFileSync(log, 'utf8'), 'docker info\ndocker compose version\ndocker version --format {{.Server.Version}} {{.Server.Arch}}\ndocker compose version\n')
-    write('id', 'echo 1000\n')
-    result = execute()
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /需要 root/)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-
-test('已有 Engine 缺少 Compose 时只补插件，不重装 Engine 或覆盖服务', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-compose-bootstrap-'))
-  const bin = join(root, 'bin'), resources = join(root, 'resources'), log = join(root, 'commands'), marker = join(root, 'installed')
+const script = new URL('../bootstrap-docker.sh', import.meta.url).pathname
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-compose-bootstrap-')), bin = join(root, 'bin'), resources = join(root, 'resources')
+  const log = join(root, 'commands'), config = join(root, 'docker'), target = join(config, 'cli-plugins/docker-compose')
   mkdirSync(bin); mkdirSync(resources)
-  const shell = (path, value) => writeFileSync(path, '#!/bin/sh\n' + value, { mode: 0o755 })
-  shell(join(bin, 'id'), 'echo 0\n')
-  shell(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$HEP_TEST_LOG"\n')
-  shell(join(bin, 'docker'), 'echo "docker $*" >> "$HEP_TEST_LOG"\nif [ "$1" = compose ] && [ ! -f "$HEP_TEST_MARKER" ]; then exit 1; fi\n')
-  shell(join(bin, 'install'), 'echo "install $*" >> "$HEP_TEST_LOG"\n: > "$HEP_TEST_MARKER"\n')
-  shell(join(bin, 'sha256sum'), 'exec /usr/bin/sha256sum "$@"\n')
-  const execute = () => spawnSync('/bin/bash', [new URL('../bootstrap-docker.sh', import.meta.url).pathname, resources], {
-    env: { ...process.env, PATH: bin, HEP_TEST_LOG: log, HEP_TEST_MARKER: marker }, encoding: 'utf8',
-  })
-  try {
-    let result = execute()
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /缺少 Compose/)
-    shell(join(resources, 'docker-compose'), 'echo "compose-resource $*" >> "$HEP_TEST_LOG"\n')
-    const checksum = createHash('sha256').update(readFileSync(join(resources, 'docker-compose'))).digest('hex')
-    writeFileSync(join(resources, 'SHA256SUMS'), `${checksum}  docker-compose\n`)
-    result = execute()
-    assert.equal(result.status, 0, result.stderr)
-    const calls = readFileSync(log, 'utf8')
-    assert.match(calls, /compose-resource version/)
-    assert.match(calls, /install -D -m 0755 .*docker-compose \/usr\/local\/lib\/docker\/cli-plugins\/docker-compose/)
-    assert.doesNotMatch(calls, /systemctl|daemon-reload|dockerd|tar|docker-.*tgz/)
-    writeFileSync(join(resources, 'docker-compose'), '#!/bin/sh\necho corrupted\n')
-    rmSync(marker)
-    result = execute()
-    assert.equal(result.status, 2)
-    assert.match(result.stderr, /摘要不符/)
-  } finally { rmSync(root, { recursive: true, force: true }) }
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const shell = (path, value) => writeFileSync(path, '#!/bin/bash\n' + value, { mode: 0o755 })
+  for (const name of ['mkdir', 'mktemp', 'install', 'cp', 'mv', 'rm', 'sha256sum', 'cat']) symlinkSync('/usr/bin/' + name, join(bin, name))
+  shell(join(bin, 'id'), 'echo "${HEP_TEST_UID:-0}"\n')
+  shell(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$HEP_TEST_LOG"\nif [ "$1" = start ]; then : > "$HEP_TEST_STARTED"; fi\n')
+  const compose = `echo "compose-resource $*" >> "$HEP_TEST_LOG"
+if [ "$1" = up ]; then echo '  --wait Wait for services'; [ "\${HEP_TEST_BAD_RESOURCE:-}" != 1 ]; exit; fi
+if [ "\${*: -3}" = 'config --format json' ]; then cat > "$HEP_TEST_INPUT"; echo '{}'; fi
+`
+  const docker = `echo "docker $*" >> "$HEP_TEST_LOG"
+if [ "$1" = info ] && [ "\${HEP_TEST_UNHEALTHY:-}" = 1 ] && [ ! -f "$HEP_TEST_STARTED" ]; then exit 1; fi
+if [ "$1" = compose ]; then
+  shift
+  if [ -x "$DOCKER_CONFIG/cli-plugins/docker-compose" ] && [ "\${HEP_TEST_IGNORE_PRIVATE:-}" != 1 ]; then exec "$DOCKER_CONFIG/cli-plugins/docker-compose" "$@"; fi
+  if [ "$1" = up ]; then
+    if [ "\${HEP_TEST_OLD:-}" = wait ]; then echo '  --wait-timeout Timeout only'; else echo '  --wait Wait for services'; fi
+    exit 0
+  fi
+  if [ "\${*: -3}" = 'config --format json' ]; then cat > "$HEP_TEST_INPUT"; [ "\${HEP_TEST_OLD:-}" != config ]; exit; fi
+fi
+`
+  shell(join(bin, 'docker'), docker)
+  const env = { ...process.env, PATH: bin, HOME: root, DOCKER_CONFIG: config, HEP_TEST_LOG: log, HEP_TEST_INPUT: join(root, 'probe.yaml'), HEP_TEST_STARTED: join(root, 'started') }
+  const run = (extra = {}, args = [resources]) => spawnSync('/bin/bash', [script, ...args], { env: { ...env, ...extra }, encoding: 'utf8' })
+  const provide = () => {
+    shell(join(resources, 'docker-compose'), compose)
+    const hash = createHash('sha256').update(readFileSync(join(resources, 'docker-compose'))).digest('hex')
+    writeFileSync(join(resources, 'SHA256SUMS'), `${hash}  docker-compose\n`)
+  }
+  return { root, bin, resources, log, config, target, env, run, provide, shell }
+}
+
+test('健康 Engine 与真正支持当前配置的 Compose 直接复用，普通用户无需提权', t => {
+  const f = fixture(t), result = f.run({ HEP_TEST_UID: '1000' })
+  assert.equal(result.status, 0, result.stderr)
+  const calls = readFileSync(f.log, 'utf8')
+  assert.match(calls, /docker compose up --help/)
+  assert.match(calls, /config --format json/)
+  assert.doesNotMatch(calls, /systemctl|compose-resource|install/)
+  assert.equal(existsSync(f.config), false)
+  const input = readFileSync(f.env.HEP_TEST_INPUT, 'utf8')
+  assert.match(input, /required: false/); assert.match(input, /create_host_path: false/)
 })
 
-test('已有 Engine 不健康时只启动原服务，不覆盖安装或自动清理容器', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-docker-unhealthy-'))
-  const bin = join(root, 'bin'), log = join(root, 'commands'), marker = join(root, 'started')
-  mkdirSync(bin)
-  const shell = (name, body) => writeFileSync(join(bin, name), '#!/bin/sh\n' + body, { mode: 0o755 })
-  shell('id', 'echo 0\n')
-  shell('docker', 'echo "docker $*" >> "$HEP_TEST_LOG"\nif [ "$1" = info ] && [ ! -f "$HEP_TEST_MARKER" ]; then exit 1; fi\n')
-  shell('systemctl', 'echo "systemctl $*" >> "$HEP_TEST_LOG"\nif [ "$1" = start ]; then : > "$HEP_TEST_MARKER"; fi\n')
-  const execute = () => spawnSync('/bin/bash', [new URL('../bootstrap-docker.sh', import.meta.url).pathname, join(root, 'missing')], {
-    env: { ...process.env, PATH: bin, HEP_TEST_LOG: log, HEP_TEST_MARKER: marker }, encoding: 'utf8',
-  })
-  try {
-    const result = execute()
-    assert.equal(result.status, 0, result.stderr)
-    const calls = readFileSync(log, 'utf8')
-    assert.match(calls, /systemctl start docker/)
-    assert.doesNotMatch(calls, /\b(?:enable|restart|daemon-reload|install|prune|rm|down)\b/)
-    rmSync(marker)
-    shell('systemctl', 'exit 1\n')
-    const unavailable = execute()
-    assert.equal(unavailable.status, 2)
-    assert.match(unavailable.stderr, /已有 Docker 命令但 Engine 不健康/)
-  } finally { rmSync(root, { recursive: true, force: true }) }
+test('只读能力探测不以 version 或 --wait-timeout 代替实际 --wait 和 JSON 配置能力', t => {
+  const f = fixture(t)
+  for (const mode of ['wait', 'config']) {
+    const result = f.run({ HEP_TEST_OLD: mode }, ['--check-compose'])
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(existsSync(f.config), false)
+  }
+  assert.equal(f.run({}, ['--check-compose']).status, 0)
+  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /systemctl|compose-resource|version/)
+})
+
+for (const mode of ['wait', 'config']) test(`已有 Compose version 可用但缺少 ${mode} 能力时离线安装私有插件，保留旧插件和 Engine`, t => {
+  const f = fixture(t)
+  mkdirSync(join(f.config, 'cli-plugins'), { recursive: true })
+  f.shell(f.target, `if [ "$1" = version ]; then echo old-compose; exit 0; fi\nexit 1\n`)
+  const old = readFileSync(f.target)
+  f.provide()
+  const result = f.run({ HEP_TEST_OLD: mode, HEP_TEST_UID: '1000' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(readFileSync(f.target), readFileSync(join(f.resources, 'docker-compose')))
+  const backups = readdirSync(join(f.config, 'hep-backups'))
+  assert.equal(backups.length, 1)
+  assert.deepEqual(readFileSync(join(f.config, 'hep-backups', backups[0], 'docker-compose')), old)
+  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /systemctl|dockerd|daemon-reload|prune|\bdown\b/)
+  assert.equal(f.run({ HEP_TEST_OLD: mode }, ['--check-compose']).status, 0)
+})
+
+test('资源缺失、摘要错误或分发能力不足时不发布插件，原文件保持完整', t => {
+  const f = fixture(t)
+  let result = f.run({ HEP_TEST_OLD: 'wait' })
+  assert.equal(result.status, 2); assert.match(result.stderr, /Compose 缺失或不支持/)
+  f.provide()
+  writeFileSync(join(f.resources, 'docker-compose'), 'corrupted')
+  result = f.run({ HEP_TEST_OLD: 'wait' })
+  assert.equal(result.status, 2); assert.match(result.stderr, /摘要不符/)
+  f.provide()
+  result = f.run({ HEP_TEST_OLD: 'wait', HEP_TEST_BAD_RESOURCE: '1' })
+  assert.equal(result.status, 2); assert.match(result.stderr, /随包 Compose 不支持/)
+  assert.equal(existsSync(f.target), false)
+})
+
+test('私有插件未被 Docker CLI 装载时恢复原文件，不启动或修改 Engine', t => {
+  const f = fixture(t)
+  mkdirSync(join(f.config, 'cli-plugins'), { recursive: true })
+  f.shell(f.target, 'echo old-compose\nexit 1\n')
+  const old = readFileSync(f.target)
+  f.provide()
+  const result = f.run({ HEP_TEST_OLD: 'wait', HEP_TEST_IGNORE_PRIVATE: '1' })
+  assert.equal(result.status, 2); assert.match(result.stderr, /已恢复原插件/)
+  assert.deepEqual(readFileSync(f.target), old)
+  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /systemctl|daemon-reload|prune|\bdown\b/)
+})
+
+test('已有 Engine 不健康时只启动原服务，不覆盖安装或自动清理容器', t => {
+  const f = fixture(t), result = f.run({ HEP_TEST_UNHEALTHY: '1' })
+  assert.equal(result.status, 0, result.stderr)
+  const calls = readFileSync(f.log, 'utf8')
+  assert.match(calls, /systemctl start docker/)
+  assert.doesNotMatch(calls, /\b(?:enable|restart|daemon-reload|install|prune|rm|down)\b/)
+  rmSync(f.env.HEP_TEST_STARTED)
+  f.shell(join(f.bin, 'systemctl'), 'exit 1\n')
+  const unavailable = f.run({ HEP_TEST_UNHEALTHY: '1' })
+  assert.equal(unavailable.status, 2)
+  assert.match(unavailable.stderr, /已有 Docker 命令但 Engine 不健康/)
+})
+
+test('缺少 Engine 时非 root 清晰失败，root 缺少资源仍在写系统之前退出', t => {
+  const f = fixture(t)
+  rmSync(join(f.bin, 'docker'))
+  const denied = f.run({ HEP_TEST_UID: '1000' })
+  assert.equal(denied.status, 2); assert.match(denied.stderr, /Engine 离线引导需要 root/)
+  const missing = f.run()
+  assert.equal(missing.status, 2); assert.match(missing.stderr, /Docker 离线资源应包含/)
+  assert.equal(existsSync(f.config), false)
 })

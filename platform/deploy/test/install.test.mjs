@@ -436,11 +436,11 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
   } finally { process.env.PATH = previous }
 })
 
-test('全新主机安装在导入镜像前调用随包Docker引导，后续步骤复用准备结果', () => {
-  const path = bundle('host-bootstrap-bundle'), prefix = join(root, 'host-bootstrap-program')
-  const fakeBin = join(root, 'host-bootstrap-bin'), ready = join(root, 'docker-ready'), id = 'sha256:' + 'a'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2);if(!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image')console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));else console.log('ready');\n`, true)
-  write(join(path, 'program/platform/deploy/bootstrap-docker.sh'), `#!/bin/sh\n[ "$1" = '${path}/host-resources' ] || exit 8\ntouch '${ready}'\n`, true)
+for (const mode of ['fresh', 'old-compose']) test(`${mode} 主机安装在导入镜像前调用随包Docker能力引导，后续步骤复用准备结果`, () => {
+  const path = bundle(mode + '-host-bootstrap-bundle'), prefix = join(root, mode + '-host-bootstrap-program')
+  const fakeBin = join(root, mode + '-host-bootstrap-bin'), ready = join(root, mode + '-docker-ready'), id = 'sha256:' + 'a'.repeat(64)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2);if(${JSON.stringify(mode)}==='fresh'&&!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image')console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));else console.log('ready');\n`, true)
+  write(join(path, 'program/platform/deploy/bootstrap-docker.sh'), `#!/bin/sh\nif [ "$1" = --check-compose ]; then [ -f '${ready}' ]; exit; fi\n[ "$1" = '${path}/host-resources' ] || exit 8\ntouch '${ready}'\n`, true)
   write(join(path, 'host-resources/manifest.json'), '{}')
   manifest(path, { archive: 'image.tar', tag: 'hep:standard', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
   const previous = process.env.PATH

@@ -11,6 +11,7 @@ function fixture(t, profile = 'web') {
   const root = mkdtempSync(join(tmpdir(), 'agent-launcher-')), bin = join(root, 'bin'), log = join(root, 'docker.log'), input = join(root, 'mcp-input')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'runtime')); mkdirSync(join(root, 'state')); mkdirSync(bin)
+  copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(root, 'runtime/bootstrap-docker.sh'))
   copyFileSync(new URL('../agent/runtime/standalone_agent_launcher', import.meta.url), join(root, 'standalone_agent_launcher'))
   writeFileSync(join(root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nAGENT_ARCH=${arch}\nIMAGE_TAG=fixture/runtime\nIMAGE_ID=${imageId}\nIMAGE_FINGERPRINT=${fingerprint}\n`)
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', image: { id: imageId, tag: 'fixture/runtime', fingerprint }, package: { arch } }))
@@ -24,6 +25,7 @@ if [ "$1 $2" = 'image inspect' ]; then
 fi
 if [ "$1" = info ] && [ -n "$LAUNCHER_DOCKER_ERROR" ]; then printf '%s\n' "$LAUNCHER_DOCKER_ERROR" >&2; exit 1; fi
 if [ "\${*: -3}" = 'config --format json' ]; then cat "$LAUNCHER_COMPOSE"; exit 0; fi
+if [ "$1 $2 $3" = 'compose up --help' ]; then echo '  --wait Wait for services'; exit 0; fi
 if [ "$1" = run ]; then
   while [ "$1" != -e ]; do shift; done
   shift; script=$1; shift
@@ -46,10 +48,11 @@ function bootstrapFixture(t, profile, missing) {
   }
   symlinkSync(process.execPath, join(bin, 'node'))
   if (missing === 'docker') rmSync(join(bin, 'docker'))
-  else writeFileSync(join(bin, 'docker'), '#!/bin/bash\nif [ "$1 $2" = "compose version" ] && [ ! -f "$LAUNCHER_COMPOSE_READY" ]; then exit 1; fi\nexec "$LAUNCHER_DOCKER_TEMPLATE" "$@"\n', { mode: 0o755 })
+  else writeFileSync(join(bin, 'docker'), '#!/bin/bash\nif [ "$1 $2" = "compose version" ] && [ ! -f "$LAUNCHER_COMPOSE_READY" ]; then ' + (missing === 'compose' ? 'exit 1' : 'echo old-compose; exit 0') + '; fi\nexec "$LAUNCHER_DOCKER_TEMPLATE" "$@"\n', { mode: 0o755 })
   mkdirSync(join(f.root, 'host-resources'))
   writeFileSync(join(f.root, 'runtime/bootstrap-docker.sh'), `#!/bin/bash
 set -euo pipefail
+if [ "$1" = --check-compose ]; then [ -x "$LAUNCHER_FAKE_BIN/docker" ] && [ -f "$LAUNCHER_COMPOSE_READY" ]; exit; fi
 printf '%s\\n' "$1" > "$LAUNCHER_BOOTSTRAP_TRACE"
 if [ "\${LAUNCHER_BOOTSTRAP_EXIT:-0}" != 0 ]; then echo 'fixture-bootstrap-failed' >&2; exit "$LAUNCHER_BOOTSTRAP_EXIT"; fi
 if [ ! -x "$LAUNCHER_FAKE_BIN/docker" ]; then cp "$LAUNCHER_DOCKER_TEMPLATE" "$LAUNCHER_FAKE_BIN/docker"; fi
@@ -60,7 +63,7 @@ if [ ! -x "$LAUNCHER_FAKE_BIN/docker" ]; then cp "$LAUNCHER_DOCKER_TEMPLATE" "$L
   return { ...f, environment }
 }
 
-for (const profile of ['web', 'sdk']) for (const missing of ['docker', 'compose']) {
+for (const profile of ['web', 'sdk']) for (const missing of ['docker', 'compose', 'old-compose']) {
   test(`${profile} 首次安装缺少 ${missing} 时从随包资源自动准备，再核对镜像并启动`, t => {
     const f = bootstrapFixture(t, profile, missing), result = f.run(['install'], f.environment)
     assert.equal(result.status, 0, result.stderr)
@@ -118,7 +121,7 @@ test('启动、安装和 SDK 强制核验清单、镜像及 Compose，缺失身�
       const changed = f.run([action]); assert.equal(changed.status, 2, changed.stderr); assert.match(changed.stderr, /包清单/)
       writeFileSync(join(f.root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nIMAGE_TAG=fixture/runtime\n`)
       const missing = f.run([action]); assert.equal(missing.status, 2, missing.stderr); assert.match(missing.stderr, /缺少完整/)
-      assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up | run --rm -T init| load )/)
+      assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up -d | run --rm -T init| load )/)
     }
   }
 })
@@ -148,7 +151,7 @@ test('校验失败指明具体字段、服务、期望值与实际值', t => {
   assert.ok(f.run(['start']).stderr.includes(`manifest.json 的 image.id 不符：期望 ${imageId}，实际 wrong`))
   writeFileSync(join(f.root, 'runtime/bundle.env'), 'IMAGE_ID=bad\n')
   assert.match(f.run(['start']).stderr, /IMAGE_ID 期望 sha256:.*实际 bad/)
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up | run --rm -T init| load )/)
+  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up -d | run --rm -T init| load )/)
 })
 
 test('Docker 服务故障与镜像缺失分别保留原始原因，不启动或载入镜像', t => {
@@ -163,7 +166,7 @@ test('Docker 服务故障与镜像缺失分别保留原始原因，不启动或�
   assert.equal(missing.status, 2)
   assert.match(missing.stderr, /查询原因：Error: No such image: fixture\/runtime/)
   assert.match(missing.stderr, /images\/dsh-runtime\.tar 不存在/)
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up | run --rm -T init| load )/)
+  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up -d | run --rm -T init| load )/)
 })
 
 test('启动、重启和配置的 MCP 参数通过 stdin 进入当前配置，Docker 参数不携带凭据', t => {

@@ -167,12 +167,12 @@ if [ "$action" = restart ] && [ "${AGENT_PROFILE:-web}" = sdk ]; then
   echo 'SDK 任务不会自动重放；请显式运行 ./standalone_agent_launcher run --input-file <JSON文件>' >&2; exit 2
 fi
 ensure_docker() {
-  if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then return; fi
   local bootstrap="$ROOT/runtime/bootstrap-docker.sh"
-  [ -f "$bootstrap" ] || { printf '缺少 Docker/Compose 且包内引导程序不存在：%s；请恢复完整 ZIP 安装包中的 runtime/ 与 host-resources/。\n' "$bootstrap" >&2; exit 2; }
+  [ -f "$bootstrap" ] || { printf '包内 Docker/Compose 引导程序不存在：%s；请恢复完整 ZIP 安装包中的 runtime/ 与 host-resources/。\n' "$bootstrap" >&2; exit 2; }
+  if command -v docker >/dev/null && bash "$bootstrap" --check-compose; then return; fi
   echo '正在使用随包资源准备 Docker Engine 和 Compose…'
   bash "$bootstrap" "$ROOT/host-resources"
-  command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || { echo 'Docker/Compose 离线准备后仍不可用，请核对引导程序的输出。' >&2; exit 2; }
+  command -v docker >/dev/null && bash "$bootstrap" --check-compose || { echo 'Docker/Compose 离线准备后仍不可用，请核对引导程序的输出。' >&2; exit 2; }
 }
 case "$action" in
   install|start|restart|configure|prepare-sdk|run|example) ensure_docker ;;

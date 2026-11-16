@@ -25,7 +25,7 @@ test('打包机已有健康Docker、Compose和Buildx时直接复用，不获取�
   const f = fixture(t), calls = []
   await ensureBuildHost(f.root, { command: async (command, args) => { calls.push([command, ...args]); return 'ready' },
     resources: async () => { throw Error('不应下载Docker') } })
-  assert.deepEqual(calls, [['docker', 'info'], ['docker', 'compose', 'version'], ['docker', 'buildx', 'version']])
+  assert.deepEqual(calls, [['docker', 'info'], ['bash', join(f.root, 'platform/deploy/bootstrap-docker.sh'), '--check-compose'], ['docker', 'buildx', 'version']])
   assert.equal(existsSync(f.target), false)
 })
 
@@ -38,7 +38,11 @@ test('全新打包机通过同一静态引导准备Engine/Compose，Buildx验证
       calls.push([command, ...args])
       if (command === 'docker') {
         if (!engine || args[0] === 'buildx' && !existsSync(f.target)) throw Error('尚未准备')
-      } else if (command === 'bash') { assert.match(args[0], /platform\/deploy\/bootstrap-docker\.sh$/); engine = true }
+      } else if (command === 'bash') {
+        assert.match(args[0], /platform\/deploy\/bootstrap-docker\.sh$/)
+        if (args[1] === '--check-compose') { if (!engine) throw Error('Compose能力未准备') }
+        else engine = true
+      }
       else if (command === 'curl') { downloads++; const out = args[args.indexOf('--output') + 1]; mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, f.payload) }
       else throw Error(`未知命令 ${command}`)
       return 'ready'
@@ -52,6 +56,26 @@ test('全新打包机通过同一静态引导准备Engine/Compose，Buildx验证
   await ensureBuildHost(f.root, hooks)
   assert.equal(downloads, 1, '已校验缓存可重新装载插件，无需网络')
   assert.deepEqual(readdirSync(dirname(f.target)), ['docker-buildx'])
+})
+
+test('已有健康Engine但Compose缺必需能力时普通用户自动准备私有插件，不要求重新安装Engine', async t => {
+  const f = fixture(t), calls = []; let composeReady = false, resources = 0
+  t.mock.method(process, 'getuid', () => 1000)
+  await ensureBuildHost(f.root, {
+    resources: async () => { resources++; return {} },
+    command: async (name, args) => {
+      calls.push([name, ...args])
+      if (name === 'bash') {
+        if (args[1] === '--check-compose') { if (!composeReady) throw Error('旧版无必需参数') }
+        else composeReady = true
+      }
+      return 'ready'
+    },
+  })
+  assert.equal(resources, 1)
+  assert.equal(calls.filter(row => row[0] === 'bash' && row[2] !== '--check-compose').length, 1)
+  assert.equal(composeReady, true)
+  assert.equal(existsSync(f.target), false, '已有Buildx复用，不写入其他插件')
 })
 
 test('错误Buildx分发不安装，修正分发后同一入口恢复且不留下半安装插件', async t => {

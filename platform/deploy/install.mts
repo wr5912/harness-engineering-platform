@@ -189,7 +189,7 @@ export function install(options: InstallOptions): InstallReport {
     if (manifest.image && !options.skipImage) {
       console.error('install: 正在导入或复用随包标准 Runtime 镜像')
       let composeAvailable = false
-      try { run('docker', ['compose', 'version']); composeAvailable = true } catch { /* 由随包宿主资源补齐。 */ }
+      try { run('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), '--check-compose']); composeAvailable = true } catch { /* 由随包宿主资源补齐。 */ }
       if ((!dockerAvailable() || !composeAvailable) && existsSync(join(bundleRoot, 'host-resources'))) {
         console.error('install: 正在使用随包资源准备 Docker 与 Compose')
         const bootstrap = spawnSync('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), join(bundleRoot, 'host-resources')], { stdio: 'inherit' })

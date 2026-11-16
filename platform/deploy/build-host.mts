@@ -23,17 +23,19 @@ export async function ensureBuildHost(programRoot: string, hooks: BuildHostHooks
   if (process.platform !== 'linux' || !['arm64', 'x64'].includes(process.arch)) throw new Error('标准 Runtime 打包机须为 Linux AMD64 或 ARM64')
   const arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const command = hooks.command ?? agentCommand
-  const ready = async (args: string[]) => {
-    try { await command('docker', args, { signal: hooks.signal }); return true }
+  const ready = async (args: string[], executable = 'docker') => {
+    try { await command(executable, args, { signal: hooks.signal }); return true }
     catch { hooks.signal?.throwIfAborted(); return false }
   }
-  if (!await ready(['info']) || !await ready(['compose', 'version'])) {
-    if (process.getuid?.() !== 0) throw new Error('打包机缺少可用的 Docker/Compose；首次自动准备需要 root，已有 Docker 的用户无需提权')
+  const bootstrap = join(programRoot, 'platform/deploy/bootstrap-docker.sh')
+  const engineReady = await ready(['info'])
+  if (!engineReady || !await ready([bootstrap, '--check-compose'], 'bash')) {
+    if (!engineReady && process.getuid?.() !== 0) throw new Error('打包机缺少可用的 Docker Engine；首次自动准备需要 root，已有 Docker 的用户无需提权')
     hooks.onProgress?.({ stage: 'resources', message: '正在自动准备打包机的 Docker 与 Compose' })
     const resources = join(programRoot, '.local/docker-resources', arch)
     await (hooks.resources ?? prepareDockerResources)(arch, resources, hooks)
-    await command('bash', [join(programRoot, 'platform/deploy/bootstrap-docker.sh'), resources], { signal: hooks.signal })
-    if (!await ready(['info']) || !await ready(['compose', 'version'])) throw new Error('打包机 Docker/Compose 准备后仍不可用，请检查 Docker 服务日志')
+    await command('bash', [bootstrap, resources], { signal: hooks.signal })
+    if (!await ready(['info']) || !await ready([bootstrap, '--check-compose'], 'bash')) throw new Error('打包机 Docker/Compose 准备后仍不可用，请检查引导程序与 Docker 服务日志')
   }
   if (await ready(['buildx', 'version'])) return
   const target = join(process.env.DOCKER_CONFIG || join(homedir(), '.docker'), 'cli-plugins/docker-buildx')

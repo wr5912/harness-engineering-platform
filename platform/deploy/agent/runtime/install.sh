@@ -26,7 +26,7 @@ case "$(uname -m)" in x86_64|amd64) host_arch=amd64 ;; aarch64|arm64) host_arch=
 [ "$(uname -s)" = Linux ] && [ "$host_arch" = "$AGENT_ARCH" ] || { echo '安装包与目标主机架构不一致' >&2; exit 2; }
 if [ ! -f "$SOURCE/SHA256SUMS" ]; then echo '安装包缺少 SHA256SUMS 校验清单' >&2; exit 2; fi
 (cd "$SOURCE" && sha256sum -c SHA256SUMS --status) || { echo '安装包文件校验失败，请重新获取完整包' >&2; exit 2; }
-if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+if ! command -v docker >/dev/null || ! bash "$SOURCE/runtime/bootstrap-docker.sh" --check-compose; then
   bash "$SOURCE/runtime/bootstrap-docker.sh" "$SOURCE/host-resources"
 fi
 if ! docker info >/dev/null 2>&1; then
