@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, verifyImageInfo } from '../image.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
@@ -34,12 +34,18 @@ export interface PrepareAgentInput extends AgentPackageInput { imageArchive?: st
 export async function prepareAgentResources(input: PrepareAgentInput, hooks: AgentPackageHooks = {}): Promise<{ resourcesDir: string; manifest: AgentResourceManifest }> {
   hooks.signal?.throwIfAborted()
   const target = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
+  let previous: AgentResourceManifest | undefined
   if (existsSync(target)) {
     if (lstatSync(target).isSymbolicLink() || !lstatSync(target).isDirectory()) throw new Error('运行资源目标必须是普通目录')
-    if (readdirSync(target).length) {
-      const current = JSON.parse(readFileSync(join(target, 'resources.json'), 'utf8')) as AgentResourceManifest
-      if (![1, 2].includes(current?.schemaVersion ?? 0) || current?.arch !== input.arch) console.error('提醒：目标运行资源缓存的版本或架构记录不同；按当前资源准备')
+    try {
+      previous = JSON.parse(readFileSync(join(target, 'resources.json'), 'utf8')) as AgentResourceManifest
+      if (!previous || typeof previous !== 'object' || Array.isArray(previous)) {
+        console.error('提醒：运行资源清单不是对象；继续按实际归档或镜像准备')
+        previous = undefined
+      }
     }
+    catch (error) { console.error(`提醒：运行资源清单尚未生成或无法读取；继续按实际归档或镜像准备：${error instanceof Error ? error.message : error}`) }
+    if (previous && (![1, 2].includes(previous.schemaVersion ?? 0) || previous.arch !== input.arch)) console.error('提醒：目标运行资源缓存的版本或架构记录不同；按当前资源准备')
   }
   const snapshot = inspectAgentSnapshot(input)
   const missing = runtimeDependencies(input, snapshot).filter(item => !item.ready)
@@ -54,13 +60,12 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     const imageArchive = 'images/dsh-runtime.tar'
     mkdirSync(join(staging, 'images'), { recursive: true })
     let info
-    if (input.imageArchive) {
-      info = inspectImageArchive(input.imageArchive, expected?.tag)
-      await agentCommand('/bin/cp', ['--', input.imageArchive, join(staging, imageArchive)], { signal: hooks.signal })
+    const existingArchive = input.imageArchive ?? (existsSync(join(target, imageArchive)) ? join(target, imageArchive) : undefined)
+    if (existingArchive) {
+      info = inspectImageArchive(existingArchive, expected?.tag, input.arch)
+      await agentCommand('/bin/cp', ['--', existingArchive, join(staging, imageArchive)], { signal: hooks.signal })
     } else {
       if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) console.error('提醒：准备资源的目标架构与宿主记录不同；继续使用所选镜像')
-      let previous: AgentResourceManifest | undefined
-      try { previous = JSON.parse(readFileSync(join(target, 'resources.json'), 'utf8')) } catch { /* 新资源尚无镜像记录。 */ }
       info = (previous?.image ? findAvailableImage(previous.image) : undefined) ?? (expected ? findAvailableImage(expected) : undefined)
         ?? inspectImage(expected?.tag ?? previous?.image.id ?? previous?.image.tag ?? '')
       const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fixture, write } from './agent-fixture.mjs'
@@ -89,8 +89,8 @@ test('来源指纹变化时按已有资源镜像ID归档，不因新tag触发构
   const f = fixture(t), previous = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"source-edited:new","fingerprint":"sha256:' + '0'.repeat(64) + '"}))\n')
   const bin = join(f.root, 'selected-docker'), trace = join(f.root, 'docker-calls.jsonl'), saved = join(f.root, 'source-image.tar')
-  const { copyFileSync } = await import('node:fs')
   copyFileSync(join(f.resources, previous.image.archive), saved)
+  rmSync(join(f.resources, previous.image.archive))
   const actual = { Id: previous.image.id, Architecture: 'amd64', Os: 'linux', RepoTags: [previous.image.tag], Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': previous.image.fingerprint } } }
   write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(args)+'\\n');if(args[0]==='image'&&args[1]==='inspect'&&args[2]===${JSON.stringify(previous.image.id)})console.log(JSON.stringify([${JSON.stringify(actual)}]));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(saved)},args[args.indexOf('-o')+1]);else process.exit(91);\n`, 0o755)
   const beforePath = process.env.PATH
@@ -103,4 +103,42 @@ test('来源指纹变化时按已有资源镜像ID归档，不因新tag触发构
   const calls = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.ok(calls.some(args => args[0] === 'save' && args.at(-1) === previous.image.id))
   assert.ok(calls.every(args => !args.includes('build') && !args.includes('buildx') && !args.includes('source-edited:new')))
+})
+
+for (const [label, metadata] of [['未生成', undefined], ['JSON 损坏', '{invalid-json'], ['不是对象', 'null']]) {
+  test(`已有实际镜像归档在资源清单${label}时可直接完成首次或中断后准备`, async t => {
+    const f = fixture(t, 'arm64'), target = join(f.root, 'archive-only'), archive = join(target, 'images/dsh-runtime.tar')
+    write(archive, readFileSync(join(f.resources, 'images/dsh-runtime.tar')))
+    if (metadata) write(join(target, 'resources.json'), metadata)
+    const before = readFileSync(archive), bin = join(f.root, 'no-host-docker'), beforePath = process.env.PATH
+    write(join(bin, 'docker'), '#!/bin/sh\nexit 90\n', 0o755)
+    process.env.PATH = bin + ':' + beforePath
+    t.after(() => { process.env.PATH = beforePath })
+    const prepared = await prepareAgentResources({ ...f.input, resourcesDir: target })
+    assert.equal(prepared.manifest.arch, 'arm64')
+    assert.equal(prepared.manifest.image.id, JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8')).image.id)
+    assert.equal(prepared.manifest.image.arch, 'arm64')
+    assert.deepEqual(readFileSync(archive), before)
+    assert.deepEqual(JSON.parse(readFileSync(join(target, 'resources.json'), 'utf8')), prepared.manifest)
+    assert.ok(readdirSync(f.root).every(name => !name.startsWith('.prepare-') && !name.includes('.previous-')))
+  })
+}
+
+test('只有损坏实际归档时报告原始归档错误并保留现场，不伪造资源清单', async t => {
+  const f = fixture(t), target = join(f.root, 'broken-archive'), archive = join(target, 'images/dsh-runtime.tar')
+  write(archive, 'this is not a Docker archive')
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target }), /tar|archive|归档/i)
+  assert.equal(readFileSync(archive, 'utf8'), 'this is not a Docker archive')
+  assert.equal(existsSync(join(target, 'resources.json')), false)
+  assert.ok(readdirSync(f.root).every(name => !name.startsWith('.prepare-') && !name.includes('.previous-')))
+})
+
+test('实际归档首次准备中取消时保留已下载归档且不留下清单或临时目录', async t => {
+  const f = fixture(t), target = join(f.root, 'cancelled-archive'), archive = join(target, 'images/dsh-runtime.tar'), controller = new AbortController()
+  write(archive, readFileSync(join(f.resources, 'images/dsh-runtime.tar')))
+  const before = readFileSync(archive)
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target }, { signal: controller.signal, onProgress: () => controller.abort(new Error('取消首次归档准备')) }), /取消首次归档准备/)
+  assert.deepEqual(readFileSync(archive), before)
+  assert.equal(existsSync(join(target, 'resources.json')), false)
+  assert.ok(readdirSync(f.root).every(name => !name.startsWith('.prepare-') && !name.includes('.previous-')))
 })
