@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, s
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import test from 'node:test'
+import { parseEnv } from 'node:util'
 import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
@@ -63,7 +64,9 @@ test('仅配置模型的独立包生成可初始化的空 MCP 配置，不要求
   assert.equal(json, JSON.stringify(seed, null, 2) + '\n')
   assert.ok(json.includes('本地验收模型'))
   assert.equal(/\\u[0-9a-f]{4}/i.test(json), false)
-  assert.match(readFileSync(join(extracted, 'config/deployment.env'), 'utf8'), /# 通知服务\nBUSINESS_NATS_URL=nats:\/\/notifications\.test:4222/)
+  const environment = readFileSync(join(extracted, 'config/deployment.env'), 'utf8')
+  assert.match(environment, /# 通知服务\n/)
+  assert.equal(parseEnv(environment).BUSINESS_NATS_URL, 'nats://notifications.test:4222')
   const config = validateStandaloneConfig(seed)
   assert.deepEqual(config.modelPatch, modelPatch)
   assert.deepEqual(config.mcp.servers, [])
