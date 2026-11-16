@@ -5,11 +5,11 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 
 const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare', 'lfx-prepare'])
 
-async function execute(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv): Promise<void> {
+async function execute(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, phase = '构建依赖准备'): Promise<void> {
   await new Promise<void>((done, fail) => {
     const child = spawn(command, args, { cwd, env: environment, stdio: ['ignore', 2, 2] })
-    child.once('error', error => fail(new Error(`构建依赖准备无法执行 ${command}：${error.message}`)))
-    child.once('close', (code, signal) => code === 0 ? done() : fail(new Error(`构建依赖准备失败（${code ?? signal}）：${command}`)))
+    child.once('error', error => fail(new Error(`${phase}无法执行 ${command}：${error.message}`)))
+    child.once('close', (code, signal) => code === 0 ? done() : fail(new Error(`${phase}失败（${code ?? signal}）：${command}`)))
   })
 }
 
@@ -65,10 +65,17 @@ export async function prepareBuildEnvironment(command: string, programRoot: stri
   }
   environment.HEP_PNPM = selected
   environment.PATH = `${dirname(selected)}${delimiter}${environment.PATH ?? ''}`
-  if (dependenciesReady(root)) return
-  if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少与当前锁匹配的插件依赖，请在打包机联网准备后重新打包')
-  console.error('hep: 正在按锁准备完整平台插件依赖（pnpm install --frozen-lockfile）')
-  await execute(selected, ['install', '--frozen-lockfile'], join(root, 'platform/plugin'), environment)
-  if (!dependenciesReady(root)) throw new Error('平台插件依赖准备后仍不完整，请核对上方 pnpm 原始输出')
-  console.error('hep: 平台构建依赖已就绪')
+  if (!dependenciesReady(root)) {
+    if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少与当前锁匹配的插件依赖，请在打包机联网准备后重新打包')
+    console.error('hep: 正在按锁准备完整平台插件依赖（pnpm install --frozen-lockfile）')
+    await execute(selected, ['install', '--frozen-lockfile'], join(root, 'platform/plugin'), environment)
+    if (!dependenciesReady(root)) throw new Error('平台插件依赖准备后仍不完整，请核对上方 pnpm 原始输出')
+    console.error('hep: 平台构建依赖已就绪')
+  }
+  // 镜像身份包含生成的 Web 与独立运行制品；计算前由正常构建同步当前源码。
+  // LFX 运行环境准备不读取镜像身份，安装端也不因此编译。
+  if (command !== 'lfx-prepare') {
+    console.error('hep: 正在构建当前源码的 Web 与独立运行制品')
+    await execute(environment.HEP_NODE || process.execPath, [join(root, 'platform/plugin/build.mjs')], join(root, 'platform/plugin'), environment, '运行制品构建')
+  }
 }

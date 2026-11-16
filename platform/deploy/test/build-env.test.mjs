@@ -16,6 +16,14 @@ function fixture(t) {
   write(join(root, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   write(join(plugin, 'package.json'), JSON.stringify({ dependencies: { 'js-yaml': '4.3.2', fflate: '0.8.3' }, devDependencies: { typescript: '5.8.0' } }))
   write(join(plugin, 'pnpm-lock.yaml'), lock)
+  write(join(plugin, 'source.js'), 'export const source = 1;\n')
+  write(join(plugin, 'build.mjs'), `import fs from 'node:fs';import path from 'node:path';
+fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({command:'build',cwd:process.cwd()})+'\\n');
+console.log('normal-build-output');
+if(fs.existsSync(${JSON.stringify(join(directory, 'fail-build'))}))process.exit(37);
+for(const name of ['standalone-bootstrap.js','standalone-plugin.js','standalone-bridge.js','standalone-connection.js','standalone-knowledge.js','model-binding-runtime.js']){fs.mkdirSync('lib',{recursive:true});fs.copyFileSync('source.js',path.join('lib',name))}
+const web=path.resolve('../../runtime/adapters/dsh-web/lib');fs.mkdirSync(web,{recursive:true});fs.writeFileSync(path.join(web,'platform-webserver.mjs'),'export {};\\n');fs.writeFileSync(path.join(web,'build.outputs.json'),JSON.stringify({schemaVersion:1,files:['platform-webserver.mjs']}));
+`)
   write(join(bin, '.keep'), '')
   symlinkSync(process.execPath, join(bin, 'node'))
   const shim = join(root, 'platform/bin/pnpm')
@@ -41,7 +49,7 @@ const target=path.join(process.argv[process.argv.indexOf('--prefix')+1],'node_mo
   write(join(bin, 'npm'), npm, 0o755)
   const env = { ...process.env, HEP_NODE: join(bin, 'node'), HEP_PNPM: shim, HEP_OFFLINE: undefined, PATH: bin + ':' + process.env.PATH }
   const rows = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
-  return { directory, root, plugin, bin, shim, env, rows, lock }
+  return { directory, root, plugin, bin, shim, env, rows, lock, log }
 }
 
 test('全新打包机无真实 pnpm/Node依赖时自动准备，完整锁与全部声明依赖就绪后离线复用', async t => {
@@ -50,13 +58,14 @@ test('全新打包机无真实 pnpm/Node依赖时自动准备，完整锁与全�
   const selected = join(f.root, '.local/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs')
   assert.equal(f.env.HEP_PNPM, selected)
   assert.equal(f.env.PATH.split(':')[0], dirname(selected))
-  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm'])
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build'])
   assert.ok(f.rows()[0].args.includes('pnpm@11.28.5'))
   assert.deepEqual(f.rows()[1].args, ['install', '--frozen-lockfile'])
   for (const name of ['js-yaml', 'fflate', 'typescript']) assert.ok(existsSync(join(f.plugin, 'node_modules', name, 'index.cjs')))
   const before = f.rows()
   await prepareBuildEnvironment('release-plan', f.root, { ...f.env, HEP_PNPM: f.shim, HEP_OFFLINE: '1' })
-  assert.deepEqual(f.rows(), before, '新进程式重入也复用私有缓存和完整依赖，不重新安装')
+  assert.deepEqual(f.rows().slice(0, -1), before, '新进程式重入也复用私有缓存和完整依赖，不重新安装')
+  assert.equal(f.rows().at(-1).command, 'build')
 })
 
 test('只有 js-yaml 和相同锁不足以当作完整依赖，缺失声明包仍通过同一 frozen install 准备', async t => {
@@ -64,7 +73,7 @@ test('只有 js-yaml 和相同锁不足以当作完整依赖，缺失声明包�
   await prepareBuildEnvironment('release-plan', f.root, f.env)
   rmSync(join(f.plugin, 'node_modules/fflate'), { recursive: true })
   await prepareBuildEnvironment('agent-pack', f.root, f.env)
-  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'pnpm'])
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'pnpm', 'build'])
   assert.ok(existsSync(join(f.plugin, 'node_modules/fflate/index.cjs')))
 })
 
@@ -75,7 +84,7 @@ test('依赖安装失败保留非零结果，同一入口重试可恢复且不�
   assert.equal(existsSync(join(f.plugin, 'node_modules/.pnpm/lock.yaml')), false)
   rmSync(join(f.directory, 'fail-install'))
   await prepareBuildEnvironment('release-plan', f.root, f.env)
-  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'pnpm'])
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'pnpm', 'build'])
 })
 
 test('离线缺失构建前置明确失败，不联网；安装及非构建命令不准备依赖', async t => {
@@ -96,16 +105,68 @@ test('真实部署 CLI 的帮助、错误参数和缺必填参数不触发依赖
   }
 })
 
-test('真实 release-plan 在加载依赖图前自动准备，原生安装进度进入 stderr 且 stdout 保持 JSON', t => {
+test('真实 release-plan 先正常构建再读取镜像身份，安装和构建进度进入 stderr 且 stdout 保持 JSON', t => {
   const f = fixture(t), data = join(f.directory, 'data')
   write(join(data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'arm64',
     platform: { assetsDir: 'program:.local/assets', imageArchive: 'program:.local/image.tar' }, agent: { resourcesDir: 'program:.local/agent', mode: 'offline' } } } }))
-  write(join(f.root, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"fixture-arm64","fingerprint":"sha256:' + 'a'.repeat(64) + '"}))\n')
+  write(join(f.root, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nfrom pathlib import Path\nroot=Path(${JSON.stringify(f.root)})\nassert (root/'runtime/adapters/dsh-web/lib/build.outputs.json').is_file()\nassert (root/'platform/plugin/lib/standalone-bootstrap.js').read_bytes() == (root/'platform/plugin/source.js').read_bytes()\nwith open(${JSON.stringify(f.log)},'a') as stream: stream.write(json.dumps({'command':'identity'})+'\\n')\nprint(json.dumps({"tag":"fixture-arm64","fingerprint":"sha256:${'a'.repeat(64)}"}))\n`)
   const result = spawnSync(process.execPath, [cli, 'release-plan', '--program-root', f.root, '--data-root', data, '--environment', 'lab'], { env: f.env, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).arch, 'arm64')
   assert.match(result.stderr, /npm-install-output/)
   assert.match(result.stderr, /pnpm-install-output/)
+  assert.match(result.stderr, /normal-build-output/)
   assert.ok(!result.stdout.includes('install-output'))
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'identity'])
+  write(join(f.plugin, 'source.js'), 'export const source = 2;\n')
+  const repeated = spawnSync(process.execPath, [cli, 'release-plan', '--program-root', f.root, '--data-root', data, '--environment', 'lab'], { env: f.env, encoding: 'utf8' })
+  assert.equal(repeated.status, 0, repeated.stderr)
+  assert.equal(JSON.parse(repeated.stdout).arch, 'arm64')
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'identity', 'build', 'identity'])
+  assert.equal(readFileSync(join(f.plugin, 'lib/standalone-bootstrap.js'), 'utf8'), 'export const source = 2;\n')
+})
+
+test('release-prepare、pack及直接agent入口均正常构建当前源码，不因旧制品存在跳过', async t => {
+  for (const command of ['release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare']) {
+    const f = fixture(t)
+    await prepareBuildEnvironment(command, f.root, f.env)
+    assert.ok(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), command)
+    assert.ok(existsSync(join(f.plugin, 'lib/model-binding-runtime.js')), command)
+    const before = f.rows()
+    await prepareBuildEnvironment(command, f.root, f.env)
+    assert.deepEqual(f.rows().slice(0, -1), before, command)
+    assert.equal(f.rows().at(-1).command, 'build', command)
+  }
+})
+
+test('正常构建失败保留阶段和非零状态，重试沿用已准备依赖', async t => {
+  const f = fixture(t)
+  write(join(f.directory, 'fail-build'), '1')
+  await assert.rejects(prepareBuildEnvironment('release-plan', f.root, f.env), /运行制品构建失败（37）/)
+  assert.equal(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), false)
+  rmSync(join(f.directory, 'fail-build'))
+  await prepareBuildEnvironment('release-plan', f.root, f.env)
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'build'])
+})
+
+test('已有Web清单无效或引用文件缺失时由正常构建恢复生成物', async t => {
+  const f = fixture(t), manifest = join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')
+  await prepareBuildEnvironment('release-plan', f.root, f.env)
+  for (const value of ['{broken', JSON.stringify({ schemaVersion: 9, files: ['platform-webserver.mjs'] }),
+    JSON.stringify({ schemaVersion: 1, files: ['missing-output.mjs'] })]) {
+    write(manifest, value)
+    await prepareBuildEnvironment('release-plan', f.root, f.env)
+    assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')), { schemaVersion: 1, files: ['platform-webserver.mjs'] })
+  }
+  assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'build', 'build', 'build'])
+})
+
+test('LFX依赖准备不计算镜像身份，不会在离线安装路径隐式编译Web', async t => {
+  const f = fixture(t)
+  await prepareBuildEnvironment('lfx-prepare', f.root, f.env)
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm'])
+  assert.equal(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), false)
+  const before = f.rows()
+  await prepareBuildEnvironment('lfx-prepare', f.root, { ...f.env, HEP_OFFLINE: '1' })
+  assert.deepEqual(f.rows(), before)
 })
