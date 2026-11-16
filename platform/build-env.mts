@@ -22,6 +22,19 @@ function compatiblePnpm(candidate: string | undefined, root: string, environment
   return result.status === 0 && Boolean(version && Number(version[1]) >= 9)
 }
 
+/** 只发现已经准备的固定版本缓存；环境加载与非构建入口不下载或安装。 */
+export function preparedPnpm(programRoot: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
+  const root = resolve(programRoot)
+  try {
+    const lock = JSON.parse(readFileSync(join(root, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+    const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
+    if (!match) return undefined
+    const cached = join(root, '.local/toolchain/pnpm', match[1], 'node_modules/pnpm/bin/pnpm.cjs')
+    const probeEnvironment = { ...environment, PATH: `${dirname(process.execPath)}${delimiter}${environment.PATH ?? ''}` }
+    return compatiblePnpm(cached, root, probeEnvironment) ? cached : undefined
+  } catch { return undefined }
+}
+
 function dependenciesReady(root: string): boolean {
   const directory = join(root, 'platform/plugin'), manifest = join(directory, 'package.json')
   try {
