@@ -5,18 +5,23 @@ import { promisify } from 'node:util'
 import { checkBusinessGatewayEntry, type BusinessEntryCheck } from './plugin/src/business-control/entry.ts'
 import { effectiveBusinessAccess } from './plugin/src/business-control/runtime-address.ts'
 import { instanceStateRoot } from './plugin/src/workspace.ts'
+import { redactText } from './plugin/src/redact.ts'
 
 const execute = promisify(execFile)
-/** Docker 恢复的已有容器也要经过当前校验，不能只核对本次创建请求。 */
-export async function reconcileBusinessRuntimeImages(programRoot: string, dataRoot: string): Promise<void> {
-  const stateRoot = instanceStateRoot(dataRoot)
-  if (!existsSync(stateRoot) || !readdirSync(stateRoot).some(name => existsSync(join(stateRoot, name, 'instance.json')))) return
-  const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot, 'runtime/adapters/dsh-container/dsh-dev'), 'runtime-image-audit', '--enforce'], {
-    env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot, HARNESS_PROGRAM_ROOT: programRoot }, timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
-  })
-  const report = JSON.parse(stdout) as { instances: { name: string; status: string; error?: string }[] }
-  for (const instance of report.instances.filter(item => item.status !== 'verified')) {
-    console.error(`实例 ${instance.name} Runtime ${instance.status === 'rejected' ? '已拒绝，容器已停止并禁用自动恢复' : '核验未完成'}：${instance.error}`)
+/** 只读报告已有容器的镜像登记差异，不影响平台启动与容器自启动。 */
+export async function reportBusinessRuntimeImages(programRoot: string, dataRoot: string): Promise<void> {
+  try {
+    const stateRoot = instanceStateRoot(dataRoot)
+    if (!existsSync(stateRoot) || !readdirSync(stateRoot).some(name => existsSync(join(stateRoot, name, 'instance.json')))) return
+    const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot, 'runtime/adapters/dsh-container/dsh-dev'), 'runtime-image-audit'], {
+      env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot, HARNESS_PROGRAM_ROOT: programRoot }, timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
+    })
+    const report = JSON.parse(stdout) as { instances: { name: string; status: string; warning?: string; error?: string }[] }
+    for (const instance of report.instances.filter(item => item.status !== 'available')) {
+      console.error(redactText(`提醒：实例 ${instance.name} Runtime：${instance.warning || instance.error || instance.status}`))
+    }
+  } catch (error) {
+    console.error(redactText(`提醒：Runtime 镜像诊断未完成，平台继续启动：${error instanceof Error ? error.message : error}`))
   }
 }
 

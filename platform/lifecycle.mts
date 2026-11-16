@@ -10,7 +10,7 @@ import { platformEntryUrl, validatePlatformEntryUrl } from './plugin/src/busines
 import { initializeBusinessGateway } from './plugin/src/business-control/configuration.ts'
 import { addressRequiresMigration, automaticAddress, platformAddressArgs, processBirth } from './plugin/src/business-control/runtime-address.ts'
 import { prepareBusinessRuntimeFile } from './plugin/src/business-control/secret-file.ts'
-import { reconcileBusinessRuntimeImages, reportBusinessReadiness } from './business-readiness.mts'
+import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business-readiness.mts'
 import { managerHome } from './manager-home.mts'
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -460,7 +460,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const existing = managedState(dataRoot)
     if (command === 'start' && existing && (existing.url !== address!.url || (existing.publicUrl ?? existing.url) !== address!.publicUrl
       || flags.has('--max-old-space-size') && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
-    if (command === 'start' && existing) await reconcileBusinessRuntimeImages(programRoot, dataRoot)
+    if (command === 'start' && existing) await reportBusinessRuntimeImages(programRoot, dataRoot)
     if (command === 'restart') systemctl(['stop', autostartService])
     const previous = previousState(dataRoot)
     mkdirSync(service, { recursive: true })
@@ -493,13 +493,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       console.log(`平台${phase === 'initializing' ? '等待初始化' : '已启动'}：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}\n日志：${existing.log}`)
       if (phase === 'running') {
-        await reconcileBusinessRuntimeImages(programRoot, dataRoot)
+        await reportBusinessRuntimeImages(programRoot, dataRoot)
         await reportBusinessReadiness(programRoot, dataRoot)
       }
       return 0
     }
     const checked = runStartPreflight(startArgs)
-    await reconcileBusinessRuntimeImages(programRoot, dataRoot)
+    await reportBusinessRuntimeImages(programRoot, dataRoot)
     rmSync(join(service, 'explicit-stop'), { force: true })
     console.log(preflightSummary(checked, dataRoot))
     const accessPath = join(dataRoot, 'config/business-access.json')
