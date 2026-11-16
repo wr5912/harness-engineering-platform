@@ -184,8 +184,12 @@ export function zipExtract(archive: string, directory: string): void {
 }
 
 /** ZIP 外层安装入口复用同一解压代码；目标机只用已有的归档能力。 */
-export function writeZipInstaller(directory: string): void {
+export function writeZipInstaller(directory: string, kind: 'platform' | 'agent'): void {
   const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : `supplied=false
+for argument in "$@"; do [ "$argument" != --prefix ] || supplied=true; done
+if [ "$supplied" = false ]; then set -- --prefix "$PWD/$(basename -- "$archive" .zip)" "$@"; fi
+"$media/standalone_agent_launcher" install "$@"`
   writeFileSync(join(directory, 'install.sh'), `#!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
@@ -205,16 +209,7 @@ elif command -v unzip >/dev/null; then
 else
   echo '请先使用系统已有ZIP解压功能解包，再运行包内安装入口；目标无需新增Node或Python运行时。' >&2; exit 2
 fi
-if [ -f "$media/standalone_agent_launcher" ]; then
-  supplied=false
-  for argument in "$@"; do [ "$argument" != --prefix ] || supplied=true; done
-  if [ "$supplied" = false ]; then set -- --prefix "$PWD/$(basename -- "$archive" .zip)" "$@"; fi
-  "$media/standalone_agent_launcher" install "$@"
-elif [ -f "$media/install.sh" ]; then
-  "$media/install.sh" "$@"
-else
-  echo 'ZIP中缺少平台或独立智能体安装入口' >&2; exit 2
-fi
+${install}
 `, { mode: 0o755 })
   chmodSync(join(directory, 'install.sh'), 0o755)
 }

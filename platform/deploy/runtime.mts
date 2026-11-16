@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { assertNoBundledGlibc, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../manager-home.mts'
+import { bundlePaths } from './bundle-layout.mts'
 
 export interface InstalledRuntime {
   node: string
@@ -36,7 +37,7 @@ function shellQuote(value: string): string {
 }
 
 export function installRuntime(bundle: string, prefix: string, dataRoot: string): InstalledRuntime {
-  const offline = join(bundle, 'offline')
+  const offline = join(bundle, bundlePaths.offline)
   const runtime = join(prefix, 'runtime')
   const bin = join(prefix, 'bin')
   mkdirSync(runtime, { recursive: true })

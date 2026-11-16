@@ -11,6 +11,7 @@ import { resolveBusinessSecretFile } from '../plugin/src/business-control/secret
 import { checkRunningBusinessEntries } from '../business-readiness.mts'
 import { managerHome } from '../manager-home.mts'
 import { assertImageSource } from './image.mts'
+import { bundlePaths } from './bundle-layout.mts'
 
 export interface DeploymentCheck {
   id: string
@@ -52,8 +53,10 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   const checks: DeploymentCheck[] = []
   try {
     const manifest = JSON.parse(readFileSync(join(prefix, '.local/installation.json'), 'utf8')) as Manifest
-    for (const entry of manifest.files.filter(entry => entry.path.startsWith('program/'))) {
-      const path = join(prefix, entry.path.slice(8)), stat = lstatSync(path)
+    const programFiles = manifest.files.filter(entry => entry.path.startsWith(bundlePaths.program + '/'))
+    if (!programFiles.length) throw new Error(`安装清单缺少 ${bundlePaths.program}/ 程序文件`)
+    for (const entry of programFiles) {
+      const path = join(prefix, entry.path.slice(bundlePaths.program.length + 1)), stat = lstatSync(path)
       if (entry.type === 'symlink') {
         if (!stat.isSymbolicLink() || readlinkSync(path) !== entry.target) throw new Error(`程序链接不符：${entry.path}`)
       } else if (!stat.isFile() || sha256File(path) !== entry.sha256 || (entry.mode !== undefined && (stat.mode & 0o777) !== entry.mode)) throw new Error(`程序文件摘要或权限不符：${entry.path}`)

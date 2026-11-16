@@ -8,7 +8,7 @@ import { restoreRepository } from '../repository.mts'
 import { packWorkspace, workspaceTargets } from '../workspace.mts'
 
 test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式不混入 Harness 改动', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-five-repos-'))
+  const root = mkdtempSync(join(tmpdir(), 'hep five repos '))
   const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
   const git = (path, ...args) => run('git', ['-C', path, ...args]).trim()
   const repository = (path, files, remote = 'origin') => {
@@ -35,17 +35,20 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     try { workspace = packWorkspace(join(root, 'harness-engineering-platform'), data, staging) }
     finally { if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous }
     assert.deepEqual(workspace.repositories.map(repo => repo.name), ['control', 'manager-home', 'business'])
-    const targetHome = join(staging, 'workspace/platform-manager-dsh-home')
+    const targetHome = join(staging, 'platform-manager-dsh-home')
     assert.equal(readFileSync(join(targetHome, 'AGENTS.md'), 'utf8'), 'committed')
     assert.equal(readFileSync(join(targetHome, '.credentials.yaml'), 'utf8'), 'fixture-secret')
     assert.ok(existsSync(join(targetHome, 'sessions/saved.json')))
     assert.ok(!existsSync(join(targetHome, 'node_modules')))
-    const target = join(staging, 'workspace/manager-workspace/business-agents'), info = workspace.repositories[2]
-    restoreRepository(target, join(staging, 'repositories/business.bundle'), info.commit, info.origin)
+    const target = join(staging, 'manager-workspace/business-agents'), info = workspace.repositories[2]
+    restoreRepository(target, join(staging, 'install/repositories/business.bundle'), info.commit, info.origin)
     assert.equal(git(target, 'tag', '--list'), 'example-v1')
     assert.equal(git(target, 'status', '--porcelain'), '')
     assert.equal(git(target, 'remote', 'get-url', 'origin'), info.origin)
     assert.equal(workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/opt/hep/manager-workspace/harness-engineering-platform-data').root, '/opt/hep')
+    assert.equal(workspaceTargets({ workspace }, '/opt/hep lab/harness-engineering-platform', '/opt/hep lab/manager-workspace/harness-engineering-platform-data').root, '/opt/hep lab')
+    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/program', '/opt/hep/manager-workspace/harness-engineering-platform-data'), /五仓包的程序目录/)
     assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/other/data'), /五仓包的数据目录/)
+    for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(staging, alias)), false)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

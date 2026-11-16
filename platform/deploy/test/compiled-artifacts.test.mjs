@@ -7,7 +7,7 @@ import test from 'node:test'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-compiled-')), program = join(root, 'program'), data = join(root, 'data'), home = join(root, 'manager-home')
+  const root = mkdtempSync(join(tmpdir(), 'hep-compiled-')), program = join(root, 'harness-engineering-platform'), data = join(root, 'manager-workspace/harness-engineering-platform-data'), home = join(root, 'platform-manager-dsh-home')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
   return { root, program, data, home, write }

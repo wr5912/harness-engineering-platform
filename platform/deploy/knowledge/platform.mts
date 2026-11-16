@@ -5,6 +5,7 @@ import { copyTree, run } from '../fsutil.mts'
 import type { RuntimeEntry } from '../manifest.mts'
 import { inspectKnowledge, type KnowledgeRoot } from './index.mts'
 import { managerHome } from '../../manager-home.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 
 /** 完整平台只收集冻结快照中的管理身份与已声明扩展，不另扫业务 Candidate。 */
 export function managementKnowledgeRoots(dataRoot: string, homeRoot?: string): KnowledgeRoot[] {
@@ -14,12 +15,12 @@ export function managementKnowledgeRoots(dataRoot: string, homeRoot?: string): K
 }
 
 export function collectPlatformKnowledge(staging: string, cacheDir?: string): RuntimeEntry | undefined {
-  const data = join(staging, 'data')
-  const workspaceHome = join(staging, 'workspace/platform-manager-dsh-home')
+  const data = join(staging, bundlePaths.data)
+  const workspaceHome = join(staging, bundlePaths.managerHome)
   const home = existsSync(workspaceHome) ? workspaceHome : managerHome(data)
   const roots = managementKnowledgeRoots(data, home)
   if (!roots.length) return undefined
-  const program = join(staging, 'program')
+  const program = join(staging, bundlePaths.program)
   const localSources = inspectKnowledge({ roots, mode: 'offline' }).references.flatMap(reference => {
     const url = new URL(reference.url)
     if (url.hostname !== 'github.com') return []
@@ -40,7 +41,7 @@ export function collectPlatformKnowledge(staging: string, cacheDir?: string): Ru
   try {
     run(process.execPath, [fileURLToPath(new URL('./cli.mts', import.meta.url)), input, output], { timeout: 0 })
     if (cacheDir && !existsSync(cacheDir)) copyTree(join(data, 'knowledge/offline'), cacheDir)
-    return { path: 'data/knowledge/offline/index.json', version: '1', source: 'management-skills' }
+    return { path: `${bundlePaths.data}/knowledge/offline/index.json`, version: '1', source: 'management-skills' }
   } finally {
     rmSync(input, { force: true }); rmSync(output, { force: true })
   }

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { applyUpdate, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, updateRemote } from '../remote-update.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 
 const gitEnvironmentKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS']
 let gitEnvironment
@@ -340,7 +341,7 @@ test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和�
   execFileSync('git', ['-C', target.prefix, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'builder'])
   for (const repo of update.repositories) { repo.before = repo.commit = execFileSync('git', ['-C', repo.root, 'rev-parse', 'HEAD']).toString().trim(); repo.files = [] }
   const manifest = join(target.prefix, '.local/installation.json')
-  const original = JSON.stringify({ schemaVersion: 1, files: [{ path: `program/${path}`, sha256: hash('packaged-with-other-path'), mode: 0o644 }], package: {}, data: {} })
+  const original = JSON.stringify({ schemaVersion: 1, files: [{ path: `${bundlePaths.program}/${path}`, sha256: hash('packaged-with-other-path'), mode: 0o644 }], package: {}, data: {} })
   writeFileSync(manifest, original)
   writeFileSync(join(adapter, 'source.txt'), 'staged local source')
   git(target.prefix, ['add', 'runtime/adapters/dsh-web/source.txt'])
@@ -421,7 +422,7 @@ test('旧安装清单只按 HEAD 修订；现场源码保留且只在实际覆�
   update.repositories[0].before = update.repositories[0].commit = execFileSync('git', ['-C', target.prefix, 'rev-parse', 'HEAD']).toString().trim()
   update.repositories.forEach(repo => repo.files = [])
   const manifest = join(target.prefix, '.local/installation.json')
-  writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, files: [{ path: 'program/asset', type: 'file', sha256: hash('old'), mode: 0o644 }], package: { commit: before }, data: {} }))
+  writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, files: [{ path: `${bundlePaths.program}/asset`, type: 'file', sha256: hash('old'), mode: 0o644 }], package: { commit: before }, data: {} }))
   writeFileSync(join(target.prefix, 'asset'), 'user staged source'); git(target.prefix, ['add', 'asset'])
   writeFileSync(join(target.prefix, 'asset'), 'committed update')
   assert.equal(applyUpdate(target, update).status, 'updated')
@@ -453,8 +454,8 @@ test('离线准备损坏依赖后，从工具备份验证恢复并重建可执�
   symlinkSync(packagePath, join(modules, 'native'))
   writeFileSync(join(backup, 'receipt.json'), JSON.stringify({ status: 'updated', dependencies: [directory] }))
   writeFileSync(join(backup, 'installation.json'), JSON.stringify({ files: [
-    { path: `program/${directory}/node_modules/native`, type: 'symlink', target: packagePath },
-    { path: `program/${directory}/node_modules/${packagePath}/cli.js`, type: 'file', sha256: hash('original target executable') },
+    { path: `${bundlePaths.program}/${directory}/node_modules/native`, type: 'symlink', target: packagePath },
+    { path: `${bundlePaths.program}/${directory}/node_modules/${packagePath}/cli.js`, type: 'file', sha256: hash('original target executable') },
   ] }))
   const archive = execFileSync('tar', ['-czf', '-', '-C', modules, 'native'])
   update.repositories.forEach(repo => repo.files = [])
@@ -476,8 +477,8 @@ test('依赖仍可解析但内容被改写时，只复用完整分组并通过�
   writeFileSync(join(modules, packagePath, 'cli.js'), 'original executable')
   const archive = execFileSync('tar', ['-czf', '-', '-C', modules, 'native', packagePath])
   writeFileSync(join(target.prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, files: [
-    { path: `program/${directory}/node_modules/${packagePath}/cli.js`, type: 'file', sha256: hash('original executable') },
-    { path: `program/${directory}/node_modules/.pnpm-workspace-state-v1.json`, type: 'file', sha256: hash('original state') },
+    { path: `${bundlePaths.program}/${directory}/node_modules/${packagePath}/cli.js`, type: 'file', sha256: hash('original executable') },
+    { path: `${bundlePaths.program}/${directory}/node_modules/.pnpm-workspace-state-v1.json`, type: 'file', sha256: hash('original state') },
   ], package: {}, data: {} }))
   writeFileSync(join(modules, packagePath, 'cli.js'), 'changed by implicit install')
   writeFileSync(join(modules, '.pnpm-workspace-state-v1.json'), 'changed state')

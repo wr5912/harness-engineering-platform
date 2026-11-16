@@ -14,6 +14,7 @@ import { prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
+import { bundlePaths } from './bundle-layout.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -60,7 +61,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const bundleRoot = resolve(options.bundleRoot)
   const prefix = resolve(options.prefix)
   const dataRoot = resolve(options.dataRoot)
-  const manifest = readManifest(join(bundleRoot, 'manifest.json'))
+  const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   if (workspace && !updating && existsSync(workspace.root) && readdirSync(workspace.root).length) {
     throw new Error(`五仓安装目录已存在且非空：${workspace.root}`)
@@ -69,12 +70,12 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
   if (options.publicUrl) {
     if (new URL(options.publicUrl).hash) throw new Error('--public-url 不能包含片段')
-    validatePlatformEntryUrl(manifest.data ? join(bundleRoot, 'data') : dataRoot, options.publicUrl)
+    validatePlatformEntryUrl(manifest.data ? join(bundleRoot, bundlePaths.data) : dataRoot, options.publicUrl)
   }
   if (manifest.package.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
     throw new Error(`安装包架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；请在对应架构重新打包`)
   }
-  const problems = verifyEntries(bundleRoot, manifest.files, ['manifest.json'])
+  const problems = verifyEntries(bundleRoot, manifest.files, [bundlePaths.manifest])
   if (problems.length) throw new Error(`安装包校验失败：\n${problems.slice(0, 20).join('\n')}`)
   if (manifest.image && (!manifest.image.tag || !manifest.image.id || !manifest.image.fingerprint || manifest.image.arch !== manifest.package.arch)) {
     throw new Error('安装包镜像身份不完整或架构不符；请使用标准 Runtime 镜像重新打包')
@@ -101,8 +102,8 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     sensitive: Boolean(manifest.data?.sensitive || manifest.sensitivePaths?.length),
   }
   if (manifest.data) {
-    const sourceData = join(bundleRoot, 'data')
-    if (!existsSync(sourceData)) throw new Error('安装包声明包含数据根，但缺少 data/ 目录')
+    const sourceData = join(bundleRoot, bundlePaths.data)
+    if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
     assertRealWorkspace(sourceData, options.allowFixtureData)
   }
   return { manifest, report }
@@ -121,12 +122,15 @@ export function install(options: InstallOptions): InstallReport {
   let env: NodeJS.ProcessEnv
   try {
     console.error('install: 正在安装程序、工作区和配置')
-    if (workspace) copyTree(join(bundleRoot, 'workspace'), workspace.root)
-    copyTree(join(bundleRoot, 'program'), prefix)
+    if (workspace) {
+      // 五仓保持介质原有的相对目录；离线材料只参与安装，不重复复制到运行目录。
+      copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install))
+    } else {
+      copyTree(join(bundleRoot, bundlePaths.program), prefix)
+      if (manifest.data) copyTree(join(bundleRoot, bundlePaths.data), dataRoot)
+    }
     let dataCheck: ReturnType<typeof assertRealWorkspace> | undefined
     if (manifest.data) {
-      if (!existsSync(join(bundleRoot, 'data'))) throw new Error('安装包声明包含数据根，但缺少 data/ 目录')
-      copyTree(join(bundleRoot, 'data'), dataRoot)
       initializeDeploymentInstanceState(dataRoot)
       dataCheck = assertRealWorkspace(dataRoot, options.allowFixtureData)
       if (dataCheck.kind === 'fixture') warnings.push('安装的是夹具数据根；工作区配置不完整')
@@ -170,7 +174,7 @@ export function install(options: InstallOptions): InstallReport {
       const output = safeRelative(extension.output)
       if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
       // 现场状态恢复会排除旧缓存；只放回本包已校验的扩展制品。
-      copyTree(join(bundleRoot, 'data', output), join(dataRoot, output))
+      copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
     }
     if (options.host && rewriteDeploymentAddress(dataRoot, options.host, options.port, options.gatewayPort, options.publicUrl)) {
       report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
@@ -190,9 +194,9 @@ export function install(options: InstallOptions): InstallReport {
       console.error('install: 正在导入或复用随包标准 Runtime 镜像')
       let composeAvailable = false
       try { run('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), '--check-compose']); composeAvailable = true } catch { /* 由随包宿主资源补齐。 */ }
-      if ((!dockerAvailable() || !composeAvailable) && existsSync(join(bundleRoot, 'host-resources'))) {
+      if ((!dockerAvailable() || !composeAvailable) && existsSync(join(bundleRoot, bundlePaths.hostResources))) {
         console.error('install: 正在使用随包资源准备 Docker 与 Compose')
-        const bootstrap = spawnSync('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), join(bundleRoot, 'host-resources')], { stdio: 'inherit' })
+        const bootstrap = spawnSync('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), join(bundleRoot, bundlePaths.hostResources)], { stdio: 'inherit' })
         if (bootstrap.status !== 0) throw new Error(`Docker 离线准备失败（退出码 ${bootstrap.status}）；请核对包内 host-resources 和目标系统`)
       }
       if (!dockerAvailable()) {
@@ -216,10 +220,10 @@ export function install(options: InstallOptions): InstallReport {
     try {
       // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
       if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome)
-      if (manifest.source.programOrigin) restoreRepository(prefix, join(bundleRoot, 'repositories/program.bundle'), manifest.package.commit, manifest.source.programOrigin)
-      if (manifest.data?.commit && manifest.source.dataOrigin) restoreRepository(dataRoot, join(bundleRoot, 'repositories/data.bundle'), manifest.data.commit, manifest.source.dataOrigin)
+      if (manifest.source.programOrigin) restoreRepository(prefix, join(bundleRoot, bundlePaths.repositories, 'program.bundle'), manifest.package.commit, manifest.source.programOrigin)
+      if (manifest.data?.commit && manifest.source.dataOrigin) restoreRepository(dataRoot, join(bundleRoot, bundlePaths.repositories, 'data.bundle'), manifest.data.commit, manifest.source.dataOrigin)
       if (workspace) for (const repository of manifest.workspace!.repositories) {
-        restoreRepository(join(workspace.root, repository.path), join(bundleRoot, `repositories/${repository.name}.bundle`), repository.commit, repository.origin)
+        restoreRepository(join(workspace.root, repository.path), join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`), repository.commit, repository.origin)
       }
       alignBusinessRepository(manifest, prefix, dataRoot)
     } finally { process.env.PATH = previousPath }

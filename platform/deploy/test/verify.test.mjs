@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { verifyDeployment, verifyInstalledDeployment } from '../verify.mts'
+import { sha256File } from '../manifest.mts'
+import { bundlePaths } from '../bundle-layout.mts'
 
 test('安装后的在线核验使用目标入口装载随包环境，忽略安装器的宿主 Python', async t => {
   const prefix = mkdtempSync(join(tmpdir(), 'hep-installed-verify-'))
@@ -58,7 +60,8 @@ test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期�
   process.env.HEP_PYTHON = python
   process.env.HARNESS_PYTHON = python
   try {
-    const manifest = { files: [], package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
+    writeFileSync(join(root, 'source.mjs'), 'export const version = 1\n', { mode: 0o644 })
+    const manifest = { files: [{ path: `${bundlePaths.program}/source.mjs`, type: 'file', sha256: sha256File(join(root, 'source.mjs')), mode: 0o644 }], package: { arch: 'arm64', commit: 'fixture' }, image: { tag: 'standard:actual', fingerprint: 'sha256:actual' } }
     const check = async () => {
       writeFileSync(join(root, '.local/installation.json'), JSON.stringify(manifest))
       return (await verifyDeployment({ prefix: root, dataRoot: join(root, 'data') })).checks.find(item => item.id === 'standard-runtime-source')
@@ -74,6 +77,25 @@ test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期�
     if (previousHarness === undefined) delete process.env.HARNESS_PYTHON
     else process.env.HARNESS_PYTHON = previousHarness
   }
+})
+
+test('安装来源按五仓原路径核对程序字节，旧别名或缺失清单不会被空遍历误判通过', async t => {
+  const prefix = mkdtempSync(join(tmpdir(), 'hep canonical verify '))
+  t.after(() => rmSync(prefix, { recursive: true, force: true }))
+  mkdirSync(join(prefix, '.local'))
+  const file = join(prefix, 'asset')
+  writeFileSync(file, 'packaged source')
+  const entry = { path: `${bundlePaths.program}/asset`, type: 'file', sha256: sha256File(file) }
+  const manifest = { package: { commit: 'actual-packaged-source' }, files: [entry] }
+  const check = async () => {
+    writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify(manifest))
+    return (await verifyDeployment({ prefix, dataRoot: join(prefix, 'private-data') })).checks.find(row => row.id === 'program-integrity')
+  }
+  assert.equal((await check()).status, 'ok')
+  writeFileSync(file, 'modified')
+  assert.match((await check()).detail, /摘要或权限不符/)
+  entry.path = 'program/asset'
+  assert.match((await check()).detail, /缺少 harness-engineering-platform/)
 })
 
 test('离线核验检查网关配置与本地密钥，关闭或配置不全不得通过', async t => {

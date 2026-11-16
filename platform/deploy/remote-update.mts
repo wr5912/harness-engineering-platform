@@ -7,6 +7,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { pathToFileURL } from 'node:url'
 import { dataStatePaths, isDataState } from './state.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
+import { bundlePaths } from './bundle-layout.mts'
 
 type Target = { prefix: string; dataRoot: string; dryRun?: boolean; installDeps?: boolean; minimalData?: boolean; start?: boolean; cancelPrepare?: number }
 type File = { path: string; before: string | null; accepted?: (string | null)[]; content: string | null; mode: number }
@@ -176,8 +177,8 @@ export function inspectUpdate(target: Target) {
   if (manifest.schemaVersion !== 1) throw new Error('安装清单无效')
   const artifacts: Record<string, { sha256: string; mode: number }> = {}
   const revalidated: string[] = []
-  for (const entry of manifest.files.filter((entry: any) => entry.path.startsWith('program/') && artifactPath(entry.path.slice(8)))) {
-    const path = entry.path.slice(8), absolute = safe(target.prefix, path)
+  for (const entry of manifest.files.filter((entry: any) => entry.path.startsWith(bundlePaths.program + '/') && artifactPath(entry.path.slice(bundlePaths.program.length + 1)))) {
+    const path = entry.path.slice(bundlePaths.program.length + 1), absolute = safe(target.prefix, path)
     const current = digest(absolute)
     if (current !== entry.sha256) {
       if (current === null) throw new Error(`现有制品与安装清单不符：${path}`)
@@ -217,7 +218,7 @@ export function inspectUpdate(target: Target) {
     if (existsSync(join(target.prefix, directory, 'package.json'))) {
       const pkg = JSON.parse(readFileSync(join(target.prefix, directory, 'package.json'), 'utf8'))
       const complete = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).every(name => existsSync(join(modules, name)))
-      const prefix = `program/${directory}/node_modules/`
+      const prefix = `${bundlePaths.program}/${directory}/node_modules/`
       const damaged = manifest.files.filter((entry: any) => entry.path.startsWith(prefix)).filter((entry: any) => {
         const path = join(modules, entry.path.slice(prefix.length)), stat = lstatSync(path, { throwIfNoEntry: false })
         return !stat || (entry.type === 'symlink' ? !stat.isSymbolicLink() || readlinkSync(path) !== entry.target : !stat.isFile() || digest(path) !== entry.sha256 || entry.mode !== undefined && (stat.mode & 0o777) !== entry.mode)
@@ -234,7 +235,7 @@ export function inspectUpdate(target: Target) {
           const candidate = join(backup, `node_modules-${index}`)
           if (!existsSync(candidate)) continue
           const original = JSON.parse(readFileSync(join(backup, 'installation.json'), 'utf8'))
-          const prefix = `program/${directory}/node_modules/`, entries = original.files.filter((item: any) => item.path.startsWith(prefix))
+          const prefix = `${bundlePaths.program}/${directory}/node_modules/`, entries = original.files.filter((item: any) => item.path.startsWith(prefix))
           if (!entries.length) continue
           const valid = entries.every((entry: any) => {
             const path = join(candidate, entry.path.slice(prefix.length)), stat = lstatSync(path, { throwIfNoEntry: false })
@@ -254,8 +255,8 @@ export function inspectUpdate(target: Target) {
     const tracked = new Map(git(target.prefix, 'ls-tree', '-r', '-z', '--full-tree', 'HEAD').toString().split('\0').filter(Boolean).map(line => {
       const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]]
     }))
-    for (const entry of manifest.files.filter((item: any) => item.type === 'file' && item.path.startsWith('program/'))) {
-      const path = entry.path.slice(8)
+    for (const entry of manifest.files.filter((item: any) => item.type === 'file' && item.path.startsWith(bundlePaths.program + '/'))) {
+      const path = entry.path.slice(bundlePaths.program.length + 1)
       if (artifactPath(path)) continue
       const id = tracked.get(path)
       if (id && digest(safe(target.prefix, path)) !== entry.sha256) {
@@ -348,9 +349,9 @@ export function prepareDependencyDelta(root: string, directory: string, existing
 
 function inventory(root: string, relative: string): any[] {
   const absolute = join(root, relative), stat = lstatSync(absolute)
-  if (stat.isSymbolicLink()) return [{ path: `program/${relative}`, type: 'symlink', target: readlinkSync(absolute), mode: stat.mode & 0o777 }]
+  if (stat.isSymbolicLink()) return [{ path: `${bundlePaths.program}/${relative}`, type: 'symlink', target: readlinkSync(absolute), mode: stat.mode & 0o777 }]
   if (stat.isDirectory()) return readdirSync(absolute).flatMap(name => inventory(root, `${relative}/${name}`))
-  return [{ path: `program/${relative}`, type: 'file', sha256: hash(readFileSync(absolute)), mode: stat.mode & 0o777 }]
+  return [{ path: `${bundlePaths.program}/${relative}`, type: 'file', sha256: hash(readFileSync(absolute)), mode: stat.mode & 0o777 }]
 }
 
 /** 仅更新 Git 差异和变化制品；配置、会话及未涉及的工作树改动保持原位。 */
@@ -403,10 +404,10 @@ export function applyUpdate(target: Target, update: Update) {
     writeFileSync(join(backup, 'files.json'), JSON.stringify(changed.map((x, index) => ({ path: x.path, snapshot: x.before === null ? null : String(index), mode: x.mode }))), { mode: 0o600 })
     report.status = 'applying'; writeFileSync(join(backup, 'receipt.json'), JSON.stringify(report), { mode: 0o600 })
     const manifestFiles = new Map<string, any>(manifest.files.map((file: any) => [file.path, file]))
-    for (const path of state.revalidated) manifestFiles.get(`program/${path}`).sha256 = state.artifacts[path].sha256
+    for (const path of state.revalidated) manifestFiles.get(`${bundlePaths.program}/${path}`).sha256 = state.artifacts[path].sha256
     for (const [path, entry] of Object.entries(state.sources)) {
-      manifestFiles.delete(`program/${path}`)
-      if (entry) manifestFiles.set(`program/${path}`, { path: `program/${path}`, type: 'file', ...entry })
+      manifestFiles.delete(`${bundlePaths.program}/${path}`)
+      if (entry) manifestFiles.set(`${bundlePaths.program}/${path}`, { path: `${bundlePaths.program}/${path}`, type: 'file', ...entry })
     }
     for (const [index, repo] of update.repositories.entries()) {
       if (!repo.bundle) continue
@@ -446,7 +447,7 @@ export function applyUpdate(target: Target, update: Update) {
       if (entry.file.content === null) rmSync(entry.path)
       else { mkdirSync(dirname(entry.path), { recursive: true }); writeFileSync(entry.path, content(entry.file)!); chmodSync(entry.path, entry.file.mode) }
       // 保留既有 inode，避免单文件 bind 挂载仍读取旧制品。
-      const relative = `${entry.repo === 0 ? 'program' : 'data'}/${entry.file.path}`
+      const relative = `${entry.repo === 0 ? bundlePaths.program : bundlePaths.data}/${entry.file.path}`
       manifestFiles.delete(relative)
       if (entry.file.content !== null) manifestFiles.set(relative, { path: relative, type: 'file', sha256: digest(entry.path), mode: entry.file.mode })
     }
@@ -460,7 +461,7 @@ export function applyUpdate(target: Target, update: Update) {
     for (const swap of dependencySwaps) { renameSync(swap.live, swap.saved); renameSync(swap.prepared, swap.live) }
     manifest.files = [...manifestFiles.values()]
     for (const directory of dependencyDirectories) {
-      const prefix = `program/${directory}/node_modules/`
+      const prefix = `${bundlePaths.program}/${directory}/node_modules/`
       manifest.files = manifest.files.filter((file: any) => !file.path.startsWith(prefix)).concat(inventory(target.prefix, `${directory}/node_modules`))
     }
     manifest.package.commit = update.repositories[0].commit; manifest.data.commit = update.repositories[1].commit
@@ -509,6 +510,7 @@ export function applyUpdate(target: Target, update: Update) {
 export function updateRemote(ssh: string | undefined, target: Target, programRoot: string, dataRoot: string) {
   if (ssh !== undefined && !/^(?:[a-zA-Z0-9._-]+@)?[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(ssh)) throw new Error('SSH 目标无效')
   const source = readFileSync(new URL('./remote-update.mts', import.meta.url), 'utf8')
+    .replace("import { bundlePaths } from './bundle-layout.mts'", `const bundlePaths = ${JSON.stringify(bundlePaths)}`)
     .replace("import { dataStatePaths, isDataState } from './state.mts'", `const dataStatePaths = ${JSON.stringify(dataStatePaths)}; const isDataState = ${isDataState.toString()}`)
     .replace("import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'", platformAddressArgs.toString())
   const remote = (expression: string) => {

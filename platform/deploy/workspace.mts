@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { snapshotRepository } from './repository.mts'
 import type { Manifest } from './manifest.mts'
 import { managerHome } from '../manager-home.mts'
+import { bundlePaths } from './bundle-layout.mts'
 
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
 export function copyManagerState(source: string, target: string): void {
@@ -24,16 +25,16 @@ export function packWorkspace(program: string, data: string, staging: string, wo
   const repositories: NonNullable<Manifest['workspace']>['repositories'] = []
   for (const [name, source, path] of [
     ['control', root, '.'],
-    ['manager-home', managerHome(data), 'platform-manager-dsh-home'],
-    ['business', join(dirname(data), 'business-agents'), 'manager-workspace/business-agents'],
+    ['manager-home', managerHome(data), bundlePaths.managerHome],
+    ['business', join(dirname(data), 'business-agents'), bundlePaths.business],
   ] as const) {
-    const target = join(staging, 'workspace', path)
-    const repository = snapshotRepository(source, target, join(staging, `repositories/${name}.bundle`), workingTree)
+    const target = join(staging, path)
+    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') copyManagerState(source, target)
     repositories.push({ name, source, path, ...repository })
   }
-  const managerWorkspace = join(staging, 'workspace/manager-workspace')
+  const managerWorkspace = join(staging, 'manager-workspace')
   mkdirSync(managerWorkspace, { recursive: true })
   const marker = join(dirname(data), '.manager-workspace')
   if (existsSync(marker)) copyTree(marker, join(managerWorkspace, '.manager-workspace'))
@@ -43,10 +44,11 @@ export function packWorkspace(program: string, data: string, staging: string, wo
 export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: string): { root: string; managerHome: string; business: string } | undefined {
   if (!manifest.workspace) return undefined
   const root = dirname(resolve(prefix))
-  if (resolve(dataRoot) !== join(root, 'manager-workspace/harness-engineering-platform-data')) {
+  if (basename(resolve(prefix)) !== bundlePaths.program) throw new Error(`五仓包的程序目录须为 ${bundlePaths.program}`)
+  if (resolve(dataRoot) !== join(root, bundlePaths.data)) {
     throw new Error('五仓包的数据目录须为程序同级的 manager-workspace/harness-engineering-platform-data')
   }
-  return { root, managerHome: join(root, 'platform-manager-dsh-home'), business: join(root, 'manager-workspace/business-agents') }
+  return { root, managerHome: join(root, bundlePaths.managerHome), business: join(root, bundlePaths.business) }
 }
 
 /** 现场配置保留，随包替换的业务仓引用则必须指向本次恢复的提交。 */

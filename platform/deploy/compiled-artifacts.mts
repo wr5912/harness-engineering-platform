@@ -2,19 +2,20 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { run } from './fsutil.mts'
 import type { Manifest } from './manifest.mts'
+import { bundlePaths } from './bundle-layout.mts'
 
 /** 从安装包已冻结的源码和依赖构建；目标机只装载这些制品。 */
 export function compileProgramArtifacts(programRoot: string, dataRoot?: string): NonNullable<Manifest['extensions']> {
   const plugin = join(programRoot, 'platform/plugin'), entry = join(plugin, 'build.mjs')
   if (!existsSync(entry)) throw new Error(`程序快照缺少构建入口：${entry}`)
-  const staging = dirname(programRoot), workspace = join(staging, 'workspace'), dsh = join(staging, 'offline/dsh/apps/cli/lib/bin.js')
+  const staging = dirname(programRoot), dsh = join(staging, bundlePaths.offline, 'dsh/apps/cli/lib/bin.js')
   const environment = { ...process.env, HARNESS_PROGRAM_ROOT: programRoot, HEP_PROGRAM_ROOT: programRoot,
     HARNESS_ASSET_ROOT: dataRoot, HEP_ASSET_ROOT: dataRoot,
-    HARNESS_MANAGER_DSH_HOME: dataRoot ? (existsSync(join(workspace, 'platform-manager-dsh-home'))
-      ? join(workspace, 'platform-manager-dsh-home') : join(dataRoot, '.local/platform-home')) : undefined,
-    HARNESS_BUSINESS_AGENTS_ROOT: existsSync(join(workspace, 'manager-workspace/business-agents'))
-      ? join(workspace, 'manager-workspace/business-agents') : undefined,
-    HARNESS_MANAGER_WORKSPACE_ROOT: existsSync(join(workspace, 'manager-workspace')) ? join(workspace, 'manager-workspace') : dataRoot,
+    HARNESS_MANAGER_DSH_HOME: dataRoot ? (existsSync(join(staging, bundlePaths.managerHome))
+      ? join(staging, bundlePaths.managerHome) : join(dataRoot, '.local/platform-home')) : undefined,
+    HARNESS_BUSINESS_AGENTS_ROOT: existsSync(join(staging, bundlePaths.business))
+      ? join(staging, bundlePaths.business) : undefined,
+    HARNESS_MANAGER_WORKSPACE_ROOT: existsSync(join(staging, 'manager-workspace')) ? join(staging, 'manager-workspace') : dataRoot,
     ...(existsSync(dsh) ? { HARNESS_DSH_ENTRY: dsh, HEP_DSH: dsh } : {}),
   }
   try {

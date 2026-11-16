@@ -1,9 +1,10 @@
 import { homedir } from 'node:os'
 import { isIP } from 'node:net'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
+import { bundlePaths } from './bundle-layout.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 
@@ -70,7 +71,6 @@ function validateOptions(command: string, options: Options): void {
     install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url'],
     verify: ['prefix', 'data-root', 'url'],
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
-    'agent-update': ['prefix', 'data-root', 'remote-data-root', 'ssh', 'manifest'],
     update: ['prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare'],
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
@@ -96,7 +96,6 @@ function validateOptions(command: string, options: Options): void {
     install: ['dry-run', 'skip-image', 'skip-prepare', 'strict-paths', 'allow-fixture-data', 'start', 'update'],
     verify: [],
     relocate: ['dry-run', 'resume'],
-    'agent-update': ['dry-run'],
     update: ['dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only'],
     'mcp-migrate': ['dry-run'],
     'runtime-image-prune': ['dry-run'],
@@ -163,15 +162,6 @@ function usage(): string {
     仅传两仓已提交增量和变化制品；保留现场配置、会话和无关改动，冲突停止，失败回滚。
     不传镜像；默认不安装依赖、不重启，按实际变化显式启用。
 
-  dsh-deploy agent-update [选项]
-    --manifest <JSON>           智能体、Experiment、实例及文件路径/预期远端 SHA256 清单
-    --data-root <目录>          本地数据根，包含实际未提交的待更新资产
-    --prefix <目录>             远端已安装的程序根
-    --remote-data-root <目录>   远端数据根
-    --ssh <user@host>           SSH 目标
-    --dry-run                   仅核对身份、摘要与差异；不写入
-    仅更新指定版本资产，保留私有备份和回执；失败回滚，不重启或宣称运行中已生效。
-
   dsh-deploy agent-preview|agent-pack|agent-prepare [选项]
     --agent-id <智能体>          明确的业务智能体
     --source business:<ID>[@<tag>]  业务仓当前 Harness 或固定 Git tag
@@ -231,15 +221,15 @@ function usage(): string {
     保留原数据、会话和业务实例挂载；跨文件系统使用持久 bind 挂载，不复制全量数据。
 
   dsh-deploy verify [选项]
-    --prefix <目录>              程序安装目录，默认 ~/work/harness-engineering-platform-data
-    --data-root <目录>           数据根，默认 ~/harness-engineering-platform-data
+    --prefix <目录>              程序安装目录，默认当前程序根
+    --data-root <目录>           数据根，默认统一环境中的当前数据根
     --url <地址>                 可选：核对受管进程与登录后的工作区清单
 
   dsh-deploy install [选项]
     --update                     备份原安装后全量更新，保留现场配置、凭据和运行状态
     --bundle-root <目录>         解包后的安装包根目录（install.sh 会传入）
-    --prefix <目录>              程序安装目录，默认 ~/work/harness-engineering-platform-data
-    --data-root <目录>           数据根，默认 ~/harness-engineering-platform-data
+    --prefix <目录>              程序安装目录，默认 ~/hep-lab/harness-engineering-platform
+    --data-root <目录>           数据根，默认程序同级 manager-workspace/harness-engineering-platform-data
     --host <IPv4>                平台与业务网关监听地址；跨主机恢复数据根时指定
     --public-url <URL>           NAT 或反代后的平台公开入口；默认与监听地址相同
     --port <端口>                平台端口，默认 18120
@@ -376,13 +366,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const result = await prepareLfxRuntime({ programRoot: resolve(text(options, 'program-root', REPO)!), arch, python: text(options, 'python'), offline: flag(options, 'offline') })
       console.log(JSON.stringify(result))
       return 0
-    }
-    if (command === 'agent-update') {
-      const prefix = text(options, 'prefix'), dataRoot = text(options, 'remote-data-root'), ssh = text(options, 'ssh'), manifest = text(options, 'manifest')
-      if (!prefix || !dataRoot || !ssh || !manifest) throw new Error('agent-update 需要 --prefix、--remote-data-root、--ssh 和 --manifest')
-      const { prepareAgentUpdate, updateAgentRemote } = await import('./agent-update.mts')
-      const update = prepareAgentUpdate(resolve(text(options, 'data-root', defaultAssetRoot())!), resolve(manifest))
-      return updateAgentRemote(ssh, { prefix, dataRoot, dryRun: flag(options, 'dry-run') }, update)
     }
     if (command === 'relocate') {
       const prefix = text(options, 'prefix'), fromDataRoot = text(options, 'from-data-root'), ssh = text(options, 'ssh')
@@ -535,8 +518,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     if (command === 'verify') {
       const { verifyDeployment } = await import('./verify.mts')
-      const prefix = text(options, 'prefix', join(homedir(), 'work', 'harness-engineering-platform-data')) as string
-      const dataRoot = text(options, 'data-root', join(homedir(), 'harness-engineering-platform-data')) as string
+      const prefix = text(options, 'prefix', REPO) as string
+      const dataRoot = text(options, 'data-root', defaultAssetRoot()) as string
       const report = await verifyDeployment({ prefix, dataRoot, url: text(options, 'url') })
       if (flag(options, 'json')) console.log(JSON.stringify(report, null, 2))
       else for (const check of report.checks) console.log(`${check.status === 'ok' ? 'OK' : 'FAIL'} ${check.id}: ${check.detail}`)
@@ -555,10 +538,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (text(options, 'gateway-port') && !host) throw new Error('--gateway-port 需要同时指定 --host')
       if (text(options, 'public-url') && !host) throw new Error('--public-url 需要同时指定 --host')
       const execute = flag(options, 'update') ? (await import('./bundle-update.mts')).updateBundle : install
+      const prefix = resolve(text(options, 'prefix', join(homedir(), 'hep-lab', bundlePaths.program))!)
       const report = await execute({
         bundleRoot: resolve(bundleRoot),
-        prefix: resolve(text(options, 'prefix', join(homedir(), 'work', 'harness-engineering-platform-data')) as string),
-        dataRoot: resolve(text(options, 'data-root', join(homedir(), 'harness-engineering-platform-data')) as string),
+        prefix,
+        dataRoot: resolve(text(options, 'data-root', join(dirname(prefix), bundlePaths.data))!),
         host,
         port: installPort(text(options, 'port'), 'port', 18120),
         gatewayPort: text(options, 'gateway-port') ? installPort(text(options, 'gateway-port'), 'gateway-port', 0) : undefined,
