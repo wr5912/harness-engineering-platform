@@ -3,11 +3,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { checkBusinessGatewayEntry, type BusinessEntryCheck } from './plugin/src/business-control/entry.ts'
+import { effectiveBusinessAccess } from './plugin/src/business-control/runtime-address.ts'
 
 const execute = promisify(execFile)
 export async function checkRunningBusinessEntries(programRoot: string, dataRoot: string): Promise<(BusinessEntryCheck & { name: string })[]> {
   const access = join(dataRoot, 'config/business-access.json')
-  if (!existsSync(access) || !JSON.parse(readFileSync(access, 'utf8')).gateway?.instances?.length) return []
+  if (!existsSync(access) || !effectiveBusinessAccess(dataRoot, JSON.parse(readFileSync(access, 'utf8'))).gateway?.instances?.length) return []
   const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot, 'runtime/adapters/dsh-container/dsh-dev'), 'ps', '--all'], {
     env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot, HARNESS_PROGRAM_ROOT: programRoot }, timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
   })
@@ -15,7 +16,7 @@ export async function checkRunningBusinessEntries(programRoot: string, dataRoot:
   return Promise.all(observed.instances.filter(instance => instance.state === 'unknown' || instance.business_gateway && instance.state === 'running').map(async instance => {
     if (instance.state === 'unknown') return { name: instance.name, url: '', ready: false, detail: '容器状态读取失败，无法确认业务入口' }
     try { return { name: instance.name, ...await checkBusinessGatewayEntry(dataRoot, instance.agent_id, instance.name) } }
-    catch { return { name: instance.name, url: '', ready: false, detail: '业务入口配置或实例登记无效，请核对当前工作区' } }
+    catch (error) { return { name: instance.name, url: '', ready: false, detail: error instanceof Error ? error.message : '业务入口配置或实例登记无效，请核对当前工作区' } }
   }))
 }
 

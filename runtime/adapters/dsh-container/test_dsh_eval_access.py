@@ -543,6 +543,8 @@ class TestEvaluationModelPolicy:
     @pytest.fixture(autouse=True)
     def setup(self, request):
         self.pytest_request = request
+        # 仅隔离业务凭据，动态装载 dsh-dev 仍使用统一入口选定的 Node。
+        self.runtime_env = {"HEP_NODE": evaluation.NODE_EXECUTABLE}
         temporary = tempfile.TemporaryDirectory()
         self.pytest_request.addfinalizer(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -586,7 +588,7 @@ class TestEvaluationModelPolicy:
 
     def test_dry_run_uses_same_policy_as_real_instance_and_keeps_business_environment(self):
         path = str(self.policy)
-        with mock.patch.dict(os.environ, {"XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True):
+        with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True):
             plan = evaluation.dry_run_payload(self.contract, self.cases, "api", "fast", "explicit", "none",
                                               path, "MiMo-V2.6-Flash")
         assert (plan["required_env_names"]) == (["OPS_MCP_URL", "XIAOMI_TOKEN_PLAN_CN_API_KEY"])
@@ -670,12 +672,12 @@ class TestEvaluationModelPolicy:
         validation = self.patch(mock.patch.object(evaluation, "validate_before_run", return_value={"repository": {"valid": True}}))
         run = self.patch(mock.patch.object(evaluation, "execute_owned_run", return_value=0))
         self.patch(mock.patch.object(evaluation, "emit_result"))
-        with mock.patch.dict(os.environ, {"XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True), \
+        with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True), \
                 redirect_stderr(io.StringIO()):
             assert (evaluation.execute(args)) == (2)
         validation.assert_not_called()
         run.assert_not_called()
-        with mock.patch.dict(os.environ, {"XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key", "OPS_MCP_URL": "http://tools"}, clear=True):
+        with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key", "OPS_MCP_URL": "http://tools"}, clear=True):
             assert (evaluation.execute(args)) == (0)
         validation.assert_called_once()
         run.assert_called_once()

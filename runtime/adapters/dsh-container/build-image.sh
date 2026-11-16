@@ -14,15 +14,16 @@ task_build_network=""
 task_node="$HEP_NODE"
 task_python="$HEP_PYTHON"
 task_pnpm="${HEP_PNPM:-}"
-# 构建期 APT 默认使用阿里云 main/security；TUNA 和 Debian 官方源显式回退；npm/pnpm 走 registry.npmmirror.com。
-task_apt_mirror="http://mirrors.aliyun.com/debian"
+# 默认复用基础镜像的 Debian 源，镜像站只在调用方明确选择时使用。
+task_apt_mirror="http://deb.debian.org/debian"
+task_apt_mirror_selected=""
 task_npm_registry="https://registry.npmmirror.com"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
       printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--apt-mirror http://mirrors.aliyun.com/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian]\n' "$0"
-      printf 'Build locked official DSH source. APT defaults to Aliyun main/security; TUNA and Debian official are explicit fallbacks.\n'
+      printf 'Build locked official DSH source. APT defaults to Debian official; Aliyun and TUNA are optional mirrors.\n'
       printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
       ;;
@@ -61,11 +62,12 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --apt-mirror)
-      if [[ $# -lt 2 || ( "$2" != http://mirrors.aliyun.com/debian && "$2" != http://mirrors.tuna.tsinghua.edu.cn/debian && "$2" != http://deb.debian.org/debian ) || "$task_apt_mirror" != http://mirrors.aliyun.com/debian ]]; then
-        printf 'Only the Aliyun default, TUNA fallback, or Debian official fallback is supported\n' >&2
+      if [[ $# -lt 2 || ( "$2" != http://mirrors.aliyun.com/debian && "$2" != http://mirrors.tuna.tsinghua.edu.cn/debian && "$2" != http://deb.debian.org/debian ) || -n "$task_apt_mirror_selected" ]]; then
+        printf 'Expected one --apt-mirror with a Debian official, Aliyun, or TUNA URL\n' >&2
         exit 2
       fi
       task_apt_mirror="$2"
+      task_apt_mirror_selected=1
       shift 2
       ;;
     *)

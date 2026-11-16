@@ -165,6 +165,8 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'fi',
     'export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/runtime/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
     'export PATH="$HARNESS_PROGRAM_ROOT/runtime/node/bin:$HARNESS_PROGRAM_ROOT/runtime/pnpm/bin:$HARNESS_PROGRAM_ROOT/runtime/git:$HARNESS_PROGRAM_ROOT/runtime/python/bin:$HARNESS_PROGRAM_ROOT/bin:$PATH"',
+    '. "$HARNESS_PROGRAM_ROOT/platform/runtime-env.sh" || return 2',
+    'if [ -n "${BASH_VERSION:-}" ]; then hep_env_proxy "$@" || return 2; else hep_env_proxy --inherit || return 2; fi',
   ]
   writeFileSync(envFile, lines.join('\n') + '\n', { mode: 0o644 })
 
@@ -182,7 +184,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   const dshWrapper = `#!/bin/sh
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 HEP_ROOT=$(CDPATH= cd -- "$BASE/.." && pwd)
-. "$BASE/hep-env.sh"
+. "$BASE/hep-env.sh" --inherit
 exec "$HEP_NODE" "$HEP_DSH" "$@"
 `
   writeFileSync(dshPath, dshWrapper, { mode: 0o755 })

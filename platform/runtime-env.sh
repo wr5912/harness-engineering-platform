@@ -61,10 +61,24 @@ if [ -n "${KEV_UPSTREAM_ROOT:-}" ]; then
   export KEV_UPSTREAM_ROOT
 fi
 
-# Node 的原生 fetch 与 CLI 子进程沿用已配置代理；本机服务直接访问。
-if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
-  if [ -z "${NODE_USE_ENV_PROXY+x}" ]; then NODE_USE_ENV_PROXY=1; fi
-  export NODE_USE_ENV_PROXY
+# 下载代理由 hep-env.sh 一处选择；项目入口只继承选择，不采用宿主残留代理。
+hep_env_apply_proxy() {
+  if [ -n "${HEP_DOWNLOAD_PROXY:-}" ]; then
+    "$HEP_NODE" -e '
+      try {
+        const url = new URL(process.env.HEP_DOWNLOAD_PROXY);
+        if (!["http:", "https:"].includes(url.protocol) || !url.hostname) throw Error();
+      } catch {
+        console.error("hep-env: 代理地址必须是完整的 HTTP/HTTPS 代理 URL，例如 http://127.0.0.1:7897");
+        process.exit(2);
+      }
+    ' || return 2
+  fi
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY NODE_USE_ENV_PROXY
+  if [ -z "${HEP_DOWNLOAD_PROXY:-}" ]; then return 0; fi
+  export http_proxy="$HEP_DOWNLOAD_PROXY" https_proxy="$HEP_DOWNLOAD_PROXY"
+  export HTTP_PROXY="$HEP_DOWNLOAD_PROXY" HTTPS_PROXY="$HEP_DOWNLOAD_PROXY"
+  export all_proxy="$HEP_DOWNLOAD_PROXY" ALL_PROXY="$HEP_DOWNLOAD_PROXY" NODE_USE_ENV_PROXY=1
   NO_PROXY=$("$HEP_NODE" -e '
     const os = require("node:os");
     const net = require("node:net");
@@ -76,4 +90,29 @@ if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
   export NO_PROXY
   no_proxy=$NO_PROXY
   export no_proxy
-fi
+}
+
+hep_env_proxy() {
+  local previous_proxy=${HEP_DOWNLOAD_PROXY:-}
+  case "$#:${1:-}" in
+    0:) HEP_DOWNLOAD_PROXY= ;;
+    1:--inherit) hep_env_apply_proxy; return $? ;;
+    1:--help|1:-h)
+      printf '%s\n' '用法：source tools/hep-env.sh [--proxy <http://代理地址:端口>]' '填写代理地址时启用 HTTP/HTTPS 下载代理；不填写时关闭。' >&2
+      return 0 ;;
+    1:http://*|1:https://*) HEP_DOWNLOAD_PROXY=$1 ;;
+    2:--proxy)
+      if [ -z "$2" ]; then echo 'hep-env: --proxy 需要代理地址' >&2; return 2; fi
+      HEP_DOWNLOAD_PROXY=$2 ;;
+    *) echo 'hep-env: 用法：source tools/hep-env.sh [--proxy <http://代理地址:端口>]' >&2; return 2 ;;
+  esac
+  export HEP_DOWNLOAD_PROXY
+  if ! hep_env_apply_proxy; then HEP_DOWNLOAD_PROXY=$previous_proxy; export HEP_DOWNLOAD_PROXY; return 2; fi
+  if [ -n "$HEP_DOWNLOAD_PROXY" ]; then
+    "$HEP_NODE" -e 'const url = new URL(process.env.HEP_DOWNLOAD_PROXY); console.error(`[hep-env] 下载代理：已开启（${url.protocol}//${url.host}）；HTTP/HTTPS 共用，平台与智能体运行直连`);'
+  else
+    echo '[hep-env] 下载代理：已关闭；平台与智能体运行直连' >&2
+  fi
+}
+
+hep_env_apply_proxy || { return 2 2>/dev/null || exit 2; }

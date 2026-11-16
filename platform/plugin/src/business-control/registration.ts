@@ -10,8 +10,8 @@ import { effectiveBusinessAccess } from './runtime-address.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
 
-export async function businessAccess(assetRoot: string, validate = true): Promise<Record<string, unknown> & { gateway: Record<string, unknown> }> {
-  const access = effectiveBusinessAccess(assetRoot, JSON.parse(await readFile(businessAccessPath(assetRoot), 'utf8'))) as Record<string, unknown>
+export async function businessAccess(assetRoot: string, validate = true, options: { recoverInstances?: boolean } = {}): Promise<Record<string, unknown> & { gateway: Record<string, unknown> }> {
+  const access = effectiveBusinessAccess(assetRoot, JSON.parse(await readFile(businessAccessPath(assetRoot), 'utf8')), options) as Record<string, unknown>
   const gateway = access.gateway
   if (access.schemaVersion !== 1 || typeof access.enabled !== 'boolean' || !gateway || typeof gateway !== 'object'
     || Array.isArray(gateway) || !Array.isArray((gateway as Record<string, unknown>).instances)) {
@@ -55,7 +55,8 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
   const path = businessAccessPath(assetRoot), lock = `${path}.lock`, temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   const handle = await acquireGatewayLock(lock, signal)
   try {
-    const access = await businessAccess(assetRoot, !remove)
+    // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
+    const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
     const instances = access.gateway.instances as Record<string, unknown>[]
     assertMatchingRegistration(instances, input, previousSourceDigest)
     if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')

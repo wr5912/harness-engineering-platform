@@ -29,7 +29,7 @@ export HARNESS_PROGRAM_ROOT HARNESS_ASSET_ROOT HARNESS_MANAGER_DSH_HOME HEP_PROG
 if [ -f "$HEP_ROOT/bin/hep-env.sh" ]; then
   HEP_ENV_FILE="$HEP_ROOT/bin/hep-env.sh"
   export HEP_ENV_FILE
-  . "$HEP_ENV_FILE"
+  . "$HEP_ENV_FILE" --inherit
 fi
 if [ -z "${HEP_NODE:-}" ]; then HEP_NODE="${HARNESS_NODE:-}"; fi
 if [ -n "${HEP_NODE:-}" ] && { [ ! -f "$HEP_NODE" ] || [ ! -x "$HEP_NODE" ]; }; then

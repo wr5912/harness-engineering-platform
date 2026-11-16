@@ -5,9 +5,18 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { launchAddress, managedState, ownsPort, platformNodeOptions, processBirth, processHeapMb, renderAutostartUnit, systemdUserEnvironment } from './lifecycle.mts'
+import { launchAddress, managedState, ownsPort, platformNodeOptions, platformRuntimeEnvironment, processBirth, processHeapMb, renderAutostartUnit, systemdUserEnvironment } from './lifecycle.mts'
 import { handoffService } from './bootstrap/server.ts'
 import { platformGroupUrl } from './plugin/src/business-control/group-link.ts'
+
+test('启用下载代理后，实际平台子进程仍直连并保留业务环境', () => {
+  const names = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY']
+  const source = { ...process.env, ...Object.fromEntries(names.map(name => [name, 'download-only'])), INSPECTION_ASSET_URL: 'http://127.0.0.1:53001/api/v1/assets' }
+  const child = spawnSync(process.execPath, ['-e', `console.log(JSON.stringify({proxy:${JSON.stringify(names)}.filter(key=>process.env[key]),asset:process.env.INSPECTION_ASSET_URL}))`], { env: platformRuntimeEnvironment(source), encoding: 'utf8' })
+  assert.equal(child.status, 0, child.stderr)
+  assert.deepEqual(JSON.parse(child.stdout), { proxy: [], asset: source.INSPECTION_ASSET_URL })
+  assert.equal(source.HEP_DOWNLOAD_PROXY, 'download-only')
+})
 
 test('平台 Node 堆上限默认 8 GiB，支持自定义并保留其他选项，重复启动不累加', () => {
   for (const [original, heapMb] of [['', undefined], ['--stack-trace-limit=42 --max-old-space-size=1024', undefined], ['--stack-trace-limit=42', 6144]]) {

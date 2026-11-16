@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { join, resolve } from 'node:path'
+import { effectiveGatewayInstances, type BusinessGatewayInstance } from './instance.ts'
 
 const key = Symbol.for('harness.platform.entry-address.v1')
 const globals = globalThis as typeof globalThis & { [key]?: Map<string, string> }
@@ -59,7 +60,7 @@ export function addressRequiresMigration(value: unknown, mode: unknown, currentH
   return true
 }
 
-type Access = { gateway?: { publicOrigin?: string; publicOriginMode?: string; port?: number; managementUrl?: string; managementUrlMode?: string }; operations?: Array<{ target: string }> }
+type Access = { gateway?: { publicOrigin?: string; publicOriginMode?: string; port?: number; managementUrl?: string; managementUrlMode?: string; instances?: BusinessGatewayInstance[] }; operations?: Array<{ target: string }> }
 
 export function rebasePlatformOperations(access: Access, previous: string | undefined, entry: string): void {
   if (!previous || previous === entry) return
@@ -74,8 +75,9 @@ export function rebasePlatformOperations(access: Access, previous: string | unde
 }
 
 /** 自动地址在读取时派生，Git 同步旧配置不能改变运行中的公开入口。 */
-export function effectiveBusinessAccess<T extends Access>(assetRoot: string, access: T): T {
+export function effectiveBusinessAccess<T extends Access>(assetRoot: string, access: T, options: { recoverInstances?: boolean } = {}): T {
   const entry = runningPlatformEntry(assetRoot), gateway = access.gateway
+  if (options.recoverInstances !== false && Array.isArray(gateway?.instances)) gateway.instances = effectiveGatewayInstances(assetRoot, gateway.instances)
   if (!entry || !gateway) return access
   const previous = gateway.managementUrl
   if (automaticAddress(gateway.managementUrl, gateway.managementUrlMode)) gateway.managementUrl = entry

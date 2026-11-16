@@ -30,6 +30,7 @@ function bundle(name) {
   write(join(path, 'offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
   write(join(path, 'offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.2.2-rc.2")\n')
   write(join(path, 'program/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
+  write(join(path, 'program/platform/runtime-env.sh'), readFileSync(new URL('../../runtime-env.sh', import.meta.url), 'utf8'))
   writeLauncher(path, 'import os, sys\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
   return path
 }
@@ -222,6 +223,27 @@ test('离线平台安装装载 LFX，整体迁移后仍使用随包解释器与�
   const result = spawnSync('/bin/sh', ['-c', 'HEP_ROOT=$1; . "$1/bin/hep-env.sh"; "$HEP_LFX_PYTHON" -c \'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))\'', 'sh', moved], { encoding: 'utf8', env: { ...process.env, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /42 1.13.1/)
+})
+
+test('安装包环境入口复用下载代理开关，DSH 包装入口保留选择，无参数可关闭', () => {
+  const path = bundle('proxy-env-bundle'), prefix = join(root, 'proxy-env-program')
+  copyTree(join(path, 'program'), prefix)
+  installRuntime(path, prefix, prefix + '-data')
+  const result = spawnSync('bash', ['-c', `set -e
+    entry="$1/bin/hep-env.sh"; set --
+    source "$entry" --proxy http://127.0.0.1:17897
+    "$HEP_NODE" -p 'JSON.stringify([process.env.http_proxy,process.env.HTTPS_PROXY,process.env.ALL_PROXY])'
+    "$HARNESS_PROGRAM_ROOT/bin/dsh" --version
+    source "$entry"
+    "$HEP_NODE" -p 'JSON.stringify([process.env.http_proxy??null,process.env.HTTPS_PROXY??null,process.env.ALL_PROXY??null])'
+  `, 'fixture', prefix], { encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
+  assert.equal(result.status, 0, result.stderr)
+  const lines = result.stdout.trim().split('\n')
+  assert.deepEqual(JSON.parse(lines[0]), Array(3).fill('http://127.0.0.1:17897'))
+  assert.equal(lines[1], '0.2.2-rc.2')
+  assert.deepEqual(JSON.parse(lines[2]), Array(3).fill(null))
+  assert.match(result.stderr, /已开启/)
+  assert.match(result.stderr, /已关闭/)
 })
 
 test('安装 prepare 使用同一环境；失败清理后可以原命令重试', () => {

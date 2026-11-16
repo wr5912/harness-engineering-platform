@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -64,6 +64,42 @@ test('运行中同步含旧 IP 的数据仓后，真实业务网关与实例入�
   assert.equal(result.url, `http://127.0.0.1:${config.gateway.port}/agents/soc/instances/soc-business/`)
   assert.equal(platformGroupUrl(root, 'soc'), 'http://127.0.0.1:18121/hep/mcp/groups/soc/v2')
   assert.equal((await businessAccess(root)).gateway.publicOrigin, `http://127.0.0.1:${config.gateway.port}`)
+})
+
+test('同步配置丢失实例清单时，从本机创建记录恢复真实网关入口且不回写共享配置', async t => {
+  const { root, loaded, config, save, check } = await fixture(t)
+  const file = join(root, '.local/instances/soc-business/instance.json')
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  Object.assign(manifest.business_control, { access_mode: 'anonymous', identity_mode: 'development' })
+  writeFileSync(file, JSON.stringify(manifest))
+  Object.assign(loaded, { version: BUSINESS_TRANSPORT_VERSION, status: 200, type: 'text/html' })
+  config.gateway.instances = []
+  config.enabled = false
+  save()
+  const saved = readFileSync(join(root, 'config/business-access.json'), 'utf8')
+  assert.equal((await check()).ready, true, '无需认证的实例不受认证开关影响')
+  assert.equal((await businessAccess(root)).gateway.instances[0].accessMode, 'anonymous')
+  assert.equal(readFileSync(join(root, 'config/business-access.json'), 'utf8'), saved)
+
+  manifest.business_control.access_mode = 'authenticated'
+  writeFileSync(file, JSON.stringify(manifest))
+  await assert.rejects(check(), /实例未向业务网关开放/, '恢复登记不能把需要登录的实例改为匿名')
+  config.enabled = true; save()
+  assert.equal((await check()).httpStatus, 401)
+
+  config.gateway.instances = [{ agentId: 'soc', instanceId: 'soc-business', sourceDigest: 'different-source' }]
+  save()
+  await assert.rejects(check(), /业务实例来源与网关登记不一致/, '保留显式登记的冲突检查')
+  config.gateway.instances = []; save()
+  manifest.workspace_id = 'workspace-other'
+  writeFileSync(file, JSON.stringify(manifest))
+  assert.deepEqual((await businessAccess(root)).gateway.instances, [], '不接管其他工作区的实例')
+  manifest.workspace_id = 'workspace-fixture'
+  delete manifest.business_control.access_mode
+  writeFileSync(file, JSON.stringify(manifest))
+  assert.deepEqual((await businessAccess(root)).gateway.instances, [], '缺少已保存的模式时不能猜测')
+  rmSync(file)
+  assert.deepEqual((await businessAccess(root)).gateway.instances, [], '删除实例后不能重新登记')
 })
 
 test('新网关与未重载 Runtime 不得通过入口核验；重载后恢复且无需外部 MCP', async t => {

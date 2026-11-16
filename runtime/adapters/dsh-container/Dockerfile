@@ -8,9 +8,8 @@ ARG DSH_CLIENT_COMMIT_HASH
 ARG DSH_LOCK_SHA256
 ARG DSH_CLI_VERSION
 ARG DSH_PACKAGE_MANAGER
-# 构建期 APT 默认使用 TUNA 主源并保留 Debian 官方 security；npm/pnpm 使用 registry.npmmirror.com。
-# 两者仍由 debian-archive-keyring 与包完整性摘要校验；TUNA 不可达时才由调用方显式改回官方主源。
-ARG DSH_APT_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
+# 构建期默认保留 Debian 官方源；镜像站可显式指定，npm/pnpm 使用 registry.npmmirror.com。
+ARG DSH_APT_MIRROR=http://deb.debian.org/debian
 ARG DSH_NPM_REGISTRY=https://registry.npmmirror.com
 ENV COREPACK_HOME=/opt/corepack
 
@@ -55,7 +54,7 @@ COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh
 
 # 评测复用 Playwright、镜像内中文字体；固定流程使用 Python 标准库和时区数据。
-ARG DSH_APT_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
+ARG DSH_APT_MIRROR=http://deb.debian.org/debian
 COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
 RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
     && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \

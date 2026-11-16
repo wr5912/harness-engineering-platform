@@ -44,6 +44,13 @@ export function platformNodeOptions(options = '', heapMb = 8192): string {
   const heap = `--max-old-space-size=${heapMb}`
   return options.trimEnd().endsWith(heap) ? options : `${options} ${heap}`.trim()
 }
+/** 下载阶段的代理不能进入长期运行的平台、MCP 和业务进程。 */
+export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => ![
+    'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY',
+    'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY',
+  ].includes(key)))
+}
 export function processHeapMb(pid: number): number | undefined {
   try {
     const options = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').find(value => value.startsWith('NODE_OPTIONS=')) ?? ''
@@ -504,7 +511,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const logOffset = existsSync(log) ? statSync(log).size : 0
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
-    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...process.env, NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
+    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...platformRuntimeEnvironment(), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
     if (fd !== undefined) closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })

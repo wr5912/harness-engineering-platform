@@ -133,7 +133,7 @@ case "${1:-help}" in
   test-business-access)
     cd "$ROOT/platform/plugin"
     run_pnpm run build
-    run_node --test --test-concurrency=1 test/business-control-core.test.mjs test/business-control-management.test.mjs test/business-gateway.test.mjs test/business-group-v2.test.mjs test/business-mcp-overlay.test.mjs test/business-control-access-state.test.mjs test/gateway-overview-client.test.mjs test/platform-entry.test.mjs test/instances.test.mjs
+    run_node --test --test-concurrency=1 test/business-control-core.test.mjs test/business-control-management.test.mjs test/business-gateway.test.mjs test/business-entry.test.mjs test/business-registration.test.mjs test/business-group-v2.test.mjs test/business-mcp-overlay.test.mjs test/business-control-access-state.test.mjs test/gateway-overview-client.test.mjs test/platform-entry.test.mjs test/instances.test.mjs
     run_node --test ../../runtime/adapters/dsh-container/test_business.mjs
     ;;
   test-fast)

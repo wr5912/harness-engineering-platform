@@ -1,10 +1,35 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { instanceStateRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import type { InstanceBinding } from './contracts.ts'
 
 export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }
 export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: string; basePath: string }
+
+/** 本机实例保存创建时的访问选择；同步部署配置不能撤销这些实例的网关入口。 */
+export function effectiveGatewayInstances(assetRoot: string, configured: BusinessGatewayInstance[]): BusinessGatewayInstance[] {
+  const instances = [...configured], root = instanceStateRoot(assetRoot)
+  let directories
+  try { directories = readdirSync(root, { withFileTypes: true }) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return instances; throw error }
+  for (const directory of directories) {
+    if (!directory.isDirectory() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(directory.name)
+      || instances.some(instance => instance.instanceId === directory.name)) continue
+    try {
+      const manifest = JSON.parse(readFileSync(join(root, directory.name, 'instance.json'), 'utf8'))
+      const control = manifest.business_control
+      // 不猜测历史实例的访问模式，也不接管其他工作区或没有业务入口的实例。
+      if (!['anonymous', 'authenticated'].includes(control?.access_mode)
+        || !['development', 'published'].includes(control?.identity_mode)) continue
+      const registration: BusinessGatewayInstance = { agentId: manifest.agent_id, instanceId: directory.name,
+        sourceId: manifest.source_id, sourceDigest: control.source_digest,
+        accessMode: control.access_mode, identityMode: control.identity_mode }
+      resolveBusinessInstance(assetRoot, registration)
+      instances.push(registration)
+    } catch { /* 不完整的实例仍由实例详情报告，不作为有效网关来源。 */ }
+  }
+  return instances
+}
 
 /** 平台链接与网关代理共用同一份实例来源核对。 */
 export function resolveBusinessInstance(assetRoot: string, selected: BusinessGatewayInstance): RegisteredBusinessInstance {

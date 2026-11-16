@@ -1,6 +1,6 @@
 #!/bin/sh
 # 把基础镜像的 Debian APT 主源切换到指定镜像，并在切换后强制签名核验。
-# 默认优先使用阿里云主源和 security；TUNA、Debian 官方源作为显式回退。
+# 默认保留基础镜像的 Debian 源；镜像站由调用方显式选择。
 set -eu
 
 tuna_main=http://mirrors.tuna.tsinghua.edu.cn/debian
@@ -9,7 +9,7 @@ official_main=http://deb.debian.org/debian
 aliyun_security=http://mirrors.aliyun.com/debian-security
 official_security=http://deb.debian.org/debian-security
 
-task_main_mirror="${1:-$aliyun_main}"
+task_main_mirror="${1:-$official_main}"
 task_security_mirror="$official_security"
 
 case "$task_main_mirror" in
