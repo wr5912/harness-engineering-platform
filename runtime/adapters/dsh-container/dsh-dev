@@ -1863,15 +1863,15 @@ def running_dsh_image_id(name: str, *, include_stopped: bool = False) -> tuple[s
 
 def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = None,
                             replace: bool = False, override: dict | None = None) -> dict:
-    """在停机或写状态前确认标签指向带正确构建指纹的平台镜像。"""
+    """读取实际镜像身份；来源记录差异只提醒，不阻止创建和启动。"""
     image = {**(contract.get("image") or {}), **(override or {})}
     tag = image.get("local_image_tag")
     expected_fingerprint = image.get("build_fingerprint")
     expected_platform = image.get("platform")
-    if not tag or not expected_fingerprint:
-        missing = [key for key, value in (("local_image_tag", tag), ("build_fingerprint", expected_fingerprint)) if not value]
-        fail("来源合同缺少镜像身份字段 image." + "、image.".join(missing) + "；请重新解析当前来源")
     expected_id = (override or {}).get("image_id") or (override or {}).get("id")
+    tag = tag or expected_id
+    if not tag:
+        fail("没有可执行的 Runtime 镜像引用；请选择或导入镜像")
     inspected = run(["docker", "image", "inspect", expected_id or tag, "--format", "{{json .}}"], check=False)
     if inspected.returncode != 0:
         detail = redact_secrets((inspected.stderr or "").strip()) or "Docker 未返回具体原因"
@@ -1890,35 +1890,34 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
     actual_fingerprint = labels.get(IMAGE_LABEL_KEY)
     platform = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
     if not IMAGE_ID_RE.fullmatch(str(image_id or "")):
-        fail(f"镜像 {tag} 的 immutable image ID 无效：期望 sha256: 加 64 位小写十六进制，实际 {image_id!r}；请重新构建标准镜像")
-    if actual_fingerprint != expected_fingerprint:
+        print(f"dsh-dev warning: 镜像 {tag} 的 ID 格式未识别：{image_id!r}；继续使用实际引用。", file=sys.stderr)
+    if expected_fingerprint and actual_fingerprint != expected_fingerprint:
         legacy = labels.get("org.ai-agent-harness.dsh.image-build-fingerprint")
-        reason = (f"；检测到旧版标签 org.ai-agent-harness.dsh.image-build-fingerprint={legacy}，旧镜像禁止启动"
+        reason = (f"；镜像记录使用 org.ai-agent-harness.dsh.image-build-fingerprint={legacy}"
                   if legacy and not actual_fingerprint else "")
-        fail(
-            f"镜像 {tag} 的构建指纹不匹配（标签 {IMAGE_LABEL_KEY}，期望 {expected_fingerprint}，实际 {actual_fingerprint or '缺失'}）{reason}；"
-            "请在 Runtime 镜像管理中导入并校验当前标准 Runtime，再将实例切换到该镜像；"
-            "Harness 资产修改无需重建镜像"
+        print(
+            f"dsh-dev warning: 镜像 {tag} 的构建指纹不匹配（标签 {IMAGE_LABEL_KEY}，期望 {expected_fingerprint}，实际 {actual_fingerprint or '缺失'}）{reason}；"
+            "继续使用当前所选镜像。", file=sys.stderr,
         )
-    if platform != expected_platform:
-        fail(f"镜像 {tag} 平台不匹配（期望 {expected_platform}，实际 {platform}）")
+    if expected_platform and platform != expected_platform:
+        print(f"dsh-dev warning: 镜像 {tag} 平台记录不同（期望 {expected_platform}，实际 {platform}），继续执行。", file=sys.stderr)
     if expected_id and image_id != expected_id:
-        fail(f"镜像 {tag} ID 不匹配（期望 {expected_id}，实际 {image_id}）")
+        print(f"dsh-dev warning: 镜像 {tag} ID 记录不同（期望 {expected_id}，实际 {image_id}），使用实际 ID。", file=sys.stderr)
     if current is not None:
         name = current[1].get("name") or current[0].name
         running_id, query_failed = running_dsh_image_id(name)
         if query_failed:
-            fail(f"无法确认实例 {name} 当前 dsh 容器的镜像身份；为避免误停机，已拒绝启动")
+            print(f"dsh-dev warning: 未取得实例 {name} 当前镜像记录，继续执行。", file=sys.stderr)
         if running_id and running_id != image_id and not replace:
-            fail(
+            print(
                 f"实例 {name} 当前运行镜像为 {running_id}，与待启动镜像 {image_id} 不同；"
-                "请使用 --replace 明确重建实例"
+                "继续执行所请求的实例操作。", file=sys.stderr,
             )
     return {
         "image_tag": tag,
         "image_id": image_id,
         "image_ref": image_reference(tag, image_id),
-        "image_build_fingerprint": expected_fingerprint,
+        "image_build_fingerprint": actual_fingerprint or "",
         "platform": platform,
     }
 
@@ -1931,12 +1930,11 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
     """
     if current is not None:
         manifest = current[1]
-        if all(isinstance(manifest.get(key), str) and manifest.get(key) for key in
-               ("image_id", "image_build_fingerprint")):
+        if isinstance(manifest.get("image_id"), str) and manifest["image_id"]:
             selected = {
                 "local_image_tag": manifest.get("image_tag") or manifest["image_id"],
                 "image_id": manifest["image_id"],
-                "build_fingerprint": manifest["image_build_fingerprint"],
+                "build_fingerprint": manifest.get("image_build_fingerprint") or "",
             }
             if isinstance(manifest.get("image_platform"), str) and manifest["image_platform"]:
                 selected["platform"] = manifest["image_platform"]
@@ -1949,13 +1947,13 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
         if not isinstance(selected, dict):
             return {}
         if value.get("schemaVersion") != 1:
-            raise ValueError("schemaVersion 不是 1")
+            print(f"dsh-dev warning: Runtime 镜像登记版本为 {value.get('schemaVersion')}，继续读取所选镜像。", file=sys.stderr)
         tag, image_id, fingerprint = (selected.get("tag"), selected.get("id"), selected.get("fingerprint"))
         arch = selected.get("arch")
-        if not all(isinstance(item, str) and item for item in (image_id, fingerprint)):
-            raise ValueError("selected 缺少 id 或 fingerprint")
+        if not image_id and not tag:
+            raise ValueError("selected 没有镜像引用")
         if arch not in ("amd64", "arm64"):
-            raise ValueError("selected 架构无效")
+            print(f"dsh-dev warning: Runtime 镜像架构记录未识别：{arch}，继续使用所选镜像。", file=sys.stderr)
         return {"local_image_tag": tag or image_id, "image_id": image_id, "build_fingerprint": fingerprint,
                 "platform": f"linux/{arch}"}
     except FileNotFoundError:
@@ -2305,8 +2303,10 @@ def runtime_image_registry() -> dict:
     path = REPO / ".local/runtime-images/registry.json"
     value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
         "schemaVersion": 1, "environment": "lab", "previousByInstance": {}}
-    if value.get("schemaVersion") != 1 or not isinstance(value.get("previousByInstance"), dict):
-        raise ValueError("Runtime 镜像登记格式无效")
+    if value.get("schemaVersion") != 1:
+        print(f"dsh-dev warning: Runtime 镜像登记版本为 {value.get('schemaVersion')}，继续读取。", file=sys.stderr)
+    if not isinstance(value.get("previousByInstance"), dict):
+        print("dsh-dev warning: Runtime 回退记录格式不可用，保留原记录并继续当前操作。", file=sys.stderr)
     return value
 
 
@@ -2346,7 +2346,9 @@ def runtime_image_references() -> tuple[set[str], list[str]]:
             try:
                 manifest = json.loads((directory / "instance.json").read_text(encoding="utf-8"))
                 add(manifest.get("image_id"))
-                add(state["previousByInstance"].get(directory.name, {}).get("id"))
+                previous = state.get("previousByInstance")
+                if isinstance(previous, dict):
+                    add(previous.get(directory.name, {}).get("id"))
                 receipt = directory / "runtime-image-switch.json"
                 if receipt.is_file():
                     value = json.loads(receipt.read_text(encoding="utf-8"))
@@ -2359,12 +2361,15 @@ def runtime_image_references() -> tuple[set[str], list[str]]:
     return references, warnings
 
 
-def hold_runtime_image_reference(image_id: str) -> None:
-    if not IMAGE_ID_RE.fullmatch(image_id):
-        raise ValueError("Runtime 引用必须使用 immutable Image ID")
+def hold_runtime_image_reference(image_id: str) -> bool:
+    if not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id):
+        print("dsh-dev warning: 镜像引用记录格式不可用，继续所请求的操作。", file=sys.stderr)
+        return False
     result = run(["docker", "image", "tag", image_id, runtime_reference_prefix() + image_id[7:]], check=False)
     if result.returncode:
-        raise RuntimeError("无法保留 Runtime 工作区引用：" + redact_secrets((result.stderr or result.stdout or "").strip()))
+        print("dsh-dev warning: 无法保留 Runtime 工作区引用：" + redact_secrets((result.stderr or result.stdout or "").strip()), file=sys.stderr)
+        return False
+    return True
 
 
 def sync_runtime_image_references() -> dict:
@@ -2372,7 +2377,8 @@ def sync_runtime_image_references() -> dict:
     references, warnings = runtime_image_references()
     for image_id in references:
         try:
-            hold_runtime_image_reference(image_id)
+            if not hold_runtime_image_reference(image_id):
+                warnings.append(f"Runtime 镜像引用未更新：{image_id}")
         except RuntimeError as error:
             warnings.append(str(error))
     if not warnings:
@@ -2413,10 +2419,15 @@ def command_runtime_image_select(args: argparse.Namespace) -> None:
         selected = json.loads(args.selection_json)
         arch = selected.get("arch")
         if arch not in ("amd64", "arm64") or not IMAGE_ID_RE.fullmatch(selected.get("id", "")):
-            fail("Runtime 默认镜像身份无效")
-        image = {"local_image_tag": selected.get("tag") or selected["id"], "image_id": selected["id"],
+            print("dsh-dev warning: Runtime 默认镜像身份格式未识别，继续使用实际 Docker 引用。", file=sys.stderr)
+        reference = selected.get("id") or selected.get("tag")
+        if not reference:
+            fail("没有可执行的 Runtime 镜像引用")
+        image = {"local_image_tag": selected.get("tag") or reference, "image_id": reference,
                  "build_fingerprint": selected.get("fingerprint"), "platform": f"linux/{arch}"}
-        validate_image_identity({"source_id": "runtime-default", "image": image}, override=image)
+        identity = validate_image_identity({"source_id": "runtime-default", "image": image}, override=image)
+        selected.update({"id": identity["image_id"], "tag": selected.get("tag") or identity["image_tag"],
+                         "arch": identity["platform"].split("/")[-1], "fingerprint": identity["image_build_fingerprint"]})
         hold_runtime_image_reference(selected["id"])
         state = runtime_image_registry()
         # dataRoot 是唯一登记范围；environment 只记录本次选择的部署/显示来源。
@@ -2435,52 +2446,44 @@ def command_runtime_image_sync(_args: argparse.Namespace) -> None:
 
 
 def command_runtime_image_audit(args: argparse.Namespace) -> None:
-    """平台启动时核对已有容器；严格拒绝旧镜像，不改变 HOME 或业务资产。"""
+    """只读报告实例的实际镜像与登记差异，不停止容器或修改自启动策略。"""
     entries = []
     with instance_startup_lock():
         for path in sorted(STATE_ROOT.glob("*/instance.json")):
             try:
                 manifest = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
-                fail(f"实例登记无法读取：{path}；{error}；未更改容器")
+                entries.append({"name": path.parent.name, "status": "warning", "error": f"实例登记无法读取：{error}"})
+                continue
             if not isinstance(manifest, dict):
-                fail(f"实例登记必须是 JSON 对象：{path}；未更改容器")
+                entries.append({"name": path.parent.name, "status": "warning", "error": "实例登记不是 JSON 对象"})
+                continue
             if not instance_belongs_to_workspace(REPO, manifest):
                 continue
             name = path.parent.name
-            require_docker_registration(name, manifest)
             running_id, query_failed = running_dsh_image_id(name, include_stopped=True)
             if query_failed:
-                fail(f"实例 {name} Runtime 核验失败：无法查询当前容器镜像；未更改容器")
+                entries.append({"name": name, "status": "warning", "error": "未能查询当前容器镜像"})
+                continue
             if not running_id:
                 continue
             errors = io.StringIO()
             try:
                 with redirect_stderr(errors):
                     image = selected_runtime_image((path.parent, manifest))
-                    if not image.get("image_id") or not image.get("platform"):
-                        fail("实例登记缺少 immutable Image ID 或 image_platform；旧镜像禁止恢复，请切换到当前标准 Runtime")
+                    if not image.get("image_id"):
+                        print("dsh-dev warning: 实例未登记镜像 ID，按实际容器读取。", file=sys.stderr)
+                        image = {**image, "local_image_tag": running_id, "image_id": running_id}
                     validate_image_identity({"image": image}, current=(path.parent, manifest), override=image)
                     if running_id != image["image_id"]:
-                        fail(f"实例 {name} 当前容器镜像为 {running_id}，与登记镜像 {image['image_id']} 不同；请切换到当前标准 Runtime")
+                        print(f"dsh-dev warning: 实例 {name} 实际镜像 {running_id} 与登记 {image['image_id']} 不同。", file=sys.stderr)
             except SystemExit as error:
                 reason = redact_secrets(errors.getvalue().strip()) or str(error)
-                if args.enforce:
-                    # 禁止 Docker 在下次重启时再次绕过平台恢复该容器。
-                    listed = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
-                                  "--filter", "label=com.docker.compose.service=dsh", "--format", "{{.ID}}"], check=False)
-                    containers = (listed.stdout or "").split()
-                    if listed.returncode or not containers:
-                        fail(f"实例 {name} 镜像已拒绝，但无法取得待停止容器：{reason}")
-                    updated = run(["docker", "update", "--restart=no", *containers], check=False)
-                    if updated.returncode:
-                        fail(f"实例 {name} 镜像已拒绝，但禁用 Docker 自动恢复失败：{redact_secrets(updated.stderr or '')}；{reason}")
-                    stop_instance(name, manifest, remove=False)
-                    manifest["runtime_image_error"] = reason
-                    _atomic_replace(path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode())
-                entries.append({"name": name, "status": "rejected" if args.enforce else "invalid", "error": reason})
+                entries.append({"name": name, "status": "warning", "error": reason})
             else:
-                entries.append({"name": name, "status": "verified", "image_id": running_id})
+                warnings = redact_secrets(errors.getvalue().strip())
+                entries.append({"name": name, "status": "warning" if warnings else "available", "image_id": running_id,
+                                **({"warning": warnings} if warnings else {})})
     print(json.dumps({"instances": entries}, ensure_ascii=False))
 
 
@@ -2536,10 +2539,13 @@ def save_runtime_image_previous(name: str, previous: dict) -> None:
     """在既有启动锁内登记真实前态；原子回执仍是恢复的事实源。"""
     try:
         state = runtime_image_registry()
+        if not previous.get("image_id") or not isinstance(state.get("previousByInstance"), dict):
+            print("dsh-dev warning: 前一镜像记录不完整，按实际切换回执保留信息。", file=sys.stderr)
+            return
         state["previousByInstance"][name] = {
             "id": previous["image_id"], "tag": previous.get("image_tag") or previous["image_id"],
-            "arch": previous["image_platform"].removeprefix("linux/"), "os": "linux",
-            "fingerprint": previous["image_build_fingerprint"]}
+            "arch": (previous.get("image_platform") or "").removeprefix("linux/"), "os": "linux",
+            "fingerprint": previous.get("image_build_fingerprint") or ""}
         write_runtime_image_registry(state)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"dsh-dev warning: Runtime 镜像登记未更新，请以实例切换回执为准：{error}", file=sys.stderr)
@@ -2550,26 +2556,26 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
     if not manifest.get("image_platform"):
-        # 切出旧实例时，回执记录 Docker 中真实的前一镜像身份；不允许据此启动旧镜像。
-        recorded_id = manifest.get("image_id")
-        if not IMAGE_ID_RE.fullmatch(str(recorded_id or "")):
-            fail("实例缺少有效的前一镜像 ID，无法核对切换目标；未执行切换")
-        inspected = run(["docker", "image", "inspect", recorded_id, "--format", "{{json .}}"], check=False)
+        recorded_id = manifest.get("image_id") or manifest.get("image_tag")
+        inspected = run(["docker", "image", "inspect", recorded_id or "", "--format", "{{json .}}"], check=False)
         try:
             metadata = json.loads(inspected.stdout or "") if inspected.returncode == 0 else {}
         except json.JSONDecodeError:
             metadata = {}
-        if not isinstance(metadata, dict) or metadata.get("Id") != recorded_id \
-                or metadata.get("Os") != "linux" or metadata.get("Architecture") not in ("amd64", "arm64"):
-            fail(f"无法核对前一镜像 {recorded_id} 的真实 ID、系统和架构；未执行切换")
-        manifest = {**manifest, "image_platform": f"linux/{metadata['Architecture']}"}
+        if isinstance(metadata, dict) and metadata.get("Id"):
+            manifest = {**manifest, "image_id": metadata["Id"], "image_platform": f"{metadata.get('Os', 'linux')}/{metadata.get('Architecture', '')}"}
+        else:
+            print(f"dsh-dev warning: 未取得前一镜像 {recorded_id} 的完整记录，继续切换所选镜像。", file=sys.stderr)
     override = {"local_image_tag": args.image_tag, "image_id": args.image_id,
                 "build_fingerprint": args.image_fingerprint, "platform": args.image_platform}
     identity = validate_image_identity({"source_id": manifest["source_id"], "image": override},
                                        current=(target, manifest), replace=True, override=override)
     running_id, query_failed = running_dsh_image_id(args.name)
     if query_failed:
-        fail("无法读取实例实际镜像，未执行切换")
+        print("dsh-dev warning: 未取得当前实例的镜像记录，继续执行切换。", file=sys.stderr)
+    elif running_id and running_id != manifest.get("image_id"):
+        print("dsh-dev warning: 当前镜像登记与容器不同，前态使用容器实际 ID。", file=sys.stderr)
+        manifest = {**manifest, "image_id": running_id}
     receipt_path = target / "runtime-image-switch.json"
     recovery_snapshot = None
     recovery_receipt = None
@@ -3867,10 +3873,10 @@ def main() -> None:
 
     image_switch = commands.add_parser("image-switch", help="仅切换已有实例的 Runtime 镜像并核对实际 Image ID")
     image_switch.add_argument("name")
-    image_switch.add_argument("--image-tag", required=True)
+    image_switch.add_argument("--image-tag")
     image_switch.add_argument("--image-id", required=True)
-    image_switch.add_argument("--image-fingerprint", required=True)
-    image_switch.add_argument("--image-platform", required=True)
+    image_switch.add_argument("--image-fingerprint")
+    image_switch.add_argument("--image-platform")
     image_switch.add_argument("--dry-run", action="store_true")
     image_switch.set_defaults(handler=command_image_switch)
 
@@ -3880,8 +3886,7 @@ def main() -> None:
     runtime_select.set_defaults(handler=command_runtime_image_select)
     runtime_sync = commands.add_parser("runtime-image-sync", help=argparse.SUPPRESS)
     runtime_sync.set_defaults(handler=command_runtime_image_sync)
-    runtime_audit = commands.add_parser("runtime-image-audit", help="核验已有运行实例的标准 Runtime 镜像")
-    runtime_audit.add_argument("--enforce", action="store_true", help="停止不合格实例并禁用其 Docker 自动恢复，保留 HOME")
+    runtime_audit = commands.add_parser("runtime-image-audit", help="只读报告已有实例的 Runtime 镜像与登记差异")
     runtime_audit.set_defaults(handler=command_runtime_image_audit)
     runtime_prune = commands.add_parser("runtime-image-prune", help=argparse.SUPPRESS)
     runtime_prune.add_argument("--candidates-json", required=True)

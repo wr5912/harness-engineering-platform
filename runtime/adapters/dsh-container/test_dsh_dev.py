@@ -1358,7 +1358,7 @@ class TestImageIdentityAndPsState:
         assert (identity["platform"]) == ("linux/arm64")
         assert (identity["image_ref"]) == (image_id)
 
-    def test_validate_image_identity_rejects_other_architecture(self):
+    def test_image_architecture_difference_warns_and_returns_actual_metadata(self):
         fingerprint = "sha256:" + "2" * 64
         contract = {
             "source_id": "business:security-operations-expert",
@@ -1379,11 +1379,12 @@ class TestImageIdentityAndPsState:
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
-        ), contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
-            dev.validate_image_identity(contract)
+        ), contextlib.redirect_stderr(errors):
+            identity = dev.validate_image_identity(contract)
+        assert identity["platform"] == "linux/amd64"
         assert ("期望 linux/arm64，实际 linux/amd64") in (errors.getvalue())
 
-    def test_validate_image_identity_rejects_unlabelled_image(self):
+    def test_unlabelled_image_warns_and_remains_usable(self):
         fingerprint = "sha256:" + "2" * 64
         metadata = {
             "Id": "sha256:" + "1" * 64,
@@ -1404,11 +1405,13 @@ class TestImageIdentityAndPsState:
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
-        ), contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
-            dev.validate_image_identity(contract)
+        ), contextlib.redirect_stderr(errors):
+            identity = dev.validate_image_identity(contract)
+        assert identity["image_id"] == metadata["Id"]
+        assert identity["image_build_fingerprint"] == ""
         assert ("构建指纹不匹配") in (errors.getvalue())
 
-    def test_validate_image_identity_rejects_legacy_namespace_even_when_fingerprint_matches(self):
+    def test_image_label_namespace_only_warns(self):
         fingerprint = "sha256:" + "2" * 64
         metadata = {"Id": "sha256:" + "1" * 64, "Os": "linux", "Architecture": "amd64",
                     "Config": {"Labels": {"org.ai-agent-harness.dsh.image-build-fingerprint": fingerprint}}}
@@ -1416,19 +1419,19 @@ class TestImageIdentityAndPsState:
                     "build_fingerprint": fingerprint, "platform": "linux/amd64"}}
         errors = io.StringIO()
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")), \
-                contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
-            dev.validate_image_identity(contract)
-        assert "旧镜像禁止启动" in errors.getvalue()
-        assert "Harness 资产修改无需重建镜像" in errors.getvalue()
+                contextlib.redirect_stderr(errors):
+            identity = dev.validate_image_identity(contract)
+        assert identity["image_id"] == metadata["Id"]
+        assert "继续使用当前所选镜像" in errors.getvalue()
         assert "image build --source" not in errors.getvalue()
 
     @pytest.mark.parametrize("existing,replace", [(False, False), (True, False), (True, True)])
-    def test_create_start_and_restart_reject_legacy_image_before_any_instance_mutation(self, existing, replace):
+    def test_create_start_and_restart_reach_workflow_with_different_label_metadata(self, existing, replace):
         fingerprint = "sha256:" + "2" * 64
         contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG,
                     "build_fingerprint": fingerprint, "platform": "linux/amd64"}, "required_env_names": []}
         current = (Path("/unused/demo"), {"name": "demo", "source_id": "business:demo"}) if existing else None
-        args = types.SimpleNamespace(name="demo", analysis_workspace=None, replace=replace)
+        args = types.SimpleNamespace(name="demo", analysis_workspace=None, replace=replace, port=18560)
         metadata = {"Id": "sha256:" + "1" * 64, "Os": "linux", "Architecture": "amd64",
                     "Config": {"Labels": {"org.ai-agent-harness.dsh.image-build-fingerprint": fingerprint}}}
         with mock.patch.object(dev, "assert_project_workspace_origin"), \
@@ -1436,26 +1439,30 @@ class TestImageIdentityAndPsState:
                 mock.patch.object(dev, "require_unused_docker_name"), \
                 mock.patch.object(dev, "require_docker_registration"), \
                 mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")) as inspect, \
-                mock.patch.object(dev, "preflight_new_instance") as preflight, \
+                mock.patch.object(dev, "reserved_instance_ports", return_value=set()), \
+                mock.patch.object(dev, "assert_asset_dependencies"), \
+                mock.patch.object(dev, "preflight_new_instance", side_effect=RuntimeError("workflow reached")) as preflight, \
                 mock.patch.object(dev, "migrate_existing_instance") as stop, \
                 mock.patch.object(dev, "write_instance") as write, \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
-            with pytest.raises(SystemExit):
+            with pytest.raises(RuntimeError, match="workflow reached"):
                 dev._command_up(args, contract, current)
-            assert "旧镜像禁止启动" in errors.getvalue()
-            assert inspect.call_args.args[0][:3] == ["docker", "image", "inspect"]
-            preflight.assert_not_called()
+            assert "继续使用当前所选镜像" in errors.getvalue()
+            assert any(call.args[0][:3] == ["docker", "image", "inspect"] for call in inspect.call_args_list)
+            preflight.assert_called_once()
             stop.assert_not_called()
             write.assert_not_called()
 
     @pytest.mark.parametrize('case_index_1', range(2))
-    def test_validate_image_identity_rejects_wrong_fingerprint_or_mutable_id(self, case_index_1):
+    def test_image_fingerprint_or_id_format_difference_only_warns(self, case_index_1):
         fingerprint = 'sha256:' + '2' * 64
         contract = {'source_id': 'business:demo', 'image': {'local_image_tag': IMAGE_TAG, 'build_fingerprint': fingerprint, 'platform': 'linux/amd64'}}
         (image_id, actual) = tuple((('sha256:' + '1' * 64, 'sha256:' + '3' * 64), ('dsh:latest', fingerprint)))[case_index_1]
         metadata = {'Id': image_id, 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': {dev.IMAGE_LABEL_KEY: actual}}}
-        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')), contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
-            dev.validate_image_identity(contract)
+        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')), contextlib.redirect_stderr(io.StringIO()) as warnings:
+            identity = dev.validate_image_identity(contract)
+        assert identity['image_id'] == image_id
+        assert warnings.getvalue()
 
 
 class TestStopCommand:

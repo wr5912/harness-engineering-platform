@@ -17,7 +17,8 @@ export function workspaceIdentity(assetRoot: string): { id: string; root: string
     return { id: `workspace-${createHash('sha256').update(root).digest('hex').slice(0, 24)}`, root, legacyRoots: [] }
   }
   const value = JSON.parse(readFileSync(descriptor, 'utf8'))
-  if (value.schemaVersion !== 1 || typeof value.id !== 'string' || !/^workspace-[a-zA-Z0-9-]+$/.test(value.id)
+  if (value.schemaVersion !== 1) console.warn(`hep-workspace warning: 工作区记录版本为 ${value.schemaVersion}，继续读取 ${descriptor}`)
+  if (typeof value.id !== 'string' || !/^workspace-[a-zA-Z0-9-]+$/.test(value.id)
     || !Array.isArray(value.legacyRoots ?? []) || (value.legacyRoots ?? []).some((entry: unknown) => typeof entry !== 'string' || !isAbsolute(entry))) {
     throw new Error(`工作区描述无效：${descriptor}`)
   }

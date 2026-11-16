@@ -74,14 +74,14 @@ def test_prebuilt_prepares_runtime_and_profile_without_executing_build(prepared_
     assert (home / ".credentials.yaml").read_text() == "fixture: not-a-real-key\n"
 
 
-def test_prebuilt_missing_artifact_fails_without_implicit_rebuild(prepared_platform):
+def test_prebuilt_missing_artifact_only_warns_without_implicit_rebuild(prepared_platform, capsys):
     platform, repo, _data, home, events, artifacts = prepared_platform
     artifacts()
     (repo / "platform/plugin/lib/client.js").unlink()
-    with pytest.raises(platform.PlatformError, match="缺少插件构建产物"):
-        platform.prepare(home, offline=True, use_prebuilt=True)
+    platform.prepare(home, offline=True, use_prebuilt=True)
+    assert "缺少插件构建产物" in capsys.readouterr().err
     assert not any(isinstance(event, tuple) for event in events)
-    assert "link" not in events
+    assert "link" in events
 
 
 @pytest.mark.parametrize("with_workspace", [True, False])

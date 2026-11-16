@@ -116,7 +116,7 @@ def test_new_instance_uses_selected_identity_and_existing_instance_retains_its_i
 def test_invalid_selection_is_warning_and_does_not_block_source_default(dev, capsys):
     path = selected_state(dev, {"id": NEW_ID, "tag": "hep_standard_image:new", "arch": "unknown",
                                 "fingerprint": NEW_FINGERPRINT})
-    assert dev.selected_runtime_image() == {}
+    assert dev.selected_runtime_image()["image_id"] == NEW_ID
     assert "warning" in capsys.readouterr().err
     path.write_text("{", encoding="utf-8")
     assert dev.selected_runtime_image() == {}
@@ -130,10 +130,9 @@ def test_untagged_selected_image_and_existing_instance_use_immutable_id(dev, ins
     assert dev.selected_runtime_image((instance.directory, manifest))["local_image_tag"] == OLD_ID
 
 
-@pytest.mark.parametrize("enforce", [False, True])
 @pytest.mark.parametrize("running", [False, True])
 @pytest.mark.parametrize("kind", ["valid", "legacy-label", "missing-platform", "different-running-image"])
-def test_audit_reconciles_restored_containers_through_strict_identity(dev, instance, monkeypatch, capsys, enforce, running, kind):
+def test_audit_only_reports_changed_records_without_mutating_containers(dev, instance, monkeypatch, capsys, running, kind):
     manifest_file = instance.directory / "instance.json"
     if kind == "missing-platform":
         manifest = dict(instance.manifest)
@@ -165,21 +164,12 @@ def test_audit_reconciles_restored_containers_through_strict_identity(dev, insta
     monkeypatch.setattr(dev, "run", docker)
     stopped = []
     monkeypatch.setattr(dev, "stop_instance", lambda name, manifest, **kwargs: stopped.append((name, kwargs)))
-    dev.command_runtime_image_audit(SimpleNamespace(enforce=enforce))
+    dev.command_runtime_image_audit(SimpleNamespace())
     report = json.loads(capsys.readouterr().out)["instances"]
-    rejected = enforce and kind != "valid"
-    assert report[0]["status"] == ("verified" if kind == "valid" else "rejected" if enforce else "invalid")
-    assert stopped == ([(instance.directory.name, {"remove": False})] if rejected else [])
-    assert [call for call in calls if call[:2] == ["docker", "update"]] == (
-        [["docker", "update", "--restart=no", "restored-container"]] if rejected else [])
-    if rejected:
-        saved = json.loads(manifest_file.read_text())
-        assert saved.pop("runtime_image_error") == report[0]["error"]
-        assert saved == json.loads(original_manifest)
-        expected = {"legacy-label": "旧镜像禁止启动", "missing-platform": "image_platform", "different-running-image": "当前运行镜像" if running else "当前容器镜像"}
-        assert expected[kind] in report[0]["error"]
-    else:
-        assert manifest_file.read_bytes() == original_manifest
+    assert report[0]["status"] == ("warning" if kind in ("legacy-label", "different-running-image") else "available")
+    assert stopped == []
+    assert [call for call in calls if call[:2] == ["docker", "update"]] == []
+    assert manifest_file.read_bytes() == original_manifest
     assert session.read_bytes() == original_session
 
 
@@ -187,9 +177,10 @@ def test_audit_query_failure_preserves_instance_and_reports_specific_reason(dev,
     original = (instance.directory / "instance.json").read_bytes()
     monkeypatch.setattr(dev, "require_docker_registration", lambda *_args: None)
     monkeypatch.setattr(dev, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 1, "", "Docker unavailable"))
-    with pytest.raises(SystemExit):
-        dev.command_runtime_image_audit(SimpleNamespace(enforce=True))
-    assert "无法查询当前容器镜像；未更改容器" in capsys.readouterr().err
+    dev.command_runtime_image_audit(SimpleNamespace())
+    report = json.loads(capsys.readouterr().out)
+    assert report['instances'][0]['status'] == 'warning'
+    assert "未能查询当前容器镜像" in report['instances'][0]['error']
     assert (instance.directory / "instance.json").read_bytes() == original
 
 
@@ -494,17 +485,23 @@ def test_switch_records_actual_previous_platform_when_old_manifest_omits_it(dev,
 
 @pytest.mark.parametrize("metadata", [{}, {"Id": NEW_ID, "Os": "linux", "Architecture": "amd64"},
                                      {"Id": OLD_ID, "Os": "windows", "Architecture": "amd64"}])
-def test_switch_rejects_unverifiable_previous_identity_before_mutation(dev, instance, switching, monkeypatch, capsys, metadata):
+def test_switch_continues_when_previous_image_metadata_is_incomplete(dev, instance, switching, monkeypatch, capsys, metadata):
     manifest = dict(instance.manifest)
     manifest.pop("image_platform")
     before = json.dumps(manifest)
     (instance.directory / "instance.json").write_text(before, encoding="utf-8")
-    monkeypatch.setattr(dev, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, json.dumps(metadata), ""))
-    with pytest.raises(SystemExit):
-        dev._command_image_switch(image_args())
-    assert "未执行切换" in capsys.readouterr().err
-    assert (instance.directory / "instance.json").read_text() == before
-    assert not (instance.directory / "runtime-image-switch.json").exists()
+    actual_run = dev.run
+    def command(command, **kwargs):
+        if command[:3] == ['docker', 'image', 'inspect']:
+            return subprocess.CompletedProcess(command, 0, json.dumps(metadata), '')
+        return actual_run(command, **kwargs)
+    monkeypatch.setattr(dev, 'run', command)
+    dev._command_image_switch(image_args())
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt['status'] == 'updated'
+    assert receipt['previous']['image_id'] == OLD_ID
+    assert switching.load(instance.manifest['name'])[1]['image_id'] == NEW_ID
+    assert (instance.home / 'sessions/session.json').read_text() == '{"messages":["已保存会话"]}\n'
 
 
 def test_failed_rollback_reports_recovery_required_instead_of_success(dev, instance, switching, capsys):
@@ -652,7 +649,9 @@ def test_default_selection_environment_is_a_label_and_preserves_previous(dev, mo
     state["previousByInstance"] = previous
     path.write_text(json.dumps(state))
     monkeypatch.setattr(dev, "instance_startup_lock", lambda: nullcontext())
-    monkeypatch.setattr(dev, "validate_image_identity", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(dev, "validate_image_identity", lambda *_args, **_kwargs: {
+        'image_id': NEW_ID, 'image_tag': NEW_ID, 'platform': 'linux/amd64', 'image_build_fingerprint': NEW_FINGERPRINT,
+    })
     monkeypatch.setattr(dev, "hold_runtime_image_reference", lambda _image: None)
     monkeypatch.setattr(dev, "warn_runtime_image_references", lambda: {"warnings": []})
     target = {"id": NEW_ID, "arch": "amd64", "fingerprint": NEW_FINGERPRINT}

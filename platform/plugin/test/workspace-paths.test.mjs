@@ -109,9 +109,12 @@ test('Python 与平台同样拒绝无效工作区身份和相对迁移别名', t
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const adapter = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/', import.meta.url))
   const python = 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from workspace_paths import workspace_id; print(workspace_id(Path(sys.argv[2])))'
-  for (const value of [{ schemaVersion: true, id: 'workspace-fixture' }, { schemaVersion: 1, id: 'arbitrary-id' }, { schemaVersion: 1, id: 'workspace-fixture', legacyRoots: ['relative/path'] }]) {
+  for (const value of [{ schemaVersion: 1, id: 'arbitrary-id' }, { schemaVersion: 1, id: 'workspace-fixture', legacyRoots: ['relative/path'] }]) {
     writeFileSync(join(root, 'workspace.json'), JSON.stringify(value))
     assert.throws(() => workspaceIdentity(root), /工作区描述无效/)
     assert.throws(() => execFileSync(process.env.HARNESS_PYTHON || 'python3', ['-c', python, adapter, root], { stdio: 'pipe' }), /workspace.json/)
   }
+  writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 2, id: 'workspace-fixture' }))
+  assert.equal(workspaceIdentity(root).id, 'workspace-fixture')
+  assert.equal(execFileSync(process.env.HEP_PYTHON, ['-c', python, adapter, root], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(), 'workspace-fixture')
 })

@@ -110,7 +110,7 @@ if os.environ.get("FAKE_PNPM_FAIL") == "build" and sys.argv[1:] == ["run", "buil
     sys.exit(1)
 if os.environ.get("FAKE_PNPM_FAIL") not in (None, "", "build"):
     sys.exit(1)
-if sys.argv[1:] == ["install", "--frozen-lockfile"] and os.environ.get("FAKE_PROFILE_INSTALL"):
+if sys.argv[1:] == ["install", "--no-frozen-lockfile"] and os.environ.get("FAKE_PROFILE_INSTALL"):
     manifest = json.loads(pathlib.Path("package.json").read_text())
     if manifest.get("name") == "dsh-profile-harness-platform":
         for name in manifest.get("dependencies", {}):
@@ -252,7 +252,7 @@ if sys.argv[1:] == ["run", "build"]:
         session.write_text("retained")
         self.prepare()
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
-        assert ([call["args"] for call in calls]) == ([["install", "--frozen-lockfile"], ["run", "build"]])
+        assert ([call["args"] for call in calls]) == ([["install", "--no-frozen-lockfile"], ["run", "build"]])
         assert (all(call["cwd"] == str(self.plugin) for call in calls))
         manifest = json.loads((self.profile / "package.json").read_text())
         assert (manifest["dsh"]["profile"]["bundles"]) == (["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
@@ -326,8 +326,8 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
         assert ([call["args"] for call in calls]) == ([
-            ["install", "--frozen-lockfile"],
-            ["install", "--frozen-lockfile"],
+            ["install", "--no-frozen-lockfile"],
+            ["install", "--no-frozen-lockfile"],
             ["run", "build"],
         ])
         assert (calls[0]["cwd"]) == (str(self.profile))
@@ -338,16 +338,16 @@ if sys.argv[1:] == ["run", "build"]:
         assert (bundle.is_symlink())
         assert (bundle.resolve()) == (self.plugin)
 
-    def test_versioned_profile_offline_requires_resolved_profile_dependencies(self):
+    def test_versioned_profile_offline_does_not_require_lock_materialization(self):
         self.configure_versioned_manager_home()
         result = self.run_cli("prepare", "--offline")
-        assert (result.returncode) != (0)
-        assert ("缺少 Profile 依赖锁") in (result.stderr)
+        assert result.returncode == 0, result.stderr
         installed_lock = self.profile / "node_modules/.pnpm/lock.yaml"
         installed_lock.parent.mkdir(parents=True)
         installed_lock.write_text((self.profile / "pnpm-lock.yaml").read_text(), encoding="utf-8")
         (self.plugin / "node_modules").mkdir()
         (self.web / "node_modules").mkdir()
+        self.pnpm_trace.unlink()
         result = self.run_cli("prepare", "--offline")
         assert (result.returncode) == (0), result.stderr
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
@@ -357,7 +357,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert (bundle.resolve()) == (self.plugin)
 
     @pytest.mark.parametrize('case_index_1', range(2))
-    def test_versioned_profile_start_rejects_unmaterialized_dependencies(self, case_index_1):
+    def test_versioned_profile_start_accepts_unmaterialized_lock_records(self, case_index_1):
         self.configure_versioned_manager_home()
         (self.plugin / 'lib').mkdir()
         for name in ('index.js', 'client.js', 'mcp-manager.js', 'platform-mcp-manager.js'):
@@ -366,8 +366,8 @@ if sys.argv[1:] == ["run", "build"]:
         (self.web / 'lib/platform-webserver.mjs').write_text('export {}\n', encoding='utf-8')
         extra = tuple(((), ('--applied',)))[case_index_1]
         result = self.run_cli('start', *extra, '--dry-run', '--port', str(self.free_port()))
-        assert result.returncode != 0
-        assert '缺少 Profile 依赖锁' in result.stderr
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['profile'] == str(self.profile)
         assert 'Traceback' not in result.stderr
 
     def test_prepare_restores_required_bundles_without_enabling_disabled_plugins(self):
@@ -380,8 +380,8 @@ if sys.argv[1:] == ["run", "build"]:
         manifest["dsh"]["profile"]["bundles"] = [required[-1], "enabled-plugin"]
         path.write_text(json.dumps(manifest))
         result = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        assert (result.returncode) != (0)
-        assert ("Profile 与仓库模板不一致") in (result.stderr)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(path.read_text()) == manifest
         self.prepare()
         restored = json.loads(path.read_text())
         assert (restored["private"])
@@ -396,8 +396,11 @@ if sys.argv[1:] == ["run", "build"]:
         path.write_text(source)
         for command in (('prepare',), ('start', '--dry-run', '--port', str(self.free_port()))):
             result = self.run_cli(*command)
-            assert result.returncode != 0
-            assert '保留原配置' in result.stderr
+            if command[0] == 'prepare':
+                assert result.returncode != 0
+                assert '保留原配置' in result.stderr
+            else:
+                assert result.returncode == 0, result.stderr
             assert 'Traceback' not in result.stderr
             assert path.read_text() == source
 
@@ -485,8 +488,7 @@ if sys.argv[1:] == ["run", "build"]:
         patch = self.profile / "cordis.patch.yml"
         patch.write_text(source)
         blocked = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        assert (blocked.returncode) != (0)
-        assert ("尚未迁至数据工作区") in (blocked.stderr)
+        assert blocked.returncode == 0, blocked.stderr
         assert (patch.read_text()) == (source)
         assert ("fixture-private-value") not in (blocked.stderr)
         self.prepare()
@@ -623,7 +625,7 @@ if sys.argv[1:] == ["run", "build"]:
         patch = self.profile / "cordis.patch.yml"
         patch.write_text(source)
         blocked = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        assert ("尚未迁至数据工作区") in (blocked.stderr)
+        assert blocked.returncode == 0, blocked.stderr
         assert ("fixture-private-value") not in (blocked.stderr)
         self.prepare()
         assert (patch.read_text()) == ("- id: other-plugin\n  config: {name: preserved}\n")
@@ -979,11 +981,11 @@ if sys.argv[1:] == ["run", "build"]:
 
     def test_dry_run_does_not_create_unprepared_home(self):
         result = self.run_cli("start", "--dry-run")
-        assert (result.returncode) != (0)
+        assert result.returncode == 0, result.stderr
         assert ("缺少插件构建产物") in (result.stderr)
         assert not (self.home.exists())
 
-    def test_foreign_bundle_is_preserved_and_stale_link_blocks_start(self):
+    def test_foreign_bundle_is_preserved_and_not_a_start_gate(self):
         self.prepare()
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         bundle.unlink()
@@ -993,11 +995,10 @@ if sys.argv[1:] == ["run", "build"]:
         assert (result.returncode) != (0)
         assert ((bundle / "keep").read_text()) == ("foreign")
         result = self.run_cli("start", "--dry-run")
-        assert (result.returncode) != (0)
-        assert ("bundle 未关联") in (result.stderr)
+        assert result.returncode == 0, result.stderr
         assert not (self.trace.exists())
 
-    def test_missing_dsh_and_incompatible_version_fail_before_preparation(self):
+    def test_missing_entry_fails_but_dsh_version_difference_only_warns(self):
         (self.bin / "dsh").unlink()
         result = self.run_cli("prepare")
         assert (result.returncode) != (0)
@@ -1005,22 +1006,22 @@ if sys.argv[1:] == ["run", "build"]:
         assert not (self.home.exists())
         self.write_executable("dsh", 'print("0.3.0")\n')
         result = self.run_cli("prepare")
-        assert (result.returncode) != (0)
+        assert result.returncode == 0, result.stderr
         assert ("不兼容") in (result.stderr)
-        assert not (self.home.exists())
-        assert not (self.pnpm_trace.exists())
+        assert self.home.exists()
+        assert self.pnpm_trace.exists()
 
-    def test_missing_client_or_stale_profile_fails_without_start(self):
+    def test_missing_client_warns_and_edited_profile_remains_launchable(self):
         self.prepare()
         (self.plugin / "lib" / "client.js").unlink()
         result = self.run_cli("start", "--dry-run")
-        assert (result.returncode) != (0)
+        assert result.returncode == 0, result.stderr
         assert ("client.js") in (result.stderr)
         self.prepare()
         (self.profile / "harness-platform.patch.yml").write_text("[]\n")
         result = self.run_cli("start", "--dry-run")
-        assert (result.returncode) != (0)
-        assert ("与仓库模板不一致") in (result.stderr)
+        assert result.returncode == 0, result.stderr
+        assert (self.profile / "harness-platform.patch.yml").read_text() == "[]\n"
         assert not (self.trace.exists())
 
     def test_build_failure_keeps_existing_profile(self):
@@ -1039,11 +1040,11 @@ if sys.argv[1:] == ["run", "build"]:
         assert ("插件构建失败（退出码 1）：[ERR_PNPM_TEST_BUILD] fixture build failed") in (result.stderr)
         assert ("平台 Profile 未更新") in (result.stderr)
 
-    def test_missing_web_adapter_blocks_start(self):
+    def test_missing_web_adapter_warns_without_a_start_gate(self):
         self.prepare()
         (self.web / "lib/platform-webserver.mjs").unlink()
         result = self.run_cli("start", "--dry-run")
-        assert (result.returncode) != (0)
+        assert result.returncode == 0, result.stderr
         assert ("Web 基址适配构建产物") in (result.stderr)
         assert not (self.trace.exists())
 

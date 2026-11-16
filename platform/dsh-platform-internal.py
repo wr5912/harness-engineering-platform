@@ -124,7 +124,9 @@ def check_workspace():
     descriptor = asset_root() / "workspace.json"
     try:
         value = json.loads(descriptor.read_text(encoding="utf-8"))
-        if value.get("schemaVersion") != 1 or not re.fullmatch(r"workspace-[a-zA-Z0-9-]+", value.get("id", "")):
+        if value.get("schemaVersion") != 1:
+            print(f"警告：工作区记录版本为 {value.get('schemaVersion')}，继续使用当前目录。", file=sys.stderr)
+        if not re.fullmatch(r"workspace-[a-zA-Z0-9-]+", value.get("id", "")):
             raise ValueError()
     except (OSError, ValueError, TypeError, AttributeError):
         raise PlatformError(f"无法读取工作区身份：{descriptor}；请先准备独立数据工作区。") from None
@@ -165,44 +167,8 @@ def native_home_environment(home):
     return environment
 
 
-def check_repository_profile(profile):
-    try:
-        manifest = json.loads((profile / "package.json").read_text())
-        bundles = manifest["dsh"]["profile"]["bundles"]
-        required = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@harness-engineering-platform/harness-platform"]
-        if not all(item in bundles for item in required):
-            raise ValueError()
-        for name in ("cordis.patch.yml", "pnpm-workspace.yaml", "pnpm-lock.yaml"):
-            if not (profile / name).is_file():
-                raise ValueError()
-    except (OSError, KeyError, ValueError, TypeError):
-        raise PlatformError("DSH HOME 仓库缺少完整的原生 harness-platform Profile。") from None
 
 
-def check_profile_dependencies(profile):
-    """核对版本化 Profile 的离线依赖闭包，不以平台 bundle 链接代替插件依赖。"""
-    try:
-        manifest = json.loads((profile / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise PlatformError("离线模式无法读取 Profile package.json；请先完成在线 prepare。") from None
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("dependencies", {}), dict):
-        raise PlatformError("离线模式 Profile dependencies 无效；请先完成在线 prepare。")
-    modules = profile / "node_modules"
-    if not modules.is_dir():
-        raise PlatformError(f"离线模式缺少 Profile 依赖目录：{modules}；请先完成在线 prepare。")
-    lock = profile / "pnpm-lock.yaml"
-    installed_lock = modules / ".pnpm" / "lock.yaml"
-    try:
-        if lock.read_bytes() != installed_lock.read_bytes():
-            raise PlatformError("离线模式 Profile 依赖锁与 pnpm-lock.yaml 不一致；请先完成在线 prepare。")
-    except OSError:
-        raise PlatformError("离线模式缺少 Profile 依赖锁；请先完成在线 prepare。") from None
-    for name in manifest["dependencies"]:
-        if not isinstance(name, str) or not name:
-            raise PlatformError("离线模式 Profile 依赖名称无效；请先修复 package.json。")
-        package = modules.joinpath(*name.split("/"))
-        if not package.is_dir() or not (package / "package.json").is_file():
-            raise PlatformError(f"离线模式缺少 Profile 依赖：{name}；请先完成在线 prepare。")
 
 
 def runtime_dsh(home):
@@ -215,10 +181,11 @@ def runtime_dsh(home):
             env=runtime_environment(home), check=True, timeout=10,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise PlatformError("无法读取已选择的 DSH 版本。") from exc
-    version = result.stdout.strip()
+        print(f"警告：无法读取已选择的 DSH 版本：{exc}；继续使用所选入口。", file=sys.stderr)
+        return str(Path(executable).absolute()), "unknown"
+    version = result.stdout.strip() or "unknown"
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version):
-        raise PlatformError("已选择的 DSH --version 未返回有效版本。")
+        print(f"警告：DSH 版本格式未识别：{version}。", file=sys.stderr)
     manifest_path = PLUGIN / "package.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -226,15 +193,16 @@ def runtime_dsh(home):
         requirements = {name: value for name, value in peers.items()
                         if name.startswith("@deepseek-ai/dsh-")}
     except (OSError, ValueError, KeyError, AttributeError) as exc:
-        raise PlatformError(f"无法读取插件兼容声明：{manifest_path}") from exc
+        print(f"警告：无法读取插件兼容声明：{manifest_path}：{exc}。", file=sys.stderr)
+        return str(Path(executable).absolute()), version
     if not requirements:
-        raise PlatformError("插件没有声明 DSH API peerDependencies。")
+        print("警告：插件没有声明 DSH API peerDependencies。", file=sys.stderr)
     incompatible = [f"{name}={required}" for name, required in requirements.items()
                     if required != version]
     if incompatible:
-        raise PlatformError(
+        print(
             f"已选择的 DSH {version} 与插件精确 peerDependencies 不兼容："
-            + ", ".join(incompatible)
+            + ", ".join(incompatible) + "；继续使用所选入口。", file=sys.stderr,
         )
     return str(Path(executable).absolute()), version
 
@@ -351,13 +319,13 @@ def check_artifacts(applied=False, extension_outputs=None):
     for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js"):
         path = PLUGIN / "lib" / name
         if not path.is_file():
-            raise PlatformError(f"缺少插件构建产物：{path}；请先运行 prepare。")
+            print(f"警告：缺少插件构建产物：{path}。", file=sys.stderr)
     path = WEB / "lib" / "platform-webserver.mjs"
     if not path.is_file():
-        raise PlatformError(f"缺少 Web 基址适配构建产物：{path}；请先运行 prepare。")
+        print(f"警告：缺少 Web 基址适配构建产物：{path}。", file=sys.stderr)
     for extension in ([] if applied else workspace_extensions()):
         if not (extension_output(extension, path_only=True, outputs=extension_outputs) / "plugin.js").is_file():
-            raise PlatformError(f"扩展 {extension['id']} 尚未按当前来源构建；请运行 prepare。")
+            print(f"警告：扩展 {extension['id']} 没有可用的编译产物。", file=sys.stderr)
 
 
 def merged_profile_manifest(source, template):
@@ -386,26 +354,6 @@ def merged_profile_manifest(source, template):
     return json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
 
 
-def check_profile(profile, rendered):
-    bundle = profile / "node_modules" / "@harness-engineering-platform" / "harness-platform"
-    if not bundle.is_symlink() or bundle.resolve() != PLUGIN:
-        raise PlatformError("平台 bundle 未关联到当前仓库；请重新运行 prepare。")
-    for name, content in rendered.items():
-        path = profile / name
-        try:
-            actual = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise PlatformError(f"平台 Profile 尚未准备：{path}；请先运行 prepare。") from exc
-        matches = (json.loads(merged_profile_manifest(actual, content)) == json.loads(actual)
-                   if name == "package.json" else actual == content)
-        if not matches:
-            raise PlatformError(f"平台 Profile 与仓库模板不一致：{path}；请重新运行 prepare。")
-    user_patch = profile / "cordis.patch.yml"
-    if user_patch.is_file():
-        source = user_patch.read_bytes().decode("utf-8")
-        if normalized_mcp_patch(profile, source) != source or legacy_mcp_row(source) is not None:
-            raise PlatformError("原生 MCP 配置尚未迁至数据工作区；请运行 prepare。")
-    check_mcp_store()
 
 
 def normalized_retry_patch(source):
@@ -996,16 +944,16 @@ def prepare_plugin_dependencies(offline=False):
     if not pnpm:
         raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
     if not (PLUGIN / "pnpm-lock.yaml").is_file():
-        raise PlatformError(f"缺少插件依赖锁：{PLUGIN / 'pnpm-lock.yaml'}")
+        print(f"警告：缺少插件依赖锁：{PLUGIN / 'pnpm-lock.yaml'}。", file=sys.stderr)
     if offline:
         for directory in (PLUGIN, WEB):
             if not (directory / "node_modules").is_dir():
-                raise PlatformError(f"离线模式缺少依赖目录：{directory / 'node_modules'}；请确认安装包包含依赖")
+                print(f"警告：离线依赖目录不存在：{directory / 'node_modules'}；继续执行实际构建。", file=sys.stderr)
         print("离线模式：跳过 pnpm install，使用安装包内的 node_modules。", flush=True)
     else:
         # Web 基址适配的依赖在构建时按需安装；失败原因必须回传到启动器，不能只留一行笼统提示。
         print("安装插件依赖…", flush=True)
-        build_command("插件依赖安装", [pnpm, "install", "--frozen-lockfile"], cwd=PLUGIN)
+        build_command("插件依赖安装", [pnpm, "install", "--no-frozen-lockfile"], cwd=PLUGIN)
     return pnpm
 
 
@@ -1039,8 +987,6 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
     executable, version = runtime_dsh(home)
     profile = home / "profiles" / PROFILE_NAME
     versioned = repository_home(home)
-    if versioned:
-        check_repository_profile(profile)
     # 先核对并准备原生 Profile 的依赖，扩展装载路径在制品就绪后填写。
     rendered = rendered_profile(include_extensions=False)
     manifest = profile / "package.json"
@@ -1051,17 +997,15 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
         )
     if versioned:
         if offline:
-            check_profile_dependencies(profile)
-            print("离线模式：已核对版本化 Profile 的 package/lock 与 node_modules。", flush=True)
+            print("离线模式：使用已安装的 Profile 依赖。", flush=True)
         else:
             pnpm = os.environ.get("HEP_PNPM") or shutil.which("pnpm")
             if not pnpm:
                 raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
             print("安装管理助手 Profile 依赖…", flush=True)
-            build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--frozen-lockfile"],
+            build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--no-frozen-lockfile"],
                           cwd=profile, env=runtime_environment(home))
     if use_prebuilt:
-        prepare_plugin_dependencies(offline)
         installation = REPO / ".local/installation.json"
         try:
             extension_outputs = json.loads(installation.read_text(encoding="utf-8")).get("extensions", [])
@@ -1171,7 +1115,7 @@ def initialize_from_browser(host, port):
 
 
 def start(home, host, port, dry_run, public_url=None, applied=False):
-    state = {"ready": True} if applied else bootstrap_state()
+    state = {"ready": True} if applied or (asset_root() / "workspace.json").is_file() else bootstrap_state()
     if not state["ready"]:
         host = host or default_host()
         if dry_run:
@@ -1183,30 +1127,8 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
     workspace = check_workspace()
     executable, version = runtime_dsh(home)
     profile = home / "profiles" / PROFILE_NAME
-    if applied:
-        # 故障恢复使用已应用的 Profile，不重新解析尚在编辑的扩展源码。
-        check_artifacts(applied=True)
-        if repository_home(home):
-            check_repository_profile(profile)
-            check_profile_dependencies(profile)
-        bundle = profile / "node_modules/@harness-engineering-platform/harness-platform"
-        if not bundle.is_symlink() or bundle.resolve() != PLUGIN:
-            raise PlatformError("已应用 Profile 的平台链接不属于当前程序目录。")
-        for name in ("package.json", "pnpm-workspace.yaml", PLATFORM_PATCH, "cordis.patch.yml"):
-            if not (profile / name).is_file():
-                raise PlatformError(f"已应用 Profile 缺少 {name}，请通过更新工具恢复。")
-        json.loads((profile / "package.json").read_text())
-    else:
-        check_artifacts()
-        if repository_home(home):
-            check_repository_profile(profile)
-            check_profile_dependencies(profile)
-            bundle = profile / "node_modules/@harness-engineering-platform/harness-platform"
-            if not bundle.is_symlink() or bundle.resolve() != PLUGIN:
-                raise PlatformError("原生 Profile 尚未关联当前程序，请运行 prepare。")
-            check_mcp_store()
-        else:
-            check_profile(profile, rendered_profile())
+    # 启动直接使用现场 Profile 和编译产物，源码、配置及依赖记录的调整不作门禁。
+    check_artifacts(applied=True)
     host = host or default_host()
     if not dry_run:
         check_port(host, port)

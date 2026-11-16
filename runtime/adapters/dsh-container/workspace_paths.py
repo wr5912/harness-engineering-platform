@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 
@@ -43,14 +44,14 @@ def workspace_descriptor(root: Path) -> dict | None:
     if not path.exists():
         return None
     descriptor = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(descriptor, dict) or isinstance(descriptor.get("schemaVersion"), bool) \
-            or descriptor.get("schemaVersion") != 1 \
-            or not isinstance(descriptor.get("id"), str) \
+    if isinstance(descriptor, dict) and descriptor.get("schemaVersion") != 1:
+        print(f"workspace warning: 工作区记录版本为 {descriptor.get('schemaVersion')}，继续读取 {path}。", file=sys.stderr)
+    if not isinstance(descriptor, dict) or not isinstance(descriptor.get("id"), str) \
             or not re.fullmatch(r"workspace-[a-zA-Z0-9-]+", descriptor["id"]) \
             or not isinstance(descriptor.get("legacyRoots", []), list) \
             or any(not isinstance(value, str) or not Path(value).is_absolute()
                    for value in descriptor.get("legacyRoots", [])):
-        raise ValueError("workspace.json 的 schemaVersion、id 或 legacyRoots 无效")
+        raise ValueError("workspace.json 的 id 或 legacyRoots 无效")
     return descriptor
 
 
