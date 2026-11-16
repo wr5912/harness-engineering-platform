@@ -1408,6 +1408,46 @@ class TestImageIdentityAndPsState:
             dev.validate_image_identity(contract)
         assert ("构建指纹不匹配") in (errors.getvalue())
 
+    def test_validate_image_identity_rejects_legacy_namespace_even_when_fingerprint_matches(self):
+        fingerprint = "sha256:" + "2" * 64
+        metadata = {"Id": "sha256:" + "1" * 64, "Os": "linux", "Architecture": "amd64",
+                    "Config": {"Labels": {"org.ai-agent-harness.dsh.image-build-fingerprint": fingerprint}}}
+        contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG,
+                    "build_fingerprint": fingerprint, "platform": "linux/amd64"}}
+        errors = io.StringIO()
+        with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")), \
+                contextlib.redirect_stderr(errors), pytest.raises(SystemExit):
+            dev.validate_image_identity(contract)
+        assert "旧镜像禁止启动" in errors.getvalue()
+        assert "Harness 资产修改无需重建镜像" in errors.getvalue()
+        assert "image build --source" not in errors.getvalue()
+
+    @pytest.mark.parametrize("existing,replace", [(False, False), (True, False), (True, True)])
+    def test_create_start_and_restart_reject_legacy_image_before_any_instance_mutation(self, existing, replace):
+        fingerprint = "sha256:" + "2" * 64
+        contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG,
+                    "build_fingerprint": fingerprint, "platform": "linux/amd64"}, "required_env_names": []}
+        current = (Path("/unused/demo"), {"name": "demo", "source_id": "business:demo"}) if existing else None
+        args = types.SimpleNamespace(name="demo", analysis_workspace=None, replace=replace)
+        metadata = {"Id": "sha256:" + "1" * 64, "Os": "linux", "Architecture": "amd64",
+                    "Config": {"Labels": {"org.ai-agent-harness.dsh.image-build-fingerprint": fingerprint}}}
+        with mock.patch.object(dev, "assert_project_workspace_origin"), \
+                mock.patch.object(dev, "selected_runtime_image", return_value={}), \
+                mock.patch.object(dev, "require_unused_docker_name"), \
+                mock.patch.object(dev, "require_docker_registration"), \
+                mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")) as inspect, \
+                mock.patch.object(dev, "preflight_new_instance") as preflight, \
+                mock.patch.object(dev, "migrate_existing_instance") as stop, \
+                mock.patch.object(dev, "write_instance") as write, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            with pytest.raises(SystemExit):
+                dev._command_up(args, contract, current)
+            assert "旧镜像禁止启动" in errors.getvalue()
+            assert inspect.call_args.args[0][:3] == ["docker", "image", "inspect"]
+            preflight.assert_not_called()
+            stop.assert_not_called()
+            write.assert_not_called()
+
     @pytest.mark.parametrize('case_index_1', range(2))
     def test_validate_image_identity_rejects_wrong_fingerprint_or_mutable_id(self, case_index_1):
         fingerprint = 'sha256:' + '2' * 64

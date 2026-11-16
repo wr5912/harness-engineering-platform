@@ -165,7 +165,10 @@ export function verifyImageInfo(info: ImageInfo, expected: { id?: string; arch?:
   if (expected.arch && info.arch !== expectedArch(expected.arch)) problems.push(`镜像架构不符：期望 ${expected.arch}，实际 ${info.arch ?? '未知'}`)
   if (expected.fingerprint) {
     const actual = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
-    if (actual !== expected.fingerprint) problems.push(`镜像构建指纹不符：期望 ${expected.fingerprint}，实际 ${actual ?? '缺失'}`)
+    if (actual !== expected.fingerprint) {
+      const legacy = info.labels?.['org.ai-agent-harness.dsh.image-build-fingerprint']
+      problems.push(`镜像构建指纹不符：标签 org.harness-engineering-platform.dsh.image-build-fingerprint，期望 ${expected.fingerprint}，实际 ${actual ?? '缺失'}${!actual && legacy ? `；检测到旧版标签 org.ai-agent-harness.dsh.image-build-fingerprint=${legacy}，旧镜像禁止启动，请导入当前标准 Runtime` : ''}`)
+    }
   }
   return problems
 }

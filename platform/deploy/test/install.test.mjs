@@ -408,6 +408,10 @@ test('打包前从 Docker 归档核对标签、配置摘要、架构和构建指
     assert.ok(verifyImageInfo({ ...info, ...changed }, { id: info.id, arch: 'arm64', fingerprint: 'expected' }).length, JSON.stringify(changed))
   }
   assert.match(verifyImageInfo(info, { fingerprint: 'wrong' }).join(''), /指纹不符/)
+  const legacy = verifyImageInfo({ ...info, labels: { 'org.ai-agent-harness.dsh.image-build-fingerprint': 'expected' } },
+    { id: info.id, arch: 'arm64', fingerprint: 'expected' })
+  assert.equal(legacy.length, 1)
+  assert.match(legacy[0], /旧镜像禁止启动/)
   assert.throws(() => inspectImageArchive(archive, 'hep:poc'), error => {
     assert.ok(error.message.includes(archive))
     assert.match(error.message, /期望 hep:poc 唯一匹配，实际匹配 0 项，归档标签 hep:standard/)

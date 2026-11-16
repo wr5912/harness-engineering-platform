@@ -1825,10 +1825,10 @@ def render_business_instance(contract: dict, name: str, port: int, compose: str)
     })
 
 
-def running_dsh_image_id(name: str) -> tuple[str | None, bool]:
-    """返回本实例运行中 dsh 容器的镜像 ID；第二项表示查询失败。"""
+def running_dsh_image_id(name: str, *, include_stopped: bool = False) -> tuple[str | None, bool]:
+    """返回本实例 dsh 容器的镜像 ID；第二项表示查询失败。"""
     listing = run(
-        ["docker", "ps", "--filter", f"label=com.docker.compose.project={project_name(name)}",
+        ["docker", "ps", *(["-a"] if include_stopped else []), "--filter", f"label=com.docker.compose.project={project_name(name)}",
          "--filter", "label=com.docker.compose.service=dsh", "--format", "{{.ID}}"],
         check=False,
     )
@@ -1875,9 +1875,13 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
     if not IMAGE_ID_RE.fullmatch(str(image_id or "")):
         fail(f"镜像 {tag} 的 immutable image ID 无效：期望 sha256: 加 64 位小写十六进制，实际 {image_id!r}；请重新构建标准镜像")
     if actual_fingerprint != expected_fingerprint:
+        legacy = labels.get("org.ai-agent-harness.dsh.image-build-fingerprint")
+        reason = (f"；检测到旧版标签 org.ai-agent-harness.dsh.image-build-fingerprint={legacy}，旧镜像禁止启动"
+                  if legacy and not actual_fingerprint else "")
         fail(
-            f"镜像 {tag} 的构建指纹不匹配（期望 {expected_fingerprint}，实际 {actual_fingerprint or '缺失'}）；"
-            f"请先执行 dsh-dev image build --source {contract['source_id']}"
+            f"镜像 {tag} 的构建指纹不匹配（标签 {IMAGE_LABEL_KEY}，期望 {expected_fingerprint}，实际 {actual_fingerprint or '缺失'}）{reason}；"
+            "请在 Runtime 镜像管理中导入并校验当前标准 Runtime，再将实例切换到该镜像；"
+            "Harness 资产修改无需重建镜像"
         )
     if platform != expected_platform:
         fail(f"镜像 {tag} 平台不匹配（期望 {expected_platform}，实际 {platform}）")
@@ -2413,6 +2417,56 @@ def command_runtime_image_sync(_args: argparse.Namespace) -> None:
         print(json.dumps(warn_runtime_image_references(), ensure_ascii=False))
 
 
+def command_runtime_image_audit(args: argparse.Namespace) -> None:
+    """平台启动时核对已有容器；严格拒绝旧镜像，不改变 HOME 或业务资产。"""
+    entries = []
+    with instance_startup_lock():
+        for path in sorted(STATE_ROOT.glob("*/instance.json")):
+            try:
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                fail(f"实例登记无法读取：{path}；{error}；未更改容器")
+            if not isinstance(manifest, dict):
+                fail(f"实例登记必须是 JSON 对象：{path}；未更改容器")
+            if not instance_belongs_to_workspace(REPO, manifest):
+                continue
+            name = path.parent.name
+            require_docker_registration(name, manifest)
+            running_id, query_failed = running_dsh_image_id(name, include_stopped=True)
+            if query_failed:
+                fail(f"实例 {name} Runtime 核验失败：无法查询当前容器镜像；未更改容器")
+            if not running_id:
+                continue
+            errors = io.StringIO()
+            try:
+                with redirect_stderr(errors):
+                    image = selected_runtime_image((path.parent, manifest))
+                    if not image.get("image_id") or not image.get("platform"):
+                        fail("实例登记缺少 immutable Image ID 或 image_platform；旧镜像禁止恢复，请切换到当前标准 Runtime")
+                    validate_image_identity({"image": image}, current=(path.parent, manifest), override=image)
+                    if running_id != image["image_id"]:
+                        fail(f"实例 {name} 当前容器镜像为 {running_id}，与登记镜像 {image['image_id']} 不同；请切换到当前标准 Runtime")
+            except SystemExit as error:
+                reason = redact_secrets(errors.getvalue().strip()) or str(error)
+                if args.enforce:
+                    # 禁止 Docker 在下次重启时再次绕过平台恢复该容器。
+                    listed = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
+                                  "--filter", "label=com.docker.compose.service=dsh", "--format", "{{.ID}}"], check=False)
+                    containers = (listed.stdout or "").split()
+                    if listed.returncode or not containers:
+                        fail(f"实例 {name} 镜像已拒绝，但无法取得待停止容器：{reason}")
+                    updated = run(["docker", "update", "--restart=no", *containers], check=False)
+                    if updated.returncode:
+                        fail(f"实例 {name} 镜像已拒绝，但禁用 Docker 自动恢复失败：{redact_secrets(updated.stderr or '')}；{reason}")
+                    stop_instance(name, manifest, remove=False)
+                    manifest["runtime_image_error"] = reason
+                    _atomic_replace(path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode())
+                entries.append({"name": name, "status": "rejected" if args.enforce else "invalid", "error": reason})
+            else:
+                entries.append({"name": name, "status": "verified", "image_id": running_id})
+    print(json.dumps({"instances": entries}, ensure_ascii=False))
+
+
 def command_runtime_image_prune(args: argparse.Namespace) -> None:
     with instance_startup_lock():
         def checked(command):
@@ -2478,6 +2532,20 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     """只切换镜像；前一登记与验证回执保留在同一实例目录，失败核验恢复结果。"""
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
+    if not manifest.get("image_platform"):
+        # 切出旧实例时，回执记录 Docker 中真实的前一镜像身份；不允许据此启动旧镜像。
+        recorded_id = manifest.get("image_id")
+        if not IMAGE_ID_RE.fullmatch(str(recorded_id or "")):
+            fail("实例缺少有效的前一镜像 ID，无法核对切换目标；未执行切换")
+        inspected = run(["docker", "image", "inspect", recorded_id, "--format", "{{json .}}"], check=False)
+        try:
+            metadata = json.loads(inspected.stdout or "") if inspected.returncode == 0 else {}
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict) or metadata.get("Id") != recorded_id \
+                or metadata.get("Os") != "linux" or metadata.get("Architecture") not in ("amd64", "arm64"):
+            fail(f"无法核对前一镜像 {recorded_id} 的真实 ID、系统和架构；未执行切换")
+        manifest = {**manifest, "image_platform": f"linux/{metadata['Architecture']}"}
     override = {"local_image_tag": args.image_tag, "image_id": args.image_id,
                 "build_fingerprint": args.image_fingerprint, "platform": args.image_platform}
     identity = validate_image_identity({"source_id": manifest["source_id"], "image": override},
@@ -2498,10 +2566,13 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     if receipt_path.exists():
         pending = json.loads(receipt_path.read_text(encoding="utf-8"))
         if pending.get("status") in ("switching", "recovering", "recovery_required"):
-            if identity["image_id"] != pending.get("previous", {}).get("image_id"):
+            rollback_id = pending.get("previous", {}).get("image_id")
+            retry_id = pending.get("image", {}).get("image_id")
+            if identity["image_id"] != rollback_id and not (pending.get("status") == "recovery_required"
+                    and identity["image_id"] == retry_id):
                 fail(json.dumps({"status": "recovery_required", "receipt": str(receipt_path),
-                                 "message": "前一次切换未完成；请按回执中的 previous 镜像显式回退"}, ensure_ascii=False))
-            # 显式选择前一镜像表示恢复同一实例，不重新解析或覆盖业务配置。
+                                 "message": "前一次切换未完成；请显式回退到通过校验的 previous 镜像；若回滚失败，也可修复原因后重试回执中的目标标准 Runtime"}, ensure_ascii=False))
+            # 恢复同一实例，沿用原 HOME 快照与业务配置；回退和重试都先通过镜像校验。
             manifest = pending["previous_manifest"]
             recovery_snapshot = pending.get("home_snapshot")
             recovery_receipt = pending
@@ -2532,6 +2603,15 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     def start_and_verify(value):
         contract = asset_contract(value)
         contract["image"] = {**contract.get("image", {}), **selected_runtime_image((target, value))}
+        # 正向切换和失败回滚都必须核验；旧镜像不能借恢复路径重新启动。
+        errors = io.StringIO()
+        try:
+            with redirect_stderr(errors):
+                validate_image_identity(contract, current=(target, value), replace=True,
+                                        override=selected_runtime_image((target, value)))
+        except SystemExit as error:
+            raise RuntimeError(redact_secrets(errors.getvalue().strip()) or str(error)) from error
+        value.pop("runtime_image_error", None)
         _atomic_replace(manifest_path, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
         expectation = prepare_load_expectation(args.name, contract) if not manifest.get("mounts", {}).get("analysis_workspace") else None
         environment = instance_compose_env(value)
@@ -2551,7 +2631,9 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         verified = start_and_verify(next_manifest)
         receipt.update(status="updated", changed=True, **verified)
         if recovery_receipt is not None:
-            receipt.update(status="rolled_back", recovery_of=recovery_receipt.get("image"), rollback={"verified": True, **verified})
+            receipt.update(recovery_of=recovery_receipt.get("image"))
+            if identity["image_id"] == previous["image_id"]:
+                receipt.update(status="rolled_back", rollback={"verified": True, **verified})
         save_receipt()
         save_runtime_image_previous(args.name, previous)
         warn_runtime_image_references()
@@ -3040,6 +3122,7 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         "image_tag": manifest.get("image_tag"),
         "image_id": manifest.get("image_id"),
         "image_build_fingerprint": manifest.get("image_build_fingerprint"),
+        **({"error": manifest["runtime_image_error"]} if manifest.get("runtime_image_error") else {}),
         "mounts": manifest.get("mounts") or {},
         "mount_modes": manifest.get("mount_modes") or {},
         "workspace_mode": manifest.get("workspace_mode", "workspace-write" if manifest.get("project_workspace_host") else "read-only"),
@@ -3769,6 +3852,9 @@ def main() -> None:
     runtime_select.set_defaults(handler=command_runtime_image_select)
     runtime_sync = commands.add_parser("runtime-image-sync", help=argparse.SUPPRESS)
     runtime_sync.set_defaults(handler=command_runtime_image_sync)
+    runtime_audit = commands.add_parser("runtime-image-audit", help="核验已有运行实例的标准 Runtime 镜像")
+    runtime_audit.add_argument("--enforce", action="store_true", help="停止不合格实例并禁用其 Docker 自动恢复，保留 HOME")
+    runtime_audit.set_defaults(handler=command_runtime_image_audit)
     runtime_prune = commands.add_parser("runtime-image-prune", help=argparse.SUPPRESS)
     runtime_prune.add_argument("--candidates-json", required=True)
     runtime_prune.set_defaults(handler=command_runtime_image_prune)
