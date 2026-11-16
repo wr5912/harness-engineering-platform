@@ -18,6 +18,35 @@ SPEC.loader.exec_module(dev)
 
 
 class TestSdkMode:
+    def test_sdk_forwards_template_defaults_and_explicit_empty_values(self, tmp_path):
+        path = tmp_path / "input.json"
+        path.write_text(json.dumps({"input": "test"}))
+        contract = {"profile": "sdk", "agent_id": "sdk-example", "source_id": "business:sdk-example",
+                    "source_kind": "business", "preset_id": "sdk-example", "image": {"local_image_tag": "standard"},
+                    "workspace": "workspace", "presets": "presets", "managed": "managed",
+                    "optional_env_names": ["SERVICE_URL", "OPTIONAL_MODEL"],
+                    "environment_defaults": {"SERVICE_URL": "http://default.test", "OPTIONAL_MODEL": ""}}
+        identity = {"image_id": "image", "image_build_fingerprint": "fingerprint"}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(dev.os.environ, {"SERVICE_URL": ""}, clear=True))
+            returns = {"resolve": contract, "instance_dir": tmp_path, "existing_instance": None,
+                       "running_dsh_image_id": (None, False), "read_model_policy": {
+                           "default": None, "source": "platform", "sha256": "policy",
+                           "manifest_sha256": "manifest", "allowed": [], "credential_refs": []},
+                       "validate_image_identity": identity, "prepare_harness_projection": {},
+                       "runtime_mounts": [], "model_policy_patch": [], "source_local_model_routes": {}}
+            for name, value in returns.items():
+                stack.enter_context(mock.patch.object(dev, name, return_value=value))
+            for name in ["require_unused_docker_name", "assert_direct_model_available", "check_environment",
+                         "assert_asset_dependencies", "check_managed_plugin_dependencies"]:
+                stack.enter_context(mock.patch.object(dev, name))
+            launch = stack.enter_context(mock.patch.object(dev.subprocess, "Popen"))
+            launch.return_value.wait.return_value = 0
+            dev.command_sdk_run(types.SimpleNamespace(source="business:sdk-example", instance="sdk-example", input_file=str(path)))
+            assert launch.call_args.kwargs["env"]["SERVICE_URL"] == ""
+            assert launch.call_args.kwargs["env"]["OPTIONAL_MODEL"] == ""
+            assert json.loads((tmp_path / "sdk-launch.json").read_text())["environmentNames"] == ["SERVICE_URL", "OPTIONAL_MODEL"]
+
     def test_sdk_creation_is_owned_by_business_agents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
