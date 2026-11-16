@@ -25,14 +25,27 @@ def test_build_font_diagnostic_uses_the_actual_image_offline(tmp_path, family, e
     start = source.index('task_zh_font_family="$(')
     end = source.index('\n\n', start)
     diagnostic = source[start:end]
+    reference = next(line for line in source.splitlines() if line.startswith('task_image_ref='))
+    image_id = 'sha256:' + '1' * 64
     fake = tmp_path / "docker"
     fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$FONT_ARGS"\nprintf "%s\\n" "$FONT_FAMILY"\n')
     fake.chmod(0o755)
     import os
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FONT_ARGS": str(tmp_path / "args"), "FONT_FAMILY": family}
-    result = subprocess.run(["bash", "-eu", "-c", 'task_platform=linux/amd64\ntask_image_ref=fixture@sha256:identity\n' + diagnostic], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-eu", "-c", f'task_platform=linux/amd64\ntask_image_tag=fixture\ntask_image_id={image_id}\n' + reference + '\n' + diagnostic], env=env, capture_output=True, text=True)
     assert result.returncode == expected, result.stderr
     args = (tmp_path / "args").read_text()
-    assert "--network none --entrypoint fc-match fixture@sha256:identity" in args
+    assert "run --pull never" in args
+    assert f"--network none --entrypoint fc-match {image_id}" in args
     assert "sans-serif:lang=zh-cn" in args
     assert '"chinese_font_family": sys.argv[21]' in source
+
+
+def test_verification_compose_uses_the_actual_image_id():
+    source = (ADAPTER / 'verify-load.sh').read_text()
+    start = source.index('task_image_ref=')
+    reference = '\n'.join(source[start:].splitlines()[:2])
+    image_id = 'sha256:' + '2' * 64
+    result = subprocess.run(['bash', '-eu', '-c', f'task_image_tag=fixture\ntask_image_id={image_id}\n' + reference + '\nprintf "%s\\n" "$DSH_IMAGE_TAG"'], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == image_id

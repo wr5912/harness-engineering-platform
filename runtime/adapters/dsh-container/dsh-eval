@@ -40,7 +40,7 @@ RUN_RECORD = ADAPTER / "run_record.py"
 DSH_DEV = ADAPTER / "dsh-dev"
 API_DRIVER = ADAPTER / "dsh-eval-api.mjs"
 BROWSER_DRIVER = ADAPTER / "dsh-eval-browser.mjs"
-COMMON_DRIVER = ADAPTER / "dsh-eval-common.mjs"
+COMMON_DRIVER = PROGRAM_ROOT / "platform/plugin/lib/dsh-eval-common.mjs"
 VALIDATE_REPOSITORY = PROGRAM_ROOT / "runtime/research/validate_repository.py"
 VALIDATE_EXPERIMENT = PROGRAM_ROOT / "runtime/research/validate_experiment.py"
 RUNTIME_STOP_REASONS = {"identity-drift", "evidence-cross-turn", "case-hard-timeout"}
@@ -407,7 +407,7 @@ def start_instance(source: str, name: str, model_policy_path: str | None = None,
         raise EvaluationError("DSH 启动结果缺少有效镜像 ID")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", report["image_build_fingerprint"]):
         raise EvaluationError("DSH 启动结果缺少有效构建指纹")
-    if report["image_ref"] != f"{report['image_tag']}@{report['image_id']}":
+    if report["image_ref"] != report["image_id"]:
         raise EvaluationError("DSH 启动结果的不可变镜像引用不一致")
     return report
 
@@ -468,6 +468,8 @@ def driver_command(executor: str, image: str, evidence_root: Path) -> tuple[list
     override = os.environ.get(f"DSH_EVAL_{executor.upper()}_DRIVER")
     if override:
         return [override], str(evidence_root)
+    if not COMMON_DRIVER.is_file():
+        raise EvaluationError("评测公共制品尚未准备；请运行 platform/hep platform prepare：platform/plugin/lib/dsh-eval-common.mjs")
     container_driver = f"/opt/dsh/apps/web/{driver.name}"
     return ([
         "docker", "run", "--rm", "-i", "--network", "host", "--read-only",
@@ -479,7 +481,6 @@ def driver_command(executor: str, image: str, evidence_root: Path) -> tuple[list
         "--entrypoint", "node",
         "--mount", f"type=bind,src={driver},dst={container_driver},readonly",
         "--mount", f"type=bind,src={COMMON_DRIVER},dst=/opt/dsh/apps/web/dsh-eval-common.mjs,readonly",
-        "--mount", f"type=bind,src={ADAPTER / 'evaluation-wait.mts'},dst=/opt/dsh/apps/web/evaluation-wait.mts,readonly",
         "--mount", f"type=bind,src={ADAPTER / 'evaluation-case-scheduler.mts'},dst=/opt/dsh/apps/web/evaluation-case-scheduler.mts,readonly",
         "--mount", f"type=bind,src={evidence_root},dst=/work/evidence",
         image, container_driver,

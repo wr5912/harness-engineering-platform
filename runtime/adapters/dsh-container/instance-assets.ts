@@ -49,6 +49,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
   // 与现有 Compose 的只读适配挂载一致；不扫描整个程序仓库或业务数据目录。
   const adapter = manifest.adapter_root
   if (adapter) {
+    const plugin = resolve(adapter, '../../../platform/plugin')
     for (const file of ['runtime-compat', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'instance-assets.ts', 'instance-load.patch.yml',
       'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
       'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env',
@@ -63,11 +64,13 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
     if (manifest.evaluation_patch?.startsWith('/opt/dsh-adapter/')) {
       const relative = manifest.evaluation_patch.slice('/opt/dsh-adapter/'.length)
       filesAt(join(adapter, relative), manifest.evaluation_patch, files, cache)
-      if (relative === 'evaluation-registry.patch.yml') for (const file of ['evaluation-wait.mts', 'evaluation-presets', 'evaluation-judge-guard.mjs', 'scenario-analysis-guard.mjs']) {
-        filesAt(join(adapter, file), `/opt/dsh-adapter/${file}`, files, cache)
+      if (relative === 'evaluation-registry.patch.yml') {
+        const wait = join(plugin, 'lib/evaluation-wait.mjs')
+        if (!existsSync(wait)) throw new Error('评测等待制品尚未准备；请运行 platform/hep platform prepare：platform/plugin/lib/evaluation-wait.mjs')
+        filesAt(wait, '/opt/harness-platform/lib/evaluation-wait.mjs', files, cache)
+        for (const file of ['evaluation-presets', 'evaluation-judge-guard.mjs', 'scenario-analysis-guard.mjs']) filesAt(join(adapter, file), `/opt/dsh-adapter/${file}`, files, cache)
       }
     }
-    const plugin = resolve(adapter, '../../../platform/plugin')
     if (manifest.model_policy) filesAt(join(plugin, 'lib/model-runtime.js'), '/opt/harness-model-runtime/model-runtime.mjs', files, cache)
     if (contract.harness_runtime) filesAt(join(plugin, 'lib/model-binding-runtime.js'), '/opt/harness-model-runtime/model-binding-runtime.mjs', files, cache)
     if (manifest.business_control) {

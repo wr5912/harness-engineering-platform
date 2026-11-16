@@ -9,6 +9,8 @@ import { build } from 'esbuild'
 import { dump } from 'js-yaml'
 
 const bundled = mkdtempSync(join(tmpdir(), 'models-projection-module-'))
+const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON
+assert.ok(python, '请通过统一环境入口运行测试，先选择 Python 解释器')
 await build({ entryPoints: [new URL('../src/models/projection.ts', import.meta.url).pathname], outfile: join(bundled, 'projection.mjs'),
   bundle: true, platform: 'node', format: 'esm' })
 const { modelProviderReadiness, projectModelPolicy } = await import(`file://${join(bundled, 'projection.mjs')}`)
@@ -24,7 +26,7 @@ dev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dev)
 dev.read_model_policy(sys.argv[2], 'example-agent', repo=pathlib.Path(sys.argv[3]))
 `
-  const command = spawnSync('/usr/bin/python3', ['-c', script, new URL('../../../runtime/adapters/dsh-container/dsh-dev', import.meta.url).pathname, policyFile, root],
+  const command = spawnSync(python, ['-c', script, new URL('../../../runtime/adapters/dsh-container/dsh-dev', import.meta.url).pathname, policyFile, root],
     { encoding: 'utf8' })
   assert.equal(command.status, 0, command.stderr || command.stdout)
 }

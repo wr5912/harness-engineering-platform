@@ -23,7 +23,7 @@ from pathlib import Path
 ADAPTER = Path(__file__).resolve().parent
 if str(ADAPTER) not in sys.path:
     sys.path.insert(0, str(ADAPTER))
-from workspace_paths import asset_root
+from workspace_paths import PROGRAM_ROOT, asset_root
 CATEGORIES = {
     "evaluation_method", "environment", "external_tool_data",
     "domain_knowledge", "harness_mechanism", "unknown",
@@ -921,14 +921,16 @@ def _review_driver(prompts: list[dict], auth_url: str, image_ref: str,
         output_root = str(evidence_root.resolve())
     else:
         driver = ADAPTER / "dsh-eval-api.mjs"
+        common = PROGRAM_ROOT / "platform/plugin/lib/dsh-eval-common.mjs"
+        if not common.is_file():
+            raise RuntimeError("评测公共制品尚未准备；请运行 platform/hep platform prepare：platform/plugin/lib/dsh-eval-common.mjs")
         command = [
             "docker", "run", "--rm", "-i", "--network", "host", "--read-only",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges:true", "--env", "HOME=/tmp",
             "--entrypoint", "node",
             "--mount", f"type=bind,src={driver},dst=/opt/dsh/apps/web/dsh-eval-api.mjs,readonly",
-            "--mount", f"type=bind,src={ADAPTER / 'dsh-eval-common.mjs'},dst=/opt/dsh/apps/web/dsh-eval-common.mjs,readonly",
-            "--mount", f"type=bind,src={ADAPTER / 'evaluation-wait.mts'},dst=/opt/dsh/apps/web/evaluation-wait.mts,readonly",
+            "--mount", f"type=bind,src={common},dst=/opt/dsh/apps/web/dsh-eval-common.mjs,readonly",
             "--mount", f"type=bind,src={ADAPTER / 'evaluation-case-scheduler.mts'},dst=/opt/dsh/apps/web/evaluation-case-scheduler.mts,readonly",
             "--mount", f"type=bind,src={evidence_root.resolve()},dst=/evidence",
             image_ref, "/opt/dsh/apps/web/dsh-eval-api.mjs",

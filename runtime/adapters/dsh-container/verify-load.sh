@@ -80,6 +80,11 @@ export DSH_WEB_PROFILE_SEED_DIR_HOST="$(dirname -- "$DSH_WEB_PROFILE_MANIFEST_HO
 export DSH_MANAGED_PATCH="$task_patch"
 export DSH_EVAL_TARGET_PRESET="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field preset_id)"
 export DSH_EVALUATION_PATCH="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field evaluation_patch)"
+export DSH_EVALUATION_WAIT_HOST="$task_adapter_dir/../../../platform/plugin/lib/evaluation-wait.mjs"
+if [[ ! -f "$DSH_EVALUATION_WAIT_HOST" ]]; then
+  printf '评测等待制品尚未准备；请运行 platform/hep platform prepare。\n' >&2
+  exit 1
+fi
 export DSH_WORKSPACE_HOST="$task_candidate_root/workspace"
 export DSH_PRESETS_HOST="$task_candidate_root/presets"
 export DSH_MANAGED_HOST="$task_candidate_root/managed"
@@ -145,14 +150,14 @@ if [[ "$task_image_platform" != "$task_image_platform_expected" ]]; then
   printf 'Locked image platform mismatch: expected %s, got %s.\n' "$task_image_platform_expected" "$task_image_platform" >&2
   exit 1
 fi
-task_image_ref="$task_image_tag@$task_image_id"
+task_image_ref="$task_image_id"
 export DSH_IMAGE_TAG="$task_image_ref"
 "$task_node" "$DSH_WEB_ADAPTER_HOST/build.mjs"
 "${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" config --quiet
 
 # 先在无卷、无网络的容器中核挂载进来的三脚本身份：脚本来自本目录的只读 bind，
 # 因此这里核对的是"容器实际读到的字节"与"宿主审查过的字节"一致，而不是镜像是否过期。
-task_mounted_script_hashes="$(docker run --rm --platform "$task_image_platform_expected" --network none --read-only --user 1000:1000 \
+task_mounted_script_hashes="$(docker run --pull never --rm --platform "$task_image_platform_expected" --network none --read-only --user 1000:1000 \
   --mount "type=bind,src=$task_adapter_dir,dst=/opt/dsh-adapter,readonly" \
   --entrypoint sha256sum "$task_image_ref" \
   /opt/dsh-adapter/prepare-verification-home.mjs \
@@ -171,9 +176,9 @@ done
 
 # `run --no-deps` 会跳过 Compose depends_on；先显式准备首次
 # 空数据卷的精确子文件与模块目录挂载目标，并核对 home-init 的非零退出。
-"${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" run --rm --no-deps home-init
+"${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" run --pull never --rm --no-deps home-init
 
-"${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" run --rm --no-deps \
+"${task_compose_prefix[@]}" docker compose -f "$task_adapter_dir/verification.compose.yaml" run --pull never --rm --no-deps \
   "${task_run_env_args[@]}" \
   -e "DSH_EXPECT_WORKSPACE_TREE_SHA=$task_workspace_sha" \
   -e "DSH_EXPECT_PRESETS_TREE_SHA=$task_presets_sha" \

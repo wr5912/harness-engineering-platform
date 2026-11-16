@@ -882,7 +882,7 @@ elif sys.argv[1] == "up":
     print(json.dumps({{
         "image_tag": "hep_standard_image:test",
         "image_id": "sha256:{'a' * 64}",
-        "image_ref": "hep_standard_image:test@sha256:{'a' * 64}",
+        "image_ref": "sha256:{'a' * 64}",
         "image_build_fingerprint": "{image_fingerprint}",
         "platform": "{image_platform}",
     }}))

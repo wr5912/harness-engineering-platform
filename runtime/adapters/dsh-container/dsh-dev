@@ -85,6 +85,8 @@ MODEL_RUNTIME_HOST = ADAPTER.parents[2] / "platform/plugin/lib/model-runtime.js"
 MODEL_RUNTIME_CONTAINER = "/opt/harness-model-runtime/model-runtime.mjs"
 MODEL_BINDING_HOST = ADAPTER.parents[2] / "platform/plugin/lib/model-binding-runtime.js"
 MODEL_BINDING_CONTAINER = "/opt/harness-model-runtime/model-binding-runtime.mjs"
+EVALUATION_WAIT_HOST = ADAPTER.parents[2] / "platform/plugin/lib/evaluation-wait.mjs"
+EVALUATION_WAIT_CONTAINER = "/opt/harness-platform/lib/evaluation-wait.mjs"
 MODEL_PATCH_CONTAINER = "/opt/harness-model-runtime/model.patch.yml"
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$")
 NODE_EXECUTABLE = effective_node()
@@ -638,6 +640,7 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
         "DSH_SITES_CONFIG_HOST": str(sites_config(REPO)),
         "DSH_WEB_ADAPTER_HOST": str(WEB_ADAPTER),
         "DSH_MODEL_RUNTIME_HOST": str(MODEL_RUNTIME_HOST),
+        "DSH_EVALUATION_WAIT_HOST": str(EVALUATION_WAIT_HOST),
         "DSH_MODEL_PATCH_HOST": str(instance_dir(name) / "model.patch.yml"),
         "DSH_EVAL_TARGET_PRESET": ANALYSIS_PRESET if analysis_workspace else target_preset(contract),
         "DSH_EVALUATION_PATCH": contract["evaluation_patch"],
@@ -785,7 +788,8 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                    image_fingerprint: str | None = None, schedule_compat: bool = False,
                    managed_patch_compat: bool = False, harness_runtime: bool = False,
                    project_workspace: bool = False, dependency_mounts: list[dict] = (),
-                   asset_load_directory: str | None = None, workspace_env: bool = False) -> str:
+                   asset_load_directory: str | None = None, workspace_env: bool = False,
+                   evaluation_wait: bool = False) -> str:
     """把受控 Compose 模板渲染为隔离的业务或归因实例配置。"""
     if mode not in MODES:
         fail("mode 只能是 verification")
@@ -804,6 +808,14 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
             fail("镜像构建指纹格式无效，不能确定只读安装 fallback 卷")
         fallback_suffix = "-" + image_fingerprint[7:19]
     text = template
+    evaluation_mount = ("      - type: bind\n"
+                        "        source: ${DSH_EVALUATION_WAIT_HOST:?评测等待制品由正常 prepare 准备}\n"
+                        f"        target: {EVALUATION_WAIT_CONTAINER}\n        read_only: true\n")
+    if evaluation_wait:
+        if text.count(evaluation_mount) != 2:
+            fail("Compose 模板缺少评测等待制品的两个只读挂载")
+    else:
+        text = text.replace(evaluation_mount, "")
     replacements = [
         (f"name: harness-engineering-platform-dsh-{mode}", f"name: {project}"),
         (f"dsh-{mode}-home", f"{project}-home"),
@@ -1251,6 +1263,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         dependency_mounts=runtime_mounts(contract, analysis_workspace, target / "dsh-home/private"),
         asset_load_directory=str(target / "asset-load") if not analysis_workspace else None,
         workspace_env=Path(contract["workspace"], ".env").is_file() if not analysis_workspace else False,
+        evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
     )
     business = None
     if contract.get("business_control"):
@@ -1369,6 +1382,7 @@ def instance_compose_env(manifest: dict) -> dict:
         "DSH_SITES_CONFIG_HOST": manifest.get("sites_config_file"),
         "DSH_WEB_ADAPTER_HOST": manifest.get("web_adapter_root"),
         "DSH_MODEL_RUNTIME_HOST": str(MODEL_RUNTIME_HOST) if manifest.get("model_policy") else None,
+        "DSH_EVALUATION_WAIT_HOST": str(EVALUATION_WAIT_HOST) if manifest.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml" else None,
         "DSH_MODEL_PATCH_HOST": str(instance_dir(str(manifest.get("name"))) / "model.patch.yml") if manifest.get("model_policy") else None,
         "DSH_MODEL_BINDING_HOST": str(MODEL_BINDING_HOST) if manifest.get("harness_runtime") else None,
         "DSH_CANDIDATE_SOURCE_HOST": manifest.get("candidate_source_root"),

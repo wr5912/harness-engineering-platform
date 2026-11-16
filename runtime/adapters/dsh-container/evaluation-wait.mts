@@ -1,9 +1,22 @@
 /** Web 评测复用官方 SDK 的任务树等待语义；会话、输入与任务归属由原生服务维护。 */
+import { redactText } from '../../../platform/plugin/src/redact.ts'
+
 export const name = 'harness-evaluation-wait'
 export const inject = ['agents', 'connection', 'sessions']
 export const EVALUATION_WAIT_PATH = '/api/evaluation.wait'
 
 export interface EvaluationWaitConnection { baseUrl: string | URL; cookie?: string }
+
+function publicFailure(error: unknown) {
+  const fields = (value: unknown) => {
+    const item = value as { code?: unknown; message?: unknown } | null
+    const message = typeof item?.message === 'string' ? item.message : String(value)
+    return { code: typeof item?.code === 'string' ? item.code
+      : ['evaluation-session-not-live', 'evaluation-session-replaced'].includes(message) ? message : 'evaluation-wait-failed', message }
+  }
+  const cause = error && typeof error === 'object' ? (error as { cause?: unknown }).cause : undefined
+  return JSON.parse(redactText(JSON.stringify({ ...fields(error), ...(cause === undefined ? {} : { cause: fields(cause) }) })))
+}
 
 /** 完成条件来自原生任务树等待；定期导出仅用于保留超时、取消前的部分证据。 */
 export async function waitForSessionTree(connection: EvaluationWaitConnection, sessionId: string, timeoutMs: number,
@@ -17,9 +30,18 @@ export async function waitForSessionTree(connection: EvaluationWaitConnection, s
   const waiting = (async () => {
     try {
       const response = await fetch(url, { headers: { cookie: connection.cookie ?? '' }, signal: bounded })
-      if (!response.ok) throw Object.assign(new Error('task-tree-wait-failed'), {
-        rpc_method: 'evaluation.wait', http_status: response.status,
-      })
+      if (!response.ok) {
+        let diagnostic
+        try {
+          const value = (await response.json()).error
+          if (value && typeof value === 'object' && typeof value.message === 'string') diagnostic = publicFailure(value)
+        } catch { /* 非结构化正文不进入错误或证据。 */ }
+        throw Object.assign(new Error('task-tree-wait-failed'), {
+          rpc_method: 'evaluation.wait', http_status: response.status,
+          error_code: diagnostic?.code ?? 'task-tree-wait-failed',
+          ...(diagnostic ? { runtime_diagnostic: diagnostic } : {}),
+        })
+      }
       const value = await response.json()
       if (value?.settled !== true || value.session_id !== sessionId) throw new Error('task-tree-wait-invalid')
     } catch (error) {
@@ -79,7 +101,7 @@ export async function waitForEvaluationTree(ctx: any, sessionId: string, signal:
     await abortable(agent.whenIdle(), signal)
     assertLive()
     const idleSeq = agent.session.seq
-    const joined = await abortable(Promise.resolve(ctx.get('subagents')?.waitForChildren(agent) ?? false), signal)
+    const joined = await abortable(Promise.resolve(ctx.get('subagents')?.waitForTreeWork(agent) ?? false), signal)
     assertLive()
     if (!joined && agent.status === 'idle' && agent.session.seq === idleSeq) return
   }
@@ -97,9 +119,7 @@ export function apply(ctx: any): void {
         return Response.json({ session_id: sessionId, settled: true })
       } catch (error) {
         request.signal.throwIfAborted()
-        const reason = error instanceof Error ? error.message : ''
-        return Response.json({ error: reason === 'evaluation-session-not-live' || reason === 'evaluation-session-replaced'
-          ? reason : 'evaluation-wait-failed' }, { status: 409 })
+        return Response.json({ error: publicFailure(error) }, { status: 409 })
       }
     },
   })

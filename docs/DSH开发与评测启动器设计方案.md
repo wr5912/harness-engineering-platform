@@ -161,7 +161,7 @@ python3 runtime/adapters/dsh-container/dsh-dev down security-operations-expert-d
 
 `down` 先检查 `docker compose down` 的退出码，再查实际容器状态和 HOME 卷是否仍在：命令失败即报错；命令返回 0 但仍有容器运行、或状态查询失败时，在 stderr 输出 `stopped: false` 或 `stopped: "unknown"` 并以非零退出码结束，不会在 stdout 输出成功结果。
 
-同样，`up` 会先核对镜像标签对应的构建指纹、平台和 Image ID，再执行停旧实例、写状态和启动；Compose 使用 `tag@image-id` 不可变引用。实例名直接作为主 `dsh` 容器名，Compose 项目名固定为 `dsh-dev-<实例名>`，使 CLI、`docker ps` 与 Compose 资源可以直接对应。它不再只看 `docker compose up -d` 的退出码：命令返回 0 之后还要确认 `dsh` 服务真的进入运行状态（`home-init` 是一次性服务，正常结束不算失败）。成功时 stdout 只输出一个 JSON，包含实例名、主容器名、Compose 项目名、端口、状态目录、Agent/Preset 身份、镜像标签、Image ID、不可变引用、构建指纹、`dsh_running` 和容器状态；`up --replace` 还在 `replaced.previous_state_schema` 和 `replaced.stop` 中返回旧状态版本与完整停止结果。进度、工作区提示和错误写入 stderr；失败时 stdout 保持为空，也不输出 Token。
+同样，`up` 会先核对镜像标签对应的构建指纹、平台和 Image ID，再执行停旧实例、写状态和启动；Compose 使用 实际本地 Image ID 不可变引用。实例名直接作为主 `dsh` 容器名，Compose 项目名固定为 `dsh-dev-<实例名>`，使 CLI、`docker ps` 与 Compose 资源可以直接对应。它不再只看 `docker compose up -d` 的退出码：命令返回 0 之后还要确认 `dsh` 服务真的进入运行状态（`home-init` 是一次性服务，正常结束不算失败）。成功时 stdout 只输出一个 JSON，包含实例名、主容器名、Compose 项目名、端口、状态目录、Agent/Preset 身份、镜像标签、Image ID、不可变引用、构建指纹、`dsh_running` 和容器状态；`up --replace` 还在 `replaced.previous_state_schema` 和 `replaced.stop` 中返回旧状态版本与完整停止结果。进度、工作区提示和错误写入 stderr；失败时 stdout 保持为空，也不输出 Token。
 
 输出示例：
 

@@ -78,7 +78,8 @@ def evaluation_implementation() -> dict:
                  "platform/plugin/src/agents/asset-dependencies.ts", "platform/plugin/src/agents/plugin-dependency-reuse.ts",
                  "platform/plugin/src/agents/version-source.ts", "platform/plugin/src/agents/compute-variants.ts", "platform/plugin/src/models/harness-runtime.ts",
                  "platform/plugin/src/evaluation/jobs.ts", "platform/plugin/src/evaluation/model-usage.ts",
-                 "platform/plugin/src/evaluation/model-attempts.ts", "platform/plugin/src/business-control/local-capabilities.ts"):
+                 "platform/plugin/src/evaluation/model-attempts.ts", "platform/plugin/src/business-control/local-capabilities.ts",
+                 "platform/plugin/src/redact.ts", "platform/plugin/lib/evaluation-wait.mjs", "platform/plugin/lib/dsh-eval-common.mjs"):
         path = PROGRAM_ROOT / name
         result[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
     return result

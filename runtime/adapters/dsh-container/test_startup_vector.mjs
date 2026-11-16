@@ -15,6 +15,7 @@ const required = {
   DSH_WEB_PROFILE_SEED_DIR_HOST: '/tmp/placeholder/profile-seed',
   DSH_MANAGED_PATCH: '/opt/dsh-managed/placeholder.patch.yml',
   DSH_EVALUATION_PATCH: '/opt/dsh-adapter/evaluation-registry.patch.yml',
+  DSH_EVALUATION_WAIT_HOST: '/tmp/placeholder/evaluation-wait.mjs',
   DSH_WORKSPACE_HOST: '/tmp/placeholder/workspace',
   DSH_PRESETS_HOST: '/tmp/placeholder/presets',
   DSH_MANAGED_HOST: '/tmp/placeholder/managed',
@@ -36,7 +37,7 @@ for (const mode of ['verification']) {
     `${mode}: compose must fail closed when the source-injected variables are absent`)
   assert.match(missing.stderr, /required variable/, `${mode}: failure must name the missing variable`)
   const result = composeConfig(mode, required)
-  assert.equal(result.status, 0, `Compose ${mode} config must parse`)
+  assert.equal(result.status, 0, `Compose ${mode} config must parse: ${result.stderr}`)
   const config = JSON.parse(result.stdout)
   assert.deepEqual(config.services.dsh.entrypoint, expected,
     `${mode}: only the main dsh service may expose Node internals`)
@@ -47,6 +48,8 @@ for (const mode of ['verification']) {
   assert.ok(config.services.dsh.command.includes('/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml'))
   assert.ok(config.services.dsh.volumes.some(volume =>
     volume.target === '/opt/dsh-web' && volume.source === required.DSH_WEB_ADAPTER_HOST && volume.read_only))
+  for (const service of [config.services.dsh, config.services['home-init']]) assert.ok(service.volumes.some(volume =>
+    volume.target === '/opt/harness-platform/lib/evaluation-wait.mjs' && volume.source === required.DSH_EVALUATION_WAIT_HOST && volume.read_only))
   const managedModules = config.services.dsh.volumes.find(volume => volume.target === '/opt/node_modules')
   assert.equal(managedModules.read_only, true)
   assert.equal(config.services['home-init'].volumes.find(volume => volume.target === '/var/lib/dsh/profiles/node_modules').source, managedModules.source)

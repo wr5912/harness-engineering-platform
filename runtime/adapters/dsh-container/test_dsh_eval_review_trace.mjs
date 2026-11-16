@@ -11,7 +11,9 @@ import test from 'node:test'
 // 只替换 DSH 的外部 HTTP 协议；评测入口、归因校验和证据写入均运行实际源码。
 const adapter = dirname(fileURLToPath(import.meta.url))
 const plugin = fileURLToPath(new URL('../../../platform/plugin/', import.meta.url))
-const { zipSync, strToU8 } = createRequire(join(plugin, 'package.json'))('fflate')
+const require = createRequire(join(plugin, 'package.json'))
+const { zipSync, strToU8 } = require('fflate')
+const { build } = require('esbuild')
 const route = { provider: 'deepseek-official', model: 'fixture-review', maxTokens: 1024, reasoningEffort: 'high' }
 const workspace = '/fixture/workspace'
 const firstPrompt = '检查本次执行证据。'
@@ -67,8 +69,10 @@ function archive(session, options, snapshot) {
 
 async function fixture(t, scenario = () => ({}), selectedRoute = route) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-review-trace-'))
-  // 原始两份运行模块保持逐字节一致，依赖通过临时 node_modules 链接解析。
-  for (const name of ['dsh-eval-api.mjs', 'dsh-eval-common.mjs', 'evaluation-wait.mts', 'evaluation-case-scheduler.mts']) await copyFile(join(adapter, name), join(directory, name))
+  // 与正常 prepare 使用相同公共制品闭包，外部依赖仍由既有插件依赖解析。
+  for (const name of ['dsh-eval-api.mjs', 'evaluation-case-scheduler.mts']) await copyFile(join(adapter, name), join(directory, name))
+  await build({ entryPoints: [join(adapter, 'dsh-eval-common.mjs')], outfile: join(directory, 'dsh-eval-common.mjs'),
+    bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
   await symlink(join(plugin, 'node_modules'), join(directory, 'node_modules'), 'dir')
   const sessions = new Map(), requests = [], exportCounts = new Map(), treeWaits = []
   const server = createServer(async (request, response) => {

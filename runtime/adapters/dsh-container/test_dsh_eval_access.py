@@ -37,7 +37,7 @@ elif name=="run_record.py":
     elif sys.argv[3]=="record": json.loads(sys.stdin.read())
 elif sys.argv[1]=="up":
     image="sha256:"+"1"*64
-    print(json.dumps({"image_tag":"fixture","image_id":image,"image_ref":"fixture@"+image,"image_build_fingerprint":image,"platform":"fixture"}))
+    print(json.dumps({"image_tag":"fixture","image_id":image,"image_ref":image,"image_build_fingerprint":image,"platform":"fixture"}))
 elif sys.argv[1]=="url": print("http://127.0.0.1:3081/?token=fixture-only")
 '''
 
@@ -135,7 +135,7 @@ class TestEvaluationAccess:
     @pytest.mark.parametrize('case_index_1', range(2))
     def test_business_evaluation_starts_through_gateway_but_fixture_remains_isolated(self, case_index_1):
         image = 'sha256:' + '1' * 64
-        report = {'image_tag': 'fixture', 'image_id': image, 'image_ref': 'fixture@' + image, 'image_build_fingerprint': image, 'platform': 'fixture'}
+        report = {'image_tag': 'fixture', 'image_id': image, 'image_ref': image, 'image_build_fingerprint': image, 'platform': 'fixture'}
         fixture = tuple((None, '/fixture.json'))[case_index_1]
         with mock.patch.object(evaluation, 'checked_process', return_value=subprocess.CompletedProcess([], 0, json.dumps(report), '')) as run:
             evaluation.start_instance('business:fixture', 'probe', mcp_fixture=fixture)
@@ -145,6 +145,29 @@ class TestEvaluationAccess:
                 assert command[command.index('--business-control') + 1] == str(self.root / 'config/business-access.json')
                 assert command[command.index('--business-identity-mode') + 1] == 'development'
                 assert command[command.index('--business-access-mode') + 1] == 'anonymous'
+
+    def test_start_receipt_consumes_actual_dsh_dev_immutable_image_reference(self, monkeypatch):
+        producer_spec = importlib.util.spec_from_loader('eval_dsh_dev_contract', SourceFileLoader(
+            'eval_dsh_dev_contract', str(Path(__file__).with_name('dsh-dev'))))
+        producer = importlib.util.module_from_spec(producer_spec)
+        producer_spec.loader.exec_module(producer)
+        image = 'sha256:' + '1' * 64
+        report = {'image_tag': 'fixture', 'image_id': image,
+                  'image_ref': producer.image_reference('fixture', image),
+                  'image_build_fingerprint': image, 'platform': 'linux/amd64'}
+        monkeypatch.setattr(evaluation, 'checked_process', lambda *args, **kwargs:
+                            subprocess.CompletedProcess([], 0, json.dumps(report), ''))
+        assert evaluation.start_instance('business:fixture', 'probe') == report
+
+    @pytest.mark.parametrize('reference', ['fixture', 'fixture@sha256:' + '1' * 64, 'sha256:' + '2' * 64])
+    def test_start_receipt_rejects_any_reference_other_than_actual_image_id(self, reference, monkeypatch):
+        image = 'sha256:' + '1' * 64
+        report = {'image_tag': 'fixture', 'image_id': image, 'image_ref': reference,
+                  'image_build_fingerprint': image, 'platform': 'linux/amd64'}
+        monkeypatch.setattr(evaluation, 'checked_process', lambda *args, **kwargs:
+                            subprocess.CompletedProcess([], 0, json.dumps(report), ''))
+        with pytest.raises(evaluation.EvaluationError, match='不可变镜像引用不一致'):
+            evaluation.start_instance('business:fixture', 'probe')
 
     @pytest.mark.parametrize('case_index_1', range(3))
     def test_business_url_must_equal_validated_registered_gateway(self, case_index_1):
@@ -598,7 +621,7 @@ class TestEvaluationModelPolicy:
             evaluation.dry_run_payload(self.contract, self.cases, "api", "fast", "explicit", "none")
         image = "sha256:" + "1" * 64
         reply = subprocess.CompletedProcess([], 0, json.dumps({
-            "image_tag": "fixture", "image_id": image, "image_ref": "fixture@" + image,
+            "image_tag": "fixture", "image_id": image, "image_ref": image,
             "image_build_fingerprint": image, "platform": "fixture",
         }), "")
         with mock.patch.object(evaluation, "checked_process", return_value=reply) as process:
@@ -894,7 +917,7 @@ class TestSeparateReview:
         def run(command, **_kwargs):
             if "up" in command:
                 assert (str((self.run / "evidence/analysis/model-policy.json").resolve())) in (command)
-                return json.dumps({"image_ref": "image@sha256:fixture"})
+                return json.dumps({"image_ref": "sha256:" + "1" * 64})
             return "http://127.0.0.1:3081/?token=fixture-only" if "url" in command else ""
         with mock.patch.object(self.analysis, "_run", side_effect=run), \
                 mock.patch.object(self.analysis, "_locked_harness", side_effect=source_error, return_value=self.source_files), \

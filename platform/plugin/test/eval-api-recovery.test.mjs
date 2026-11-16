@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { strToU8, zipSync } from 'fflate'
+import { build } from 'esbuild'
 import { analysisToolAccesses } from '../../../runtime/adapters/dsh-container/dsh-eval-api.mjs'
 
 const adapter = new URL('../../../runtime/adapters/dsh-container/', import.meta.url).pathname
@@ -49,7 +50,9 @@ test('场景并发拒绝重复身份、同Session重入和无效上限', () => {
 async function fixture(t, failure, options = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'eval-api-recovery-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  for (const name of ['dsh-eval-api.mjs', 'dsh-eval-common.mjs', 'evaluation-wait.mts', 'evaluation-case-scheduler.mts']) copyFileSync(join(adapter, name), join(directory, name))
+  for (const name of ['dsh-eval-api.mjs', 'evaluation-case-scheduler.mts']) copyFileSync(join(adapter, name), join(directory, name))
+  await build({ entryPoints: [join(adapter, 'dsh-eval-common.mjs')], outfile: join(directory, 'dsh-eval-common.mjs'),
+    bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
   if (options.parseDelayMs) {
     copyFileSync(join(directory, 'dsh-eval-common.mjs'), join(directory, 'dsh-eval-common-original.mjs'))
     writeFileSync(join(directory, 'dsh-eval-common.mjs'), `export * from './dsh-eval-common-original.mjs'; import { parseArchive as actual } from './dsh-eval-common-original.mjs'; export async function parseArchive(...args) { const value = await actual(...args); await new Promise(resolve => setTimeout(resolve, ${options.parseDelayMs})); return value }`)
