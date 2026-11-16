@@ -1,5 +1,5 @@
 import { instanceDesiredSource, versionSources, VERSION_ID } from '../agents/version-source.ts'
-import { businessIdentity, businessSources, businessVersions, runtimeSource } from '../agents/business-source.ts'
+import { businessIdentity, businessSources, businessVersionCatalogAsync, runtimeSource } from '../agents/business-source.ts'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
 import { businessAccessPath, businessAccess, preflightGatewayRegistration, deleteBusinessInstance } from '../business-control/registration.ts'
@@ -380,12 +380,13 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-async function listSources(assetRoot: string): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean }> {
+async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean }> {
   const sources: RegisteredSource[] = []
   const business = businessSources(assetRoot)
+  const versions = await businessVersionCatalogAsync(assetRoot, Object.keys(business.sources), signal)
   for (const id of [...new Set([...Object.keys(business.sources), ...Object.keys(business.errors)])].sort()) {
     const source = business.sources[id]
-    for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...(source ? businessVersions(assetRoot, id) : [])]) sources.push({
+    for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...(source ? versions[id]! : [])]) sources.push({
       source_id: version.source_id, experiment_id: version.source_id, agent_id: id,
       profile: source?.profile === 'sdk' ? 'sdk' : 'web', selectable: !business.errors[id],
       reason: business.errors[id] ?? `业务仓 · ${version.tag}`,
@@ -868,7 +869,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
         return receipt ? ok(receipt) : failure('not_found', '尚未受理此实例操作；原请求没有回执，请刷新实例状态后重新预览')
       }
       if (endpoint === 'list') return ok(await listInstances(assetRoot, signal))
-      if (endpoint === 'sources') return ok(await listSources(assetRoot))
+      if (endpoint === 'sources') return ok(await listSources(assetRoot, signal))
       if (endpoint === 'url') {
         const name = assertName(payloadObject(payload).name)
         const manifest = await manifestFor(assetRoot, name)

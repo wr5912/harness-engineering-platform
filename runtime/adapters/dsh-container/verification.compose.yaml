@@ -24,7 +24,7 @@ services:
         read_only: true
       - type: bind
         source: ${DSH_EVALUATION_WAIT_HOST:?评测等待制品由正常 prepare 准备}
-        target: /opt/harness-platform/lib/evaluation-wait.mjs
+        target: /opt/harness-evaluation/evaluation-wait.mjs
         read_only: true
       - type: bind
         source: ./verification-home-controls
@@ -91,7 +91,7 @@ services:
         read_only: true
       - type: bind
         source: ${DSH_EVALUATION_WAIT_HOST:?评测等待制品由正常 prepare 准备}
-        target: /opt/harness-platform/lib/evaluation-wait.mjs
+        target: /opt/harness-evaluation/evaluation-wait.mjs
         read_only: true
       - type: bind
         source: ${DSH_WEB_ADAPTER_HOST:?Web 基址适配器目录由启动器注入}

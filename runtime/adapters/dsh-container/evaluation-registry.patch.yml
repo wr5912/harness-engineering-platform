@@ -12,7 +12,7 @@
 
 - insert:
     - id: harness-evaluation-wait
-      name: /opt/harness-platform/lib/evaluation-wait.mjs
+      name: /opt/harness-evaluation/evaluation-wait.mjs
 
     - id: preset-evaluation-judge
       name: '@deepseek-ai/dsh-agent-preset'

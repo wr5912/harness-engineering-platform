@@ -1,10 +1,9 @@
 import { execFile, spawnSync } from 'node:child_process'
-import { promisify } from 'node:util'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { load } from 'js-yaml'
 import { businessAgentsRoot } from '../workspace.ts'
-import { candidateDigest, candidateFiles, dataPath, atomicWrite, sha256, assertAssetPath } from '../tasks/files.ts'
+import { candidateDigest, candidateFiles, candidateSnapshotAsync, dataPath, atomicWrite, sha256, assertAssetPath } from '../tasks/files.ts'
 import { harnessSource } from './version-source.ts'
 import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
@@ -106,11 +105,11 @@ export function businessSources(root: string) {
   return { repository, sources, errors }
 }
 
-export function businessDetail(root: string, selector: string, revision?: { branch: string | null; commit: string | null; asset_commit: string | null; dirty: boolean; versions: ReturnType<typeof businessVersions> }) {
+export function businessDetail(root: string, selector: string, revision?: { branch: string | null; commit: string | null; asset_commit: string | null; dirty: boolean; versions: ReturnType<typeof businessVersions> }, snapshot?: { files: string[]; digest: string }) {
   const source = businessSource(root, selector), repository = source.repository_root, id = source.agent_id as string
   const path = `agents/${id}`, directory = dataPath(repository, path)
   const harness = load(readFileSync(dataPath(directory, 'harness.yaml'), 'utf8')) as Record<string, any>
-  const files = candidateFiles(directory).sort()
+  const files = snapshot?.files ?? candidateFiles(directory).sort()
   const origin = source.business_repository
   const info = (args: string[]) => {
     const result = spawnSync('git', args, { cwd: origin, encoding: 'utf8' })
@@ -121,7 +120,7 @@ export function businessDetail(root: string, selector: string, revision?: { bran
     ...(revision ?? { branch: source.tag ? null : info(['branch', '--show-current']), commit: source.source_commit ?? info(['rev-parse', 'HEAD']),
     asset_commit: source.source_commit ?? info(['log', '-1', '--format=%H', '--', path]), dirty: !source.tag && Boolean(info(['status', '--porcelain', '--', path])),
     versions: businessVersions(root, id) }),
-    digest: `sha256:${candidateDigest(directory)}`, profile: source.profile, harness, files }
+    digest: snapshot?.digest ?? `sha256:${candidateDigest(directory)}`, profile: source.profile, harness, files }
 }
 
 export function businessList(root: string) {
@@ -130,33 +129,71 @@ export function businessList(root: string) {
     agents: Object.keys(catalog.sources).sort().map(id => businessDetail(root, id)) }
 }
 
-/** HTTP 列表异步读取 Git，避免同步子进程阻塞同一进程的网关及健康检查。 */
+function gitAsync(repository: string, args: string[], signal?: AbortSignal, input?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal },
+      (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.trim()))
+    child.stdin?.end(input)
+  })
+}
+
+/** 一次读取全部 tag 和对象存在性，避免按智能体/tag 启动子进程。 */
+export async function businessVersionCatalogAsync(root: string, ids: string[], signal?: AbortSignal) {
+  for (const id of ids) if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
+  const repository = businessAgentsRoot(root)
+  const rows = await gitAsync(repository, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)', 'refs/tags'], signal)
+  const tags = rows.split('\n').filter(Boolean).map(row => {
+    const [tag, object, peeled] = row.split('\t')
+    return { tag: tag!, commit: peeled || object! }
+  })
+  const queries = ids.flatMap(id => tags.map(tag => ({ id, ...tag, object: `refs/tags/${tag.tag}:agents/${id}/harness.yaml` })))
+  const result = Object.fromEntries(ids.map(id => [id, [] as ReturnType<typeof businessVersions>]))
+  if (!queries.length) return result
+  const checked = (await gitAsync(repository, ['cat-file', '--batch-check=%(objecttype)'], signal, queries.map(row => row.object).join('\n') + '\n')).split('\n')
+  if (checked.length !== queries.length) throw new Error('业务仓 Git tag 对象读取不完整')
+  queries.forEach((row, index) => {
+    if (checked[index] === 'blob') result[row.id]!.push({ tag: row.tag, commit: row.commit, source_id: `business:${row.id}@${encodeURIComponent(row.tag)}` })
+  })
+  return result
+}
+
+/** HTTP 列表的 Git、资产扫描和摘要读取不占用网关事件循环。 */
 export async function businessListAsync(root: string, signal?: AbortSignal) {
-  const catalog = businessSources(root), runGit = promisify(execFile)
+  const catalog = businessSources(root), ids = Object.keys(catalog.sources).sort()
   const info = async (args: string[]) => {
-    try { return (await runGit('git', args, { cwd: catalog.repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal })).stdout.trim() }
-    catch (error) { signal?.throwIfAborted(); return null }
+    try { return await gitAsync(catalog.repository, args, signal) }
+    catch { signal?.throwIfAborted(); return null }
   }
-  const [branch, commit, tagNames] = await Promise.all([
-    info(['branch', '--show-current']), info(['rev-parse', 'HEAD']),
-    info(['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)', 'refs/tags']),
+  const [branch, commit, versions] = await Promise.all([
+    info(['branch', '--show-current']), info(['rev-parse', 'HEAD']), businessVersionCatalogAsync(root, ids, signal),
   ])
-  if (tagNames === null) throw new Error('业务仓 Git tag 读取失败')
-  const tags = await Promise.all(tagNames.split('\n').filter(Boolean).map(async tag => {
-    const commit = await info(['rev-parse', `refs/tags/${tag}^{commit}`])
-    if (commit === null) throw new Error(`业务 Git tag 无法解析：${tag}`)
-    return { tag, commit }
-  }))
-  const agents = await Promise.all(Object.keys(catalog.sources).sort().map(async id => {
+  const agents = await Promise.all(ids.map(async id => {
     const path = `agents/${id}`
-    const [asset_commit, dirty, versions] = await Promise.all([
+    const [asset_commit, dirty, snapshot] = await Promise.all([
       info(['log', '-1', '--format=%H', '--', path]), info(['status', '--porcelain', '--', path]),
-      Promise.all(tags.map(async tag => await info(['cat-file', '-e', `refs/tags/${tag.tag}:${path}/harness.yaml`]) === null ? null
-        : { tag: tag.tag, source_id: `business:${id}@${encodeURIComponent(tag.tag)}`, commit: tag.commit })),
+      candidateSnapshotAsync(join(catalog.repository, path), signal),
     ])
-    return businessDetail(root, id, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions.filter(value => value !== null) })
+    return businessDetail(root, id, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
   }))
   return { repository: catalog.repository, errors: catalog.errors, agents }
+}
+
+export async function businessDetailAsync(root: string, selector: string, signal?: AbortSignal) {
+  const source = businessSource(root, selector), id = source.agent_id as string
+  const info = async (args: string[]) => {
+    try { return await gitAsync(source.business_repository, args, signal) }
+    catch { signal?.throwIfAborted(); return null }
+  }
+  const path = `agents/${id}`
+  const [branch, commit, asset_commit, dirty, versions, snapshot] = await Promise.all([
+    source.tag ? null : info(['branch', '--show-current']),
+    source.source_commit ?? info(['rev-parse', 'HEAD']),
+    source.source_commit ?? info(['log', '-1', '--format=%H', '--', path]),
+    source.tag ? null : info(['status', '--porcelain', '--', path]),
+    businessVersionCatalogAsync(root, [id], signal),
+    candidateSnapshotAsync(join(source.repository_root, path), signal),
+  ])
+  return businessDetail(root, selector, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
 }
 
 function assetContent(bytes: Buffer): string | null {
@@ -165,9 +202,10 @@ function assetContent(bytes: Buffer): string | null {
 }
 
 export function businessRead(root: string, id: string, path: string) {
-  const detail = businessDetail(root, id)
-  if (!detail.files.includes(path)) throw new Error('文件不在业务 Harness 资产中')
-  const bytes = readFileSync(dataPath(detail.path, path))
+  const source = businessSource(root, id), directory = dataPath(source.repository_root, `agents/${source.agent_id}`)
+  assertAssetPath(path)
+  if (!candidateFiles(directory).includes(path)) throw new Error('文件不在业务 Harness 资产中')
+  const bytes = readFileSync(dataPath(directory, path))
   const content = assetContent(bytes)
   if (content === null) return { path, content: null, message: '此文件请在业务仓中查看' }
   return { path, ...assetText(path, content) }

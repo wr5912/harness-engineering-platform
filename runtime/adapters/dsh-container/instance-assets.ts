@@ -67,7 +67,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       if (relative === 'evaluation-registry.patch.yml') {
         const wait = join(plugin, 'lib/evaluation-wait.mjs')
         if (!existsSync(wait)) throw new Error('评测等待制品尚未准备；请运行 platform/hep platform prepare：platform/plugin/lib/evaluation-wait.mjs')
-        filesAt(wait, '/opt/harness-platform/lib/evaluation-wait.mjs', files, cache)
+        filesAt(wait, '/opt/harness-evaluation/evaluation-wait.mjs', files, cache)
         for (const file of ['evaluation-presets', 'evaluation-judge-guard.mjs', 'scenario-analysis-guard.mjs']) filesAt(join(adapter, file), `/opt/dsh-adapter/${file}`, files, cache)
       }
     }
