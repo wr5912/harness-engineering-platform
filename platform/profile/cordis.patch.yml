@@ -17,8 +17,6 @@
       disabled: false
       config:
         openBrowser: false
-    - id: hep-workspace-files
-      name: {{HARNESS_WORKSPACE_FILES}}
 - id: ui-settings-models
   config:
     credentialOnboarding: false

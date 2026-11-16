@@ -83,7 +83,7 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
     paths = {lock_path.name: lock_path}
     paths.update({name: adapter / name for name in IMAGE_BUILD_FILES})
     # 通用运行制品和依赖锁改变共享镜像身份；业务 Harness 不参与。
-    for directory in (adapter / "standalone-deps", adapter / "runtime-compat", adapter / "workspace-files"):
+    for directory in (adapter / "standalone-deps", adapter / "runtime-compat"):
         for path in sorted(directory.rglob("*")):
             if path.is_file() and "node_modules" not in path.parts and path.name != ".gitignore":
                 paths[str(path.relative_to(adapter))] = path
