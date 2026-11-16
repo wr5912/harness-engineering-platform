@@ -763,8 +763,10 @@ def existing_runtime_environment(args: argparse.Namespace, contract: dict,
     return inherited
 
 
-def check_environment(contract: dict, analysis_workspace: str | None = None) -> None:
-    missing = [name for name in required_env_names(contract, analysis_workspace) if not os.environ.get(name)]
+def check_environment(contract: dict, analysis_workspace: str | None = None,
+                      environment: dict | None = None) -> None:
+    environment = os.environ if environment is None else environment
+    missing = [name for name in required_env_names(contract, analysis_workspace) if not environment.get(name)]
     if missing:
         fail(
             "以下运行时环境变量未注入，按 fail-closed 拒绝启动："
@@ -2597,6 +2599,16 @@ def _command_image_switch(args: argparse.Namespace) -> None:
                           "previous": {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")},
                           "image_verified": True, "dsh_running": True}, ensure_ascii=False))
         return
+    # 镜像切换沿用已经生效的环境合同，不重新投影来源资产或模型配置。
+    analysis_workspace = manifest.get("mounts", {}).get("analysis_workspace")
+    runtime_contract = {**manifest, "model_policy": {
+        **manifest.get("model_policy", {}),
+        "credential_refs": manifest.get("model_policy", {}).get("credential_env_names", []),
+    }}
+    environment_args = argparse.Namespace(name=args.name, mode=manifest["mode"], analysis_workspace=analysis_workspace)
+    inherited = existing_runtime_environment(environment_args, runtime_contract, (target, manifest))
+    # 在替换前一次性取得环境；切换与回滚共用，不能从已经重建的容器再取凭据。
+    check_environment(runtime_contract, analysis_workspace, {**inherited, **os.environ})
     activity = image_switch_activity(manifest) if running_id else {"running_sessions": 0}
     home_snapshot = recovery_snapshot or image_switch_home_snapshot(manifest)
     asset_contract(manifest)  # 在落切换回执前核对所选来源本身可解析。
@@ -2629,7 +2641,7 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         value.pop("runtime_image_error", None)
         _atomic_replace(manifest_path, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
         expectation = prepare_load_expectation(args.name, contract) if not manifest.get("mounts", {}).get("analysis_workspace") else None
-        environment = instance_compose_env(value)
+        environment = {**inherited, **instance_compose_env(value)}
         for command in (("config", "--quiet"), ("up", "-d", "--no-build", "--force-recreate")):
             completed = run(compose_command(target, args.name, *command), env=environment, check=False)
             if completed.returncode:

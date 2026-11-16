@@ -218,7 +218,8 @@ def switching(dev, instance, monkeypatch):
     """真实保存实例文件；仅把 Docker、来源解析和进程装载观察器替换为确定性边界。"""
     calls = []
     native = SimpleNamespace(asset_contract=dev.asset_contract, prepare_load_expectation=dev.prepare_load_expectation,
-                             verify_switched_runtime=dev.verify_switched_runtime, home_snapshot=dev.image_switch_home_snapshot)
+                             verify_switched_runtime=dev.verify_switched_runtime, home_snapshot=dev.image_switch_home_snapshot,
+                             existing_runtime_environment=dev.existing_runtime_environment)
     runtime = {"id": OLD_ID, "verify": None}
 
     def load(_name):
@@ -254,6 +255,7 @@ def switching(dev, instance, monkeypatch):
     monkeypatch.setattr(dev, "validate_image_identity", identity)
     monkeypatch.setattr(dev, "running_dsh_image_id", lambda _name: (runtime["id"], False))
     monkeypatch.setattr(dev, "require_docker_registration", lambda *_args: None)
+    monkeypatch.setattr(dev, "existing_runtime_environment", lambda *_args: {})
     monkeypatch.setattr(dev, "asset_contract", lambda _manifest: {"source_id": instance.manifest["source_id"]})
     monkeypatch.setattr(dev, "instance_compose_env", lambda manifest: {"IMAGE_ID": manifest["image_id"]})
     monkeypatch.setattr(dev, "run", run)
@@ -269,6 +271,76 @@ def switching(dev, instance, monkeypatch):
 def failure_receipt(stderr):
     line = next(line for line in reversed(stderr.splitlines()) if line.startswith("dsh-dev failed: {"))
     return json.loads(line.removeprefix("dsh-dev failed: "))
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_image_switch_and_rollback_keep_declared_environment(dev, instance, switching, monkeypatch, capsys, rollback, explicit):
+    manifest = {**instance.manifest, "required_env_names": ["MODEL_API_KEY"],
+                "optional_env_names": ["NOTIFICATION_URL"],
+                "model_policy": {**instance.manifest["model_policy"], "credential_env_names": ["MODEL_API_KEY"]}}
+    (instance.directory / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.delenv("MODEL_API_KEY", raising=False)
+    monkeypatch.delenv("NOTIFICATION_URL", raising=False)
+    if explicit:
+        monkeypatch.setenv("MODEL_API_KEY", "caller-key")
+    monkeypatch.setattr(dev, "existing_runtime_environment", switching.native.existing_runtime_environment)
+    monkeypatch.setattr(dev, "validate_existing_identity", lambda *_args: None)
+    monkeypatch.setattr(dev, "instance_compose_env", lambda value: {**dev.os.environ, "IMAGE_ID": value["image_id"]})
+    native_run = dev.run
+    inspected = []
+
+    def docker(command, **kwargs):
+        if command[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(command, 0, "original-container\n", "")
+        if command[:2] == ["docker", "inspect"]:
+            inspected.append(command[-1])
+            assert switching.runtime["id"] == OLD_ID
+            return subprocess.CompletedProcess(command, 0, json.dumps([
+                "MODEL_API_KEY=existing-key", "NOTIFICATION_URL=nats://fixture:4222", "UNDECLARED_SECRET=not-forwarded",
+            ]), "")
+        return native_run(command, **kwargs)
+
+    monkeypatch.setattr(dev, "run", docker)
+    if rollback:
+        def fail_target(value):
+            if value["image_id"] == NEW_ID:
+                raise RuntimeError("target load failed")
+            return {"image_verified": True, "dsh_running": True}
+        switching.runtime["verify"] = fail_target
+        with pytest.raises(SystemExit):
+            dev._command_image_switch(image_args())
+    else:
+        dev._command_image_switch(image_args())
+    assert inspected == ["original-container"]
+    recreates = [row for row in switching.calls if row[0] == "command" and "up" in row[1]]
+    assert len(recreates) == (2 if rollback else 1)
+    for row in recreates:
+        assert row[2]["env"]["MODEL_API_KEY"] == ("caller-key" if explicit else "existing-key")
+        assert row[2]["env"]["NOTIFICATION_URL"] == "nats://fixture:4222"
+        assert "UNDECLARED_SECRET" not in row[2]["env"]
+    assert dev.os.environ.get("MODEL_API_KEY") == ("caller-key" if explicit else None)
+    assert "NOTIFICATION_URL" not in dev.os.environ
+    output = capsys.readouterr()
+    receipt = (instance.directory / "runtime-image-switch.json").read_text()
+    for secret in ("caller-key", "existing-key", "not-forwarded"):
+        assert secret not in output.out + output.err + receipt
+
+
+def test_image_switch_missing_credential_preserves_running_instance(dev, instance, switching, monkeypatch, capsys):
+    manifest = {**instance.manifest, "required_env_names": ["MODEL_API_KEY"],
+                "model_policy": {**instance.manifest["model_policy"], "credential_env_names": ["MODEL_API_KEY"]}}
+    path = instance.directory / "instance.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    before = path.read_bytes()
+    monkeypatch.delenv("MODEL_API_KEY", raising=False)
+    with pytest.raises(SystemExit):
+        dev._command_image_switch(image_args())
+    assert "MODEL_API_KEY" in capsys.readouterr().err
+    assert switching.runtime["id"] == OLD_ID
+    assert path.read_bytes() == before
+    assert not (instance.directory / "runtime-image-switch.json").exists()
+    assert not any(row[0] == "command" and "up" in row[1] for row in switching.calls)
 
 
 def test_switch_verifies_fresh_runtime_and_preserves_home_sessions_and_nonimage_configuration(dev, instance, switching, capsys):
