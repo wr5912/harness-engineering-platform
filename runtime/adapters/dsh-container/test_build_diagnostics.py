@@ -22,7 +22,7 @@ def git(path, *args):
     return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
 
 
-@pytest.mark.parametrize("mode", ["match", "mismatch", "run-failure", "inspect-failure"])
+@pytest.mark.parametrize("mode", ["match", "stderr", "mismatch", "run-failure", "inspect-failure"])
 def test_build_records_actual_source_and_probe_differences_only_warn(tmp_path, mode):
     repository = tmp_path / "source with spaces"
     repository.mkdir()
@@ -32,12 +32,14 @@ def test_build_records_actual_source_and_probe_differences_only_warn(tmp_path, m
     git(repository, "add", ".")
     git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "source")
     actual = {"commit": git(repository, "rev-parse", "HEAD"), "tree": git(repository, "rev-parse", "HEAD^{tree}"), "pnpm_lock_sha256": hashlib.sha256(lock).hexdigest()}
-    declared = actual if mode == "match" else {"commit": "a" * 40, "tree": "b" * 40, "pnpm_lock_sha256": "c" * 64}
+    matches = mode in ("match", "stderr")
+    declared = actual if matches else {"commit": "a" * 40, "tree": "b" * 40, "pnpm_lock_sha256": "c" * 64}
     docker = tmp_path / "docker"
     docker.write_text("#!" + os.environ["HEP_PYTHON"] + "\n" + '''
 import json, os, sys
 a = sys.argv[1:]
 mode = os.environ["PROBE_MODE"]
+if mode == "stderr": print("successful native probe warning", file=sys.stderr)
 with open(os.environ["PROBE_CALLS"], "a") as calls:
     calls.write(json.dumps(a) + "\\n")
 if mode == "inspect-failure" and a[0] == "image" or mode == "run-failure" and a[0] == "run":
@@ -68,14 +70,18 @@ else:
     assert report["source_tree"] == actual["tree"]
     assert report["pnpm_lock_sha256"] == actual["pnpm_lock_sha256"]
     assert report["declared_source"] == declared
-    assert report["diagnostic_status"] == ("pass" if mode == "match" else "warning")
-    assert bool(report["warnings"]) == (mode != "match")
+    assert report["diagnostic_status"] == ("pass" if matches else "warning")
+    assert bool(report["warnings"]) == (not matches)
     if mode == "inspect-failure":
         assert report["local_image_id"] == "unknown"
     else:
         assert report["local_image_id"] == IMAGE_ID
-    if mode != "match":
+    if not matches:
         assert "提醒" in result.stderr
+    if mode == "stderr":
+        assert "successful native probe warning" in result.stderr
+        assert report["image_label_fingerprint"] == "expected-fp"
+        assert report["dsh_cli_version"] == "1.0"
     for args in map(json.loads, calls.read_text().splitlines()):
         if args[0] == "run":
             assert "--pull" in args and args[args.index("--pull") + 1] == "never"

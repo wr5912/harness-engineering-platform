@@ -273,7 +273,7 @@ docker buildx build \
 task_diagnostic_probe() {
   local task_probe_name="$1" task_probe_output
   shift
-  if task_probe_output="$("$@" 2>&1)"; then
+  if task_probe_output="$("$@")"; then
     printf '%s' "$task_probe_output"
   else
     printf 'hep: 提醒：%s 探测失败：%s\n' "$task_probe_name" "$task_probe_output" >&2

@@ -39,6 +39,10 @@ function bundle(name) {
   write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.2.2-rc.2")\n')
   write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
   write(join(path, 'harness-engineering-platform/platform/runtime-env.sh'), readFileSync(new URL('../../runtime-env.sh', import.meta.url), 'utf8'))
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
+  for (const file of ['dsh-dev', 'source_contract.py', 'workspace_paths.py']) {
+    write(join(path, 'harness-engineering-platform/runtime/adapters/dsh-container', file), readFileSync(new URL(`../../../runtime/adapters/dsh-container/${file}`, import.meta.url)))
+  }
   writeLauncher(path, 'import os, sys\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
   return path
 }
@@ -52,6 +56,10 @@ function manifest(path, image) {
     source: { home: '/original-home', programRoot: '/original-program' },
     runtime: {}, files: collectEntries(path).filter(file => file.path !== 'install/manifest.json'), image,
   }))
+}
+function imageContract(path, code) {
+  const original = readFileSync(new URL('../../../runtime/adapters/dsh-container/source_contract.py', import.meta.url), 'utf8')
+  write(path, original.replace('from __future__ import annotations', 'from __future__ import annotations\nif __name__ == "__main__":\n' + code.split('\n').filter(Boolean).map(line => '    ' + line).join('\n') + '\n    raise SystemExit(0)\n'))
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
@@ -440,7 +448,7 @@ test('包内 Git 可用时优先使用，包内和系统均不可用时明确失
 
 test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提醒', () => {
   const fakeBin = join(root, 'docker-bin'), id = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify([{Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));\n`, true)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2),v={Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}; if(a[0]==='image'&&a[1]==='ls') process.exit(0); else if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify(a.includes('--format')?v:[v]));\n`, true)
   const previous = process.env.PATH
   process.env.PATH = fakeBin + ':' + previous
   try {
@@ -456,7 +464,7 @@ test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提�
     assert.equal(loadImageArchive('archive.tar', { fingerprint: 'wrong' }).id, id)
     const path = bundle('image-bundle'), prefix = join(root, 'image-program')
     const contract = join(path, 'harness-engineering-platform/runtime/adapters/dsh-container/source_contract.py')
-    write(contract, 'import json, yaml\nfrom hep_install_probe import VALUE\nassert VALUE == 42\nprint(json.dumps({"tag":"hep:a","fingerprint":"expected"}))\n')
+    imageContract(contract, 'import json, yaml\nfrom hep_install_probe import VALUE\nassert VALUE == 42\nprint(json.dumps({"tag":"hep:a","fingerprint":"expected"}))\n')
     write(join(path, 'image.tar'), 'external docker boundary fixture')
     manifest(path, { archive: 'image.tar' })
     assert.equal(install({ ...options(path, prefix), dryRun: true }).status, 'planned')
@@ -465,7 +473,7 @@ test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提�
     assert.equal(reused.image.id, id)
     assert.equal(reused.image.tag, id, '未返回实际RepoTags时使用已读取的真实ID，不回显无法证明的声明tag')
     assert.equal(reused.image.reused, true)
-    write(contract, 'import json\nprint(json.dumps({"tag":"hep:rebuilt","fingerprint":"rebuilt"}))\n')
+    imageContract(contract, 'import json\nprint(json.dumps({"tag":"hep:rebuilt","fingerprint":"rebuilt"}))\n')
     manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
     const previousPython = process.env.HARNESS_PYTHON
     assert.equal(install(options(path, prefix + '-drift')).status, 'installed')
@@ -487,10 +495,54 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
   } finally { process.env.PATH = previous }
 })
 
+test('首次安装绑定实际随包镜像供新实例选择，更新保留现场默认，跳过导入不伪造选择', () => {
+  const path = bundle('default-image-bundle'), prefix = join(root, 'default-image-program')
+  const bundled = 'sha256:' + 'd'.repeat(64), source = 'sha256:' + 'e'.repeat(64), onsite = 'sha256:' + 'f'.repeat(64)
+  const dataPath = 'manager-workspace/harness-engineering-platform-data'
+  const registry = '.local/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
+  write(join(path, dataPath, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-default-image","legacyRoots":[]}')
+  write(join(path, dataPath, registry), JSON.stringify({ schemaVersion: 1, environment: 'source', selected: { id: source }, previousByInstance: {} }))
+  manifest(path, { archive: 'image.tar', tag: 'hep:bundled', id: bundled, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+  const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+  metadata.data = { sensitive: false }
+  write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2),v={Id:'${bundled}',RepoTags:['hep:bundled'],Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args:a,node:process.env.HEP_NODE,python:process.env.HEP_PYTHON})+'\\n');if(a[0]==='image'&&a[1]==='inspect')console.log(JSON.stringify(a.includes('--format')?v:[v]));else if(a[0]==='load')console.log('Loaded image: hep:bundled');\n`, true)
+  const previous = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previous
+  try {
+    const result = install({ ...options(path, prefix), skipPrepare: true })
+    const data = prefix + '-data'
+    assert.equal(result.image.selected, true)
+    assert.equal(JSON.parse(readFileSync(join(data, registry))).selected.id, bundled)
+    assert.equal(JSON.parse(readFileSync(join(path, dataPath, registry))).selected.id, source, '不修改来源环境的默认选择')
+    const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:HEP_|HARNESS_|PYTHON|DSH_HOME$|LD_LIBRARY_PATH$)/.test(key)))
+    const code = 'import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1], run_name="installed_selection")["selected_runtime_image"]()))'
+    const selected = spawnSync('bash', ['-eu', '-c', '. "$1/bin/hep-env.sh" --inherit; "$HEP_PYTHON" -c "$2" "$3"', 'native-consumer', prefix, code,
+      join(prefix, 'runtime/adapters/dsh-container/dsh-dev')], { encoding: 'utf8', env: environment })
+    assert.equal(selected.status, 0, selected.stderr)
+    assert.equal(JSON.parse(selected.stdout).image_id, bundled, '原生新实例镜像选择消费者读取实际随包ID')
+    const nativeCalls = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse)
+    assert.ok(nativeCalls.some(call => call.args[0] === 'image' && call.args[1] === 'tag'
+      && call.node === join(prefix, 'runtime/node/bin/node') && call.python === join(prefix, 'runtime/python/bin/python3')), '默认选择API使用已安装运行环境')
+    const oldPrefix = join(root, 'onsite-program'), oldData = oldPrefix + '-data'
+    write(join(oldData, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-onsite","legacyRoots":[]}')
+    write(join(oldData, registry), JSON.stringify({ schemaVersion: 1, environment: 'onsite', selected: { id: onsite }, previousByInstance: {} }))
+    const updatedPrefix = join(root, 'updated-default-image-program')
+    const updated = install({ ...options(path, updatedPrefix), skipPrepare: true, preserveFrom: { prefix: oldPrefix, dataRoot: oldData } })
+    assert.notEqual(updated.image.selected, true)
+    assert.equal(JSON.parse(readFileSync(join(updatedPrefix + '-data', registry))).selected.id, onsite)
+    const skippedPrefix = join(root, 'skipped-default-image-program')
+    const skipped = install({ ...options(path, skippedPrefix), skipPrepare: true, skipImage: true })
+    assert.notEqual(skipped.image.selected, true)
+    assert.equal(JSON.parse(readFileSync(join(skippedPrefix + '-data', registry))).selected.id, source)
+    assert.equal(existsSync(join(skippedPrefix + '-data', '.local/runtime-images/proofs')), false)
+  } finally { process.env.PATH = previous }
+})
+
 for (const mode of ['fresh', 'old-compose']) test(`${mode} 主机安装在导入镜像前调用随包Docker能力引导，后续步骤复用准备结果`, () => {
   const path = bundle(mode + '-host-bootstrap-bundle'), prefix = join(root, mode + '-host-bootstrap-program')
   const fakeBin = join(root, mode + '-host-bootstrap-bin'), ready = join(root, mode + '-docker-ready'), id = 'sha256:' + 'a'.repeat(64)
-  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2);if(${JSON.stringify(mode)}==='fresh'&&!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image')console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));else console.log('ready');\n`, true)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2),v={Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};if(${JSON.stringify(mode)}==='fresh'&&!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image'&&a[1]==='ls')process.exit(0);if(a[0]==='image')console.log(JSON.stringify(a.includes('--format')?v:[v]));else console.log('ready');\n`, true)
   write(join(path, 'harness-engineering-platform/platform/deploy/bootstrap-docker.sh'), `#!/bin/sh\nif [ "$1" = --check-compose ]; then [ -f '${ready}' ]; exit; fi\n[ "$1" = '${path}/install/host-resources' ] || exit 8\ntouch '${ready}'\n`, true)
   write(join(path, 'install/host-resources/manifest.json'), '{}')
   manifest(path, { archive: 'image.tar', tag: 'hep:standard', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })

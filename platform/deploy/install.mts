@@ -41,7 +41,7 @@ export interface InstallReport {
   warnings: string[]
   rewritten: string[]
   oldReferences: Array<{ file: string; pattern: string }>
-  image?: { tag?: string; id?: string; loaded: boolean; reused?: boolean }
+  image?: { tag?: string; id?: string; loaded: boolean; reused?: boolean; selected?: boolean }
   prepare: 'skipped' | 'ok'
   autostart: 'skipped' | 'enabled'
   pendingInstances: string[]
@@ -199,6 +199,14 @@ export function install(options: InstallOptions): InstallReport {
         if (manifest.image.tag && tag !== manifest.image.tag) warnings.push(`清单镜像标签 ${manifest.image.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
         report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }
         if (existing) warnings.push('复用主机上现有的所选 Runtime 镜像；未重复导入归档')
+        if (!options.preserveFrom) {
+          console.error('install: 正在将随包实际镜像设为新部署的默认 Runtime')
+          const selection = JSON.parse(run(runtime.node, [join(prefix, 'platform/deploy/cli.mts'), 'runtime-image-select',
+            '--program-root', prefix, '--data-root', dataRoot, '--image', info.id,
+            ...(['amd64', 'arm64'].includes(info.arch ?? '') ? ['--arch', info.arch!] : []), '--json'], { env: runtime.env }))
+          warnings.push(...(selection.warnings ?? []))
+          report.image.selected = true
+        }
       }
     } else if (manifest.image && options.skipImage) {
       warnings.push('按要求跳过镜像导入')
