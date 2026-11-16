@@ -98,7 +98,8 @@ if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
   exit 1
 fi
-(cd "$task_repo_dir/platform/plugin" && "$task_pnpm" run build)
+printf 'hep: 正在构建平台插件与 Web 制品\n' >&2
+(cd "$task_repo_dir/platform/plugin" && "$task_pnpm" run build) >&2
 task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
 task_source_commit="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.commit)"
 task_source_tree="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.tree)"
@@ -142,7 +143,46 @@ task_standalone_dir="$(mktemp -d /tmp/dsh-standard-runtime.XXXXXXXX)"
 task_source_dir="$(mktemp -d /tmp/dsh-adapter-source.XXXXXXXX)"
 git -C "$task_source_dir" init -q
 git -C "$task_source_dir" remote add origin "$task_source_repository"
-git -C "$task_source_dir" fetch --depth=1 origin "$task_source_commit"
+printf 'hep: 正在获取固定版本 DSH 源码（%s）\n' "$task_source_commit" >&2
+"$task_node" --input-type=module - "$task_repo_dir" "$task_source_dir" "$task_source_repository" "$task_source_commit" <<'FETCH_SOURCE'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setTimeout } from 'node:timers/promises'
+const [root, directory, repository, commit] = process.argv.slice(2)
+const { agentCommand } = await import(pathToFileURL(join(root, 'platform/deploy/agent/process.mts')).href)
+const candidates = [repository]
+// 同一 GitHub 来源优先 SSH；无凭据的原 HTTPS 地址仍作网络或权限失败时的后备。
+try {
+  const url = new URL(repository)
+  if (url.hostname === 'github.com' && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.port && !url.search && !url.hash)
+    candidates.unshift(`git@github.com:${url.pathname.replace(/^\//, '')}`)
+} catch { /* 显式 SSH 或本地仓库保留原来源。 */ }
+const environment = { ...process.env, GIT_TERMINAL_PROMPT: '0',
+  GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -o StrictHostKeyChecking=accept-new' }
+const proxy = process.env.HEP_DOWNLOAD_PROXY
+const transient = /GnuTLS recv error|TLS connection was non-properly terminated|SSL_ERROR_SYSCALL|curl (?:18|28|35|52|55|56|92)\b|Connection (?:timed out|reset|closed)|Failed to connect|Could not resolve (?:host|proxy)|remote end hung up unexpectedly|early EOF|Operation too slow|requested URL returned error: (?:408|429|5\d\d)|HTTP\/[12](?:\.\d)? (?:408|429|5\d\d)/i
+sourceLoop: for (let source = 0; source < candidates.length; source++) {
+  const url = candidates[source]
+  const attempts = /^(?:git@|ssh:\/\/)/.test(url) && source + 1 < candidates.length ? 1 : 3
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await agentCommand('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null',
+        '-c', 'http.lowSpeedLimit=1024', '-c', 'http.lowSpeedTime=60',
+        ...(proxy ? ['-c', `http.https://github.com/.proxy=${proxy}`] : []),
+        'fetch', '--progress', '--depth=1', '--no-tags', '--', url, commit], { env: environment })
+      break sourceLoop
+    } catch (error) {
+      if (!transient.test(error.message) || attempt === attempts) {
+        if (source + 1 === candidates.length) throw error
+        console.error('hep: SSH 来源暂不可用，正在使用同一仓库的 HTTPS 来源')
+        break
+      }
+      console.error(`hep: Git 下载遇到临时网络错误，${attempt * 2} 秒后重试（${attempt + 1}/${attempts}）`)
+      await setTimeout(attempt * 2000)
+    }
+  }
+}
+FETCH_SOURCE
 git -C "$task_source_dir" checkout --detach --quiet FETCH_HEAD
 
 [[ "$(git -C "$task_source_dir" rev-parse HEAD)" == "$task_source_commit" ]]
@@ -158,14 +198,17 @@ if [[ -n "$task_base_image_archive" ]]; then
   # 按 digest 保存的 OCI 归档没有 RepoTags，恢复名称后才能离线解析同一固定引用。
   docker tag "${task_node_base##*@}" "${task_node_base%@*}"
 fi
+printf 'hep: 正在核验基础镜像与软件源\n' >&2
 docker run --rm -i --platform "$task_platform" --network "$task_build_network" \
   --env http_proxy --env https_proxy --env no_proxy \
   --env HTTP_PROXY --env HTTPS_PROXY --env NO_PROXY \
   --entrypoint sh \
   "$task_node_base" \
-  -s -- "$task_apt_mirror" < "$task_adapter_dir/apt-mirror.sh"
+  -s -- "$task_apt_mirror" < "$task_adapter_dir/apt-mirror.sh" >&2
 
+printf 'hep: 正在构建 %s 标准 Runtime 镜像\n' "$task_platform" >&2
 docker buildx build \
+  --progress plain \
   --platform "$task_platform" \
   --network "$task_build_network" \
   --build-context "dsh_source=$task_source_dir" \
@@ -183,7 +226,7 @@ docker buildx build \
   --label "$task_image_label_key=$task_image_build_fingerprint" \
   -t "$task_image_tag" \
   -f "$task_adapter_dir/Dockerfile" \
-  "$task_adapter_dir"
+  "$task_adapter_dir" >&2
 
 task_image_id="$(docker image inspect "$task_image_tag" --format '{{.Id}}')"
 task_image_platform="$(docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
@@ -202,18 +245,18 @@ if [[ "$task_image_label" != "$task_image_build_fingerprint" ]]; then
   printf 'Built image fingerprint mismatch: expected %s, got %s.\n' "$task_image_build_fingerprint" "${task_image_label:-missing}" >&2
   exit 1
 fi
-task_image_ref="$task_image_tag@$task_image_id"
-task_runtime_version="$(docker run --rm --platform "$task_platform" --network none --entrypoint node "$task_image_ref" /opt/dsh/apps/cli/lib/bin.js --version)"
-task_dsh_command_version="$(docker run --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" --version)"
-task_dsh_web_help="$(docker run --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" web --help)"
-task_pnpm_runtime_version="$(docker run --rm --platform "$task_platform" --network none --entrypoint pnpm "$task_image_ref" --version)"
+task_image_ref="$task_image_id"
+task_runtime_version="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint node "$task_image_ref" /opt/dsh/apps/cli/lib/bin.js --version)"
+task_dsh_command_version="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" --version)"
+task_dsh_web_help="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" web --help)"
+task_pnpm_runtime_version="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint pnpm "$task_image_ref" --version)"
 [[ "$task_runtime_version" == "$task_cli_version" ]]
 [[ "$task_dsh_command_version" == "$task_cli_version" ]]
 [[ "$task_dsh_web_help" == *"Usage: dsh --profile web"* ]]
 [[ "$task_pnpm_version" != "$task_package_manager" && "$task_pnpm_runtime_version" == "$task_pnpm_version" ]]
-docker run --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium'
+docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium'
 # 使用镜像自身的 fontconfig 和字体核对中文匹配，不借用宿主字体目录。
-task_zh_font_family="$(docker run --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
+task_zh_font_family="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
 [[ "$task_zh_font_family" == *Noto*CJK* ]]
 
 "$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" <<'PY'
