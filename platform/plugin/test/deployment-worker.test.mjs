@@ -24,7 +24,7 @@ function runWorker(worker, command, input) {
       else if (message.type === 'error') error = new Error(message.message)
     })
     child.once('error', failure => { clearTimeout(timeout); reject(failure) })
-    child.once('exit', code => {
+    child.once('close', code => {
       clearTimeout(timeout)
       if (error) reject(error)
       else if (code !== 0 || result === undefined) reject(new Error(`真实构建导出进程退出：${code}\n${output.join('')}`))

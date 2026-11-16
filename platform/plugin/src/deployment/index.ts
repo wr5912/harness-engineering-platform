@@ -61,9 +61,14 @@ export function createDeployments(assetRoot: string, services: DeploymentService
       const abort = () => { stop(); cleanupTimer = setTimeout(() => { if (child.pid) { try { process.kill(-child.pid, 'SIGKILL') } catch {} } }, 3000); cleanupTimer.unref() }
       const finish = (error?: unknown, value?: any) => { if (settled) return; settled = true; signal.removeEventListener('abort', abort); if (cleanupTimer) clearTimeout(cleanupTimer); error ? reject(error) : resolve(value) }
       signal.addEventListener('abort', abort, { once: true })
-      child.on('message', (message: any) => { if (message?.type === 'progress') progress?.(message.progress); else if (message?.type === 'result') finish(undefined, message.result); else if (message?.type === 'error') finish(new Error(safe(message.message, input.seed ?? {}))) })
+      child.on('message', (message: any) => {
+        if (message?.type === 'progress') progress?.(message.progress)
+        else if (message?.type === 'result') signal.aborted ? finish(new Error('导出已取消')) : finish(undefined, message.result)
+        else if (message?.type === 'error') finish(new Error(safe(message.message, input.seed ?? {})))
+      })
       child.once('error', () => finish(new Error('无法启动导出进程，请检查当前 Node 运行环境')))
-      child.once('exit', code => finish(new Error(signal.aborted ? '导出已取消' : `导出进程未完成（${code ?? '信号中断'}），请检查运行资源并重试`)))
+      // exit 时 IPC 仍可能有已发送结果；close 才表示进程及通道均已结束。
+      child.once('close', code => finish(new Error(signal.aborted ? '导出已取消' : `导出进程未完成（${code ?? '信号中断'}），请检查运行资源并重试`)))
       child.send({ type: 'run', command, input })
       if (signal.aborted) abort()
     })

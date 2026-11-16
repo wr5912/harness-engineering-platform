@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { cpSync, existsSync, readFileSync, statSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -14,6 +17,85 @@ function withProgram(t, program) {
   t.after(() => { if (previous === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = previous })
 }
 const signal = () => new AbortController().signal
+
+function controlledWorker(t, seed = {}) {
+  const f = fixture(t)
+  withProgram(t, f.program)
+  const child = new EventEmitter(), received = Promise.withResolvers()
+  child.send = message => { received.resolve(message); return true }
+  const original = childProcess.fork
+  t.mock.method(childProcess, 'fork', () => child)
+  syncBuiltinESMExports()
+  t.after(() => { childProcess.fork = original; syncBuiltinESMExports() })
+  const manager = createDeployments(f.data, { seed: async () => ({ seed }) })
+  t.after(() => manager.dispose())
+  return { child, received: received.promise, manager, input: { agent_id: 'alpha', experiment_id: f.id, arch: 'amd64', mode: 'online' } }
+}
+
+test('导出进程先exit时仍接收IPC中的结果，不把尚未关闭的通道判为缺少回执', async t => {
+  const { child, received, manager, input } = controlledWorker(t)
+  const pending = manager.handler('preview', input, signal())
+  assert.equal((await received).command, 'preview')
+  let settled = false
+  void pending.then(() => { settled = true })
+  child.emit('exit', 0, null)
+  await delay(0)
+  assert.equal(settled, false)
+  child.emit('message', { type: 'result', result: { resourceReady: true, issues: [] } })
+  child.emit('close', 0, null)
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.value.resourceReady, true)
+})
+
+for (const code of [0, 2]) test(`导出进程关闭且没有结果时明确失败，退出码${code}不替代回执`, async t => {
+  const { child, received, manager, input } = controlledWorker(t)
+  const pending = manager.handler('preview', input, signal())
+  await received
+  child.emit('exit', code, null)
+  child.emit('close', code, null)
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.match(result.error.message, new RegExp(`导出进程未完成（${code}）`))
+})
+
+test('导出Worker报告的错误优先保留并隐藏凭据，不被随后正常关闭覆盖', async t => {
+  const secret = 'private-worker-error-fixture'
+  const { child, received, manager, input } = controlledWorker(t, { environment: { MODEL_FIXTURE_KEY: secret } })
+  const pending = manager.handler('preview', input, signal())
+  await received
+  child.emit('message', { type: 'error', message: `归档失败：${secret}` })
+  child.emit('exit', 0, null)
+  child.emit('close', 0, null)
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.equal(result.error.message, '归档失败：[已隐藏]')
+})
+
+test('导出Worker无法启动时明确失败，关闭事件不能覆盖原始阶段', async t => {
+  const { child, received, manager, input } = controlledWorker(t)
+  const pending = manager.handler('preview', input, signal())
+  await received
+  child.emit('error', new Error('spawn fixture failure'))
+  child.emit('close', null, null)
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.match(result.error.message, /无法启动导出进程/)
+})
+
+test('取消导出后迟到的成功回执不将预览恢复为成功', async t => {
+  const { child, received, manager, input } = controlledWorker(t)
+  const controller = new AbortController()
+  const pending = manager.handler('preview', input, controller.signal)
+  await received
+  controller.abort()
+  child.emit('message', { type: 'result', result: { resourceReady: true, issues: [] } })
+  child.emit('exit', 0, null)
+  child.emit('close', 0, null)
+  const result = await pending
+  assert.equal(result.ok, false)
+  assert.match(result.error.message, /导出已取消/)
+})
 
 for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release%2Fv2']) test(`独立导出 ${id} 的预览、异步打包、状态恢复与流式下载，公开回执不包含凭据`, async t => {
   const f = fixture(t, 'amd64', id)
