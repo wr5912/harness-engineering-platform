@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { buildxResource } from '../build-host.mts'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-docker-resource-cli-')), program = join(root, 'program'), forbidden = join(root, 'forbidden')
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const file of ['platform/deploy/cli.mts', 'platform/build-env.mts', 'platform/deploy/docker-resources.mts',
+  for (const file of ['platform/deploy/cli.mts', 'platform/build-env.mts', 'platform/deploy/docker-resources.mts', 'platform/deploy/build-host.mts',
     'platform/deploy/manifest.mts', 'platform/deploy/download.mts', 'platform/deploy/agent/process.mts', 'platform/plugin/src/redact.ts']) {
     mkdirSync(dirname(join(program, file)), { recursive: true })
     copyFileSync(join(repository, file), join(program, file))
@@ -47,6 +49,21 @@ test('正式 CLI 在无插件依赖/源码锁的环境跨架构准备并复用�
   const cached = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--offline'])
   assert.equal(cached.status, 0, cached.stderr)
   assert.deepEqual(JSON.parse(cached.stdout), manifest)
+  // 独立子进程使用测试发行摘要替代外部 Buildx 发行，不在测试中联网获取第三方二进制。
+  const buildxPayload = Buffer.from('本轮固定架构的 Buildx 发行夹具'), buildxSha = createHash('sha256').update(buildxPayload).digest('hex')
+  const builder = join(f.program, 'platform/deploy/build-host.mts')
+  writeFileSync(builder, readFileSync(builder, 'utf8').replace(buildxResource.sha256[arch], buildxSha))
+  const builderSource = join(f.root, 'builder-source'), builderOutput = join(f.root, 'builder-cache')
+  mkdirSync(builderSource); writeFileSync(join(builderSource, 'docker-buildx'), buildxPayload)
+  const withBuildx = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--buildx-out', builderOutput,
+    '--buildx-source-directory', builderSource, '--offline'])
+  assert.equal(withBuildx.status, 0, withBuildx.stderr)
+  assert.equal(JSON.parse(withBuildx.stdout).buildx.sha256, buildxSha)
+  assert.deepEqual(readFileSync(join(builderOutput, 'docker-buildx')), buildxPayload)
+  rmSync(builderSource, { recursive: true })
+  const reusedBuildx = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--buildx-out', builderOutput, '--offline'])
+  assert.equal(reusedBuildx.status, 0, reusedBuildx.stderr)
+  assert.deepEqual(JSON.parse(reusedBuildx.stdout), JSON.parse(withBuildx.stdout))
   assert.equal(existsSync(f.forbidden), false)
   assert.equal(existsSync(join(f.program, 'platform/plugin/lib')), false)
 })
@@ -56,10 +73,11 @@ test('帮助、参数和离线缺失资源均在实际前置条件处反馈，�
   const help = f.invoke(['docker-resources-prepare', '--help'])
   assert.equal(help.status, 0)
   assert.match(help.stdout, /docker-resources-prepare --arch amd64\|arm64/)
-  for (const args of [[], ['--arch', 'riscv64', '--out', out], ['--arch', arch], ['--arch', arch, '--out', out, '--other']]) {
+  for (const args of [[], ['--arch', 'riscv64', '--out', out], ['--arch', arch], ['--arch', arch, '--out', out, '--other'],
+    ['--arch', arch, '--out', out, '--buildx-source-directory', 'missing'], ['--arch', arch, '--out', out, '--buildx-out', join(out, 'buildx')]]) {
     const result = f.invoke(['docker-resources-prepare', ...args])
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /需要 --arch|--arch 只能是|不支持的选项/)
+    assert.match(result.stderr, /需要 --arch|--arch 只能是|不支持的选项|需要同时指定 --buildx-out|互不包含的专用输出目录/)
     assert.equal(existsSync(out), false)
   }
   const offline = f.invoke(['docker-resources-prepare', '--arch', arch, '--out', out, '--offline'])

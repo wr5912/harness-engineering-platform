@@ -17,6 +17,34 @@ interface BuildHostHooks extends AgentPackageHooks {
   command?: typeof agentCommand
   resources?: typeof prepareDockerResources
 }
+interface BuildxResourceHooks extends AgentPackageHooks {
+  command?: typeof agentCommand
+  sourceDirectory?: string
+  offline?: boolean
+}
+
+/** 目标架构由固定发行摘要确认；可在另一架构的打包机准备缓存，不安装插件或构建镜像。 */
+export async function prepareBuildxResources(arch: Arch, output: string, hooks: BuildxResourceHooks = {}) {
+  hooks.signal?.throwIfAborted()
+  if (!['amd64', 'arm64'].includes(arch)) throw new Error('Buildx 资源只支持 amd64/arm64')
+  const binary = join(output, 'docker-buildx'), expected = buildxResource.sha256[arch]
+  if (!existsSync(binary) || sha256File(binary) !== expected) {
+    if (hooks.offline && !hooks.sourceDirectory) throw new Error('离线准备缺少当前架构且摘要匹配的 Buildx 资源；请指定 sourceDirectory 或先在联网打包机准备')
+    mkdirSync(output, { recursive: true })
+    const staging = mkdtempSync(join(output, '.download-')), partial = join(staging, 'docker-buildx')
+    try {
+      if (hooks.sourceDirectory) copyFileSync(join(hooks.sourceDirectory, 'docker-buildx'), partial)
+      else {
+        const url = `https://github.com/docker/buildx/releases/download/v${buildxResource.version}/buildx-v${buildxResource.version}.linux-${arch}`
+        await downloadFile(url, partial, { signal: hooks.signal, command: hooks.command })
+      }
+      hooks.signal?.throwIfAborted()
+      if (sha256File(partial) !== expected) throw new Error(`Buildx 官方发行包 SHA256 不匹配（linux/${arch}），未发布缓存或安装插件`)
+      chmodSync(partial, 0o755); renameSync(partial, binary)
+    } finally { rmSync(staging, { recursive: true, force: true }) }
+  }
+  return { arch, version: buildxResource.version, sha256: expected, path: binary }
+}
 
 /** 打包机需要构建能力；安装机只使用包内 Engine/Compose 与现成镜像。 */
 export async function ensureBuildHost(programRoot: string, hooks: BuildHostHooks = {}) {
@@ -42,18 +70,7 @@ export async function ensureBuildHost(programRoot: string, hooks: BuildHostHooks
   if (existsSync(target)) throw new Error(`已有 Buildx 插件不可用，请检查 ${target}；原文件保留`)
   hooks.onProgress?.({ stage: 'resources', message: `正在准备打包机的 Buildx ${buildxResource.version}` })
   const cache = join(programRoot, '.local/build-tools/buildx', buildxResource.version, arch)
-  const binary = join(cache, 'docker-buildx')
-  mkdirSync(cache, { recursive: true })
-  const expected = buildxResource.sha256[arch]
-  if (!existsSync(binary) || sha256File(binary) !== expected) {
-    const staging = mkdtempSync(join(cache, '.download-')), partial = join(staging, 'docker-buildx')
-    try {
-      const url = `https://github.com/docker/buildx/releases/download/v${buildxResource.version}/buildx-v${buildxResource.version}.linux-${arch}`
-      await downloadFile(url, partial, { signal: hooks.signal, command })
-      if (sha256File(partial) !== expected) throw new Error('Buildx 官方发行包 SHA256 不匹配，未安装插件')
-      chmodSync(partial, 0o755); renameSync(partial, binary)
-    } finally { rmSync(staging, { recursive: true, force: true }) }
-  }
+  const { path: binary } = await prepareBuildxResources(arch, cache, hooks)
   mkdirSync(dirname(target), { recursive: true })
   const partial = `${target}.${randomUUID()}.partial`
   try { copyFileSync(binary, partial); chmodSync(partial, 0o755); renameSync(partial, target) }

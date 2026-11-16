@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { isIP } from 'node:net'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
@@ -65,7 +65,7 @@ function validateOptions(command: string, options: Options): void {
     pack: ['out', 'program-root', 'data-root', 'assets-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
     'release-plan': ['program-root', 'data-root', 'environment'],
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id'],
-    'docker-resources-prepare': ['arch', 'out', 'source-directory'],
+    'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
     install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url'],
     verify: ['prefix', 'data-root', 'url'],
@@ -199,6 +199,8 @@ function usage(): string {
 
   dsh-deploy docker-resources-prepare --arch amd64|arm64 --out <目录> [--source-directory <已准备目录>] [--offline]
     只准备并校验目标架构的 Docker/Compose 静态资源；可跨主机复用，不构建 Web 或 Runtime 镜像。
+    --buildx-out <独立目录>      同时准备打包机所需的固定 Buildx，不放入安装机 Docker 资源目录
+    --buildx-source-directory <已准备目录>  离线导入该目录中的 docker-buildx，并核对固定架构和摘要
 
   dsh-deploy pack [选项]
     --out <目录>                 输出目录，默认 ./dist
@@ -260,14 +262,25 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const targetArch = text(options, 'arch'), out = text(options, 'out')
       if (!targetArch || !out) throw new Error('docker-resources-prepare 需要 --arch amd64|arm64 和 --out')
       const arch = archOf(targetArch), source = text(options, 'source-directory')
+      const buildxOut = text(options, 'buildx-out'), buildxSource = text(options, 'buildx-source-directory')
+      if (buildxSource && !buildxOut) throw new Error('--buildx-source-directory 需要同时指定 --buildx-out')
+      const output = resolve(out), builderOutput = buildxOut ? resolve(buildxOut) : undefined
+      if (builderOutput && (builderOutput === output || builderOutput.startsWith(output + sep) || output.startsWith(builderOutput + sep))) throw new Error('Docker 与 Buildx 资源需要互不包含的专用输出目录')
       const { prepareDockerResources } = await import('./docker-resources.mts')
       const controller = new AbortController(), cancel = () => controller.abort(new Error('Docker 资源准备已取消'))
       process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
       try {
-        const result = await prepareDockerResources(arch, resolve(out), { signal: controller.signal,
+        const result = await prepareDockerResources(arch, output, { signal: controller.signal,
           sourceDirectory: source ? resolve(source) : undefined, offline: flag(options, 'offline'),
           onProgress: value => console.error(value.message) })
-        console.log(JSON.stringify(result, null, 2))
+        let buildx
+        if (builderOutput) {
+          const { prepareBuildxResources } = await import('./build-host.mts')
+          console.error(`正在准备并校验 linux/${arch} Buildx 资源`)
+          buildx = await prepareBuildxResources(arch, builderOutput, { signal: controller.signal,
+            sourceDirectory: buildxSource ? resolve(buildxSource) : undefined, offline: flag(options, 'offline') })
+        }
+        console.log(JSON.stringify({ ...result, ...(buildx ? { buildx } : {}) }, null, 2))
         return 0
       } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
     }
