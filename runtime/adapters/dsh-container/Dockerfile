@@ -40,8 +40,8 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && printf 'registry=%s\n' "$DSH_NPM_REGISTRY" > .npmrc \
     && test "$(pnpm config get registry | sed 's:/$::')" = "${DSH_NPM_REGISTRY%/}" \
     && pnpm install --frozen-lockfile \
-    # 官方聚合构建默认并发多个高内存 gate；共享开发主机按原生开关串行构建。
-    && DSH_GATE_CONCURRENCY=1 DSH_CLIENT_COMMIT_HASH="$DSH_CLIENT_COMMIT_HASH" pnpm run build \
+    # 原生 artifacts 范围保留全部产物编译与打包；测试及脚本的聚合检查由独立验证执行。
+    && DSH_GATE_CONCURRENCY=1 DSH_CLIENT_COMMIT_HASH="$DSH_CLIENT_COMMIT_HASH" pnpm run build --scope artifacts \
     && test -s apps/cli/lib/bin.js \
     && rm -rf /opt/dsh/.git /opt/dsh/.npmrc
 
