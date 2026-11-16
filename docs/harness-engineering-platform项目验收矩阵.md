@@ -629,7 +629,7 @@
 
 ### PA-13 离线一键打包与安装部署
 
-- **Git 资源重复打包（2026-11-16）**：从已安装平台的 PATH 收集 Git 时，完整复用入口、二进制、辅助程序和运行库。相关测试 7 项通过，包含删除原安装目录后的离线归档、恢复及辅助程序执行；本轮 ARM64 平台安装尚未完成。
+- **Git 资源重复打包（2026-11-16）**：从已安装平台的 PATH 收集 Git 时，完整复用入口、二进制、辅助程序和运行库。相关测试 7 项通过，包含删除原安装目录后的离线归档、恢复及辅助程序执行。[ARM64 离线补丁](../platform/deploy/patches/git-offline-arm64-20261116/README.md)在 170 的 openEuler 24.03 上验证原 ZIP、自定义解压目录和已安装目录三种入口，包含中文与空格路径、五仓 bundle 读取、重复应用、回退及原安装器 dry-run。平台与独立智能体已启动；部署检查 9/10 通过，标准镜像与当前源码构建指纹不符，整体验收未通过。补丁仅处理 Git，不修改自启动与镜像；本轮未完成真实模型与业务效果验收。
 
 - **精简独立包（2026-11-14 UTC）**：交付原生 `harness/`、`agent`、`config/`、通用镜像和 `manifest.json`，维护帮助进入工具，配置说明集中在配置目录。AMD64 Web 与 SDK 的真实模型、外部 Harness、会话保留及平台 MCP 链路的版本、结果与覆盖边界记录在[数据仓验收回执](https://github.com/wr5912/harness-engineering-platform-data/blob/main/deliverables/standalone-compact-20261114/acceptance.json)。
 

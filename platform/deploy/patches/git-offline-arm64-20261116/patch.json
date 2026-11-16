@@ -1,0 +1,14 @@
+{
+  "id": "hep-platform-git-offline-arm64-20261116",
+  "architecture": "arm64",
+  "platform": "linux",
+  "gitVersion": "2.39.5",
+  "sourceFixCommit": "4a4237733b622c62a07da512ea1f59331ef43c16",
+  "targetPackageCommit": "64f6a30224078be8cef84b370088587ea482c223",
+  "modes": [
+    "archive",
+    "media",
+    "installation"
+  ],
+  "networkRequired": false
+}
