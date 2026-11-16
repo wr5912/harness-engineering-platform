@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
@@ -14,13 +14,77 @@ type Repository = { root: string; before: string; commit: string; bundle?: strin
 type Update = { repositories: Repository[]; artifacts: File[]; blobs?: Record<string, string>; sourceDataCommit?: string; dependencies?: { directory: string; archive: string; remove: string[]; bins: Record<string,string> }[] }
 const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-function run(command: string, args: string[], cwd?: string, input?: string | Buffer): Buffer {
-  const result = spawnSync(command, args, { cwd, input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, HEP_OFFLINE: '1', GIT_TERMINAL_PROMPT: '0', CI: 'true', pnpm_config_verify_deps_before_run: 'false' } })
+function run(command: string, args: string[], cwd?: string, input?: string | Buffer, environment: NodeJS.ProcessEnv = {}): Buffer {
+  const result = spawnSync(command, args, { cwd, input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, HEP_OFFLINE: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', CI: 'true', pnpm_config_verify_deps_before_run: 'false', ...environment } })
   if (result.error || result.status !== 0) throw new Error(`${command} 执行失败：${result.error?.message || result.stderr.toString().slice(-1500)}`)
   return result.stdout
 }
 const git = (root: string, ...args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args])
 const head = (root: string) => git(root, 'rev-parse', 'HEAD').toString().trim()
+const gitPath = (root: string, name: string) => resolve(root, git(root, 'rev-parse', '--git-path', name).toString().trim())
+const indexBytes = (path: string) => existsSync(path) ? readFileSync(path) : null
+const sameBytes = (left: Buffer | null, right: Buffer | null) => left === null ? right === null : right !== null && left.equals(right)
+const treeEntries = (root: string, commit: string) => new Map(git(root, 'ls-tree', '-r', '-z', '--full-tree', commit).toString().split('\0').filter(Boolean).map(row => {
+  const tab = row.indexOf('\t'), [mode, , object] = row.slice(0, tab).split(' ')
+  return [row.slice(tab + 1), `${mode} ${object}`]
+}))
+type IndexState = { repo: Repository; path: string; headPath: string; headBytes: Buffer; ref: string; before: Buffer | null; mode: number; staged: Set<string>;
+  baseline: Map<string, string>; flags: Map<string, { assume: boolean; skip: boolean }>; next?: Buffer; locked: boolean; advanced: boolean; published: boolean }
+
+function captureIndex(repo: Repository): IndexState {
+  if (head(repo.root) !== repo.before) throw new Error('远端 Git HEAD 已变化，未更新')
+  const path = gitPath(repo.root, 'index'), before = indexBytes(path), headPath = gitPath(repo.root, 'HEAD'), headBytes = readFileSync(headPath)
+  const baseline = treeEntries(repo.root, repo.before), entries = new Map<string, string[]>()
+  for (const row of git(repo.root, 'ls-files', '--stage', '-z').toString().split('\0').filter(Boolean)) {
+    const tab = row.indexOf('\t'), [mode, object, stage] = row.slice(0, tab).split(' '), name = row.slice(tab + 1)
+    entries.set(name, [...entries.get(name) ?? [], `${mode} ${object} ${stage}`])
+  }
+  const flags = new Map(git(repo.root, 'ls-files', '-v', '-z').toString().split('\0').filter(Boolean).map(row =>
+    [row.slice(2), { assume: row[0] === 'h' || row[0] === 's', skip: row[0] === 'S' || row[0] === 's' }] as const))
+  if (!sameBytes(before, indexBytes(path))) throw new Error('读取期间 Git index 已变化，未更新')
+  const staged = new Set([...baseline.keys(), ...entries.keys()].filter(name => {
+    const found = entries.get(name)
+    return baseline.has(name) ? found?.length !== 1 || found[0] !== `${baseline.get(name)} 0` : Boolean(found?.length)
+  }))
+  return { repo, path, headPath, headBytes, ref: /^ref: ([^\r\n]+)\r?\n?$/.exec(headBytes.toString())?.[1] ?? 'HEAD', before,
+    mode: before === null ? 0o644 : statSync(path).mode & 0o777, baseline, flags, staged, locked: false, advanced: false, published: false }
+}
+
+function checkIndex(state: IndexState, commit = state.repo.before, expected = state.before) {
+  const expectedHead = state.ref === 'HEAD' && commit !== state.repo.before ? Buffer.from(commit + '\n') : state.headBytes
+  if (!readFileSync(state.headPath).equals(expectedHead) || head(state.repo.root) !== commit) throw new Error('更新期间 Git HEAD 已变化')
+  if (!sameBytes(indexBytes(state.path), expected)) throw new Error('更新期间 Git index 已变化；保留并行暂存修改')
+}
+
+/** 从原始 index 出发，只更新没有暂存差异的基线条目，保留冲突 stage 和原生 index 标志。 */
+function prepareIndex(state: IndexState, temporary: string) {
+  if (state.before !== null) writeFileSync(temporary, state.before, { mode: 0o600 })
+  else run('git', ['-C', state.repo.root, 'read-tree', '--empty'], undefined, undefined, { GIT_INDEX_FILE: temporary })
+  const next = treeEntries(state.repo.root, state.repo.commit), records: string[] = [], refreshed: string[] = []
+  for (const path of new Set([...state.baseline.keys(), ...next.keys()])) {
+    if (state.staged.has(path) || state.baseline.get(path) === next.get(path)) continue
+    records.push(`${next.get(path) ?? `0 ${'0'.repeat(40)}`}\t${path}\0`)
+    if (next.has(path)) refreshed.push(path)
+  }
+  if (records.length) run('git', ['-C', state.repo.root, 'update-index', '-z', '--index-info'], undefined, Buffer.from(records.join('')), { GIT_INDEX_FILE: temporary })
+  for (const [key, option] of [['assume', '--assume-unchanged'], ['skip', '--skip-worktree']] as const) {
+    const paths = refreshed.filter(path => state.flags.get(path)?.[key])
+    if (paths.length) run('git', ['-C', state.repo.root, 'update-index', option, '-z', '--stdin'], undefined, Buffer.from(paths.join('\0') + '\0'), { GIT_INDEX_FILE: temporary })
+  }
+  state.next = readFileSync(temporary)
+}
+
+function lockIndex(state: IndexState) {
+  closeSync(openSync(state.path + '.lock', 'wx', state.mode))
+  state.locked = true
+}
+
+function publishIndex(state: IndexState, bytes: Buffer | null) {
+  if (!state.locked) lockIndex(state)
+  if (bytes === null) { rmSync(state.path, { force: true }); rmSync(state.path + '.lock'); state.locked = false; return }
+  writeFileSync(state.path + '.lock', bytes); chmodSync(state.path + '.lock', state.mode)
+  renameSync(state.path + '.lock', state.path); state.locked = false
+}
 function safe(root: string, path: string) {
   if (!path || path.split('/').some(part => !part || part === '..' || part === '.' || part === '.git') || /[\\\r\n\0]/.test(path)) throw new Error(`更新路径无效：${path}`)
   let current = root
@@ -122,11 +186,9 @@ export function inspectUpdate(target: Target) {
   if (revalidated.length) {
     const plugin = revalidated.some(path => !path.startsWith('runtime/adapters/dsh-web/lib/'))
     const adapter = plugin ? 'platform/plugin' : 'runtime/adapters/dsh-web'
-    const scope = plugin ? ['platform/plugin', 'plugins/mcp-manager', 'runtime/adapters/dsh-web'] : [adapter]
-    if (git(target.prefix, 'diff', '--name-only', 'HEAD', '--', ...scope).length || git(target.prefix, 'ls-files', '--others', '--exclude-standard', '--', ...scope).length) throw new Error('适配器源码有现场修改，不能重新核验制品')
     const temporary = mkdtempSync(join(tmpdir(), 'hep-web-verify-'))
     try {
-      // 原生实例预检会原地构建；只接受可由未改动源码和现场依赖重新生成的制品。
+      // 原生实例预检会原地构建；使用现场源码与依赖核验实际制品，不以工作树状态拒绝。
       run(process.execPath, [join(target.prefix, adapter, 'build.mjs'), '--out-dir', temporary], join(target.prefix, adapter))
       for (const path of revalidated) {
         const relative = plugin && path.startsWith('runtime/') ? `dsh-web/${basename(path)}` : plugin && path.startsWith('platform/plugin/business/') ? `business/${path.slice('platform/plugin/business/'.length)}` : basename(path)
@@ -187,8 +249,8 @@ export function inspectUpdate(target: Target) {
   const sources: Record<string, {sha256: string; mode: number} | null> = {}
   if (manifest.package.commit && manifest.package.commit !== head(target.prefix)) {
     // 历史更新没有同步清单时，只接受精确等于当前 Git 提交的源码。
-    const tracked = new Map(git(target.prefix, 'ls-files', '-s', '-z').toString().split('\0').filter(Boolean).map(line => {
-      const [meta, path] = line.split('\t'); return [path, meta.split(' ')[1]]
+    const tracked = new Map(git(target.prefix, 'ls-tree', '-r', '-z', '--full-tree', 'HEAD').toString().split('\0').filter(Boolean).map(line => {
+      const tab = line.indexOf('\t'); return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]]
     }))
     for (const entry of manifest.files.filter((item: any) => item.type === 'file' && item.path.startsWith('program/'))) {
       const path = entry.path.slice(8)
@@ -196,8 +258,8 @@ export function inspectUpdate(target: Target) {
       const id = tracked.get(path)
       if (id && digest(safe(target.prefix, path)) !== entry.sha256) {
         const bytes = git(target.prefix, 'cat-file', 'blob', id)
-        if (digest(safe(target.prefix, path)) !== hash(bytes)) throw new Error(`现有源码有未确认修改：${path}`)
-        sources[path] = { sha256: hash(bytes), mode: statSync(join(target.prefix, path)).mode & 0o777 }
+        // 现场修改保持原位；只有精确匹配 HEAD 的文件才修订清单基线。
+        if (digest(safe(target.prefix, path)) === hash(bytes)) sources[path] = { sha256: hash(bytes), mode: statSync(join(target.prefix, path)).mode & 0o777 }
       }
     }
     const deleted = git(target.prefix, 'diff', '--name-only', '--diff-filter=D', '-z', manifest.package.commit, 'HEAD').toString().split('\0')
@@ -291,9 +353,10 @@ function inventory(root: string, relative: string): any[] {
 
 /** 仅更新 Git 差异和变化制品；配置、会话及未涉及的工作树改动保持原位。 */
 export function applyUpdate(target: Target, update: Update) {
+  if (update.repositories.length !== 2 || update.repositories[0].root !== target.prefix || update.repositories[1].root !== target.dataRoot) throw new Error('双仓身份不符')
+  const indexes = update.repositories.map(captureIndex)
   const state = inspectUpdate(target)
   const content = (file: File) => file.content === null ? null : Buffer.from(file.content.startsWith('@') ? update.blobs?.[file.content.slice(1)] ?? (() => { throw new Error('增量内容缺失') })() : file.content, 'base64')
-  if (update.repositories.length !== 2 || update.repositories[0].root !== target.prefix || update.repositories[1].root !== target.dataRoot) throw new Error('双仓身份不符')
   const manifestPath = join(target.prefix, '.local/installation.json'), originalManifest = readFileSync(manifestPath)
   const manifest = JSON.parse(originalManifest.toString())
   const activationPath = join(target.prefix, '.local/deploy-activation.json')
@@ -308,24 +371,32 @@ export function applyUpdate(target: Target, update: Update) {
   }
   const changed: { path: string; file: File; before: Buffer | null; mode: number; repo: number }[] = []
   for (const [index, repo] of update.repositories.entries()) {
-    if (head(repo.root) !== repo.before || git(repo.root, 'diff', '--cached', '--name-only').length) throw new Error('远端提交或暂存区已变化，未更新')
+    checkIndex(indexes[index])
     for (const file of [...repo.files, ...(index === 0 ? update.artifacts : [])]) {
       if (index === 1 && isDataState(file.path)) throw new Error('增量更新不得覆盖现场配置或运行状态')
       const path = safe(repo.root, file.path), current = digest(path), bytes = content(file), desired = bytes === null ? null : hash(bytes)
       if (current !== file.before && current !== desired && !file.accepted?.includes(current)) throw new Error(`远端文件存在冲突，未覆盖：${file.path}`)
+      const baselineMode = indexes[index].baseline.get(file.path)?.split(' ')[0]
+      if (current !== null && baselineMode?.startsWith('100')) {
+        const executable = Boolean(statSync(path).mode & 0o111)
+        if (executable !== (baselineMode === '100755') && executable !== Boolean(file.mode & 0o111)) throw new Error(`远端文件模式存在冲突，未覆盖：${file.path}`)
+      }
       if (current !== desired || current !== null && (statSync(path).mode & 0o777) !== file.mode) changed.push({ path, file, before: current === null ? null : readFileSync(path), mode: current === null ? file.mode : statSync(path).mode & 0o777, repo: index })
     }
   }
-  const report = { status: target.dryRun ? 'planned' : 'unchanged', activation: 'pending', files: changed.length, bytes: changed.reduce((n, x) => n + (content(x.file)?.length ?? 0), 0), commits: update.repositories.map(x => ({ before: x.before, commit: x.commit })), sourceDataCommit: update.sourceDataCommit, minimalData: !!target.minimalData, dependencies: dependencyDirectories, revalidatedArtifacts: state.revalidated, revalidatedSources: Object.keys(state.sources), backup: undefined as string | undefined }
+  const report = { status: target.dryRun ? 'planned' : 'unchanged', activation: 'pending', files: changed.length, bytes: changed.reduce((n, x) => n + (content(x.file)?.length ?? 0), 0), commits: update.repositories.map(x => ({ before: x.before, commit: x.commit })), sourceDataCommit: update.sourceDataCommit, minimalData: !!target.minimalData, dependencies: dependencyDirectories, revalidatedArtifacts: state.revalidated, revalidatedSources: Object.keys(state.sources),
+    warnings: indexes.filter(state => state.staged.size).map(state => `${state.repo.root} 有 ${state.staged.size} 项暂存路径，更新保留其原始条目`), backup: undefined as string | undefined }
   if (target.dryRun || !changed.length && !dependencyDirectories.length && !state.revalidated.length && !Object.keys(state.sources).length && update.repositories.every(repo => repo.before === repo.commit)) return report
   const lock = join(target.prefix, '.local/deploy-update.lock')
   mkdirSync(lock) // 同一安装不允许并行更新。
   const backup = join(target.prefix, '.local/deploy-updates', randomUUID())
-  const written: typeof changed = [], advanced: Repository[] = []
+  const written: typeof changed = []
   const dependencySwaps: { live: string; saved: string; prepared: string }[] = []
   try {
     mkdirSync(backup, { recursive: true, mode: 0o700 }); report.backup = backup
     writeFileSync(join(backup, 'installation.json'), originalManifest, { mode: 0o600 })
+    for (const [index, state] of indexes.entries()) if (state.before !== null) writeFileSync(join(backup, `index-${index}.before`), state.before, { mode: 0o600 })
+    writeFileSync(join(backup, 'indexes.json'), JSON.stringify(indexes.map(state => ({ root: state.repo.root, path: state.path, existed: state.before !== null, mode: state.mode, head: state.repo.before, ref: state.ref }))), { mode: 0o600 })
     for (const [index, entry] of changed.entries()) if (entry.before !== null) writeFileSync(join(backup, String(index)), entry.before, { mode: 0o600 })
     writeFileSync(join(backup, 'files.json'), JSON.stringify(changed.map((x, index) => ({ path: x.path, snapshot: x.before === null ? null : String(index), mode: x.mode }))), { mode: 0o600 })
     report.status = 'applying'; writeFileSync(join(backup, 'receipt.json'), JSON.stringify(report), { mode: 0o600 })
@@ -364,8 +435,11 @@ export function applyUpdate(target: Target, update: Update) {
       for (const path of delta.remove) if (!existsSync(join(prepared, 'node_modules', path))) throw new Error(`离线依赖链接未闭合：${path}`)
       dependencySwaps.push({ live, saved: join(backup, `node_modules-${index}`), prepared: join(prepared, 'node_modules') })
     }
+    for (const [index, state] of indexes.entries()) prepareIndex(state, join(backup, `index-${index}.next`))
+    // 使用 Git 自身的 index 锁；准备期间允许用户暂存，进入发布时再做原始字节 CAS。
+    for (const state of indexes) { lockIndex(state); checkIndex(state) }
     for (const entry of changed) {
-      if (digest(entry.path) !== (entry.before === null ? null : hash(entry.before))) throw new Error(`更新期间文件已变化：${entry.file.path}`)
+      if (digest(entry.path) !== (entry.before === null ? null : hash(entry.before)) || entry.before !== null && (statSync(entry.path).mode & 0o777) !== entry.mode) throw new Error(`更新期间文件已变化：${entry.file.path}`)
       written.push(entry)
       if (entry.file.content === null) rmSync(entry.path)
       else { mkdirSync(dirname(entry.path), { recursive: true }); writeFileSync(entry.path, content(entry.file)!); chmodSync(entry.path, entry.file.mode) }
@@ -374,9 +448,12 @@ export function applyUpdate(target: Target, update: Update) {
       manifestFiles.delete(relative)
       if (entry.file.content !== null) manifestFiles.set(relative, { path: relative, type: 'file', sha256: digest(entry.path), mode: entry.file.mode })
     }
-    for (const repo of update.repositories) {
-      if (head(repo.root) !== repo.before) throw new Error('更新期间 Git HEAD 已变化')
-      advanced.push(repo); git(repo.root, 'reset', '--mixed', repo.commit)
+    for (const state of indexes) {
+      checkIndex(state)
+      if (state.repo.before !== state.repo.commit) {
+        git(state.repo.root, 'update-ref', state.ref, state.repo.commit, state.repo.before)
+        state.advanced = true
+      }
     }
     for (const swap of dependencySwaps) { renameSync(swap.live, swap.saved); renameSync(swap.prepared, swap.live) }
     manifest.files = [...manifestFiles.values()]
@@ -393,14 +470,25 @@ export function applyUpdate(target: Target, update: Update) {
       activationWritten = true
       writeFileSync(activationPath, JSON.stringify({ ...activation, commit: update.repositories[0].commit }), { mode: 0o600 })
     }
+    for (const state of indexes) { checkIndex(state, state.repo.commit); publishIndex(state, state.next!); state.published = true }
     report.status = 'updated'
   } catch (error) {
     let restored = true
     for (const swap of dependencySwaps.reverse()) if (existsSync(swap.saved)) try { rmSync(swap.live, { recursive: true, force: true }); renameSync(swap.saved, swap.live) } catch { restored = false }
-    for (const repo of advanced.reverse()) try { git(repo.root, 'reset', '--mixed', repo.before) } catch { restored = false }
+    const unsafe = new Set<number>()
+    for (const [index, state] of indexes.entries()) {
+      if (!state.advanced && !state.published) continue
+      try {
+        if (!state.locked) lockIndex(state)
+        checkIndex(state, state.advanced ? state.repo.commit : state.repo.before, state.published ? state.next! : state.before)
+        if (state.advanced) git(state.repo.root, 'update-ref', state.ref, state.repo.before, state.repo.commit)
+        if (state.published) publishIndex(state, state.before)
+      } catch { unsafe.add(index); restored = false }
+    }
     for (const entry of written.reverse()) try {
+      if (unsafe.has(entry.repo)) { restored = false; continue }
       const desired = entry.file.content === null ? null : hash(content(entry.file)!)
-      if (digest(entry.path) !== desired) { restored = false; continue }
+      if (digest(entry.path) !== desired || desired !== null && (statSync(entry.path).mode & 0o777) !== entry.file.mode) { restored = false; continue }
       if (entry.before === null) rmSync(entry.path, { force: true })
       else { writeFileSync(entry.path, entry.before); chmodSync(entry.path, entry.mode) }
     } catch { restored = false }
@@ -409,6 +497,7 @@ export function applyUpdate(target: Target, update: Update) {
     report.status = restored ? 'rolled-back' : 'recovery-required'
     throw new Error(`更新失败，${restored ? '已回滚' : '需根据备份恢复'}：${error instanceof Error ? error.message : error}；${backup}`)
   } finally {
+    for (const state of indexes) if (state.locked) rmSync(state.path + '.lock', { force: true })
     if (existsSync(backup)) writeFileSync(join(backup, 'receipt.json'), JSON.stringify(report, null, 2), { mode: 0o600 })
     rmSync(lock, { recursive: true })
   }

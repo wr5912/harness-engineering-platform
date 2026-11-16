@@ -1,13 +1,44 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { applyUpdate, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, updateRemote } from '../remote-update.mts'
 
+const gitEnvironmentKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS']
+let gitEnvironment
+test.beforeEach(() => {
+  gitEnvironment = Object.fromEntries(gitEnvironmentKeys.map(key => [key, process.env[key]]))
+  for (const key of gitEnvironmentKeys) delete process.env[key]
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'; process.env.GIT_CONFIG_NOSYSTEM = '1'; process.env.GIT_OPTIONAL_LOCKS = '0'
+})
+test.afterEach(() => { for (const key of gitEnvironmentKeys) { if (gitEnvironment[key] === undefined) delete process.env[key]; else process.env[key] = gitEnvironment[key] } })
+
 const hash = value => createHash('sha256').update(value).digest('hex')
+const git = (root, args, input) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args], { input, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['pipe', 'pipe', 'pipe'] })
+const indexPath = root => join(root, git(root, ['rev-parse', '--git-path', 'index']).toString().trim())
+function interceptFs(t, name, intercept) {
+  const original = fs[name]
+  fs[name] = (...args) => intercept(original, args)
+  syncBuiltinESMExports()
+  t.after(() => { fs[name] = original; syncBuiltinESMExports() })
+}
+function advanceRepositories(update) {
+  for (const repo of update.repositories) {
+    const source = `${repo.root}-source`
+    execFileSync('git', ['clone', '-q', repo.root, source])
+    writeFileSync(join(source, 'asset'), 'new')
+    git(source, ['add', 'asset'])
+    git(source, ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'update'])
+    repo.commit = git(source, ['rev-parse', 'HEAD']).toString().trim()
+    const bundle = join(source, 'delta.bundle')
+    git(source, ['bundle', 'create', bundle, 'HEAD', `^${repo.before}`])
+    repo.bundle = readFileSync(bundle).toString('base64')
+  }
+}
 function fixture(t) {
   const base = mkdtempSync(join(tmpdir(), 'hep-update-test-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -126,7 +157,174 @@ test('Git 增量包推进两仓 HEAD 并保留现场脏改动', t => {
   }
 })
 
-test('实例预检重建的 Web 制品必须可复现，更新后修订清单；篡改和脏源码仍拒绝', t => {
+test('两仓已有暂存增删、模式、二进制、冲突stage及未暂存修改均继续并保留', t => {
+  const { target, update } = fixture(t), originals = []
+  for (const repo of update.repositories) {
+    for (const path of ['deleted', 'mode', 'conflict', 'unstaged', 'assume']) writeFileSync(join(repo.root, path), 'baseline')
+    writeFileSync(join(repo.root, 'binary'), Buffer.from([1, 0, 2]))
+    git(repo.root, ['add', 'deleted', 'mode', 'conflict', 'unstaged', 'assume', 'binary'])
+    git(repo.root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'local baseline'])
+    repo.before = git(repo.root, ['rev-parse', 'HEAD']).toString().trim()
+    writeFileSync(join(repo.root, 'added'), 'staged addition')
+    git(repo.root, ['add', 'added']); writeFileSync(join(repo.root, 'added'), 'unstaged after addition')
+    git(repo.root, ['rm', '-q', 'deleted'])
+    chmodSync(join(repo.root, 'mode'), 0o755); git(repo.root, ['add', 'mode']); chmodSync(join(repo.root, 'mode'), 0o644)
+    writeFileSync(join(repo.root, 'binary'), Buffer.from([255, 0, 128])); git(repo.root, ['add', 'binary'])
+    writeFileSync(join(repo.root, 'binary'), Buffer.from([4, 0, 5]))
+    writeFileSync(join(repo.root, 'unstaged'), 'unstaged tracked contents')
+    writeFileSync(join(repo.root, 'intent'), 'intent-to-add'); git(repo.root, ['add', '-N', 'intent'])
+    git(repo.root, ['update-index', '--assume-unchanged', 'assume'])
+    const blobs = ['base', 'ours', 'theirs'].map(value => git(repo.root, ['hash-object', '-w', '--stdin'], value).toString().trim())
+    git(repo.root, ['update-index', '--index-info'], `0 ${'0'.repeat(40)}\tconflict\n` + blobs.map((blob, index) => `100644 ${blob} ${index + 1}\tconflict\n`).join(''))
+    writeFileSync(join(repo.root, 'conflict'), 'user is resolving this file')
+    originals.push({ entries: git(repo.root, ['ls-files', '--stage', '-z']).toString().split('\0').filter(row => row && !row.endsWith('\tasset')).sort(),
+      flags: git(repo.root, ['ls-files', '-v', '--', 'assume']), intent: git(repo.root, ['diff', '--cached', '--name-only', '--', 'intent']) })
+  }
+  advanceRepositories(update)
+  const report = applyUpdate(target, update)
+  assert.equal(report.status, 'updated'); assert.equal(report.warnings.length, 2)
+  for (const [index, repo] of update.repositories.entries()) {
+    assert.deepEqual(git(repo.root, ['ls-files', '--stage', '-z']).toString().split('\0').filter(row => row && !row.endsWith('\tasset')).sort(), originals[index].entries)
+    assert.deepEqual(git(repo.root, ['ls-files', '-v', '--', 'assume']), originals[index].flags)
+    assert.deepEqual(git(repo.root, ['diff', '--cached', '--name-only', '--', 'intent']), originals[index].intent)
+    assert.equal(git(repo.root, ['ls-files', '--unmerged']).toString().trim().split('\n').length, 3)
+    assert.equal(readFileSync(join(repo.root, 'added'), 'utf8'), 'unstaged after addition')
+    assert.equal(readFileSync(join(repo.root, 'unstaged'), 'utf8'), 'unstaged tracked contents')
+    assert.equal(readFileSync(join(repo.root, 'conflict'), 'utf8'), 'user is resolving this file')
+    assert.deepEqual(readFileSync(join(repo.root, 'binary')), Buffer.from([4, 0, 5]))
+    assert.equal(existsSync(join(repo.root, 'deleted')), false)
+    assert.equal(statSync(join(repo.root, 'mode')).mode & 0o777, 0o644)
+    assert.equal(readFileSync(join(repo.root, 'asset'), 'utf8'), 'new')
+    assert.equal(git(repo.root, ['diff', '--name-only', '--cached', '--', 'asset']).length, 0)
+  }
+})
+
+test('同一更新路径的暂存内容独立保留，真实工作文件冲突仍不覆盖', t => {
+  const { target, update } = fixture(t)
+  writeFileSync(join(target.prefix, 'asset'), 'user staged content'); git(target.prefix, ['add', 'asset'])
+  const staged = git(target.prefix, ['ls-files', '--stage', '--', 'asset'])
+  writeFileSync(join(target.prefix, 'asset'), 'old')
+  advanceRepositories(update)
+  assert.equal(applyUpdate(target, update).status, 'updated')
+  assert.deepEqual(git(target.prefix, ['ls-files', '--stage', '--', 'asset']), staged)
+  assert.equal(git(target.prefix, ['show', ':asset']).toString(), 'user staged content')
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'new')
+  const conflicting = fixture(t)
+  writeFileSync(join(conflicting.target.prefix, 'asset'), 'user working contents'); git(conflicting.target.prefix, ['add', 'asset'])
+  const before = readFileSync(indexPath(conflicting.target.prefix))
+  assert.throws(() => applyUpdate(conflicting.target, conflicting.update), /文件存在冲突/)
+  assert.deepEqual(readFileSync(indexPath(conflicting.target.prefix)), before)
+  assert.equal(readFileSync(join(conflicting.target.prefix, 'asset'), 'utf8'), 'user working contents')
+})
+
+for (const mode of ['detached', 'split-index']) test(`原生${mode}仓库推进基线后保持暂存条目`, t => {
+  const { target, update } = fixture(t)
+  for (const repo of update.repositories) {
+    if (mode === 'detached') git(repo.root, ['checkout', '--detach', '-q', repo.before])
+    else git(repo.root, ['update-index', '--split-index'])
+    writeFileSync(join(repo.root, 'staged'), 'native index metadata')
+    git(repo.root, ['add', 'staged'])
+  }
+  advanceRepositories(update)
+  assert.equal(applyUpdate(target, update).status, 'updated')
+  for (const repo of update.repositories) {
+    assert.equal(git(repo.root, ['show', ':staged']).toString(), 'native index metadata')
+    assert.equal(git(repo.root, ['rev-parse', 'HEAD']).toString().trim(), repo.commit)
+    assert.equal(git(repo.root, ['diff', '--name-only', '--cached', '--', 'asset']).length, 0)
+  }
+})
+
+for (const flags of [['--assume-unchanged'], ['--skip-worktree'], ['--assume-unchanged', '--skip-worktree']]) test(`实际更新路径保留原生index标志${flags.join('+')}`, t => {
+  const { target, update } = fixture(t), before = []
+  for (const repo of update.repositories) {
+    for (const flag of flags) git(repo.root, ['update-index', flag, 'asset'])
+    before.push(git(repo.root, ['ls-files', '-v', '--', 'asset']).toString()[0])
+  }
+  advanceRepositories(update)
+  assert.equal(applyUpdate(target, update).status, 'updated')
+  for (const [index, repo] of update.repositories.entries()) {
+    assert.equal(git(repo.root, ['ls-files', '-v', '--', 'asset']).toString()[0], before[index])
+    assert.equal(git(repo.root, ['show', ':asset']).toString(), 'new')
+    assert.equal(readFileSync(join(repo.root, 'asset'), 'utf8'), 'new')
+  }
+})
+
+test('第二仓index发布失败时，两仓HEAD、暂存index原字节与文件精确回滚', t => {
+  const { target, update } = fixture(t)
+  for (const repo of update.repositories) { writeFileSync(join(repo.root, 'staged'), 'user staged'); git(repo.root, ['add', 'staged']); git(repo.root, ['update-index', '--assume-unchanged', 'asset']) }
+  advanceRepositories(update)
+  const originals = update.repositories.map(repo => readFileSync(indexPath(repo.root))), dataIndex = indexPath(target.dataRoot)
+  let injected = false
+  interceptFs(t, 'renameSync', (original, args) => {
+    if (!injected && args[1] === dataIndex && args[0] === dataIndex + '.lock') { injected = true; throw new Error('fixture index publication failed') }
+    return original(...args)
+  })
+  assert.throws(() => applyUpdate(target, update), /已回滚.*fixture index publication failed/)
+  for (const [index, repo] of update.repositories.entries()) {
+    assert.deepEqual(readFileSync(indexPath(repo.root)), originals[index])
+    assert.equal(git(repo.root, ['rev-parse', 'HEAD']).toString().trim(), repo.before)
+    assert.equal(readFileSync(join(repo.root, 'asset'), 'utf8'), 'old')
+    assert.equal(existsSync(indexPath(repo.root) + '.lock'), false)
+  }
+})
+
+test('准备期间用户真实git add改变index，更新CAS停止并保留新暂存字节', t => {
+  const { target, update } = fixture(t)
+  advanceRepositories(update)
+  let changedIndex, injected = false
+  interceptFs(t, 'writeFileSync', (original, args) => {
+    if (!injected && String(args[0]).endsWith('/index-0.next')) {
+      injected = true; original(join(target.prefix, 'parallel-staged'), 'new staged during preparation')
+      git(target.prefix, ['add', 'parallel-staged']); changedIndex = readFileSync(indexPath(target.prefix))
+    }
+    return original(...args)
+  })
+  assert.throws(() => applyUpdate(target, update), /Git index 已变化/)
+  assert.deepEqual(readFileSync(indexPath(target.prefix)), changedIndex)
+  assert.equal(readFileSync(join(target.prefix, 'parallel-staged'), 'utf8'), 'new staged during preparation')
+  assert.equal(git(target.prefix, ['rev-parse', 'HEAD']).toString().trim(), update.repositories[0].before)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'old')
+})
+
+test('首仓index发布后用户真实git add，后续失败不回写用户index并明确需要恢复', t => {
+  const { target, update } = fixture(t)
+  advanceRepositories(update)
+  const dataIndex = indexPath(target.dataRoot)
+  let changedIndex, injected = false
+  interceptFs(t, 'renameSync', (original, args) => {
+    if (!injected && args[1] === dataIndex && args[0] === dataIndex + '.lock') {
+      injected = true; writeFileSync(join(target.prefix, 'parallel-staged'), 'keep current index')
+      git(target.prefix, ['add', 'parallel-staged']); changedIndex = readFileSync(indexPath(target.prefix))
+      throw new Error('fixture after parallel stage')
+    }
+    return original(...args)
+  })
+  assert.throws(() => applyUpdate(target, update), /需根据备份恢复/)
+  assert.deepEqual(readFileSync(indexPath(target.prefix)), changedIndex)
+  assert.equal(git(target.prefix, ['show', ':parallel-staged']).toString(), 'keep current index')
+  assert.equal(git(target.prefix, ['rev-parse', 'HEAD']).toString().trim(), update.repositories[0].commit)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'new')
+  assert.equal(readFileSync(join(target.dataRoot, 'asset'), 'utf8'), 'old')
+})
+
+test('准备期间并行HEAD推进被CAS识别，不覆盖新HEAD或暂存状态', t => {
+  const { target, update } = fixture(t)
+  advanceRepositories(update)
+  const beforeIndex = readFileSync(indexPath(target.prefix))
+  let injected = false
+  interceptFs(t, 'writeFileSync', (original, args) => {
+    if (!injected && String(args[0]).endsWith('/index-0.next')) {
+      injected = true; git(target.prefix, ['update-ref', 'HEAD', update.repositories[0].commit, update.repositories[0].before])
+    }
+    return original(...args)
+  })
+  assert.throws(() => applyUpdate(target, update), /Git HEAD 已变化/)
+  assert.equal(git(target.prefix, ['rev-parse', 'HEAD']).toString().trim(), update.repositories[0].commit)
+  assert.deepEqual(readFileSync(indexPath(target.prefix)), beforeIndex)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'old')
+})
+
+test('Web 制品可由现场源码复现即修订清单，暂存、未暂存和未跟踪源码不阻塞', t => {
   const { target, update } = fixture(t)
   const adapter = join(target.prefix, 'runtime/adapters/dsh-web'), path = 'runtime/adapters/dsh-web/lib/index.mjs'
   mkdirSync(join(adapter, 'lib'), { recursive: true })
@@ -139,7 +337,12 @@ test('实例预检重建的 Web 制品必须可复现，更新后修订清单；
   const manifest = join(target.prefix, '.local/installation.json')
   const original = JSON.stringify({ schemaVersion: 1, files: [{ path: `program/${path}`, sha256: hash('packaged-with-other-path'), mode: 0o644 }], package: {}, data: {} })
   writeFileSync(manifest, original)
-  writeFileSync(join(target.prefix, path), 'rebuilt-with-local-dependency-path')
+  writeFileSync(join(adapter, 'source.txt'), 'staged local source')
+  git(target.prefix, ['add', 'runtime/adapters/dsh-web/source.txt'])
+  const originalIndex = readFileSync(indexPath(target.prefix))
+  writeFileSync(join(adapter, 'source.txt'), 'rebuilt-from-local-source')
+  writeFileSync(join(adapter, 'local-notes.txt'), 'untracked local notes')
+  writeFileSync(join(target.prefix, path), 'rebuilt-from-local-source')
   assert.deepEqual(inspectUpdate(target).revalidated, [path])
   assert.equal(applyUpdate({ ...target, dryRun: true }, update).status, 'planned')
   assert.equal(readFileSync(manifest, 'utf8'), original)
@@ -148,10 +351,16 @@ test('实例预检重建的 Web 制品必须可复现，更新后修订清单；
   assert.deepEqual(report.revalidatedArtifacts, [path])
   assert.equal(inspectUpdate(target).revalidated.length, 0)
   assert.equal(readFileSync(join(report.backup, 'installation.json'), 'utf8'), original)
+  assert.deepEqual(readFileSync(indexPath(target.prefix)), originalIndex)
+  assert.equal(git(target.prefix, ['show', ':runtime/adapters/dsh-web/source.txt']).toString(), 'staged local source')
+  assert.equal(readFileSync(join(adapter, 'source.txt'), 'utf8'), 'rebuilt-from-local-source')
+  assert.equal(readFileSync(join(adapter, 'local-notes.txt'), 'utf8'), 'untracked local notes')
   writeFileSync(join(target.prefix, path), 'tampered')
   assert.throws(() => inspectUpdate(target), /无法复现/)
   writeFileSync(join(adapter, 'source.txt'), 'dirty')
-  assert.throws(() => inspectUpdate(target), /源码有现场修改/)
+  assert.throws(() => inspectUpdate(target), /无法复现/)
+  writeFileSync(join(target.prefix, path), 'dirty')
+  assert.deepEqual(inspectUpdate(target).revalidated, [path])
 })
 
 test('最小数据只更新管理资产；保留本地智能体及配置，不导入完整研究历史', t => {
@@ -199,7 +408,7 @@ test('离线依赖增量只携带缺少的纯 JS 依赖，保留目标架构已�
   assert.doesNotThrow(() => prepareDependencyDelta(target.prefix, directory, ['native'], otherArch))
 })
 
-test('旧安装清单只按 Git 精确核对修订；不能用现场源码替换清单', t => {
+test('旧安装清单只按 HEAD 修订；现场源码保留且只在实际覆盖冲突时拒绝', t => {
   const { target, update } = fixture(t), before = update.repositories[0].before
   writeFileSync(join(target.prefix, 'asset'), 'committed update')
   execFileSync('git', ['-C', target.prefix, 'add', 'asset'])
@@ -208,11 +417,24 @@ test('旧安装清单只按 Git 精确核对修订；不能用现场源码替换
   update.repositories.forEach(repo => repo.files = [])
   const manifest = join(target.prefix, '.local/installation.json')
   writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, files: [{ path: 'program/asset', type: 'file', sha256: hash('old'), mode: 0o644 }], package: { commit: before }, data: {} }))
+  writeFileSync(join(target.prefix, 'asset'), 'user staged source'); git(target.prefix, ['add', 'asset'])
+  writeFileSync(join(target.prefix, 'asset'), 'committed update')
   assert.equal(applyUpdate(target, update).status, 'updated')
+  assert.equal(git(target.prefix, ['show', ':asset']).toString(), 'user staged source')
   assert.equal(JSON.parse(readFileSync(manifest)).files[0].sha256, hash('committed update'))
   const legacy = JSON.parse(readFileSync(manifest)); legacy.package.commit = before; legacy.files[0].sha256 = hash('old')
   writeFileSync(manifest, JSON.stringify(legacy)); writeFileSync(join(target.prefix, 'asset'), 'uncommitted change')
-  assert.throws(() => inspectUpdate(target), /未确认修改/)
+  const originalIndex = readFileSync(indexPath(target.prefix)), originalManifest = readFileSync(manifest)
+  assert.deepEqual(inspectUpdate(target).sources, {})
+  assert.equal(applyUpdate(target, update).status, 'unchanged')
+  assert.deepEqual(readFileSync(manifest), originalManifest)
+  assert.deepEqual(readFileSync(indexPath(target.prefix)), originalIndex)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'uncommitted change')
+  update.repositories[0].files = [{ path: 'asset', before: hash('committed update'), content: Buffer.from('next update').toString('base64'), mode: 0o644 }]
+  assert.throws(() => applyUpdate(target, update), /文件存在冲突/)
+  assert.deepEqual(readFileSync(manifest), originalManifest)
+  assert.deepEqual(readFileSync(indexPath(target.prefix)), originalIndex)
+  assert.equal(readFileSync(join(target.prefix, 'asset'), 'utf8'), 'uncommitted change')
 })
 
 test('离线准备损坏依赖后，从工具备份验证恢复并重建可执行入口', t => {
