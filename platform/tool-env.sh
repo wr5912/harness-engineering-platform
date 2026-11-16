@@ -48,8 +48,26 @@ if [ -n "${HEP_PYTHON:-}" ] && { [ ! -f "$HEP_PYTHON" ] || [ ! -x "$HEP_PYTHON" 
   echo "hep: HEP_PYTHON 指向的文件不可执行：$HEP_PYTHON" >&2
   exit 2
 fi
-if [ -z "${HEP_PYTHON:-}" ]; then HEP_PYTHON="$HEP_ROOT/runtime/python/bin/python3"; fi
-if [ ! -x "$HEP_PYTHON" ]; then HEP_PYTHON="$(command -v python3.10 || command -v python3 || true)"; fi
+if [ -z "${HEP_PYTHON:-}" ]; then
+  case "$(uname -m)" in aarch64|arm64) HEP_PYTHON_ARCH=arm64 ;; *) HEP_PYTHON_ARCH=amd64 ;; esac
+  for HEP_PYTHON_CANDIDATE in \
+    "$HEP_ROOT/runtime/python/bin/python3" \
+    "$HEP_ROOT/.local/lfx-runtime/$HEP_PYTHON_ARCH/python/bin/python3" \
+    "$HEP_ROOT/.local/deploy-platform-assets/$HEP_PYTHON_ARCH/python/bin/python3"; do
+    if [ -x "$HEP_PYTHON_CANDIDATE" ] && (unset PYTHONHOME PYTHONPATH; "$HEP_PYTHON_CANDIDATE" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1); then
+      HEP_PYTHON=$HEP_PYTHON_CANDIDATE; break
+    fi
+  done
+  if [ -z "${HEP_PYTHON:-}" ]; then
+    for HEP_PYTHON_COMMAND in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+      HEP_PYTHON_CANDIDATE=$(command -v "$HEP_PYTHON_COMMAND" || true)
+      if [ -n "$HEP_PYTHON_CANDIDATE" ] && (unset PYTHONHOME PYTHONPATH; "$HEP_PYTHON_CANDIDATE" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1); then
+        HEP_PYTHON=$HEP_PYTHON_CANDIDATE; break
+      fi
+    done
+  fi
+  unset HEP_PYTHON_CANDIDATE HEP_PYTHON_ARCH HEP_PYTHON_COMMAND
+fi
 HEP_PYTHON=$(hep_env_absolute "$HEP_PYTHON")
 if [ -z "$HEP_PYTHON" ] || ! "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
   echo "hep: 需要可执行的 Python 3.10 或更新版本" >&2

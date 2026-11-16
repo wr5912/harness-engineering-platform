@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { collectPnpm, collectPython, preparePip, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
+import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { assertNoBundledGlibc } from '../fsutil.mts'
 import { fixture, write } from './agent-fixture.mjs'
@@ -28,12 +28,17 @@ test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据�
 })
 
 test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显式旧版本与损坏下载给出具体错误', async t => {
-  const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH, originalPython = process.env.HEP_PYTHON
-  t.after(() => { process.env.PATH = originalPath; if (originalPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = originalPython })
+  const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH
+  const originalPython = { HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: process.env.HARNESS_PYTHON }
+  t.after(() => {
+    process.env.PATH = originalPath
+    for (const [name, value] of Object.entries(originalPython)) { if (value === undefined) delete process.env[name]; else process.env[name] = value }
+  })
   for (const name of ['python3', 'python3.12']) write(join(bin, name), '#!/bin/sh\nexit 1\n', 0o755)
   const old = join(bin, 'python3.10')
   write(old, `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,10]}))\n`, 0o755)
   process.env.HEP_PYTHON = old
+  process.env.HARNESS_PYTHON = old
   const payload = join(f.root, 'payload'), archive = join(f.root, 'python.tar.gz')
   write(join(payload, 'python/bin/python3'), `#!${process.execPath}\nconsole.log(JSON.stringify({executable:process.argv[1],version:[3,12]}))\n`, 0o755)
   execFileSync('tar', ['-czf', archive, '-C', payload, 'python'])
@@ -83,26 +88,38 @@ test('收集的 Python 使用包内标准库及附加共享库，保留目标系
   assert.ok(actual.json.startsWith(root + '/'))
 })
 
-test('无 pip 的已安装解释器在打包副本中恢复 pip，源环境保持不变且副本可离线安装 wheel', { skip: !process.env.HEP_PYTHON }, async t => {
+test('无 pip 的已安装解释器通过临时安装环境离线装配，保留源环境并移除安装器', { skip: !process.env.HEP_PYTHON }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-python-repack-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
+  const original = Object.fromEntries(['PIP_NO_INDEX', 'PIP_FIND_LINKS', 'HEP_LFX_PYTHON'].map(name => [name, process.env[name]]))
+  t.after(() => { for (const [name, value] of Object.entries(original)) { if (value === undefined) delete process.env[name]; else process.env[name] = value } })
   const env = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
   const run = (python, args) => execFileSync(python, args, { encoding: 'utf8', env }).trim()
-  const source = join(root, 'installed'), target = join(root, 'package'), python = join(source, 'bin/python3')
+  const source = join(root, 'installed'), target = join(root, 'package'), python = join(source, 'bin/python3'), program = join(root, 'program')
   collectPython(process.env.HEP_PYTHON, source)
-  assert.equal(run(python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"]), 'None')
-  collectPython(python, target)
-  const installer = await preparePip(python, join(target, 'bin/python3'))
-  assert.equal(installer, join(target, 'bin/python3'))
-  assert.equal(run(python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"]), 'None')
-  assert.ok(run(installer, ['-m', 'pip', '--version']).includes(target))
-  const wheel = join(root, 'hep_probe-1.0-py3-none-any.whl')
-  run(installer, ['-c', `import zipfile,sys
+  const noPip = () => run(python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"])
+  assert.equal(noPip(), 'None')
+  const version = run(python, ['-c', "import sys; print('.'.join(map(str,sys.version_info[:3])))"])
+  const pins = { lfx: '1.13.1', fastapi: '1.0', httpx: '0.28.1' }
+  write(join(program, 'platform/mcp/lfx/requirements.txt'), Object.entries(pins).map(([name, version]) => `${name}==${version}\n`).join(''))
+  write(join(program, 'platform/mcp/lfx/python-runtime.json'), JSON.stringify({ version }))
+  for (const [name, version] of Object.entries(pins)) {
+    const wheel = join(root, `${name}-${version}-py3-none-any.whl`)
+    run(python, ['-c', `import zipfile,sys
+name,version=sys.argv[2:]
 with zipfile.ZipFile(sys.argv[1], 'w') as wheel:
- wheel.writestr('hep_probe.py', 'VALUE=42\\n')
- wheel.writestr('hep_probe-1.0.dist-info/METADATA', 'Metadata-Version: 2.1\\nName: hep-probe\\nVersion: 1.0\\n')
- wheel.writestr('hep_probe-1.0.dist-info/WHEEL', 'Wheel-Version: 1.0\\nGenerator: hep-test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
- wheel.writestr('hep_probe-1.0.dist-info/RECORD', '')`, wheel])
-  run(installer, ['-m', 'pip', 'install', '--no-index', '--disable-pip-version-check', wheel])
-  assert.equal(run(installer, ['-c', 'import hep_probe; print(hep_probe.VALUE)']), '42')
+ wheel.writestr(name+'.py', 'VALUE=42\\n')
+ wheel.writestr(name+'-'+version+'.dist-info/METADATA', 'Metadata-Version: 2.1\\nName: '+name+'\\nVersion: '+version+'\\n')
+ wheel.writestr(name+'-'+version+'.dist-info/WHEEL', 'Wheel-Version: 1.0\\nGenerator: hep-test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
+ wheel.writestr(name+'-'+version+'.dist-info/RECORD', '')`, wheel, name, version])
+  }
+  process.env.PIP_NO_INDEX = '1'
+  process.env.PIP_FIND_LINKS = root
+  delete process.env.HEP_LFX_PYTHON
+  const result = await prepareLfxRuntime({ programRoot: program, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', python, target })
+  assert.equal(result.python, join(target, 'bin/python3'))
+  assert.equal(noPip(), 'None')
+  assert.equal(existsSync(join(target, '.installer')), false)
+  assert.equal(run(result.python, ['-c', "import lfx,fastapi,httpx; print(lfx.VALUE+fastapi.VALUE+httpx.VALUE)"]), '126')
+  assert.equal(run(result.python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"]), 'None')
 })

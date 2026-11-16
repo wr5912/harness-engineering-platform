@@ -9,6 +9,7 @@ import { managerHome } from '../manager-home.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
 import { prepareDockerResources } from './docker-resources.mts'
 import { standardNodeModulesRoot } from './standard-dependencies.mts'
+import { ensureBuildHost } from './build-host.mts'
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
 export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}) {
@@ -19,6 +20,7 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
       if (!verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) return image
     } catch { /* 缓存与当前输入不同，重新导出。 */ }
   }
+  await ensureBuildHost(programRoot, hooks)
   let image
   try { image = inspectImage(expected.tag) } catch { /* 当前标准镜像尚未构建。 */ }
   if (!image || verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) {
@@ -151,19 +153,6 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
-/** 已安装平台的解释器不携带 pip；仅在本次打包副本中引导安装器。 */
-export async function preparePip(sourcePython: string, stagingPython: string, hooks: AgentPackageHooks = {}): Promise<string> {
-  const env = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
-  try { run(sourcePython, ['-c', 'import pip'], { env }); return sourcePython } catch { /* 标准库副本可通过 ensurepip 引导。 */ }
-  try {
-    await agentCommand(stagingPython, ['-m', 'ensurepip', '--upgrade', '--default-pip'], { signal: hooks.signal, env })
-    run(stagingPython, ['-c', 'import pip'], { env })
-    return stagingPython
-  } catch (error) {
-    throw new Error(`打包解释器 ${sourcePython} 不含 pip，且无法在资源副本 ${stagingPython} 中通过 ensurepip 准备 pip：${error instanceof Error ? error.message : String(error)}；原解释器未修改`)
-  }
-}
-
 /** 研发准备和离线出包共用同一套 LFX 依赖装配。 */
 export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch; target?: string; python?: string; offline?: boolean }, hooks: AgentPackageHooks = {}) {
   const requirements = join(input.programRoot, 'platform/mcp/lfx/requirements.txt')
@@ -221,10 +210,26 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.lfx-runtime-'))
   try {
-    const info = collectPython(python, staging)
-    hooks.onProgress?.({ stage: 'resources', message: '正在准备锁定 LFX Python 依赖' })
-    const installer = await preparePip(python, join(staging, 'bin/python3'), hooks)
-    await agentCommand(installer, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', join(staging, `lib/python${info.version}/site-packages`), '-r', requirements], { signal: hooks.signal })
+    const source = managed.find(root => join(root, 'bin/python3') === join(python, '.'))
+    if (source && !validate(python, true)) {
+      hooks.onProgress?.({ stage: 'resources', message: '正在复用已核对完整依赖的 LFX 运行资源' })
+      copyTree(source, staging)
+    } else {
+      const info = collectPython(python, staging)
+      const environment = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
+      const installer = join(staging, '.installer')
+      let installPython = python
+      try {
+        try { run(python, ['-m', 'pip', '--version'], { env: environment }) }
+        catch {
+          hooks.onProgress?.({ stage: 'resources', message: '正在准备隔离的 Python 依赖安装环境' })
+          await agentCommand(python, ['-m', 'venv', installer], { signal: hooks.signal, env: environment })
+          installPython = join(installer, 'bin/python3')
+        }
+        hooks.onProgress?.({ stage: 'resources', message: '正在准备锁定 LFX Python 依赖' })
+        await agentCommand(installPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', join(staging, `lib/python${info.version}/site-packages`), '-r', requirements], { signal: hooks.signal, env: environment })
+      } finally { rmSync(installer, { recursive: true, force: true }) }
+    }
     const problem = validate(join(staging, 'bin/python3'), true)
     if (problem) throw new Error(`LFX ${expected} 环境装配后与完整依赖锁不匹配：${problem}；原有环境保留`)
     writeFileSync(join(staging, '.hep-requirements-sha256'), digest)
