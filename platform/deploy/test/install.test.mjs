@@ -14,6 +14,9 @@ import { collectEntries } from '../manifest.mts'
 import { findVerifiedImage, inspectImageArchive, loadVerifiedImage, verifyImageInfo } from '../image.mts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
+const selectedPython = process.env.HEP_PYTHON
+assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 test.after(() => rmSync(root, { recursive: true, force: true }))
 const write = (path, value, executable = false) => {
   mkdirSync(join(path, '..'), { recursive: true })
@@ -26,7 +29,7 @@ function bundle(name) {
   write(join(path, 'offline/git/git'), '#!/bin/sh\necho git-version-bundled\n', true)
   write(join(path, 'offline/python/site/hep_install_probe.py'), 'VALUE = 42\n')
   write(join(path, 'offline/python/site/yaml.py'), '# 外部解释器依赖夹具\n')
-  write(join(path, 'offline/python/bin/python3'), '#!/bin/sh\nunset PYTHONHOME\nexec /usr/bin/python3 "$@"\n', true)
+  write(join(path, 'offline/python/bin/python3'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} -S "$@"\n`, true)
   write(join(path, 'offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
   write(join(path, 'offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.2.2-rc.2")\n')
   write(join(path, 'program/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
@@ -36,7 +39,7 @@ function bundle(name) {
 }
 function writeLauncher(path, code) {
   write(join(path, 'program/platform/fixture.py'), code)
-  write(join(path, 'program/platform/dsh-platform'), '#!/bin/sh\nunset PYTHONHOME\nexec /usr/bin/python3 "$(dirname "$0")/fixture.py" "$@"\n', true)
+  write(join(path, 'program/platform/dsh-platform'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} "$(dirname "$0")/fixture.py" "$@"\n`, true)
 }
 function manifest(path, image) {
   write(join(path, 'manifest.json'), JSON.stringify({
@@ -68,14 +71,26 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   const path = bundle('full-update-bundle'), prefix = join(root, 'full-update-program'), dataRoot = prefix + '-data'
   write(join(path, 'data/workspace.json'), JSON.stringify({ id: 'source-workspace', extensions: [{ id: 'new-extension', path: 'mcp' }] }))
   write(join(path, 'data/config/site.json'), 'source-config')
+  write(join(path, 'data/config/business-access.json'), JSON.stringify({ gateway: { instances: [{ instanceId: 'source-instance' }] } }))
+  write(join(path, 'data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
   write(join(path, 'data/agents/new-asset'), 'current-working-tree')
+  const extension = { id: 'new-extension', output: 'mcp/.local/build-cache/new-compiled-extension' }
+  write(join(path, 'data', extension.output, 'plugin.js'), 'new-compiled-extension')
+  writeLauncher(path, 'import os, sys\nroot = os.environ["HARNESS_ASSET_ROOT"]\nassert open(os.path.join(root, "mcp/.local/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
   manifest(path)
   const m = JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8'))
-  m.data = { sensitive: true }; write(join(path, 'manifest.json'), JSON.stringify(m))
+  m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'manifest.json'), JSON.stringify(m))
   write(join(prefix, '.local/installation.json'), '{"old":true}')
   write(join(prefix, 'old-program'), 'old')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
   write(join(dataRoot, 'config/site.json'), 'target-config')
+  const targetAccess = { schemaVersion: 1, enabled: true, agents: [], gateway: { host: '127.0.0.1', port: 53105,
+    publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.local/credentials/business-shared.key',
+    instances: [{ agentId: 'agent', instanceId: 'target-instance' }] } }
+  write(join(dataRoot, 'config/business-access.json'), JSON.stringify(targetAccess))
+  write(join(dataRoot, '.local/instances/target-instance/instance.json'), '{"name":"target-instance"}')
+  write(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'target-business-session')
+  write(join(dataRoot, '.local/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
   write(join(dataRoot, '.local/platform-home/sessions/saved'), 'target-session')
   write(join(dataRoot, 'agents/removed-asset'), 'obsolete')
   const opts = { ...options(path, prefix), allowFixtureData: true }
@@ -86,6 +101,8 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
   assert.equal(readFileSync(join(dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
   assert.equal(existsSync(prefix + '.update-lock'), false)
   const firewall = join(root, 'update-firewall-bin'), previousPath = process.env.PATH
   write(join(firewall, 'firewall-cmd'), '#!/bin/sh\ncase "$*" in --state) exit 0;; --get-zone-of-interface=*) echo public; exit 0;; *--query-port=*) exit 1;; *) exit 13;; esac\n', true)
@@ -95,17 +112,60 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   finally { process.env.PATH = previousPath }
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
   assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
   const result = await updateBundle(opts)
   assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
   assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
+  assert.equal(readFileSync(join(dataRoot, extension.output, 'plugin.js'), 'utf8'), 'new-compiled-extension')
   assert.equal(existsSync(join(dataRoot, 'agents/removed-asset')), false)
   assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'target-workspace')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions, [{ id: 'new-extension', path: 'mcp' }])
   assert.ok(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).legacyRoots.includes('/old-root'))
   assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), 'target-config')
   assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
+  assert.deepEqual(result.pendingInstances, ['target-instance'])
   assert.equal(readFileSync(join(result.backups.dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
   assert.equal(readFileSync(join(result.backups.prefix, 'old-program'), 'utf8'), 'old')
+  assert.equal(readFileSync(join(result.backups.dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+})
+
+test('首次安装只初始化新目标实例状态，保留用户配置、凭据与历史证据且不修改安装源', () => {
+  const path = bundle('fresh-instance-state'), prefix = join(root, 'fresh-instance-program'), dataRoot = prefix + '-data'
+  const access = { enabled: false, site: 'keep', gateway: { instances: [{ instanceId: 'source-instance' }] } }
+  const control = { schemaVersion: 1, restrictionVersion: 3, instances: { source: {} }, sessions: { session: {} }, resources: { resource: {} },
+    riskFacts: { risk: { scope: { instanceId: 'source-instance' } }, portable: { scope: { agentId: 'agent' } } }, localRiskFacts: {}, restrictions: { instance: { scope: { instanceId: 'source-instance' } },
+      generation: { scope: { runtimeGeneration: 'source-generation' } }, session: { scope: { sessionId: 'source-session' } },
+      agent: { scope: { agentId: 'agent' } }, subject: { scope: { subjectId: 'user' } } }, events: [{ id: 'historical-event' }] }
+  write(join(path, 'data/workspace.json'), '{"id":"source-workspace"}')
+  write(join(path, 'data/config/business-access.json'), JSON.stringify(access))
+  write(join(path, 'data/config/mcp-manager.json'), '{"sharedToken":"same-batch-mcp-token"}')
+  write(join(path, 'data/.local/credentials/models.llm-api-key'), 'model-credential')
+  write(join(path, 'data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
+  write(join(path, 'data/.local/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
+  write(join(path, 'data/.local/business-control/state.json'), JSON.stringify(control))
+  write(join(path, 'data/.local/artifacts/research/report.md'), 'historical-report')
+  manifest(path)
+  const metadata = JSON.parse(readFileSync(join(path, 'manifest.json')))
+  metadata.data = { sensitive: true }; write(join(path, 'manifest.json'), JSON.stringify(metadata))
+  const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true, allowFixtureData: true })
+  assert.deepEqual(report.pendingInstances, [])
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), { ...access, gateway: { instances: [] } })
+  assert.equal(existsSync(join(dataRoot, '.local/instances')), false)
+  assert.equal(readFileSync(join(dataRoot, 'config/mcp-manager.json'), 'utf8'), '{"sharedToken":"same-batch-mcp-token"}')
+  assert.equal(readFileSync(join(dataRoot, '.local/credentials/models.llm-api-key'), 'utf8'), 'model-credential')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, '.local/business-control/state.json'))), { ...control, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: control.riskFacts.portable }, localRiskFacts: {},
+    restrictions: { agent: control.restrictions.agent, subject: control.restrictions.subject } })
+  assert.equal(readFileSync(join(dataRoot, '.local/artifacts/research/report.md'), 'utf8'), 'historical-report')
+  assert.deepEqual(JSON.parse(readFileSync(join(path, 'data/config/business-access.json'))), access)
+  assert.deepEqual(JSON.parse(readFileSync(join(path, 'data/.local/business-control/state.json'))), control)
+  assert.equal(readFileSync(join(path, 'data/.local/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
 })
 
 test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采用新 Harness', async () => {
@@ -194,10 +254,10 @@ test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Gi
   assert.notEqual(installed.versions.git, 'unknown')
   assert.ok(installed.git.startsWith(prefix))
   const selected = spawnSync('/bin/sh', ['-c', `. "$1/bin/hep-env.sh"; "$HEP_PYTHON" -c 'import os,sys; print(sys.executable); print(os.getenv("PYTHONHOME","unset"))'; printf '%s\\n' "$HEP_LFX_PYTHON"`, 'sh', prefix], {
-    encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: '/usr/bin/python3', HARNESS_PYTHON: '/__stale_python__', HEP_LFX_PYTHON: '', PYTHONHOME: '/__stale_pythonhome__' },
+    encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: '/__stale_python__', HEP_LFX_PYTHON: '', PYTHONHOME: '/__stale_pythonhome__' },
   })
   assert.equal(selected.status, 0, selected.stderr)
-  assert.deepEqual(selected.stdout.trim().split('\n'), ['/usr/bin/python3', 'unset', join(prefix, 'runtime/python/bin/python3')])
+  assert.deepEqual(selected.stdout.trim().split('\n'), [process.env.HEP_PYTHON, 'unset', join(prefix, 'runtime/python/bin/python3')])
   renameSync(path, path + '-moved')
   const result = spawnSync('/bin/sh', ['-c', '. "$1/bin/hep-env.sh"; "$HEP_NODE" -p "JSON.stringify([process.env.HARNESS_PROGRAM_ROOT, process.env.HARNESS_ASSET_ROOT])"; git --version; "$HEP_PYTHON" -c "import hep_install_probe; print(hep_install_probe.VALUE)"', 'sh', prefix], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: '', HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' }, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
@@ -248,7 +308,7 @@ test('安装包环境入口复用下载代理开关，DSH 包装入口保留选�
 
 test('安装 prepare 使用同一环境；失败清理后可以原命令重试', () => {
   const path = bundle('retry-bundle'), prefix = join(root, 'retry-program')
-  writeLauncher(path, 'import hep_install_probe, os, sys\nassert hep_install_probe.VALUE == 42\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
+  writeLauncher(path, 'import hep_install_probe, os, sys\nassert hep_install_probe.VALUE == 42\nassert sys.argv[1:] == ["prepare", "--offline", "--use-prebuilt"]\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
   manifest(path)
   process.env.HEP_TEST_PREPARE_FAILURE = '3'
   try { assert.throws(() => install(options(path, prefix)), /prepare 失败/) }

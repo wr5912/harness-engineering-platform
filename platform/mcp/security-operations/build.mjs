@@ -1,13 +1,24 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { managerHome } from '../../manager-home.mts'
 
 const directory = dirname(fileURLToPath(import.meta.url))
 const programRoot = resolve(directory, '../../..')
 const assetRoot = process.env.HARNESS_ASSET_ROOT
 if (!assetRoot) throw new Error('构建扩展需要 HARNESS_ASSET_ROOT')
+if (process.argv.includes('--path')) {
+  const sources = JSON.parse(await readFile(join(managerHome(assetRoot), 'profiles/harness-platform/harness-platform.sources.json'), 'utf8'))
+  const records = (sources.extensions ?? []).filter(item => item?.id === 'security-operations-compositions')
+  if (records.length !== 1 || typeof records[0].output !== 'string') throw new Error('组合扩展没有已构建制品记录；请先运行平台 prepare')
+  const output = resolve(assetRoot, records[0].output), path = relative(assetRoot, output)
+  if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(prefix => path.startsWith(prefix))) throw new Error('组合扩展制品不属于当前数据工作区')
+  await access(join(output, 'plugin.js'))
+  process.stdout.write(output + '\n')
+  process.exit(0)
+}
 const data = join(assetRoot, 'mcp')
 const aliases = { '@mcp/inspection': join(directory, 'src/inspection/index.ts'), '@harness-platform/security-operations': join(directory, 'src'), '@harness-platform/mcp': join(programRoot, 'platform/plugin/src/mcp') }
 const programRequire = createRequire(join(programRoot, 'platform/plugin/package.json'))
@@ -36,7 +47,6 @@ const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id =>
 })))
 const sourceDigest = await digest([join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
-if (process.argv.includes('--path')) { process.stdout.write(output + '\n'); process.exit(0) }
 await mkdir(output, { recursive: true })
 await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(output, 'plugin.js'), bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent',
   define: { __MCP_BUILD_DIGEST__: JSON.stringify(sourceDigest), __WORKFLOW_DIGESTS__: JSON.stringify(workflowDigests) },

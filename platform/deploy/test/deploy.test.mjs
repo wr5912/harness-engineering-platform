@@ -351,9 +351,30 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
   try {
     const program = join(root, 'program'), data = join(root, 'data'), assets = join(root, 'assets')
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
+    const sourceAccess = { enabled: true, policy: 'keep-policy', gateway: { host: '127.0.0.1', port: 53105,
+      sharedSecretFile: '.local/credentials/business-shared.key', instances: [{ agentId: 'agent', instanceId: 'source-instance' }] } }
+    const controlState = { schemaVersion: 1, restrictionVersion: 7, instances: { source: {} }, sessions: { session: {} },
+      resources: { report: {} }, riskFacts: { risk: { scope: { instanceId: 'source-instance' } }, portable: { scope: { agentId: 'agent' } } },
+      localRiskFacts: { local: { scope: { runtimeGeneration: 'source-generation' } } }, restrictions: {
+        instance: { scope: { instanceId: 'source-instance' } }, generation: { scope: { runtimeGeneration: 'source-generation' } },
+        agent: { scope: { agentId: 'agent' }, reason: 'portable-agent-policy' }, subject: { scope: { subjectId: 'user' }, reason: 'portable-subject-policy' },
+      },
+      events: [{ id: 'historical-event' }], additionalHistory: 'keep-history' }
     for (const [repo, file] of [[program, 'platform/deploy/install.sh'], [data, 'workspace.json']]) {
       write(join(repo, file), '{}')
       write(join(repo, '.gitignore'), '.local/\n')
+      if (repo === data) {
+        write(join(data, 'config/business-access.json'), JSON.stringify(sourceAccess))
+        write(join(data, 'mcp/manager.json'), JSON.stringify({ sharedToken: 'same-batch-mcp-token', servers: [] }))
+      } else {
+        write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {dirname} from 'node:path';
+const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
+for(const file of ['lib/index.js','lib/client.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+ const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
+}
+`)
+      }
       const git = (...args) => run('git', ['-C', repo, ...args])
       git('init', '-b', 'main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
       git('remote', 'add', 'origin', 'https://example.invalid/repo.git')
@@ -370,6 +391,11 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     write(join(data, patch), '- id: llm-pi-ai\n  config: {}\n')
     write(join(data, '.local/platform-home/sessions/private'), 'session-state')
     write(join(data, '.local/credentials/models.llm-api-key'), '{}')
+    write(join(data, '.local/credentials/business-shared.key'), 'gateway-credential')
+    write(join(data, '.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
+    write(join(data, '.local/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
+    write(join(data, '.local/business-control/state.json'), JSON.stringify(controlState))
+    write(join(data, '.local/artifacts/research/report.md'), 'historical-report')
     for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js',
       'program/platform/plugin/node_modules/stub', 'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assets, path), '')
     write(join(assets, 'git/git'), '#!/bin/sh\necho git-fixture\n'); chmodSync(join(assets, 'git/git'), 0o755)
@@ -391,9 +417,19 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     const result = pack(options)
     const unpacked = join(root, 'unpacked')
     zipExtract(result.archive, unpacked)
+    assert.equal(readFileSync(join(unpacked, 'program/platform/plugin/lib/index.js'), 'utf8'), 'export default "{}";\n')
+    assert.ok(existsSync(join(unpacked, 'program/platform/plugin/business/runtime.js')))
     assert.equal(readFileSync(join(unpacked, 'data', patch), 'utf8'), readFileSync(join(data, patch), 'utf8'))
     assert.equal(existsSync(join(unpacked, 'data/.local/platform-home/sessions')), true)
     assert.equal(existsSync(join(unpacked, 'data/.local/credentials/models.llm-api-key')), true)
+    assert.deepEqual(JSON.parse(readFileSync(join(unpacked, 'data/config/business-access.json'))), { ...sourceAccess, gateway: { ...sourceAccess.gateway, instances: [] } })
+    assert.equal(existsSync(join(unpacked, 'data/.local/instances')), false)
+    assert.equal(JSON.parse(readFileSync(join(unpacked, 'data/mcp/manager.json'))).sharedToken, 'same-batch-mcp-token')
+    assert.equal(readFileSync(join(unpacked, 'data/.local/credentials/business-shared.key'), 'utf8'), 'gateway-credential')
+    const control = JSON.parse(readFileSync(join(unpacked, 'data/.local/business-control/state.json')))
+    assert.deepEqual(control, { ...controlState, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: controlState.riskFacts.portable }, localRiskFacts: {},
+      restrictions: { agent: controlState.restrictions.agent, subject: controlState.restrictions.subject } })
+    assert.equal(readFileSync(join(unpacked, 'data/.local/artifacts/research/report.md'), 'utf8'), 'historical-report')
     assert.equal(readFileSync(join(unpacked, 'data', profile, 'package.json'), 'utf8'), manifest)
     assert.equal(existsSync(join(unpacked, 'data', profile, 'node_modules/dsh-example/index.js')), true)
     assert.equal(existsSync(join(unpacked, 'data', profile, 'node_modules/@harness-engineering-platform/harness-platform')), false)
@@ -404,12 +440,22 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     const currentRoot = join(root, 'working-tree-unpacked')
     zipExtract(current.archive, currentRoot)
     assert.equal(readFileSync(join(currentRoot, 'program/platform/deploy/install.sh'), 'utf8'), '# current installer\n')
+    assert.equal(readFileSync(join(currentRoot, 'program/platform/plugin/lib/index.js'), 'utf8'), 'export default "# current installer\\n";\n')
     assert.equal(readFileSync(join(currentRoot, 'data/agents/new-agent.txt'), 'utf8'), 'uncommitted-agent')
     assert.equal(JSON.parse(readFileSync(join(currentRoot, 'data/workspace.json'), 'utf8')).id, 'current-workspace')
     assert.equal(existsSync(join(currentRoot, 'data/.local/platform-home/sessions')), true)
+    assert.deepEqual(JSON.parse(readFileSync(join(currentRoot, 'data/config/business-access.json'))).gateway.instances, [])
+    assert.equal(existsSync(join(currentRoot, 'data/.local/instances')), false)
+    assert.deepEqual(JSON.parse(readFileSync(join(data, 'config/business-access.json'))), sourceAccess)
+    assert.deepEqual(JSON.parse(readFileSync(join(data, '.local/business-control/state.json'))), controlState)
+    assert.equal(readFileSync(join(data, '.local/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
     const currentManifest = JSON.parse(readFileSync(join(currentRoot, 'manifest.json'), 'utf8'))
     assert.equal(currentManifest.package.snapshot, 'working-tree')
     assert.equal(currentManifest.data.dirty, true)
+    write(join(program, 'platform/plugin/build.mjs'), 'throw new Error("fixture-frozen-build-failed")\n')
+    const failedOutput = join(root, 'build-failed-out')
+    assert.throws(() => pack({ ...options, out: failedOutput, includeWorkingTree: true }), /打包端编译程序快照失败.*fixture-frozen-build-failed/s)
+    assert.equal(existsSync(join(failedOutput, result.archive.split('/').at(-1))), false)
   } finally { close() }
 })
 

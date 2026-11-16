@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { copyTree, run } from './fsutil.mts'
+import { copyTree, run, safeRelative } from './fsutil.mts'
 import { readManifest, verifyEntries } from './manifest.mts'
 import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
@@ -12,7 +12,7 @@ import { assertRealWorkspace } from './data.mts'
 import { restoreRepository } from './repository.mts'
 import { prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
-import { copyDataState } from './state.mts'
+import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
 
 export interface InstallOptions {
@@ -127,6 +127,7 @@ export function install(options: InstallOptions): InstallReport {
     if (manifest.data) {
       if (!existsSync(join(bundleRoot, 'data'))) throw new Error('安装包声明包含数据根，但缺少 data/ 目录')
       copyTree(join(bundleRoot, 'data'), dataRoot)
+      initializeDeploymentInstanceState(dataRoot)
       dataCheck = assertRealWorkspace(dataRoot, options.allowFixtureData)
       if (dataCheck.kind === 'fixture') warnings.push('安装的是夹具数据根；工作区配置不完整')
     }
@@ -164,6 +165,12 @@ export function install(options: InstallOptions): InstallReport {
       workspaceIdentity.id = previous.id
       workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? [])])]
       writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
+    }
+    for (const extension of manifest.extensions ?? []) {
+      const output = safeRelative(extension.output)
+      if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
+      // 现场状态恢复会排除旧缓存；只放回本包已校验的扩展制品。
+      copyTree(join(bundleRoot, 'data', output), join(dataRoot, output))
     }
     if (options.host && rewriteDeploymentAddress(dataRoot, options.host, options.port, options.gatewayPort, options.publicUrl)) {
       report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
@@ -217,10 +224,10 @@ export function install(options: InstallOptions): InstallReport {
       alignBusinessRepository(manifest, prefix, dataRoot)
     } finally { process.env.PATH = previousPath }
     if (options.skipPrepare) {
-      warnings.push('按要求跳过 prepare；平台尚未构建，不能直接启动')
+      warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
     } else {
-      console.error('install: 正在离线构建并准备平台')
-      const prepared = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['prepare', '--offline'], {
+      console.error('install: 正在使用随包制品离线配置平台')
+      const prepared = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
         cwd: prefix,
         env,
         stdio: 'inherit',

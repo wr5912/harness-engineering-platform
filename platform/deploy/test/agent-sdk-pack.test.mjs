@@ -30,6 +30,8 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   for (const service of Object.values(compose.services)) { assert.equal(service.environment.HOME, '/var/lib/dsh'); assert.equal(service.environment.DSH_HOME, '/var/lib/dsh') }
   assert.equal(compose.services.dsh.ports, undefined)
   assert.equal(compose.services.dsh.healthcheck, undefined)
+  assert.equal(compose.services.dsh.restart, undefined)
+  assert.equal(compose.services.init.restart, undefined)
   assert.equal(compose.services.dsh.environment.STANDALONE_PORT, undefined)
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/node_modules' && volume.read_only === true))
   assert.deepEqual(compose.services.dsh.command, ['sdk-run', '/var/lib/dsh/standalone/input.json'])

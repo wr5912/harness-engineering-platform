@@ -139,6 +139,8 @@ test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 
     assert.equal(service.build, undefined)
   }
   const healthcheck = compose.services.dsh.healthcheck
+  assert.equal(compose.services.dsh.restart, 'unless-stopped')
+  assert.equal(compose.services.init.restart, undefined)
   assert.equal(healthcheck.start_period, '180s')
   assert.equal(healthcheck.retries, 30)
   assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'standalone_agent_launcher'])
@@ -258,7 +260,8 @@ test('Python 依赖由标准镜像提供，不复制宿主 venv 或 vendor', asy
   assert.ok(preview.issues.some(item => /标准镜像/.test(item.message)))
   write(join(f.candidate, 'dsh/workspace/tools/vendor/site-packages/fixture_lib/__init__.py'), 'VALUE = 1\n')
   write(join(f.candidate, 'dsh/workspace/.venv/pyvenv.cfg'), '宿主解释器信息，不应部署\n')
-  symlinkSync('/usr/bin/python3', join(f.candidate, 'dsh/workspace/.venv/python'))
+  assert.ok(process.env.HEP_PYTHON, '通过统一环境入口加载 Python')
+  symlinkSync(process.env.HEP_PYTHON, join(f.candidate, 'dsh/workspace/.venv/python'))
   assert.throws(() => candidateFiles(f.candidate), /符号链接/)
   assert.doesNotThrow(() => candidateFiles(f.candidate, ['.venv', 'venv']))
   catalog(f, {}, 'fixture_lib==1.0.0\n')

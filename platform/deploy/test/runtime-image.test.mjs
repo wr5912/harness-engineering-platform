@@ -7,7 +7,9 @@ import test from 'node:test'
 import { updateRuntimeInstance } from '../runtime-image.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
-const identityResult = spawnSync('/usr/bin/python3.10', [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', 'linux/amd64'], { encoding: 'utf8' })
+const selectedPython = process.env.HEP_PYTHON
+assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
+const identityResult = spawnSync(selectedPython, [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', 'linux/amd64'], { encoding: 'utf8' })
 assert.equal(identityResult.status, 0, identityResult.stderr)
 const identity = JSON.parse(identityResult.stdout)
 const id = char => `sha256:${char.repeat(64)}`
@@ -40,7 +42,7 @@ process.exit(2)
   if (options.previous) writeFileSync(python, `#!${process.execPath}
 import {readFileSync,writeFileSync} from 'node:fs'; import {join} from 'node:path'; import {execFileSync} from 'node:child_process';
 const args=process.argv.slice(2);
-if(!args.includes('image-switch')) { process.stdout.write(execFileSync('/usr/bin/python3.10',args)); process.exit(0) }
+if(!args.includes('image-switch')) { process.stdout.write(execFileSync(${JSON.stringify(selectedPython)},args)); process.exit(0) }
 const root=args[args.indexOf('--repo')+1],name=args[args.indexOf('image-switch')+1],target=args[args.indexOf('--image-id')+1],alias=args[args.indexOf('--image-tag')+1];
 const previous=${JSON.stringify(options.previous)};
 if (${JSON.stringify(options.expectedTarget)} && target!==${JSON.stringify(options.expectedTarget)}) throw new Error('回退目标错误：'+target);
@@ -141,7 +143,7 @@ test('独立proof并发验证保留全部镜像，且不覆写期间Python更新
 import {existsSync,readdirSync,writeFileSync} from 'node:fs';import {join} from 'node:path';import {execFileSync} from 'node:child_process';import {setTimeout} from 'node:timers/promises';
 const root=process.env.FIXTURE_BARRIER,marker=join(root,String(process.ppid));
 if(!existsSync(marker)){writeFileSync(marker,'ready');const end=Date.now()+10000;while(!existsSync(join(root,'release'))){if(Date.now()>end)throw Error('barrier timeout');await setTimeout(10)}}
-process.stdout.write(execFileSync('/usr/bin/python3.10',process.argv.slice(2)));
+process.stdout.write(execFileSync(${JSON.stringify(selectedPython)},process.argv.slice(2)));
 `, { mode: 0o755 })
   const pending = ['b', 'c'].map(char => {
     const evidence = join(f.root, `evidence-${char}.json`)

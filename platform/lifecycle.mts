@@ -378,7 +378,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   if (!command || ['-h', '--help'].includes(command)
     || ['prepare', 'start', 'stop', 'restart', 'status', 'autostart'].includes(command) && rest.some(arg => ['-h', '--help'].includes(arg))) {
     console.log(`用法：
-  dsh-platform prepare [--offline]
+  dsh-platform prepare [--offline] [--build-only | --use-prebuilt]
   dsh-platform start [启动选项] [--dry-run]
   dsh-platform restart [启动选项]
   dsh-platform stop
@@ -413,7 +413,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     return manageAutostart(subcommand, dataRoot, autostartArgs.includes('--json'))
   }
   const flags = new Set<string>(), values: Record<string, string> = {}
-  const allowed: Record<string, string[]> = { prepare: ['--offline'], start: ['--recover', '--foreground', '--dry-run', '--host', '--port', '--public-url', '--max-old-space-size'], restart: ['--foreground', '--host', '--port', '--public-url', '--max-old-space-size'], stop: [], status: ['--json'] }
+  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--use-prebuilt'], start: ['--recover', '--foreground', '--dry-run', '--host', '--port', '--public-url', '--max-old-space-size'], restart: ['--foreground', '--host', '--port', '--public-url', '--max-old-space-size'], stop: [], status: ['--json'] }
   if (!allowed[command]) throw new Error(`未知命令：${command}`)
   for (let n = 0; n < rest.length; n++) {
     const key = rest[n]
@@ -425,7 +425,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
   }
   if (command === 'prepare') {
-    const result = spawnSync(python(), privateArgs(['prepare', ...(flags.has('--offline') || process.env.HEP_OFFLINE === '1' ? ['--offline'] : [])]), { stdio: 'inherit' })
+    const result = spawnSync(python(), privateArgs(['prepare', ...(flags.has('--offline') || process.env.HEP_OFFLINE === '1' ? ['--offline'] : []),
+      ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]), { stdio: 'inherit' })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')
     return result.status ?? 1
   }

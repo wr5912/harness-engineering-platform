@@ -239,7 +239,7 @@ def runtime_dsh(home):
     return str(Path(executable).absolute()), version
 
 
-def rendered_profile():
+def rendered_profile(extension_outputs=None, include_extensions=True):
     skill_dirs = [platform_home() / ".agents/skills"]
     result = {}
     for name in PROFILE_FILES:
@@ -258,7 +258,9 @@ def rendered_profile():
             "{{HARNESS_PLATFORM_WEBSERVER}}", json.dumps(str(WEB / "lib" / "platform-webserver.mjs"))
         )
     for extension in workspace_extensions():
-        target = extension_output(extension, path_only=True)
+        if not include_extensions:
+            continue
+        target = extension_output(extension, path_only=True, outputs=extension_outputs)
         result[PLATFORM_PATCH] += ("\n- insert:\n    - id: " + json.dumps(extension["id"])
                                   + "\n      name: " + json.dumps(str(target / "plugin.js"))
                                   + "\n      disabled: false\n")
@@ -296,10 +298,25 @@ def extension_entry(extension):
     return REPO / entries.get(extension["id"], f"platform/extensions/{extension['id']}/build.mjs")
 
 
-def extension_output(extension, path_only=False):
-    command = [node_executable(), str(extension_entry(extension))]
+def extension_output(extension, path_only=False, outputs=None):
     if path_only:
-        command.append("--path")
+        if outputs is None:
+            sources = platform_home() / "profiles" / PROFILE_NAME / "harness-platform.sources.json"
+            try:
+                outputs = json.loads(sources.read_text(encoding="utf-8")).get("extensions", [])
+            except (OSError, ValueError):
+                outputs = []
+        if not isinstance(outputs, list):
+            raise PlatformError("扩展编译制品记录必须是列表；请重新准备平台。")
+        records = [item for item in outputs if isinstance(item, dict) and item.get("id") == extension["id"]]
+        if len(records) != 1 or not isinstance(records[0].get("output"), str):
+            raise PlatformError(f"扩展 {extension['id']} 缺少已构建制品记录；请运行 prepare 或重新生成完整安装包。")
+        output = (asset_root() / records[0]["output"]).resolve()
+        if (not any(output.is_relative_to(asset_root() / path) for path in (".local/build-cache", "mcp/.local/build-cache"))
+                or not (output / "plugin.js").is_file()):
+            raise PlatformError(f"扩展 {extension['id']} 的编译制品不可用：{output}；请运行 prepare 或重新生成完整安装包。")
+        return output
+    command = [node_executable(), str(extension_entry(extension))]
     try:
         result = subprocess.run(command, env=runtime_environment(platform_home()),
                                 capture_output=True, text=True, check=True, timeout=120)
@@ -328,7 +345,7 @@ def link_program_asset(target, source, relative):
     target.symlink_to(source, target_is_directory=True)
 
 
-def check_artifacts(applied=False):
+def check_artifacts(applied=False, extension_outputs=None):
     for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js"):
         path = PLUGIN / "lib" / name
         if not path.is_file():
@@ -337,7 +354,7 @@ def check_artifacts(applied=False):
     if not path.is_file():
         raise PlatformError(f"缺少 Web 基址适配构建产物：{path}；请先运行 prepare。")
     for extension in ([] if applied else workspace_extensions()):
-        if not (extension_output(extension, path_only=True) / "plugin.js").is_file():
+        if not (extension_output(extension, path_only=True, outputs=extension_outputs) / "plugin.js").is_file():
             raise PlatformError(f"扩展 {extension['id']} 尚未按当前来源构建；请运行 prepare。")
 
 
@@ -972,38 +989,12 @@ def synchronize_runtime_image_references(home):
         print(f"警告：Runtime 镜像引用登记未完成：{exc}", file=sys.stderr)
 
 
-def prepare(home, offline=False):
-    if offline:
-        os.environ["HEP_OFFLINE"] = "1"
-    check_workspace()
-    if (REPO / "platform/mcp/lfx/requirements.txt").is_file():
-        build_command("LFX 运行环境准备", [node_executable(), str(REPO / "platform/deploy/cli.mts"),
-                      "lfx-prepare", "--program-root", str(REPO)] + (["--offline"] if offline else []))
-    executable, version = runtime_dsh(home)
-    profile = home / "profiles" / PROFILE_NAME
-    versioned = repository_home(home)
-    if versioned:
-        check_repository_profile(profile)
-    rendered = rendered_profile()
-    manifest = profile / "package.json"
-    if not versioned:
-        rendered["package.json"] = merged_profile_manifest(
-            manifest.read_text(encoding="utf-8") if manifest.exists() else rendered["package.json"],
-            rendered["package.json"],
-        )
+def prepare_plugin_dependencies(offline=False):
     pnpm = os.environ.get("HEP_PNPM") or shutil.which("pnpm")
     if not pnpm:
         raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
     if not (PLUGIN / "pnpm-lock.yaml").is_file():
         raise PlatformError(f"缺少插件依赖锁：{PLUGIN / 'pnpm-lock.yaml'}")
-    if versioned:
-        if offline:
-            check_profile_dependencies(profile)
-            print("离线模式：已核对版本化 Profile 的 package/lock 与 node_modules。", flush=True)
-        else:
-            print("安装管理助手 Profile 依赖…", flush=True)
-            build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--frozen-lockfile"],
-                          cwd=profile, env=runtime_environment(home))
     if offline:
         for directory in (PLUGIN, WEB):
             if not (directory / "node_modules").is_dir():
@@ -1013,15 +1004,75 @@ def prepare(home, offline=False):
         # Web 基址适配的依赖在构建时按需安装；失败原因必须回传到启动器，不能只留一行笼统提示。
         print("安装插件依赖…", flush=True)
         build_command("插件依赖安装", [pnpm, "install", "--frozen-lockfile"], cwd=PLUGIN)
+    return pnpm
+
+
+def build_artifacts(home, offline=False):
+    pnpm = prepare_plugin_dependencies(offline)
     print("构建平台插件与 Web 基址适配…", flush=True)
     build_environment = runtime_environment(home)
     if offline:
         # pnpm run 默认可能隐式安装；离线准备不能改写已校验的依赖。
         build_environment["pnpm_config_verify_deps_before_run"] = "false"
     build_command("插件构建", [pnpm, "run", "build"], cwd=PLUGIN, env=build_environment)
+    has_workspace = (asset_root() / "workspace.json").is_file()
+    outputs = [{"id": extension["id"], "output": str(extension_output(extension).relative_to(asset_root()))}
+               for extension in (workspace_extensions() if has_workspace else [])]
+    check_artifacts(applied=not has_workspace, extension_outputs=outputs)
+    return outputs
+
+
+def prepare(home, offline=False, use_prebuilt=False, build_only=False):
+    if use_prebuilt and build_only:
+        raise PlatformError("--use-prebuilt 和 --build-only 不能同时使用。")
+    if offline:
+        os.environ["HEP_OFFLINE"] = "1"
+    if build_only:
+        build_artifacts(home, offline)
+        return
+    check_workspace()
+    if (REPO / "platform/mcp/lfx/requirements.txt").is_file():
+        build_command("LFX 运行环境准备", [node_executable(), str(REPO / "platform/deploy/cli.mts"),
+                      "lfx-prepare", "--program-root", str(REPO)] + (["--offline"] if offline else []))
+    executable, version = runtime_dsh(home)
+    profile = home / "profiles" / PROFILE_NAME
+    versioned = repository_home(home)
+    if versioned:
+        check_repository_profile(profile)
+    # 先核对并准备原生 Profile 的依赖，扩展装载路径在制品就绪后填写。
+    rendered = rendered_profile(include_extensions=False)
+    manifest = profile / "package.json"
+    if not versioned:
+        rendered["package.json"] = merged_profile_manifest(
+            manifest.read_text(encoding="utf-8") if manifest.exists() else rendered["package.json"],
+            rendered["package.json"],
+        )
+    if versioned:
+        if offline:
+            check_profile_dependencies(profile)
+            print("离线模式：已核对版本化 Profile 的 package/lock 与 node_modules。", flush=True)
+        else:
+            pnpm = os.environ.get("HEP_PNPM") or shutil.which("pnpm")
+            if not pnpm:
+                raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
+            print("安装管理助手 Profile 依赖…", flush=True)
+            build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--frozen-lockfile"],
+                          cwd=profile, env=runtime_environment(home))
+    if use_prebuilt:
+        prepare_plugin_dependencies(offline)
+        installation = REPO / ".local/installation.json"
+        try:
+            extension_outputs = json.loads(installation.read_text(encoding="utf-8")).get("extensions", [])
+        except (OSError, ValueError):
+            extension_outputs = []
+        check_artifacts(extension_outputs=extension_outputs)
+        print("使用随包编译产物，配置平台 Profile 与链接。", flush=True)
+    else:
+        extension_outputs = build_artifacts(home, offline)
+    rendered[PLATFORM_PATCH] = rendered_profile(extension_outputs=extension_outputs)[PLATFORM_PATCH]
     for extension in workspace_extensions():
-        extension_output(extension)
-    check_artifacts()
+        target = extension_output(extension, path_only=True, outputs=extension_outputs)
+        link_program_asset(target / "node_modules", PLUGIN / "node_modules", "platform/plugin/node_modules")
     profile.mkdir(parents=True, exist_ok=True)
     # 原生用户 Patch 保存 DSH 设置；仓库组合通过独立 overlay 装载。
     user_patch = profile / "cordis.patch.yml"
@@ -1037,7 +1088,7 @@ def prepare(home, offline=False):
         (profile / name).write_text(content, encoding="utf-8")
     inputs = [REPO / "runtime/adapters/dsh-container/source.lock.json",
               REPO / "platform/plugin/pnpm-lock.yaml", REPO / "platform/profile/package.json"]
-    sources = {"schemaVersion": 1, "dshVersion": version,
+    sources = {"schemaVersion": 1, "dshVersion": version, "extensions": extension_outputs,
                "inputs": {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
                           for path in inputs if path.is_file()},
                "overlaySha256": hashlib.sha256((profile / PLATFORM_PATCH).read_bytes()).hexdigest()}
@@ -1204,6 +1255,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare", help="安装插件构建依赖、构建并生成独立平台 Profile")
     prepare_parser.add_argument("--offline", action="store_true", help="跳过 pnpm install，使用安装包内的 node_modules")
+    preparation = prepare_parser.add_mutually_exclusive_group()
+    preparation.add_argument("--build-only", action="store_true", help="仅构建平台及已声明扩展的制品，不修改 Profile 或运行配置")
+    preparation.add_argument("--use-prebuilt", action="store_true", help="使用已有编译产物，只准备运行依赖、Profile 与链接")
     start_parser = commands.add_parser("start", help="使用全局 DSH 前台启动平台")
     start_parser.add_argument("--port", type=port_value, default=18120, help="监听端口，默认 18120")
     start_parser.add_argument("--host", type=host_value, help="监听 IPv4，默认选择本机局域网地址")
@@ -1214,7 +1268,7 @@ def main():
     try:
         home = platform_home()
         if args.command == "prepare":
-            prepare(home, offline=args.offline)
+            prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only)
         else:
             start(home, args.host, args.port, args.dry_run, args.public_url, args.applied)
     except (PlatformError, OSError, ValueError) as exc:

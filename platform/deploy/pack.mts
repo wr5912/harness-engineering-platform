@@ -10,9 +10,10 @@ import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImag
 import { assertRealWorkspace, copyDataDependencies } from './data.mts'
 import { snapshotRepository } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
-import { copyDataState } from './state.mts'
+import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
 import { managerHome } from '../manager-home.mts'
 import { packWorkspace } from './workspace.mts'
+import { compileProgramArtifacts } from './compiled-artifacts.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -114,7 +115,8 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const target = join(staging, 'data')
   const repository = snapshotRepository(dataRoot, target, join(staging, 'repositories/data.bundle'), workingTree)
   removeTree(join(target, '.git'))
-  copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments'])
+  copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', ...deploymentInstanceStatePaths])
+  initializeDeploymentInstanceState(target)
   const profile = externalHome ? '../workspace/platform-manager-dsh-home/profiles/harness-platform' : '.local/platform-home/profiles/harness-platform'
   const resourceProfile = '.local/platform-home/profiles/harness-platform'
   const sourceProfile = join(managerHome(dataRoot), 'profiles/harness-platform')
@@ -251,6 +253,8 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     const knowledge = collectPlatformKnowledge(staging, options.knowledgeDir ?? join(options.assetsDir!, 'knowledge'))
     if (knowledge) runtime.knowledge = knowledge
   }
+  console.error('pack: 正在打包机编译已冻结的程序快照')
+  const extensions = compileProgramArtifacts(join(staging, 'program'), dataRoot ? join(staging, 'data') : undefined)
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
   const hostResources = join(programRoot, '.local/docker-resources', options.arch)
@@ -283,6 +287,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     files,
     workspace,
     runtime,
+    extensions,
     image,
     data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, kind: dataCheck.kind, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
     sensitivePaths: options.includeData ? ['data/.local', 'data/mcp/.local', ...(workspace ? ['workspace/platform-manager-dsh-home'] : [])] : undefined,

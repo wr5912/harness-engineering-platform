@@ -61,6 +61,7 @@ export interface Manifest {
   }
   files: FileEntry[]
   runtime: Record<string, RuntimeEntry>
+  extensions?: Array<{ id: string; output: string }>
   image?: ImageEntry
   data?: DataEntry
   workspace?: {

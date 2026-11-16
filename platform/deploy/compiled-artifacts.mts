@@ -1,0 +1,45 @@
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { run } from './fsutil.mts'
+import type { Manifest } from './manifest.mts'
+
+/** 从安装包已冻结的源码和依赖构建；目标机只装载这些制品。 */
+export function compileProgramArtifacts(programRoot: string, dataRoot?: string): NonNullable<Manifest['extensions']> {
+  const plugin = join(programRoot, 'platform/plugin'), entry = join(plugin, 'build.mjs')
+  if (!existsSync(entry)) throw new Error(`程序快照缺少构建入口：${entry}`)
+  const staging = dirname(programRoot), workspace = join(staging, 'workspace'), dsh = join(staging, 'offline/dsh/apps/cli/lib/bin.js')
+  const environment = { ...process.env, HARNESS_PROGRAM_ROOT: programRoot, HEP_PROGRAM_ROOT: programRoot,
+    HARNESS_ASSET_ROOT: dataRoot, HEP_ASSET_ROOT: dataRoot,
+    HARNESS_MANAGER_DSH_HOME: dataRoot ? (existsSync(join(workspace, 'platform-manager-dsh-home'))
+      ? join(workspace, 'platform-manager-dsh-home') : join(dataRoot, '.local/platform-home')) : undefined,
+    HARNESS_BUSINESS_AGENTS_ROOT: existsSync(join(workspace, 'manager-workspace/business-agents'))
+      ? join(workspace, 'manager-workspace/business-agents') : undefined,
+    HARNESS_MANAGER_WORKSPACE_ROOT: existsSync(join(workspace, 'manager-workspace')) ? join(workspace, 'manager-workspace') : dataRoot,
+    ...(existsSync(dsh) ? { HARNESS_DSH_ENTRY: dsh, HEP_DSH: dsh } : {}),
+  }
+  try {
+    run(process.execPath, [entry], { cwd: plugin, env: environment })
+  } catch (error) {
+    throw new Error(`打包端编译程序快照失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+  for (const file of ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js',
+    'platform/plugin/business/runtime.js', 'platform/plugin/business/mcp-manager.js',
+    'runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+    if (!existsSync(join(programRoot, file))) throw new Error(`打包端构建未生成运行制品：${file}`)
+  }
+  if (!dataRoot || !existsSync(join(dataRoot, 'workspace.json'))) return []
+  const declared = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions ?? []
+  if (!Array.isArray(declared)) throw new Error('workspace.json extensions 必须是列表')
+  const entries = declared.length ? JSON.parse(readFileSync(join(programRoot, 'platform/extensions/entries.json'), 'utf8')) : {}
+  return declared.map(extension => {
+    if (!extension || typeof extension.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(extension.id)) throw new Error('工作区扩展 ID 无效')
+    const entry = join(programRoot, entries[extension.id] ?? `platform/extensions/${extension.id}/build.mjs`)
+    const output = resolve(run(process.execPath, [entry], { cwd: programRoot, env: environment }).trim())
+    const outputPath = relative(dataRoot, output)
+    if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => outputPath.startsWith(root))
+      || !existsSync(join(output, 'plugin.js'))) throw new Error(`扩展 ${extension.id} 没有生成数据根内的运行制品：${output}`)
+    // 运行依赖由目标 prepare 指向随包插件，不携带准备机的绝对链接。
+    rmSync(join(output, 'node_modules'), { recursive: true, force: true })
+    return { id: extension.id, output: outputPath }
+  })
+}
