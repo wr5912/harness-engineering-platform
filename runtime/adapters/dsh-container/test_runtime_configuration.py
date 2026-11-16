@@ -47,7 +47,8 @@ class TestRuntimeConfiguration:
         patches = {
             "require_unused_docker_name": None, "check_environment": None, "validate_image_identity": {"image_id": "locked", "image_tag": "fixture", "image_build_fingerprint": "sha256:" + "1" * 64, "platform": "linux/amd64"},
             "assert_asset_dependencies": None, "preflight_new_instance": None, "prepare_runtime_configuration": None,
-            "migrate_existing_instance": None, "port_in_use": False, "write_instance": Path('/state'), "compose_env": {},
+            "migrate_existing_instance": None, "port_in_use": False, "reserved_instance_ports": set(),
+            "write_instance": Path('/state'), "compose_env": {},
             "prepare_load_expectation": {"nonce": "current"}, "run": None,
             "wait_for_service": [{"service": "dsh", "state": "running", "name": "fixture"}],
             "wait_for_instance_listener": True, "load_instance": (Path('/state'), {}),

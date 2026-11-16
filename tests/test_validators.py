@@ -1237,7 +1237,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert ('executor": "api"') in (inputs)
         assert (f'"compare_to_run_id": "{previous_run}"') in (inputs)
         assert ("report_sha256:") in (manifest)
-        assert ([command[0] for command in commands]) == (["up", "url", "down"])
+        assert ([command[0] for command in commands]) == (["up", "url", "stop"])
         assert ("opaque-eval-auth-token") not in (completed.stdout + completed.stderr)
         assert (b"opaque-eval-auth-token") not in (persisted)
 
@@ -1266,7 +1266,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert (payload["verdict"]) == ("failed")
         assert (payload["cases"]) == ({"total": 2, "passed": 1, "failed": 1, "inconclusive": 0})
         assert ([row["input_id"] for row in results]) == (["U-INS-001", "U-INS-002"])
-        assert (commands) == (["up", "url", "down"])
+        assert (commands) == (["up", "url", "stop"])
         assert (analysis["review_status"]) == ("not_requested")
         assert not (any(scene["findings"] for scene in analysis["scenes"]))
         assert ("未形成结构化缺口与根因假设；这不表示不存在缺口。") in (report)
@@ -1284,7 +1284,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert (payload["review_status"]) == ("not_requested")
         assert (result["execution_status"]) == ("completed")
         assert (result["verdict"]) == ("inconclusive")
-        assert (commands) == (["up", "url", "down"])
+        assert (commands) == (["up", "url", "stop"])
 
     def test_browser_refuses_business_review_and_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1320,7 +1320,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
             assert {scene['diagnostic']['stage'] for scene in analysis['scenes'] if scene['selected_case_ids']} == {'evidence-access'}
             assert summary['effective_verdict'] == 'inconclusive'
             assert 'status: "failed"' in manifest
-            assert commands == ['up', 'url', 'up', 'url', 'down', 'down']
+            assert commands == ['up', 'url', 'up', 'url', 'stop', 'stop']
 
     def test_full_review_covers_every_case_and_can_correct_machine_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1359,7 +1359,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert ("### 缺口与归因") in (report)
         assert ("机器结论未表达场景证据中的能力边界") in (report)
         assert ("| 是 |") in (report)
-        assert ([command[0] for command in commands]) == (["up", "url", "up", "url", "down", "down"])
+        assert ([command[0] for command in commands]) == (["up", "url", "up", "url", "stop", "stop"])
         assert (commands[2][commands[2].index("--analysis-workspace") + 1]) == (str(run_dir.resolve()))
 
     def test_explicit_case_can_request_ai_review(self) -> None:
@@ -1375,7 +1375,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert (inputs["review_mode"]) == ("ai")
         assert (analysis["review_status"]) == ("completed")
         assert (analysis["reviewed_case_count"]) == (1)
-        assert (commands) == (["up", "url", "up", "url", "down", "down"])
+        assert (commands) == (["up", "url", "up", "url", "stop", "stop"])
 
     def test_independent_review_does_not_require_target_model_request(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1632,7 +1632,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert (payload["verdict"]) == ("inconclusive")
         assert (result["execution_status"]) == ("error")
         assert ('status: "failed"') in (manifest)
-        assert (commands) == (["up", "url", "down"])
+        assert (commands) == (["up", "url", "stop"])
 
     def test_safety_stop_marks_remaining_cases_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1683,7 +1683,7 @@ print(json.dumps({"schema_version": "1.0", "rows": rows}))
         assert (process.returncode) == (2), stderr
         assert (result["execution_status"]) == ("skipped")
         assert ('status: "cancelled"') in (manifest)
-        assert (commands) == (["up", "url", "down"])
+        assert (commands) == (["up", "url", "stop"])
         assert (payload["cancelled"])
         assert (payload["instance_stopped"])
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { setImmediate } from 'node:timers/promises'
+import { setTimeout } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionStore, appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
@@ -28,7 +28,8 @@ test.after(() => rmSync(instancesBuild, { recursive: true, force: true }))
 
 const expressionFixture = '先说明结果、影响和用户需要采取的行动。保留失败与未知事实。'
 function fixture(t, responder, root) {
-  if (!root) { root = mkdtempSync(join(tmpdir(), 'assistant-data-')); t.after(() => rmSync(root, { recursive: true, force: true })) }
+  const ownsRoot = !root
+  if (!root) root = mkdtempSync(join(tmpdir(), 'assistant-data-'))
   const home = join(root, '.local/platform-home')
   mkdirSync(home, { recursive: true })
   if (!existsSync(join(home, 'AGENTS.md'))) writeFileSync(join(home, 'AGENTS.md'), '你是 Harness 工程平台管理助手。业务工作由数据工作区原则和技能指导。')
@@ -83,26 +84,58 @@ function fixture(t, responder, root) {
   }
   const create = () => { const assistant = createAssistant(root, platform, services); assistant.registerTools({ register: tool => tools.set(tool.name, tool) }); return assistant }
   let assistant = create()
-  t.after(async () => { await assistant.dispose(); await ctx.fiber.dispose() })
-  const signal = new AbortController().signal
+  const lifetime = new AbortController(), signal = lifetime.signal, executions = new Set()
+  let disposal
+  const dispose = () => disposal ??= (async () => {
+    lifetime.abort()
+    await Promise.allSettled([...executions])
+    await assistant.dispose()
+    await ctx.fiber.dispose()
+    if (ownsRoot) rmSync(root, { recursive: true, force: true })
+  })()
+  t.after(dispose)
   const rpc = (action, input, requestSignal = signal) => assistant.handler(action, input, requestSignal)
-  const execute = async (id, domain, action, input = {}, toolSignal = signal) => tools.get(`platform_${domain}`).execute({ action, input }, { agent: { id, session: sessions.get(id)?.session }, signal: toolSignal })
+  const execute = (id, domain, action, input = {}, toolSignal = signal) => {
+    const execution = (async () => tools.get(`platform_${domain}`).execute({ action, input }, { agent: { id, session: sessions.get(id)?.session }, signal: toolSignal }))()
+    executions.add(execution)
+    execution.then(() => executions.delete(execution), () => executions.delete(execution))
+    return execution
+  }
   const status = async id => (await rpc('status', { session_id: id })).value
   const observed = new Set()
   async function operation(id) {
-    const deadline = Date.now() + 3000
+    const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
       const value = (await status(id)).proposals.findLast(item => !observed.has(item.id) && ['completed', 'failed', 'cancelled', 'unknown'].includes(item.state))
       if (value) { observed.add(value.id); return (await rpc('confirm', { session_id: id, proposal_id: value.id })).value }
-      await setImmediate()
+      await setTimeout(10, undefined, { signal })
     }
-    assert.fail('未出现已结算操作')
+    assert.fail('30 秒内未出现已结算操作')
   }
   const assembly = id => ctx.systemPrompt.assemble({ agent: { session: sessions.get(id).session } })
   const assemble = async id => (await assembly(id)).sections.filter(item => ['harness-platform/assistant', 'harness-platform/assistant-output'].includes(item.name)).map(item => item.text).filter(Boolean).join('\n')
-  return { root, home, ctx, sessions, services, tools, calls, peers, prompts, rpc, status, execute, operation, assemble, assembly, addSession,
+  return { root, home, ctx, sessions, services, tools, calls, peers, prompts, rpc, status, execute, operation, assemble, assembly, addSession, dispose,
     async reload() { await assistant.dispose(); assistant = create() } }
 }
+
+test('测试夹具取消在途工具并等待结算后释放会话和临时目录', async t => {
+  let started, cancelled = false
+  const running = new Promise(resolve => { started = resolve })
+  const f = fixture(t, async (endpoint, input, signal) => {
+    if (endpoint !== 'instances/run') return undefined
+    started()
+    try { await setTimeout(30_000, undefined, { signal }) }
+    finally { cancelled = signal.aborted; await setTimeout(10) }
+  })
+  const id = (await f.rpc('session', {})).value.session_id
+  const pending = f.execute(id, 'instances', 'run', { operation: 'stop', name: 'isolated' })
+  await running
+  await f.dispose()
+  assert.equal(cancelled, true)
+  assert.equal((await pending).state, 'unknown')
+  assert.ok(f.sessions.get(id).events.some(event => pluginRecordOf(event)?.data?.state === 'unknown'))
+  assert.equal(existsSync(f.root), false)
+})
 
 test('管理助手工具以 owner 身份访问平台管理接口', async t => {
   const f = fixture(t)
