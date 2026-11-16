@@ -181,7 +181,7 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   assert.throws(() => control.acceptContext({ ...context, sourceDigest: 'different' }), { code: 'instance_binding_mismatch' }, '仍须把请求送到正确实例')
 })
 
-test('开发实例更新来源保留同代次会话，发布实例和其他代次不迁移', async t => {
+test('同一实例更新来源或重建保留会话归属，旧请求和其他用户仍不可用', async t => {
   const f = await fixture(t)
   const path = join(f.root, 'config/business-access.json')
   const next = { ...binding, sourceDigest: 'sha256:' + 'c'.repeat(64) }
@@ -195,11 +195,46 @@ test('开发实例更新来源保留同代次会话，发布实例和其他代�
   assert.throws(() => f.control.acceptContext(f.a), { code: 'instance_binding_mismatch' })
   const newer = { ...next, runtimeGeneration: 'new-generation' }
   f.control.registerInstance(newer)
-  assert.throws(() => f.control.sessionContext(f.control.createContext(f.identity('subject-a'), newer), 'session-a'), { code: 'resource_unavailable' })
+  assert.equal(f.control.sessionContext(f.control.createContext(f.identity('subject-a'), newer), 'session-a').scope.runtimeGeneration, newer.runtimeGeneration)
+  assert.throws(() => f.control.acceptContext(context), { code: 'instance_binding_mismatch' })
   f.config.gateway.instances[0].identityMode = 'published'
   writeFileSync(path, JSON.stringify(f.config))
   f.control.registerInstance(binding)
-  assert.throws(() => f.control.sessionContext(f.control.createContext(f.identity('subject-a'), binding), 'session-a'), { code: 'resource_unavailable' })
+  assert.equal(f.control.sessionContext(f.control.createContext(f.identity('subject-a'), binding), 'session-a').sourceDigest, binding.sourceDigest)
+  assert.throws(() => f.control.sessionContext(f.control.createContext(f.identity('subject-b'), binding), 'session-a'), { code: 'resource_unavailable' })
+  const changedAgent = { ...binding, agentId: 'different-agent', runtimeGeneration: 'other-agent-generation' }
+  f.control.registerInstance(changedAgent)
+  assert.throws(() => f.control.sessionContext(f.control.createContext(f.identity('subject-a'), changedAgent), 'session-a'), { code: 'resource_unavailable' })
+  f.control.registerInstance({ ...binding, workspaceId: 'different-workspace' })
+  assert.throws(() => f.control.sessionContext(f.control.createContext(f.identity('subject-a'), { ...binding, workspaceId: 'different-workspace' }), 'session-a'), { code: 'resource_unavailable' })
+})
+
+test('已保留的旧代次会话在同一登记下恢复，父子关系、资源和用户不变', async t => {
+  const f = await fixture(t)
+  f.control.bindSession(f.a, 'persistent-child', 'session-a')
+  f.control.bindResource(f.a, { kind: 'report', id: 'persistent-report' })
+  const path = join(f.root, '.local/business-control/state.json')
+  const saved = JSON.parse(readFileSync(path, 'utf8'))
+  const next = { ...binding, runtimeGeneration: 'already-recreated', sourceDigest: 'sha256:' + 'd'.repeat(64) }
+  saved.instances[binding.instanceId] = next
+  writeFileSync(path, JSON.stringify(saved))
+  f.config.agents[0].sourceDigest = next.sourceDigest
+  f.config.gateway.instances[0].sourceDigest = next.sourceDigest
+  writeFileSync(join(f.root, 'config/business-access.json'), JSON.stringify(f.config))
+  const restored = new BusinessControl(f.root)
+  restored.registerInstance(next)
+  authenticatedSnapshot(restored, next)
+  const context = restored.sessionContext(restored.createContext(f.identity('subject-a'), next), 'session-a')
+  assert.equal(restored.parentSessionId(context, 'persistent-child'), 'session-a')
+  assert.equal(restored.assert(context, 'read', [{ kind: 'report', id: 'persistent-report' }]).kind, 'allow')
+  assert.throws(() => restored.sessionContext(restored.createContext(f.identity('subject-b'), next), 'session-a'), { code: 'resource_unavailable' })
+  assert.throws(() => restored.acceptContext(f.a), { code: 'instance_binding_mismatch' })
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  assert.equal(state.sessions['session-a'].subjectId, 'subject-a')
+  assert.equal(state.sessions['persistent-child'].parentSessionId, 'session-a')
+  assert.deepEqual(state.instances[binding.instanceId], next)
+  assert.equal(state.sessions['session-a'].runtimeGeneration, next.runtimeGeneration)
+  assert.equal(state.sessions['persistent-child'].sourceDigest, next.sourceDigest)
 })
 
 test('持久会话和资源严格归属，不认领历史记录，同人凭据轮换不改变归属', async t => {

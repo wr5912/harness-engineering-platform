@@ -399,14 +399,20 @@ export class BusinessControl {
   registerInstance(binding: InstanceBinding): void {
     if (Object.values(binding).some(value => typeof value !== 'string' || !value)) return error('instance_binding_invalid')
     const old = this.state.instances[binding.instanceId]
-    if (JSON.stringify(old) === JSON.stringify(binding)) return
-    const registered = gatewayRegistration(this.config(), binding.agentId, binding.instanceId)
-    if (old && old.workspaceId === binding.workspaceId && old.agentId === binding.agentId
-      && old.runtimeGeneration === binding.runtimeGeneration && registered && isUnrestrictedBusinessAccess(registered)) {
+    let sessionsChanged = false
+    if (old && old.workspaceId === binding.workspaceId && old.agentId === binding.agentId) {
+      // 会话随持久 HOME 保留；运行代次属于当前请求和授权，不能使历史会话失效。
       for (const session of Object.values(this.state.sessions)) {
-        if (session.instanceId === old.instanceId && session.workspaceId === old.workspaceId && session.agentId === old.agentId
-          && session.runtimeGeneration === old.runtimeGeneration && session.sourceDigest === old.sourceDigest) session.sourceDigest = binding.sourceDigest
+        if (session.instanceId !== binding.instanceId || session.workspaceId !== binding.workspaceId || session.agentId !== binding.agentId
+          || session.runtimeGeneration === binding.runtimeGeneration && session.sourceDigest === binding.sourceDigest) continue
+        session.runtimeGeneration = binding.runtimeGeneration
+        session.sourceDigest = binding.sourceDigest
+        sessionsChanged = true
       }
+    }
+    if (JSON.stringify(old) === JSON.stringify(binding)) {
+      if (sessionsChanged) this.persist()
+      return
     }
     this.state.instances[binding.instanceId] = { ...binding }
     this.agentAuthentications.delete(binding.instanceId); this.acknowledgements.delete(binding.instanceId)
