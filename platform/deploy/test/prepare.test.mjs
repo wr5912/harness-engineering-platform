@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -89,7 +89,7 @@ test('收集的 Python 使用包内标准库及附加共享库，保留目标系
   assert.ok(actual.json.startsWith(root + '/'))
 })
 
-test('无 pip 的已安装解释器通过临时安装环境离线装配，保留源环境并移除安装器', { skip: !process.env.HEP_PYTHON }, async t => {
+test('无 pip 的解释器按自身 purelib 离线装配并迁移，兼容发行版 dist-packages', { skip: !process.env.HEP_PYTHON }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-python-repack-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const original = Object.fromEntries(['PIP_NO_INDEX', 'PIP_FIND_LINKS', 'HEP_LFX_PYTHON'].map(name => [name, process.env[name]]))
@@ -122,5 +122,19 @@ with zipfile.ZipFile(sys.argv[1], 'w') as wheel:
   assert.equal(noPip(), 'None')
   assert.equal(existsSync(join(target, '.installer')), false)
   assert.equal(run(result.python, ['-c', "import lfx,fastapi,httpx; print(lfx.VALUE+fastapi.VALUE+httpx.VALUE)"]), '126')
+  const packages = run(result.python, ['-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'])
+  assert.ok(packages.startsWith(target + '/'), packages)
+  assert.equal(run(result.python, ['-c', 'import lfx; print(lfx.__file__)']), join(packages, 'lfx.py'))
   assert.equal(run(result.python, ['-c', "import importlib.util; print(importlib.util.find_spec('pip'))"]), 'None')
+  const relocated = join(root, 'relocated')
+  renameSync(target, relocated)
+  rmSync(source, { recursive: true })
+  const movedPython = join(relocated, 'bin/python3')
+  assert.equal(run(movedPython, ['-c', "import lfx,fastapi,httpx; print(lfx.VALUE+fastapi.VALUE+httpx.VALUE)"]), '126')
+  assert.ok(run(movedPython, ['-c', 'import lfx; print(lfx.__file__)']).startsWith(relocated + '/'))
+  assert.equal(existsSync(join(relocated, '.installer')), false)
+  rmSync(join(relocated, '.hep-requirements-sha256'))
+  const reused = await prepareLfxRuntime({ programRoot: program, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', python, target: relocated, offline: true })
+  assert.equal(reused.python, movedPython)
+  assert.equal(existsSync(join(relocated, '.hep-requirements-sha256')), false)
 })

@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
-import { copyTree, isGlibcLibrary, run } from './fsutil.mts'
+import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadVerifiedImage, verifyImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
 import { managerHome } from '../manager-home.mts'
@@ -216,8 +216,10 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
       hooks.onProgress?.({ stage: 'resources', message: '正在复用已核对完整依赖的 LFX 运行资源' })
       copyTree(source, staging)
     } else {
-      const info = collectPython(python, staging)
+      collectPython(python, staging)
       const environment = { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' }
+      const packages = JSON.parse(run(join(staging, 'bin/python3'), ['-c', 'import json,os,sysconfig; print(json.dumps(os.path.realpath(sysconfig.get_path("purelib"))))'], { env: environment }))
+      if (!isSubpath(realpathSync(staging), packages)) throw new Error(`Python 依赖目录不在装配环境内：${packages}；原有环境保留`)
       const installer = join(staging, '.installer')
       let installPython = python
       try {
@@ -228,7 +230,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
           installPython = join(installer, 'bin/python3')
         }
         hooks.onProgress?.({ stage: 'resources', message: '正在准备锁定 LFX Python 依赖' })
-        await agentCommand(installPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', join(staging, `lib/python${info.version}/site-packages`), '-r', requirements], { signal: hooks.signal, env: environment })
+        await agentCommand(installPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', packages, '-r', requirements], { signal: hooks.signal, env: environment })
       } finally { rmSync(installer, { recursive: true, force: true }) }
     }
     const problem = validate(join(staging, 'bin/python3'), true)

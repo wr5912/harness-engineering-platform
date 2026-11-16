@@ -12,17 +12,19 @@ function fixture(t, mappings = '') {
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   mkdirSync(join(source, 'runtime'), { recursive: true }); mkdirSync(bin)
   copyFileSync(new URL('../agent/runtime/install.sh', import.meta.url), join(source, 'install.sh'))
+  copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(source, 'runtime/bootstrap-docker.sh'))
   writeFileSync(join(source, 'runtime/bundle.env'), `AGENT_ID=port-fixture\nAGENT_ARCH=${process.arch === 'arm64' ? 'arm64' : 'amd64'}\nIMAGE_TAG=fixture\nIMAGE_ID=sha256:fixture\nIMAGE_FINGERPRINT=fixture\n`)
   writeFileSync(join(source, 'standalone_agent_launcher'), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PORT_TEST_AGENT_LOG"\nexit "${PORT_TEST_START_EXIT:-0}"\n')
   mkdirSync(join(source, 'images')); mkdirSync(join(source, 'offline'))
   writeFileSync(join(source, 'images/dsh-runtime.tar'), 'fixture-image')
   writeFileSync(join(source, 'offline/docker.tgz'), 'fixture-docker')
-  const files = ['install.sh', 'runtime/bundle.env', 'standalone_agent_launcher']
+  const files = ['install.sh', 'runtime/bootstrap-docker.sh', 'runtime/bundle.env', 'standalone_agent_launcher']
   writeFileSync(join(source, 'SHA256SUMS'), files.map(path => `${createHash('sha256').update(readFileSync(join(source, path))).digest('hex')}  ${path}`).join('\n') + '\n')
   writeFileSync(join(bin, 'docker'), `#!/bin/bash
 printf '%s\\n' "$*" >> "$PORT_TEST_DOCKER_LOG"
 case "$1" in
-  compose|info|load) exit 0 ;;
+  compose) if [ "$2" = up ] && [ "$3" = --help ]; then echo '  --wait  等待服务就绪'; fi; exit 0 ;;
+  info|load) exit 0 ;;
   ps) if [ -n "$PORT_TEST_MAPPINGS" ]; then echo fixture-id; fi ;;
   inspect) if [ "$PORT_TEST_INSPECT_FAIL" = 1 ]; then exit 1; fi; printf '%s\\n' "$PORT_TEST_MAPPINGS" ;;
   image) case "$5" in '{{.Architecture}}') echo "$PORT_TEST_ARCH" ;; '{{.Id}}') echo sha256:fixture ;; *) echo fixture ;; esac ;;
