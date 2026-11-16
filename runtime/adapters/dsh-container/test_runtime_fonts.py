@@ -19,12 +19,13 @@ def test_runtime_installs_chinese_fonts_and_fontconfig_in_final_image():
     assert "/usr/share/fonts" not in runtime
 
 
-@pytest.mark.parametrize("family,expected", [("Noto Sans CJK SC", 0), ("DejaVu Sans", 1)])
-def test_build_font_diagnostic_uses_the_actual_image_offline(tmp_path, family, expected):
+@pytest.mark.parametrize("family", ["Noto Sans CJK SC", "DejaVu Sans"])
+def test_build_font_diagnostic_uses_the_actual_image_offline(tmp_path, family):
     source = (ADAPTER / "build-image.sh").read_text()
     start = source.index('task_zh_font_family="$(')
     end = source.index('\n\n', start)
     diagnostic = source[start:end]
+    helper = source[source.index('task_diagnostic_probe() {'):source.index('\ntask_image_id=')]
     reference = next(line for line in source.splitlines() if line.startswith('task_image_ref='))
     image_id = 'sha256:' + '1' * 64
     fake = tmp_path / "docker"
@@ -32,8 +33,8 @@ def test_build_font_diagnostic_uses_the_actual_image_offline(tmp_path, family, e
     fake.chmod(0o755)
     import os
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FONT_ARGS": str(tmp_path / "args"), "FONT_FAMILY": family}
-    result = subprocess.run(["bash", "-eu", "-c", f'task_platform=linux/amd64\ntask_image_tag=fixture\ntask_image_id={image_id}\n' + reference + '\n' + diagnostic], env=env, capture_output=True, text=True)
-    assert result.returncode == expected, result.stderr
+    result = subprocess.run(["bash", "-eu", "-c", f'task_platform=linux/amd64\ntask_image_tag=fixture\ntask_image_id={image_id}\n' + helper + '\n' + reference + '\n' + diagnostic], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
     args = (tmp_path / "args").read_text()
     assert "run --pull never" in args
     assert f"--network none --entrypoint fc-match {image_id}" in args

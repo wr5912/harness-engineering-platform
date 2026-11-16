@@ -46,13 +46,14 @@ def test_environment_exports_sources_to_real_child_process(tmp_path, chosen, exp
     ("", ALIYUN, 0, [ALIYUN, OFFICIAL]),
     ("", "all", 1, [ALIYUN, OFFICIAL]),
     ("1", ALIYUN, 1, [ALIYUN]),
+    ("", "build", 37, [ALIYUN]),
 ])
 def test_build_preflight_falls_back_only_for_default_and_forwards_sources(tmp_path, selected, failed, expected, attempts):
     source = (ADAPTER / "build-image.sh").read_text()
     start = source.index("printf 'hep: 正在核验基础镜像与软件源")
     end = source.index('\ntask_image_id=', start)
     docker = tmp_path / "docker"
-    docker.write_text('#!/bin/bash\nif [ "$1" = run ]; then printf "%s\\n" "${@: -1}" >> "$ATTEMPTS"; [ "$FAIL_MIRROR" != all ] && [ "${@: -1}" != "$FAIL_MIRROR" ]; else printf "%s\\n" "$@" > "$BUILD_ARGS"; fi\n')
+    docker.write_text('#!/bin/bash\nif [ "$1" = run ]; then printf "%s\\n" "${@: -1}" >> "$ATTEMPTS"; [ "$FAIL_MIRROR" != all ] && [ "${@: -1}" != "$FAIL_MIRROR" ]; else printf "%s\\n" "$@" > "$BUILD_ARGS"; if [ "$FAIL_MIRROR" = build ]; then echo "native build failure" >&2; exit 37; fi; fi\n')
     docker.chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ATTEMPTS": str(tmp_path / "attempts"), "BUILD_ARGS": str(tmp_path / "args"), "FAIL_MIRROR": failed}
     setup = f'''task_platform=linux/arm64
@@ -77,13 +78,15 @@ task_image_tag=runtime:fixture
     assert result.returncode == expected, result.stderr
     assert (tmp_path / "attempts").read_text().splitlines() == attempts
     args_file = tmp_path / "args"
-    if expected:
+    if expected == 1:
         assert not args_file.exists()
     else:
         args = args_file.read_text().splitlines()
         assert f"DSH_APT_MIRROR={attempts[-1]}" in args
         assert "DSH_NPM_REGISTRY=https://npm.example/" in args
         assert "DSH_PIP_INDEX_URL=https://pip.example/simple" in args
+        if expected == 37:
+            assert "native build failure" in result.stderr
 
 
 @pytest.mark.parametrize("mirror,security", [(ALIYUN, "http://mirrors.aliyun.com/debian-security"), (OFFICIAL, "http://deb.debian.org/debian-security")])

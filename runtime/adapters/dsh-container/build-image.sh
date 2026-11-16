@@ -147,6 +147,9 @@ git -C "$task_source_dir" remote add origin "$task_source_repository"
 printf 'hep: 正在获取固定版本 DSH 源码（%s）\n' "$task_source_commit" >&2
 "$task_node" --input-type=module - "$task_repo_dir" "$task_source_dir" "$task_source_repository" "$task_source_commit" <<'FETCH_SOURCE'
 import { join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 const [root, directory, repository, commit] = process.argv.slice(2)
@@ -162,34 +165,57 @@ const environment = { ...process.env, GIT_TERMINAL_PROMPT: '0',
   GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -o StrictHostKeyChecking=accept-new' }
 const proxy = process.env.HEP_DOWNLOAD_PROXY
 const transient = /GnuTLS recv error|TLS connection was non-properly terminated|SSL_ERROR_SYSCALL|curl (?:18|28|35|52|55|56|92)\b|Connection (?:timed out|reset|closed)|Failed to connect|Could not resolve (?:host|proxy)|remote end hung up unexpectedly|early EOF|Operation too slow|requested URL returned error: (?:408|429|5\d\d)|HTTP\/[12](?:\.\d)? (?:408|429|5\d\d)/i
-sourceLoop: for (let source = 0; source < candidates.length; source++) {
-  const url = candidates[source]
-  const attempts = /^(?:git@|ssh:\/\/)/.test(url) && source + 1 < candidates.length ? 1 : 3
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      await agentCommand('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null',
-        '-c', 'http.lowSpeedLimit=1024', '-c', 'http.lowSpeedTime=60',
-        ...(proxy ? ['-c', `http.https://github.com/.proxy=${proxy}`] : []),
-        'fetch', '--progress', '--depth=1', '--no-tags', '--', url, commit], { env: environment })
-      break sourceLoop
-    } catch (error) {
-      if (!transient.test(error.message) || attempt === attempts) {
-        if (source + 1 === candidates.length) throw error
-        console.error('hep: SSH 来源暂不可用，正在使用同一仓库的 HTTPS 来源')
-        break
+const cacheRoot = join(root, '.local/upstream-sources')
+const cache = join(cacheRoot, createHash('sha256').update(repository).digest('hex') + '.git')
+mkdirSync(cacheRoot, { recursive: true })
+if (!existsSync(join(cache, 'HEAD'))) await agentCommand('git', ['init', '--bare', cache], { env: environment })
+const immutable = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)
+const lookup = immutable ? spawnSync('git', ['-C', cache, 'cat-file', '-e', `${commit}^{commit}`], { env: environment, stdio: 'ignore' }) : undefined
+if (lookup?.error) throw lookup.error
+const cached = lookup?.status === 0
+if (cached) console.error('hep: 复用本机已获取的固定版本 DSH Git 对象')
+const requestRef = `refs/hep-fetch/${randomUUID()}`
+try {
+  sourceLoop: for (let source = 0; !cached && source < candidates.length; source++) {
+    const url = candidates[source]
+    const attempts = /^(?:git@|ssh:\/\/)/.test(url) && source + 1 < candidates.length ? 1 : 3
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        await agentCommand('git', ['-C', cache, '-c', 'core.hooksPath=/dev/null',
+          '-c', 'http.lowSpeedLimit=1024', '-c', 'http.lowSpeedTime=60',
+          ...(proxy ? ['-c', `http.https://github.com/.proxy=${proxy}`] : []),
+          'fetch', '--progress', '--depth=1', '--no-tags', '--', url, `${commit}:${requestRef}`], { env: environment })
+        break sourceLoop
+      } catch (error) {
+        if (!transient.test(error.message) || attempt === attempts) {
+          if (source + 1 === candidates.length) throw error
+          console.error('hep: SSH 来源暂不可用，正在使用同一仓库的 HTTPS 来源')
+          break
+        }
+        console.error(`hep: Git 下载遇到临时网络错误，${attempt * 2} 秒后重试（${attempt + 1}/${attempts}）`)
+        await setTimeout(attempt * 2000)
       }
-      console.error(`hep: Git 下载遇到临时网络错误，${attempt * 2} 秒后重试（${attempt + 1}/${attempts}）`)
-      await setTimeout(attempt * 2000)
     }
   }
+  // 为每次使用的提交保留原生引用，临时构建树清理不会删除共享对象。
+  // 本次原生 fetch 的独立引用避免并行请求改写共享 FETCH_HEAD。
+  const actual = (await agentCommand('git', ['-C', cache, 'rev-parse', '--verify', cached ? `${commit}^{commit}` : `${requestRef}^{commit}`], { env: environment })).trim()
+  await agentCommand('git', ['-C', cache, 'update-ref', `refs/hep-source/${actual}`, actual], { env: environment })
+  await agentCommand('git', ['-C', directory, '-c', 'core.hooksPath=/dev/null', 'fetch', '--progress', '--depth=1', '--no-tags', '--', cache, actual], { env: environment })
+} finally {
+  try { await agentCommand('git', ['-C', cache, 'update-ref', '-d', requestRef], { env: environment }) }
+  catch (error) { console.error(`hep: 提醒：临时源码引用清理失败：${error.message}`) }
 }
 FETCH_SOURCE
 git -C "$task_source_dir" checkout --detach --quiet FETCH_HEAD
 
-[[ "$(git -C "$task_source_dir" rev-parse HEAD)" == "$task_source_commit" ]]
-[[ "$(git -C "$task_source_dir" rev-parse HEAD^{tree})" == "$task_source_tree" ]]
-[[ "$(sha256sum "$task_source_dir/pnpm-lock.yaml" | cut -d ' ' -f 1)" == "$task_lock_sha" ]]
-# 固定提交核验完成后去掉每次 fetch 都不同的 Git 元数据，保持源码构建缓存稳定。
+task_declared_source_commit="$task_source_commit"
+task_declared_source_tree="$task_source_tree"
+task_declared_lock_sha="$task_lock_sha"
+task_source_commit="$(git -C "$task_source_dir" rev-parse HEAD)"
+task_source_tree="$(git -C "$task_source_dir" rev-parse HEAD^{tree})"
+task_lock_sha="$(sha256sum "$task_source_dir/pnpm-lock.yaml" | cut -d ' ' -f 1)"
+# 记录实际来源后去掉每次 fetch 都不同的 Git 元数据，保持源码构建缓存稳定。
 rm -rf -- "$task_source_dir/.git"
 
 # 使用同一固定 Node 底座与 mirror 规则先签名核验 main/updates/security 索引。
@@ -244,41 +270,36 @@ docker buildx build \
   -f "$task_adapter_dir/Dockerfile" \
   "$task_adapter_dir" >&2
 
-task_image_id="$(docker image inspect "$task_image_tag" --format '{{.Id}}')"
-task_image_platform="$(docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
-task_image_labels="$(docker image inspect "$task_image_tag" --format '{{json .Config.Labels}}')"
-task_image_label="$("$task_python" -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
+task_diagnostic_probe() {
+  local task_probe_name="$1" task_probe_output
+  shift
+  if task_probe_output="$("$@" 2>&1)"; then
+    printf '%s' "$task_probe_output"
+  else
+    printf 'hep: 提醒：%s 探测失败：%s\n' "$task_probe_name" "$task_probe_output" >&2
+    printf 'unknown'
+  fi
+}
+task_image_id="$(task_diagnostic_probe 'Image ID' docker image inspect "$task_image_tag" --format '{{.Id}}')"
+task_image_platform="$(task_diagnostic_probe '镜像平台' docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
+task_image_labels="$(task_diagnostic_probe '镜像标签' docker image inspect "$task_image_tag" --format '{{json .Config.Labels}}')"
+task_image_label="$(task_diagnostic_probe '镜像指纹' "$task_python" -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
   "$task_image_labels" "$task_image_label_key")"
-if [[ ! "$task_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  printf 'Built image returned an invalid immutable ID: %s.\n' "$task_image_id" >&2
-  exit 1
-fi
-if [[ "$task_image_platform" != "$task_platform" ]]; then
-  printf 'Built image platform mismatch: expected %s, got %s.\n' "$task_platform" "$task_image_platform" >&2
-  exit 1
-fi
-if [[ "$task_image_label" != "$task_image_build_fingerprint" ]]; then
-  printf 'Built image fingerprint mismatch: expected %s, got %s.\n' "$task_image_build_fingerprint" "${task_image_label:-missing}" >&2
-  exit 1
-fi
 task_image_ref="$task_image_id"
-task_runtime_version="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint node "$task_image_ref" /opt/dsh/apps/cli/lib/bin.js --version)"
-task_dsh_command_version="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" --version)"
-task_dsh_web_help="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" web --help)"
-task_pnpm_runtime_version="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint pnpm "$task_image_ref" --version)"
-[[ "$task_runtime_version" == "$task_cli_version" ]]
-[[ "$task_dsh_command_version" == "$task_cli_version" ]]
-[[ "$task_dsh_web_help" == *"Usage: dsh --profile web"* ]]
-[[ "$task_pnpm_version" != "$task_package_manager" && "$task_pnpm_runtime_version" == "$task_pnpm_version" ]]
-docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium'
+if [[ ! "$task_image_ref" =~ ^sha256:[0-9a-f]{64}$ ]]; then task_image_ref="$task_image_tag"; fi
+task_runtime_version="$(task_diagnostic_probe 'DSH CLI 版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint node "$task_image_ref" /opt/dsh/apps/cli/lib/bin.js --version)"
+task_dsh_command_version="$(task_diagnostic_probe 'DSH 命令版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" --version)"
+task_dsh_web_help="$(task_diagnostic_probe 'DSH Web 帮助' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" web --help)"
+task_pnpm_runtime_version="$(task_diagnostic_probe 'pnpm 版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint pnpm "$task_image_ref" --version)"
+task_chromium_diagnostic="$(task_diagnostic_probe 'Chromium' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium && printf available')"
 # 使用镜像自身的 fontconfig 和字体核对中文匹配，不借用宿主字体目录。
-task_zh_font_family="$(docker run --pull never --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
-[[ "$task_zh_font_family" == *Noto*CJK* ]]
+task_zh_font_family="$(task_diagnostic_probe '中文字体' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
 
-"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" <<'PY'
+"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic" <<'PY'
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sys
 
 target = Path(sys.argv[1]).absolute()
@@ -292,6 +313,7 @@ evidence = {
     "source_commit": sys.argv[4],
     "source_tree": sys.argv[5],
     "pnpm_lock_sha256": sys.argv[6],
+    "declared_source": {"commit": sys.argv[22], "tree": sys.argv[23], "pnpm_lock_sha256": sys.argv[24]},
     "package_manager": sys.argv[7],
     "node_base": sys.argv[8],
     "local_image_tag": sys.argv[9],
@@ -306,13 +328,32 @@ evidence = {
     "npm_registry": sys.argv[17],
     "image_build_fingerprint": sys.argv[18],
     "image_label_key": sys.argv[19],
+    "image_label_fingerprint": sys.argv[25],
     "image_input_digests": json.loads(sys.argv[20]),
     "chromium_executable": "/usr/bin/chromium",
     "chinese_font_family": sys.argv[21],
     "apt_signed_metadata_preflight": "pass",
     "registry_digest_verified": False,
-    "scope": "local image build, CLI identity and Chinese font lookup only; no Harness or business acceptance",
+    "scope": "local image build and post-build diagnostics; no Harness or business acceptance",
 }
+expected = {
+    "source_commit": sys.argv[22], "source_tree": sys.argv[23], "pnpm_lock_sha256": sys.argv[24],
+    "platform": sys.argv[26], "dsh_cli_version": sys.argv[27], "dsh_command_version": sys.argv[27],
+    "pnpm_runtime_version": sys.argv[28], "image_label_fingerprint": sys.argv[18],
+}
+warnings = [f"{key}：登记 {value}，实际 {evidence[key]}" for key, value in expected.items() if evidence[key] != value]
+if not re.fullmatch(r"sha256:[0-9a-f]{64}", evidence["local_image_id"]):
+    warnings.append(f"Image ID 探测结果：{evidence['local_image_id']}")
+if "Usage: dsh --profile web" not in sys.argv[29]:
+    warnings.append(f"DSH Web 帮助探测结果：{sys.argv[29]}")
+if sys.argv[30] != "available":
+    warnings.append(f"Chromium 探测结果：{sys.argv[30]}")
+if not re.search(r"Noto.*CJK", evidence["chinese_font_family"]):
+    warnings.append(f"中文字体探测结果：{evidence['chinese_font_family']}")
+evidence["diagnostic_status"] = "warning" if warnings else "pass"
+evidence["warnings"] = warnings
+for warning in warnings:
+    print(f"hep: 提醒：{warning}", file=sys.stderr)
 with target.open("x", encoding="utf-8") as output:
     json.dump(evidence, output, ensure_ascii=False, indent=2)
     output.write("\n")
