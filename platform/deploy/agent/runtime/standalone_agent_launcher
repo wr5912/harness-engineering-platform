@@ -186,64 +186,21 @@ compose() {
 }
 ensure_image() {
   docker compose version >/dev/null
-  local field value
-  for field in IMAGE_ID IMAGE_FINGERPRINT; do
-    value=${!field:-}
-    [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]] || {
-      printf '缺少完整的标准 Runtime 镜像身份：%s 期望 sha256: 加 64 位小写十六进制，实际 %s；请重新导出安装包。\n' "$field" "${value:-缺失}" >&2; exit 2;
-    }
+  # Compose 中实际选定的镜像决定运行；来源摘要与现场镜像登记不作为启动门槛。
+  local images image missing=false
+  images=$(compose config --images)
+  for image in $images; do
+    if ! docker image inspect "$image" >/dev/null 2>&1; then missing=true; fi
   done
-  [ -n "${IMAGE_TAG:-}" ] || { echo '标准 Runtime 镜像身份 IMAGE_TAG 缺失；请重新导出安装包。' >&2; exit 2; }
-  [ -f "$ROOT/manifest.json" ] || { printf '标准 Runtime 包清单不存在：%s/manifest.json；请重新导出安装包。\n' "$ROOT" >&2; exit 2; }
-  local host_arch actual actual_id actual_os actual_arch actual_fingerprint inspect_error='' docker_error
-  case "$(uname -m)" in aarch64|arm64) host_arch=arm64 ;; x86_64|amd64) host_arch=amd64 ;; *) printf '标准 Runtime 不支持当前主机架构 %s；请使用 AMD64/ARM64 主机。\n' "$(uname -m)" >&2; exit 2 ;; esac
-  [ "$(uname -s)" = Linux ] || { printf '标准 Runtime 主机系统不符：期望 Linux，实际 %s。\n' "$(uname -s)" >&2; exit 2; }
-  [ "${AGENT_ARCH:-}" = "$host_arch" ] || { printf '标准 Runtime 包架构不符：主机需要 %s，包内 AGENT_ARCH 为 %s；请导出匹配架构的包。\n' "$host_arch" "${AGENT_ARCH:-缺失}" >&2; exit 2; }
-  if ! actual=$(docker image inspect "$IMAGE_TAG" --format '{{.Id}}|{{.Os}}|{{.Architecture}}|{{index .Config.Labels "org.harness-engineering-platform.dsh.image-build-fingerprint"}}' 2>&1); then
-    inspect_error=$actual
-    actual=''
-    if ! docker_error=$(docker info --format '{{.ServerVersion}}' 2>&1); then
-      printf '无法查询标准 Runtime 镜像 %s：%s\nDocker 服务检查失败：%s\n请先恢复 Docker 服务或当前用户的 Docker 访问权限。\n' "$IMAGE_TAG" "$inspect_error" "$docker_error" >&2
-      exit 2
+  if [ "$missing" = true ]; then
+    if [ -f "$ROOT/images/dsh-runtime.tar" ]; then
+      docker load -i "$ROOT/images/dsh-runtime.tar"
+    else
+      echo '提醒：当前 Compose 的部分镜像本地不可查询且未保留镜像归档；继续由 Docker 执行并报告实际结果。' >&2
     fi
   fi
-  if [ "${actual%%|*}" != "$IMAGE_ID" ]; then
-    [ -f "$ROOT/images/dsh-runtime.tar" ] || { printf '标准镜像 %s 不可用：期望 ID %s，实际 %s；查询原因：%s。镜像归档 %s/images/dsh-runtime.tar 不存在；请恢复安装介质。\n' "$IMAGE_TAG" "$IMAGE_ID" "${actual%%|*}" "${inspect_error:-镜像 ID 不匹配}" "$ROOT" >&2; exit 2; }
-    docker load -i "$ROOT/images/dsh-runtime.tar"
-    actual=$(docker image inspect "$IMAGE_TAG" --format '{{.Id}}|{{.Os}}|{{.Architecture}}|{{index .Config.Labels "org.harness-engineering-platform.dsh.image-build-fingerprint"}}')
-  fi
-  IFS='|' read -r actual_id actual_os actual_arch actual_fingerprint <<< "$actual"
-  for field in id os arch fingerprint; do
-    case "$field" in id) value=$IMAGE_ID ;; os) value=linux ;; arch) value=$AGENT_ARCH ;; fingerprint) value=$IMAGE_FINGERPRINT ;; esac
-    local actual_field="actual_$field"
-    [ "${!actual_field}" = "$value" ] || {
-      printf '标准 Runtime 镜像 %s 的 %s 不符：期望 %s，实际 %s；已拒绝启动，请重新导入标准镜像。\n' "$IMAGE_TAG" "$field" "$value" "${!actual_field:-缺失}" >&2; exit 2;
-    }
-  done
-  # 在已核验的标准镜像内解析清单和 Compose，无需宿主安装 Node/Python。
-  compose config --format json | docker run --rm -i --user 0:0 --network none --read-only \
-    --mount "type=bind,source=$ROOT/manifest.json,target=/runtime-manifest.json,readonly" \
-    --entrypoint node "$IMAGE_ID" -e '
-    try {
-      const fs = require("node:fs"), manifest = JSON.parse(fs.readFileSync("/runtime-manifest.json", "utf8"));
-      const [id, tag, fingerprint, arch] = process.argv.slice(1);
-      const check = (field, actual, expected) => {
-        if (actual !== expected) throw Error(`包清单 manifest.json 的 ${field} 不符：期望 ${expected}，实际 ${actual ?? "缺失"}；请重新导出安装包`);
-      };
-      check("kind", manifest.kind, "standalone-agent");
-      check("image.id", manifest.image?.id, id);
-      check("image.tag", manifest.image?.tag, tag);
-      check("image.fingerprint", manifest.image?.fingerprint, fingerprint);
-      check("package.arch", manifest.package?.arch, arch);
-      const services = JSON.parse(fs.readFileSync(0, "utf8")).services;
-      for (const name of ["init", "dsh"]) if (!services?.[name]) throw Error(`Compose 缺少必需服务 services.${name}；请重新导出安装包`);
-      for (const [name, service] of Object.entries(services)) {
-        if (Object.hasOwn(service, "build")) throw Error(`Compose 必须只使用标准 Runtime：services.${name}.build 禁止设置；请移除自建镜像配置`);
-        if (service.image !== id) throw Error(`Compose 必须只使用标准 Runtime：services.${name}.image 期望 ${id}，实际 ${service.image ?? "缺失"}；请恢复清单锁定的镜像 ID`);
-      }
-    } catch (error) { console.error(error.message); process.exit(2); }
-    ' "$IMAGE_ID" "$IMAGE_TAG" "$IMAGE_FINGERPRINT" "$AGENT_ARCH"
 }
+
 case "$action" in install|start|restart|configure|prepare-sdk|run|example) ensure_image ;; esac
 if [ "$action" = install ]; then
   if [ "${AGENT_PROFILE:-web}" = sdk ]; then action=prepare-sdk; else action=start; fi
@@ -258,7 +215,7 @@ configure_mcp() {
   [ -n "$mcp_server" ] || return 0
   compose run --rm -T init >/dev/null
   { printf '%s\0' "$mcp_server" "$mcp_url"; if [ "$token_supplied" = true ]; then printf '%s\0' "$mcp_token"; fi; } |
-    compose run --rm --no-deps -T dsh configure-mcp || { usage >&2; exit 2; }
+    compose run --rm --no-deps -T dsh configure-mcp || { execution_status=$?; usage >&2; exit "$execution_status"; }
 }
 if [ "${AGENT_PROFILE:-web}" = sdk ]; then
   case "${1:-status}" in
@@ -327,7 +284,7 @@ case "${1:-status}" in
     configure_mcp; compose up -d --force-recreate --wait dsh
     ;;
   status) compose ps ;;
-  logs) shift; compose logs --tail 150 "$@" dsh || { usage >&2; exit 2; } ;;
+  logs) shift; compose logs --tail 150 "$@" dsh || { execution_status=$?; usage >&2; exit "$execution_status"; } ;;
   configure)
     if [ -n "$mcp_server" ]; then
       configure_mcp

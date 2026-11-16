@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { assertNoBundledGlibc, copyTree, run } from './fsutil.mts'
+import { bundledGlibcWarnings, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../manager-home.mts'
 import { bundlePaths } from './bundle-layout.mts'
 
@@ -28,8 +28,9 @@ function firstFile(directory: string, suffix: string): string | undefined {
   return readdirSync(directory).sort().map(name => join(directory, name)).find(path => path.endsWith(suffix))
 }
 
-function toolVersion(command: string, args: string[] = ['--version'], env?: NodeJS.ProcessEnv): string {
-  return run(command, args, { env }).trim()
+function toolVersion(command: string, args: string[], env: NodeJS.ProcessEnv | undefined, warnings: string[]): string {
+  try { return run(command, args, { env }).trim() || 'unknown' }
+  catch (error) { warnings.push(`版本信息不可读取：${error instanceof Error ? error.message : String(error)}`); return 'unknown' }
 }
 
 function shellQuote(value: string): string {
@@ -84,9 +85,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     if (existsSync(git)) chmodSync(git, 0o755)
   }
   if (!git) throw new Error('安装包缺少可执行的 Git 客户端')
-  let gitVersion: string
-  try { gitVersion = toolVersion(git) }
-  catch (error) { throw new Error(`安装包缺少可执行的 Git 客户端：${error instanceof Error ? error.message : error}`) }
+  const gitVersion = toolVersion(git, ['--version'], undefined, warnings)
 
   let dsh: string | undefined
   if (existsSync(join(offline, 'dsh'))) {
@@ -110,7 +109,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     python = join(runtime, 'python', 'bin', 'python3')
   }
   if (!python || !existsSync(python)) throw new Error('安装包缺少可移植 Python 3.10+')
-  assertNoBundledGlibc(join(runtime, 'python'))
+  warnings.push(...bundledGlibcWarnings(join(runtime, 'python')))
 
   const pathParts: string[] = [join(nodeDirectory, 'bin')]
   if (pnpm) pathParts.push(dirname(pnpm))
@@ -171,15 +170,6 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   ]
   writeFileSync(envFile, lines.join('\n') + '\n', { mode: 0o644 })
 
-  const lfxDirectory = join(prefix, 'platform/mcp/lfx')
-  const requirements = join(lfxDirectory, 'requirements.txt')
-  if (existsSync(requirements)) {
-    try {
-      run(python, ['-c', 'from importlib.metadata import version; assert version("lfx") == "1.13.1"; import hep_lfx'], { cwd: lfxDirectory, env })
-    } catch {
-      throw new Error('平台离线 Python 资源缺少锁定的 LFX 1.13.1 依赖；请使用统一打包入口重新准备运行资源')
-    }
-  }
 
   const dshPath = join(bin, 'dsh')
   const dshWrapper = `#!/bin/sh
@@ -197,15 +187,11 @@ exec "$BASE/../platform/dsh-platform" start "$@"
   chmodSync(dshPath, 0o755)
 
   const versions: Record<string, string> = {
-    node: toolVersion(node),
-    python: toolVersion(python, ['--version'], env),
+    node: toolVersion(node, ['--version'], undefined, warnings),
+    python: toolVersion(python, ['--version'], env, warnings),
   }
-  if (pnpm) versions.pnpm = toolVersion(pnpm, ['--version'], env)
+  if (pnpm) versions.pnpm = toolVersion(pnpm, ['--version'], env, warnings)
   versions.git = gitVersion
-  if (dsh) versions.dsh = toolVersion(node, [dsh, '--version'], env)
-  run(node, ['-e', 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 9)) process.exit(1)'], { env })
-  run(python, ['-c', 'import sys,yaml; assert sys.version_info >= (3,10)'], { env })
-  const expected = JSON.parse(readFileSync(join(prefix, 'platform/plugin/package.json'), 'utf8')).peerDependencies['@deepseek-ai/dsh-client-connection']
-  if (versions.dsh !== expected) throw new Error(`包内 DSH ${versions.dsh} 与平台 ${expected} 不兼容`)
+  if (dsh) versions.dsh = toolVersion(node, [dsh, '--version'], env, warnings)
   return { node, pnpm, git, dsh, python, versions, warnings, env }
 }

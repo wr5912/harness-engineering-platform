@@ -82,29 +82,31 @@ for (const mode of ['wait', 'config']) test(`已有 Compose version 可用但缺
   assert.equal(f.run({ HEP_TEST_OLD: mode }, ['--check-compose']).status, 0)
 })
 
-test('资源缺失、摘要错误或分发能力不足时不发布插件，原文件保持完整', t => {
+test('资源缺失报告实际文件错误；摘要和能力探测差异只提醒并继续安装', t => {
   const f = fixture(t)
   let result = f.run({ HEP_TEST_OLD: 'wait' })
   assert.equal(result.status, 2); assert.match(result.stderr, /Compose 缺失或不支持/)
   f.provide()
-  writeFileSync(join(f.resources, 'docker-compose'), 'corrupted')
+  writeFileSync(join(f.resources, 'docker-compose'), readFileSync(join(f.resources, 'docker-compose'), 'utf8') + '\n# user edited package\n')
   result = f.run({ HEP_TEST_OLD: 'wait' })
-  assert.equal(result.status, 2); assert.match(result.stderr, /摘要不符/)
+  assert.equal(result.status, 0); assert.match(result.stderr, /摘要与记录不同/)
   f.provide()
   result = f.run({ HEP_TEST_OLD: 'wait', HEP_TEST_BAD_RESOURCE: '1' })
-  assert.equal(result.status, 2); assert.match(result.stderr, /随包 Compose 不支持/)
-  assert.equal(existsSync(f.target), false)
+  assert.equal(result.status, 0); assert.match(result.stderr, /能力探测未通过/)
+  assert.equal(existsSync(f.target), true)
 })
 
-test('私有插件未被 Docker CLI 装载时恢复原文件，不启动或修改 Engine', t => {
+test('私有插件探测未通过时仅提醒，旧插件备份保留且不修改 Engine', t => {
   const f = fixture(t)
   mkdirSync(join(f.config, 'cli-plugins'), { recursive: true })
   f.shell(f.target, 'echo old-compose\nexit 1\n')
   const old = readFileSync(f.target)
   f.provide()
   const result = f.run({ HEP_TEST_OLD: 'wait', HEP_TEST_IGNORE_PRIVATE: '1' })
-  assert.equal(result.status, 2); assert.match(result.stderr, /已恢复原插件/)
-  assert.deepEqual(readFileSync(f.target), old)
+  assert.equal(result.status, 0); assert.match(result.stderr, /能力探测未通过/)
+  assert.deepEqual(readFileSync(f.target), readFileSync(join(f.resources, 'docker-compose')))
+  const saved = readdirSync(join(f.config, 'hep-backups'))[0]
+  assert.deepEqual(readFileSync(join(f.config, 'hep-backups', saved, 'docker-compose')), old)
   assert.doesNotMatch(readFileSync(f.log, 'utf8'), /systemctl|daemon-reload|prune|\bdown\b/)
 })
 

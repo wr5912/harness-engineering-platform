@@ -91,7 +91,7 @@ function isolatedPython(f) {
   return { directory, python, version, metadata, configuration: join(directory, 'pyvenv.cfg') }
 }
 
-test('当前完整锁标记复用，依赖锁只改transitive版本也会在已管理路径重新准备', async t => {
+test('依赖锁只改transitive版本时提醒差异，继续使用已有环境并保留标记', async t => {
   const f = fixture(t), selected = f.python(f.managed)
   f.write(f.marker(f.managed), sha256File(f.requirements))
   process.env.HEP_LFX_PYTHON = selected
@@ -101,8 +101,9 @@ test('当前完整锁标记复用，依赖锁只改transitive版本也会在已�
   f.write(f.requirements, '# lfx 顶级版本相同，仅 transitive 固定版本变化\nlfx==1.13.1\nhttpx==0.28.2\n')
   const result = await f.prepare({})
   assert.equal(result.python, selected)
-  assert.equal(f.calls().filter(call => call.action === 'pip').length, 1)
-  assert.equal(readFileSync(f.marker(f.managed), 'utf8'), sha256File(f.requirements))
+  assert.equal(f.calls().filter(call => call.action === 'pip').length, 0)
+  assert.ok(result.warnings.some(value => value.includes('httpx==0.28.2')))
+  assert.notEqual(readFileSync(f.marker(f.managed), 'utf8'), sha256File(f.requirements))
 })
 
 test('LFX 安装 stdout 在子命令结束前回显到 stderr，凭据脱敏且装配结果保持可解析', async t => {
@@ -135,15 +136,17 @@ test('旧完整平台资源按prepared.json真实contracts SHA复用，不补写
   assert.equal(f.calls().some(call => call.action === 'pip'), false)
 })
 
-test('失效的管理缓存离线给出完整锁与实际目标，在线安装失败保留原环境', async t => {
+test('管理环境依赖差异离线也可继续使用，另行准备的真实安装失败保留原环境', async t => {
   const f = fixture(t), selected = f.python(f.managed), before = readFileSync(selected)
   f.write(f.marker(f.managed), 'previous-requirements-sha')
   f.write(f.config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.27.0' } }))
   process.env.HEP_LFX_PYTHON = selected
-  await assert.rejects(f.prepare({ offline: true }), error => error.message.includes(sha256File(f.requirements)) && error.message.includes(selected))
+  const reused = await f.prepare({ offline: true })
+  assert.equal(reused.python, selected)
+  assert.ok(reused.warnings.some(value => value.includes('httpx==0.28.1')))
   assert.equal(f.calls().some(call => call.action === 'pip'), false)
   f.write(f.config, JSON.stringify({ pipFailure: true }))
-  await assert.rejects(f.prepare({}), /执行失败（17）.*fixture-pip-failure/)
+  await assert.rejects(f.prepare({ target: join(f.root, 'new-environment') }), /执行失败（17）.*fixture-pip-failure/)
   assert.deepEqual(readFileSync(selected), before)
   assert.equal(readFileSync(f.marker(f.managed), 'utf8'), 'previous-requirements-sha')
 })
@@ -167,17 +170,32 @@ test('外部未带标记的解释器逐个核对完整固定版本，成功复�
   assert.deepEqual(readFileSync(selected), before)
 })
 
-test('外部环境顶级LFX版本正确但transitive不符时报告真实差异，不覆盖用户环境', async t => {
+test('外部环境transitive不同只报告差异，继续使用且不覆盖用户环境', async t => {
   const f = fixture(t), directory = join(f.root, 'external-python'), selected = f.python(directory), before = readFileSync(selected)
   process.env.HEP_LFX_PYTHON = selected
   f.write(f.config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.27.0' } }))
-  await assert.rejects(f.prepare({}), /httpx==0\.28\.1 \(actual 0\.27\.0\).*统一环境配置/s)
+  const result = await f.prepare({})
+  assert.equal(result.python, selected)
+  assert.match(result.warnings.join('\n'), /httpx==0\.28\.1 \(actual 0\.27\.0\)/)
   assert.deepEqual(readFileSync(selected), before)
   assert.equal(f.calls().some(call => call.action === 'pip'), false)
   assert.equal(existsSync(f.marker(directory)), false)
 })
 
-test('真实隔离venv即使完整依赖可导入，有无同SHA标记均核对声明的Python最低版本', async t => {
+test('缺少依赖或版本声明时已有LFX仍可离线使用，不修改用户环境', async t => {
+  const f = fixture(t), selected = f.python(join(f.root, 'external')), before = readFileSync(selected)
+  process.env.HEP_LFX_PYTHON = selected
+  rmSync(f.requirements)
+  f.write(join(f.program, 'platform/mcp/lfx/python-runtime.json'), '{invalid-json')
+  const result = await f.prepare({ offline: true })
+  assert.equal(result.python, selected)
+  assert.ok(result.warnings.some(value => value.includes('依赖声明无法读取')))
+  assert.ok(result.warnings.some(value => value.includes('版本声明无法读取')))
+  assert.deepEqual(readFileSync(selected), before)
+  assert.equal(f.calls().some(call => call.action === 'pip'), false)
+})
+
+test('真实隔离venv的Python版本低于声明也只提醒，有无标记均保留并继续使用', async t => {
   const f = fixture(t), runtime = isolatedPython(f)
   const minimum = [runtime.version[0], Math.max(12, runtime.version[1] + 1)]
   f.write(join(f.program, 'platform/mcp/lfx/python-runtime.json'), JSON.stringify({ version: minimum.join('.') + '.0' }))
@@ -185,7 +203,9 @@ test('真实隔离venv即使完整依赖可导入，有无同SHA标记均核对�
   const before = readFileSync(runtime.configuration)
   for (const marked of [false, true]) {
     if (marked) f.write(f.marker(runtime.directory), sha256File(f.requirements))
-    await assert.rejects(f.prepare({ offline: true }), error => error.message.includes(`Python ${runtime.version.join('.')} is below required ${minimum.join('.')}`))
+    const result = await f.prepare({ offline: true })
+    assert.equal(result.python, runtime.python)
+    assert.ok(result.warnings.some(value => value.includes(`Python ${runtime.version.join('.')} is below required ${minimum.join('.')}`)))
     assert.deepEqual(readFileSync(runtime.configuration), before)
     assert.equal(existsSync(f.marker(runtime.directory)), marked)
   }
@@ -200,7 +220,9 @@ test('真实外部venv即使持有同SHA标记，也从importlib.metadata核对�
   assert.equal((await f.prepare({ offline: true })).python, runtime.python)
   const before = readFileSync(runtime.configuration), marker = readFileSync(f.marker(runtime.directory))
   runtime.metadata('httpx', '0.27.0')
-  await assert.rejects(f.prepare({ offline: true }), /httpx==0\.28\.1 \(actual 0\.27\.0\)/)
+  const result = await f.prepare({ offline: true })
+  assert.equal(result.python, runtime.python)
+  assert.match(result.warnings.join('\n'), /httpx==0\.28\.1 \(actual 0\.27\.0\)/)
   assert.deepEqual(readFileSync(runtime.configuration), before)
   assert.deepEqual(readFileSync(f.marker(runtime.directory)), marker)
 })

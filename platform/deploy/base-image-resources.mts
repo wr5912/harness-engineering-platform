@@ -3,15 +3,16 @@ import { join, resolve } from 'node:path'
 import { agentCommand } from './agent/process.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
 import { inspectImageArchive } from './image.mts'
-import type { Arch } from './manifest.mts'
+import { sha256Text, type Arch } from './manifest.mts'
 
 export const baseImageArchiveName = 'node-base.tar'
 export function baseImageSource(programRoot: string, arch: Arch) {
   if (!['amd64', 'arm64'].includes(arch)) throw new Error('基础镜像只支持 amd64/arm64')
   const reference = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8')).node_base
   const digest = typeof reference === 'string' ? /^(?!-)[^\s@]+@(sha256:[0-9a-f]{64})$/.exec(reference)?.[1] : undefined
-  if (!digest) throw new Error('source.lock.json 的 node_base 必须是带固定 sha256 digest 的镜像引用')
-  return { reference: reference as string, digest, cache: join(programRoot, '.local/base-images', arch, digest.slice(7)) }
+  if (typeof reference !== 'string' || !reference) throw new Error('source.lock.json 未提供可供 Docker 使用的 node_base')
+  if (!digest) console.warn('base-image warning: node_base 未声明固定摘要，继续使用配置的镜像引用')
+  return { reference, digest, cache: join(programRoot, '.local/base-images', arch, digest?.slice(7) ?? sha256Text(reference)) }
 }
 
 export function cachedBaseImage(programRoot: string, arch: Arch): string | undefined {
@@ -29,8 +30,8 @@ export async function prepareBaseImageResources(programRoot: string, arch: Arch,
   const source = baseImageSource(programRoot, arch), directory = resolve(output), archive = join(directory, baseImageArchiveName)
   if (existsSync(archive)) {
     try {
-      inspectImageArchive(archive, source.reference, arch)
-      return { reference: source.reference, arch, archive, id: source.digest }
+      const info = inspectImageArchive(archive, source.reference, arch)
+      return { reference: source.reference, arch: info.arch ?? arch, archive, id: info.id }
     } catch { hooks.signal?.throwIfAborted(); /* 新资源完整核对之前保留原缓存。 */ }
   }
   if (hooks.offline && !hooks.sourceDirectory) throw new Error(`离线准备缺少固定 linux/${arch} 基础镜像；请指定 base-image-source-directory`)
@@ -52,8 +53,8 @@ export async function prepareBaseImageResources(programRoot: string, arch: Arch,
       }
     }
     hooks.signal?.throwIfAborted()
-    inspectImageArchive(partial, source.reference, arch)
+    const info = inspectImageArchive(partial, source.reference, arch)
     renameSync(partial, archive)
-    return { reference: source.reference, arch, archive, id: source.digest }
+    return { reference: source.reference, arch: info.arch ?? arch, archive, id: info.id }
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }

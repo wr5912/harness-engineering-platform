@@ -42,7 +42,7 @@ export function previewAgentPackage(input: AgentPackageInput) {
     files: snapshot.files.map(file => ({ path: `harness/${file.sourcePath}`, sha256: file.sha256 })),
     omitted: snapshot.omitted,
     dependencyPackages: runtimeDependencies(normalized, snapshot).map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
-    resourceReady: issues.length === 0, issues,
+    resourceReady: Boolean(resources.manifest?.image?.archive && existsSync(join(resources.directory, resources.manifest.image.archive))), issues,
     image: resources.manifest?.image,
     knowledge,
   }
@@ -63,12 +63,16 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const snapshot = inspectAgentSnapshot(normalized)
   const resources = inspectAgentResources(normalized)
   const missing = runtimeDependencies(normalized, snapshot).filter(item => !item.ready)
-  if (resources.issues.length || !resources.manifest || missing.length) throw new Error([...resources.issues.map(item => item.message), ...missing.map(item => `${item.name}：${item.reason}`)].join('；'))
-  const resourceManifest = resources.manifest
+  for (const message of [...resources.issues.map(item => item.message), ...missing.map(item => `${item.name}：${item.reason}`)]) console.error('提醒：' + message)
+  const resourceManifest = resources.manifest ?? JSON.parse(readFileSync(join(resourcesDir, 'resources.json'), 'utf8'))
   const imagePath = join(resourcesDir, safeRelative(resourceManifest.image.archive))
   const image = inspectImageArchive(imagePath, resourceManifest.image.tag!)
   const imageProblems = verifyImageInfo(image, { id: resourceManifest.image.id, arch: input.arch, fingerprint: resourceManifest.image.fingerprint })
-  if (imageProblems.length) throw new Error(`标准镜像校验失败：${imageProblems.join('；')}`)
+  if (imageProblems.length) console.error(`提醒：${imageProblems.join('；')}`)
+  const actualImage = { ...resourceManifest.image, id: image.id,
+    tag: image.repoTags?.find(tag => tag === resourceManifest.image.tag) ?? image.repoTags?.[0] ?? resourceManifest.image.tag,
+    fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
+    arch: (image.arch ?? input.arch) as AgentPackageInput['arch'] }
 
   const out = resolve(input.out ?? join(input.assetRoot, '.local/artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
@@ -111,8 +115,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     writeFileSync(join(staging, 'config/seed/standalone.json'), JSON.stringify(seed, null, 2) + '\n', { mode: 0o600 })
     writeFileSync(join(staging, 'config/seed/environment.llm-api-key'), JSON.stringify(environment, null, 2) + '\n', { mode: 0o600 })
     hooks.onProgress?.({ stage: 'runtime', message: '正在装配独立 DSH 运行入口' })
-    await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: resourceManifest.image.tag!, imageId: resourceManifest.image.id,
-      imageFingerprint: resourceManifest.image.fingerprint, runtimeEnvironment,
+    await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: actualImage.tag ?? actualImage.id, imageId: actualImage.id,
+      imageFingerprint: actualImage.fingerprint, runtimeEnvironment,
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
       profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
       profilePatch: snapshot.source.patch })
@@ -129,7 +133,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
         paths: { workspace: 'harness/dsh/workspace', presets: 'harness/dsh/presets', managed: 'harness/dsh/managed',
           profilePatch: `harness/dsh/managed/${snapshot.source.patch}`, preset: `harness/dsh/presets/${snapshot.source.preset}` },
         harnessSha256: harnessDigest(join(staging, 'harness')), files: [], omitted: [] },
-      image: { ...resourceManifest.image, archive: 'images/dsh-runtime.tar' }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness/dsh/workspace/knowledge/offline/index.json')) },
+      image: { ...actualImage, archive: 'images/dsh-runtime.tar' }, knowledge: { mode: input.mode, local: input.mode === 'offline' && existsSync(join(staging, 'harness/dsh/workspace/knowledge/offline/index.json')) },
       files: [], sensitivePaths: ['config/seed/standalone.json', 'config/seed/environment.llm-api-key'],
     }
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })

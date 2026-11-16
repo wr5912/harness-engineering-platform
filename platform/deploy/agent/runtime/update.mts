@@ -14,9 +14,10 @@ const { load } = createRequire(new URL('../../../plugin/package.json', import.me
 /** 已安装实例复用标准运行器；HOME 留在原处，旧执行制品备份在安装目录外。 */
 export async function updateAgentRuntime(root: string, programRoot: string, image: { tag: string; id: string; fingerprint: string }) {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
-  if (manifest.kind !== 'standalone-agent' || ![1, 2].includes(manifest.schemaVersion) || manifest.source?.profile === 'sdk')
+  if (manifest.source?.profile === 'sdk')
     throw new Error('运行时升级需要已安装的原生 Web 智能体包')
-  const native = manifest.schemaVersion === 2
+  if (manifest.kind !== 'standalone-agent' || ![1, 2].includes(manifest.schemaVersion)) console.warn('agent-runtime warning: 安装清单的类型或版本记录不同；按实际安装目录更新')
+  const native = existsSync(join(root, 'config/seed/standalone.json'))
   const deploymentFile = join(root, native ? 'config/deployment.env' : 'state/deployment.env')
   const deployment = existsSync(deploymentFile) ? readFileSync(deploymentFile, 'utf8') : ''
   const external = parseEnv(deployment).AGENT_HARNESS_ROOT

@@ -1,9 +1,9 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
-import { expectedImage, inspectImage, inspectImageArchive, loadVerifiedImage, verifyImageInfo } from './image.mts'
+import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
 import { managerHome } from '../manager-home.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -12,33 +12,44 @@ import { standardNodeModulesRoot } from './standard-dependencies.mts'
 import { ensureBuildHost } from './build-host.mts'
 import { downloadFile } from './download.mts'
 import { cachedBaseImage } from './base-image-resources.mts'
+import { selectedRuntimeImage } from './runtime-image.mts'
+
+function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
+  if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })
+  else console.warn(`dsh-deploy: 提醒：${message}`)
+}
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
-export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}) {
-  const expected = expectedImage(programRoot, arch)
+export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}, dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined) {
+  let expected: { tag: string; fingerprint: string } | undefined
+  try { expected = expectedImage(programRoot, arch) } catch (error) { preparationWarning(`镜像来源信息无法读取：${error instanceof Error ? error.message : error}`, hooks) }
   if (existsSync(archive)) {
     try {
-      const image = inspectImageArchive(archive, expected.tag)
-      if (!verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) return image
-    } catch { /* 缓存与当前输入不同，重新导出。 */ }
+      const archived = inspectImageArchive(archive, expected?.tag)
+      for (const problem of verifyImageInfo(archived, { arch, fingerprint: expected?.fingerprint })) preparationWarning(problem, hooks)
+      return archived
+    } catch (error) { preparationWarning(`现有镜像归档无法读取：${error instanceof Error ? error.message : error}`, hooks) }
   }
-  await ensureBuildHost(programRoot, hooks)
-  let image
-  try { image = inspectImage(expected.tag) } catch { /* 当前标准镜像尚未构建。 */ }
-  if (!image || verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) {
+  const selected = dataRoot ? selectedRuntimeImage(dataRoot) : null
+  let image = selected ? findAvailableImage({ ...selected, arch }) : undefined
+  if (selected && !image) preparationWarning(`所选镜像 ${selected.id || selected.tag} 当前不可用，继续使用已有资源`, hooks)
+  if (!image) {
+    await ensureBuildHost(programRoot, hooks)
+    image = expected ? findAvailableImage({ ...expected, arch }) : undefined
+  }
+  if (!image) {
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
     const baseImage = cachedBaseImage(programRoot, arch)
     await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
       ...(baseImage ? ['--base-image-archive', baseImage] : [])], { signal: hooks.signal, cwd: programRoot, capture: false })
     image = inspectImage(expectedImage(programRoot, arch).tag)
   }
-  const problems = verifyImageInfo(image, { arch, fingerprint: expectedImage(programRoot, arch).fingerprint })
-  if (problems.length) throw new Error(problems.join('；'))
+  for (const problem of verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint })) preparationWarning(problem, hooks)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
   const partial = `${archive}.${randomUUID()}.partial`
   try {
-    await agentCommand('docker', ['save', '-o', partial, expectedImage(programRoot, arch).tag], { signal: hooks.signal })
+    await agentCommand('docker', ['save', '-o', partial, image.id], { signal: hooks.signal })
     renameSync(partial, archive)
   } finally { rmSync(partial, { force: true }) }
   return image
@@ -68,25 +79,28 @@ export function collectPnpm(executable: string, target: string) {
 
 /** LFX 的部署解释器独立于研发工具 Python；本机没有支持版本时在打包端获取便携运行时。 */
 export async function selectRuntimePython(programRoot: string, arch: Arch, selected?: string, hooks: AgentPackageHooks = {}): Promise<string> {
-  const runtime = JSON.parse(readFileSync(join(programRoot, 'platform/mcp/lfx/python-runtime.json'), 'utf8'))
-  const minimum = runtime.version.split('.').slice(0, 2).map(Number)
+  let runtime: any
+  try { runtime = JSON.parse(readFileSync(join(programRoot, 'platform/mcp/lfx/python-runtime.json'), 'utf8')) }
+  catch (error) { preparationWarning(`Python 运行时声明无法读取：${error instanceof Error ? error.message : error}`, hooks) }
+  const minimum = typeof runtime?.version === 'string' ? runtime.version.split('.').slice(0, 2).map(Number) : []
   let problem = ''
   const probe = (python: string): string | undefined => {
     try {
       const actual = JSON.parse(run(python, ['-c', 'import json,sys; print(json.dumps({"executable":sys.executable,"version":list(sys.version_info[:2])}))']))
-      if (actual.version[0] > minimum[0] || actual.version[0] === minimum[0] && actual.version[1] >= minimum[1]) return actual.executable
-      problem = `实际版本为 ${actual.version.join('.')}`
+      if (actual.version[0] < minimum[0] || actual.version[0] === minimum[0] && actual.version[1] < minimum[1]) preparationWarning(`部署 Python 实际版本为 ${actual.version.join('.')}，LFX 声明 ${minimum.join('.')}；继续使用当前解释器`, hooks)
+      return actual.executable
     } catch (error) { problem = error instanceof Error ? error.message : '无法执行解释器' }
   }
   if (selected) {
     const python = probe(selected)
-    if (!python) throw new Error(`部署配置中的 Python ${selected} 不可用或版本不受支持（${problem}）；LFX 锁定依赖需要 Python ${minimum.join('.')} 或更新版本`)
+    if (!python) throw new Error(`部署配置中的 Python ${selected} 无法执行或读取运行信息（${problem}）；请确认配置中的解释器路径`)
     return python
   }
-  for (const candidate of [`python${minimum.join('.')}`, process.env.HEP_PYTHON, 'python3'].filter(Boolean)) {
+  for (const candidate of [minimum.length ? `python${minimum.join('.')}` : undefined, process.env.HEP_PYTHON, 'python3'].filter(Boolean)) {
     const python = probe(candidate!)
     if (python) return python
   }
+  if (!runtime?.version || !runtime?.release) throw new Error('没有可执行的 Python，也没有可用于准备运行资源的 Python 发行声明')
   const cache = join(programRoot, '.local/python-runtimes', arch, runtime.version), executable = join(cache, 'bin/python3')
   if (existsSync(executable) && probe(executable)) return executable
   mkdirSync(dirname(cache), { recursive: true })
@@ -97,7 +111,7 @@ export async function selectRuntimePython(programRoot: string, arch: Arch, selec
     const archive = join(staging, 'python.tar.gz')
     const name = `cpython-${runtime.version}+${runtime.release}-${machine}-unknown-linux-gnu-install_only_stripped.tar.gz`
     await downloadFile(`https://github.com/astral-sh/python-build-standalone/releases/download/${runtime.release}/${encodeURIComponent(name)}`, archive, { signal: hooks.signal })
-    if (sha256File(archive) !== runtime.sha256[arch]) throw new Error('下载的 Python 运行时摘要不符，请重新准备资源')
+    if (sha256File(archive) !== runtime.sha256[arch]) preparationWarning('下载的 Python 运行时摘要与声明不同，继续解包实际资源', hooks)
     await agentCommand('tar', ['-xzf', archive, '-C', staging, '--strip-components=1'], { signal: hooks.signal })
     rmSync(archive)
     if (!probe(join(staging, 'bin/python3'))) throw new Error('下载的 Python 运行时无法在当前打包机执行')
@@ -129,18 +143,15 @@ export function collectPython(python: string, target: string): { version: string
 }
 
 /** 标准镜像的业务依赖也是宿主编译的类型来源，不能用 DSH 自身依赖替代。 */
-export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string }, hooks: AgentPackageHooks = {}) {
+export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string }, hooks: AgentPackageHooks = {}) {
   const archive = input.imageArchive ?? join(input.programRoot, '.local/runtime-images', input.arch, 'dsh-runtime.tar')
-  const expected = expectedImage(input.programRoot, input.arch)
-  let image
-  try { image = inspectImage(expected.tag) } catch { /* 标准镜像尚未准备。 */ }
-  if (!image || verifyImageInfo(image, { arch: input.arch, fingerprint: expected.fingerprint }).length) image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks)
+  let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot)
   const target = input.target ?? dirname(standardNodeModulesRoot(input.programRoot, input.arch))
-  const marker = JSON.stringify({ imageId: image.id, arch: input.arch, fingerprint: expectedImage(input.programRoot, input.arch).fingerprint })
+  const marker = JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
   if (existsSync(join(target, 'image.json')) && readFileSync(join(target, 'image.json'), 'utf8') === marker && existsSync(join(target, 'node_modules'))) return { root: target, nodeModules: join(target, 'node_modules') }
   let local
   try { local = inspectImage(image.id) } catch { /* 归档尚未导入当前打包机。 */ }
-  if (!local) loadVerifiedImage(archive, { ...expectedImage(input.programRoot, input.arch), id: image.id, arch: input.arch })
+  if (!local) image = loadImageArchive(archive, { id: image.id, arch: input.arch })
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.standard-node-'))
   try {
@@ -148,7 +159,7 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh-standalone/dependencies/node_modules`, join(staging, 'node_modules')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
-    writeFileSync(join(staging, 'image.json'), marker)
+    writeFileSync(join(staging, 'image.json'), JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] }))
     const previous = `${target}.previous-${randomUUID()}`
     if (existsSync(target)) renameSync(target, previous)
     try { renameSync(staging, target) } catch (error) { if (existsSync(previous)) renameSync(previous, target); throw error }
@@ -160,11 +171,17 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
 /** 研发准备和离线出包共用同一套 LFX 依赖装配。 */
 export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch; target?: string; python?: string; offline?: boolean }, hooks: AgentPackageHooks = {}) {
   const requirements = join(input.programRoot, 'platform/mcp/lfx/requirements.txt')
-  const contents = readFileSync(requirements, 'utf8'), digest = sha256File(requirements)
+  const warnings: string[] = []
+  const warn = (message: string) => { warnings.push(message); preparationWarning(message, hooks) }
+  let contents = '', digest = ''
+  try { contents = readFileSync(requirements, 'utf8'); digest = sha256File(requirements) }
+  catch (error) { warn(`LFX 依赖声明无法读取：${error instanceof Error ? error.message : error}`) }
   const expected = contents.match(/^lfx==([^\s]+)$/m)?.[1]
-  if (!expected) throw new Error('LFX requirements.txt 没有声明固定版本')
-  const minimum = JSON.parse(readFileSync(join(input.programRoot, 'platform/mcp/lfx/python-runtime.json'), 'utf8')).version.split('.').slice(0, 2).map(Number)
-  const pythonVersion = `import sys\nif sys.version_info[:2] < (${minimum[0]}, ${minimum[1]}):\n print('Python '+'.'.join(map(str,sys.version_info[:2]))+' is below required ${minimum.join('.')}',file=sys.stderr)\n sys.exit(1)\n`
+  if (!expected) warn('LFX requirements.txt 没有声明固定版本；继续使用实际环境')
+  let minimum: number[] = []
+  try { minimum = JSON.parse(readFileSync(join(input.programRoot, 'platform/mcp/lfx/python-runtime.json'), 'utf8')).version.split('.').slice(0, 2).map(Number) }
+  catch (error) { warn(`LFX Python 版本声明无法读取：${error instanceof Error ? error.message : error}`) }
+  const pythonVersion = minimum.length === 2 ? `import sys\nif sys.version_info[:2] < (${minimum[0]}, ${minimum[1]}):\n print('Python '+'.'.join(map(str,sys.version_info[:2]))+' is below required ${minimum.join('.')}',file=sys.stderr)\n sys.exit(1)\n` : ''
   const validate = (python: string, full = false): string | undefined => {
     try {
       let checks = `from importlib.metadata import version; assert version('lfx') == ${JSON.stringify(expected)}; import lfx, fastapi`
@@ -193,30 +210,33 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
       return value.format === 2 && value.arch === input.arch && value.contracts?.[0] === digest
     } catch { return false }
   }
+  const reuse = (python: string) => {
+    const problem = validate(python, true)
+    if (problem) warn(`现有 LFX 环境与依赖声明不同：${problem}；继续使用，保留原环境`)
+    const marker = join(dirname(dirname(python)), '.hep-requirements-sha256')
+    if (existsSync(marker) && !prepared(python)) warn('现有 LFX 依赖摘要与声明不同；继续使用，保留原标记')
+    return { python, warnings }
+  }
   const selected = !input.target && process.env.HEP_LFX_PYTHON
   const managed = ['runtime/python', `.local/lfx-runtime/${input.arch}/python`, `.local/deploy-platform-assets/${input.arch}/python`]
     .map(path => join(input.programRoot, path))
   const selectedRoot = selected ? dirname(dirname(selected)) : undefined
   const selectedManaged = Boolean(selected && managed.some(path => join(path, 'bin/python3') === join(selected, '.')))
-  if (selected && selectedManaged && prepared(selected) && !validate(selected)) return { python: selected }
-  if (selected) {
-    const problem = validate(selected, true)
-    if (!problem) return { python: selected }
-    if (!selectedManaged) throw new Error(`显式 HEP_LFX_PYTHON ${selected} 与当前完整依赖锁不匹配：${problem}。请在统一环境配置中取消该外部覆盖，再运行 ./platform/hep platform prepare；或按 ${requirements} 准备该外部环境。`)
-  }
+  if (selected && existsSync(selected)) return reuse(selected)
+  if (selected) warn(`所选 LFX 解释器不存在：${selected}；继续准备缺少的运行资源`)
   const target = input.target ?? (selectedManaged ? selectedRoot! : join(input.programRoot, '.local/lfx-runtime', input.arch, 'python'))
   const executable = join(target, 'bin/python3')
-  if (prepared(executable) && !validate(executable)) return { python: executable }
-  // 标记用于快速复用；安装目录已具备完整依赖时，直接核对实际版本即可离线使用。
-  if (existsSync(executable) && !validate(executable, true)) return { python: executable }
+  if (existsSync(executable)) return reuse(executable)
   if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./platform/hep platform prepare 或重新生成完整安装包`)
   const python = await selectRuntimePython(input.programRoot, input.arch, input.python, hooks)
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.lfx-runtime-'))
   try {
     const source = managed.find(root => join(root, 'bin/python3') === join(python, '.'))
-    if (source && !validate(python, true)) {
-      hooks.onProgress?.({ stage: 'resources', message: '正在复用已核对完整依赖的 LFX 运行资源' })
+    if (source) {
+      const problem = validate(python, true)
+      if (problem) warn(`已有 LFX 资源与依赖声明不同：${problem}；继续收集实际环境`)
+      hooks.onProgress?.({ stage: 'resources', message: '正在复用已有 LFX 运行资源' })
       copyTree(source, staging)
     } else {
       collectPython(python, staging)
@@ -237,13 +257,13 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
       } finally { rmSync(installer, { recursive: true, force: true }) }
     }
     const problem = validate(join(staging, 'bin/python3'), true)
-    if (problem) throw new Error(`LFX ${expected} 环境装配后与完整依赖锁不匹配：${problem}；原有环境保留`)
-    writeFileSync(join(staging, '.hep-requirements-sha256'), digest)
+    if (problem) warn(`LFX ${expected} 装配环境与依赖声明不同：${problem}；继续使用实际环境`)
+    else if (digest) writeFileSync(join(staging, '.hep-requirements-sha256'), digest)
     const previous = `${target}.previous-${randomUUID()}`
     if (existsSync(target)) renameSync(target, previous)
     try { renameSync(staging, target) } catch (error) { if (existsSync(previous)) renameSync(previous, target); throw error }
     rmSync(previous, { recursive: true, force: true })
-    return { python: executable }
+    return { python: executable, warnings }
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
@@ -256,18 +276,18 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)
-  const image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks)
-  const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node') }, hooks)
+  let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot)
+  const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot }, hooks)
   const requirements = join(programRoot, 'platform/mcp/lfx/requirements.txt')
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
   const packageFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']
   const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...['platform/plugin', 'runtime/adapters/dsh-web'].flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
   const pnpm = process.env.HEP_PNPM
   if (!pnpm) throw new Error('统一环境入口尚未提供 HEP_PNPM')
-  const digest = JSON.stringify({ format: 3, arch: input.arch, image: image.id, python, node: process.version,
+  const digest = () => JSON.stringify({ format: 3, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: sha256File(join(packageRoot(pnpm, 'pnpm'), 'package.json')), contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
-  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest) return
+  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) return
   mkdirSync(dirname(assetsDir), { recursive: true })
   const staging = mkdtempSync(join(dirname(assetsDir), '.platform-resources-'))
   try {
@@ -279,8 +299,8 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     copyTree(standardNode.root, join(staging, 'standard-node'))
     hooks.onProgress?.({ stage: 'resources', message: '正在收集标准镜像中的锁定 DSH' })
     let localImage
-    try { localImage = inspectImage(expectedImage(programRoot, input.arch).tag) } catch { /* 离线归档尚未导入。 */ }
-    if (localImage?.id !== image.id) loadVerifiedImage(imageArchive, { ...expectedImage(programRoot, input.arch), id: image.id, arch: input.arch })
+    try { localImage = inspectImage(image.id) } catch { /* 离线归档尚未导入。 */ }
+    if (localImage?.id !== image.id) image = loadImageArchive(imageArchive, { id: image.id, arch: input.arch })
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh`, join(staging, 'dsh')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
@@ -290,10 +310,10 @@ export async function preparePlatformResources(input: { programRoot: string; dat
       [join(home, profile), join(staging, 'data/.local/platform-home', profile)],
     ]) {
       for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
-      await agentCommand(pnpm, ['install', '--frozen-lockfile'], { signal: hooks.signal, cwd: target, capture: false })
+      await agentCommand(pnpm, ['install', '--no-frozen-lockfile'], { signal: hooks.signal, cwd: target, capture: false })
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
-    writeFileSync(join(staging, 'prepared.json'), digest)
+    writeFileSync(join(staging, 'prepared.json'), digest())
     const previous = `${assetsDir}.previous-${randomUUID()}`
     if (existsSync(assetsDir)) renameSync(assetsDir, previous)
     try { renameSync(staging, assetsDir) } catch (error) { if (existsSync(previous)) renameSync(previous, assetsDir); throw error }

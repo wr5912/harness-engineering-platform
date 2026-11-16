@@ -14,7 +14,7 @@ OFFICIAL = "http://deb.debian.org/debian"
 
 
 def clean_environment(tmp_path):
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("HEP_", "HARNESS_", "PIP_", "npm_", "NPM_", "COREPACK_"))}
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("HEP_", "HARNESS_", "PIP_", "npm_", "NPM_", "pnpm_", "PNPM_", "COREPACK_"))}
     env.update(PATH="/usr/bin:/bin", HARNESS_PROGRAM_ROOT=str(tmp_path), HEP_NODE=os.environ["HEP_NODE"])
     return env
 
@@ -24,6 +24,8 @@ def clean_environment(tmp_path):
     ({"npm_config_registry": "https://npm.example/", "PIP_INDEX_URL": "https://pip.example/simple"}, "https://npm.example/", "https://pip.example/simple"),
     ({"NPM_CONFIG_REGISTRY": "https://npm-upper.example/", "COREPACK_NPM_REGISTRY": "https://ignored.example/"}, "https://npm-upper.example/", "https://mirrors.aliyun.com/pypi/simple/"),
     ({"COREPACK_NPM_REGISTRY": "https://corepack.example/"}, "https://corepack.example/", "https://mirrors.aliyun.com/pypi/simple/"),
+    ({"pnpm_config_registry": "https://pnpm.example/"}, "https://pnpm.example/", "https://mirrors.aliyun.com/pypi/simple/"),
+    ({"PNPM_CONFIG_REGISTRY": "https://pnpm-upper.example/"}, "https://pnpm-upper.example/", "https://mirrors.aliyun.com/pypi/simple/"),
     ({"HEP_NPM_REGISTRY": "https://chosen.example/", "npm_config_registry": "https://other.example/", "HEP_PIP_INDEX_URL": "https://chosen-pip.example/simple", "PIP_INDEX_URL": "https://other-pip.example/simple"}, "https://chosen.example/", "https://chosen-pip.example/simple"),
 ])
 def test_environment_exports_sources_to_real_child_process(tmp_path, chosen, expected_npm, expected_pip):
@@ -32,7 +34,7 @@ def test_environment_exports_sources_to_real_child_process(tmp_path, chosen, exp
     result = subprocess.run(["bash", "-eu", "-c", '. "$1"; "$HEP_NODE" -e "console.log(JSON.stringify(process.env))"', "sources", str(ENVIRONMENT)], env=env, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     inherited = json.loads(result.stdout)
-    for name in ("HEP_NPM_REGISTRY", "npm_config_registry", "NPM_CONFIG_REGISTRY", "COREPACK_NPM_REGISTRY"):
+    for name in ("HEP_NPM_REGISTRY", "npm_config_registry", "NPM_CONFIG_REGISTRY", "pnpm_config_registry", "PNPM_CONFIG_REGISTRY", "COREPACK_NPM_REGISTRY"):
         assert inherited[name] == expected_npm
     assert inherited["HEP_PIP_INDEX_URL"] == inherited["PIP_INDEX_URL"] == expected_pip
     assert inherited["HEP_APT_MIRROR"] == ALIYUN

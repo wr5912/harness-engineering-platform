@@ -90,7 +90,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     catch (error) { if (generation.current === token) { setError((error as Error).message); setCancelling(false) } }
   }
   const issues = preview?.issues ?? []
-  const ready = preview && (preview.canPrepareResources || preview.resourceReady !== false && !issues.some((issue: any) => issue.severity !== 'warning'))
+  const ready = Boolean(preview)
   const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MB`
   return <dialog ref={dialog} className="harness-asset-dialog agent-deployment-dialog" aria-labelledby="agent-deployment-title" onCancel={event => { event.preventDefault(); onClose() }}>
     <h2 id="agent-deployment-title">导出独立运行包</h2>

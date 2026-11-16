@@ -1,8 +1,9 @@
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { expectedImage, inspectImageArchive, verifyImageInfo } from './image.mts'
+import { expectedImage, findAvailableImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File } from './manifest.mts'
+import { selectedRuntimeImage } from './runtime-image.mts'
 
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
 export function releasePlan(programRoot: string, dataRoot: string, environment: string) {
@@ -10,7 +11,9 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   const configPath = join(dataRoot, 'config/deployment.yaml')
   const config = yaml.load(readFileSync(configPath, 'utf8'))
   const selected = config?.environments?.[environment]
-  if (config?.schemaVersion !== 1 || !selected) throw Error(`部署环境不存在或版本无效：${environment}`)
+  if (!selected) throw Error(`部署环境不存在：${environment}`)
+  const warnings: string[] = []
+  if (config?.schemaVersion !== 1) warnings.push(`部署配置版本为 ${config?.schemaVersion ?? '未声明'}；继续读取环境 ${environment}`)
   if (!['amd64', 'arm64'].includes(selected.arch)) throw Error('部署架构须为 amd64 或 arm64')
   const roots: Record<string, string> = { program: programRoot, data: dataRoot, home: join(programRoot, '../platform-manager-dsh-home') }
   const locate = (ref: string): string => {
@@ -18,23 +21,35 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     if (!match) throw Error(`配置引用须使用 program:、data: 或 home:：${ref}`)
     return resolve(roots[match[1]], match[2])
   }
-  const references = Object.entries(selected.references ?? {}).map(([name, ref]) => ({ name, ref, sha256: sha256File(locate(ref as string)) }))
+  const references = Object.entries(selected.references ?? {}).map(([name, ref]) => {
+    try { return { name, ref, sha256: sha256File(locate(ref as string)) } }
+    catch (error) { warnings.push(`引用摘要无法读取 ${name}：${error instanceof Error ? error.message : error}`); return { name, ref } }
+  })
   const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive), ...(selected.platform.python ? { python: selected.platform.python as string } : {}) }
   const agent = { resourcesDir: locate(selected.agent.resourcesDir), mode: selected.agent.mode ?? 'online' }
   if (!['online', 'offline'].includes(agent.mode)) throw Error('独立包模式须为 online 或 offline')
-  const expected = expectedImage(programRoot, selected.arch)
-  // 计划可在资源准备前读取；镜像身份由准备和打包入口核对。
-  let id: string | undefined
+  let expected: { tag?: string; fingerprint?: string } = {}
+  try { expected = expectedImage(programRoot, selected.arch) }
+  catch (error) { warnings.push(`镜像来源信息无法读取：${error instanceof Error ? error.message : error}`) }
+  let image: ImageInfo | undefined
   if (existsSync(platform.imageArchive)) {
     try {
-      const image = inspectImageArchive(platform.imageArchive, expected.tag)
-      if (!verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }).length) id = image.id
-    } catch { /* 旧资源由一键准备替换，不能阻断打包入口。 */ }
+      image = inspectImageArchive(platform.imageArchive, expected.tag)
+    } catch (error) { warnings.push(`镜像归档信息无法读取：${error instanceof Error ? error.message : error}`) }
   }
+  if (!image) {
+    const configured = selectedRuntimeImage(dataRoot, environment)
+    image = configured ? findAvailableImage({ ...configured, arch: selected.arch }) : undefined
+  }
+  if (image) warnings.push(...verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }))
+  let runtimeSha256: string | undefined
+  try { runtimeSha256 = sha256File(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')) }
+  catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }
   return {
-    environment, arch: selected.arch, platform, agent,
-    image: { ...expected, ...(id ? { id } : {}), arch: selected.arch },
-    runtime: { ref: 'program:runtime/adapters/dsh-container/source.lock.json', sha256: sha256File(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')) },
+    environment, arch: selected.arch, platform, agent, warnings,
+    image: image ? { id: image.id, tag: image.repoTags?.find(tag => !tag.startsWith('hep-runtime-')), fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: image.arch ?? selected.arch }
+      : { ...expected, arch: selected.arch },
+    runtime: { ref: 'program:runtime/adapters/dsh-container/source.lock.json', sha256: runtimeSha256 },
     config: { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references },
   }
 }

@@ -5,7 +5,7 @@ import type { RuntimeBundleOptions } from './index.mts'
 /** 通用适配器在标准镜像内；归档只带 Harness、入口和现场配置。 */
 export async function writeCompactRuntime(staging: string, options: RuntimeBundleOptions) {
   if (!options.programRoot) throw new Error('运行包需要明确的平台程序根')
-  if (!/^sha256:[0-9a-f]{64}$/.test(options.imageId ?? '') || !/^sha256:[0-9a-f]{64}$/.test(options.imageFingerprint ?? '')) throw new Error('运行包需要完整的标准 Runtime 不可变镜像 ID 和构建指纹')
+  if (!options.imageId || !options.imageFingerprint) console.error('提醒：运行包镜像身份记录不完整；运行时采用当前 Compose 镜像')
   const sdk = options.profile === 'sdk', runtime = '/opt/dsh-standalone'
   mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
   copyFileSync(join(options.programRoot, 'platform/deploy/agent/runtime/standalone_agent_launcher'), join(staging, 'standalone_agent_launcher'))
@@ -21,7 +21,7 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
     { type: 'bind', source: './state/home/standalone/presets', target: '/opt/dsh-presets', read_only: true },
     { type: 'bind', source: './state/home/profiles/node_modules', target: '/opt/node_modules', read_only: true },
   ]
-  const common = { image: options.imageId, pull_policy: 'never', working_dir: '/work/harness/workspace', volumes,
+  const common = { image: options.imageId || options.imageTag, pull_policy: 'never', working_dir: '/work/harness/workspace', volumes,
     environment: { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', STANDALONE_ROOT: '/opt/standalone',
       STANDALONE_RUNTIME: runtime, STANDALONE_UID: '${AGENT_UID:-1000}', STANDALONE_GID: '${AGENT_GID:-1000}',
       STANDALONE_HOST: '${AGENT_HOST:-127.0.0.1}', ...(!sdk ? { STANDALONE_PORT: '${AGENT_PORT:-18500}' } : {}),

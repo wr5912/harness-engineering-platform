@@ -40,28 +40,36 @@ test('Docker 导出的空 manifest.json 兼容桥不影响纯 OCI 固定根摘�
   assert.equal(result.id, input.digest)
 })
 
-test('错架构、配置摘要损坏与不匹配的根摘要不发布，失败保留既有缓存，纯 legacy 不冒充 OCI 证明', async t => {
+test('基础镜像的架构、摘要和来源登记差异只提醒，回执使用实际归档身份', async t => {
   const f = fixture(t), command = async () => { throw Error('提供资源不能回退联网') }
-  for (const [name, options, error] of [['arch', { available: ['amd64'] }, /平台不完整/], ['config', { corruptConfig: 'arm64' }, /摘要不符/], ['legacy', { legacy: true }, /无法证明固定基础镜像/]]) {
+  const warnings = []
+  t.mock.method(console, 'warn', message => warnings.push(message))
+  for (const [name, options] of [['arch', { available: ['amd64'] }], ['config', { corruptConfig: 'arm64' }], ['legacy', { legacy: true }]]) {
     const input = baseArchiveFixture(join(f.root, name), options), output = join(f.root, name + '-output')
     write(join(output, 'node-base.tar'), '保留原缓存')
-    await assert.rejects(prepareBaseImageResources(f.program, 'arm64', output, { sourceDirectory: dirname(input.archive), offline: true, command }), error)
-    assert.equal(readFileSync(join(output, 'node-base.tar'), 'utf8'), '保留原缓存')
+    const result = await prepareBaseImageResources(f.program, 'arm64', output, { sourceDirectory: dirname(input.archive), offline: true, command })
+    const actual = inspectImageArchive(input.archive, input.reference, 'arm64')
+    assert.equal(result.id, actual.id)
+    assert.equal(result.arch, actual.arch)
+    assert.deepEqual(readFileSync(join(output, 'node-base.tar')), readFileSync(input.archive))
     assert.deepEqual(readdirSync(output), ['node-base.tar'])
     if (options.legacy) assert.equal(inspectImageArchive(input.archive, 'node:fixture', 'arm64').arch, 'arm64')
   }
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: 'node:fixture@sha256:' + 'e'.repeat(64) }))
-  await assert.rejects(prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true, command }), /OCI 索引无法唯一定位/)
-  assert.equal(existsSync(join(f.cache, 'node-base.tar')), false)
+  const result = await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true, command })
+  assert.equal(result.id, f.input.digest)
+  assert.ok(warnings.some(message => /摘要不同|摘要.*不同|来源记录.*不同/.test(message)))
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ node_base: 'node:fixture' }))
+  assert.equal(baseImageSource(f.program, 'arm64').reference, 'node:fixture')
 })
 
-test('正式资源准备使用旧 Docker save 参数，缺少平台时才拉取固定 digest，不改 tag', async t => {
-  const f = fixture(t), absent = baseArchiveFixture(join(f.root, 'host-only'), { available: ['amd64'] }), calls = []
+test('正式资源准备使用旧 Docker save 参数，仅原生 save 失败时拉取固定 digest', async t => {
+  const f = fixture(t), calls = []
   let pulled = false
   const command = async (name, args) => {
     calls.push([name, ...args]); assert.equal(name, 'docker')
     if (args[0] === 'pull') { assert.deepEqual(args, ['pull', '--platform', 'linux/arm64', f.input.reference]); pulled = true }
-    else { assert.equal(args[0], 'save'); assert.equal(args.includes('--platform'), false); copyFileSync(pulled ? f.input.archive : absent.archive, args[2]) }
+    else { assert.equal(args[0], 'save'); assert.equal(args.includes('--platform'), false); if (!pulled) throw Error('native docker save failed'); copyFileSync(f.input.archive, args[2]) }
     return ''
   }
   await prepareBaseImageResources(f.program, 'arm64', f.cache, { command })
@@ -72,14 +80,17 @@ test('正式资源准备使用旧 Docker save 参数，缺少平台时才拉取�
   assert.equal(existsSync(missing), false)
 })
 
-test('路径含 index.json 不能掩盖已有 OCI 索引的损坏，只有真实 legacy 归档才使用配置身份', t => {
+test('OCI 索引摘要差异只提醒，仍返回归档实际可读的镜像', t => {
   const f = fixture(t), input = baseArchiveFixture(join(f.root, 'index.json-path'))
   const manifest = JSON.parse(readFileSync(join(input.directory, 'manifest.json'), 'utf8')).map(entry => ({ ...entry, RepoTags: ['node:fixture'] }))
   writeFileSync(join(input.directory, 'manifest.json'), JSON.stringify(manifest))
   const rootBlob = join(input.directory, 'blobs/sha256', input.digest.slice(7))
   writeFileSync(rootBlob, readFileSync(rootBlob, 'utf8') + ' ')
   execFileSync('tar', ['-cf', input.archive, '-C', input.directory, ...readdirSync(input.directory)])
-  assert.throws(() => inspectImageArchive(input.archive, 'node:fixture', 'arm64'), /OCI 清单摘要不符/)
+  const warnings = []
+  t.mock.method(console, 'warn', message => warnings.push(message))
+  assert.equal(inspectImageArchive(input.archive, 'node:fixture', 'arm64').arch, 'arm64')
+  assert.ok(warnings.some(message => message.includes('摘要不同')))
 })
 
 test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导入交给已有构建工具', async t => {

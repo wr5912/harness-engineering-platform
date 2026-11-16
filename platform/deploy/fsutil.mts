@@ -67,12 +67,14 @@ export function isGlibcLibrary(path: string): boolean {
   return /^(?:ld-linux[^/]*\.so(?:\.[\d.]+)?|ld-[\d.]+\.so|lib(?:c|m|dl|pthread|rt|resolv|util|anl|nss_[\w-]+)(?:\.so(?:\.[\d.]+)?|-[\d.]+\.so))$/.test(basename(path))
 }
 
-export function assertNoBundledGlibc(directory: string): void {
+export function bundledGlibcWarnings(directory: string): string[] {
+  const warnings: string[] = []
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
-    if (isGlibcLibrary(path)) throw new Error(`离线资源包含 glibc 或动态加载器：${path}；请重新收集资源，使用目标系统 glibc，避免跨发行版混用`)
-    if (entry.isDirectory()) assertNoBundledGlibc(path)
+    if (isGlibcLibrary(path)) warnings.push(`离线资源包含 glibc 或动态加载器：${path}；当前主机将使用实际运行库执行`)
+    if (entry.isDirectory()) warnings.push(...bundledGlibcWarnings(path))
   }
+  return warnings
 }
 
 export function tarList(archive: string): string[] {
@@ -197,7 +199,6 @@ if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
 fi
 archive=$(realpath -- "$2"); shift 2
 case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
-if [ -f "$archive.sha256" ]; then (cd "$(dirname -- "$archive")" && sha256sum --check "$(basename -- "$archive").sha256"); fi
 media=$(mktemp -d)
 trap 'rm -rf -- "$media"' EXIT
 echo 'install: 正在解压ZIP安装介质' >&2

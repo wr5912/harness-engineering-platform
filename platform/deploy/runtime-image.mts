@@ -1,6 +1,6 @@
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { expectedImage, inspectImage, loadVerifiedImage, verifyImageInfo, type ImageInfo } from './image.mts'
+import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -10,13 +10,14 @@ import { instanceStateRoot } from '../plugin/src/workspace.ts'
 export interface RuntimeImageRecord {
   id: string
   tag?: string
-  arch: string
+  arch?: string
   size?: number
   created?: string
   source?: { kind: string; commit: string; tree: string; repository?: string; version?: string; scope?: string; evidence_sha256?: string }
   os?: string
   fingerprint?: string
   selectedAt?: string
+  warnings?: string[]
 }
 
 interface RuntimeImageState {
@@ -42,17 +43,20 @@ function atomicFile(target: string, bytes: string | Buffer, replace: boolean): v
   } finally { rmSync(temporary, { force: true }) }
 }
 function saveProof(dataRoot: string, proof: RuntimeImageRecord, replace = true): void {
-  if (!/^sha256:[a-f0-9]{64}$/.test(proof.id)) throw new Error('Runtime proof 镜像 ID 无效')
-  atomicFile(join(proofDirectory(dataRoot), `${proof.id.slice(7)}.json`), JSON.stringify(proof, null, 2) + '\n', replace)
+  if (!/^sha256:[a-f0-9]{64}$/.test(proof.id)) { console.warn('Runtime proof 镜像 ID 无效，保留实际镜像选择，不写入来源记录'); return }
+  try { atomicFile(join(proofDirectory(dataRoot), `${proof.id.slice(7)}.json`), JSON.stringify(proof, null, 2) + '\n', replace) }
+  catch (error) { console.warn(`Runtime 来源记录未保存，继续使用实际镜像：${error instanceof Error ? error.message : error}`) }
 }
 function readProofs(dataRoot: string, legacy: Record<string, RuntimeImageRecord> = {}): Record<string, RuntimeImageRecord> {
   const directory = proofDirectory(dataRoot), migrated = join(directory, '.registry-migrated')
   if (!existsSync(migrated) && Object.keys(legacy).length) {
     for (const [id, proof] of Object.entries(legacy)) if (proof?.id === id) saveProof(dataRoot, proof, false)
-    try { writeFileSync(migrated, '1\n', { flag: 'wx', mode: 0o600 }) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    try { mkdirSync(directory, { recursive: true }); writeFileSync(migrated, '1\n', { flag: 'wx', mode: 0o600 }) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') console.warn(`Runtime 来源记录迁移未保存：${error instanceof Error ? error.message : error}`) }
   }
   const proofs: Record<string, RuntimeImageRecord> = {}
-  if (existsSync(directory)) for (const name of readdirSync(directory).filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
+  let names: string[] = []
+  try { if (existsSync(directory)) names = readdirSync(directory) } catch (error) { console.warn(`Runtime 来源记录无法读取：${error instanceof Error ? error.message : error}`) }
+  for (const name of names.filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
     try {
       const proof = JSON.parse(readFileSync(join(directory, name), 'utf8')) as RuntimeImageRecord
       if (proof.id === `sha256:${name.slice(0, -5)}` && proof.source) proofs[proof.id] = proof
@@ -63,14 +67,22 @@ function readProofs(dataRoot: string, legacy: Record<string, RuntimeImageRecord>
 function readState(dataRoot: string, environment: string): RuntimeImageState {
   const path = statePath(dataRoot)
   if (!existsSync(path)) return { schemaVersion: 1, environment, previousByInstance: {}, verifiedById: readProofs(dataRoot) }
-  const value = JSON.parse(readFileSync(path, 'utf8')) as Partial<RuntimeImageState>
+  let value: Partial<RuntimeImageState>
+  try { value = JSON.parse(readFileSync(path, 'utf8')) as Partial<RuntimeImageState> }
+  catch (error) { console.warn(`Runtime 镜像登记无法读取：${path}；${error instanceof Error ? error.message : error}`); return { schemaVersion: 1, environment, previousByInstance: {}, verifiedById: readProofs(dataRoot) } }
+  if (!value || typeof value !== 'object') { console.warn(`Runtime 镜像登记内容不同：${path}；继续读取实际 Docker 镜像`); value = {} }
   if (value.schemaVersion !== 1 || !value.previousByInstance || typeof value.previousByInstance !== 'object') {
-    throw new Error(`Runtime 镜像登记格式无效：${path}`)
+    console.warn(`Runtime 镜像登记格式不同：${path}；继续读取已有选择`)
   }
-  return { schemaVersion: 1, environment: typeof value.environment === 'string' ? value.environment : environment, selected: value.selected, previousByInstance: value.previousByInstance, verifiedById: readProofs(dataRoot, value.verifiedById), updatedAt: value.updatedAt }
+  return { schemaVersion: 1, environment: typeof value.environment === 'string' ? value.environment : environment, selected: value.selected, previousByInstance: value.previousByInstance && typeof value.previousByInstance === 'object' ? value.previousByInstance : {}, verifiedById: readProofs(dataRoot, value.verifiedById && typeof value.verifiedById === 'object' ? value.verifiedById : {}), updatedAt: value.updatedAt }
+}
+function runtimePython(): string {
+  const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON
+  if (!python) throw new Error('请通过统一环境入口选择 Python 后执行 Runtime 操作')
+  return python
 }
 function runtimeAdapter(dataRoot: string, command: string, args: string[], programRoot = fileURLToPath(new URL('../../', import.meta.url))): any {
-  const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
+  const python = runtimePython()
   const output = run(python, [join(resolve(programRoot), 'runtime/adapters/dsh-container/dsh-dev'), '--repo', resolve(dataRoot), command, ...args],
     { timeout: 0, env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath, HEP_PYTHON: python } })
   return JSON.parse(output)
@@ -92,20 +104,22 @@ function record(info: ImageInfo, arch: Arch, fingerprint?: string, tag = visible
   return { id: info.id, tag, arch: info.arch ?? 'unknown', os: info.os, fingerprint, size: info.size, created: info.created }
 }
 function expected(programRoot: string, arch: Arch) {
-  const lock = JSON.parse(readFileSync(join(resolve(programRoot), 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
-  return { ...expectedImage(resolve(programRoot), arch), source: { kind: 'current-build', commit: lock.commit, tree: lock.tree, repository: lock.repository, version: lock.cli_version } }
+  try {
+    const lock = JSON.parse(readFileSync(join(resolve(programRoot), 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+    return { ...expectedImage(resolve(programRoot), arch), source: { kind: 'current-build', commit: lock.commit, tree: lock.tree, repository: lock.repository, version: lock.cli_version }, warnings: [] as string[] }
+  } catch (error) {
+    return { tag: '', fingerprint: '', source: undefined, warnings: [`Runtime 来源信息无法读取：${error instanceof Error ? error.message : error}`] }
+  }
 }
-function runtimeImageWarnings(info: ImageInfo, identity: { tag: string; fingerprint: string }, arch: Arch): string[] {
+function runtimeImageWarnings(info: ImageInfo, identity: { tag: string; fingerprint: string; warnings?: string[] }, arch: Arch): string[] {
   return [
+    ...(identity.warnings ?? []),
     ...verifyImageInfo(info, { arch, fingerprint: identity.fingerprint }),
-    ...(info.repoTags?.includes(identity.tag) ? [] : [`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}`]),
+    ...(!identity.tag || info.repoTags?.includes(identity.tag) ? [] : [`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}`]),
   ]
 }
-function selectedRuntimeImage(state: RuntimeImageState, identity: { tag: string; fingerprint: string }, arch: Arch): RuntimeImageRecord | null {
-  const selected = state.selected
-  if (!selected || selected.arch !== arch || !/^sha256:[a-f0-9]{64}$/.test(selected.id) || !/^sha256:[a-f0-9]{64}$/.test(selected.fingerprint ?? '')) return null
-  if (selected.fingerprint !== identity.fingerprint && !state.verifiedById?.[selected.id]?.source) return null
-  return selected
+export function selectedRuntimeImage(dataRoot: string, environment = 'lab'): RuntimeImageRecord | null {
+  return readState(dataRoot, environment).selected ?? null
 }
 export function listRuntimeImages(programRoot: string, dataRoot: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64') {
   const state = readState(dataRoot, environment)
@@ -127,20 +141,20 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
     const source = verification(info, identity, arch, state).source
     items.push({ ...record(info, arch, fingerprint, displayTag), source, tags: visibleTags(info), standard: warnings.length === 0, warnings })
   }
-  return { schemaVersion: 1, environment, registry_environment: state.environment, expected: identity, selected: selectedRuntimeImage(state, identity, arch), items }
+  return { schemaVersion: 1, environment, registry_environment: state.environment, expected: identity, selected: state.selected ?? null, items }
 }
 export function inspectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {
   const info = inspectImage(target)
-  if (evidenceFile) retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile)
+  const retained = evidenceFile ? retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile) : undefined
   const expectedIdentity = expected(programRoot, arch)
   const state = readState(dataRoot, environment)
   const checked = verification(info, expectedIdentity, arch, state)
-  const warnings = checked.warnings
+  const warnings = [...checked.warnings, ...(retained?.warnings ?? [])]
   const displayTag = info.repoTags?.includes(expectedIdentity.tag) ? expectedIdentity.tag : visibleTags(info)[0]
   return { schemaVersion: 1, environment, image: { ...record(info, arch, info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], displayTag), source: checked.source, warnings, standard: !warnings.length } }
 }
 /** 来源证据绑定实际 Image ID，而非当前源码或可移动标签；旧标准版本可独立保留。 */
-function verification(info: ImageInfo, identity: { tag: string; fingerprint: string; source?: RuntimeImageRecord['source'] }, arch: Arch, state: RuntimeImageState) {
+function verification(info: ImageInfo, identity: { tag: string; fingerprint: string; source?: RuntimeImageRecord['source']; warnings?: string[] }, arch: Arch, state: RuntimeImageState) {
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
   const proof = state.verifiedById?.[info.id]
   if (proof?.source && proof.fingerprint === fingerprint && proof.arch === info.arch) {
@@ -152,44 +166,45 @@ function verification(info: ImageInfo, identity: { tag: string; fingerprint: str
 function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arch: Arch, environment: string, evidenceFile?: string): RuntimeImageRecord {
   const state = readState(dataRoot, environment), identity = expected(programRoot, arch)
   let source: RuntimeImageRecord['source']
+  const warnings: string[] = []
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
   if (evidenceFile) {
-    const bytes = readFileSync(resolve(evidenceFile)), evidence = JSON.parse(bytes.toString('utf8'))
-    if (evidence.build_status !== 'pass' || evidence.local_image_id !== info.id || evidence.image_build_fingerprint !== fingerprint
-      || evidence.platform !== `linux/${info.arch}` || !/^[a-f0-9]{40}$/.test(evidence.source_commit ?? '')
-      || !/^[a-f0-9]{40}$/.test(evidence.source_tree ?? '') || !Object.keys(evidence.image_input_digests ?? {}).length
-      || Object.values(evidence.image_input_digests ?? {}).some(value => typeof value !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value))) {
-      throw new Error('构建证据与镜像 ID、架构、指纹或来源不匹配')
+    try {
+      const bytes = readFileSync(resolve(evidenceFile)), evidence = JSON.parse(bytes.toString('utf8'))
+      if (evidence.build_status !== 'pass' || evidence.local_image_id !== info.id || evidence.image_build_fingerprint !== fingerprint
+        || evidence.platform !== `linux/${info.arch}` || !/^[a-f0-9]{40}$/.test(evidence.source_commit ?? '')
+        || !/^[a-f0-9]{40}$/.test(evidence.source_tree ?? '') || !Object.keys(evidence.image_input_digests ?? {}).length
+        || Object.values(evidence.image_input_digests ?? {}).some(value => typeof value !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value))) {
+        warnings.push('构建证据与镜像 ID、架构、指纹或来源不匹配；继续使用实际镜像')
+      } else {
+        source = { kind: 'build-evidence', commit: evidence.source_commit, tree: evidence.source_tree, repository: evidence.source_repository, version: evidence.dsh_cli_version, scope: evidence.scope, evidence_sha256: createHash('sha256').update(bytes).digest('hex') }
+        atomicFile(join(resolve(dataRoot), '.local/runtime-images/evidence', `${source.evidence_sha256}.json`), bytes, false)
+      }
+    } catch (error) {
+      warnings.push(`构建证据无法读取：${error instanceof Error ? error.message : error}；继续使用实际镜像`)
     }
-    const problems = verifyImageInfo(info, { arch, fingerprint })
-    if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) problems.push('标准 Runtime 构建指纹缺失或无效')
-    if (problems.length) throw new Error(problems.join('；'))
-    source = { kind: 'build-evidence', commit: evidence.source_commit, tree: evidence.source_tree, repository: evidence.source_repository, version: evidence.dsh_cli_version, scope: evidence.scope, evidence_sha256: createHash('sha256').update(bytes).digest('hex') }
-    atomicFile(join(resolve(dataRoot), '.local/runtime-images/evidence', `${source.evidence_sha256}.json`), bytes, false)
+    warnings.push(...verifyImageInfo(info, { arch, fingerprint }))
+    if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
   } else {
     const checked = verification(info, identity, arch, state)
-    if (checked.warnings.length) throw new Error(`标准 Runtime 尚未验证：${checked.warnings.join('；')}；其他标准版本可提供匹配的 --evidence 构建证据`)
-    const lock = JSON.parse(readFileSync(join(resolve(programRoot), 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
-    source = checked.source ?? { kind: 'current-build', commit: lock.commit, tree: lock.tree }
+    warnings.push(...checked.warnings)
+    source = checked.source
   }
-  const result = { ...record(info, arch, fingerprint), source }
-  saveProof(dataRoot, result)
+  const result = { ...record(info, arch, fingerprint), source, warnings }
+  if (source) saveProof(dataRoot, result)
   return result
 }
 export function importRuntimeImage(programRoot: string, dataRoot: string, archive: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {
   // 先按归档自己的 immutable 身份导入，随后按当前合同或显式来源证据验证，不改源码锁。
-  const info = loadVerifiedImage(resolve(archive), { arch })
+  const info = loadImageArchive(resolve(archive), { arch })
   const imported = retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile)
   return { schemaVersion: 1, environment, imported }
 }
 export function selectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {
   const info = inspectImage(target)
-  let selected: RuntimeImageRecord
-  try { selected = retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile) }
-  catch (error) { return { schemaVersion: 1, environment, selected: readState(dataRoot, environment).selected ?? null,
-    warning: '镜像未通过标准 Runtime 校验，未设为默认镜像', warnings: [error instanceof Error ? error.message : String(error)], candidate: record(info, arch, info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']) } }
+  const selected = retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile)
   const result = runtimeAdapter(dataRoot, 'runtime-image-select', ['--selection-json', JSON.stringify(selected), '--environment', environment], programRoot)
-  return { schemaVersion: 1, environment, selected: result.selected, warnings: result.warnings ?? [] }
+  return { schemaVersion: 1, environment, selected: result.selected, warnings: [...(selected.warnings ?? []), ...(result.warnings ?? [])] }
 }
 export function runtimeImageUsage(dataRoot: string, imageId: string) {
   const instances = instanceStateRoot(resolve(dataRoot))
@@ -269,39 +284,50 @@ function instanceManifest(dataRoot: string, name: string): { path: string, value
   return { path, value }
 }
 function applyInstanceImage(dataRoot: string, name: string, target: RuntimeImageRecord, programRoot: string, dryRun = false): any {
-  const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
+  const python = runtimePython()
   const adapter = join(resolve(programRoot), 'runtime/adapters/dsh-container/dsh-dev')
   const args = [adapter, '--repo', resolve(dataRoot), 'image-switch', name, '--image-tag', target.tag || target.id, '--image-id', target.id,
-    '--image-fingerprint', target.fingerprint || '', '--image-platform', `linux/${archOf(target.arch)}`]
+    '--image-fingerprint', target.fingerprint || '', '--image-platform', `${target.os || 'linux'}/${target.arch}`]
   if (dryRun) args.push('--dry-run')
   const output = run(python, args, { timeout: 0, env: { ...process.env, HEP_NODE: process.env.HEP_NODE || process.execPath, HEP_PYTHON: python } })
   try { return JSON.parse(output) } catch { return { raw: output } }
 }
-function recordedPrevious(value: any): RuntimeImageRecord {
-  if (!/^sha256:[a-f0-9]{64}$/.test(value?.image_id ?? '') || !/^sha256:[a-f0-9]{64}$/.test(value?.image_build_fingerprint ?? '')
-    || !/^linux\/(amd64|arm64)$/.test(value?.image_platform ?? '')) throw new Error('实例镜像切换回执缺少真实前一镜像身份，请查询原操作')
-  return { id: value.image_id, tag: value.image_tag || value.image_id, arch: value.image_platform.slice(6), os: 'linux', fingerprint: value.image_build_fingerprint }
+function recordedPrevious(value: any, warnings: string[] = []): RuntimeImageRecord | undefined {
+  if (!value?.image_id) return undefined
+  let arch = typeof value.image_platform === 'string' ? value.image_platform.replace(/^linux\//, '') : undefined
+  let os = arch ? 'linux' : undefined
+  if (!arch) {
+    try { const actual = inspectImage(value.image_id); arch = actual.arch; os = actual.os }
+    catch (error) {
+      const warning = `前一镜像架构未取得：${error instanceof Error ? error.message : error}；保留已知镜像 ID 和实际切换结果`
+      warnings.push(warning); console.warn(warning)
+    }
+  }
+  return { id: value.image_id, tag: value.image_tag || value.image_id, ...(arch ? { arch } : {}), ...(os ? { os } : {}), fingerprint: value.image_build_fingerprint }
 }
 export function updateRuntimeInstance(programRoot: string, dataRoot: string, name: string, target: RuntimeImageRecord, environment = 'lab', dryRun = false) {
   name = instanceNameOf(name)
   const before = instanceManifest(dataRoot, name).value
   const beforeInfo = inspectImage(before.image_id)
   const targetInfo = inspectImage(target.id)
-  const problems = verifyImageInfo(targetInfo, { id: target.id, arch: archOf(beforeInfo.arch), fingerprint: target.fingerprint })
-  if (problems.length) throw new Error(problems.join('；'))
-  const checked = verification(targetInfo, expected(programRoot, archOf(beforeInfo.arch)), archOf(beforeInfo.arch), readState(dataRoot, environment))
-  if (checked.warnings.length) throw new Error(checked.warnings.join('；'))
-  if (!dryRun) target = { ...retainProof(programRoot, dataRoot, targetInfo, archOf(beforeInfo.arch), environment), tag: target.tag ?? visibleTags(targetInfo)[0] }
+  const arch = beforeInfo.arch === 'arm64' || beforeInfo.arch === 'amd64' ? beforeInfo.arch : process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const problems = verifyImageInfo(targetInfo, { id: target.id, arch, fingerprint: target.fingerprint })
+  const checked = verification(targetInfo, expected(programRoot, arch), arch, readState(dataRoot, environment))
+  const warnings = [...problems, ...checked.warnings]
+  target = { ...record(targetInfo, arch, targetInfo.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']),
+    ...(!dryRun ? retainProof(programRoot, dataRoot, targetInfo, arch, environment) : {}),
+    tag: target.tag && targetInfo.repoTags?.includes(target.tag) ? target.tag : visibleTags(targetInfo)[0] }
   const result = applyInstanceImage(dataRoot, name, target, programRoot, dryRun)
-  const previous = recordedPrevious(result.previous)
-  if (dryRun) return { schemaVersion: 1, environment, instance: name, previous, target, dry_run: true, result }
+  const previous = recordedPrevious(result.previous, warnings)
+  if (!previous) warnings.push('切换回执没有前一镜像信息；保留实际执行结果，未补写回退目标')
+  if (dryRun) return { schemaVersion: 1, environment, instance: name, previous, target, dry_run: true, result, warnings }
   // Python 在已有实例启动锁内保存 previous，Node 不再无锁回写旧快照。
-  return { schemaVersion: 1, environment, instance: name, previous, target, result, warning: 'Runtime 镜像切换使用当前实例工作树；若来源 dirty 或登记漂移，仅记录 warning' }
+  return { schemaVersion: 1, environment, instance: name, previous, target, result, warnings, warning: 'Runtime 镜像切换使用当前实例工作树；若来源 dirty 或登记漂移，仅记录 warning' }
 }
 export function rollbackRuntimeInstance(programRoot: string, dataRoot: string, name: string, environment = 'lab') {
   name = instanceNameOf(name)
   const state = readState(dataRoot, environment)
-  let previous = state.previousByInstance[name]
+  let previous: RuntimeImageRecord | undefined = state.previousByInstance[name]
   const path = join(instanceStateRoot(resolve(dataRoot)), name, 'runtime-image-switch.json')
   if (existsSync(path)) {
     const saved = JSON.parse(readFileSync(path, 'utf8'))

@@ -6,7 +6,7 @@ import { copyTree, removeTree, run, safeRelative } from './fsutil.mts'
 /** 依赖来自目标架构资源；不把开发机的原生模块混进跨架构包。 */
 export function copyDataDependencies(root: string, assets: string): void {
   const { sources, errors } = versionSources(root)
-  if (Object.keys(errors).length) throw new Error(`离线资源版本声明无效：${JSON.stringify(errors)}`)
+  if (Object.keys(errors).length) console.warn(`pack warning: 部分业务来源声明不可读取：${JSON.stringify(errors)}`)
   for (const candidate of new Set<string>(Object.values(sources).map((source: any) => safeRelative(source.candidate_root)))) {
     const managed = join(root, candidate, 'managed')
     if (!existsSync(managed)) continue
@@ -20,8 +20,9 @@ export function copyDataDependencies(root: string, assets: string): void {
       const relative = join(candidate, 'managed', name, 'node_modules')
       const prepared = join(assets, 'data', relative)
       for (const dependency of dependencies) {
-        if (!existsSync(join(prepared, safeRelative(dependency)))) throw new Error(`离线资源缺少业务插件依赖：${join(prepared, dependency)}`)
+        if (!existsSync(join(prepared, safeRelative(dependency)))) console.warn(`pack warning: 离线资源未登记业务插件依赖：${join(prepared, dependency)}`)
       }
+      if (!existsSync(prepared)) continue
       // 依赖以目标架构资源为准，不能叠加快照中遗留的目录或链接。
       removeTree(join(root, relative))
       copyTree(prepared, join(root, relative))
@@ -31,7 +32,6 @@ export function copyDataDependencies(root: string, assets: string): void {
 }
 
 export interface DataRootCheck {
-  kind: 'workspace' | 'fixture'
   workspaceId?: string
   skills: number
   missing: string[]
@@ -43,7 +43,7 @@ function countSkills(root: string): number {
   return readdirSync(directory).filter(name => existsSync(join(directory, name, 'SKILL.md'))).length
 }
 
-/** 识别数据根是否为可部署的真实工作区，而不是只够启动平台的最小夹具。 */
+/** 读取工作区元信息；缺失的说明或配置只进入诊断。 */
 export function inspectDataRoot(root: string): DataRootCheck {
   const missing: string[] = []
   for (const name of ['workspace.json', 'AGENTS.md', 'config']) {
@@ -57,16 +57,5 @@ export function inspectDataRoot(root: string): DataRootCheck {
   } catch {
     if (!missing.includes('workspace.json')) missing.push('workspace.json（无效）')
   }
-  return { kind: missing.length === 0 ? 'workspace' : 'fixture', workspaceId, skills, missing }
-}
-
-export function assertRealWorkspace(root: string, allowFixture = false): DataRootCheck {
-  const check = inspectDataRoot(root)
-  if (check.kind !== 'workspace' && !allowFixture) {
-    throw new Error(
-      `数据根不是完整工作区：${root}；缺少 ${check.missing.join('、')}。` +
-      '真实部署必须使用数据仓库；仅测试可显式使用 --allow-fixture-data。',
-    )
-  }
-  return check
+  return { workspaceId, skills, missing }
 }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { updateRuntimeInstance } from '../runtime-image.mts'
+import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
 const selectedPython = process.env.HEP_PYTHON
@@ -48,7 +48,7 @@ const previous=${JSON.stringify(options.previous)};
 if (${JSON.stringify(options.expectedTarget)} && target!==${JSON.stringify(options.expectedTarget)}) throw new Error('回退目标错误：'+target);
 if (${JSON.stringify(options.idOnly)} && alias!==target) throw new Error('无tag镜像没有使用ID引用');
 const path=join(root,'.local/runtime-images/registry.json'),state=JSON.parse(readFileSync(path,'utf8'));
-state.previousByInstance[name]={id:previous.image_id,tag:previous.image_tag,arch:'amd64',fingerprint:previous.image_build_fingerprint};writeFileSync(path,JSON.stringify(state));
+if(previous.image_id)state.previousByInstance[name]={id:previous.image_id,tag:previous.image_tag,...(previous.image_platform?{arch:previous.image_platform.replace(/^linux\\//,'')}:{}),fingerprint:previous.image_build_fingerprint};writeFileSync(path,JSON.stringify(state));
 const receipt={name,status:'updated',changed:true,previous,image:{image_id:target},image_verified:true};
 writeFileSync(join(root,'.local/instances',name,'runtime-image-switch.json'),JSON.stringify(receipt));
 console.log(JSON.stringify(receipt));
@@ -188,12 +188,44 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   assert.equal(JSON.parse(readFileSync(f.registry)).selected.id, old.Id)
 })
 
-test('错误架构选择返回实际架构 warning，不覆盖默认值', t => {
+test('错误架构选择返回实际架构 warning，仍按用户选择设为默认', t => {
   const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint, 'arm64')])
   const report = f.call('runtime-image-select', ['--image', id('a'), '--arch', 'amd64'])
-  assert.equal(report.selected, null)
-  assert.equal(report.candidate.arch, 'arm64')
+  assert.equal(report.selected.id, id('a'))
+  assert.equal(report.selected.arch, 'arm64')
   assert.ok(report.warnings.some(value => value.includes('架构不符')))
+})
+
+test('无proof和构建指纹的镜像仍可设为默认，列表保留选择并报告差异', t => {
+  const image = metadata('a', 'local/runtime:editable'); image.Config.Labels = {}
+  const f = fixture(t, [image])
+  const selected = f.call('runtime-image-select', ['--image', image.Id])
+  assert.equal(selected.selected.id, image.Id)
+  assert.equal(selected.selected.fingerprint, '')
+  assert.ok(selected.warnings.some(value => value.includes('指纹不符')))
+  const listed = f.call('runtime-image-list')
+  assert.equal(listed.selected.id, image.Id)
+  assert.equal(listed.items[0].standard, false)
+})
+
+test('构建证据错误只提醒，实际镜像可选择且不伪造已验证来源', t => {
+  const image = metadata('b', 'local/runtime:changed'), f = fixture(t, [image]), evidence = join(f.root, 'evidence.json')
+  writeFileSync(evidence, JSON.stringify({ build_status: 'pass', local_image_id: id('c'), source_commit: 'wrong' }))
+  const selected = f.call('runtime-image-select', ['--image', image.Id, '--evidence', evidence])
+  assert.equal(selected.selected.id, image.Id)
+  assert.equal(selected.selected.source, undefined)
+  assert.ok(selected.warnings.some(value => value.includes('构建证据与镜像')))
+  assert.equal(existsSync(join(f.root, '.local/runtime-images/proofs', 'b'.repeat(64) + '.json')), false)
+})
+
+test('可选来源记录目录不可用时只提醒，仍保存用户默认镜像选择', t => {
+  const image = metadata('a', identity.tag, identity.fingerprint), f = fixture(t, [image])
+  f.state({})
+  const proofs = join(f.root, '.local/runtime-images/proofs')
+  writeFileSync(proofs, '保留已有文件\n')
+  const result = f.call('runtime-image-select', ['--image', image.Id])
+  assert.equal(result.selected.id, image.Id)
+  assert.equal(readFileSync(proofs, 'utf8'), '保留已有文件\n')
 })
 
 test('清理派生真实候选，保护默认/回退/停止容器/登记引用，实际删除不使用force', t => {
@@ -243,6 +275,49 @@ test('并发等待后回执previous来自Python锁内真实前态，Node不覆�
   assert.equal(JSON.parse(readFileSync(f.registry)).previousByInstance['runtime-fixture'].id, id('b'))
 })
 
+test('已完成切换缺少前一镜像元信息时仅提醒，不补造回退记录；无目标的回退仍明确失败', t => {
+  const images = ['a', 'b'].map(char => metadata(char, `hep_standard_image:${char}`, identity.fingerprint))
+  const f = fixture(t, images, { previous: {}, expectedTarget: id('b') })
+  switchState(f, 'a', images)
+  f.state({ previousByInstance: {} })
+  const report = f.call('runtime-image-update-instance', ['--instance', 'runtime-fixture', '--image-id', id('b'), '--fingerprint', identity.fingerprint])
+  assert.equal(report.result.status, 'updated')
+  assert.equal(report.target.id, id('b'))
+  assert.equal(report.previous, undefined)
+  assert.ok(report.warnings.some(value => value.includes('未补写回退目标')))
+  assert.deepEqual(JSON.parse(readFileSync(f.registry, 'utf8')).previousByInstance, {})
+  assert.throws(() => rollbackRuntimeInstance(repo, f.root, 'runtime-fixture'), /没有可回退的 Runtime 镜像记录/)
+})
+
+test('已完成切换的前一镜像已删除且无架构登记时只提醒，回执不伪造架构', t => {
+  const images = ['a', 'b'].map(char => metadata(char, `hep_standard_image:${char}`, identity.fingerprint))
+  const f = fixture(t, images, { previous: { image_id: id('c') }, expectedTarget: id('b') })
+  switchState(f, 'a', images)
+  f.state({ previousByInstance: {} })
+  const report = f.call('runtime-image-update-instance', ['--instance', 'runtime-fixture', '--image-id', id('b'), '--fingerprint', identity.fingerprint])
+  assert.equal(report.result.status, 'updated')
+  assert.equal(report.previous.id, id('c'))
+  assert.equal(report.previous.arch, undefined)
+  assert.equal(report.previous.os, undefined)
+  assert.ok(report.warnings.some(value => value.includes('前一镜像架构未取得')))
+  assert.equal(JSON.parse(readFileSync(f.registry, 'utf8')).previousByInstance['runtime-fixture'].arch, undefined)
+  assert.throws(() => f.call('runtime-image-rollback', ['--instance', 'runtime-fixture']), /No such image/)
+})
+
+test('实例更新的来源、指纹与proof差异只提醒，执行时使用实际镜像身份', t => {
+  const target = metadata('b', 'local/runtime:editable'); target.Config.Labels = {}
+  const images = [metadata('a', 'hep_standard_image:a', identity.fingerprint), target]
+  const f = fixture(t, images, { previous: snapshot('a'), expectedTarget: id('b') })
+  switchState(f, 'a', images)
+  f.state({ previousByInstance: {} })
+  const report = f.call('runtime-image-update-instance', ['--instance', 'runtime-fixture', '--image-id', id('b'), '--image-tag', 'source:outdated', '--fingerprint', id('c')])
+  assert.equal(report.target.id, id('b'))
+  assert.equal(report.target.tag, 'local/runtime:editable')
+  assert.equal(report.target.fingerprint, undefined)
+  assert.equal(report.result.status, 'updated')
+  assert.ok(report.warnings.some(value => value.includes('指纹不符')))
+})
+
 test('B到C中断时pending的previous B优先于registry里A，已完成回执也优先于旧缓存', t => {
   for (const status of ['switching', 'recovering', 'recovery_required', 'updated']) {
     const images = 'abc'.split('').map(char => metadata(char, `hep_standard_image:${char}`, identity.fingerprint))
@@ -262,7 +337,7 @@ test('无tag已验证标准镜像可选作默认并用ID执行已有实例切换
   assert.equal(listed.standard, true)
   const selected = f.call('runtime-image-select', ['--image', id('b')]).selected
   assert.equal(selected.id, id('b'))
-  assert.equal(selected.tag, undefined)
+  assert.equal(selected.tag, id('b'))
   const switched = f.call('runtime-image-update-instance', ['--instance', 'runtime-fixture', '--image-id', id('b'), '--fingerprint', identity.fingerprint])
   assert.equal(switched.target.id, id('b'))
 })

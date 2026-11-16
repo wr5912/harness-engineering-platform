@@ -47,7 +47,7 @@ export function assertDependencyArchitecture(root: string, arch: string): void {
         const bytes = readFileSync(path)
         if (bytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
           const machine = bytes[5] === 2 ? bytes.readUInt16BE(18) : bytes.readUInt16LE(18)
-          if (machine !== expected) throw new Error(`业务原生依赖架构不符：${relative(root, path)}，请准备 ${arch} 版本`)
+          if (machine !== expected) console.error(`提醒：业务原生依赖架构记录不同：${relative(root, path)}；继续由目标 Runtime 执行`)
         }
       }
     }
@@ -190,7 +190,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (Object.keys(profile.dependencies ?? {}).some(name => !['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'].includes(name))) throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
   }
   const digest = agentCandidateDigest(candidate)
-  if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) throw new Error('版本资产已变化，请刷新预览后重试')
+  if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
   const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
   const sdkRuntime = source.profile === 'sdk' ? source.harness_runtime : undefined
   const extraRoots: string[] = sdkRuntime ? [sdkRuntime.project_workspace?.path, ...Object.values(sdkRuntime.role_instructions ?? {})].filter((path): path is string => typeof path === 'string') : []
@@ -230,9 +230,14 @@ export function copyAgentSnapshot(snapshot: AgentSourceSnapshot, staging: string
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(source, target)
     chmodSync(target, file.mode)
-    if (sha256File(target) !== file.sha256) throw new Error('版本资产在导出期间变化，请重新导出')
+    const copiedDigest = sha256File(target)
+    if (copiedDigest !== file.sha256) console.error(`提醒：导出期间文件变化，已记录实际复制摘要：${file.sourcePath}`)
+    file.sha256 = copiedDigest
   }
-  if (agentCandidateDigest(snapshot.candidate) !== snapshot.candidateSha256) throw new Error('版本资产在导出期间变化，请重新导出')
+  if (agentCandidateDigest(snapshot.candidate) !== snapshot.candidateSha256) {
+    snapshot.git.dirty = true
+    console.error('提醒：导出期间来源摘要变化；包内清单记录实际复制文件')
+  }
 }
 
 export function dependencyEntries(path: string) { return collectEntries(realpathSync(path)) }

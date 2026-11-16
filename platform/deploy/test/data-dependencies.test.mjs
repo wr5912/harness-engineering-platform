@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { copyDataDependencies } from '../data.mts'
 
-test('业务插件只装入目标资源中的依赖，缺项时拒绝离线包', () => {
+test('业务插件依赖缺项只提醒，装入现有资源并保留原资源权限', t => {
+  const warnings = []
+  t.mock.method(console, 'warn', message => warnings.push(message))
   const root = mkdtempSync(join(tmpdir(), 'hep-data-deps-'))
   try {
     const data = join(root, 'data'), assets = join(root, 'assets')
@@ -18,12 +20,14 @@ test('业务插件只装入目标资源中的依赖，缺项时拒绝离线包',
     mkdirSync(join(data, relative), { recursive: true })
     writeFileSync(join(data, relative, 'package.json'), JSON.stringify({ dependencies: { '@example/runtime': '1.0.0' },
       peerDependencies: { react: '18', optional: '1' }, peerDependenciesMeta: { optional: { optional: true } } }))
-    assert.throws(() => copyDataDependencies(data, assets), /离线资源缺少业务插件依赖/)
+    assert.doesNotThrow(() => copyDataDependencies(data, assets))
+    assert.ok(warnings.some(message => message.includes('@example/runtime')))
     mkdirSync(join(assets, 'data', relative, 'node_modules/@example/runtime'), { recursive: true })
     const dependency = join(assets, 'data', relative, 'node_modules/@example/runtime')
     writeFileSync(join(dependency, 'index.js'), 'export default true', { mode: 0o600 })
     chmodSync(dependency, 0o700)
-    assert.throws(() => copyDataDependencies(data, assets), /离线资源缺少业务插件依赖：.*react/)
+    assert.doesNotThrow(() => copyDataDependencies(data, assets))
+    assert.ok(warnings.some(message => message.includes('react')))
     mkdirSync(join(assets, 'data', relative, 'node_modules/react'))
     writeFileSync(join(assets, 'data', relative, 'cache'), '不装入')
     // 旧快照含实体目录，新资源改为包管理器链接，必须替换而不是合并。

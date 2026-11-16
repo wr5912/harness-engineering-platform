@@ -2,7 +2,7 @@
 
 本包运行所选业务版本的原生 DSH。目标机需要 Linux 和匹配架构，模型及外部 MCP 服务须从目标机可达。包内含连接凭据，按敏感文件保管。
 
-首次解包后执行 `./install.sh -h` 查看安装参数，再运行 `./install.sh --prefix <空安装目录> --host <目标机地址> --port <端口>`。安装器校验包与标准镜像后启动 Web 智能体；SDK 包仅准备环境。
+首次解包后执行 `./install.sh -h` 查看安装参数，再运行 `./install.sh --prefix <空安装目录> --host <目标机地址> --port <端口>`。安装器按当前包文件准备并启动 Web 智能体；SDK 包仅准备环境。
 
 安装后进入安装目录：
 
@@ -21,7 +21,7 @@
 
 运行时按 Harness 声明和本地连接配置发现并调用 MCP 工具、资源。组合由平台 MCP 服务中的 LFX 执行，组合版本、下游服务配置和执行记录留在平台数据仓。安装包不含 LFX、平台执行器或冻结流程；离线安装仅表示安装介质完整，使用模型及平台组合仍需网络连接。平台不可达时相关工具不可用，其他正常对话不受阻塞。Harness 与业务插件通过映射由 DSH Runtime 装载。
 
-导出结束会清除本次临时构建目录和未完成归档；失败或取消同样清理。安装器先按镜像 tag、Image ID、架构和构建指纹核对 Docker 中已有的标准 Runtime；身份完全匹配时直接复用，不重复导入归档，也不重新打包镜像。安装成功会自动删除安装目录内的 `images/` 和 `offline/`，保留源安装包作为重新安装介质。源包与解包目录由其持有人按需删除。`./standalone_agent_launcher cleanup` 停止该安装并清除容器、网络及残余安装介质，保留共享标准镜像、Harness、配置、HOME 和会话；再次运行 `./standalone_agent_launcher start` 可恢复。较早版本可在平台程序根执行 `platform/dsh-deploy agent-cleanup --prefix <安装目录>`。
+导出结束会清除本次临时构建目录和未完成归档；失败或取消同样清理。运行器使用 Compose 选定的本地镜像；镜像实际不可查询时按需导入随包归档。摘要、权限、来源和镜像登记差异只作提示，不阻止安装或启动，不因来源小幅修改重建镜像。读取、解析和实际 Docker 执行错误保留原始结果。安装成功会自动删除安装目录内的 `images/` 和 `offline/`，保留源安装包作为重新安装介质。源包与解包目录由其持有人按需删除。`./standalone_agent_launcher cleanup` 停止该安装并清除容器、网络及残余安装介质，保留共享标准镜像、Harness、配置、HOME 和会话；再次运行 `./standalone_agent_launcher start` 可恢复。较早版本可在平台程序根执行 `platform/dsh-deploy agent-cleanup --prefix <安装目录>`。
 
 ## 修改 Harness
 

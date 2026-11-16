@@ -40,7 +40,7 @@ test('资源架构不符、离线组件缺失会在导出前呈现明确缺口',
   assert.match(inspectAgentResources(f.input).issues[0].message, /resources.json 的 arch 期望 amd64，实际 arm64/)
 })
 
-test('资源身份不符明确指出字段及预期和实际值', t => {
+test('资源身份差异仅诊断并保留可用资源清单', t => {
   const f = fixture(t), path = join(f.resources, 'resources.json')
   const original = JSON.parse(readFileSync(path, 'utf8'))
   for (const key of ['tag', 'fingerprint']) {
@@ -48,7 +48,7 @@ test('资源身份不符明确指出字段及预期和实际值', t => {
     changed.image[key] = key === 'tag' ? 'custom/runtime:latest' : 'sha256:' + '0'.repeat(64)
     write(path, JSON.stringify(changed))
     const message = inspectAgentResources(f.input).issues[0].message
-    assert.ok(message.includes(`image.${key} 与标准 Runtime 不一致`), message)
+    assert.ok(message.includes(`image.${key} 与标准 Runtime 记录不同`), message)
     assert.ok(message.includes(`期望 ${original.image[key]}，实际 ${changed.image[key]}`), message)
   }
 })
@@ -81,6 +81,26 @@ test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前�
   manifest.dependencies.push({ path: 'managed/local-provider', lockSha256: 'a'.repeat(64), files: [] })
   write(join(f.resources, 'resources.json'), JSON.stringify(manifest))
   const preview = previewAgentPackage(f.input)
-  assert.equal(preview.resourceReady, false)
+  assert.equal(preview.resourceReady, true)
   assert.ok(preview.issues.some(item => item.code === 'dependencies_missing'))
+})
+
+test('来源指纹变化时按已有资源镜像ID归档，不因新tag触发构建', async t => {
+  const f = fixture(t), previous = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"source-edited:new","fingerprint":"sha256:' + '0'.repeat(64) + '"}))\n')
+  const bin = join(f.root, 'selected-docker'), trace = join(f.root, 'docker-calls.jsonl'), saved = join(f.root, 'source-image.tar')
+  const { copyFileSync } = await import('node:fs')
+  copyFileSync(join(f.resources, previous.image.archive), saved)
+  const actual = { Id: previous.image.id, Architecture: 'amd64', Os: 'linux', RepoTags: [previous.image.tag], Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': previous.image.fingerprint } } }
+  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(args)+'\\n');if(args[0]==='image'&&args[1]==='inspect'&&args[2]===${JSON.stringify(previous.image.id)})console.log(JSON.stringify([${JSON.stringify(actual)}]));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(saved)},args[args.indexOf('-o')+1]);else process.exit(91);\n`, 0o755)
+  const beforePath = process.env.PATH
+  process.env.PATH = bin + ':' + beforePath
+  t.after(() => { process.env.PATH = beforePath })
+  const result = await prepareAgentResources(f.input)
+  assert.equal(result.manifest.image.id, previous.image.id)
+  assert.equal(result.manifest.image.tag, previous.image.tag)
+  assert.equal(result.manifest.image.fingerprint, previous.image.fingerprint)
+  const calls = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(calls.some(args => args[0] === 'save' && args.at(-1) === previous.image.id))
+  assert.ok(calls.every(args => !args.includes('build') && !args.includes('buildx') && !args.includes('source-edited:new')))
 })

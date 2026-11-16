@@ -97,6 +97,21 @@ test('取消导出后迟到的成功回执不将预览恢复为成功', async t 
   assert.match(result.error.message, /导出已取消/)
 })
 
+for (const hint of [undefined, 'old-source-record']) test(`预览摘要提示${hint ?? '未提供'}仍受理导出，真实Worker错误保留`, async t => {
+  const { child, received, manager, input } = controlledWorker(t)
+  const pending = manager.handler('export', { ...input, ...(hint === undefined ? {} : { expected_candidate_sha256: hint }) }, signal())
+  assert.equal((await received).command, 'pack')
+  const accepted = await pending
+  assert.equal(accepted.ok, true)
+  assert.equal(accepted.value.state, 'running')
+  child.emit('message', { type: 'error', message: '实际资源读取失败' })
+  child.emit('close', 1, null)
+  await delay(20)
+  const status = await manager.handler('status', { job_id: accepted.value.id }, signal())
+  assert.equal(status.value.state, 'failed')
+  assert.match(status.value.error, /实际资源读取失败/)
+})
+
 for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release%2Fv2']) test(`独立导出 ${id} 的预览、异步打包、状态恢复与流式下载，公开回执不包含凭据`, async t => {
   const f = fixture(t, 'amd64', id)
   withProgram(t, f.program)
@@ -110,7 +125,6 @@ for (const id of ['business:alpha', 'business:alpha@v1', 'business:alpha@release
   assert.equal(preview.ok, true, JSON.stringify(preview.error))
   assert.equal(preview.value.resourceReady, true)
   assert.equal(JSON.stringify(preview).includes(secret), false)
-  assert.equal((await manager.handler('export', input, signal())).ok, false)
   const accepted = await manager.handler('export', { ...input, expected_candidate_sha256: preview.value.candidateSha256 }, signal())
   assert.equal(accepted.ok, true, JSON.stringify(accepted.error))
   assert.equal(accepted.value.state, 'running')

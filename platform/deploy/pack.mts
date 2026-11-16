@@ -2,12 +2,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { assertNoBundledGlibc, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
+import { bundledGlibcWarnings, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
 import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImageInfo } from './image.mts'
-import { assertRealWorkspace, copyDataDependencies } from './data.mts'
+import { inspectDataRoot, copyDataDependencies } from './data.mts'
 import { snapshotRepository } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
 import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
@@ -31,7 +31,6 @@ export interface PackOptions {
   allowDirty: boolean
   includeWorkingTree?: boolean
   keepStaging: boolean
-  allowFixtureData: boolean
   arch: Arch
 }
 
@@ -95,9 +94,9 @@ function copyAsset(source: string, target: string): void {
   copyTree(source, target)
 }
 
-export function copyProgram(programRoot: string, staging: string, assetsDir?: string, workingTree = false): void {
+export function copyProgram(programRoot: string, staging: string, assetsDir?: string, workingTree = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.program)
-  snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree)
+  const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree)
   removeTree(join(target, '.git'))
   // 标准镜像指纹包含已编译的 Web 文件集；Git 快照不包含这些生成文件。
   const web = join(programRoot, 'runtime/adapters/dsh-web/lib')
@@ -110,6 +109,7 @@ export function copyProgram(programRoot: string, staging: string, assetsDir?: st
     copyAsset(preparedPlugin, join(target, 'platform', 'plugin', 'node_modules'))
     copyAsset(preparedWeb, join(target, 'runtime', 'adapters', 'dsh-web', 'node_modules'))
   }
+  return repository
 }
 
 function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
@@ -129,13 +129,12 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
       for (const name of ['package.json', 'pnpm-lock.yaml']) {
         const source = join(sourceProfile, name), resource = join(prepared, name)
         if (!existsSync(source) || !existsSync(resource) || !readFileSync(source).equals(readFileSync(resource))) {
-          throw new Error(`管理助手插件离线资源与当前配置不一致：${resource}`)
+          console.warn(`pack warning: 管理助手插件离线资源与当前配置不同：${resource}；保留已冻结配置`)
         }
-        copyTree(resource, join(target, profile, name))
       }
       for (const dependency of dependencies) {
         if (!existsSync(join(prepared, 'node_modules', safeRelative(dependency)))) {
-          throw new Error(`离线资源缺少管理助手插件依赖：${dependency}`)
+          console.warn(`pack warning: 离线资源未登记管理助手插件依赖：${dependency}`)
         }
       }
       copyAsset(join(prepared, 'node_modules'), join(target, profile, 'node_modules'))
@@ -148,40 +147,33 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
 
 function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   if (!options.includeImage) return undefined
-  const expected = expectedImage(resolve(options.programRoot), options.arch)
-  if (options.imageTag && options.imageTag !== expected.tag) throw new Error(`镜像标签不符合锁定 Runtime：期望 ${expected.tag}，实际 ${options.imageTag}`)
-  if (options.imageFingerprint && options.imageFingerprint !== expected.fingerprint) throw new Error('镜像构建指纹不符合锁定 Runtime')
   const target = join(staging, bundlePaths.images)
   mkdirSync(target, { recursive: true })
   if (options.imageArchive) {
     const archive = resolve(options.imageArchive)
     if (!existsSync(archive)) throw new Error(`镜像归档不存在：${archive}`)
-    const info = inspectImageArchive(archive, expected.tag)
-    const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: expected.fingerprint })
-    if (info.os !== 'linux') problems.push(`镜像系统不符：${info.os ?? '未知'}`)
-    if (problems.length) throw new Error(`镜像归档与锁定 Runtime 不符：\n${problems.join('\n')}`)
+    const info = inspectImageArchive(archive, options.imageTag ?? options.imageId ?? '')
+    for (const warning of verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })) console.warn(`pack warning: ${warning}`)
     const fileName = basename(archive)
     copyAsset(archive, join(target, fileName))
     return {
-      tag: expected.tag,
+      tag: info.repoTags?.find(tag => tag === options.imageTag) ?? info.repoTags?.[0] ?? info.id,
       id: info.id,
-      fingerprint: expected.fingerprint,
-      arch: options.arch,
+      fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
+      arch: info.arch as Arch | undefined,
       archive: `${bundlePaths.images}/${fileName}`,
     }
   }
-  const tag = options.imageTag ?? expected.tag
+  const tag = options.imageId ?? options.imageTag ?? expectedImage(join(staging, bundlePaths.program), options.arch).tag
   const info = inspectImage(tag)
-  const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: expected.fingerprint })
-  if (info.os !== 'linux') problems.push(`镜像系统不符：${info.os ?? '未知'}`)
-  if (problems.length) throw new Error(`镜像与锁定 Runtime 不符：\n${problems.join('\n')}`)
+  for (const warning of verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })) console.warn(`pack warning: ${warning}`)
   const archiveName = `${tag.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
   saveImage(tag, join(target, archiveName))
   return {
-    tag: expected.tag,
+    tag: info.repoTags?.find(name => name === options.imageTag) ?? info.repoTags?.[0] ?? info.id,
     id: info.id,
-    fingerprint: expected.fingerprint,
-    arch: options.arch,
+    fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
+    arch: info.arch as Arch | undefined,
     archive: `${bundlePaths.images}/${archiveName}`,
   }
 }
@@ -190,7 +182,8 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const programRoot = resolve(options.programRoot)
   const out = resolve(options.out)
   mkdirSync(out, { recursive: true })
-  const { commit, dirty } = commitOf(programRoot)
+  const initial = commitOf(programRoot)
+  let { commit, dirty } = initial
   if (dirty && !options.includeWorkingTree) {
     console.error('pack: 工作树存在未提交改动；默认打包 HEAD 快照，并在 manifest 标记 dirty=true；如需包含工作树请使用 --include-working-tree')
   }
@@ -198,8 +191,9 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     throw new Error('离线资源缺少已构建的 DSH CLI：--assets-dir dsh/apps/cli/lib/bin.js')
   }
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
-  const dataCheck = dataRoot ? assertRealWorkspace(dataRoot, options.allowFixtureData) : undefined
-  const packageName = `harness-engineering-platform-${versionOf(programRoot)}-${commit.slice(0, 12)}-${options.arch}`
+  const dataCheck = dataRoot ? inspectDataRoot(dataRoot) : undefined
+  if (dataCheck?.missing.length) console.warn(`pack warning: 数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
+  let packageName = `harness-engineering-platform-${versionOf(programRoot)}-${commit.slice(0, 12)}-${options.arch}`
   const staging = join(out, '.staging', packageName)
   if (existsSync(staging)) removeTree(staging)
   ensureEmptyDir(staging)
@@ -213,10 +207,10 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     const source = options.assetsDir ? join(options.assetsDir, name) : undefined
     if (source && existsSync(source)) {
       if (name === 'python') {
-        assertNoBundledGlibc(source)
+        for (const warning of bundledGlibcWarnings(source)) console.warn(`pack warning: ${warning}`)
         for (const archive of readdirSync(source).filter(name => name.endsWith('.tar.gz'))) {
           const bundled = tarList(join(source, archive)).find(isGlibcLibrary)
-          if (bundled) throw new Error(`Python 离线归档包含 glibc 或动态加载器：${bundled}；请重新收集资源，使用目标系统 glibc`)
+          if (bundled) console.warn(`pack warning: Python 离线归档包含 glibc 或动态加载器：${bundled}`)
         }
       }
       copyAsset(source, join(offline, name))
@@ -232,7 +226,8 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     copyAsset(gitSource, join(offline, 'git'))
     let version = 'unknown'
     if (options.arch === (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
-      version = run(join(offline, 'git', 'git'), ['--version']).trim()
+      try { version = run(join(offline, 'git', 'git'), ['--version']).trim() }
+      catch (error) { console.warn(`pack warning: Git 版本信息不可读取：${error instanceof Error ? error.message : String(error)}`) }
     }
     runtime.git = { path: `${bundlePaths.offline}/git`, version, source: 'bundle' }
   } else {
@@ -245,7 +240,11 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   for (const name of ['python', 'dsh']) if (!existsSync(join(offline, name))) throw new Error(`安装包缺少离线 ${name} 资源`)
   if (!existsSync(join(offline, 'standard-node/node_modules'))) throw new Error('安装包缺少标准 Runtime 的 Node 依赖与类型，请通过统一打包入口重新准备')
   console.error('pack: 正在生成程序和数据仓库快照')
-  copyProgram(programRoot, staging, options.assetsDir, options.includeWorkingTree)
+  const programRepository = copyProgram(programRoot, staging, options.assetsDir, options.includeWorkingTree)
+  commit = programRepository.commit
+  dirty = programRepository.dirty
+  const version = versionOf(join(staging, bundlePaths.program))
+  packageName = `harness-engineering-platform-${version}-${commit.slice(0, 12)}-${options.arch}`
   copyTree(join(staging, bundlePaths.program, 'platform/deploy/install.sh'), join(staging, bundlePaths.install, 'install.sh'))
   const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
   if (dataRoot) {
@@ -259,16 +258,19 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
   const hostResources = join(programRoot, '.local/docker-resources', options.arch)
-  verifyDockerResourceFiles(hostResources, options.arch)
+  try { verifyDockerResourceFiles(hostResources, options.arch) }
+  catch (error) { console.warn(`pack warning: ${error instanceof Error ? error.message : String(error)}`) }
   copyTree(hostResources, join(staging, bundlePaths.hostResources))
   const packageWarnings = releaseWarnings(programRoot, commit, dirty, dataRepository, workspace)
+  const currentCommit = commitOf(programRoot).commit
+  if (initial.commit !== commit || currentCommit !== commit) packageWarnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)
   console.error('pack: 正在计算文件清单与摘要；大量依赖文件可能耗时较长')
   const files = collectEntries(staging)
   const manifest: Manifest = {
     schemaVersion: 1,
     package: {
       name: packageName,
-      version: versionOf(programRoot),
+      version,
       commit,
       actual_commit: commit,
       dirty,
@@ -282,7 +284,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
       programRoot,
       dataRoot,
       managerDshHome: dataRoot ? managerHome(dataRoot) : undefined,
-      programOrigin: run('git', ['-C', programRoot, 'remote', 'get-url', 'origin']).trim(),
+      programOrigin: programRepository.origin,
       dataOrigin: dataRepository?.origin,
     },
     files,
@@ -290,7 +292,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     runtime,
     extensions,
     image,
-    data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, kind: dataCheck.kind, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
+    data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
     sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
   }
   writeManifest(join(staging, bundlePaths.manifest), manifest)

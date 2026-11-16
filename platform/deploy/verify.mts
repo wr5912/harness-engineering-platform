@@ -10,7 +10,7 @@ import { validateBusinessGateway } from '../plugin/src/business-control/configur
 import { resolveBusinessSecretFile } from '../plugin/src/business-control/secret-file.ts'
 import { checkRunningBusinessEntries } from '../business-readiness.mts'
 import { managerHome } from '../manager-home.mts'
-import { assertImageSource } from './image.mts'
+import { imageSourceWarnings } from './image.mts'
 import { bundlePaths } from './bundle-layout.mts'
 
 export interface DeploymentCheck {
@@ -64,8 +64,8 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
     checks.push({ id: 'program-integrity', status: 'ok', detail: `安装来源 ${manifest.package.commit}` })
     if (manifest.image) {
       try {
-        assertImageSource(prefix, manifest.package.arch, manifest.image)
-        checks.push({ id: 'standard-runtime-source', status: 'ok', detail: `${manifest.image.tag}，安装后的构建输入与标准镜像一致` })
+        const warnings = imageSourceWarnings(prefix, manifest.package.arch, manifest.image)
+        checks.push({ id: 'standard-runtime-source', status: warnings.length ? 'mismatch' : 'ok', detail: warnings.length ? warnings.join('；') : `${manifest.image.tag}，安装后的构建输入与镜像记录一致` })
       } catch (error) { checks.push({ id: 'standard-runtime-source', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) }) }
     }
   } catch (error) { checks.push({ id: 'program-integrity', status: 'mismatch', detail: error instanceof Error ? error.message : '缺少安装清单' }) }
@@ -82,8 +82,8 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   }
   checks.push({
     id: 'workspace-assets',
-    status: data.kind === 'workspace' ? 'ok' : 'missing',
-    detail: data.kind === 'workspace' ? `${data.skills} skills, ${data.workspaceId}` : `缺少 ${data.missing.join('、')}`,
+    status: data.missing.length === 0 ? 'ok' : 'missing',
+    detail: data.missing.length === 0 ? `${data.skills} skills, ${data.workspaceId}` : `缺少 ${data.missing.join('、')}`,
   })
   const home = managerHome(dataRoot)
   const profile = join(home, 'profiles', 'harness-platform', 'harness-platform.patch.yml')

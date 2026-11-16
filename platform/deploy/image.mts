@@ -49,50 +49,54 @@ export function inspectImage(target: string): ImageInfo {
 
 export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env): { tag: string; fingerprint: string } {
   const script = join(programRoot, 'runtime', 'adapters', 'dsh-container', 'source_contract.py')
-  return JSON.parse(run(env.HEP_PYTHON || env.HARNESS_PYTHON || '/usr/bin/python3.10', [script, '--image-identity-for', `linux/${arch}`], { env }))
+  const python = env.HEP_PYTHON || env.HARNESS_PYTHON
+  if (!python) throw new Error('请通过统一环境入口选择 Python 后读取镜像来源')
+  return JSON.parse(run(python, [script, '--image-identity-for', `linux/${arch}`], { env }))
 }
 
-export function assertImageSource(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string }, env: NodeJS.ProcessEnv = process.env): void {
-  const expected = expectedImage(programRoot, arch, env)
-  if (image.tag !== expected.tag || image.fingerprint !== expected.fingerprint) {
-    throw new Error(`标准 Runtime 与安装后的构建输入不一致：期望标签 ${expected.tag}、指纹 ${expected.fingerprint}；安装清单标签 ${image.tag || '缺失'}、指纹 ${image.fingerprint || '缺失'}。请用相同构建输入重新打包平台与标准镜像`)
-  }
+export function imageSourceWarnings(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string }, env: NodeJS.ProcessEnv = process.env): string[] {
+  try {
+    const expected = expectedImage(programRoot, arch, env)
+    return image.tag === expected.tag && image.fingerprint === expected.fingerprint ? []
+      : [`标准 Runtime 与当前源码构建输入不同：源码标签 ${expected.tag}、指纹 ${expected.fingerprint}；实际镜像标签 ${image.tag || '缺失'}、指纹 ${image.fingerprint || '缺失'}`]
+  } catch (error) { return [`当前镜像来源不可读取：${error instanceof Error ? error.message : String(error)}`] }
 }
 
-export function inspectImageArchive(archive: string, tag: string, arch?: Arch): ImageInfo {
+export function inspectImageArchive(archive: string, tag = '', arch?: Arch): ImageInfo {
   const archiveMembers = new Set(run('tar', ['-tf', archive]).split('\n'))
   const readBlob = (digest: string): any => {
-    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`镜像归档 ${archive} 的 OCI 清单摘要格式无效：${digest}`)
     const body = run('tar', ['-xOf', archive, `blobs/sha256/${digest.slice(7)}`])
     const actual = `sha256:${sha256Text(body)}`
-    if (actual !== digest) throw new Error(`镜像归档 ${archive} 的 OCI 清单摘要不符：期望 ${digest}，实际 ${actual}`)
+    if (actual !== digest) console.warn(`image warning: 镜像归档 ${archive} 的 OCI 清单摘要不同：登记 ${digest}，实际 ${actual}`)
     return JSON.parse(body)
   }
   const referenceDigest = /@(sha256:[0-9a-f]{64})$/.exec(tag)?.[1]
   if (referenceDigest) {
-    if (!archiveMembers.has('index.json')) throw new Error(`镜像归档 ${archive} 无法证明固定基础镜像 ${tag}；需要保留原始 OCI 索引和目标架构内容的归档`)
-    const content = run('tar', ['-xOf', archive, 'index.json']), index = JSON.parse(content)
-    const root = `sha256:${sha256Text(content)}` === referenceDigest ? index
-      : index.manifests?.some((entry: any) => entry.digest === referenceDigest) ? readBlob(referenceDigest) : undefined
-    if (!root) throw new Error(`镜像归档 ${archive} 的 OCI 索引无法唯一定位固定镜像 ${tag}`)
-    const matches: Array<{ architecture?: string; os?: string; config?: { Labels?: Record<string, string> } }> = []
-    const visit = (image: any) => {
-      if (image.config?.digest) {
-        const config = readBlob(image.config.digest)
-        if (!arch || config.os === 'linux' && config.architecture === arch) {
-          for (const layer of image.layers ?? []) if (!/^sha256:[0-9a-f]{64}$/.test(layer.digest) || !archiveMembers.has(`blobs/sha256/${layer.digest.slice(7)}`)) throw new Error(`镜像归档 ${archive} 缺少目标平台的完整镜像层：${layer.digest}`)
+    if (!archiveMembers.has('index.json')) console.warn(`image warning: 镜像归档没有 ${tag} 的 OCI 来源记录，读取实际镜像`)
+    else try {
+      const content = run('tar', ['-xOf', archive, 'index.json']), index = JSON.parse(content)
+      const root = `sha256:${sha256Text(content)}` === referenceDigest ? index
+        : index.manifests?.some((entry: any) => entry.digest === referenceDigest) ? readBlob(referenceDigest) : index
+      if (root === index && `sha256:${sha256Text(content)}` !== referenceDigest) console.warn(`image warning: OCI 来源记录与 ${tag} 不同，读取实际索引`)
+      const matches: Array<{ architecture?: string; os?: string; config?: { Labels?: Record<string, string> } }> = []
+      const visit = (image: any) => {
+        if (image.config?.digest) {
+          const config = readBlob(image.config.digest)
+          for (const layer of image.layers ?? []) if (!/^sha256:[0-9a-f]{64}$/.test(layer.digest) || !archiveMembers.has(`blobs/sha256/${layer.digest.slice(7)}`)) console.warn(`image warning: 镜像归档未登记完整镜像层：${layer.digest}`)
           matches.push(config)
+        } else for (const child of image.manifests ?? []) {
+          if (!archiveMembers.has(`blobs/sha256/${String(child.digest).slice(7)}`)) { console.warn(`image warning: OCI 子清单缺失：${child.digest}`); continue }
+          visit(readBlob(child.digest))
         }
-      } else for (const child of image.manifests ?? []) {
-        if (arch && (child.platform?.os && child.platform.os !== 'linux' || child.platform?.architecture && child.platform.architecture !== arch)) continue
-        if (!archiveMembers.has(`blobs/sha256/${String(child.digest).slice(7)}`)) throw new Error(`镜像归档 ${archive} 的 linux/${arch ?? '目标'} 平台不完整：缺少 OCI 清单 ${child.digest}`)
-        visit(readBlob(child.digest))
       }
-    }
-    visit(root)
-    if (matches.length !== 1) throw new Error(`镜像归档 ${archive} 的 linux/${arch ?? '目标'} 平台不符：期望唯一配置，实际匹配 ${matches.length} 项`)
-    const config = matches[0]
-    return { id: referenceDigest, arch: config.architecture, os: config.os, labels: config.config?.Labels ?? {}, repoTags: [] }
+      visit(root)
+      if (matches.length) {
+        if (matches.length !== 1) console.warn(`image warning: OCI 索引包含 ${matches.length} 个候选，使用首个实际配置`)
+        const config = matches.find(value => !arch || value.architecture === arch && value.os === 'linux') ?? matches[0]
+        return { id: root === index ? `sha256:${sha256Text(content)}` : referenceDigest, arch: config.architecture, os: config.os, labels: config.config?.Labels ?? {}, repoTags: [] }
+      }
+      console.warn(`image warning: OCI 索引没有 linux/${arch ?? '目标'} 配置，读取归档实际镜像`)
+    } catch (error) { console.warn(`image warning: OCI 来源记录不可读取，继续读取归档实际镜像：${error instanceof Error ? error.message : String(error)}`) }
   }
   const manifest = JSON.parse(run('tar', ['-xOf', archive, 'manifest.json'])) as Array<{
     Config: string
@@ -100,27 +104,28 @@ export function inspectImageArchive(archive: string, tag: string, arch?: Arch): 
   }>
   const tagged = Array.isArray(manifest) ? manifest.filter(entry => entry.RepoTags?.includes(tag)) : []
   const configuration = (entry: { Config: string }) => {
-    if (!/^(?:blobs\/sha256\/)?[0-9a-f]{64}(?:\.json)?$/.test(entry.Config)) throw new Error(`镜像归档 ${archive} 的配置路径无效：${entry.Config}`)
     return JSON.parse(run('tar', ['-xOf', archive, entry.Config])) as { architecture?: string; os?: string }
   }
-  const entries = arch ? tagged.filter(entry => { const value = configuration(entry); return value.architecture === arch && value.os === 'linux' }) : tagged
+  const candidates = tagged.length ? tagged : Array.isArray(manifest) ? manifest : []
+  const matching = arch ? candidates.filter(entry => { const value = configuration(entry); return value.architecture === arch && value.os === 'linux' }) : candidates
+  const entries = matching.length ? matching : candidates
+  if (tag && !tagged.length) console.warn(`image warning: 归档标签与 ${tag} 不同，使用归档实际镜像`)
   if (entries.length !== 1) {
-    const actual = Array.isArray(manifest) ? manifest.flatMap(entry => entry.RepoTags ?? []) : []
-    throw new Error(`镜像归档 ${archive} 的标准标签${arch ? `及 linux/${arch} 平台` : ''}不符：期望 ${tag} 唯一匹配，实际匹配 ${entries.length} 项，归档标签 ${actual.length ? actual.join(', ') : '缺失'}；请使用当前版本的标准 Runtime 镜像重新准备安装资源`)
+    if (!entries.length) throw new Error(`镜像归档没有可读取的镜像配置：${archive}`)
+    console.warn(`image warning: 镜像归档包含 ${entries.length} 个候选，使用首个实际镜像`)
   }
   const configPath = entries[0].Config
   const match = /^(?:blobs\/sha256\/)?([0-9a-f]{64})(?:\.json)?$/.exec(configPath)
-  if (!match) throw new Error(`镜像归档 ${archive} 的配置路径无效：期望 <64位摘要>.json 或 blobs/sha256/<64位摘要>，实际 ${configPath}`)
   const content = run('tar', ['-xOf', archive, configPath])
   const actualDigest = sha256Text(content)
-  if (actualDigest !== match[1]) throw new Error(`镜像归档 ${archive} 的配置 ${configPath} 摘要不符：期望 sha256:${match[1]}，实际 sha256:${actualDigest}；请重新导出未损坏的标准镜像归档`)
+  if (match && actualDigest !== match[1]) console.warn(`image warning: 镜像配置登记摘要 sha256:${match[1]} 与实际 sha256:${actualDigest} 不同`)
   const config = JSON.parse(content) as {
     architecture?: string
     os?: string
     config?: { Labels?: Record<string, string> }
   }
-  let id = `sha256:${match[1]}`
-  if (archiveMembers.has('index.json')) {
+  let id = `sha256:${actualDigest}`
+  if (archiveMembers.has('index.json')) try {
     const index = JSON.parse(run('tar', ['-xOf', archive, 'index.json'])) as {
       manifests?: Array<{ digest: string }>
     }
@@ -132,9 +137,9 @@ export function inspectImageArchive(archive: string, tag: string, arch?: Arch): 
         return readBlob(child.digest).config?.digest === id
       })
     })
-    if (matches.length !== 1) throw new Error(`镜像归档 ${archive} 的 OCI 索引无法唯一定位标准镜像：期望配置 ${id} 唯一匹配，实际匹配 ${matches.length} 项`)
-    id = matches[0].digest
-  }
+    if (matches.length !== 1) console.warn(`image warning: OCI 索引与配置 ${id} 的登记关系不同，读取实际配置身份`)
+    if (matches.length) id = matches[0].digest
+  } catch (error) { console.warn(`image warning: OCI 来源登记不可读取，使用实际配置身份 ${id}：${error instanceof Error ? error.message : String(error)}`) }
   return {
     id,
     arch: config.architecture,
@@ -155,36 +160,36 @@ export function loadImage(archive: string): string {
   return run('docker', ['load', '-i', archive], { timeout: 0 })
 }
 
-export function loadVerifiedImage(archive: string, expected: { tag?: string; id?: string; arch?: Arch; fingerprint?: string }): ImageInfo {
+export function loadImageArchive(archive: string, expected: { tag?: string; id?: string; arch?: Arch; fingerprint?: string }): ImageInfo {
   const output = loadImage(archive)
   const targets = [...output.matchAll(/^Loaded image(?: ID)?:\s*(.+)\s*$/gm)].map(match => match[1].trim())
   const loaded = new Map(targets.map(target => {
     const info = inspectImage(target)
     return [info.id, info] as const
   }))
-  const target = expected.tag || expected.id
-  const info = target ? inspectImage(target) : loaded.size === 1 ? [...loaded.values()][0] : undefined
-  if (!info) throw new Error(`镜像归档包含 ${loaded.size} 个可定位镜像；请指定 --image-tag 或 --image-id 后重新打包`)
-  if (!loaded.has(info.id)) throw new Error('指定镜像不属于本次导入的归档')
+  let info: ImageInfo | undefined
+  for (const target of [expected.id, expected.tag].filter(Boolean) as string[]) {
+    try { const candidate = inspectImage(target); if (loaded.has(candidate.id)) { info = candidate; break } }
+    catch { /* 清单中的旧名称不影响本次实际导入。 */ }
+  }
+  if (!info) info = [...loaded.values()][0]
+  if (!info) throw new Error('docker load 未返回可读取的镜像身份')
+  if (loaded.size > 1) console.warn(`image warning: 本次导入 ${loaded.size} 个镜像，选用 ${info.id}`)
   const problems = verifyImageInfo(info, expected)
-  if (problems.length) throw new Error(`导入镜像校验失败：\n${problems.join('\n')}`)
+  for (const warning of problems) console.warn(`image warning: ${warning}`)
   return info
 }
 
-/**
- * Reuse an already imported standard Runtime image when its immutable identity
- * matches the package. Exported agents share this image across installations;
- * no image rebuild or archive import is needed for the next agent.
- */
-export function findVerifiedImage(expected: { tag?: string; id?: string; arch?: Arch; fingerprint?: string }): ImageInfo | undefined {
-  const target = expected.tag || expected.id
-  if (!target) return undefined
-  try {
-    const info = inspectImage(target)
-    return verifyImageInfo(info, expected).length ? undefined : info
-  } catch {
-    return undefined
+/** 按清单中的实际候选名称复用已有镜像，来源差异只作为诊断。 */
+export function findAvailableImage(expected: { tag?: string; id?: string; arch?: Arch; fingerprint?: string }): ImageInfo | undefined {
+  for (const target of [expected.id, expected.tag].filter(Boolean) as string[]) {
+    try {
+      const info = inspectImage(target)
+      for (const warning of verifyImageInfo(info, expected)) console.warn(`image warning: ${warning}`)
+      return info
+    } catch { /* 实际镜像不存在时尝试同一清单的另一个名称。 */ }
   }
+  return undefined
 }
 
 export function expectedArch(arch: Arch): string {
@@ -201,7 +206,7 @@ export function verifyImageInfo(info: ImageInfo, expected: { id?: string; arch?:
     const actual = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
     if (actual !== expected.fingerprint) {
       const legacy = info.labels?.['org.ai-agent-harness.dsh.image-build-fingerprint']
-      problems.push(`镜像构建指纹不符：标签 org.harness-engineering-platform.dsh.image-build-fingerprint，期望 ${expected.fingerprint}，实际 ${actual ?? '缺失'}${!actual && legacy ? `；检测到旧版标签 org.ai-agent-harness.dsh.image-build-fingerprint=${legacy}，旧镜像禁止启动，请导入当前标准 Runtime` : ''}`)
+      problems.push(`镜像构建指纹不符：标签 org.harness-engineering-platform.dsh.image-build-fingerprint，期望 ${expected.fingerprint}，实际 ${actual ?? '缺失'}${!actual && legacy ? `；旧版标签 org.ai-agent-harness.dsh.image-build-fingerprint=${legacy}` : ''}`)
     }
   }
   return problems

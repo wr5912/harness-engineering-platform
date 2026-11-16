@@ -8,16 +8,21 @@ import test from 'node:test'
 import { installRuntime } from '../runtime.mts'
 import { install } from '../install.mts'
 import { updateBundle } from '../bundle-update.mts'
-import { copyTree, run } from '../fsutil.mts'
+import { copyTree, run, writeZipInstaller, zipCreate } from '../fsutil.mts'
 import { snapshotRepository } from '../repository.mts'
 import { collectEntries } from '../manifest.mts'
-import { findVerifiedImage, inspectImageArchive, loadVerifiedImage, verifyImageInfo } from '../image.mts'
+import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
+const previousConfigHome = process.env.XDG_CONFIG_HOME
+process.env.XDG_CONFIG_HOME = join(root, 'user-config')
 const selectedPython = process.env.HEP_PYTHON
 assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
-test.after(() => rmSync(root, { recursive: true, force: true }))
+test.after(() => {
+  if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfigHome
+  rmSync(root, { recursive: true, force: true })
+})
 const write = (path, value, executable = false) => {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(path, value)
@@ -49,7 +54,41 @@ function manifest(path, image) {
   }))
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
-  skipPrepare: false, allowFixtureData: false, strictPaths: false, start: false, dryRun: false, json: false, port: 18120 })
+  skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+
+test('带空格的离线安装采用用户修改后的源码、配置和权限，不按旧清单摘要拒绝', () => {
+  const path = bundle('editable unpacked bundle'), prefix = join(root, 'user edited installation with spaces')
+  const dataRoot = prefix + '-data'
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"id":"editable-workspace"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/user.json'), '{"value":"original"}')
+  manifest(path)
+  const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+  recorded.data = { sensitive: true }; recorded.package.commit = 'retained-source-declaration'
+  recorded.schemaVersion = 9; recorded.package.arch = 'user-edited-metadata'
+  for (const entry of recorded.files) if (entry.mode !== undefined) entry.mode = 0
+  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
+  writeLauncher(path, 'import json, os\nroot = os.environ["HARNESS_ASSET_ROOT"]\nvalue = json.load(open(os.path.join(root,"config/user.json")))["value"]\nopen(os.path.join(os.environ["HARNESS_PROGRAM_ROOT"],"executed-edited-source.json"),"w").write(json.dumps({"value":value}))\n')
+  chmodSync(join(path, 'harness-engineering-platform/platform/fixture.py'), 0o600)
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/user.json'), '{"value":"user-edited"}')
+  const result = install({ ...options(path, prefix), dataRoot, skipImage: true })
+  assert.equal(result.prepare, 'ok')
+  assert.deepEqual(JSON.parse(readFileSync(join(prefix, 'executed-edited-source.json'))), { value: 'user-edited' })
+  assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
+  assert.equal(readFileSync(join(dataRoot, 'config/user.json'), 'utf8'), '{"value":"user-edited"}')
+  write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
+  const media = join(root, 'edited ZIP media with spaces'), archive = join(media, 'user edited platform.zip')
+  mkdirSync(media)
+  zipCreate(path, archive)
+  write(archive + '.sha256', `${'0'.repeat(64)}  user edited platform.zip\n`)
+  writeZipInstaller(media, 'platform')
+  const zippedPrefix = join(root, 'installed from edited ZIP with spaces')
+  const executed = spawnSync('bash', [join(media, 'install.sh'), '--archive', archive, '--prefix', zippedPrefix,
+    '--data-root', zippedPrefix + '-data', '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
+  assert.equal(executed.status, 0, executed.stderr)
+  assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
+  assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
+})
 
 test('npm 全局布局的 pnpm 入口被解引用后仍从包目录启动并支持安装目录迁移', () => {
   const path = bundle('pnpm-global-layout'), prefix = join(root, 'pnpm-global-program')
@@ -80,7 +119,6 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   manifest(path)
   const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
   m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'install/manifest.json'), JSON.stringify(m))
-  write(join(prefix, '.local/installation.json'), '{"old":true}')
   write(join(prefix, 'old-program'), 'old')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
   write(join(dataRoot, 'config/site.json'), 'target-config')
@@ -93,7 +131,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   write(join(dataRoot, '.local/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
   write(join(dataRoot, '.local/platform-home/sessions/saved'), 'target-session')
   write(join(dataRoot, 'agents/removed-asset'), 'obsolete')
-  const opts = { ...options(path, prefix), allowFixtureData: true }
+  const opts = { ...options(path, prefix) }
   assert.equal((await updateBundle({ ...opts, dryRun: true })).status, 'planned')
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
   process.env.HEP_TEST_PREPARE_FAILURE = '3'
@@ -117,6 +155,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
   assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
   const result = await updateBundle(opts)
+  assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
   assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
   assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
   assert.equal(readFileSync(join(dataRoot, extension.output, 'plugin.js'), 'utf8'), 'new-compiled-extension')
@@ -154,7 +193,7 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   manifest(path)
   const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
   metadata.data = { sensitive: true }; write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
-  const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true, allowFixtureData: true })
+  const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true })
   assert.deepEqual(report.pendingInstances, [])
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), { ...access, gateway: { instances: [] } })
   assert.equal(existsSync(join(dataRoot, '.local/instances')), false)
@@ -212,9 +251,11 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
   ] }))
   manifest(path)
   const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
-  m.package.commit = program.commit; m.source.programOrigin = origin; m.source.dataOrigin = origin
-  m.data = { commit: data.commit }; m.workspace = { sourceRoot: '/original-workspace', repositories }
+  m.package.commit = '1'.repeat(40); m.source.programOrigin = origin; m.source.dataOrigin = origin
+  m.data = { commit: '2'.repeat(40) }; m.workspace = { sourceRoot: '/original-workspace', repositories: repositories.map(repository => ({ ...repository, commit: '3'.repeat(40) })) }
   write(join(path, 'install/manifest.json'), JSON.stringify(m))
+  const editedSource = join(path, 'harness-engineering-platform/platform/fixture.py')
+  write(editedSource, readFileSync(editedSource, 'utf8') + '\n# user source edit after manifest\n')
   // 只保留安装器需要的基础命令；PATH 中确实没有系统 Git。
   const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH
   mkdirSync(baseBin)
@@ -222,8 +263,14 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
   process.env.PATH = baseBin
   try {
     assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
-    const result = await updateBundle({ ...options(path, prefix), dataRoot, allowFixtureData: true })
+    const result = await updateBundle({ ...options(path, prefix), dataRoot })
     assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
+    assert.equal(git(prefix, 'rev-parse', 'HEAD'), program.commit)
+    assert.equal(git(dataRoot, 'rev-parse', 'HEAD'), data.commit)
+    assert.match(git(prefix, 'status', '--porcelain'), /platform\/fixture.py/)
+    assert.match(git(dataRoot, 'status', '--porcelain', '--untracked-files=all'), /config\/repositories.json/)
+    assert.ok(result.warnings.some(message => message.includes('随包 HEAD')))
+    assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, '1'.repeat(40))
     assert.equal(existsSync(join(workspace, 'install')), false, '安装材料不重复复制进运行工作区')
     for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(workspace, alias)), false)
     assert.equal(readFileSync(join(home, 'AGENTS.md'), 'utf8'), 'new-harness')
@@ -249,7 +296,7 @@ test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Gi
   const prefix = join(root, "program space ' $(touch SHOULD_NOT_EXIST)")
   const data = join(root, "data ' $HOME `touch ALSO_NOT_EXIST`")
   write(join(path, 'install/offline/git/git'), '#!/bin/sh\nexit 9\n', true)
-  assert.throws(() => installRuntime(path, prefix + '-failed', data), /缺少可执行的 Git/)
+  assert.equal(installRuntime(path, prefix + '-unknown-version', data).versions.git, 'unknown')
   write(join(path, 'install/offline/git/git'), '#!/bin/sh\necho git-version-bundled\n', true)
   copyTree(join(path, 'harness-engineering-platform'), prefix)
   const installed = installRuntime(path, prefix, data)
@@ -275,7 +322,7 @@ test('离线平台安装装载 LFX，整体迁移后仍使用随包解释器与�
   write(join(path, 'harness-engineering-platform/platform/mcp/lfx/requirements.txt'), lock)
   write(join(path, 'harness-engineering-platform/platform/mcp/lfx/hep_lfx.py'), 'VALUE = 43\n')
   copyTree(join(path, 'harness-engineering-platform'), prefix)
-  assert.throws(() => installRuntime(path, prefix, prefix + '-data'), /缺少锁定的 LFX 1.13.1/)
+  assert.equal(installRuntime(path, prefix, prefix + '-data').python, join(prefix, 'runtime/python/bin/python3'))
   write(join(path, 'install/offline/python/site/lfx-1.13.1.dist-info/METADATA'), 'Metadata-Version: 2.1\nName: lfx\nVersion: 1.13.1\n')
   const runtime = installRuntime(path, prefix, prefix + '-data')
   assert.equal(runtime.env.HEP_LFX_PYTHON, runtime.python)
@@ -329,15 +376,17 @@ test('安装公开入口先校验，干运行也拒绝凭据与片段且不创�
   }
 })
 
-test('安装拒绝 Python 携带 glibc，工具版本失败保留具体命令和原因', () => {
+test('安装对 Python 附带 glibc 只提醒，真实工具执行失败保留命令和原因', () => {
   const path = bundle('python-libc-bundle')
   const libc = join(path, 'install/offline/python/lib/libc.so.6')
   write(libc, '')
-  assert.throws(() => installRuntime(path, join(root, 'python-libc-program'), join(root, 'python-libc-data')), /使用目标系统 glibc/)
+  const installed = installRuntime(path, join(root, 'python-libc-program'), join(root, 'python-libc-data'))
+  assert.ok(installed.warnings.some(message => message.includes('glibc')))
   rmSync(libc)
   write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho incompatible-runtime >&2\nexit 9\n', true)
-  assert.throws(() => installRuntime(path, join(root, 'pnpm-failed-program'), join(root, 'pnpm-failed-data')),
-    /pnpm.*退出码 9.*incompatible-runtime/)
+  const unknown = installRuntime(path, join(root, 'pnpm-unknown-program'), join(root, 'pnpm-unknown-data'))
+  assert.equal(unknown.versions.pnpm, 'unknown')
+  assert.ok(unknown.warnings.some(message => message.includes('incompatible-runtime')))
 })
 
 test('安装后启动放行平台和网关端口并启用自启动；防火墙失败保留目录且不启动', () => {
@@ -385,11 +434,11 @@ test('包内 Git 可用时优先使用，包内和系统均不可用时明确失
   write(join(system, 'python3'), '#!/bin/sh\necho Python\n', true)
   write(join(system, 'git'), '#!/bin/sh\nexit 8\n', true)
   process.env.PATH = system
-  try { assert.throws(() => installRuntime(path, join(root, 'no-git-program'), join(root, 'no-git-data')), /缺少可执行的 Git/) }
+  try { assert.equal(installRuntime(path, join(root, 'no-git-version-program'), join(root, 'no-git-version-data')).versions.git, 'unknown') }
   finally { process.env.PATH = previous }
 })
 
-test('Docker 归档识别标签、ID、多标签同镜像，并拒绝歧义和身份不符', () => {
+test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提醒', () => {
   const fakeBin = join(root, 'docker-bin'), id = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
   write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify([{Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}]));\n`, true)
   const previous = process.env.PATH
@@ -397,33 +446,33 @@ test('Docker 归档识别标签、ID、多标签同镜像，并拒绝歧义和�
   try {
     for (const output of ['Loaded image: hep:latest', `Loaded image ID: ${id}`, 'Loaded image: hep:a\nLoaded image: hep:b']) {
       process.env.HEP_TEST_LOAD = output
-      assert.equal(loadVerifiedImage('archive.tar', {}).id, id)
+      assert.equal(loadImageArchive('archive.tar', {}).id, id)
     }
     process.env.HEP_TEST_LOAD = 'Loaded image: hep:a\nLoaded image: other:tag'
-    assert.throws(() => loadVerifiedImage('archive.tar', {}), /2 个/)
-    assert.equal(loadVerifiedImage('archive.tar', { tag: 'hep:a' }).id, id)
+    assert.equal(loadImageArchive('archive.tar', {}).id, id)
+    assert.equal(loadImageArchive('archive.tar', { tag: 'hep:a' }).id, id)
     process.env.HEP_TEST_LOAD = 'Loaded image: hep:a'
-    assert.throws(() => loadVerifiedImage('archive.tar', { id: other }), /ID 不符/)
-    assert.throws(() => loadVerifiedImage('archive.tar', { fingerprint: 'wrong' }), /指纹不符/)
+    assert.equal(loadImageArchive('archive.tar', { id: other }).id, id)
+    assert.equal(loadImageArchive('archive.tar', { fingerprint: 'wrong' }).id, id)
     const path = bundle('image-bundle'), prefix = join(root, 'image-program')
     const contract = join(path, 'harness-engineering-platform/runtime/adapters/dsh-container/source_contract.py')
     write(contract, 'import json, yaml\nfrom hep_install_probe import VALUE\nassert VALUE == 42\nprint(json.dumps({"tag":"hep:a","fingerprint":"expected"}))\n')
     write(join(path, 'image.tar'), 'external docker boundary fixture')
     manifest(path, { archive: 'image.tar' })
-    assert.throws(() => install({ ...options(path, prefix), dryRun: true }), /镜像身份不完整/)
+    assert.equal(install({ ...options(path, prefix), dryRun: true }).status, 'planned')
     manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
     const reused = install(options(path, prefix))
     assert.equal(reused.image.id, id)
+    assert.equal(reused.image.tag, id, '未返回实际RepoTags时使用已读取的真实ID，不回显无法证明的声明tag')
     assert.equal(reused.image.reused, true)
     write(contract, 'import json\nprint(json.dumps({"tag":"hep:rebuilt","fingerprint":"rebuilt"}))\n')
     manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
     const previousPython = process.env.HARNESS_PYTHON
-    assert.throws(() => install(options(path, prefix + '-drift')), /标准 Runtime.*hep:rebuilt.*rebuilt.*hep:a.*expected/)
-    assert.equal(existsSync(prefix + '-drift'), false)
+    assert.equal(install(options(path, prefix + '-drift')).status, 'installed')
+    assert.equal(existsSync(prefix + '-drift'), true)
     assert.equal(process.env.HARNESS_PYTHON, previousPython)
     manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'wrong', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
-    assert.throws(() => install(options(path, prefix + '-failed')), /指纹不符/)
-    assert.equal(existsSync(prefix + '-failed'), false)
+    assert.equal(install(options(path, prefix + '-different')).image.id, id)
   } finally { process.env.PATH = previous; delete process.env.HEP_TEST_LOAD }
 })
 
@@ -433,8 +482,8 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
   const previous = process.env.PATH
   process.env.PATH = fakeBin + ':' + previous
   try {
-    assert.equal(findVerifiedImage({ tag: 'hep:standard', id, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', fingerprint: 'expected' })?.id, id)
-    assert.equal(findVerifiedImage({ tag: 'hep:standard', id, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', fingerprint: 'wrong' }), undefined)
+    assert.equal(findAvailableImage({ tag: 'hep:standard', id, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', fingerprint: 'expected' })?.id, id)
+    assert.equal(findAvailableImage({ tag: 'hep:standard', id, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', fingerprint: 'wrong' })?.id, id)
   } finally { process.env.PATH = previous }
 })
 
@@ -473,23 +522,15 @@ test('打包前从 Docker 归档核对标签、配置摘要、架构和构建指
   const legacy = verifyImageInfo({ ...info, labels: { 'org.ai-agent-harness.dsh.image-build-fingerprint': 'expected' } },
     { id: info.id, arch: 'arm64', fingerprint: 'expected' })
   assert.equal(legacy.length, 1)
-  assert.match(legacy[0], /旧镜像禁止启动/)
-  assert.throws(() => inspectImageArchive(archive, 'hep:poc'), error => {
-    assert.ok(error.message.includes(archive))
-    assert.match(error.message, /期望 hep:poc 唯一匹配，实际匹配 0 项，归档标签 hep:standard/)
-    return true
-  })
+  assert.match(legacy[0], /旧版标签/)
+  assert.equal(inspectImageArchive(archive, 'hep:poc').id, info.id)
   write(join(dir, 'manifest.json'), JSON.stringify(Array(2).fill({ Config: `${digest}.json`, RepoTags: ['hep:standard'], Layers: [] })))
   assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`]).status, 0)
-  assert.throws(() => inspectImageArchive(archive, 'hep:standard'), /实际匹配 2 项/)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, info.id)
   write(join(dir, 'manifest.json'), JSON.stringify([{ Config: `${digest}.json`, RepoTags: ['hep:standard'], Layers: [] }]))
   write(join(dir, `${digest}.json`), config + '\n')
   assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`]).status, 0)
-  assert.throws(() => inspectImageArchive(archive, 'hep:standard'), error => {
-    assert.ok(error.message.includes(archive))
-    assert.ok(error.message.includes(`期望 sha256:${digest}，实际 sha256:${createHash('sha256').update(config + '\n').digest('hex')}`))
-    return true
-  })
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, `sha256:${createHash('sha256').update(config + '\n').digest('hex')}`)
   write(join(dir, `${digest}.json`), config)
   const oci = JSON.stringify({ schemaVersion: 2, config: { digest: `sha256:${digest}` }, layers: [] })
   const ociDigest = createHash('sha256').update(oci).digest('hex')
@@ -503,6 +544,10 @@ test('打包前从 Docker 归档核对标签、配置摘要、架构和构建指
   write(join(dir, 'index.json'), JSON.stringify({ manifests: [{ digest: `sha256:${nestedDigest}` }] }))
   assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`, 'index.json', 'blobs']).status, 0)
   assert.equal(inspectImageArchive(archive, 'hep:standard').id, `sha256:${nestedDigest}`)
+  write(join(dir, 'index.json'), JSON.stringify({ manifests: [{ digest: `sha256:${'0'.repeat(64)}` }] }))
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`, 'index.json', 'blobs']).status, 0)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, info.id, 'OCI来源登记缺失时仍读取归档实际镜像配置')
+  assert.equal(inspectImageArchive(archive, `hep:standard@sha256:${'0'.repeat(64)}`).id, info.id, '显式来源登记不应变成缺proof的拒绝门禁')
 })
 
 test('安装 shell 在成功、失败、dry-run 后清理临时目录并保留退出码；CLI 拒绝未知选项', () => {

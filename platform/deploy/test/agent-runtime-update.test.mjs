@@ -60,6 +60,8 @@ test('旧真实安装布局迁移为平台 MCP 客户端，共用镜像且保留
   assert.deepEqual(verifyEntries(f.root, manifest.files, [...stateFiles, '.env', 'manifest.json', 'SHA256SUMS']), [])
   const compose = JSON.parse(readFileSync(join(f.root, 'config/compose.yaml')))
   assert.equal(compose.services.dsh.environment.HOME, '/var/lib/dsh')
+  manifest.schemaVersion = 77
+  f.put(join(f.root, 'manifest.json'), JSON.stringify(manifest))
   await updateAgentRuntime(f.root, program, image)
   assert.equal(existsSync(join(f.root, 'agent')), false)
   assert.equal(statSync(join(f.root, 'standalone_agent_launcher')).mode & 0o777, 0o755)

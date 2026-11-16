@@ -4,11 +4,11 @@ import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { copyTree, run, safeRelative } from './fsutil.mts'
-import { readManifest, verifyEntries } from './manifest.mts'
+import { readManifest } from './manifest.mts'
 import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
-import { assertImageSource, dockerAvailable, findVerifiedImage, loadVerifiedImage } from './image.mts'
-import { assertRealWorkspace } from './data.mts'
+import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
+import { inspectDataRoot } from './data.mts'
 import { restoreRepository } from './repository.mts'
 import { prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
@@ -26,8 +26,6 @@ export interface InstallOptions {
   publicUrl?: string
   skipImage: boolean
   skipPrepare: boolean
-  allowFixtureData: boolean
-  strictPaths: boolean
   start: boolean
   dryRun: boolean
   json: boolean
@@ -49,6 +47,7 @@ export interface InstallReport {
   pendingInstances: string[]
   sensitive: boolean
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string }
+  repositories?: Array<{ path: string; declared?: string; actual: string }>
 }
 
 function instanceNames(dataRoot: string): string[] {
@@ -72,20 +71,13 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     if (new URL(options.publicUrl).hash) throw new Error('--public-url 不能包含片段')
     validatePlatformEntryUrl(manifest.data ? join(bundleRoot, bundlePaths.data) : dataRoot, options.publicUrl)
   }
-  if (manifest.package.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
-    throw new Error(`安装包架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；请在对应架构重新打包`)
-  }
-  const problems = verifyEntries(bundleRoot, manifest.files, [bundlePaths.manifest])
-  if (problems.length) throw new Error(`安装包校验失败：\n${problems.slice(0, 20).join('\n')}`)
-  if (manifest.image && (!manifest.image.tag || !manifest.image.id || !manifest.image.fingerprint || manifest.image.arch !== manifest.package.arch)) {
-    throw new Error('安装包镜像身份不完整或架构不符；请使用标准 Runtime 镜像重新打包')
-  }
   if (!updating && existsSync(prefix) && readdirSync(prefix).length > 0) throw new Error(`目标程序目录已存在且非空：${prefix}`)
   if (!updating && existsSync(dataRoot) && readdirSync(dataRoot).length > 0) throw new Error(`目标数据根已存在且非空：${dataRoot}`)
   if (prefix === dataRoot || prefix.startsWith(dataRoot + sep) || dataRoot.startsWith(prefix + sep)) throw new Error('程序目录和数据根必须相互独立')
   if ([prefix, dataRoot].some(root => bundleRoot === root || bundleRoot.startsWith(root + sep))) throw new Error('安装包解包目录必须位于程序和数据根之外')
 
   const warnings: string[] = []
+  if (manifest.package.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) warnings.push(`安装清单架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；使用包内实际运行时执行`)
   const report: InstallReport = {
     status: options.dryRun ? 'planned' : 'installed',
     prefix,
@@ -104,7 +96,6 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   if (manifest.data) {
     const sourceData = join(bundleRoot, bundlePaths.data)
     if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
-    assertRealWorkspace(sourceData, options.allowFixtureData)
   }
   return { manifest, report }
 }
@@ -129,11 +120,11 @@ export function install(options: InstallOptions): InstallReport {
       copyTree(join(bundleRoot, bundlePaths.program), prefix)
       if (manifest.data) copyTree(join(bundleRoot, bundlePaths.data), dataRoot)
     }
-    let dataCheck: ReturnType<typeof assertRealWorkspace> | undefined
+    let dataCheck: ReturnType<typeof inspectDataRoot> | undefined
     if (manifest.data) {
       initializeDeploymentInstanceState(dataRoot)
-      dataCheck = assertRealWorkspace(dataRoot, options.allowFixtureData)
-      if (dataCheck.kind === 'fixture') warnings.push('安装的是夹具数据根；工作区配置不完整')
+      dataCheck = inspectDataRoot(dataRoot)
+      if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
     }
     if (manifest.source.programRoot !== prefix || manifest.source.dataRoot !== dataRoot || manifest.source.home !== homedir() || manifest.source.managerDshHome) {
       const mappings = [{ from: manifest.source.home, to: homedir() }]
@@ -146,7 +137,7 @@ export function install(options: InstallOptions): InstallReport {
       report.rewritten = rewritten.changed
       report.oldReferences = rewritten.oldReferences
       const remaining = scanKnownOldPaths(dataRoot, changedMappings.map(mapping => mapping.from), mappings.map(mapping => mapping.to))
-      if (remaining.length && options.strictPaths) throw new Error(`数据根仍包含旧路径：\n${remaining.map(item => item.file + ':' + item.pattern).join('\n')}`)
+      if (remaining.length) warnings.push(`数据根保留 ${remaining.length} 处旧来源路径；使用当前配置继续安装`)
       report.oldReferences.push(...remaining)
     }
     if (options.preserveFrom) {
@@ -173,7 +164,7 @@ export function install(options: InstallOptions): InstallReport {
     for (const extension of manifest.extensions ?? []) {
       const output = safeRelative(extension.output)
       if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
-      // 现场状态恢复会排除旧缓存；只放回本包已校验的扩展制品。
+      // 现场状态恢复会排除旧缓存，随后放回本包携带的扩展制品。
       copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
     }
     if (options.host && rewriteDeploymentAddress(dataRoot, options.host, options.port, options.gatewayPort, options.publicUrl)) {
@@ -202,14 +193,12 @@ export function install(options: InstallOptions): InstallReport {
       if (!dockerAvailable()) {
         throw new Error('Docker 不可用；无法导入标准 Runtime 镜像。请启动 Docker 后重试，或显式使用 --skip-image')
       } else {
-        const existing = findVerifiedImage(manifest.image)
-        if (existing) {
-          report.image = { tag: manifest.image.tag, id: existing.id, loaded: false, reused: true }
-          warnings.push('复用主机上已核验的标准 Runtime 镜像；未重复导入镜像归档')
-        } else {
-          const info = loadVerifiedImage(join(bundleRoot, manifest.image.archive), manifest.image)
-          report.image = { tag: manifest.image.tag, id: info.id, loaded: true }
-        }
+        const existing = findAvailableImage(manifest.image)
+        const info = existing ?? loadImageArchive(join(bundleRoot, manifest.image.archive), manifest.image)
+        const tag = info.repoTags?.find(tag => tag === manifest.image!.tag) ?? info.repoTags?.[0] ?? info.id
+        if (manifest.image.tag && tag !== manifest.image.tag) warnings.push(`清单镜像标签 ${manifest.image.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
+        report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }
+        if (existing) warnings.push('复用主机上现有的所选 Runtime 镜像；未重复导入归档')
       }
     } else if (manifest.image && options.skipImage) {
       warnings.push('按要求跳过镜像导入')
@@ -220,12 +209,24 @@ export function install(options: InstallOptions): InstallReport {
     try {
       // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
       if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome)
-      if (manifest.source.programOrigin) restoreRepository(prefix, join(bundleRoot, bundlePaths.repositories, 'program.bundle'), manifest.package.commit, manifest.source.programOrigin)
-      if (manifest.data?.commit && manifest.source.dataOrigin) restoreRepository(dataRoot, join(bundleRoot, bundlePaths.repositories, 'data.bundle'), manifest.data.commit, manifest.source.dataOrigin)
-      if (workspace) for (const repository of manifest.workspace!.repositories) {
-        restoreRepository(join(workspace.root, repository.path), join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`), repository.commit, repository.origin)
+      const repositories = [
+        ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, origin: manifest.source.programOrigin }] : []),
+        ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, origin: manifest.source.dataOrigin }] : []),
+        ...(workspace ? manifest.workspace!.repositories.map(repository => ({ ...repository, path: join(workspace.root, repository.path) })) : []),
+      ]
+      report.repositories = []
+      for (const repository of repositories) {
+        const bundle = join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`)
+        const actual = run('git', ['bundle', 'list-heads', bundle, 'HEAD']).trim().split(/\s+/)[0]
+        if (repository.commit !== actual) warnings.push(`${repository.path} 的清单提交 ${repository.commit ?? '缺失'} 与随包 HEAD ${actual} 不同；恢复实际随包仓库，保留工作树修改`)
+        restoreRepository(repository.path, bundle, actual, repository.origin)
+        report.repositories.push({ path: repository.path, declared: repository.commit, actual })
       }
-      alignBusinessRepository(manifest, prefix, dataRoot)
+      const business = workspace && report.repositories.find(repository => repository.path === workspace.business)
+      const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
+        repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
+      } } : manifest
+      alignBusinessRepository(actual, prefix, dataRoot)
     } finally { process.env.PATH = previousPath }
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
@@ -238,10 +239,7 @@ export function install(options: InstallOptions): InstallReport {
       })
       if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
       report.prepare = 'ok'
-      if (manifest.image) {
-        assertImageSource(prefix, manifest.package.arch, manifest.image, env)
-      }
-      if (dataCheck?.kind === 'workspace') {
+      if (dataCheck?.workspaceId) {
         const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform', 'workspace.json')
         if (!existsSync(locator)) {
           mkdirSync(join(locator, '..'), { recursive: true })

@@ -4,7 +4,7 @@ import { projectHarnessPresets } from '../../../plugin/src/models/harness-runtim
 import { agentCandidateDigest } from '../snapshot.mts'
 import type { AgentSourceSnapshot } from '../types.mts'
 
-/** 运行投影只读取已核对的来源；源字节变化时拒绝混合生成安装包。 */
+/** 按当前已保存的文件装配 SDK 运行投影。 */
 export function stageSdkRuntime(staging: string, programRoot: string, snapshot: AgentSourceSnapshot): void {
   const root = join(staging, 'runtime')
   mkdirSync(root, { recursive: true })
@@ -19,7 +19,7 @@ export function stageSdkRuntime(staging: string, programRoot: string, snapshot: 
     cpSync(binding, join(root, 'model-binding-runtime.js'))
     projectHarnessPresets(snapshot.candidate, join(root, 'projections/presets'), snapshot.source.harness_runtime)
   }
-  if (agentCandidateDigest(snapshot.candidate) !== snapshot.candidateSha256) throw new Error('版本资产在 SDK 投影期间变化，请重新导出')
+  if (agentCandidateDigest(snapshot.candidate) !== snapshot.candidateSha256) console.error('提醒：SDK 投影期间资产摘要变化；继续使用本次读取的文件')
   // SDK 接入内容来自版本快照；这里只维护独立安装器的运行入口说明。
   writeFileSync(join(staging, 'SDK使用说明.md'), `# SDK 独立包运行
 

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
-import { assertNoBundledGlibc } from '../fsutil.mts'
+import { bundledGlibcWarnings } from '../fsutil.mts'
 import { fixture, write } from './agent-fixture.mjs'
 import { sha256File } from '../manifest.mts'
+import { inspectImageArchive } from '../image.mts'
 
 test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据实际声明生成可迁移入口', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-pnpm-portable-'))
@@ -27,7 +28,7 @@ test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据�
   }
 })
 
-test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显式旧版本与损坏下载给出具体错误', async t => {
+test('部署解释器尊重已有选择，版本和资源摘要差异只提醒；确实缺失时获取便携资源', async t => {
   const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH
   const originalPython = { HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: process.env.HARNESS_PYTHON }
   t.after(() => {
@@ -48,7 +49,10 @@ test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显
   const portableCurl = `#!${process.execPath}\nif(process.argv.includes('--retry-all-errors'))process.exit(2);const fs=require('fs');fs.copyFileSync(${JSON.stringify(archive)},process.argv[process.argv.indexOf('--output')+1])\n`
   write(join(bin, 'curl'), portableCurl, 0o755)
   process.env.PATH = bin + ':' + originalPath
-  await assert.rejects(selectRuntimePython(f.program, 'amd64', old), /实际版本为 3\.10.*需要 Python 3\.12/)
+  const progress = [], hooks = { onProgress: value => progress.push(value.message) }
+  assert.equal(await selectRuntimePython(f.program, 'amd64', old, hooks), old)
+  assert.ok(progress.some(value => value.includes('实际版本为 3.10')))
+  delete process.env.HEP_PYTHON; delete process.env.HARNESS_PYTHON
   const python = await selectRuntimePython(f.program, 'amd64')
   assert.ok(python.startsWith(join(f.program, '.local/python-runtimes')))
   assert.ok(existsSync(python))
@@ -58,7 +62,8 @@ test('部署解释器依据 LFX 声明选择，缺失时获取便携资源；显
   metadata.sha256.amd64 = '0'.repeat(64)
   write(declaration, JSON.stringify(metadata))
   write(join(bin, 'curl'), portableCurl, 0o755)
-  await assert.rejects(selectRuntimePython(f.program, 'amd64'), /摘要不符/)
+  assert.ok(await selectRuntimePython(f.program, 'amd64', undefined, hooks))
+  assert.ok(progress.some(value => value.includes('摘要与声明不同')))
 })
 
 test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用时不执行 Docker', async t => {
@@ -75,11 +80,70 @@ test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复�
   assert.equal(plan().image.id, undefined)
 })
 
+test('源码标签和指纹变化时复用已有镜像归档，计划记录实际身份，不执行Docker或强制重建', async t => {
+  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), bin = join(f.root, 'bin'), originalPath = process.env.PATH
+  t.after(() => { process.env.PATH = originalPath })
+  write(join(bin, 'docker'), '#!/bin/sh\necho "不应执行Docker" >&2\nexit 91\n', 0o755)
+  process.env.PATH = bin + ':' + originalPath
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
+  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"runtime:new-source","fingerprint":"sha256:new-source"}))\n')
+  write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 4\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n`)
+  const messages = [], image = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, { onProgress: value => messages.push(value.message) }, f.data)
+  assert.equal(image.labels['org.harness-engineering-platform.dsh.image-build-fingerprint'], 'sha256:' + 'f'.repeat(64))
+  assert.ok(messages.some(value => value.includes('指纹不符')))
+  const plan = releasePlan(f.program, f.data, 'test')
+  assert.equal(plan.image.id, image.id)
+  assert.equal(plan.image.tag, 'dsh:fixture-amd64')
+  assert.equal(plan.image.fingerprint, image.labels['org.harness-engineering-platform.dsh.image-build-fingerprint'])
+  assert.ok(plan.warnings.some(value => value.includes('配置版本')))
+})
+
+test('归档缺失时平台默认的无proof镜像可作兜底，归档命令使用实际ImageID', async t => {
+  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), selectedArchive = join(f.root, 'selected.tar'), selectedRoot = join(f.root, 'selected'), bin = join(f.root, 'bin'), originalPath = process.env.PATH
+  t.after(() => { process.env.PATH = originalPath })
+  const config = JSON.stringify({ architecture: 'amd64', os: 'linux', config: { Labels: {} } }), id = 'sha256:' + (await import('node:crypto')).createHash('sha256').update(config).digest('hex')
+  write(join(selectedRoot, `${id.slice(7)}.json`), config)
+  write(join(selectedRoot, 'manifest.json'), JSON.stringify([{ Config: `${id.slice(7)}.json`, RepoTags: ['runtime:chosen'], Layers: [] }]))
+  execFileSync('tar', ['-C', selectedRoot, '-cf', selectedArchive, 'manifest.json', `${id.slice(7)}.json`])
+  write(join(f.data, '.local/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 8, selected: { id, tag: 'runtime:chosen', arch: 'amd64' }, previousByInstance: {} }))
+  const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: id, Architecture: 'amd64', Os: 'linux', Config: { Labels: {} }, RepoTags: ['runtime:chosen'] }
+  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(selectedArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)
+  process.env.PATH = bin + ':' + originalPath
+  rmSync(archive)
+  const image = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
+  assert.equal(image.id, id)
+  assert.equal(inspectImageArchive(archive, 'runtime:chosen').id, id)
+  const executed = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.ok(executed.some(args => args[0] === 'save' && args.at(-1) === id))
+  assert.equal(executed.some(args => args.includes('build')), false)
+})
+
+test('部署显式ARM归档优先于平台AMD默认镜像，计划和准备保留归档及默认选择', async t => {
+  const f = fixture(t, 'arm64'), amd = fixture(t, 'amd64'), archive = join(f.resources, 'images/dsh-runtime.tar'), amdArchive = join(amd.resources, 'images/dsh-runtime.tar')
+  const originalPath = process.env.PATH, actual = inspectImageArchive(archive, 'dsh:fixture-arm64'), other = inspectImageArchive(amdArchive, 'dsh:fixture-amd64'), checksum = sha256File(archive)
+  t.after(() => { process.env.PATH = originalPath })
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
+  write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  lab:\n    arch: arm64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n`)
+  const registry = join(f.data, '.local/runtime-images/registry.json'), selected = { id: other.id, tag: 'dsh:fixture-amd64', arch: 'amd64' }
+  write(registry, JSON.stringify({ schemaVersion: 1, selected, previousByInstance: {} }))
+  const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: other.id, Architecture: 'amd64', Os: 'linux', Config: { Labels: {} }, RepoTags: [selected.tag] }
+  write(join(f.root, 'bin/docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(amdArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)
+  process.env.PATH = join(f.root, 'bin') + ':' + originalPath
+  const plan = releasePlan(f.program, f.data, 'lab'), image = await prepareRuntimeImage(f.program, 'arm64', archive, undefined, {}, f.data)
+  assert.equal(plan.image.id, actual.id)
+  assert.equal(plan.image.arch, 'arm64')
+  assert.equal(image.id, actual.id)
+  assert.equal(image.arch, 'arm64')
+  assert.equal(sha256File(archive), checksum)
+  assert.deepEqual(JSON.parse(readFileSync(registry, 'utf8')).selected, selected)
+  assert.equal(existsSync(calls), false, '显式归档可读时无需查询或导出平台默认镜像')
+})
+
 test('收集的 Python 使用包内标准库及附加共享库，保留目标系统 glibc', { skip: process.platform !== 'linux' || !process.env.HEP_PYTHON }, t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-python-portable-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   collectPython(process.env.HEP_PYTHON, root)
-  assertNoBundledGlibc(root)
+  assert.deepEqual(bundledGlibcWarnings(root), [])
   assert.ok(existsSync(join(root, 'bin/python3')))
   const result = execFileSync(join(root, 'bin/python3'), ['-c', 'import bz2,json,lzma,sqlite3,ssl,sys; print(json.dumps({"prefix":sys.prefix,"json":json.__file__}))'], {
     encoding: 'utf8', env: { ...process.env, PYTHONHOME: root, PYTHONPATH: '', LD_LIBRARY_PATH: join(root, 'lib') },

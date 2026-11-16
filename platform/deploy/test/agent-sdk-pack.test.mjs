@@ -52,7 +52,7 @@ test('SDK 版本修改后的示例与指南原字节进入包及来源摘要，�
   const snapshot = inspectAgentSnapshot(f.input)
   assert.notEqual(snapshot.candidateSha256, before.candidateSha256)
   assert.equal(snapshot.omitted.some(path => path === 'sdk/example.ts' || path === 'sdk/README.md'), false)
-  await assert.rejects(packAgent({ ...f.input, expectedCandidateSha256: before.candidateSha256 }), /版本资产已变化/)
+  assert.ok((await packAgent({ ...f.input, expectedCandidateSha256: before.candidateSha256 })).archive)
   const result = await packAgent(f.input), root = join(f.root, 'sdk-source-bytes')
   zipExtract(result.archive, root)
   assert.equal(readFileSync(join(root, 'harness/sdk/example.ts'), 'utf8'), example)
@@ -88,7 +88,7 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
 })
 
-test('SDK 运行资产缺失、未知 Profile 与导出期间变化明确拒绝', async t => {
+test('SDK运行资产缺失和未知Profile保留错误，来源变化导出实际复制字节', async t => {
   const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
   const original = readFileSync(harness, 'utf8')
   write(harness, original.replace('profile: sdk', 'profile: other'))
@@ -101,9 +101,14 @@ test('SDK 运行资产缺失、未知 Profile 与导出期间变化明确拒绝'
   assert.throws(() => previewAgentPackage(f.input), /额外或不同的 bundle/)
   write(join(f.candidate, 'dsh/managed/sdk-profile.package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'] } } }))
   write(harness, original)
-  await assert.rejects(packAgent(f.input, { onProgress(progress) {
+  const changed = await packAgent(f.input, { onProgress(progress) {
     if (progress.stage === 'snapshot') write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '导出时变化')
-  } }), /版本资产在导出期间变化/)
+  } })
+  const copied = join(f.root, 'changed-during-export')
+  zipExtract(changed.archive, copied)
+  assert.equal(readFileSync(join(copied, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '导出时变化')
+  assert.equal(exportRecord(f, changed).sourceFiles.find(file => file.sourcePath === 'dsh/workspace/AGENTS.md').sha256, sha256File(join(copied, 'harness/dsh/workspace/AGENTS.md')))
+  assert.equal(changed.manifest.source.candidateSha256, agentCandidateDigest(join(copied, 'harness')))
 })
 
 for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGENTS.md', 'dsh/presets/reference.md', 'dsh/managed/alpha.patch.yml']) {
@@ -147,13 +152,13 @@ test('外层角色的背景资料获取失败仅提醒，显式本地快照缺�
   await assert.rejects(packAgent({ ...input, knowledgeSources: [{ url, path: 'roles/missing.md' }] }), /已冻结/)
 })
 
-test('SDK 外层项目依赖必须由标准镜像覆盖，宿主依赖不进入包', async t => {
+test('SDK 外层依赖缺口提示后可导出，宿主依赖不进入包', async t => {
   const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8') + '\nproject_workspace:\n  path: project\n')
   write(join(f.candidate, 'project/package.json'), JSON.stringify({ name: 'business-project', dependencies: { 'fixture-sdk-lib': '1.0.0' }, peerDependencies: { '@deepseek-ai/dsh-sdk-client': '*' } }))
   write(join(f.candidate, 'project/requirements.txt'), 'fixture_py_lib==1.0.0\n')
   const before = previewAgentPackage(f.input)
-  assert.equal(before.resourceReady, false)
+  assert.equal(before.resourceReady, true)
   assert.ok(before.dependencyPackages.some(item => item.path === 'candidate/project' && item.dependencies.includes('fixture-sdk-lib') && !item.dependencies.includes('@deepseek-ai/dsh-sdk-client')))
   assert.ok(before.dependencyPackages.some(item => item.path === 'python/candidate/project' && !item.ready))
   write(join(f.candidate, 'project/node_modules/fixture-sdk-lib/index.js'), 'export const ready = true\n')

@@ -1,7 +1,7 @@
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { cpSync } from 'node:fs'
-import { assertNoBundledGlibc, isGlibcLibrary, run } from './fsutil.mts'
+import { bundledGlibcWarnings, isGlibcLibrary, run } from './fsutil.mts'
 
 function which(command: string): string {
   for (const directory of (process.env.PATH || '').split(':')) {
@@ -30,12 +30,16 @@ export function assertGitBundle(source: string): void {
   if (!existsSync(join(source, 'git')) || (existsSync(join(source, 'root')) && !existsSync(join(source, 'root', 'usr', 'bin', 'git')))) {
     throw new Error('Git 离线资源缺少可执行入口或包内二进制')
   }
-  if (existsSync(join(source, 'root'))) assertNoBundledGlibc(join(source, 'root'))
+  if (existsSync(join(source, 'root'))) {
+    for (const warning of bundledGlibcWarnings(join(source, 'root'))) console.warn(`git warning: ${warning}`)
+  }
 }
 
 export function collectSystemGit(destination: string): GitBundleResult {
   const git = which('git')
-  const version = run(git, ['--version']).trim()
+  let version = 'unknown'
+  try { version = run(git, ['--version']).trim() }
+  catch (error) { console.warn(`git warning: 版本信息不可读取：${error instanceof Error ? error.message : String(error)}`) }
   const binary = join(destination, 'root', 'usr', 'bin', 'git')
   mkdirSync(dirname(binary), { recursive: true })
   copyFileSync(git, binary)
@@ -59,8 +63,8 @@ export function collectSystemGit(destination: string): GitBundleResult {
     if (!header.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) return
     let ldd: string
     try { ldd = run('ldd', [path]) }
-    catch (error) { throw new Error(`无法收集 Git 程序依赖 ${path}：${error instanceof Error ? error.message : error}`) }
-    if (/=>\s+not found/.test(ldd)) throw new Error(`Git 程序依赖缺失 ${path}：${ldd.trim()}`)
+    catch (error) { console.warn(`git warning: 依赖信息不可读取 ${path}：${error instanceof Error ? error.message : error}`); return }
+    if (/=>\s+not found/.test(ldd)) console.warn(`git warning: Git 程序依赖未找到 ${path}：${ldd.trim()}`)
     for (const line of ldd.split('\n')) {
       const match = line.match(/=>\s+(\/\S+)/) || line.match(/^\s*(\/\S+)\s+\(/)
       // ELF 使用目标系统加载器；不能把准备机的 glibc 注入该加载器。
@@ -91,6 +95,8 @@ export function copyGitBundle(source: string, destination: string): GitBundleRes
   const wrapper = join(destination, 'git')
   if (!existsSync(wrapper)) throw new Error(`Git 离线资源缺少 git 入口：${wrapper}`)
   chmodSync(wrapper, 0o755)
-  const version = run(wrapper, ['--version']).trim()
+  let version = 'unknown'
+  try { version = run(wrapper, ['--version']).trim() }
+  catch (error) { console.warn(`git warning: 版本信息不可读取：${error instanceof Error ? error.message : String(error)}`) }
   return { version, source: 'bundle', path: wrapper }
 }

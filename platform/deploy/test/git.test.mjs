@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -46,7 +46,7 @@ test('系统 Git 收集使用宿主 glibc，完整执行初始化、归档与离
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('外部 Git 资源在复制前拒绝混用 glibc，包括符号链接和两种架构加载器', () => {
+test('外部 Git 资源附带运行库时只提醒并保留用户内容', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-git-check-'))
   try {
     const source = join(root, 'source'), destination = join(root, 'destination'), lib = join(source, 'root', 'lib')
@@ -60,8 +60,9 @@ test('外部 Git 资源在复制前拒绝混用 glibc，包括符号链接和两
     for (const name of ['libc.so.6', 'libpthread.so.0', 'libm-2.31.so', 'ld-linux-aarch64.so.1', 'ld-linux-x86-64.so.2']) {
       const path = join(lib, name)
       symlinkSync('missing-on-purpose', path)
-      assert.throws(() => copyGitBundle(source, destination), /使用目标系统 glibc/)
-      assert.equal(existsSync(destination), false)
+      assert.equal(copyGitBundle(source, destination).version, 'git-fixture')
+      assert.equal(readlinkSync(join(destination, 'root/lib', name)), 'missing-on-purpose')
+      rmSync(destination, { recursive: true, force: true })
       rmSync(path)
     }
   } finally { rmSync(root, { recursive: true, force: true }) }

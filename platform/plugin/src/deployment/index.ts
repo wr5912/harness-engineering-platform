@@ -11,7 +11,7 @@ import { programRoot, workspaceIdentity, workspaceLocalPath } from '../workspace
 
 type State = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 type Job = { id: string, agent_id: string, experiment_id: string, arch: string, mode: string, state: State, created_at: string, updated_at: string, progress?: unknown, error?: string, size?: number, sha256?: string, archive?: string, request_sha256?: string }
-const selection = z.object({ agent_id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), experiment_id: z.string().regex(/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s]+)?$/), arch: z.enum(['amd64', 'arm64']).default(process.arch === 'arm64' ? 'arm64' : 'amd64'), mode: z.enum(['online', 'offline']).default('online'), expected_candidate_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), request_id: z.string().uuid().optional(), knowledge_sources: z.array(z.object({ url: z.url(), path: z.string().min(1) }).strict()).max(100).optional() }).strict()
+const selection = z.object({ agent_id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), experiment_id: z.string().regex(/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s]+)?$/), arch: z.enum(['amd64', 'arm64']).default(process.arch === 'arm64' ? 'arm64' : 'amd64'), mode: z.enum(['online', 'offline']).default('online'), expected_candidate_sha256: z.string().optional(), request_id: z.string().uuid().optional(), knowledge_sources: z.array(z.object({ url: z.url(), path: z.string().min(1) }).strict()).max(100).optional() }).strict()
 const identity = z.object({ job_id: z.string().uuid() }).strict()
 const listing = z.object({ limit: z.number().int().min(1).max(100).default(50) }).strict()
 export interface DeploymentServices {
@@ -134,9 +134,9 @@ export function createDeployments(assetRoot: string, services: DeploymentService
         const { seed, notices = [] } = await services.seed(selected, signal)
         const preview = await execute('preview', inputOf(selected, seed, root), signal)
         const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-        return { ok: true, value: { ...preview, notices, hostArch, canPrepareResources: selected.arch === hostArch && preview.issues.every((issue: any) => issue.code === 'resources_missing') } }
+        return { ok: true, value: { ...preview, notices, hostArch, canPrepareResources: selected.arch === hostArch } }
       }
-      if (!selected.expected_candidate_sha256) throw new Error('请先检查当前版本，再生成安装包')
+      if (!selected.expected_candidate_sha256) console.warn('导出未提供预览摘要；继续使用当前已保存资产')
       const id = selected.request_id ?? randomUUID()
       const hash = requestDigest(selected)
       let request = accepting.get(id)

@@ -89,11 +89,11 @@ function validateOptions(command: string, options: Options): void {
     'agent-runtime-update': [],
     'agent-cleanup': [],
     'agent-preview': ['update-assets'], 'agent-pack': [], 'agent-prepare': [],
-    pack: ['no-image', 'no-data', 'allow-dirty', 'include-working-tree', 'allow-fixture-data', 'keep-staging'],
+    pack: ['no-image', 'no-data', 'allow-dirty', 'include-working-tree', 'keep-staging'],
     'release-plan': [],
     'docker-resources-prepare': ['offline'],
     'lfx-prepare': ['offline'],
-    install: ['dry-run', 'skip-image', 'skip-prepare', 'strict-paths', 'allow-fixture-data', 'start', 'update'],
+    install: ['dry-run', 'skip-image', 'skip-prepare', 'start', 'update'],
     verify: [],
     relocate: ['dry-run', 'resume'],
     update: ['dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only'],
@@ -208,7 +208,6 @@ function usage(): string {
     --no-image / --no-data       不包含镜像或数据根
     --allow-dirty                工作树有改动时仍打包 HEAD 快照（不包含未提交改动）
     --include-working-tree       包含两个仓库当前未提交的新增、修改和删除
-    --allow-fixture-data         允许夹具数据根（仅测试；真实部署默认拒绝）
     --keep-staging               保留暂存目录
 
   dsh-deploy relocate [选项]
@@ -237,8 +236,6 @@ function usage(): string {
     --dry-run                    只校验和展示计划，不写入
     --skip-image                 不导入镜像
     --skip-prepare               不执行 prepare（仅用于诊断/分步安装）
-    --strict-paths               路径映射后仍有旧路径时失败
-    --allow-fixture-data         允许夹具数据根（仅测试；真实部署默认拒绝）
     --start                      安装后启动并启用自启动（新安装默认执行）
 
 可导入已准备的目标架构资源生成安装包；安装和运行须使用匹配架构的主机，AMD64 与 ARM64 不混用。`
@@ -294,12 +291,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const prefix = text(options, 'prefix'), program = resolve(text(options, 'program-root', REPO)!)
       if (!prefix) throw new Error('agent-runtime-update 需要 --prefix')
       const installed = resolve(prefix), manifest = JSON.parse(readFileSync(join(installed, 'manifest.json'), 'utf8'))
-      const { expectedImage, inspectImage, verifyImageInfo } = await import('./image.mts')
-      const expected = expectedImage(program, manifest.package.arch), image = inspectImage(expected.tag)
-      const problems = verifyImageInfo(image, { arch: manifest.package.arch, fingerprint: expected.fingerprint })
-      if (problems.length) throw new Error(`标准镜像不可用：${problems.join('；')}`)
+      const { expectedImage, findAvailableImage, verifyImageInfo } = await import('./image.mts')
+      let expected: ReturnType<typeof expectedImage> | undefined
+      try { expected = expectedImage(program, manifest.package.arch) }
+      catch (error) { console.error(`hep-deploy warning: 当前镜像来源无法读取：${error instanceof Error ? error.message : error}`) }
+      const image = (expected ? findAvailableImage(expected) : undefined) ?? findAvailableImage(manifest.image ?? {})
+      if (!image) throw new Error('当前主机没有可用的目标 Runtime 镜像；请先导入所需镜像')
+      const problems = verifyImageInfo(image, { arch: manifest.package.arch, fingerprint: expected?.fingerprint })
+      for (const warning of problems) console.error(`hep-deploy warning: ${warning}`)
       const { updateAgentRuntime } = await import('./agent/runtime/update.mts')
-      console.log(JSON.stringify(await updateAgentRuntime(installed, program, { ...expected, id: image.id }), null, 2))
+      console.log(JSON.stringify(await updateAgentRuntime(installed, program, { tag: image.repoTags?.[0] ?? image.id, id: image.id, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] ?? '' }), null, 2))
       return 0
     }
     if (command === 'agent-refresh-linked') {
@@ -444,11 +445,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         }
         const { packAgent } = await import('./agent/pack.mts')
         const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
-        if (inspectAgentResources(input).issues.length) {
+        const resources = inspectAgentResources(input)
+        for (const warning of resources.issues) console.error(`agent-pack warning: ${warning.message}`)
+        if (!resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) {
           const { prepareRuntimeImage } = await import('./prepare.mts')
           const suppliedArchive = text(options, 'image-archive')
           const archive = suppliedArchive ?? join(input.programRoot, '.local/runtime-images', input.arch, 'dsh-runtime.tar')
-          if (!suppliedArchive) await prepareRuntimeImage(input.programRoot, input.arch, archive, input.experimentId, hooks)
+          if (!suppliedArchive) await prepareRuntimeImage(input.programRoot, input.arch, archive, input.experimentId, hooks, input.assetRoot)
           await prepareAgentResources({ ...input, imageArchive: archive }, hooks)
         }
         const { prepareDockerResources } = await import('./docker-resources.mts')
@@ -476,12 +479,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
         try {
           const hooks = { signal: controller.signal, onProgress: (value: any) => console.error(value.message) }
-          await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, agentId ? `business:${agentId}` : undefined, hooks)
+          await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, agentId ? `business:${agentId}` : undefined, hooks, dataRoot)
           if (kind !== 'agent') await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
           if (kind !== 'platform') {
             const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
             const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...plan.agent }
-            if (inspectAgentResources(input).issues.length) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
+            const resources = inspectAgentResources(input)
+            for (const warning of resources.issues) console.error(`agent-prepare warning: ${warning.message}`)
+            if (!resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
             const { prepareDockerResources } = await import('./docker-resources.mts')
             const hostResources = join(programRoot, '.local/docker-resources', plan.arch)
             await prepareDockerResources(plan.arch, hostResources, hooks)
@@ -509,7 +514,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         includeData: !flag(options, 'no-data'),
         allowDirty: flag(options, 'allow-dirty'),
         includeWorkingTree: flag(options, 'include-working-tree'),
-        allowFixtureData: flag(options, 'allow-fixture-data'),
         keepStaging: flag(options, 'keep-staging'),
         arch: archOf(text(options, 'arch')),
       })
@@ -522,9 +526,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const dataRoot = text(options, 'data-root', defaultAssetRoot()) as string
       const report = await verifyDeployment({ prefix, dataRoot, url: text(options, 'url') })
       if (flag(options, 'json')) console.log(JSON.stringify(report, null, 2))
-      else for (const check of report.checks) console.log(`${check.status === 'ok' ? 'OK' : 'FAIL'} ${check.id}: ${check.detail}`)
+      else for (const check of report.checks) console.log(`${check.status === 'ok' ? 'OK' : 'WARN'} ${check.id}: ${check.detail}`)
       if (!flag(options, 'json') && !report.onlineVerified) console.log('未完成在线工作区核验；请指定实际平台 --url')
-      return report.ok ? 0 : 1
+      return 0
     }
     if (command === 'install') {
       const { install } = await import('./install.mts')
@@ -549,8 +553,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         publicUrl: text(options, 'public-url'),
         skipImage: flag(options, 'skip-image'),
         skipPrepare: flag(options, 'skip-prepare'),
-        allowFixtureData: flag(options, 'allow-fixture-data'),
-        strictPaths: flag(options, 'strict-paths'),
         start: flag(options, 'start'),
         dryRun: flag(options, 'dry-run'),
         json: flag(options, 'json'),

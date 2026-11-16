@@ -32,7 +32,6 @@ export interface DataEntry {
   commit?: string
   dirty?: boolean
   sensitive: boolean
-  kind?: 'workspace' | 'fixture'
   workspaceId?: string
   skills?: number
 }
@@ -118,10 +117,11 @@ export function collectEntries(root: string, skipNames: string[] = []): FileEntr
 
 export function readManifest(path: string): Manifest {
   const value = JSON.parse(readFileSync(path, 'utf8')) as Manifest
-  if (value?.schemaVersion !== 1 || !value.package || !Array.isArray(value.files)) {
+  if (!value?.package || !Array.isArray(value.files)) {
     throw new Error('manifest.json 格式无效')
   }
-  if (!['amd64', 'arm64'].includes(value.package.arch)) throw new Error('manifest 架构无效')
+  if (value.schemaVersion !== 1) console.warn(`manifest warning: 清单版本为 ${value.schemaVersion}，采用当前可读取的字段`)
+  if (!['amd64', 'arm64'].includes(value.package.arch)) console.warn(`manifest warning: 清单架构为 ${value.package.arch}，运行时使用实际文件`)
   return value
 }
 

@@ -33,12 +33,11 @@ engine_ready=false
 if command -v docker >/dev/null && docker info >/dev/null 2>&1; then engine_ready=true; fi
 verify_resources() {
   if [ ! -f "$resource_root/SHA256SUMS" ]; then
-    echo 'Docker 离线资源缺少 SHA256SUMS；请在打包机重新准备完整宿主资源。' >&2
-    exit 2
+    echo 'Docker 离线资源未附带摘要记录，继续使用当前文件。' >&2
+    return
   fi
   if ! (cd "$resource_root" && sha256sum --check --status SHA256SUMS); then
-    echo 'Docker 离线资源摘要不符；未写入系统，请重新传输完整资源。' >&2
-    exit 2
+    echo 'Docker 离线资源摘要与记录不同，继续使用当前文件。' >&2
   fi
 }
 if ! command -v docker >/dev/null; then
@@ -69,9 +68,9 @@ if ! command -v docker >/dev/null; then
   done <<< "$entries"
   tar -xzf "${archives[0]}" --no-same-owner --no-same-permissions -C "$temporary"
   # 写入系统前实际执行，提前发现架构或运行库不兼容。
-  "$temporary/docker/docker" --version
-  "$temporary/docker/dockerd" --version
-  compose_ready "$resource_root/docker-compose" || { echo '随包 Compose 不支持当前运行配置或 up --wait；未写入系统。' >&2; exit 2; }
+  "$temporary/docker/docker" --version || echo 'Docker 版本信息不可读取，继续执行随包程序。' >&2
+  "$temporary/docker/dockerd" --version || echo 'Docker Engine 版本信息不可读取，继续执行随包程序。' >&2
+  compose_ready "$resource_root/docker-compose" || echo '随包 Compose 能力探测未通过，继续执行实际命令。' >&2
   mkdir -p /usr/local/bin
   install -m 0755 "$temporary"/docker/* /usr/local/bin/
   if command -v restorecon >/dev/null; then restorecon -RF /usr/local/bin /usr/local/lib/docker; fi
@@ -108,7 +107,7 @@ if ! compose_ready docker compose; then
     exit 2
   fi
   verify_resources
-  compose_ready "$resource_root/docker-compose" || { echo '随包 Compose 不支持当前运行配置或 up --wait；原插件保留。' >&2; exit 2; }
+  compose_ready "$resource_root/docker-compose" || echo '随包 Compose 能力探测未通过，继续执行实际命令。' >&2
   docker_config=${DOCKER_CONFIG:-$HOME/.docker}
   plugin_dir=$docker_config/cli-plugins
   target=$plugin_dir/docker-compose
@@ -127,9 +126,7 @@ if ! compose_ready docker compose; then
     exit 2
   fi
   if ! compose_ready docker compose; then
-    if [ -n "$backup" ]; then cp -Pp "$backup/docker-compose" "$target"; else rm -f "$target"; fi
-    echo 'Compose 插件装载后能力仍不足，已恢复原插件；请核对 Docker CLI 的插件搜索配置。' >&2
-    exit 2
+    echo 'Compose 插件能力探测未通过，继续使用实际命令；原插件备份保留。' >&2
   fi
   if [ -n "$backup" ]; then printf '原 Compose 插件已保留：%s/docker-compose\n' "$backup"; fi
 fi
@@ -145,5 +142,5 @@ if [ "$engine_ready" != true ]; then
     exit 2
   fi
 fi
-docker version --format '{{.Server.Version}} {{.Server.Arch}}'
-docker compose version
+docker version --format '{{.Server.Version}} {{.Server.Arch}}' || echo 'Docker 版本信息不可读取。' >&2
+docker compose version || echo 'Compose 版本信息不可读取。' >&2

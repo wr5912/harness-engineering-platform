@@ -40,18 +40,24 @@ class TestImageInputs:
         (self.web / "container-webserver.mjs").write_text("changed active adapter")
         assert (original) != (self.inputs())
 
-    def test_missing_output_reports_its_exact_path(self):
+    def test_missing_output_warns_and_records_remaining_files(self, capsys):
         path = self.web / "container-webserver.mjs"
         path.unlink()
-        with pytest.raises(ValueError, match=str(path)):
-            self.inputs()
+        inputs = self.inputs()
+        assert "web/container-webserver.mjs" not in inputs
+        assert "web/platform-webserver.mjs" in inputs
+        assert str(path) in capsys.readouterr().err
 
-    def test_invalid_or_missing_manifest_reports_its_exact_path(self):
+    def test_invalid_or_missing_manifest_warns_and_uses_actual_outputs(self, capsys):
         path = self.web / "build.outputs.json"
         for value in ({"schemaVersion": 1, "files": ["../outside.mjs"]}, {"schemaVersion": 1, "files": ["a.mjs", "a.mjs"]}, {}):
             path.write_text(json.dumps(value))
-            with pytest.raises(ValueError, match=str(path)):
-                self.inputs()
+            inputs = self.inputs()
+            assert "web/container-webserver.mjs" in inputs
+            assert not any("../" in name for name in inputs)
+            assert str(path) in capsys.readouterr().err
         path.unlink()
-        with pytest.raises(ValueError, match=str(path)):
-            self.inputs()
+        inputs = self.inputs()
+        assert "web/container-webserver.mjs" in inputs
+        assert "web/build.outputs.json" not in inputs
+        assert str(path) in capsys.readouterr().err

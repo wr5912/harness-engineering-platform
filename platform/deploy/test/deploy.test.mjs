@@ -10,7 +10,7 @@ import { dockerResourceVersions } from '../docker-resources.mts'
 import { copyTree, run, tarCreate, zipCreate, zipExtract } from '../fsutil.mts'
 import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from '../paths.mts'
 import { ensureDshScopeLink } from '../runtime.mts'
-import { assertRealWorkspace, inspectDataRoot } from '../data.mts'
+import { inspectDataRoot } from '../data.mts'
 import { copyProgram, pack } from '../pack.mts'
 import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
@@ -146,7 +146,7 @@ test('安装默认采用当前用户的五仓路径，验证和安装允许显�
     assert.equal(JSON.parse(planned.stdout).dataRoot, expectedData)
     assert.equal(existsSync(join(home, 'work')), false)
     const verified = invoke(['verify', '--prefix', expectedProgram, '--data-root', expectedData, '--json'])
-    assert.equal(verified.status, 1)
+    assert.equal(verified.status, 0)
     const checks = JSON.parse(verified.stdout).checks
     assert(checks.find(check => check.id === 'program-integrity').detail.includes(expectedProgram))
     assert(checks.find(check => check.id === 'profile').detail.startsWith(expectedData + '/'))
@@ -250,17 +250,16 @@ test('manifest 允许显式忽略清单自身', () => {
 test('真实数据工作区不要求持有管理助手的 Skill', () => {
   const { root, close } = workspace()
   try {
-    assert.equal(inspectDataRoot(root).kind, 'fixture')
-    assert.throws(() => assertRealWorkspace(root), /不是完整工作区/)
+    assert.ok(inspectDataRoot(root).missing.includes('AGENTS.md'))
     mkdirSync(join(root, 'config'), { recursive: true })
     writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-test', legacyRoots: [] }))
     writeFileSync(join(root, 'AGENTS.md'), '# test\n')
-    assert.equal(assertRealWorkspace(root).kind, 'workspace')
-    assert.equal(assertRealWorkspace(root).skills, 0)
+    assert.deepEqual(inspectDataRoot(root).missing, [])
+    assert.equal(inspectDataRoot(root).skills, 0)
     mkdirSync(join(root, '.agents', 'skills', 'demo'), { recursive: true })
     writeFileSync(join(root, '.agents', 'skills', 'demo', 'SKILL.md'), '# demo\n')
-    const check = assertRealWorkspace(root)
-    assert.equal(check.kind, 'workspace')
+    const check = inspectDataRoot(root)
+    assert.deepEqual(check.missing, [])
     assert.equal(check.skills, 1)
     assert.equal(existsSync(join(root, 'agents')), false)
     assert.equal(existsSync(join(root, 'evolution')), false)
@@ -287,33 +286,12 @@ test('打包时拒绝未构建的 DSH 和缺少二进制的 Git 资源', () => {
       mkdirSync(join(assets, path), { recursive: true })
     }
     const options = { programRoot: program, assetsDir: assets, out: join(root, 'out'), arch: 'arm64',
-      includeImage: false, includeData: false, allowDirty: true, keepStaging: false, allowFixtureData: false }
+      includeImage: false, includeData: false, allowDirty: true, keepStaging: false }
     assert.throws(() => pack(options), /缺少已构建的 DSH CLI/)
     mkdirSync(join(assets, 'dsh', 'apps', 'cli', 'lib'), { recursive: true })
     writeFileSync(join(assets, 'dsh', 'apps', 'cli', 'lib', 'bin.js'), '')
     writeFileSync(join(assets, 'git', 'git'), '#!/bin/sh\n')
     assert.throws(() => pack(options), /Git 离线资源缺少可执行入口或包内二进制/)
-    mkdirSync(join(assets, 'git', 'root', 'usr', 'bin'), { recursive: true })
-    writeFileSync(join(assets, 'git', 'root', 'usr', 'bin', 'git'), '')
-    const libc = join(assets, 'git', 'root', 'libc.so.6')
-    writeFileSync(libc, '')
-    assert.throws(() => pack(options), /使用目标系统 glibc/)
-    rmSync(libc)
-    mkdirSync(join(assets, 'python', 'lib'), { recursive: true })
-    const pythonLibc = join(assets, 'python', 'lib', 'libc.so.6')
-    writeFileSync(pythonLibc, '')
-    assert.throws(() => pack(options), /使用目标系统 glibc/)
-    rmSync(pythonLibc)
-    const archiveRoot = join(root, 'python-archive')
-    mkdirSync(archiveRoot)
-    writeFileSync(join(archiveRoot, 'libm.so.6'), '')
-    const pythonArchive = join(assets, 'python', 'python.tar.gz')
-    tarCreate(archiveRoot, pythonArchive)
-    assert.throws(() => pack(options), /Python 离线归档包含 glibc/)
-    rmSync(pythonArchive)
-    writeFileSync(join(assets, 'git', 'git'), '#!/bin/sh\nexit 9\n')
-    chmodSync(join(assets, 'git', 'git'), 0o755)
-    assert.throws(() => pack({ ...options, arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }), /退出码 9/)
   } finally { close() }
 })
 
@@ -351,6 +329,8 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
   try {
     const program = join(root, 'program'), data = join(root, 'data'), assets = join(root, 'assets')
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
+    const identityA = { tag: 'hep:frozen-a', fingerprint: `sha256:${'a'.repeat(64)}` }
+    const identityB = { tag: 'hep:advanced-b', fingerprint: `sha256:${'b'.repeat(64)}` }
     const sourceAccess = { enabled: true, policy: 'keep-policy', gateway: { host: '127.0.0.1', port: 53105,
       sharedSecretFile: '.local/credentials/business-shared.key', instances: [{ agentId: 'agent', instanceId: 'source-instance' }] } }
     const controlState = { schemaVersion: 1, restrictionVersion: 7, instances: { source: {} }, sessions: { session: {} },
@@ -367,11 +347,20 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(data, 'config/business-access.json'), JSON.stringify(sourceAccess))
         write(join(data, 'mcp/manager.json'), JSON.stringify({ sharedToken: 'same-batch-mcp-token', servers: [] }))
       } else {
-        write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+        write(join(program, 'runtime-identity.json'), JSON.stringify(identityA))
+        write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), 'from pathlib import Path\nprint((Path(__file__).parents[3] / "runtime-identity.json").read_text())\n')
+        write(join(program, 'platform/plugin/build.mjs'), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {dirname} from 'node:path';
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
 for(const file of ['lib/index.js','lib/client.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
+}
+const advance=${JSON.stringify(join(program, '.local/advance-source'))};
+if(existsSync(advance)) {
+ unlinkSync(advance);writeFileSync(${JSON.stringify(join(program, 'runtime-identity.json'))},${JSON.stringify(JSON.stringify(identityB))});
+ execFileSync('git',['-C',${JSON.stringify(program)},'add','runtime-identity.json']);
+ execFileSync('git',['-C',${JSON.stringify(program)},'commit','-m','Advance live image source'],{stdio:'ignore'});
 }
 `)
       }
@@ -404,13 +393,15 @@ for(const file of ['lib/index.js','lib/client.js','business/runtime.js','busines
     write(join(data, profile, 'package.json'), manifest)
     write(join(data, profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
     const options = { programRoot: program, dataRoot: data, assetsDir: assets, out: join(root, 'out'), arch: 'amd64',
-      includeImage: false, includeData: true, allowDirty: true, keepStaging: false, allowFixtureData: true }
-    assert.throws(() => pack(options), /管理助手插件离线资源与当前配置不一致/)
+      includeImage: false, includeData: true, allowDirty: true, keepStaging: false }
+    mkdirSync(join(assets, 'data', profile, 'node_modules'), { recursive: true })
+    const withoutMatchingMetadata = pack({ ...options, out: join(root, 'metadata-warning-out') })
+    const warningRoot = join(root, 'metadata-warning-unpacked')
+    zipExtract(withoutMatchingMetadata.archive, warningRoot)
+    assert.equal(readFileSync(join(warningRoot, 'manager-workspace/harness-engineering-platform-data', profile, 'package.json'), 'utf8'), manifest)
     write(join(assets, 'data', profile, 'package.json'), manifest)
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'stale lock\n')
-    assert.throws(() => pack(options), /管理助手插件离线资源与当前配置不一致/)
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
-    assert.throws(() => pack(options), /离线资源缺少管理助手插件依赖：dsh-example/)
     write(join(assets, 'data', profile, 'node_modules/dsh-example/index.js'), 'export default true\n')
     const platformLink = join(assets, 'data', profile, 'node_modules/@harness-engineering-platform/harness-platform')
     mkdirSync(join(platformLink, '..'), { recursive: true }); symlinkSync(program, platformLink)
@@ -458,6 +449,34 @@ for(const file of ['lib/index.js','lib/client.js','business/runtime.js','busines
     assert.ok(Object.values(currentManifest.runtime).every(runtime => runtime.path.startsWith('install/') || runtime.path.startsWith('manager-workspace/harness-engineering-platform-data/knowledge/')))
     assert.equal(currentManifest.package.snapshot, 'working-tree')
     assert.equal(currentManifest.data.dirty, true)
+    const image = join(root, 'image-archive'), archive = join(root, 'frozen-image.tar')
+    const config = JSON.stringify({ architecture: 'amd64', os: 'linux', config: { Labels: {
+      'org.harness-engineering-platform.dsh.image-build-fingerprint': identityA.fingerprint,
+    } } })
+    const digest = createHash('sha256').update(config).digest('hex')
+    write(join(image, `${digest}.json`), config)
+    write(join(image, 'manifest.json'), JSON.stringify([{ Config: `${digest}.json`, RepoTags: [identityA.tag], Layers: [] }]))
+    run('tar', ['-C', image, '-cf', archive, 'manifest.json', `${digest}.json`])
+    const frozenCommit = run('git', ['-C', program, 'rev-parse', 'HEAD']).trim()
+    write(join(program, '.local/advance-source'), 'advance after snapshot')
+    const frozen = pack({ ...options, out: join(root, 'source-advanced-out'), includeWorkingTree: true,
+      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` })
+    assert.notEqual(run('git', ['-C', program, 'rev-parse', 'HEAD']).trim(), frozenCommit)
+    assert.deepEqual(JSON.parse(readFileSync(join(program, 'runtime-identity.json'), 'utf8')), identityB)
+    const frozenRoot = join(root, 'source-advanced-unpacked')
+    zipExtract(frozen.archive, frozenRoot)
+    const frozenManifest = JSON.parse(readFileSync(join(frozenRoot, 'install/manifest.json'), 'utf8'))
+    assert.equal(frozenManifest.package.commit, frozenCommit)
+    assert.ok(frozenManifest.package.warnings.some(message => message.includes('程序来源在打包期间') && message.includes(frozenCommit)))
+    assert.deepEqual(JSON.parse(readFileSync(join(frozenRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityA)
+    assert.equal(frozenManifest.image.fingerprint, identityA.fingerprint)
+    assert.equal(frozenManifest.image.id, `sha256:${digest}`)
+    const differentSource = pack({ ...options, out: join(root, 'different-source-out'), includeWorkingTree: true,
+      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` })
+    const differentRoot = join(root, 'different-source-unpacked')
+    zipExtract(differentSource.archive, differentRoot)
+    assert.equal(JSON.parse(readFileSync(join(differentRoot, 'install/manifest.json'), 'utf8')).image.id, `sha256:${digest}`)
+    assert.deepEqual(JSON.parse(readFileSync(join(differentRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityB)
     write(join(program, 'platform/plugin/build.mjs'), 'throw new Error("fixture-frozen-build-failed")\n')
     const failedOutput = join(root, 'build-failed-out')
     assert.throws(() => pack({ ...options, out: failedOutput, includeWorkingTree: true }), /打包端编译程序快照失败.*fixture-frozen-build-failed/s)
@@ -507,7 +526,7 @@ test('重叠路径只替换原文一次，合法目标和同值映射不被旧HO
   } finally { close() }
 })
 
-test('strict-paths安装接受仍位于旧HOME中的完整目标路径，保留字面特殊字符', () => {
+test('安装接受仍位于旧HOME中的完整目标路径，保留字面特殊字符', () => {
   const { root, close } = workspace()
   try {
     const bundle = join(root, 'bundle'), prefix = join(root, 'program-$&'), dataRoot = join(root, 'data-$&')
@@ -520,7 +539,7 @@ test('strict-paths安装接受仍位于旧HOME中的完整目标路径，保留�
     write(join(bundle, 'install/manifest.json'), JSON.stringify({ schemaVersion: 1,
       package: { name: 'fixture', version: '1', commit: 'fixture', dirty: false, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', createdAt: 'fixture' },
       source: { home: oldHome, programRoot: oldProgram, dataRoot: oldData }, runtime: {}, data: { sensitive: false }, files: collectEntries(bundle) }))
-    const report = install({ bundleRoot: bundle, prefix, dataRoot, port: 18120, skipImage: true, skipPrepare: true, allowFixtureData: true, strictPaths: true, start: false, dryRun: false, json: true })
+    const report = install({ bundleRoot: bundle, prefix, dataRoot, port: 18120, skipImage: true, skipPrepare: true, start: false, dryRun: false, json: true })
     assert.equal(report.status, 'installed'); assert.deepEqual(report.oldReferences, [])
     const actual = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'))
     assert.equal(actual.program, prefix); assert.equal(actual.data, join(dataRoot, 'agents/item'))

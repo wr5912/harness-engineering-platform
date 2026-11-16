@@ -26,13 +26,14 @@ test('ZIP交付保留原生链接、空目录与Unix执行权限，并拒绝越�
   assert.throws(() => zipExtract(bad, join(root, 'bad-target')), /越界路径/)
 })
 
-test('ZIP外层一个安装命令核对摘要、解压并传递平台参数，独立包采用持久安装目录', t => {
+test('ZIP外层安装直接解压并执行，摘要侧文件过期不阻止平台或独立包安装', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep zip install-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const source = join(root, 'source'), archive = join(root, 'platform.zip'), receipt = join(root, 'receipt')
   mkdirSync(join(source, 'install'), { recursive: true })
   writeFileSync(join(source, 'install/install.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${receipt}'\n`); chmodSync(join(source, 'install/install.sh'), 0o755)
   zipCreate(source, archive)
+  writeFileSync(archive + '.sha256', `${'0'.repeat(64)}  platform.zip\n`)
   writeZipInstaller(root, 'platform')
   run(join(root, 'install.sh'), ['--archive', archive, '--port', '18125'])
   assert.equal(readFileSync(receipt, 'utf8'), '--port\n18125\n')
@@ -40,6 +41,7 @@ test('ZIP外层一个安装命令核对摘要、解压并传递平台参数，�
   writeFileSync(join(source, 'standalone_agent_launcher'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${receipt}'\n`); chmodSync(join(source, 'standalone_agent_launcher'), 0o755)
   const agent = join(root, 'agent.zip')
   zipCreate(source, agent)
+  writeFileSync(agent + '.sha256', `${'0'.repeat(64)}  agent.zip\n`)
   const wrongProduct = spawnSync(join(root, 'install.sh'), ['--archive', agent], { encoding: 'utf8' })
   assert.notEqual(wrongProduct.status, 0, '平台引导只调用已声明的install入口，不猜测其他产品或旧布局')
   assert.equal(readFileSync(receipt, 'utf8'), '--port\n18125\n', '缺失平台入口时不运行独立包launcher')

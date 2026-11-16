@@ -25,6 +25,8 @@ if [ "$1 $2" = 'image inspect' ]; then
 fi
 if [ "$1" = info ] && [ -n "$LAUNCHER_DOCKER_ERROR" ]; then printf '%s\n' "$LAUNCHER_DOCKER_ERROR" >&2; exit 1; fi
 if [ "\${*: -3}" = 'config --format json' ]; then cat "$LAUNCHER_COMPOSE"; exit 0; fi
+if [ "\${*: -2}" = 'config --images' ]; then node -e 'console.log([...new Set(Object.values(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).services).map(s=>s.image))].join("\\n"))' "$LAUNCHER_COMPOSE"; exit $?; fi
+if [ -n "$LAUNCHER_EXECUTE_ERROR" ] && [[ " $* " != *" --help "* ]] && [[ " $* " == *" run "* || " $* " == *" up "* ]]; then echo "$LAUNCHER_EXECUTE_ERROR" >&2; exit 19; fi
 if [ "$1 $2 $3" = 'compose up --help' ]; then echo '  --wait Wait for services'; exit 0; fi
 if [ "$1" = run ]; then
   while [ "$1" != -e ]; do shift; done
@@ -105,23 +107,21 @@ test('帮助和错误参数直接显示完整用法，不调用 Docker、不输�
   assert.equal(existsSync(f.log), false)
 })
 
-test('启动、安装和 SDK 强制核验清单、镜像及 Compose，缺失身份不能绕过', t => {
+test('安装、启动、重启和SDK不因来源、镜像或Compose登记差异阻止实际执行', t => {
   for (const profile of ['web', 'sdk']) {
     for (const action of profile === 'web' ? ['install', 'start', 'restart', 'configure'] : ['install', 'prepare-sdk', 'example']) {
       const f = fixture(t, profile)
-      for (const meta of [`${imageId}|linux|${arch}|wrong`, `${imageId}|windows|${arch}|${fingerprint}`, `${imageId}|linux|other|${fingerprint}`]) {
-        const result = f.run([action], { LAUNCHER_IMAGE_META: meta })
-        assert.equal(result.status, 2, result.stderr); assert.match(result.stderr, /标准 Runtime 镜像/)
+      writeFileSync(join(f.root, 'manifest.json'), JSON.stringify({ kind: 'changed', image: { id: 'edited', fingerprint: 'edited' }, package: { arch: 'other' } }))
+      writeFileSync(join(f.root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nAGENT_ARCH=other\nIMAGE_TAG=changed/runtime\nIMAGE_ID=edited\nIMAGE_FINGERPRINT=edited\n`)
+      for (const services of [{ init: { image: imageId }, dsh: { image: 'local/runtime' } }, { init: { image: imageId }, dsh: { image: imageId, build: '.' } }]) {
+        const compose = JSON.stringify({ services })
+        writeFileSync(join(f.root, 'runtime/compose.yaml'), compose)
+        const result = f.run([action], { LAUNCHER_IMAGE_META: `${imageId}|windows|other|changed` })
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(readFileSync(join(f.root, 'runtime/compose.yaml'), 'utf8'), compose)
       }
-      for (const services of [{ init: { image: imageId }, dsh: { image: 'node:24' } }, { init: { image: imageId }, dsh: { image: imageId, build: '.' } }, { init: { image: imageId }, dsh: { image: imageId }, extra: { image: 'custom/runtime' } }]) {
-        writeFileSync(join(f.root, 'runtime/compose.yaml'), JSON.stringify({ services }))
-        const result = f.run([action]); assert.equal(result.status, 2, result.stderr); assert.match(result.stderr, /Compose 必须只使用/)
-      }
-      writeFileSync(join(f.root, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', image: { id: imageId, tag: 'fixture/runtime', fingerprint: 'changed' }, package: { arch } }))
-      const changed = f.run([action]); assert.equal(changed.status, 2, changed.stderr); assert.match(changed.stderr, /包清单/)
-      writeFileSync(join(f.root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nIMAGE_TAG=fixture/runtime\n`)
-      const missing = f.run([action]); assert.equal(missing.status, 2, missing.stderr); assert.match(missing.stderr, /缺少完整/)
-      assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up -d | run --rm -T init| load )/)
+      assert.match(readFileSync(f.log, 'utf8'), /(?: up | run )/)
+      assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?:^| )load(?: |$)/m, '可用的现场镜像不因登记差异重新导入')
     }
   }
 })
@@ -134,39 +134,17 @@ test('打开入口使用当前配置的直接地址，无需认证文件或访�
   assert.equal(existsSync(f.log), false)
 })
 
-test('校验失败指明具体字段、服务、期望值与实际值', t => {
+test('清单缺失和不可查询的镜像记录不代替实际Docker执行结果', t => {
   const f = fixture(t)
-  const fingerprintFailure = f.run(['start'], { LAUNCHER_IMAGE_META: `${imageId}|linux|${arch}|changed` })
-  assert.equal(fingerprintFailure.status, 2)
-  assert.match(fingerprintFailure.stderr, /fingerprint 不符/)
-  assert.ok(fingerprintFailure.stderr.includes(`期望 ${fingerprint}，实际 changed`))
-  writeFileSync(join(f.root, 'runtime/compose.yaml'), JSON.stringify({ services: { init: { image: imageId }, dsh: { image: 'alpine:latest' } } }))
-  const imageFailure = f.run(['start'])
-  assert.equal(imageFailure.status, 2)
-  assert.ok(imageFailure.stderr.includes(`services.dsh.image 期望 ${imageId}，实际 alpine:latest`))
-  writeFileSync(join(f.root, 'runtime/compose.yaml'), JSON.stringify({ services: { init: { image: imageId }, dsh: { image: imageId, build: '.' } } }))
-  assert.match(f.run(['start']).stderr, /services\.dsh\.build 禁止设置/)
-  writeFileSync(join(f.root, 'runtime/compose.yaml'), JSON.stringify({ services: { init: { image: imageId }, dsh: { image: imageId } } }))
-  writeFileSync(join(f.root, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', image: { id: 'wrong', tag: 'fixture/runtime', fingerprint }, package: { arch } }))
-  assert.ok(f.run(['start']).stderr.includes(`manifest.json 的 image.id 不符：期望 ${imageId}，实际 wrong`))
-  writeFileSync(join(f.root, 'runtime/bundle.env'), 'IMAGE_ID=bad\n')
-  assert.match(f.run(['start']).stderr, /IMAGE_ID 期望 sha256:.*实际 bad/)
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up -d | run --rm -T init| load )/)
-})
-
-test('Docker 服务故障与镜像缺失分别保留原始原因，不启动或载入镜像', t => {
-  const f = fixture(t)
-  const daemon = f.run(['start'], { LAUNCHER_INSPECT_ERROR: 'permission denied while trying to connect to /var/run/docker.sock', LAUNCHER_DOCKER_ERROR: 'Docker daemon is not running' })
-  assert.equal(daemon.status, 2)
-  assert.match(daemon.stderr, /无法查询标准 Runtime 镜像 fixture\/runtime/)
-  assert.match(daemon.stderr, /permission denied.*docker\.sock/)
-  assert.match(daemon.stderr, /Docker 服务检查失败：Docker daemon is not running/)
-  assert.doesNotMatch(daemon.stderr, /请恢复安装介质/)
-  const missing = f.run(['start'], { LAUNCHER_INSPECT_ERROR: 'Error: No such image: fixture/runtime' })
-  assert.equal(missing.status, 2)
-  assert.match(missing.stderr, /查询原因：Error: No such image: fixture\/runtime/)
-  assert.match(missing.stderr, /images\/dsh-runtime\.tar 不存在/)
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?: up -d | run --rm -T init| load )/)
+  rmSync(join(f.root, 'manifest.json'))
+  const continued = f.run(['start'], { LAUNCHER_INSPECT_ERROR: 'Error: No such image: fixture/runtime' })
+  assert.equal(continued.status, 0, continued.stderr)
+  assert.match(continued.stderr, /提醒/)
+  assert.match(readFileSync(f.log, 'utf8'), / up /)
+  const failed = f.run(['start'], { LAUNCHER_EXECUTE_ERROR: 'actual Docker container execution failed' })
+  assert.equal(failed.status, 19)
+  assert.match(failed.stderr, /actual Docker container execution failed/)
+  assert.doesNotMatch(failed.stdout, /智能体已启动/)
 })
 
 test('启动、重启和配置的 MCP 参数通过 stdin 进入当前配置，Docker 参数不携带凭据', t => {
@@ -185,7 +163,7 @@ test('启动、重启和配置的 MCP 参数通过 stdin 进入当前配置，Do
   assert.equal(f.run(['configure', '--mcp-server', 'soc', '--mcp-url', 'http://new.test/mcp']).status, 0)
   assert.equal(readFileSync(f.input, 'utf8'), 'soc\0http://new.test/mcp\0')
   const failure = f.run(['restart', '--mcp-server', 'soc', '--mcp-token', 'test-secret'], { LAUNCHER_CONFIGURE_EXIT: '1' })
-  assert.equal(failure.status, 2); assert.match(failure.stderr, /用法：/)
+  assert.equal(failure.status, 1); assert.match(failure.stderr, /用法：/)
 })
 
 test('重启重新读取配置文件端口并重新建立映射，SDK 不重放任务', t => {
