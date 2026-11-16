@@ -22,7 +22,7 @@ usage() {
   platform/test.sh test-python 执行平台 Python 全量测试（LFX 使用独立 Runtime）
   platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
   platform/test.sh test-plugin 执行插件构建和全部 Node 测试
-  platform/test.sh test-runtime 执行宿主 Runtime、CLI 与 Web 适配测试，自动选取标准镜像
+  platform/test.sh test-runtime [--image ID或tag] 执行宿主 Runtime、CLI 与 Web 适配测试
   platform/test.sh test-research 准备固定 KEV 源码并执行全部研究 Node 与原生 API 回归
   platform/test.sh test-business-access 执行业务访问合同测试
   platform/test.sh test        执行 test-fast 与插件全量测试
@@ -83,8 +83,13 @@ test_runtime() {
   cd "$ROOT"
   local task_image_json task_runtime_image task_file
   local -a task_tests=()
-  task_image_json=$(run_python runtime/adapters/dsh-container/source_contract.py --image-identity-for "linux/$HEP_RUNTIME_ARCH")
-  task_runtime_image=$(run_node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$task_image_json")
+  task_runtime_image=${HARNESS_TEST_DSH_IMAGE:-}
+  if [[ "${1:-}" == --image && $# == 2 ]]; then task_runtime_image=$2
+  elif [[ $# != 0 ]]; then echo '用法：test-runtime [--image ID或tag]' >&2; return 2; fi
+  if [[ -z "$task_runtime_image" ]]; then
+    task_image_json=$(run_python runtime/adapters/dsh-container/source_contract.py --image-identity-for "linux/$HEP_RUNTIME_ARCH")
+    task_runtime_image=$(run_node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$task_image_json")
+  fi
   for task_file in runtime/adapters/dsh-container/test_*.mjs; do
     # 此挂载证明仅读取被测容器的 /proc，由真实 Harness 驱动在容器内执行。
     [[ "$task_file" == */test_home_submounts.mjs ]] || task_tests+=("$task_file")
@@ -122,7 +127,8 @@ case "${1:-help}" in
     test_deploy
     ;;
   test-runtime)
-    test_runtime
+    shift
+    test_runtime "$@"
     ;;
   test-research)
     test_research
