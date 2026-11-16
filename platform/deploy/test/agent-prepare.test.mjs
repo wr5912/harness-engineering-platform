@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fixture, write } from './agent-fixture.mjs'
+import { command, fixture, write } from './agent-fixture.mjs'
 import { defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources } from '../agent/prepare.mts'
-import { previewAgentPackage } from '../agent/pack.mts'
+import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 
 test('Web 插件复用原生客户端 React，服务端与其他必需依赖仍须准备', t => {
@@ -141,4 +141,20 @@ test('实际归档首次准备中取消时保留已下载归档且不留下清�
   assert.deepEqual(readFileSync(archive), before)
   assert.equal(existsSync(join(target, 'resources.json')), false)
   assert.ok(readdirSync(f.root).every(name => !name.startsWith('.prepare-') && !name.includes('.previous-')))
+})
+
+test('实际ID归档没有RepoTags时准备与独立包仅记录实际ID，不冒用来源或缓存tag', async t => {
+  const f = fixture(t), resourceFile = join(f.resources, 'resources.json'), image = JSON.parse(readFileSync(resourceFile, 'utf8')).image
+  const config = image.id.slice('sha256:'.length) + '.json'
+  write(join(f.root, 'image/manifest.json'), JSON.stringify([{ Config: config, RepoTags: [], Layers: [] }]))
+  command('tar', ['-C', join(f.root, 'image'), '-cf', join(f.resources, image.archive), 'manifest.json', config])
+  const prepared = await prepareAgentResources(f.input)
+  assert.equal(prepared.manifest.image.id, image.id)
+  assert.equal(prepared.manifest.image.tag, image.id)
+  const stale = JSON.parse(readFileSync(resourceFile, 'utf8'))
+  stale.image.tag = 'source-edited:does-not-exist'
+  write(resourceFile, JSON.stringify(stale))
+  const packed = await packAgent(f.input)
+  assert.equal(packed.manifest.image.id, image.id)
+  assert.equal(packed.manifest.image.tag, image.id)
 })

@@ -70,7 +70,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const imageProblems = verifyImageInfo(image, { id: resourceManifest.image.id, arch: input.arch, fingerprint: resourceManifest.image.fingerprint })
   if (imageProblems.length) console.error(`提醒：${imageProblems.join('；')}`)
   const actualImage = { ...resourceManifest.image, id: image.id,
-    tag: image.repoTags?.find(tag => tag === resourceManifest.image.tag) ?? image.repoTags?.[0] ?? resourceManifest.image.tag,
+    tag: image.repoTags?.find(tag => tag === resourceManifest.image.tag) ?? image.repoTags?.[0] ?? image.id,
     fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
     arch: (image.arch ?? input.arch) as AgentPackageInput['arch'] }
 

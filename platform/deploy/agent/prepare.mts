@@ -76,7 +76,7 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     if (info.os !== 'linux') problems.push('标准镜像不是 Linux 镜像')
     if (problems.length) console.error(`提醒：${problems.join('；')}`)
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
-      image: { tag: info.repoTags?.find(tag => tag === expected?.tag) ?? info.repoTags?.[0] ?? expected?.tag ?? info.id, id: info.id,
+      image: { tag: info.repoTags?.find(tag => tag === expected?.tag) ?? info.repoTags?.[0] ?? info.id, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: (info.arch ?? input.arch) as AgentResourceManifest['arch'], archive: imageArchive },
       dependencies: [] }
     writeFileSync(join(staging, 'resources.json'), JSON.stringify(manifest, null, 2) + '\n')
