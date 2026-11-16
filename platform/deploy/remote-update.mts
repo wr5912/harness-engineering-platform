@@ -12,6 +12,8 @@ type Target = { prefix: string; dataRoot: string; dryRun?: boolean; installDeps?
 type File = { path: string; before: string | null; accepted?: (string | null)[]; content: string | null; mode: number }
 type Repository = { root: string; before: string; commit: string; bundle?: string; files: File[] }
 type Update = { repositories: Repository[]; artifacts: File[]; blobs?: Record<string, string>; sourceDataCommit?: string; dependencies?: { directory: string; archive: string; remove: string[]; bins: Record<string,string> }[] }
+const dependencyRoots = ['platform/plugin', 'runtime/adapters/dsh-web']
+const changedDependencyRoots = (paths: string[]) => dependencyRoots.filter(directory => paths.some(path => path === `${directory}/package.json` || path === `${directory}/pnpm-lock.yaml`))
 const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 function run(command: string, args: string[], cwd?: string, input?: string | Buffer, environment: NodeJS.ProcessEnv = {}): Buffer {
@@ -363,7 +365,7 @@ export function applyUpdate(target: Target, update: Update) {
   const activationBefore = existsSync(activationPath) ? readFileSync(activationPath) : undefined
   const activation = activationBefore ? JSON.parse(activationBefore.toString()) : undefined
   let activationWritten = false
-  const dependencyDirectories = [...new Set([...update.repositories[0].files.filter(file => /(?:^|\/)(package.json|pnpm-lock.yaml)$/.test(file.path)).map(file => dirname(file.path)), ...state.repairDependencies])]
+  const dependencyDirectories = [...new Set([...changedDependencyRoots(update.repositories[0].files.map(file => file.path)), ...state.repairDependencies])]
   for (const directory of dependencyDirectories) {
     if (!['platform/plugin', 'runtime/adapters/dsh-web'].includes(directory)) throw new Error(`尚不支持此依赖目录的增量准备：${directory}`)
     if (!target.installDeps) throw new Error('依赖合同已变化；请使用 --install-deps 由工具在目标架构上准备匹配依赖')
@@ -545,8 +547,8 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
         entries.push({ path: raw[n + 1], oldMode, mode, old, next })
       }
       const paths = entries.map(x => x.path)
-      if (index === 0 && !target.installDeps && paths.some(path => /(?:^|\/)(?:package.json|pnpm-lock.yaml)$/.test(path))) throw new Error('依赖合同已变化；请使用 --install-deps 由工具在目标架构上准备匹配依赖')
-      const selected = entries.filter(x => index === 0 || !x.path.startsWith('config/') && x.path !== 'workspace.json' && !(/^0+$/.test(x.next) && state.dirtyData.some((item: any) => item.path === x.path && item.linked)))
+      if (index === 0 && !target.installDeps && changedDependencyRoots(paths).length) throw new Error(`依赖合同已变化：${changedDependencyRoots(paths).join('、')}；请使用 --install-deps 由工具在目标架构上准备匹配依赖`)
+      const selected = entries.filter(x => index === 0 ? !artifactPath(x.path) : !x.path.startsWith('config/') && x.path !== 'workspace.json' && !(/^0+$/.test(x.next) && state.dirtyData.some((item: any) => item.path === x.path && item.linked)))
       const ids = [...new Set(selected.flatMap(x => [x.old, x.next]).filter(id => !/^0+$/.test(id)))]
       const objects = readBlobs(root, ids)
       const files = selected.map((entry): File => {
@@ -586,7 +588,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
     }
     for (const directory of ['platform/plugin/lib', 'platform/plugin/business', 'runtime/adapters/dsh-web/lib']) collect(directory)
     for (const [path, old] of Object.entries(state.artifacts) as [string, any][]) if (!present.has(path)) artifacts.push({ path, before: old.sha256, content: null, mode: old.mode })
-    const directories = [...new Set([...repositories[0].files.filter(file => /(?:^|\/)(package.json|pnpm-lock.yaml)$/.test(file.path)).map(file => dirname(file.path)), ...state.repairDependencies])]
+    const directories = [...new Set([...changedDependencyRoots(repositories[0].files.map(file => file.path)), ...state.repairDependencies])]
     const dependencies = directories.map(directory => prepareDependencyDelta(programRoot, directory, state.dependencies[directory] ?? [], state.architecture))
     const blobs: Record<string, string> = {}
     for (const file of [...repositories.flatMap(repo => repo.files), ...artifacts]) if (file.content !== null) {

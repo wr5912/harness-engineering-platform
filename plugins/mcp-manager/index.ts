@@ -1,6 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
+import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeRequire as resolveRuntimeRequire } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { callOpenApiTool, loadOpenApi, readOpenApiResource, validateAuthHeader, validateSpecUrl } from './openapi.mjs'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
@@ -13,8 +15,6 @@ const containerRuntime = '/opt/dsh/apps/cli/package.json'
 const runtimeRequire = createRequire(resolveRuntimeRequire('@deepseek-ai/dsh-mcp-client', existsSync(containerRuntime) ? containerRuntime : undefined).resolve('@deepseek-ai/dsh-mcp-client'))
 const z = runtimeRequire('@deepseek-ai/schemastery')
 const { Client, StreamableHTTPClientTransport, UriTemplate } = runtimeRequire('@modelcontextprotocol/client')
-const { McpServer, createMcpHandler } = runtimeRequire('@modelcontextprotocol/server')
-const { toNodeHandler } = runtimeRequire('@modelcontextprotocol/node')
 const { createScope, scopeParentOf } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-scope'))
 const McpClient = await import(runtimeRequire.resolve('@deepseek-ai/dsh-mcp-client'))
 const { validateJsonSchemaValue } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-tools'))

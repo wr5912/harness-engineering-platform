@@ -86,6 +86,10 @@ test('本机安装目录复用增量工具，冻结提交、预演、应用和�
   }
   writeFileSync(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';
 for (const directory of ['lib','business','../../runtime/adapters/dsh-web/lib']) {mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.js','built')}\n`)
+  // business 是生成的发布描述，不是有独立 node_modules 的依赖项目。
+  mkdirSync(join(program, 'platform/plugin/business'), { recursive: true })
+  writeFileSync(join(program, 'platform/plugin/business/package.json'), '{"type":"module"}')
+  git(program, ['add', '-f', 'platform/plugin/business/package.json'])
   for (const source of sources) {
     execFileSync('git', ['-C', source, 'add', '.'])
     execFileSync('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'update'])
@@ -101,6 +105,7 @@ for (const directory of ['lib','business','../../runtime/adapters/dsh-web/lib'])
   assert.equal(updateRemote(undefined, target, ...sources), 0)
   for (const root of [target.prefix, target.dataRoot]) assert.equal(readFileSync(join(root, 'asset'), 'utf8'), 'new')
   assert.equal(readFileSync(join(target.prefix, 'platform/plugin/lib/index.js'), 'utf8'), 'built')
+  assert.equal(readFileSync(join(target.prefix, 'platform/plugin/business/package.json'), 'utf8'), '{"type":"module"}')
   assert.equal(readFileSync(join(target.dataRoot, 'config/local.json'), 'utf8'), 'private-local')
   assert.equal(updateRemote(undefined, target, ...sources), 0)
 })
