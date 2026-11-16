@@ -9,7 +9,7 @@ import { collectEntries, sha256File, verifyEntries, writeChecksums, type Arch, t
 // 已在当前平台验证的版本；更新时显式修改，不在打包过程中追随 latest。
 export const dockerResourceVersions = { docker: '29.1.5', compose: '5.0.1' } as const
 const engineFiles = ['containerd', 'containerd-shim-runc-v2', 'ctr', 'docker', 'dockerd', 'docker-init', 'docker-proxy', 'runc']
-type ResourceSource = { kind: 'official-download' | 'local-binaries' | 'provided-directory'; location: string; upstream: string; upstreamSha256?: string }
+type ResourceSource = { kind: 'official-download' | 'mirror-download' | 'local-binaries' | 'provided-directory'; location: string; upstream: string; upstreamSha256?: string }
 export interface DockerResourceManifest {
   schemaVersion: 1
   arch: Arch
@@ -83,6 +83,7 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
   if (![version, composeVersion].every(value => /^\d+\.\d+\.\d+$/.test(value))) throw new Error('Docker/Compose 资源必须使用明确的三段版本号')
   const output = resolve(outputDir), archiveName = `docker-${version}.tgz`, machine = arch === 'amd64' ? 'x86_64' : 'aarch64'
   const dockerUrl = `https://download.docker.com/linux/static/stable/${machine}/${archiveName}`
+  const dockerMirrorUrl = `https://mirrors.aliyun.com/docker-ce/linux/static/stable/${machine}/${archiveName}`
   const composeUrl = `https://github.com/docker/compose/releases/download/v${composeVersion}/docker-compose-linux-${machine}`
   const command = hooks.command ?? agentCommand
   const download = hooks.download ?? (async (url: string, target: string) => {
@@ -120,6 +121,7 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
   try {
     const archive = join(staging, archiveName), compose = join(staging, 'docker-compose')
     let dockerSource: ResourceSource | undefined, composeSource: ResourceSource | undefined
+    let dockerArchiveValidated = false
     if (hooks.sourceDirectory) {
       copyFileSync(join(hooks.sourceDirectory, archiveName), archive)
       copyFileSync(join(hooks.sourceDirectory, 'docker-compose'), compose)
@@ -161,9 +163,22 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
     }
     if (hooks.offline && (!dockerSource || !composeSource)) throw new Error('离线准备缺少 Docker/Compose 静态资源；请先在联网打包机准备或指定 sourceDirectory')
     if (!dockerSource) {
-      hooks.onProgress?.({ stage: 'resources', message: `正在打包机获取 Docker ${version} 官方静态 linux/${arch} 资源` })
-      await download(dockerUrl, archive, hooks.signal)
-      dockerSource = { kind: 'official-download', location: dockerUrl, upstream: dockerUrl }
+      for (const url of [dockerMirrorUrl, dockerUrl]) {
+        hooks.signal?.throwIfAborted()
+        hooks.onProgress?.({ stage: 'resources', message: `正在打包机获取 Docker ${version} ${url === dockerMirrorUrl ? '阿里云镜像' : '官方后备'}静态 linux/${arch} 资源` })
+        rmSync(archive, { force: true })
+        try {
+          await download(url, archive, hooks.signal)
+          await validateArchive(archive)
+          dockerArchiveValidated = true
+          dockerSource = { kind: url === dockerMirrorUrl ? 'mirror-download' : 'official-download', location: url, upstream: dockerUrl }
+          break
+        } catch (error) {
+          hooks.signal?.throwIfAborted()
+          if (url === dockerUrl) throw error
+          hooks.onProgress?.({ stage: 'resources', message: `Docker 国内镜像获取或内容校验失败，改用同版本官方后备：${(error as Error).message}` })
+        }
+      }
     }
     if (!composeSource) {
       hooks.onProgress?.({ stage: 'resources', message: `正在打包机获取 Compose ${composeVersion} 官方 linux/${arch} 资源` })
@@ -177,9 +192,9 @@ export async function prepareDockerResources(arch: Arch, outputDir: string, hook
       } finally { rmSync(checksum, { force: true }) }
     }
     chmodSync(compose, 0o755)
-    await validateArchive(archive)
+    if (!dockerArchiveValidated) await validateArchive(archive)
     await probe(compose, ['version', '--short'], composeVersion)
-    const manifest: DockerResourceManifest = { schemaVersion: 1, arch, version, composeVersion, sources: { docker: dockerSource, compose: composeSource }, files: collectEntries(staging) }
+    const manifest: DockerResourceManifest = { schemaVersion: 1, arch, version, composeVersion, sources: { docker: dockerSource!, compose: composeSource }, files: collectEntries(staging) }
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
     writeChecksums(staging, manifest.files)
     mkdirSync(output, { recursive: true })
