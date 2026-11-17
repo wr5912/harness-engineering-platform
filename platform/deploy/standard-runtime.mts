@@ -46,11 +46,11 @@ console.log(JSON.stringify({ status: 'passed', agents: contract.agents, node: co
 }
 
 /** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
-export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; archive?: string }) {
+export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string }) {
   if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位完整业务仓，不能跳过全部智能体依赖校验')
   const contract = assertStandardRuntimeDependencies(programRoot, assetRoot)
   const expected = expectedImage(programRoot, arch)
-  let info = image.archive ? inspectImageArchive(image.archive, expected.tag, arch) : inspectImage(image.id || expected.tag)
+  let info = image.archive ? inspectImageArchive(image.archive, expected.tag, arch) : inspectImage(image.id || image.tag || expected.tag)
   const problems = verifyImageInfo(info, { arch, fingerprint: expected.fingerprint, id: image.id })
   if (problems.length) throw new Error(`标准 Runtime 严格校验失败：${problems.join('；')}`)
   if (image.archive) {
@@ -80,6 +80,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!program || !data) throw new Error('需要 program-root 和 data-root')
   if (target) {
     if (arch !== 'amd64' && arch !== 'arm64') throw new Error('需要 amd64 或 arm64')
-    console.log(JSON.stringify(assertStandardRuntimeImage(resolve(program), resolve(data), arch, { id: target })))
+    console.log(JSON.stringify(assertStandardRuntimeImage(resolve(program), resolve(data), arch, target.startsWith('sha256:') ? { id: target } : { tag: target })))
   } else console.log(JSON.stringify(assertStandardRuntimeDependencies(resolve(program), resolve(data))))
 }

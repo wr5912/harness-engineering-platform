@@ -149,7 +149,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
 
 function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   if (!options.includeImage) return undefined
-  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, options.imageArchive ? { archive: resolve(options.imageArchive), id: options.imageId } : { id: options.imageId ?? options.imageTag })
+  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, options.imageArchive ? { archive: resolve(options.imageArchive), id: options.imageId } : { id: options.imageId, tag: options.imageTag })
   writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
   const target = join(staging, bundlePaths.images)
   mkdirSync(target, { recursive: true })
