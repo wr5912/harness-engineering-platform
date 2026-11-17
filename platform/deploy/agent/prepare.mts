@@ -69,7 +69,8 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
         ?? inspectImage(expected?.tag ?? previous?.image.id ?? previous?.image.tag ?? '')
       const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
       if (problems.length) throw new Error(problems.join('；'))
-      await agentCommand('docker', ['save', '-o', join(staging, imageArchive), info.id], { signal: hooks.signal })
+      const reference = info.repoTags?.find(tag => tag === expected.tag) ?? info.repoTags?.[0] ?? info.id
+      await agentCommand('docker', ['save', '-o', join(staging, imageArchive), reference], { signal: hooks.signal })
     }
     const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
     if (info.os !== 'linux') problems.push('标准镜像不是 Linux 镜像')

@@ -61,6 +61,21 @@ test('准备中止保持既有运行资源，临时结果不替换当前缓存',
   assert.equal(readFileSync(join(f.resources, 'resources.json'), 'utf8'), previous)
 })
 
+test('导出本地镜像保留标准标签，归档仍须通过不可变 ID 和依赖校验', async t => {
+  const f = fixture(t), saved = join(f.root, 'saved-runtime.tar'), docker = join(f.root, 'audit-bin/docker')
+  const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  copyFileSync(join(f.resources, manifest.image.archive), saved)
+  rmSync(join(f.resources, manifest.image.archive))
+  const original = readFileSync(docker, 'utf8')
+  write(docker, original.replace("if(args[0]==='image'", `if(args[0]==='save'){fs.copyFileSync(${JSON.stringify(saved)},args[args.indexOf('-o')+1]);process.exit(0)};if(args[0]==='image'`), 0o755)
+  const result = await prepareAgentResources(f.input)
+  const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(calls.find(args => args[0] === 'save').at(-1), manifest.image.tag)
+  assert.equal(result.manifest.image.tag, manifest.image.tag)
+  assert.equal(result.manifest.image.id, manifest.image.id)
+  assert.ok(calls.some(args => args[0] === 'run' && args.includes(manifest.image.id) && args.includes('none')))
+})
+
 test('主机 Docker 无法执行时拒绝跳过标准镜像离线验证', async t => {
   const f = fixture(t), bin = join(f.root, 'bin'), previousPath = process.env.PATH
   process.env.PATH = `${bin}:${previousPath}`

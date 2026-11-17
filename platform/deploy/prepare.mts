@@ -60,7 +60,8 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   mkdirSync(dirname(archive), { recursive: true })
   const partial = `${archive}.${randomUUID()}.partial`
   try {
-    await agentCommand('docker', ['save', '-o', partial, image.id], { signal: hooks.signal })
+    const reference = image.repoTags?.find(tag => tag === expected.tag) ?? image.repoTags?.[0] ?? image.id
+    await agentCommand('docker', ['save', '-o', partial, reference], { signal: hooks.signal })
     renameSync(partial, archive)
   } finally { rmSync(partial, { force: true }) }
   return image
