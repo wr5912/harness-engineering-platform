@@ -1,4 +1,9 @@
-# 仅在平台显式请求 --host 0.0.0.0 时叠加，使用平台 WebServer 的监听配置。
+# 仅在平台显式请求 --host 0.0.0.0 时叠加；原生 Patch 整体替换 config。
 - id: webserver
   config:
     host: 0.0.0.0
+    port: !!js ctx.webStartup.port ?? 3080
+    tls: !!js ctx.webStartup.tls
+    compression: gzip
+    compressionLevel: 1
+    compressionThresholdBytes: 1024

@@ -1188,6 +1188,19 @@ if sys.argv[1:] == ["run", "build"]:
         patches = [Path(preview["command"][i + 1]) for i, arg in enumerate(preview["command"]) if arg == "--patch"]
         assert patches[-1].name == "listen-all.patch.yml"
         assert "host: 0.0.0.0" in patches[-1].read_text()
+        # 原生 Patch 替换整个 config，必须保留端口、TLS 和压缩配置。
+        import yaml
+        original = yaml.compose((PLATFORM / "profile/cordis.patch.yml").read_text())
+        overlay = yaml.compose(patches[-1].read_text())
+        def fields(node):
+            return {key.value: value for key, value in node.value}
+        base = fields(fields(original.value[0])["insert"].value[0])["config"]
+        changed = fields(fields(overlay.value[0])["config"])
+        expected = fields(base)
+        assert changed.keys() == expected.keys()
+        for key, value in expected.items():
+            if key != "host":
+                assert (changed[key].tag, changed[key].value) == (value.tag, value.value)
         result = self.run_cli("start", "--host", "0.0.0.0", "--port", str(self.free_port()))
         assert result.returncode == 0, result.stderr
 
