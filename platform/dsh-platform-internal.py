@@ -1046,8 +1046,8 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
     if not user_patch.exists():
         user_patch.write_text("[]\n", encoding="utf-8")
     # 在重建 bundle 链接前核对旧 MCP 身份并迁出配置；换链后会丢失旧来源关系。
-    if not versioned:
-        migrate_mcp_patch(profile)
+    # MCP 数据与本地凭据的准备不取决于 HOME 是否受 Git 管理。
+    migrate_mcp_patch(profile)
     link_bundle(profile)
     if versioned:
         rendered = {PLATFORM_PATCH: rendered[PLATFORM_PATCH]}

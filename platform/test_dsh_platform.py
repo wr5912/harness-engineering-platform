@@ -341,6 +341,40 @@ if sys.argv[1:] == ["run", "build"]:
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         assert (bundle.is_symlink())
         assert (bundle.resolve()) == (self.plugin)
+        assert self.mcp_store() == ({"schemaVersion": 1, "servers": [], "groups": []},
+                                    {"schemaVersion": 1, "sharedToken": "", "servers": {}})
+
+    @pytest.mark.parametrize("public_location", ["config/mcp-manager.json", "mcp/manager.json"])
+    @pytest.mark.parametrize("prepare_args", [(), ("--offline",), ("--offline", "--use-prebuilt")])
+    def test_versioned_home_prepare_initializes_missing_mcp_credentials(self, public_location, prepare_args):
+        self.configure_versioned_manager_home()
+        patch = self.profile / "cordis.patch.yml"
+        patch.write_text("- id: custom-plugin\n  config: {language: zh}\n", encoding="utf-8")
+        public_path = self.assets / public_location
+        public_path.parent.mkdir(parents=True, exist_ok=True)
+        public_path.write_text(json.dumps({"schemaVersion": 1, "servers": [
+            {"id": "saved", "enabled": False, "tools": {"mode": "all", "names": []}}
+        ], "groups": []}) + "\n", encoding="utf-8")
+        preserved = {path: path.read_bytes() for path in (public_path, patch, self.profile / "package.json")}
+        if "--use-prebuilt" in prepare_args:
+            built = self.run_cli("prepare", "--offline", "--build-only")
+            assert built.returncode == 0, built.stderr
+        result = self.run_cli("prepare", *prepare_args)
+        assert result.returncode == 0, result.stderr
+        private_path = self.assets / ("mcp/.local/credentials/credentials.json"
+                                     if public_location == "mcp/manager.json"
+                                     else ".local/credentials/mcp-manager/credentials.json")
+        assert private_path.is_file(), "版本化 HOME 的 prepare 必须初始化数据根的 MCP 本地凭据"
+        private = {"schemaVersion": 1, "sharedToken": "", "servers": {}}
+        assert json.loads(private_path.read_text()) == private
+        assert stat.S_IMODE(private_path.stat().st_mode) == 0o600
+        private.update(sharedToken="fixture-group-token", servers={"saved": {"apiKey": "fixture-api-key"}})
+        private_path.write_text(json.dumps(private) + "\n", encoding="utf-8")
+        preserved[private_path] = private_path.read_bytes()
+        result = self.run_cli("prepare", *prepare_args)
+        assert result.returncode == 0, result.stderr
+        for path, content in preserved.items():
+            assert path.read_bytes() == content, f"prepare 不得覆盖已有配置：{path}"
 
     def test_versioned_profile_offline_does_not_require_lock_materialization(self):
         self.configure_versioned_manager_home()
