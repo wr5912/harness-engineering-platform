@@ -1131,8 +1131,13 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
     if not dry_run:
         check_port(host, port)
     # Launcher 选项必须先于 Web app 选项，否则 DSH 会将其透传给 Web。
-    command = [executable, "--profile", PROFILE_NAME, "--patch", str(profile / PLATFORM_PATCH),
-               "--host", host, "--port", str(port), "--no-open"]
+    command = [executable, "--profile", PROFILE_NAME, "--patch", str(profile / PLATFORM_PATCH)]
+    if host == "0.0.0.0":
+        # 原生 Web CLI 拒绝通配地址；由平台 WebServer 的配置层承接显式监听请求。
+        command.extend(["--patch", str(REPO / "platform/profile/listen-all.patch.yml")])
+    else:
+        command.extend(["--host", host])
+    command.extend(["--port", str(port), "--no-open"])
     if public_url:
         from urllib.parse import urlsplit
         command.extend(["--public-url", public_url, "--trusted-host", urlsplit(public_url).netloc,

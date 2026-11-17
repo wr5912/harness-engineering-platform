@@ -83,8 +83,12 @@ import json, os, pathlib, signal, sys, time
 if sys.argv[1:] == ["--version"]:
     print(os.environ.get("FAKE_DSH_VERSION", "0.2.2-rc.2"))
 else:
-    if sys.argv.index("--patch") > sys.argv.index("--host"):
+    first_app_flag = sys.argv.index("--host") if "--host" in sys.argv else sys.argv.index("--port")
+    if max(i for i, flag in enumerate(sys.argv) if flag == "--patch") > first_app_flag:
         print("error: unknown option '--patch'", file=sys.stderr)
+        sys.exit(2)
+    if "--host" in sys.argv and sys.argv[sys.argv.index("--host") + 1] == "0.0.0.0":
+        print("error: --host 0.0.0.0 is an unspecified (wildcard) address", file=sys.stderr)
         sys.exit(2)
     with open(os.environ["FAKE_DSH_TRACE"], "a") as handle:
         handle.write(json.dumps({"args": sys.argv[1:], "home": os.environ["DSH_HOME"],
@@ -1180,6 +1184,12 @@ if sys.argv[1:] == ["run", "build"]:
         assert preview["host"] == "0.0.0.0"
         assert "0.0.0.0" not in preview["public_url"]
         assert "trust-origin" not in preview["command"]
+        assert "--host" not in preview["command"]
+        patches = [Path(preview["command"][i + 1]) for i, arg in enumerate(preview["command"]) if arg == "--patch"]
+        assert patches[-1].name == "listen-all.patch.yml"
+        assert "host: 0.0.0.0" in patches[-1].read_text()
+        result = self.run_cli("start", "--host", "0.0.0.0", "--port", str(self.free_port()))
+        assert result.returncode == 0, result.stderr
 
     def test_invalid_route_and_hosts_fail_without_launch(self):
         self.prepare()

@@ -1,0 +1,4 @@
+# 仅在平台显式请求 --host 0.0.0.0 时叠加，使用平台 WebServer 的监听配置。
+- id: webserver
+  config:
+    host: 0.0.0.0
