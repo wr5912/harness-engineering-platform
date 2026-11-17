@@ -15,6 +15,7 @@ import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-l
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -109,7 +110,7 @@ export function install(options: InstallOptions): InstallReport {
 
 
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
-  const targets = (workspace ? [workspace.root] : [prefix, ...(manifest.data ? [dataRoot] : [])]).map(path => ({ path, existed: existsSync(path) }))
+  const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
   let env: NodeJS.ProcessEnv
   try {
     console.error('install: 正在安装程序、工作区和配置')
@@ -170,6 +171,8 @@ export function install(options: InstallOptions): InstallReport {
     if (options.host && rewriteDeploymentAddress(dataRoot, options.host, options.port, options.gatewayPort, options.publicUrl)) {
       report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
     }
+    // 包内不含打包机的本地凭据；在现场状态恢复后补齐首次登录账号。
+    initializeLocalAccount(dataRoot)
     report.pendingInstances = instanceNames(dataRoot)
 
     console.error('install: 正在安装随包 Node、Python、Git 和 DSH')

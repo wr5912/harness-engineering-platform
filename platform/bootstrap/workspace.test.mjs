@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { initializeWorkspace, inspectWorkspace, previewWorkspace } from './workspace.ts'
+import { initializeLocalAccount, initializeWorkspace, inspectWorkspace, previewWorkspace } from './workspace.ts'
 import { createBootstrapServer } from './server.ts'
 
 function fixture(t) {
@@ -12,6 +12,23 @@ function fixture(t) {
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return { directory, root: join(directory, 'user data'), account: { username: 'basic-user', password: 'fixture-private-password' } }
 }
+
+test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {
+  const f = fixture(t), file = join(f.root, '.local/credentials/admin.json')
+  initializeLocalAccount(f.root, f.account)
+  const original = readFileSync(file, 'utf8')
+  initializeLocalAccount(f.root)
+  assert.equal(readFileSync(file, 'utf8'), original)
+  writeFileSync(file, '{invalid')
+  assert.throws(() => initializeLocalAccount(f.root), /不会覆盖/)
+  assert.equal(readFileSync(file, 'utf8'), '{invalid')
+  const external = join(f.directory, 'external.json')
+  writeFileSync(external, original)
+  rmSync(file)
+  symlinkSync(external, file)
+  assert.throws(() => initializeLocalAccount(f.root), /符号链接/)
+  assert.equal(readFileSync(external, 'utf8'), original)
+})
 
 test('省略账号时使用约定默认值，显式无效账号仍拒绝，已有账号不覆盖', async t => {
   const f = fixture(t)

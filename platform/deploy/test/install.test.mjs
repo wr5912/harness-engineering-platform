@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -64,6 +64,26 @@ function imageContract(path, code) {
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+
+test('全新离线安装在 prepare 前创建首次账号，更新保留现场账号', () => {
+  const path = bundle('first-local-account'), prefix = join(root, 'first-local-account-program')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-first-account"}')
+  writeLauncher(path, 'import json, os\naccount = json.load(open(os.path.join(os.environ["HARNESS_ASSET_ROOT"], ".local/credentials/admin.json")))\nassert account["username"] and account["password"]\n')
+  manifest(path)
+  const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
+  recorded.data = { sensitive: false }
+  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
+  install(options(path, prefix))
+  const file = join(prefix + '-data', '.local/credentials/admin.json')
+  assert.deepEqual(JSON.parse(readFileSync(file)), { username: 'admin', password: 'admin123' })
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  const preserved = '{"username":"existing-owner","password":"existing-private"}\n'
+  writeFileSync(file, preserved)
+  mkdirSync(join(prefix + '-data', '.local/platform-home'), { recursive: true })
+  const updated = join(root, 'updated-local-account-program')
+  install({ ...options(path, updated), preserveFrom: { prefix, dataRoot: prefix + '-data' } })
+  assert.equal(readFileSync(join(updated + '-data', '.local/credentials/admin.json'), 'utf8'), preserved)
+})
 
 test('带空格的离线安装采用用户修改后的源码、配置和权限，不按旧清单摘要拒绝', () => {
   const path = bundle('editable unpacked bundle'), prefix = join(root, 'user edited installation with spaces')

@@ -145,6 +145,20 @@ function writeMissing(root: string, relative: string, value: unknown) {
   if (!existsSync(file)) writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
 }
 
+/** 浏览器初始化和离线安装共用首次账号合同；已有账号只核对，不覆盖。 */
+export function initializeLocalAccount(root: string, account = defaultAccount) {
+  const file = join(root, accountFile)
+  readable(file, root)
+  if (existsSync(file)) {
+    let valid = false
+    try { valid = accountValid(JSON.parse(readFileSync(file, 'utf8'))) } catch { /* 保留现场无效文件。 */ }
+    if (!valid) throw new Error('本地平台账号文件无效，请先修复；不会覆盖')
+    return
+  }
+  if (!accountValid(account)) throw new Error('请填写有效的首次登录账号与密码')
+  writeMissing(root, accountFile, { username: account.username, password: account.password })
+}
+
 export async function initializeWorkspace(input: SetupRequest) {
   const plan = await previewWorkspace(input)
   if (!plan.canApply) throw new Error('已有文件无效或 Git 不可用；请修复后重新预览')
@@ -167,7 +181,7 @@ export async function initializeWorkspace(input: SetupRequest) {
     for (const [relative, spec] of Object.entries(configurations(working))) writeMissing(working, relative, spec.value())
     const ignore = missingIgnoreRules(working)
     if (ignore.missing.length) appendFileSync(join(working, '.gitignore'), `${ignore.content && !ignore.content.endsWith('\n') ? '\n' : ''}${ignore.missing.join('\n')}\n`)
-    if (!existsSync(join(working, accountFile))) writeMissing(working, accountFile, { username: account.username, password: account.password })
+    initializeLocalAccount(working, account)
     const prepared = await inspectWorkspace(working)
     if (!prepared.ready) throw new Error('初始化后的工作区仍不完整，请修复后重试')
     if (staging) {
