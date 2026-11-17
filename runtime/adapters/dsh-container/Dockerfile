@@ -62,7 +62,7 @@ COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
 RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
     && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
       install -y --no-install-recommends chromium fontconfig fonts-noto-cjk python3 python3-venv tzdata \
-    && rm -rf /var/lib/apt/lists/* /opt/dsh-adapter \
+    && rm -rf /var/lib/apt/lists/* \
     && cd /opt/dsh/apps/web \
     && node --input-type=module -e "await import('playwright'); await import('fflate')" \
     && chromium --version >/dev/null \
@@ -73,12 +73,18 @@ RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
 COPY --from=standalone_runtime / /opt/dsh-standalone/
 RUN cd /opt/dsh-standalone/dependencies \
     && test -n "$DSH_NPM_REGISTRY" && test -n "$DSH_PIP_INDEX_URL" \
+    # ARM64 原生依赖不保证提供预编译产物，必须能从锁定源码编译。
+    && sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
+    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
+      install -y --no-install-recommends build-essential \
     && npm ci --omit=dev --registry="$DSH_NPM_REGISTRY" \
     && python3 -m venv /opt/dsh-standalone/python-env \
     && /opt/dsh-standalone/python-env/bin/pip install --index-url "$DSH_PIP_INDEX_URL" --no-cache-dir --require-hashes -r requirements.txt \
     && ln -s dependencies/node_modules /opt/dsh-standalone/node_modules \
     && mkdir -p /opt/harness-model-runtime \
-    && ln -s /opt/dsh-standalone/model-binding-runtime.js /opt/harness-model-runtime/model-binding-runtime.mjs
+    && ln -s /opt/dsh-standalone/model-binding-runtime.js /opt/harness-model-runtime/model-binding-runtime.mjs \
+    && apt-get purge -y --auto-remove build-essential \
+    && rm -rf /var/lib/apt/lists/* /opt/dsh-adapter /root/.npm /root/.cache/node-gyp
 ENV PATH=/opt/dsh-standalone/python-env/bin:${PATH}
 # 平台实例通过只读卷装载 /opt/dsh-adapter；独立实例使用镜像内的通用适配器。
 RUN mkdir -p /opt/dsh-adapter \
