@@ -459,13 +459,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (command === 'stop') {
       mkdirSync(service, { recursive: true })
       writeFileSync(join(service, 'explicit-stop'), new Date().toISOString(), { mode: 0o600 })
-      systemctl(['stop', autostartService]); console.log('平台已停止（systemd）'); return 0
+      systemctl(['stop', autostartService]); await stop(dataRoot)
+      console.log('平台已停止（systemd）'); return 0
     }
     const existing = managedState(dataRoot)
     if (command === 'start' && existing && (existing.url !== address!.url || (existing.publicUrl ?? existing.url) !== address!.publicUrl
       || flags.has('--max-old-space-size') && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
-    if (command === 'start' && existing) await reportBusinessRuntimeImages(programRoot, dataRoot)
-    if (command === 'restart') systemctl(['stop', autostartService])
+    if (command === 'start' && existing) {
+      if (!ownsPort(existing.pid, existing.host, existing.port) || await httpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
+      await reportBusinessRuntimeImages(programRoot, dataRoot)
+      console.log(`平台已启动：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}`)
+      return 0
+    }
+    if (command === 'restart') { systemctl(['stop', autostartService]); await stop(dataRoot) }
     const previous = previousState(dataRoot)
     mkdirSync(service, { recursive: true })
     atomic(join(service, 'state.json'), { pid: 0, birth: '', phase: 'stopped', detached: true, programRoot, dataRoot, log: join(service, 'platform.log'), ...previous, ...address!, nodeHeapMb })

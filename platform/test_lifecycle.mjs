@@ -356,6 +356,32 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     assert.equal(state().status, 'running')
     assert.equal(cli('stop').status, 0)
     await foregroundExit
+    assert.equal(cli('start').status, 0)
+    const directPid = state().pid
+    writeFileSync(unit, renderAutostartUnit(repo, data, env.PATH))
+    writeFileSync(join(serviceBin, 'systemctl'), `#!${process.execPath}
+const fs = require('node:fs'), { spawnSync } = require('node:child_process')
+if (process.argv[3] === 'start') {
+  const unit = ${JSON.stringify(unit)}
+  fs.renameSync(unit, unit + '.disabled')
+  try {
+    const result = spawnSync(${JSON.stringify(join(repo, 'platform/dsh-platform'))}, ['start'], { env: process.env, encoding: 'utf8', timeout: 15000 })
+    if (result.status !== 0) throw new Error(result.stderr || result.stdout)
+  } finally { fs.renameSync(unit + '.disabled', unit) }
+}
+`, { mode: 0o755 })
+    try {
+      const restarted = cliWithEnv({ PATH: `${serviceBin}:${env.PATH}` }, 'restart')
+      assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout)
+      assert.equal(state().status, 'running')
+      assert.notEqual(state().pid, directPid, '启用自启动后 restart 必须启动新进程')
+      assert.equal(processBirth(directPid), undefined)
+      const restartedPid = state().pid
+      const stopped = cliWithEnv({ PATH: `${serviceBin}:${env.PATH}` }, 'stop')
+      assert.equal(stopped.status, 0, stopped.stderr || stopped.stdout)
+      assert.equal(state().status, 'stopped', '启用自启动后 stop 仍须停止此前直接启动的进程')
+      assert.equal(processBirth(restartedPid), undefined)
+    } finally { rmSync(unit, { force: true }) }
     const occupied = spawn(process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', ['-m', 'http.server', String(port), '--bind', '127.0.0.1'], { stdio: 'ignore' })
     try {
       for (let n = 0; n < 100 && occupied.exitCode === null && !ownsPort(occupied.pid, '127.0.0.1', port); n++) {
