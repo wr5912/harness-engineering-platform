@@ -101,6 +101,7 @@ if ! task_buildx_version="$(docker buildx version 2>&1)"; then
 fi
 printf 'hep: 正在构建平台插件与 Web 制品\n' >&2
 (cd "$task_repo_dir/platform/plugin" && "$task_pnpm" run build) >&2
+"$task_node" "$task_repo_dir/platform/deploy/standard-runtime.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" >&2
 task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
 task_source_commit="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.commit)"
 task_source_tree="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.tree)"
@@ -269,6 +270,8 @@ docker buildx build \
   -t "$task_image_tag" \
   -f "$task_adapter_dir/Dockerfile" \
   "$task_adapter_dir" >&2
+
+"$task_node" "$task_repo_dir/platform/deploy/standard-runtime.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_platform#linux/}" "$task_image_tag" >&2
 
 task_diagnostic_probe() {
   local task_probe_name="$1" task_probe_output

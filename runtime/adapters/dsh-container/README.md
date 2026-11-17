@@ -70,7 +70,7 @@ APT 索引使用 `Error-Mode=any`、单次重试、30 秒 HTTP 连接超时和 I
 
 评测实例不挂载 `evaluation.md` 或其他判分材料；`verify-load.mjs` 与 `test_home_submounts.mjs` 对此做负向断言。Harness 修改由宿主开发会话完成，容器只负责装载和评测。
 
-Managed 插件从自身目录向上解析 Node 依赖。主容器在 `/opt/node_modules` 只读复用标准镜像的 CLI 与 `standalone-deps/package-lock.json` 锁定的扩展依赖；启动检查、Web 和 SDK 使用同一依赖集合。依赖卷与镜像指纹绑定，不安装另一份 DSH。插件自己的 `node_modules/` 仍优先使用。镜像未提供的插件专有依赖可按插件锁文件在目标主机准备；共享依赖变更须更新标准镜像的依赖锁。`dsh-dev` 在停止旧实例前核对显式运行依赖，完整导入和插件激活仍由实际装载核验。
+Managed 插件从自身目录向上解析 Node 依赖。主容器在 `/opt/node_modules` 只读复用标准镜像的 CLI 与 `standalone-deps/package-lock.json` 锁定的扩展依赖；启动检查、Web 和 SDK 使用同一依赖集合。依赖卷与镜像指纹绑定，不安装另一份 DSH。插件自己的 `node_modules/` 仍优先使用。所有业务智能体的运行依赖必须进入标准镜像依赖锁，不能留待离线目标机安装。每次构建、准备或打包标准镜像时，均扫描完整业务仓的全部 Harness、运行脚本和平台注入的业务模块，核对依赖声明与锁文件；复用缓存镜像和已有归档也执行同一检查。随后使用实际目标架构镜像，在 `--network none`、`--pull never` 的容器内检查包版本、模块导入、Node 依赖树及 Python 依赖；任何缺失、冲突或导入失败均中止，不提供跳过开关。平台包和智能体包附带 `runtime-dependencies.validation.json` 校验回执。`dsh-dev` 在停止旧实例前核对显式运行依赖，完整导入和插件激活仍由实际装载核验。
 
 `node_modules/` 已被 Git 忽略，不得把 AMD64 主机的依赖复制到 ARM64 主机。`dsh-voice-hub` 的 `pinyin-pro`、`sherpa-onnx-node` 等运行依赖由对应架构的标准镜像提供，无需在 Candidate 安装；语音功能仍需核对原生模块装载和浏览器交互。显式使用 `dsh-dev up --plugin-node-modules PATH` 时，该只读目录替代默认 `/opt/node_modules` 投影，须同时提供插件所需的共享依赖。
 
@@ -78,7 +78,7 @@ Managed 插件从自身目录向上解析 Node 依赖。主容器在 `/opt/node_
 
 `dsh-dev` 在来源 Managed Patch 和访问设置之后装载 [`runtime-model.patch.yml`](runtime-model.patch.yml)，再装载实例启动时生成的 `model.patch.yml`。数据根 `config/business-model-default.json` 的 schema 1.2 只保存业务智能体统一默认模型；业务可选范围由平台当前 DSH 模型目录中已配置、可路由且非账号登录的模型派生。平台创建或重启实例时，`--model-policy` 投影该范围、所选模型与公开连接配置，并绑定统一默认配置的修订摘要。新实例预选统一默认模型，也可单独选择其他业务可用模型；现有实例继续使用登记的默认模型，未登记默认模型的旧实例须先显式选择。旧 schema 1.0/1.1 只供迁移显示，确认并保存统一默认后才用于新实例。没有平台投影的 `dsh-dev` 直连启动只能使用统一默认模型，且须由当前来源 Patch 或适配器 Patch 明确提供对应模型连接；否则使用平台实例管理或提供当前 `--model-policy`。`dsh-eval` 的普通预检遵循相同判定；运行前的仓库校验限定所选 Experiment、所属 Agent、程序合同与共享资产，其他版本的草案不阻塞该评测。单独执行 `validate_repository.py` 默认仍核对全库，也可用 `--experiment <id>` 核对指定版本；新建与编辑草稿使用 `--dry-run --source-check` 只核对来源及 Case，输出的 `preflight_scope` 明确标识未核对模型策略。已用平台策略启动的实例重启仍须提供当前策略。平台投影以所选模型的凭据引用替代来源声明中的模型连接变量要求，来源声明的 MCP 环境要求继续生效。同一业务实例的所有 Session（包括评测 Judge Session）的模型请求均由只读挂载的运行插件按 provider/model 校验；独立归因实例使用自己的模型路由。修改统一默认或实例默认后，实例须重启并核对 `instance.json.model_policy` 才算应用；新 Session 核对默认值。投影不修改 Candidate、已有 Session 或历史 Run，API Key 仅按引用从运行环境传入，不写入 Patch、Compose 或日志。
 
-所有 Web 业务实例都会随共用的 `web-base-path.patch.yml` 装载 `web-suppress-plugin-update/client.js`，用 `shell.overlay` 的同名贡献 `dsh-codex-connect-update` 屏蔽 Codex Connect 自动更新提示；后台检查、设置页手动更新和其他插件能力继续保留。该 Patch 位于 Runtime 适配层，不依赖某个业务智能体的 Managed Patch，因此新建、重启和业务来源切换都沿用同一规则。SDK 实例没有 Web 弹窗，不需要装载该客户端模块。
+发布包不安装或装载 `dsh-codex-connect`。升级准备阶段清理旧管理 HOME 中该插件的登记、安装文件和专有认证状态，并保留其他插件、模型配置和会话；平台启动不再调用该插件的浏览器来源登记。原生 DSH Codex 能力按其自身依赖保留。
 
 Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 锁定，避免从可写 HOME 装载私有 Plugin。选择旧 `@deepseek-ai/dsh-experimental-schedule-bundle` 的固定 Candidate 在实例目录生成只读兼容 manifest；投影移除已退役的 bundle 引用，由受控适配 Patch 提前补回原生 `tool-schedule`，保持旧 bundle 的根工具集合，并为目标自定义 Preset 补齐 `time-context`。不重复 Schedule 服务和任务界面；原 Guard 继续隐藏子 Agent 的任务工具，原生工具继续拒绝被委派调用。原 manifest 及其摘要记录在实例投影的 `origin.json`，原 Candidate 不变。Web Profile 的初始 MCP seed 始终从原 manifest 同目录读取。已有 HOME 中的 manifest 仅在字节匹配原来源时迁移；不匹配时拒绝覆盖。其他来源仍使用默认 Web Profile。旧版 DSH 使用共享 fallback 卷中的安装链接；新版 DSH 使用原生模块解析，两种路径均须解析到镜像内 `/opt/dsh/`。Runtime 安装 fallback 卷名包含当前镜像构建指纹，升级使用新派生卷并保留旧卷用于回退；它不属于业务 HOME。旧 HOME 中被 deny-layer 隐藏的本地模块不会自动删除。
 

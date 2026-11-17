@@ -110,7 +110,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
   }
   if (options.clientOnly) return {}
   // 渲染当前配置并使用现场已安装依赖，不调用会修改运行目录的 prepare。
-  const script = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('platform_update_source',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nhome=m.platform_home();m.runtime_dsh(home);r=m.rendered_profile();p=home/'profiles'/m.PROFILE_NAME\nprint(json.dumps({'overlay':r[m.PLATFORM_PATCH],'userPatch':m.normalized_retry_patch((p/'cordis.patch.yml').read_text()),'extensions':[{'entry':str(m.extension_entry(e)),'output':str(m.extension_output(e,path_only=True))} for e in m.workspace_extensions()]}))\n`
+  const script = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('platform_update_source',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nhome=m.platform_home();m.runtime_dsh(home);r=m.rendered_profile();p=home/'profiles'/m.PROFILE_NAME\nprint(json.dumps({'overlay':r[m.PLATFORM_PATCH],'userPatch':m.without_codex_patch((p/'cordis.patch.yml').read_text()),'extensions':[{'entry':str(m.extension_entry(e)),'output':str(m.extension_output(e,path_only=True))} for e in m.workspace_extensions()]}))\n`
   const value = JSON.parse(command(environment.HEP_PYTHON || environment.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', script, join(options.programRoot, 'platform/dsh-platform-internal.py')], { cwd: options.programRoot, env: environment }))
   const path = join(managerHome(options.dataRoot), 'profiles/harness-platform/harness-platform.patch.yml')
   // 渲染后的配置与程序制品一起暂存、应用和恢复。

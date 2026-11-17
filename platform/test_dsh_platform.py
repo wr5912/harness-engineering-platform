@@ -847,25 +847,40 @@ if sys.argv[1:] == ["run", "build"]:
         assert patch.read_text() == source
         assert not (self.assets / 'config/mcp-manager.json').exists()
 
-    def test_codex_retry_patch_preserves_other_settings_and_is_idempotent(self):
-        import yaml
-        normalize = runpy.run_path(str(self.launcher))["normalized_retry_patch"]
-        for config in (
-            "    foo: bar\n    retryPolicy:\n      maxRetries: 17\n      backoff: {initialDelayMs: 10000}\n    after: okay\n",
-            "    foo: bar\n",
-            "    retryPolicy: {maxRetries: 17}\n",
-        ):
-            source = "- id: llm-openai-codex\n  config:\n" + config + "- id: other\n  config: !expr '{}'\n"
-            result = normalize(source)
-            assert (normalize(result)) == (result)
-            assert (result.endswith("- id: other\n  config: !expr '{}'\n"))
-            value = yaml.safe_load(result.split("- id: other")[0])[0]["config"]
-            assert (value["retryPolicy"]["maxRetries"]) == (10)
-            assert ("PI_AI_ERROR") not in (value["retryPolicy"]["retryableCodes"])
-            assert (value.get("foo")) == ("bar" if "foo" in config else None)
-        for config in ("{foo: bar, retryPolicy: {maxRetries: 17}}", "{foo: bar}", "{}"):
-            result = normalize("- id: llm-openai-codex\n  config: " + config + "\n")
-            assert (yaml.safe_load(result)[0]["config"]["retryPolicy"]["maxRetries"]) == (10)
+    def test_uninstall_codex_patch_preserves_other_settings(self):
+        normalize = runpy.run_path(str(self.launcher))["without_codex_patch"]
+        source = "- id: other\n  config: !expr '{}'\n- id: llm-openai-codex\n  config: {retryPolicy: {maxRetries: 17}}\n- id: model\n  config: {provider: local-qwen}\n"
+        expected = "- id: other\n  config: !expr '{}'\n- id: model\n  config: {provider: local-qwen}\n"
+        assert normalize(source) == expected
+        assert normalize(expected) == expected
+
+    def test_uninstall_codex_connect_removes_only_plugin_state(self):
+        namespace = runpy.run_path(str(self.launcher))
+        profile = self.home / 'profiles' / 'harness-platform'
+        profile.mkdir(parents=True, exist_ok=True)
+        manifest = {'dependencies': {'dsh-codex-connect': '1.0.0', '@openai/codex': '0.1.0'},
+                    'dsh': {'profile': {'bundles': ['dsh-codex-connect', 'native-bundle']}}}
+        (profile / 'package.json').write_text(json.dumps(manifest))
+        (profile / 'cordis.patch.yml').write_text('- id: llm-openai-codex\n  config: {}\n- id: local-qwen\n  config: {model: Qwen3.8-27B}\n')
+        (profile / 'pnpm-lock.yaml').write_text('importers:\n  .:\n    dependencies:\n      dsh-codex-connect:\n        specifier: 1.0.0\n        version: 1.0.0\n      keep:\n        specifier: 2.0.0\npackages:\n  dsh-codex-connect@1.0.0:\n    resolution: {integrity: fixture}\n\n  keep@2.0.0:\n    resolution: {integrity: keep}\nsnapshots:\n  dsh-codex-connect@1.0.0:\n    dependencies:\n      keep: 2.0.0\n\n  keep@2.0.0: {}\n')
+        for relative in ['node_modules/dsh-codex-connect', 'node_modules/.pnpm/dsh-codex-connect@1.0.0']:
+            (profile / relative).mkdir(parents=True, exist_ok=True)
+        for relative in ['.openai-codex-auth.json', '.openai-codex-trusted-origins.json', 'sessions/keep.json']:
+            path = self.home / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('preserved')
+        namespace['uninstall_codex_connect'](self.home)
+        result = json.loads((profile / 'package.json').read_text())
+        assert result['dependencies'] == {'@openai/codex': '0.1.0'}
+        assert result['dsh']['profile']['bundles'] == ['native-bundle']
+        assert (profile / 'cordis.patch.yml').read_text() == '- id: local-qwen\n  config: {model: Qwen3.8-27B}\n'
+        assert 'dsh-codex-connect' not in (profile / 'pnpm-lock.yaml').read_text()
+        assert 'keep@2.0.0' in (profile / 'pnpm-lock.yaml').read_text()
+        assert not (profile / 'node_modules/dsh-codex-connect').exists()
+        assert not list((profile / 'node_modules/.pnpm').glob('dsh-codex-connect@*'))
+        assert not (self.home / '.openai-codex-auth.json').exists()
+        assert not (self.home / '.openai-codex-trusted-origins.json').exists()
+        assert (self.home / 'sessions/keep.json').read_text() == 'preserved'
 
     def test_missing_yaml_dependency_does_not_block_bootstrap_check(self):
         with mock.patch.dict(sys.modules, {"yaml": None}):
@@ -1157,13 +1172,22 @@ if sys.argv[1:] == ["run", "build"]:
         assert (result.returncode) != (0)
         assert ("--host") in (result.stderr)
 
-    def test_invalid_route_and_wildcard_hosts_fail_without_launch(self):
+    def test_wildcard_bind_uses_concrete_public_url(self):
+        self.prepare()
+        result = self.run_cli("start", "--host", "0.0.0.0", "--dry-run")
+        assert result.returncode == 0, result.stderr
+        preview = json.loads(result.stdout)
+        assert preview["host"] == "0.0.0.0"
+        assert "0.0.0.0" not in preview["public_url"]
+        assert "trust-origin" not in preview["command"]
+
+    def test_invalid_route_and_hosts_fail_without_launch(self):
         self.prepare()
         for route in ('[]', 'invalid', '[{}]', '[{"prefsrc":"0.0.0.0"}]'):
             result = self.run_cli("start", "--dry-run", env={**self.env, "FAKE_ROUTE": route})
             assert (result.returncode) != (0)
             assert ("--host") in (result.stderr)
-        for host in ("0.0.0.0", "::", "localhost", "bad", "224.0.0.1", "255.255.255.255"):
+        for host in ("::", "localhost", "bad", "224.0.0.1", "255.255.255.255"):
             result = self.run_cli("start", "--host", host)
             assert (result.returncode) != (0)
             assert ("IPv4") in (result.stderr)

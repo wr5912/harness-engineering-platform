@@ -100,14 +100,14 @@ test('未承接的迁移运行声明在独立包预览和打包前明确拒绝�
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
 })
 
-test('预览提示镜像身份缺失后仍可导出当前已有资源', async t => {
+test('镜像身份缺失时不允许导出标准资源', async t => {
   const f = fixture(t), path = join(f.resources, 'resources.json')
   const resource = JSON.parse(readFileSync(path, 'utf8'))
   delete resource.image.id
   write(path, JSON.stringify(resource))
   const preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
-  assert.ok((await packAgent(f.input)).archive)
+  await assert.rejects(packAgent(f.input), /镜像|image|资源/)
 })
 
 test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 或普通预览', async t => {
@@ -146,7 +146,8 @@ test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 
   assert.equal(compose.services.init.restart, undefined)
   assert.equal(healthcheck.start_period, '180s')
   assert.equal(healthcheck.retries, 30)
-  assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'standalone_agent_launcher'])
+  assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'runtime-dependencies.validation.json', 'standalone_agent_launcher'])
+  assert.equal(JSON.parse(readFileSync(join(extracted, 'runtime-dependencies.validation.json'), 'utf8')).status, 'passed')
   assert.deepEqual(readdirSync(join(extracted, 'runtime')), ['bootstrap-docker.sh'])
   assert.equal(JSON.parse(readFileSync(join(extracted, 'host-resources/manifest.json'), 'utf8')).arch, f.input.arch)
   assert.ok(statSync(join(extracted, 'host-resources/docker-compose')).mode & 0o111)

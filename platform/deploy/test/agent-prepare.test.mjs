@@ -61,16 +61,13 @@ test('准备中止保持既有运行资源，临时结果不替换当前缓存',
   assert.equal(readFileSync(join(f.resources, 'resources.json'), 'utf8'), previous)
 })
 
-test('导入标准镜像不调用主机 Docker 或下载 Docker 安装器', async t => {
+test('主机 Docker 无法执行时拒绝跳过标准镜像离线验证', async t => {
   const f = fixture(t), bin = join(f.root, 'bin'), previousPath = process.env.PATH
   process.env.PATH = `${bin}:${previousPath}`
   t.after(() => { process.env.PATH = previousPath })
   for (const name of ['docker', 'curl']) write(join(bin, name), '#!/bin/sh\nexit 90\n', 0o755)
   const target = join(f.root, 'image-only')
-  const result = await prepareAgentResources({ ...f.input, resourcesDir: target, imageArchive: join(f.resources, 'images/dsh-runtime.tar') })
-  assert.equal(result.manifest.schemaVersion, 2)
-  assert.equal(result.manifest.docker, undefined)
-  assert.equal(existsSync(join(target, 'docker')), false)
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, imageArchive: join(f.resources, 'images/dsh-runtime.tar') }), /docker|90|Command/i)
 })
 
 test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前版本依赖', t => {
@@ -85,7 +82,7 @@ test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前�
   assert.ok(preview.issues.some(item => item.code === 'dependencies_missing'))
 })
 
-test('来源指纹变化时按已有资源镜像ID归档，不因新tag触发构建', async t => {
+test('来源指纹变化时拒绝导出旧标准镜像', async t => {
   const f = fixture(t), previous = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"source-edited:new","fingerprint":"sha256:' + '0'.repeat(64) + '"}))\n')
   const bin = join(f.root, 'selected-docker'), trace = join(f.root, 'docker-calls.jsonl'), saved = join(f.root, 'source-image.tar')
@@ -96,13 +93,7 @@ test('来源指纹变化时按已有资源镜像ID归档，不因新tag触发构
   const beforePath = process.env.PATH
   process.env.PATH = bin + ':' + beforePath
   t.after(() => { process.env.PATH = beforePath })
-  const result = await prepareAgentResources(f.input)
-  assert.equal(result.manifest.image.id, previous.image.id)
-  assert.equal(result.manifest.image.tag, previous.image.tag)
-  assert.equal(result.manifest.image.fingerprint, previous.image.fingerprint)
-  const calls = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.ok(calls.some(args => args[0] === 'save' && args.at(-1) === previous.image.id))
-  assert.ok(calls.every(args => !args.includes('build') && !args.includes('buildx') && !args.includes('source-edited:new')))
+  await assert.rejects(prepareAgentResources(f.input), /指纹|fingerprint/)
 })
 
 for (const [label, metadata] of [['未生成', undefined], ['JSON 损坏', '{invalid-json'], ['不是对象', 'null']]) {
@@ -111,7 +102,8 @@ for (const [label, metadata] of [['未生成', undefined], ['JSON 损坏', '{inv
     write(archive, readFileSync(join(f.resources, 'images/dsh-runtime.tar')))
     if (metadata) write(join(target, 'resources.json'), metadata)
     const before = readFileSync(archive), bin = join(f.root, 'no-host-docker'), beforePath = process.env.PATH
-    write(join(bin, 'docker'), '#!/bin/sh\nexit 90\n', 0o755)
+    copyFileSync(join(f.root, 'audit-bin/docker'), join(f.root, 'audit-bin/docker-copy'))
+    write(join(bin, 'docker'), readFileSync(join(f.root, 'audit-bin/docker-copy')), 0o755)
     process.env.PATH = bin + ':' + beforePath
     t.after(() => { process.env.PATH = beforePath })
     const prepared = await prepareAgentResources({ ...f.input, resourcesDir: target })

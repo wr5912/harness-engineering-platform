@@ -33,7 +33,7 @@ export function platformAddressArgs(address: { host: string; port: number; url?:
   const direct = address.url ?? (address.publicUrl ? `http://${address.host}:${address.port}${new URL(address.publicUrl).pathname}` : undefined)
   const publicHost = address.publicUrl ? (() => { try { return new URL(address.publicUrl).hostname.replace(/^\[|\]$/g, '') } catch { return '' } })() : ''
   const interfaces = process.getBuiltinModule?.('node:os')?.networkInterfaces?.() ?? {}
-  const staleIp = !!address.publicUrl && process.getBuiltinModule?.('node:net')?.isIP?.(publicHost) === 4
+  const staleIp = address.host !== '0.0.0.0' && !!address.publicUrl && process.getBuiltinModule?.('node:net')?.isIP?.(publicHost) === 4
     && !Object.values(interfaces).flat().some((item: any) => item?.address === address.host)
   return ['--host', address.host, '--port', String(address.port),
     ...(address.publicUrl && !staleIp && (explicit || address.publicUrl !== direct) ? ['--public-url', address.publicUrl] : [])]

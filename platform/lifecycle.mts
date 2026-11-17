@@ -125,24 +125,28 @@ export function launchAddress(dataRoot: string, host?: string, port?: string, pu
   const local = (value: string) => Object.values(networkInterfaces()).flat().some(item => item?.address === value)
   const separate = configured && (configured.protocol === 'https:' || !local(configured.hostname)
     || previous?.publicUrl === configured.href && previous.publicUrl !== previous.url)
-  if (!host && separate && previous && local(previous.host)) host = previous.host
+  if (!host && separate && previous && (previous.host === '0.0.0.0' || local(previous.host))) host = previous.host
   if (!host && (!configured || separate)) {
     const route = spawnSync('ip', ['-j', '-4', 'route', 'get', '1.1.1.1'], { encoding: 'utf8', timeout: 5000 })
     try { host = JSON.parse(route.stdout)[0].prefsrc } catch { throw new Error('无法确定本机 IPv4，请指定 --host') }
   }
   host ??= configured!.hostname
-  if (isIP(host) !== 4 || host === '0.0.0.0' || host === '255.255.255.255' || Number(host.split('.')[0]) >= 224) throw new Error('--host 必须是具体 IPv4 地址')
-  if (!local(host)) throw new Error(`监听地址 ${host} 不属于本机；请用 --host 指定本机地址`)
+  if (isIP(host) !== 4 || host === '255.255.255.255' || Number(host.split('.')[0]) >= 224) throw new Error('--host 必须是 IPv4 地址')
+  if (host !== '0.0.0.0' && !local(host)) throw new Error(`监听地址 ${host} 不属于本机；请用 --host 指定本机地址`)
   const configuredPort = configured?.port || (configured ? 80 : 18120)
   const number = port === undefined ? Number(separate ? previous?.port ?? (autoConfigured ? configuredPort : 18120) : configuredPort) : Number(port)
   if (!Number.isInteger(number) || number < 1 || number > 65535) throw new Error('--port 必须是 1 至 65535 的整数')
   const sites = join(dataRoot, 'config/sites.json')
   const base = existsSync(sites) ? json(sites).platform : '/hep/'
   if (typeof base !== 'string' || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw new Error('config/sites.json 的平台基址无效')
-  const url = `http://${host}:${number}${base}`
+  const wildcard = host === '0.0.0.0'
+  const advertised = wildcard ? Object.values(networkInterfaces()).flat().find(item => item?.family === 'IPv4' && !item.internal)?.address : host
+  if (!advertised && !publicUrl) throw new Error('没有可用的本机 IPv4，请指定 --public-url')
+  const url = `http://${wildcard ? '127.0.0.1' : host}:${number}${base}`
+  const advertisedUrl = `http://${advertised ?? '127.0.0.1'}:${number}${base}`
   if (publicUrl && new URL(publicUrl).hash) throw new Error('--public-url 不能包含片段')
-  const migrateSaved = !publicUrl && configured && addressRequiresMigration(configured.href, gateway?.managementUrlMode, host)
-  const entry = validatePlatformEntryUrl(dataRoot, publicUrl ?? (configured && !autoConfigured && !migrateSaved ? configured.href : url))
+  const migrateSaved = !publicUrl && configured && addressRequiresMigration(configured.href, gateway?.managementUrlMode, advertised)
+  const entry = validatePlatformEntryUrl(dataRoot, publicUrl ?? (configured && !autoConfigured && !migrateSaved ? configured.href : advertisedUrl))
   if (new URL(entry).pathname !== base) throw new Error('平台管理入口与站点基址不一致')
   return { host, port: number, url, publicUrl: entry }
 }

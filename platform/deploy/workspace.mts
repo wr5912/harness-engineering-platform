@@ -11,7 +11,7 @@ export function copyManagerState(source: string, target: string): void {
   const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local'])
   const files = run('git', ['-C', source, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z']).split('\0').filter(Boolean)
   for (const file of files) {
-    if (file.split('/').some(part => transient.has(part))) continue
+    if (file.split('/').some(part => transient.has(part)) || ['.openai-codex-auth.json', '.openai-codex-trusted-origins.json'].includes(file)) continue
     if (/^profiles\/[^/]+\/(cordis\.yml|harness-platform\.(patch\.yml|sources\.json))$/.test(file)) continue
     const path = safeRelative(file)
     copyTree(join(source, path), join(target, path))

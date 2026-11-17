@@ -108,13 +108,13 @@ test('部署解释器尊重已有选择，版本和资源摘要差异只提醒�
   assert.ok(progress.some(value => value.includes('摘要与声明不同')))
 })
 
-test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用时不执行 Docker', async t => {
+test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用仍执行断网检查', async t => {
   const f = fixture(t)
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
   write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`)
   const plan = () => releasePlan(f.program, f.data, 'test')
   assert.match(plan().image.id, /^sha256:/)
-  const image = await prepareRuntimeImage(f.program, 'amd64', plan().platform.imageArchive)
+  const image = await prepareRuntimeImage(f.program, 'amd64', plan().platform.imageArchive, undefined, {}, f.data)
   assert.equal(image.id, plan().image.id)
   rmSync(plan().platform.imageArchive)
   assert.equal(plan().image.id, undefined)
@@ -122,42 +122,15 @@ test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复�
   assert.equal(plan().image.id, undefined)
 })
 
-test('源码标签和指纹变化时复用已有镜像归档，计划记录实际身份，不执行Docker或强制重建', async t => {
-  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), bin = join(f.root, 'bin'), originalPath = process.env.PATH
-  t.after(() => { process.env.PATH = originalPath })
-  write(join(bin, 'docker'), '#!/bin/sh\necho "不应执行Docker" >&2\nexit 91\n', 0o755)
-  process.env.PATH = bin + ':' + originalPath
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
-  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"runtime:new-source","fingerprint":"sha256:new-source"}))\n')
-  write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 4\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n`)
-  const messages = [], image = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, { onProgress: value => messages.push(value.message) }, f.data)
-  assert.equal(image.labels['org.harness-engineering-platform.dsh.image-build-fingerprint'], 'sha256:' + 'f'.repeat(64))
-  assert.ok(messages.some(value => value.includes('指纹不符')))
-  const plan = releasePlan(f.program, f.data, 'test')
-  assert.equal(plan.image.id, image.id)
-  assert.equal(plan.image.tag, 'dsh:fixture-amd64')
-  assert.equal(plan.image.fingerprint, image.labels['org.harness-engineering-platform.dsh.image-build-fingerprint'])
-  assert.ok(plan.warnings.some(value => value.includes('配置版本')))
+test('源码指纹不一致的归档不可绕过校验复用', async t => {
+  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar')
+  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"new:source","fingerprint":"sha256:new"}))\n')
+  await assert.rejects(prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data))
 })
 
-test('归档缺失时平台默认的无proof镜像可作兜底，归档命令使用实际ImageID', async t => {
-  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), selectedArchive = join(f.root, 'selected.tar'), selectedRoot = join(f.root, 'selected'), bin = join(f.root, 'bin'), originalPath = process.env.PATH
-  t.after(() => { process.env.PATH = originalPath })
-  const config = JSON.stringify({ architecture: 'amd64', os: 'linux', config: { Labels: {} } }), id = 'sha256:' + (await import('node:crypto')).createHash('sha256').update(config).digest('hex')
-  write(join(selectedRoot, `${id.slice(7)}.json`), config)
-  write(join(selectedRoot, 'manifest.json'), JSON.stringify([{ Config: `${id.slice(7)}.json`, RepoTags: ['runtime:chosen'], Layers: [] }]))
-  execFileSync('tar', ['-C', selectedRoot, '-cf', selectedArchive, 'manifest.json', `${id.slice(7)}.json`])
-  write(join(f.data, '.local/runtime-images/registry.json'), JSON.stringify({ schemaVersion: 8, selected: { id, tag: 'runtime:chosen', arch: 'amd64' }, previousByInstance: {} }))
-  const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: id, Architecture: 'amd64', Os: 'linux', Config: { Labels: {} }, RepoTags: ['runtime:chosen'] }
-  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(selectedArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)
-  process.env.PATH = bin + ':' + originalPath
-  rmSync(archive)
-  const image = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
-  assert.equal(image.id, id)
-  assert.equal(inspectImageArchive(archive, 'runtime:chosen').id, id)
-  const executed = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse)
-  assert.ok(executed.some(args => args[0] === 'save' && args.at(-1) === id))
-  assert.equal(executed.some(args => args.includes('build')), false)
+test('没有业务数据根时拒绝打包标准镜像', async t => {
+  const f = fixture(t)
+  await assert.rejects(prepareRuntimeImage(f.program, 'amd64', join(f.resources, 'images/dsh-runtime.tar')), /数据根/)
 })
 
 test('部署显式ARM归档优先于平台AMD默认镜像，计划和准备保留归档及默认选择', async t => {
@@ -168,8 +141,8 @@ test('部署显式ARM归档优先于平台AMD默认镜像，计划和准备保�
   write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  lab:\n    arch: arm64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n`)
   const registry = join(f.data, '.local/runtime-images/registry.json'), selected = { id: other.id, tag: 'dsh:fixture-amd64', arch: 'amd64' }
   write(registry, JSON.stringify({ schemaVersion: 1, selected, previousByInstance: {} }))
-  const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: other.id, Architecture: 'amd64', Os: 'linux', Config: { Labels: {} }, RepoTags: [selected.tag] }
-  write(join(f.root, 'bin/docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(amdArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)
+  const calls = join(f.root, 'docker-calls.jsonl'), metadata = { Id: actual.id, Architecture: 'arm64', Os: 'linux', Config: { Labels: actual.labels }, RepoTags: ['dsh:fixture-arm64'] }
+  write(join(f.root, 'bin/docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');if(args[0]==='image')console.log(JSON.stringify([${JSON.stringify(metadata)}]));else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(amdArchive)},args[args.indexOf('-o')+1]);else process.exit(92)\n`, 0o755)
   process.env.PATH = join(f.root, 'bin') + ':' + originalPath
   const plan = releasePlan(f.program, f.data, 'lab'), image = await prepareRuntimeImage(f.program, 'arm64', archive, undefined, {}, f.data)
   assert.equal(plan.image.id, actual.id)
@@ -178,7 +151,9 @@ test('部署显式ARM归档优先于平台AMD默认镜像，计划和准备保�
   assert.equal(image.arch, 'arm64')
   assert.equal(sha256File(archive), checksum)
   assert.deepEqual(JSON.parse(readFileSync(registry, 'utf8')).selected, selected)
-  assert.equal(existsSync(calls), false, '显式归档可读时无需查询或导出平台默认镜像')
+  const audited = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.ok(audited.some(args => args[0] === 'run' && args.includes('none')))
+  assert.ok(audited.every(args => args[0] !== 'save'))
 })
 
 test('收集的 Python 使用包内标准库及附加共享库，保留目标系统 glibc', { skip: process.platform !== 'linux' || !process.env.HEP_PYTHON }, t => {

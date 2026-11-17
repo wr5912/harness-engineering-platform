@@ -14,6 +14,8 @@ import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstan
 import { managerHome } from '../manager-home.mts'
 import { packWorkspace } from './workspace.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
+import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
+import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths } from './bundle-layout.mts'
 
 export interface PackOptions {
@@ -147,13 +149,16 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
 
 function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   if (!options.includeImage) return undefined
+  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, options.imageArchive ? { archive: resolve(options.imageArchive), id: options.imageId } : { id: options.imageId ?? options.imageTag })
+  writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
   const target = join(staging, bundlePaths.images)
   mkdirSync(target, { recursive: true })
   if (options.imageArchive) {
     const archive = resolve(options.imageArchive)
     if (!existsSync(archive)) throw new Error(`镜像归档不存在：${archive}`)
     const info = inspectImageArchive(archive, options.imageTag ?? options.imageId ?? '')
-    for (const warning of verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })) console.warn(`pack warning: ${warning}`)
+    const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
+    if (problems.length) throw new Error(problems.join('；'))
     const fileName = basename(archive)
     copyAsset(archive, join(target, fileName))
     return {
@@ -166,7 +171,8 @@ function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   }
   const tag = options.imageId ?? options.imageTag ?? expectedImage(join(staging, bundlePaths.program), options.arch).tag
   const info = inspectImage(tag)
-  for (const warning of verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })) console.warn(`pack warning: ${warning}`)
+  const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
+  if (problems.length) throw new Error(problems.join('；'))
   const archiveName = `${tag.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
   saveImage(tag, join(target, archiveName))
   return {
@@ -191,6 +197,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     throw new Error('离线资源缺少已构建的 DSH CLI：--assets-dir dsh/apps/cli/lib/bin.js')
   }
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
+  if (dataRoot) assertStandardRuntimeDependencies(programRoot, dataRoot)
   const dataCheck = dataRoot ? inspectDataRoot(dataRoot) : undefined
   if (dataCheck?.missing.length) console.warn(`pack warning: 数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
   let packageName = `harness-engineering-platform-${versionOf(programRoot)}-${commit.slice(0, 12)}-${options.arch}`

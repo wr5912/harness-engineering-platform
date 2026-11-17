@@ -92,30 +92,6 @@ async function clientModule(path, exports, stubs) {
     } }] })).outputFiles[0].text
 }
 
-test('平台通过原生插槽只替换 Codex 更新弹窗，加载顺序、刷新与卸载均保持正确', async () => {
-  const source = await clientModule('../src/client.tsx', '', shellViews)
-  const module = { exports: {} }
-  vm.runInNewContext(source, { module, exports: module.exports, require: name => name === '@deepseek-ai/dsh-client-ui-primitives' ? { Tooltip: () => null } : require(name) })
-  for (const pluginFirst of [false, true]) {
-    const slots = new SlotCore(), disposers = [], injections = []
-    slots.register({ name: 'root', children: { 'shell.overlay': { kind: 'list', scope: 'root' } } }, () => null)
-    const pluginOverlay = () => '发现新版本', otherOverlay = () => '其他弹窗'
-    const mountPlugin = () => slots.register({ name: 'shell.overlay', id: 'dsh-codex-connect-update', order: 40 }, pluginOverlay)
-    slots.register({ name: 'shell.overlay', id: 'other-plugin' }, otherOverlay)
-    if (pluginFirst) mountPlugin()
-    module.exports.apply({ effect() {}, on() {}, connection: { rpc: {} },
-      slots: { inject(name, callback) { injections.push(name); if (name === 'shell.overlay') disposers.push(callback()) }, register: slots.register.bind(slots) } })
-    assert.ok(!injections.includes('conversation.input.dock'), '保留原生对话输入区')
-    assert.ok(!injections.includes('tool.call.toolview'), '保留原生工具回执')
-    if (!pluginFirst) mountPlugin()
-    const overlay = () => slots.entriesOfSlot('shell.overlay').find(entry => entry.options.id === 'dsh-codex-connect-update')
-    assert.equal(overlay().component(), null)
-    assert.equal(slots.entriesOfSlot('shell.overlay').find(entry => entry.options.id === 'other-plugin').component, otherOverlay)
-    disposers.forEach(dispose => dispose())
-    assert.equal(overlay().component, pluginOverlay, '平台卸载后原生贡献仍完整保留')
-  }
-})
-
 function renderPage(source, component, props, initialHash = '#/mcp') {
   props = { brandingForm: { subscribe() {}, getSnapshot: () => ({ value: { branding: { name: '测试平台', subtitle: '' } } }) }, ...props }
   const states = [], dependencies = [], listeners = new Map()

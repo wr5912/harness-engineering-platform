@@ -101,7 +101,9 @@ test('地址配置只读校验，允许已有多级站点基址', () => {
     assert.equal(launchAddress(root, '127.0.0.1', '18221').url, 'http://127.0.0.1:18221/Tools/hep_1/')
     assert.equal(readFileSync(file, 'utf8'), before)
     assert.throws(() => launchAddress(root, '192.0.2.10'), /不属于本机/)
-    assert.throws(() => launchAddress(root, '0.0.0.0'), /具体 IPv4/)
+    assert.equal(launchAddress(root, '0.0.0.0').host, '0.0.0.0')
+    assert.equal(new URL(launchAddress(root, '0.0.0.0').url).hostname, '127.0.0.1')
+    assert.notEqual(new URL(launchAddress(root, '0.0.0.0').publicUrl).hostname, '0.0.0.0')
     const nat = launchAddress(root, '127.0.0.1', '18221', 'https://platform.example/Tools/hep_1/')
     assert.equal(nat.url, 'http://127.0.0.1:18221/Tools/hep_1/')
     assert.equal(nat.publicUrl, 'https://platform.example/Tools/hep_1/')
@@ -173,7 +175,7 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
 test('统一入口后台启停、重复启动、重启、只读预检与端口冲突', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
+  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
     const target = join(repo, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL('../' + file, import.meta.url), target)

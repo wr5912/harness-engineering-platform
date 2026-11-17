@@ -1,0 +1,38 @@
+#!/bin/sh
+# 只定位本地解释器，供源码入口和安装环境共用；不修改宿主配置。
+hep_interpreter_compatible() (
+  [ -f "$2" ] && [ -x "$2" ] || exit 1
+  [ ! "$2" -ef "$HARNESS_PROGRAM_ROOT/platform/bin/$1" ] || exit 1
+  case "$1" in
+    node) "$2" -e 'const [a,b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || a === 24 && b >= 9 ? 0 : 1)' ;;
+    python3) unset PYTHONHOME PYTHONPATH; "$2" -c 'import sys; sys.exit(sys.version_info < (3, 10))' ;;
+  esac
+) >/dev/null 2>&1
+
+hep_find_interpreter() (
+  hep_kind=$1
+  case "$(uname -m)" in aarch64|arm64) hep_arch=arm64 ;; *) hep_arch=amd64 ;; esac
+  case "$hep_kind" in node) hep_runtime=node ;; python3) hep_runtime=python ;; esac
+  for hep_candidate in \
+    "$HARNESS_PROGRAM_ROOT/runtime/$hep_runtime/bin/$hep_kind" \
+    "$HARNESS_PROGRAM_ROOT/.local/lfx-runtime/$hep_arch/$hep_runtime/bin/$hep_kind" \
+    "$HARNESS_PROGRAM_ROOT/.local/deploy-platform-assets/$hep_arch/$hep_runtime/bin/$hep_kind"; do
+    if hep_interpreter_compatible "$hep_kind" "$hep_candidate"; then printf '%s\n' "$hep_candidate"; exit 0; fi
+  done
+  # 遍历每个 PATH 目录，不能被排在首位的旧版本或本平台转发脚本遮蔽。
+  hep_search_path=${PATH:-}
+  while :; do
+    hep_directory=${hep_search_path%%:*}
+    [ -n "$hep_directory" ] || hep_directory=.
+    case "$hep_kind" in node) hep_names=node ;; python3) hep_names='python3 python3.14 python3.13 python3.12 python3.11 python3.10' ;; esac
+    for hep_name in $hep_names; do
+      hep_candidate=$hep_directory/$hep_name
+      if hep_interpreter_compatible "$hep_kind" "$hep_candidate"; then
+        case "$hep_candidate" in /*) printf '%s\n' "$hep_candidate" ;; *) printf '%s/%s\n' "$PWD" "$hep_candidate" ;; esac
+        exit 0
+      fi
+    done
+    case "$hep_search_path" in *:*) hep_search_path=${hep_search_path#*:} ;; *) break ;; esac
+  done
+  exit 1
+)

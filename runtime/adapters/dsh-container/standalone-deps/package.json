@@ -5,12 +5,22 @@
   "dependencies": {
     "@deepseek-ai/dsh-typert-protocol": "0.1.7-rc.2",
     "@deepseek-ai/schemastery": "3.18.4",
+    "@langchain/langgraph": "1.5.0",
+    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/node": "2.0.0",
+    "@modelcontextprotocol/server": "2.0.0",
+    "bufferutil": "4.2.0",
+    "esbuild": "0.25.12",
+    "jose": "6.2.12",
+    "js-yaml": "4.3.2",
     "msedge-tts": "2.0.8",
     "pinyin-pro": "3.29.4",
     "sherpa-onnx": "1.13.8",
     "sherpa-onnx-node": "1.13.8",
+    "supports-color": "11.0.0",
     "typescript": "5.9.3",
+    "utf-8-validate": "6.0.6",
     "ws": "8.22.0",
-    "zod": "4.6.5"
+    "zod": "4.6.6"
   }
 }

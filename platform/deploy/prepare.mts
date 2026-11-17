@@ -13,6 +13,8 @@ import { ensureBuildHost } from './build-host.mts'
 import { downloadFile } from './download.mts'
 import { cachedBaseImage } from './base-image-resources.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
+import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
+import { assertStandardRuntimeImage } from './standard-runtime.mts'
 
 function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
   if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })
@@ -21,21 +23,28 @@ function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
 export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}, dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined) {
-  let expected: { tag: string; fingerprint: string } | undefined
-  try { expected = expectedImage(programRoot, arch) } catch (error) { preparationWarning(`镜像来源信息无法读取：${error instanceof Error ? error.message : error}`, hooks) }
+  if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对全部业务智能体依赖')
+  assertStandardRuntimeDependencies(programRoot, dataRoot)
+  const expected = expectedImage(programRoot, arch)
   if (existsSync(archive)) {
     try {
       const archived = inspectImageArchive(archive, expected?.tag)
-      for (const problem of verifyImageInfo(archived, { arch, fingerprint: expected?.fingerprint })) preparationWarning(problem, hooks)
-      return archived
-    } catch (error) { preparationWarning(`现有镜像归档无法读取：${error instanceof Error ? error.message : error}`, hooks) }
+      const problems = verifyImageInfo(archived, { arch, fingerprint: expected?.fingerprint })
+      if (!problems.length) {
+        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive })
+        return archived
+      }
+      for (const problem of problems) preparationWarning(problem, hooks)
+    } catch (error) { throw new Error(`现有标准镜像未通过严格校验，请重新准备：${error instanceof Error ? error.message : error}`) }
   }
   const selected = dataRoot ? selectedRuntimeImage(dataRoot) : null
   let image = selected ? findAvailableImage({ ...selected, arch }) : undefined
+  if (image && verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint }).length) image = undefined
   if (selected && !image) preparationWarning(`所选镜像 ${selected.id || selected.tag} 当前不可用，继续使用已有资源`, hooks)
   if (!image) {
     await ensureBuildHost(programRoot, hooks)
-    image = expected ? findAvailableImage({ ...expected, arch }) : undefined
+    image = findAvailableImage({ ...expected, arch })
+    if (image && verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) image = undefined
   }
   if (!image) {
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
@@ -44,7 +53,9 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
       ...(baseImage ? ['--base-image-archive', baseImage] : [])], { signal: hooks.signal, cwd: programRoot, capture: false })
     image = inspectImage(expectedImage(programRoot, arch).tag)
   }
-  for (const problem of verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint })) preparationWarning(problem, hooks)
+  const problems = verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint })
+  if (problems.length) throw new Error(problems.join("；"))
+  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: image.id })
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
   const partial = `${archive}.${randomUUID()}.partial`
@@ -282,7 +293,10 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
   await prepareDockerResources(input.arch, join(programRoot, '.local/docker-resources', input.arch), hooks)
   if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
-    if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) return
+    if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
+      assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive })
+      return
+    }
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)

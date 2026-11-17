@@ -354,45 +354,64 @@ def merged_profile_manifest(source, template):
 
 
 
-def normalized_retry_patch(source):
-    """使用 CodexConnect 原生策略；保留用户的退避设置及其他插件配置。"""
+def without_codex_patch(source):
+    """移除已卸载插件的专属配置，原样保留其他插件及 YAML 标签。"""
     import yaml
     document = yaml.compose(source, Loader=yaml.SafeLoader)
-    replacements = []
-    for row in document.value if isinstance(document, yaml.SequenceNode) else []:
-        if not isinstance(row, yaml.MappingNode):
-            continue
-        fields = {k.value: v for k, v in row.value}
-        if fields.get("id") is None or fields["id"].value != "llm-openai-codex":
-            continue
-        config = fields.get("config")
-        if not isinstance(config, yaml.MappingNode):
-            raise PlatformError("CodexConnect 配置必须是映射；未更改重试策略。")
-        policy = next((v for k, v in config.value if k.value == "retryPolicy"), None)
-        value = yaml.safe_load(yaml.serialize(policy)) if policy else {}
+    if not isinstance(document, yaml.SequenceNode):
+        return source
+    for row in reversed(document.value):
+        if isinstance(row, yaml.MappingNode) and any(k.value == "id" and v.value == "llm-openai-codex" for k, v in row.value):
+            source = source[:source.rfind("\n", 0, row.start_mark.index) + 1] + source[row.end_mark.index:]
+    return source if source.strip() else "[]\n"
+
+
+def uninstall_codex_connect(home):
+    """升级旧 HOME 时清理插件登记、安装文件和插件私有状态。"""
+    profile = home / "profiles" / PROFILE_NAME
+    manifest = profile / "package.json"
+    if manifest.is_file():
+        try:
+            value = json.loads(manifest.read_text())
+        except ValueError:
+            raise PlatformError("原生 Profile 清单 JSON 格式无效；保留原配置，请先修复。") from None
         if not isinstance(value, dict):
-            raise PlatformError("CodexConnect retryPolicy 必须是映射。")
-        original = dict(value)
-        value.update(mode="normal", maxRetries=10, retryableCodes=["EMPTY_RESPONSE", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"])
-        if value == original:
-            continue
-        if policy and policy.flow_style:
-            replacements.append((policy.start_mark.index, policy.end_mark.index, json.dumps(value)))
-            continue
-        if not policy and config.flow_style:
-            at = config.end_mark.index - 1
-            replacements.append((at, at, (", " if config.value else "") + "retryPolicy: " + json.dumps(value)))
-            continue
-        text = yaml.safe_dump(value, allow_unicode=True, sort_keys=False).rstrip()
-        if policy:
-            indent = policy.start_mark.column if isinstance(policy, yaml.ScalarNode) else config.start_mark.column + 2
-            replacements.append((policy.start_mark.index, policy.end_mark.index, text.replace("\n", "\n" + " " * indent) + "\n" + " " * policy.end_mark.column))
-        else:
-            indent = config.start_mark.column
-            replacements.append((config.end_mark.index, config.end_mark.index, " " * indent + "retryPolicy:\n" + "\n".join(" " * (indent + 2) + line for line in text.splitlines()) + "\n"))
-    for start, end, text in reversed(replacements):
-        source = source[:start] + text + source[end:]
-    return source
+            raise PlatformError("原生 Profile 清单必须是对象；保留原配置，请先修复。")
+        dependencies = value.get("dependencies")
+        native = value.get("dsh", {}).get("profile", {}) if isinstance(value.get("dsh"), dict) and isinstance(value["dsh"].get("profile"), dict) else {}
+        # 仅迁移确实登记该插件的有效清单，不重写或纠正其他用户配置。
+        if isinstance(dependencies, dict) and "dsh-codex-connect" in dependencies:
+            dependencies.pop("dsh-codex-connect")
+        elif not isinstance(native.get("bundles"), list) or "dsh-codex-connect" not in native["bundles"]:
+            value = None
+        if value is not None and isinstance(native.get("bundles"), list):
+            native["bundles"] = [name for name in native["bundles"] if name != "dsh-codex-connect"]
+        text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+        if value is not None and manifest.read_text() != text:
+            manifest.write_text(text)
+    patch = profile / "cordis.patch.yml"
+    if patch.is_file():
+        before = patch.read_text()
+        after = without_codex_patch(before)
+        if after != before:
+            patch.write_text(after)
+    lock = profile / "pnpm-lock.yaml"
+    if lock.is_file():
+        before = lock.read_text()
+        after = re.sub(r"^      dsh-codex-connect:\n(?:^        .*\n)*", "", before, flags=re.M)
+        after = re.sub(r"^  dsh-codex-connect@[^\n]*\n(?:(?:^    .*|^)\n)*", "", after, flags=re.M)
+        if after != before:
+            lock.write_text(after)
+    modules = profile / "node_modules"
+    for entry in [modules / "dsh-codex-connect", *modules.glob(".pnpm/dsh-codex-connect@*")]:
+        if entry.is_symlink() or entry.is_file():
+            entry.unlink()
+        elif entry.is_dir():
+            shutil.rmtree(entry)
+    for entry in (modules / ".bin").glob("*codex-connect*"):
+        entry.unlink()
+    for name in (".openai-codex-auth.json", ".openai-codex-trusted-origins.json"):
+        (home / name).unlink(missing_ok=True)
 
 
 def normalized_mcp_patch(profile, source=None):
@@ -863,18 +882,21 @@ def link_bundle(profile):
 def host_value(value):
     try:
         address = ipaddress.IPv4Address(value)
-        if address.is_unspecified or address.is_multicast or str(address) == "255.255.255.255":
+        if address.is_multicast or str(address) == "255.255.255.255":
             raise ValueError()
         return str(address)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("监听地址必须是具体 IPv4 地址，例如 192.168.1.10 或 127.0.0.1。") from exc
+        raise argparse.ArgumentTypeError("监听地址必须是 IPv4 地址，例如 0.0.0.0、192.168.1.10 或 127.0.0.1。") from exc
 
 
 def default_host():
     try:
         result = subprocess.run(["ip", "-j", "-4", "route", "get", "1.1.1.1"],
                                 capture_output=True, text=True, check=True, timeout=5)
-        return host_value(json.loads(result.stdout)[0]["prefsrc"])
+        address = host_value(json.loads(result.stdout)[0]["prefsrc"])
+        if address == "0.0.0.0":
+            raise ValueError()
+        return address
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError,
             TypeError, argparse.ArgumentTypeError) as exc:
         raise PlatformError("无法确定本机局域网 IPv4；请通过 --host 指定监听地址。") from exc
@@ -979,6 +1001,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
         build_artifacts(home, offline)
         return
     check_workspace()
+    uninstall_codex_connect(home)
     if (REPO / "platform/mcp/lfx/requirements.txt").is_file():
         build_command("LFX 运行环境准备", [node_executable(), str(REPO / "platform/deploy/cli.mts"),
                       "lfx-prepare", "--program-root", str(REPO)] + (["--offline"] if offline else []))
@@ -1060,39 +1083,14 @@ def bootstrap_state():
         raise PlatformError("无法检查数据工作区；请核对 Node.js 24.9 及以上版本、Git 与数据目录读取权限。") from None
 
 
-def trust_codex_browser_origin(executable, home, profile, public_url, host, port):
-    """把当前平台公开入口登记到 Codex Connect 的精确浏览器来源清单。
-
-    Codex Connect 将远程浏览器 OAuth 来源保存在 DSH HOME 旁路文件中，不能依赖
-    一次性的人工命令，否则平台换 IP 或重建 HOME 后设置页会再次出现未信任来源。
-    仅在 Profile 实际安装该插件时执行；其它平台 Profile 不增加任何外部调用。
-    """
-    from urllib.parse import urlsplit
-
-    package = profile / "node_modules/dsh-codex-connect/package.json"
-    if not package.is_file() or package.is_symlink():
-        return
-    raw = public_url or f"http://{host}:{port}{base_path()}"
-    parsed = urlsplit(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise PlatformError("平台公开入口不是有效的 HTTP(S) 地址，无法同步 Codex Connect 浏览器来源。")
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    command = [executable, "plugin", "--profile", PROFILE_NAME, "exec", "dsh-codex-connect",
-               "trust-origin", origin]
-    result = subprocess.run(command, cwd=manager_workspace_root(), env=native_home_environment(home),
-                            capture_output=True, text=True, timeout=30)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise PlatformError(f"无法登记 Codex Connect 浏览器来源 {origin}：{detail or '命令失败'}")
-
-
 def initialize_from_browser(host, port):
     check_port(host, port)
     with tempfile.TemporaryDirectory(prefix="harness-platform-initialize-") as temporary:
         result_file = Path(temporary) / "result.json"
         access_file = Path(temporary) / "access-url"
         token = secrets.token_urlsafe(32)
-        url = f"http://{host}:{port}/hep/?bootstrap={token}"
+        access_host = default_host() if host == "0.0.0.0" else host
+        url = f"http://{access_host}:{port}/hep/?bootstrap={token}"
         access_file.write_text(url + "\n", encoding="utf-8")
         access_file.chmod(0o600)
         print("平台数据工作区尚未就绪，已进入初始化引导。", flush=True)
@@ -1128,6 +1126,8 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
     # 启动直接使用现场 Profile 和编译产物，源码、配置及依赖记录的调整不作门禁。
     check_artifacts(applied=True)
     host = host or default_host()
+    if host == "0.0.0.0" and not public_url:
+        public_url = f"http://{default_host()}:{port}{base_path()}"
     if not dry_run:
         check_port(host, port)
     # Launcher 选项必须先于 Web app 选项，否则 DSH 会将其透传给 Web。
@@ -1146,12 +1146,12 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
             "plugin": str(PLUGIN / "lib" / "index.js"),
             "client": str(PLUGIN / "lib" / "client.js"),
             "webserver": str(WEB / "lib" / "platform-webserver.mjs"),
-            "base_url": f"http://{host}:{port}{base_path()}",
+            "base_url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}{base_path()}",
             "public_url": public_url or f"http://{host}:{port}{base_path()}",
             "host": host, "port": port, "command": command,
         }, ensure_ascii=False, indent=2))
         return
-    trust_codex_browser_origin(executable, home, profile, public_url, host, port)
+    uninstall_codex_connect(home)
     print(f"平台地址：{public_url or f'http://{host}:{port}{base_path()}'}（打开页面登录）", flush=True)
     print("平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。", flush=True)
     os.chdir(manager_workspace_root())

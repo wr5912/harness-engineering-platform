@@ -60,7 +60,7 @@ function portableDependencyPath(candidate: string, directory: string) {
   return path === '..' || path.startsWith('../') ? `candidate/${relative(candidate, directory).split(sep).join('/')}` : path
 }
 
-function pythonPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = []): DependencyPackage[] {
+export function pythonPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = []): DependencyPackage[] {
   const result: DependencyPackage[] = []
   let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
   try { preparedPackages = JSON.parse(readFileSync(join(input.resourcesDir!, 'resources.json'), 'utf8')).dependencies ?? [] } catch { /* 未准备的资源保持明确缺口。 */ }
@@ -135,7 +135,7 @@ function pythonPackages(candidate: string, input: AgentPackageInput, extraDirect
   return result
 }
 
-function dependencyPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = []): DependencyPackage[] {
+export function dependencyPackages(candidate: string, input: AgentPackageInput, extraDirectories: string[] = []): DependencyPackage[] {
   const result: DependencyPackage[] = []
   let preparedPackages: Array<{ path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }> = []
   if (input.resourcesDir) {
@@ -147,7 +147,7 @@ function dependencyPackages(candidate: string, input: AgentPackageInput, extraDi
     if (existsSync(manifest)) {
       const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
       // Web 客户端的 React 由原生 ModuleLoader 提供，不是容器内的 Node 依赖。
-      const dependencies = [...new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.peerDependencies ?? {}).filter(name => !pkg.peerDependenciesMeta?.[name]?.optional
+      const dependencies = [...new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...Object.keys(pkg.peerDependencies ?? {}).filter(name => !pkg.peerDependenciesMeta?.[name]?.optional
         && !(name === 'react' && pkg.dsh?.client?.platform === 'web')
         && !name.startsWith('@deepseek-ai/'))])]
       if (dependencies.length) {

@@ -32,7 +32,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
   write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps({"tag":${JSON.stringify(tag)},"fingerprint":${JSON.stringify(fingerprint)}}))\n`)
-  for (const name of ['standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
+  for (const name of ['mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
   write(join(program, 'runtime/adapters/dsh-container/runtime-compat/index.mjs'), 'export {}\n')
@@ -61,11 +61,18 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   writeChecksums(hostResources, hostFiles)
   const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
   write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
-  return { root, candidate, program, data, business, resources, out, id, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
+  write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
+  catalog({ program })
+  const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')
+  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(args)+'\\n');if(args[0]==='image'&&args[1]==='inspect')console.log(JSON.stringify([{Id:${JSON.stringify('sha256:' + imageId)},Architecture:${JSON.stringify(arch)},Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':${JSON.stringify(fingerprint)}}},RepoTags:[${JSON.stringify(tag)}]}]));else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));else process.exit(91);\n`, 0o755)
+  process.env.PATH = bin + ':' + beforePath
+  t.after(() => { process.env.PATH = beforePath })
+  return { root, candidate, program, data, business, resources, out, id, trace, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
 }
 
 export function catalog(f, dependencies = {}, python = '') {
   write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package.json'), JSON.stringify({ dependencies }))
+  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, ...Object.fromEntries(Object.entries(dependencies).map(([name, version]) => ['node_modules/' + name, { version, integrity: 'sha512-fixture' }])) } }))
   write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/requirements.txt'), python)
 }
 export function exportRecord(f, result) {

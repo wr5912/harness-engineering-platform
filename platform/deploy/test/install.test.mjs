@@ -38,6 +38,7 @@ function bundle(name) {
   write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
   write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.2.2-rc.2")\n')
   write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
+  write(join(path, 'harness-engineering-platform/platform/interpreters.sh'), readFileSync(new URL('../../interpreters.sh', import.meta.url), 'utf8'))
   write(join(path, 'harness-engineering-platform/platform/runtime-env.sh'), readFileSync(new URL('../../runtime-env.sh', import.meta.url), 'utf8'))
   write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
   for (const file of ['dsh-dev', 'source_contract.py', 'workspace_paths.py']) {
@@ -310,11 +311,11 @@ test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Gi
   const installed = installRuntime(path, prefix, data)
   assert.notEqual(installed.versions.git, 'unknown')
   assert.ok(installed.git.startsWith(prefix))
-  const selected = spawnSync('/bin/sh', ['-c', `. "$1/bin/hep-env.sh"; "$HEP_PYTHON" -c 'import os,sys; print(sys.executable); print(os.getenv("PYTHONHOME","unset"))'; printf '%s\\n' "$HEP_LFX_PYTHON"`, 'sh', prefix], {
+  const selected = spawnSync('/bin/sh', ['-c', `. "$1/bin/hep-env.sh"; python -c 'import os,sys; print(sys.executable); print(os.getenv("PYTHONHOME","unset"))'; printf '%s\\n' "$HEP_LFX_PYTHON"; command -v node`, 'sh', prefix], {
     encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: '/__stale_python__', HEP_LFX_PYTHON: '', PYTHONHOME: '/__stale_pythonhome__' },
   })
   assert.equal(selected.status, 0, selected.stderr)
-  assert.deepEqual(selected.stdout.trim().split('\n'), [process.env.HEP_PYTHON, 'unset', join(prefix, 'runtime/python/bin/python3')])
+  assert.deepEqual(selected.stdout.trim().split('\n'), [process.env.HEP_PYTHON, 'unset', join(prefix, 'runtime/python/bin/python3'), process.env.HEP_NODE])
   renameSync(path, path + '-moved')
   const result = spawnSync('/bin/sh', ['-c', '. "$1/bin/hep-env.sh"; "$HEP_NODE" -p "JSON.stringify([process.env.HARNESS_PROGRAM_ROOT, process.env.HARNESS_ASSET_ROOT])"; git --version; "$HEP_PYTHON" -c "import hep_install_probe; print(hep_install_probe.VALUE)"', 'sh', prefix], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: '', HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' }, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)

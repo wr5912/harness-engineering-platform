@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { assertStandardRuntimeDependencies } from '../agent/dependencies.mts'
+import { assertStandardRuntimeImage } from '../standard-runtime.mts'
+import { prepareRuntimeImage } from '../prepare.mts'
+import { fixture, write, catalog } from './agent-fixture.mjs'
+
+test('标准镜像检查覆盖未选择的业务智能体及可选依赖', t => {
+  const f = fixture(t), other = join(f.business, 'agents/beta')
+  write(join(other, 'harness.yaml'), 'agent: {id: beta}\n')
+  write(join(other, 'dsh/managed/package.json'), JSON.stringify({ optionalDependencies: { 'missing-runtime': '^1.0.0' } }))
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /beta.*missing-runtime/s)
+  catalog(f, { 'missing-runtime': '1.0.0' })
+  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data).agents, ['alpha', 'beta'])
+})
+
+test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', t => {
+  const f = fixture(t)
+  write(join(f.candidate, 'dsh/managed/entry.mjs'), "import '@modelcontextprotocol/server'\n")
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /alpha.*@modelcontextprotocol\/server/s)
+  catalog(f, { '@modelcontextprotocol/server': '2.0.0' })
+  write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: { '@modelcontextprotocol/server': '^3.0.0' } }))
+  write(join(f.program, 'platform/plugin/lib/mcp-manager.js'), "import '@modelcontextprotocol/server'\n")
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/mcp-manager.js.*server/s)
+})
+
+test('标准依赖版本或完整性摘要未锁定即失败', t => {
+  const f = fixture(t)
+  catalog(f, { zod: '4.6.6' })
+  const path = join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json')
+  const lock = JSON.parse(readFileSync(path, 'utf8'))
+  delete lock.packages['node_modules/zod'].integrity
+  write(path, JSON.stringify(lock))
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /完整性摘要.*zod/)
+})
+
+test('每次缓存复用均在断网容器实测，镜像启动失败禁止返回可用资源', async t => {
+  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar')
+  for (let n = 0; n < 2; n++) await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
+  const runs = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).filter(args => args[0] === 'run')
+  assert.equal(runs.length, 2)
+  for (const args of runs) {
+    assert.equal(args[args.indexOf('--network') + 1], 'none')
+    assert.equal(args[args.indexOf('--pull') + 1], 'never')
+  }
+  write(join(f.root, 'audit-bin/docker'), '#!/bin/sh\nexit 81\n', 0o755)
+  assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { archive }), /81|docker|Command/i)
+})

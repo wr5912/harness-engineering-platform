@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
+import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { inspectImageArchive, verifyImageInfo } from '../image.mts'
 import { safeRelative, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
@@ -63,12 +64,14 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const snapshot = inspectAgentSnapshot(normalized)
   const resources = inspectAgentResources(normalized)
   const missing = runtimeDependencies(normalized, snapshot).filter(item => !item.ready)
-  for (const message of [...resources.issues.map(item => item.message), ...missing.map(item => `${item.name}：${item.reason}`)]) console.error('提醒：' + message)
+  const problems = [...resources.issues.filter(item => !item.message.startsWith('image.tag 与标准 Runtime')).map(item => item.message), ...missing.map(item => `${item.name}：${item.reason}`)]
+  if (problems.length) throw new Error(problems.join('；'))
   const resourceManifest = resources.manifest ?? JSON.parse(readFileSync(join(resourcesDir, 'resources.json'), 'utf8'))
   const imagePath = join(resourcesDir, safeRelative(resourceManifest.image.archive))
   const image = inspectImageArchive(imagePath, resourceManifest.image.tag!)
   const imageProblems = verifyImageInfo(image, { id: resourceManifest.image.id, arch: input.arch, fingerprint: resourceManifest.image.fingerprint })
-  if (imageProblems.length) console.error(`提醒：${imageProblems.join('；')}`)
+  if (imageProblems.length) throw new Error(imageProblems.join('；'))
+  const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id })
   const actualImage = { ...resourceManifest.image, id: image.id,
     tag: image.repoTags?.find(tag => tag === resourceManifest.image.tag) ?? image.repoTags?.[0] ?? image.id,
     fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
@@ -83,6 +86,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const archive = join(out, `${name}.zip`), partial = archive + '.partial'
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
+    writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
     // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
     const configuredRuntimeEnvironment = deploymentRuntimeEnvironment(input.assetRoot)

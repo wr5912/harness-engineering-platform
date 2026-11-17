@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, verifyImageInfo } from '../image.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
+import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { runtimeDependencies } from './dependencies.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
@@ -49,13 +50,11 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
   }
   const snapshot = inspectAgentSnapshot(input)
   const missing = runtimeDependencies(input, snapshot).filter(item => !item.ready)
-  if (missing.length) console.error('提醒：' + missing.map(item => `${item.name}：${item.reason}`).join('；'))
+  if (missing.length) throw new Error(missing.map(item => `${item.name}：${item.reason}`).join('；'))
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.prepare-'))
   try {
-    let expected: ReturnType<typeof expectedImage> | undefined
-    try { expected = expectedImage(input.programRoot, input.arch) }
-    catch (error) { console.error(`提醒：来源镜像信息无法读取；继续采用现有资源：${error instanceof Error ? error.message : error}`) }
+    const expected = expectedImage(input.programRoot, input.arch)
     hooks.onProgress?.({ stage: 'resources', message: '正在准备包含通用适配器与依赖的标准 DSH 镜像' })
     const imageArchive = 'images/dsh-runtime.tar'
     mkdirSync(join(staging, 'images'), { recursive: true })
@@ -69,12 +68,13 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
       info = (previous?.image ? findAvailableImage(previous.image) : undefined) ?? (expected ? findAvailableImage(expected) : undefined)
         ?? inspectImage(expected?.tag ?? previous?.image.id ?? previous?.image.tag ?? '')
       const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
-      if (problems.length) console.error(`提醒：${problems.join('；')}`)
+      if (problems.length) throw new Error(problems.join('；'))
       await agentCommand('docker', ['save', '-o', join(staging, imageArchive), info.id], { signal: hooks.signal })
     }
     const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
     if (info.os !== 'linux') problems.push('标准镜像不是 Linux 镜像')
-    if (problems.length) console.error(`提醒：${problems.join('；')}`)
+    if (problems.length) throw new Error(problems.join('；'))
+    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id })
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
       image: { tag: info.repoTags?.find(tag => tag === expected?.tag) ?? info.repoTags?.[0] ?? info.id, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: (info.arch ?? input.arch) as AgentResourceManifest['arch'], archive: imageArchive },

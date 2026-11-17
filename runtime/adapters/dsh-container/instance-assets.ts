@@ -54,7 +54,6 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
       'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env',
       'verification-home-controls/module-deny',
-      'web-suppress-plugin-update/package.json', 'web-suppress-plugin-update/index.js', 'web-suppress-plugin-update/client.js',
       ...(manifest.lan_access ? ['verification-home-controls/lan-listen.patch.yml'] : []),
       ...(manifest.unsafe_no_auth ? ['verification-home-controls/web-unsafe-no-auth.patch.yml'] : []),
       ...(manifest.skip_testing_notice ? ['verification-home-controls/web-skip-testing-notice.patch.yml'] : []),

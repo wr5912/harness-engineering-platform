@@ -449,10 +449,6 @@ export function apply(ctx: ClientContext) {
     useEffect(() => { complete() }, [complete])
     return null
   })))
-  // 同一插槽 ID 的低优先级贡献替换更新弹窗，插件设置和其他浮层继续使用原生实现。
-  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-    name: 'shell.overlay', id: 'dsh-codex-connect-update', priority: -100,
-  }, () => null))
   const updates = createPlatformUpdates(ctx.connection)
   ctx.effect(() => updates.start())
   const catalog = createCatalog(ctx.connection.rpc, updates)

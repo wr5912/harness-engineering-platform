@@ -447,7 +447,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
         const resources = inspectAgentResources(input)
         for (const warning of resources.issues) console.error(`agent-pack warning: ${warning.message}`)
-        if (!resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) {
+        if (resources.issues.length || !resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) {
           const { prepareRuntimeImage } = await import('./prepare.mts')
           const suppliedArchive = text(options, 'image-archive')
           const archive = suppliedArchive ?? join(input.programRoot, '.local/runtime-images', input.arch, 'dsh-runtime.tar')
@@ -473,6 +473,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       await prepareBuildEnvironment(command, programRoot)
       const { releasePlan } = await import('./release-config.mts')
       if (command === 'release-prepare') {
+        const { assertStandardRuntimeDependencies } = await import('./agent/dependencies.mts')
+        assertStandardRuntimeDependencies(programRoot, dataRoot)
         const plan = releasePlan(programRoot, dataRoot, environment)
         const { prepareRuntimeImage, preparePlatformResources } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
@@ -486,7 +488,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
             const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...plan.agent }
             const resources = inspectAgentResources(input)
             for (const warning of resources.issues) console.error(`agent-prepare warning: ${warning.message}`)
-            if (!resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
+            if (resources.issues.length || !resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
             const { prepareDockerResources } = await import('./docker-resources.mts')
             const hostResources = join(programRoot, '.local/docker-resources', plan.arch)
             await prepareDockerResources(plan.arch, hostResources, hooks)
@@ -535,8 +537,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const bundleRoot = text(options, 'bundle-root')
       if (!bundleRoot) throw new Error('install 需要 --bundle-root（install.sh 会自动传入）')
       const host = text(options, 'host')
-      if (host && (isIP(host) !== 4 || host === '0.0.0.0' || host === '255.255.255.255' || Number(host.split('.')[0]) >= 224)) {
-        throw new Error('--host 必须是具体 IPv4 地址')
+      if (host && (isIP(host) !== 4 || host === '255.255.255.255' || Number(host.split('.')[0]) >= 224)) {
+        throw new Error('--host 必须是 IPv4 地址')
       }
       if (text(options, 'port') && !host) throw new Error('--port 需要同时指定 --host')
       if (text(options, 'gateway-port') && !host) throw new Error('--gateway-port 需要同时指定 --host')
