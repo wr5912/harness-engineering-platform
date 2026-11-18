@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import test from 'node:test'
@@ -14,7 +14,9 @@ test('隔离构建不覆盖平台、业务薄入口或原生 Web 的已装载制
   const directory = mkdtempSync(join(tmpdir(), 'hep-build-verification-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const before = snapshot()
-  execFileSync(process.execPath, ['build.mjs', '--out-dir', directory], { cwd: plugin, stdio: 'pipe' })
+  const linkedRoot = join(directory, 'linked-program')
+  symlinkSync(root, linkedRoot, 'dir')
+  execFileSync(process.execPath, [join(linkedRoot, 'platform/plugin/build.mjs'), '--out-dir', directory], { cwd: plugin, stdio: 'pipe' })
   assert.deepEqual(snapshot(), before)
   for (const file of ['index.js', 'client.js', 'agent-access-connector.js', 'dsh-web/index.mjs']) assert.ok(existsSync(join(directory, file)), file)
   for (const file of ['business/runtime.js', 'business/mcp-manager.js']) {

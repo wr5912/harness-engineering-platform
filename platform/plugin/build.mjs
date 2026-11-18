@@ -1,5 +1,6 @@
 import { build as esbuild } from 'esbuild'
 import { readFile, writeFile, readdir } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import { resolve, join, relative } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -202,4 +203,4 @@ await build({
 })
 
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main()
