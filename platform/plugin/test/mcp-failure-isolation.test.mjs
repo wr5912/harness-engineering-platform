@@ -61,7 +61,14 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
     manager.apply(inner, config)
   } })
   let uiReady = false
-  await ctx.plugin({ name: 'dependent-ui', inject: ['mcpSessionManager'], apply() { uiReady = true } })
+  await ctx.plugin({ name: 'dependent-ui', inject: ['mcpSessionManager'], apply(inner) {
+    uiReady = true
+    // 业务插件在创建和执行前查询可用绑定；不能只验证 MCP 自身的创建钩子。
+    inner.on('agent/created', () => {
+      inner.mcpSessionManager.resolveTool('healthy', 'echo')
+      inner.mcpSessionManager.currentGroup('inspection-compositions', 2)
+    })
+  } })
   assert.equal(uiReady, true)
   assert.ok(ctx.mcpSessionManager)
   const newSession = async id => {
@@ -71,6 +78,8 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
     return agent
   }
   const rejected = await newSession('invalid-member')
+  await assert.rejects(() => ctx.mcpSessionManager.listGroupTools('inspection-compositions', 2), /missing-source/)
+  await assert.rejects(() => ctx.mcpSessionManager.callGroupTool('inspection-compositions', 2, 'echo', {}, undefined, {}), /missing-source/)
   assert.equal(ctx.tools.get('mcp__healthy__echo', rejected), undefined)
   let response = await fetch(`${origin}/api/mcp-manager`)
   assert.equal(response.status, 400)
@@ -87,6 +96,7 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   servers.push({ id: 'offline', enabled: true, url: `http://127.0.0.1:${closedPort}/mcp`, tools: { mode: 'all', names: [] } })
   const repaired = await newSession('repaired')
   for (let i = 0; i < 500 && (!ctx.tools.get('mcp__healthy__echo', repaired) || !warnings.some(message => message.includes('offline'))); i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(ctx.mcpSessionManager.resolveTool('healthy', 'echo'), 'mcp__healthy__echo')
   assert.ok(ctx.tools.get('mcp__healthy__echo', repaired), `修复后无需重启进程即可恢复健康工具：${warnings.join('\n')}`)
   assert.equal(ctx.tools.get('mcp__offline__echo', repaired), undefined)
   assert.ok(warnings.some(message => /missing-source/.test(message)))

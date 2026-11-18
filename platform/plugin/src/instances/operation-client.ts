@@ -42,7 +42,7 @@ export async function instanceOperation<T extends OperationReceipt>(call: Call, 
       options.onProgress?.('后台正在执行，正在查询本次操作回执。')
     } catch (error) {
       current = undefined
-      if ((error as { code?: string }).code === 'not_found') return unknown('尚未查询到本次操作回执，请稍后查询；未重复提交。')
+      if ((error as { code?: string }).code === 'not_found') return unknown('当前服务端未找到本次操作回执；若环境已恢复或记录已清理，原结果可能无法找回。可稍后查询，不会重新执行。')
       if ((error as { code?: string }).code || ++failures >= 5) return unknown(`回执暂时不可读，请查询原操作；未重复提交。${(error as Error).message}`)
       options.onProgress?.('连接暂时中断，正在查询本次执行回执；请勿重复提交。')
       await new Promise(resolve => setTimeout(resolve, options.intervalMs ?? 1000))

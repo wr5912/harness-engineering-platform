@@ -117,11 +117,65 @@ test('创建期间刷新页面按工作区恢复原操作，只查询真实回�
     if (endpoint === 'instances/operation') { assert.equal(payload.operation_id, submitted.operation_id); return { ok: true, value: record } }
   } })
   await restored.settle()
+  assert.doesNotMatch(restored.text(), /确认创建业务实例|操作回执：成功/)
+  restored.button('查看历史操作回执').props.onClick({ currentTarget: {} }); restored.render()
   assert.match(restored.text(), /成功 1 项.*结果未知 0 项/)
   assert.equal(restored.calls.some(item => item.endpoint === 'instances/start-operation'), false)
   assert.deepEqual(JSON.parse(storage.get('harness-instance-operations:fixture-workspace')), [])
   waiting.resolve({ ok: true, value: record })
   await executing
+})
+
+test('旧回执不存在时只显示历史提示，关闭、刷新及重进页面均不自动弹窗或重派发', async () => {
+  const key = 'harness-instance-operations:fixture-workspace'
+  const saved = ['security-operations-expert-1', 'security-operations-expert-lp'].map((name, index) => ({
+    operation_id: `old-${index}`, name, operation: 'create', ok: false, status: 'unknown', port: 18501 + index,
+  }))
+  const storage = new Map([[key, JSON.stringify(saved)]])
+  const respond = endpoint => endpoint === 'instances/operation' ? { ok: false, error: { code: 'not_found', message: '操作记录不存在' } } : undefined
+  for (let index = 0; index < 2; index++) {
+    const ui = page({ storage, respond }); await ui.settle()
+    assert.match(ui.text(), /已找回 2 项历史操作记录/)
+    assert.doesNotMatch(ui.text(), /确认创建业务实例|操作回执：成功/)
+    ui.button('查看历史操作回执').props.onClick({ currentTarget: {} }); ui.render()
+    assert.match(ui.text(), /结果未知 2 项/)
+    assert.match(ui.text(), /当前服务端未找到本次操作回执/)
+    assert.doesNotMatch(ui.text(), /核对来源、影响对象和验证范围后再执行/)
+    await ui.button('查询操作回执').props.onClick(); await ui.settle()
+    ui.button('关闭').props.onClick(); ui.render()
+    ui.setActive(false); ui.setActive(true); await ui.settle()
+    assert.doesNotMatch(ui.text(), /操作回执：成功/)
+    assert.equal(ui.calls.some(item => item.endpoint === 'instances/start-operation'), false)
+    assert.equal(JSON.parse(storage.get(key)).length, 2)
+    ui.unmount()
+  }
+})
+
+test('历史回执窗口先打开时，后台查询返回的准确原因仍会更新到窗口', async () => {
+  const waiting = deferred(), storage = new Map([['harness-instance-operations:fixture-workspace', JSON.stringify([
+    { operation_id: 'old', name: 'old-instance', operation: 'create', status: 'unknown', ok: false },
+  ])]])
+  const ui = page({ storage, respond: endpoint => endpoint === 'instances/operation' ? waiting.promise : undefined })
+  await ui.settle()
+  ui.button('查看历史操作回执').props.onClick({ currentTarget: {} }); ui.render()
+  assert.doesNotMatch(ui.text(), /当前服务端未找到本次操作回执/)
+  waiting.resolve({ ok: false, error: { code: 'not_found', message: '操作记录不存在' } }); await ui.settle()
+  assert.match(ui.text(), /当前服务端未找到本次操作回执/)
+  assert.equal(ui.calls.some(item => item.endpoint === 'instances/start-operation'), false)
+})
+
+test('后台找回旧回执不会覆盖用户新打开的操作预览', async () => {
+  const waiting = deferred(), storage = new Map([['harness-instance-operations:fixture-workspace', JSON.stringify([
+    { operation_id: 'old', name: 'old-instance', operation: 'create', status: 'unknown', ok: false },
+  ])]])
+  const ui = page({ storage, respond: endpoint => endpoint === 'instances/operation' ? waiting.promise : undefined })
+  await ui.settle()
+  await ui.button('重启').props.onClick(); await ui.settle()
+  assert.ok(ui.button('确认重启 1 项'))
+  waiting.resolve({ ok: false, error: { code: 'not_found', message: '操作记录不存在' } }); await ui.settle()
+  assert.ok(ui.button('确认重启 1 项'))
+  assert.doesNotMatch(ui.text(), /old-instance · 创建/)
+  assert.equal(ui.calls.some(item => item.endpoint === 'instances/start-operation'), false)
 })
 
 test('运行中 Web 与 SDK 实例均可一次确认删除，只派发删除而不额外派发停止', async () => {

@@ -838,13 +838,17 @@ export function apply(ctx: any, config: any): void {
         return (server.platformFetch ?? fetch)(input, { ...init, headers })
       },
     currentGroup(id: string, version: GroupVersion = 1) {
-    const target = currentGroup(id)
-    return target ? { id, version, token: config.sharedToken.get(), targetDigest: groupTargetDigest(target, version) } : undefined
-  }, resolveTool(serverId: string, rawName: string) {
-    const server = snapshot(config).servers.find(item => item.id === serverId && item.enabled !== false)
-    if (!server || server.tools?.mode === 'selected' && !server.tools.names.includes(rawName)) return undefined
-    const name = publicToolName(serverName(server), rawName)
-    return (registeredTools.get(`${serverId}\0${name}`) ?? 0) > 0 ? name : undefined
+      try {
+        const target = currentGroup(id)
+        return target ? { id, version, token: config.sharedToken.get(), targetDigest: groupTargetDigest(target, version) } : undefined
+      } catch (error) { warn(`MCP 分组 ${id} 当前不可用`, error); return undefined }
+    }, resolveTool(serverId: string, rawName: string) {
+      try {
+        const server = snapshot(config).servers.find(item => item.id === serverId && item.enabled !== false)
+        if (!server || server.tools?.mode === 'selected' && !server.tools.names.includes(rawName)) return undefined
+        const name = publicToolName(serverName(server), rawName)
+        return (registeredTools.get(`${serverId}\0${name}`) ?? 0) > 0 ? name : undefined
+      } catch (error) { warn(`MCP 工具 ${serverId}/${rawName} 当前不可用`, error); return undefined }
   }, async listGroupTools(id: string, version: GroupVersion = 2, signal?: AbortSignal) {
     const target = currentGroup(id)
     if (!target) {

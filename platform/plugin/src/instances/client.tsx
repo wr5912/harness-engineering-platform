@@ -235,6 +235,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const [pending, setPending] = useState<{ operation: Operation, items: ActionRequest[], selectedCount: number, skipped: Receipt[], modelChange?: boolean } | null>(null)
   const [receipts, setReceipts] = useState<Receipt[]>([])
   const [receiptHistory, setReceiptHistory] = useState<Receipt[]>([])
+  const [restoredReceipts, setRestoredReceipts] = useState<Receipt[]>([])
   const [actionDialog, setActionDialog] = useState<Operation | null>(null)
   const [creating, setCreating] = useState(false)
   const [sdkOpen, setSdkOpen] = useState(false)
@@ -719,15 +720,13 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     recoveredWorkspace.current = workspaceId
     const saved = savedOperations().filter(item => item.operation_id && labels[item.operation])
     if (!saved.length) return
-    setReceipts(saved)
-    setActionDialog(saved[0].operation)
-    setActionPhase('readback')
+    setRestoredReceipts(saved)
     void Promise.all(saved.map(item => observeOperation(item))).then(async items => {
       if (operationLifetime.current?.signal.aborted) return
       const checked = checkRegistrations(items, await refresh())
-      setReceipts(checked)
+      setRestoredReceipts(checked)
+      setReceipts(current => current.map(item => checked.find(value => value.operation_id === item.operation_id) ?? item))
       setReceiptHistory(current => [...checked, ...current])
-      setActionPhase(null)
     })
   }, [workspaceId])
 
@@ -907,6 +906,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const observed = await refresh()
     const checked = checkRegistrations(recovered, observed)
     setReceipts(checked)
+    setRestoredReceipts(current => current.map(item => checked.find(value => value.operation_id === item.operation_id) ?? item))
     setReceiptHistory(current => current.map(item => {
       const index = prior.indexOf(item)
       return index < 0 ? item : checked[index]
@@ -1108,6 +1108,14 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <button type="button" role="tab" aria-selected={instanceView === 'external'} onClick={() => { setExternalVisited(true); setInstanceView('external'); onNavigate?.({ page: 'instances', tab: 'external' }) }}>接入实例</button>
       </div>
       <div hidden={instanceView !== 'managed'} role="tabpanel" aria-label="平台托管">
+      {restoredReceipts.length > 0 && <section className="instance-muted" aria-label="历史操作提示" role="status">
+        <p>已找回 {restoredReceipts.length} 项历史操作记录{restoredReceipts.some(item => item.status === 'unknown') ? '，其中有结果尚未确认的操作' : ''}。仅查询原回执，不会重新执行。</p>
+        <button type="button" className="instance-button" disabled={busy} onClick={event => {
+          actionOpener.current = event.currentTarget
+          setPreviews([]); setPending(null); setReceipts(restoredReceipts); setActionDialog(restoredReceipts[0].operation)
+        }}>查看历史操作回执</button>
+      </section>}
+
 
       <dialog ref={createDialog} id="instance-create" aria-labelledby="instance-create-title" className="instance-dialog instance-create-dialog" onCancel={event => { event.preventDefault(); setCreating(false) }}>
         {creating && !actionDialog && <>
@@ -1372,7 +1380,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       <dialog ref={dialog} aria-labelledby="instance-action-title" className="instance-dialog"
         onCancel={event => { if (actionDialogLocked) event.preventDefault(); else closeAction() }}>
         {actionDialog && <>
-        <header className="instance-dialog-heading instance-action-heading"><div><h2 id="instance-action-title">{actionDialog === 'create' ? '确认创建业务实例' : actionDialog === 'stop' ? '停止业务实例？' : `${actionDialog && labels[actionDialog]}业务实例`}</h2><p>{actionDialog === 'create' ? '核对来源、影响对象和验证范围后再执行。' : actionDialog === 'stop' ? '这是对业务实例的操作，不会取消独立的评测任务。' : '核对目标和实际影响，再确认执行。'}</p></div><button type="button" className="instance-dialog-close" aria-label="关闭操作预览" disabled={actionDialogLocked} onClick={closeAction}>×</button></header>
+        <header className="instance-dialog-heading instance-action-heading"><div><h2 id="instance-action-title">{receipts.length && !pending && !previews.length ? '操作回执' : actionDialog === 'create' ? '确认创建业务实例' : actionDialog === 'stop' ? '停止业务实例？' : `${actionDialog && labels[actionDialog]}业务实例`}</h2><p>{receipts.length && !pending && !previews.length ? '查看已提交操作的结果；此处不会再次创建或执行。' : actionDialog === 'create' ? '核对来源、影响对象和验证范围后再执行。' : actionDialog === 'stop' ? '这是对业务实例的操作，不会取消独立的评测任务。' : '核对目标和实际影响，再确认执行。'}</p></div><button type="button" className="instance-dialog-close" aria-label="关闭操作预览" disabled={actionDialogLocked} onClick={closeAction}>×</button></header>
         <div className="instance-dialog-content">
         {actionPhase === 'preview' ? <LoadingIndicator label="读取操作预览" block={!previews.length} /> : actionPhase && <p role="status">{actionPhase === 'execute' ? `正在执行：已收到 ${receipts.filter(item => item.status !== 'not_dispatched' && item.status !== 'running').length} / ${pending?.items.length ?? 0} 项回执` : '正在查询操作回执与实例登记；请勿重复提交操作。'}</p>}
         {error && <div role="alert" className="instance-error">{error}</div>}
@@ -1433,7 +1441,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <strong>操作回执：成功 {receipts.filter(item => item.status === 'success' || (!item.status && item.ok)).length} 项，失败 {receipts.filter(item => item.status === 'failed').length} 项，结果未知 {receipts.filter(item => item.status === 'unknown').length} 项，未派发 {receipts.filter(item => item.status === 'not_dispatched').length} 项</strong>
           {receipts.some(item => item.status === 'running') && <p role="status">正在执行 {receipts.filter(item => item.status === 'running').length} 项；连接中断后会继续查询同一回执。</p>}
           {receiptItems(receipts)}
-          {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy} onClick={() => void retryRegistrationReadback()}>重新读取实例登记</button>}
+          {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy} onClick={() => void retryRegistrationReadback()}>{receipts.some(item => item.status === 'unknown') ? '查询操作回执' : '重新读取实例登记'}</button>}
         </section> : null}
         </div>
         <footer className="instance-dialog-actions">
