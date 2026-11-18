@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { run } from './fsutil.mts'
 import type { Manifest } from './manifest.mts'
@@ -6,6 +6,9 @@ import { bundlePaths } from './bundle-layout.mts'
 
 /** 从安装包已冻结的源码和依赖构建；目标机只装载这些制品。 */
 export function compileProgramArtifacts(programRoot: string, dataRoot?: string): NonNullable<Manifest['extensions']> {
+  // Node 与 esbuild 会解析目录链接；所有构建环境路径必须采用同一真实根。
+  programRoot = realpathSync(programRoot)
+  if (dataRoot) dataRoot = realpathSync(dataRoot)
   const plugin = join(programRoot, 'platform/plugin'), entry = join(plugin, 'build.mjs')
   if (!existsSync(entry)) throw new Error(`程序快照缺少构建入口：${entry}`)
   const staging = dirname(programRoot), dsh = join(staging, bundlePaths.offline, 'dsh/apps/cli/lib/bin.js')

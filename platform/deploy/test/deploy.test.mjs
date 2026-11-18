@@ -15,6 +15,36 @@ import { copyProgram, pack } from '../pack.mts'
 import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
 import { copyDataState } from '../state.mts'
+import { compileProgramArtifacts } from '../compiled-artifacts.mts'
+
+test('链接发布目录中的扩展编译使用一致的真实程序和数据根', () => {
+  const { root, close } = workspace()
+  try {
+    const staging = join(root, 'real'), linked = join(root, 'linked')
+    const program = join(staging, 'harness-engineering-platform')
+    const data = join(staging, 'manager-workspace/harness-engineering-platform-data')
+    const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
+    write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';
+import {dirname} from 'node:path';
+for(const file of ['lib/index.js','lib/client.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+ const path=new URL(file,import.meta.url);mkdirSync(dirname(path.pathname),{recursive:true});writeFileSync(path,'built');
+}`)
+    write(join(data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'example' }] }))
+    write(join(program, 'platform/extensions/entries.json'), '{}')
+    write(join(data, 'input.ts'), 'export default true')
+    const digestModule = new URL('../../plugin/src/mcp/source-digest.ts', import.meta.url).href
+    write(join(program, 'platform/extensions/example/build.mjs'), `import {mkdirSync,realpathSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {sourceTreeDigest} from ${JSON.stringify(digestModule)};
+const data=process.env.HARNESS_ASSET_ROOT;
+sourceTreeDigest({data},[realpathSync(join(data,'input.ts'))]);
+const output=join(data,'.local/build-cache/example');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),'built');console.log(output);`)
+    symlinkSync(staging, linked, 'dir')
+    const extensions = compileProgramArtifacts(join(linked, 'harness-engineering-platform'), join(linked, 'manager-workspace/harness-engineering-platform-data'))
+    assert.deepEqual(extensions, [{ id: 'example', output: '.local/build-cache/example' }])
+    assert.equal(readFileSync(join(data, extensions[0].output, 'plugin.js'), 'utf8'), 'built')
+  } finally { close() }
+})
 
 function workspace() {
   const root = mkdtempSync(join(tmpdir(), 'hep-deploy-test-'))
