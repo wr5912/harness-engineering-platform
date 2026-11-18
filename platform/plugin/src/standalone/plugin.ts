@@ -1,4 +1,4 @@
-import * as manager from 'harness-mcp-manager-server'
+import * as manager from 'harness-mcp-manager-core'
 import { readStandaloneConfig } from './config.ts'
 import { mountMcpServers } from '../mcp/connections.ts'
 

@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
       ...(server.publishedTools ?? []).map(tool => ({ ...tool, originLabel: '已发布编排' })),
       ...(server.builtinTools ?? []).map(tool => ({ ...tool, originLabel: '平台内置 · 运行查询' })),
     ].map(tool => ({ ...tool, name: tool.toolName || tool.name }))
-    const emptyServer = () => ({ id: '', description: '', specUrl: '', authType: 'credential',
+    const emptyServer = () => ({ id: '', description: '', specUrl: '', insecureSkipVerify: true, authType: 'credential',
       apiKey: '', authHeader: 'Authorization', loginUrl: '', loginUsername: '', loginPassword: '', loginTokenPath: 'data.token',
       enabled: true, tools: { mode: 'all', names: [] } })
     const commonHeaders = ['Authorization', 'X-API-Key', 'Api-Key', 'X-Auth-Token']
@@ -78,6 +78,8 @@ window.__ModuleLoader__.load({
       .mcp-manager label.mcp-field{display:grid;align-content:start;gap:8px;min-width:0;color:var(--mcp-ink);font-weight:500}
       .mcp-manager .mcp-field input,.mcp-manager .mcp-field select{width:100%;min-width:0;min-height:40px;padding:8px 12px;border:1px solid var(--mcp-line);border-radius:var(--hep-control-radius,8px);background:var(--mcp-surface);color:var(--mcp-ink);font-weight:400;transition:border-color var(--hep-motion-fast,140ms),box-shadow var(--hep-motion-fast,140ms)}
       .mcp-manager .mcp-field input:focus,.mcp-manager .mcp-field select:focus{border-color:var(--mcp-blue);box-shadow:0 0 0 3px var(--mcp-active)}
+      .mcp-manager .mcp-tls-option>span{display:flex;align-items:center;gap:10px}
+      .mcp-manager .mcp-tls-option input[type=checkbox]{width:20px;height:20px;min-height:20px;flex:none;padding:0;accent-color:var(--mcp-blue)}
       .mcp-manager .mcp-field small{font-size:12px;color:var(--mcp-muted);font-weight:400}
       .mcp-manager .mcp-check-info{display:grid;gap:3px;min-width:0}.mcp-manager .mcp-check-info small{overflow-wrap:anywhere}
       .mcp-manager .mcp-wide{grid-column:1/-1}.mcp-manager .mcp-switch,.mcp-manager .mcp-check{display:flex;align-items:center;gap:10px;cursor:pointer}
@@ -288,7 +290,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
               if (!current()) return
               setChecks(previous => ({ ...previous, [server.id]: { at: new Date().toLocaleString(), revision: state.revision, failed: true,
-                reason: timedOut ? '连接测试超过 20 秒，请检查服务后重试。' : `${error instanceof Error ? error.message : String(error)}。请检查服务地址、网络与凭据后重试。` } }))
+                reason: timedOut ? '连接测试超过 20 秒，请检查服务后重试。' : `${error instanceof Error ? error.message : String(error)}` } }))
             } finally {
               clearTimeout(timeout)
               run.signal.removeEventListener('abort', abort)
@@ -713,6 +715,9 @@ window.__ModuleLoader__.load({
                   </div></section>
                   {'specUrl' in editingServer ? <section className="mcp-section"><h3>OpenAPI 接口</h3><p className="mcp-muted">保存后，接口规范中的操作会自动生成 MCP 工具或资源；服务器内全部开放。规范先匿名读取，遇 401/403 再用已配置的授权重试；业务接口始终按授权方式调用。</p><div className="mcp-fields">
                     <label className="mcp-field mcp-wide">OpenAPI 接口规范地址{input(editingServer.specUrl, value => editServer(currentServerIndex, 'specUrl', value), { placeholder: 'https://服务地址/openapi.json' })}</label>
+                    <label className="mcp-field mcp-tls-option"><span><input type="checkbox" checked={editingServer.insecureSkipVerify !== false}
+                      onChange={event => editServer(currentServerIndex, 'insecureSkipVerify', event.target.checked)} /> 忽略 HTTPS 证书校验（等同 curl -k）</span>
+                      <small>默认忽略证书校验；取消勾选后严格校验。私有 CA 可在启动平台前通过 NODE_EXTRA_CA_CERTS 指定。</small></label>
                     <label className="mcp-field">授权方式<select value={editingServer.authType || (editingServer.apiKey ? 'legacy' : 'credential')} onChange={event => editServer(currentServerIndex, 'authType', event.target.value)}>
                       {!editingServer.authType && editingServer.apiKey && <option value="legacy">按规范匹配（旧配置）</option>}
                       <option value="credential">凭据授权</option><option value="login">用户名密码登陆授权</option>
@@ -722,7 +727,7 @@ window.__ModuleLoader__.load({
                       <label className="mcp-field">用户名{input(editingServer.loginUsername, value => editServer(currentServerIndex, 'loginUsername', value), { autoComplete: 'username' })}</label>
                       <label className="mcp-field">密码{input(editingServer.loginPassword, value => editServer(currentServerIndex, 'loginPassword', value), { type: 'password', autoComplete: 'new-password' })}</label>
                       <label className="mcp-field">登录响应中的凭据字段{input(editingServer.loginTokenPath, value => editServer(currentServerIndex, 'loginTokenPath', value), { placeholder: 'token 或 data.access_token' })}</label>
-                      <p className="mcp-muted mcp-wide">以 JSON 的 username、password 字段登录；凭据按 OpenAPI 安全声明发送，401 时重新登录一次。</p>
+                      <p className="mcp-muted mcp-wide">以 JSON 的 username、password 字段登录；凭据按 OpenAPI 安全声明发送。规范发现遇 401 可重新登录一次；已派发的业务调用不自动重放。</p>
                     </> : <>
                       <label className="mcp-field">凭据 Header 字段<select value={commonHeaders.includes(editingServer.authHeader ?? 'Authorization') ? (editingServer.authHeader ?? 'Authorization') : 'custom'} onChange={event => editServer(currentServerIndex, 'authHeader', event.target.value === 'custom' ? '' : event.target.value)}>
                         {commonHeaders.map(name => <option key={name} value={name}>{name}</option>)}<option value="custom">自定义字段</option>
@@ -1001,7 +1006,7 @@ window.__ModuleLoader__.load({
           if (!current()) return
           setChecks(previous => ({ ...previous, [serverId]: { at: new Date().toLocaleString(), revision: state.revision, failed: true } }))
           const reason = error instanceof Error ? error.message : String(error)
-          setStatus(`${serverId} 连接测试失败：${reason || '服务端未返回失败原因'}。请检查服务地址、网络与凭据后重试。`)
+          setStatus(`${serverId} 连接测试失败：${reason || '服务端未返回失败原因'}`)
         }
         finally { if (current()) setBusy(false) }
       }

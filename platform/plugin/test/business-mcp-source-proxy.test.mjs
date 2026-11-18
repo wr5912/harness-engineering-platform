@@ -22,6 +22,7 @@ async function sourceManager(t) {
   const output = join(directory, 'manager.mjs')
   await build({ stdin: { contents: [
     "export * from './src/mcp/manager.ts'",
+    "export { apply as applyPlatform } from './src/mcp/platform-manager.ts'",
     "export { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity, withBusinessContext } from './src/business-control/core.ts'",
     "export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
     "export { BusinessConnection } from './src/business-control/runtime.ts'",
@@ -137,7 +138,7 @@ async function fixture(t) {
       principal: { kind: request.headers['x-test-role'] === 'visitor' ? 'user' : 'owner' },
     } }) }, effect: create => create(), on() {}, provide(name, value) { this[name] = value } })
   const platform = context()
-  manager.apply(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
+  manager.applyPlatform(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
   const connection = Object.assign(Object.create(manager.BusinessConnection.prototype), { businessConfig: { assetRoot: root, binding }, control })
   const runtime = { binding, sourceUrl: id => manager.platformSourceUrl(root, id),
     sourceFetch: (id, sessionId) => { sourceFetches.push({ id, sessionId }); return connection.sourceFetch(id, sessionId) },

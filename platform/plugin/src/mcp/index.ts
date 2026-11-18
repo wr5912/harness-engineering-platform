@@ -225,7 +225,7 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         registry.openapi.clear()
         registry.mcp.clear()
         for (const server of options.servers().filter(item => item.enabled !== false)) {
-          if (server.specUrl) registry.openapi.set(server.id, { id: server.id, name: server.serverName || server.id, specUrl: server.specUrl })
+          if (server.specUrl) registry.openapi.set(server.id, { id: server.id, name: server.serverName || server.id, specUrl: server.specUrl, insecureSkipVerify: server.insecureSkipVerify !== false })
           else registry.mcp.set(server.id, { id: server.id, endpointUrl: server.url })
         }
         if (['registerOpenApi', 'registerMcp', 'deleteConnection', 'refreshSpec', 'callTool'].includes(endpoint)) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -10,6 +10,7 @@ import { callOpenApiOperation, loadOpenApi as loadPlatform } from '../src/mcp/op
 
 const directory = await mkdtemp(join(tmpdir(), 'openapi-annotations-'))
 after(() => rm(directory, { recursive: true, force: true }))
+await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(directory, 'node_modules'), 'dir')
 const output = join(directory, 'openapi.mjs')
 await build({ entryPoints: [fileURLToPath(new URL('../../../plugins/mcp-manager/openapi.ts', import.meta.url))],
   outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external' })

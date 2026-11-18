@@ -1,7 +1,7 @@
 import { getBusinessControl, currentBusinessContext, withBusinessContext } from '../business-control/core.ts'
 import type { BusinessOperation } from '../business-control/contracts.ts'
 import { registerBusinessReport } from '../business-control/reports.ts'
-import { limitedText } from './openapi.ts'
+import { limitedText } from '../../../../plugins/mcp-manager/limits.ts'
 
 export type ManagedDispatch = {
   <T>(operation: BusinessOperation, dispatch: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T>

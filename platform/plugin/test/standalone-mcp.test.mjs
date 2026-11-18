@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { managerSources } from '../build.mjs'
+import { managerSources, assertBusinessMcpBoundary } from '../build.mjs'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
@@ -20,8 +20,19 @@ const directory = await mkdtemp(join(tmpdir(), 'standalone-mcp-'))
 after(() => rm(directory, { recursive: true, force: true }))
 await symlink(new URL('../node_modules', import.meta.url).pathname, join(directory, 'node_modules'), 'dir')
 const outfile = join(directory, 'plugin.mjs')
-await build({ entryPoints: [new URL('../src/standalone/plugin.ts', import.meta.url).pathname], outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
+assertBusinessMcpBoundary(await build({ entryPoints: [new URL('../src/standalone/plugin.ts', import.meta.url).pathname], outfile, bundle: true, metafile: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] }))
 const standalone = await import(pathToFileURL(outfile).href)
+test('业务构建边界拒绝真实平台 OpenAPI 入口，不能靠外置依赖绕过', async () => {
+  const platform = await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' },
+    outfile: join(directory, 'server.mjs'), write: false, bundle: true, metafile: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
+  assert.throws(() => assertBusinessMcpBoundary(platform), /业务 MCP 制品错误引入平台 OpenAPI\/编排依赖/)
+  for (const packages of ['external', 'bundle']) {
+    const library = await build({ stdin: { contents: "export { Agent } from 'undici'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' },
+      outfile: join(directory, 'library.mjs'), write: false, bundle: true, metafile: true, platform: 'node', format: 'esm', packages })
+    assert.throws(() => assertBusinessMcpBoundary(library), /业务 MCP 制品错误引入平台 OpenAPI\/编排依赖/)
+  }
+  assert.throws(() => standalone.validateConfiguration({ servers: [{ id: 'old', specUrl: 'https://upstream.test/swagger.json' }], groups: [] }), /业务 Runtime 仅接受 MCP 服务链接/)
+})
 async function serve(t, handler, host = '127.0.0.1') {
   const server = createServer((request, response) => { Promise.resolve(handler(request, response)).catch(() => response.destroy()) })
   await new Promise(resolve => server.listen(0, host, resolve))

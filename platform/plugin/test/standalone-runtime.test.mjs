@@ -310,10 +310,12 @@ test('已有内嵌组合配置迁移为原生客户端，重配不再保存组�
   f.seed.compositions = { schema_version: '1.0', compositions: [{ id: 'policy', published: { toolName: 'policy_change', title: '策略变更', description: '', connectionId: 'soc' } }] }
   writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
   initializeStandalone(f)
-  await configureMcpConnection({ id: 'soc', url: 'http://new.test/openapi.json', token: 'new-key' }, f)
+  await configureMcpConnection({ id: 'soc', url: 'http://platform.test/hep/mcp/servers/soc/v2', token: 'mcp-key' }, f)
   const current = readStandaloneConfig(f.home)
-  assert.equal(current.mcp.servers[0].specUrl, 'http://new.test/openapi.json')
-  assert.equal(current.mcp.servers[0].apiKey, 'new-key')
+  assert.equal(current.mcp.servers[0].url, 'http://platform.test/hep/mcp/servers/soc/v2')
+  assert.equal(current.mcp.servers[0].specUrl, undefined)
+  assert.equal(current.mcp.servers[0].apiKey, undefined)
+  assert.deepEqual(current.mcp.servers[0].headers, [{ name: 'Authorization', value: 'Bearer mcp-key' }])
   assert.deepEqual(current.mcp.groups, [])
   assert.equal(current.compositions, undefined)
   assert.equal(current.mcp.servers.some(server => server.id === 'platform-compositions'), false)
@@ -321,7 +323,7 @@ test('已有内嵌组合配置迁移为原生客户端，重配不再保存组�
   assert.deepEqual(readStandaloneConfig(f.home), current)
 })
 
-test('MCP 参数更新同一当前配置，按 ID 保留其他连接与原生模型，支持 OpenAPI 和 Bearer', async t => {
+test('旧 OpenAPI 连接显式迁移到平台 MCP，清除上游凭据并保留其他连接与原生模型', async t => {
   const f = fixture(t)
   f.seed.mcp.servers = [
     { id: 'soc', enabled: true, specUrl: 'http://old.test/openapi.json', apiKey: 'old-key', authType: 'credential', authHeader: 'X-API-Key' },
@@ -330,11 +332,14 @@ test('MCP 参数更新同一当前配置，按 ID 保留其他连接与原生模
   writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
   initializeStandalone(f)
   const model = readFileSync(join(f.home, 'profiles/standalone/cordis.patch.yml'), 'utf8')
-  await configureMcpConnection({ id: 'soc', url: 'http://new.test/openapi.json', token: 'new-key' }, f)
+  const beforeMigration = readFileSync(join(f.home, 'standalone/config.json'), 'utf8')
+  await assert.rejects(configureMcpConnection({ id: 'soc', token: 'new-key' }, f), /发布后的 MCP URL.*仅更新 Token 无法迁移/)
+  assert.equal(readFileSync(join(f.home, 'standalone/config.json'), 'utf8'), beforeMigration)
+  await configureMcpConnection({ id: 'soc', url: 'http://platform.test/hep/mcp/servers/soc/v2', token: 'mcp-key' }, f)
   let current = readStandaloneConfig(f.home)
-  assert.equal(current.mcp.servers[0].specUrl, 'http://new.test/openapi.json')
-  assert.equal(current.mcp.servers[0].apiKey, 'new-key')
-  assert.equal(current.mcp.servers[0].authHeader, 'X-API-Key')
+  assert.equal(current.mcp.servers[0].url, 'http://platform.test/hep/mcp/servers/soc/v2')
+  for (const field of ['specUrl', 'apiKey', 'authHeader', 'authType']) assert.equal(current.mcp.servers[0][field], undefined)
+  assert.deepEqual(current.mcp.servers[0].headers, [{ name: 'Authorization', value: 'Bearer mcp-key' }])
   assert.deepEqual(current.mcp.servers[1], f.seed.mcp.servers[1])
   await configureMcpConnection({ id: 'direct', url: 'http://new.test/mcp' }, f)
   assert.equal(readStandaloneConfig(f.home).mcp.servers[1].headers[0].value, 'Bearer old-key')

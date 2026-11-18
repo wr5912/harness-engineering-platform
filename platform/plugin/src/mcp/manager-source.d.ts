@@ -14,3 +14,7 @@ declare module 'harness-mcp-manager-openapi' {
   export function loadOpenApi(server: any): Promise<any>
   export function execute(source: any, operation: any, args: any): Promise<{ response: Response; text: string; uri: string }>
 }
+
+declare module 'harness-mcp-manager-core' {
+  export { name, inject, Config, apply, validateConfiguration, assertConnectionReady } from 'harness-mcp-manager-server'
+}

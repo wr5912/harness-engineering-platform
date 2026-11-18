@@ -192,19 +192,21 @@ export async function configureStandalone(file: string | Record<string, unknown>
   return { configured: true, restartRequired: next.profile !== 'sdk' }
 }
 function updateMcpConnection(server: any, { url, token }: { url?: string; token?: string }) {
+  if (server.specUrl && url === undefined) throw new Error(`${server.id}: 旧 OpenAPI 连接需先在平台 MCP 管理中接入，并提供发布后的 MCP URL；仅更新 Token 无法迁移`)
   if (url !== undefined) {
     let address: URL
     try { address = new URL(url) } catch { throw new Error('MCP 地址必须是 HTTP(S) URL') }
     if (!['http:', 'https:'].includes(address.protocol)) throw new Error('MCP 地址必须是 HTTP(S) URL')
-    server[server.specUrl ? 'specUrl' : 'url'] = url
+    if (server.specUrl) {
+      // 上游凭据不能随旧配置迁入业务 MCP 客户端。
+      for (const field of ['specUrl', 'apiKey', 'authType', 'authHeader', 'credentialRef', 'login', 'loginUrl', 'loginUsername', 'loginPassword', 'loginTokenPath', 'insecureSkipVerify', 'headers', 'managementUrl', 'managementToken']) delete server[field]
+    }
+    server.url = url
   }
   if (token === undefined) return
   if (/[\r\n]/.test(token)) throw new Error('MCP Token 不能包含换行')
-  if (server.specUrl) { server.apiKey = token; server.authType = 'credential'; server.authHeader ||= 'Authorization' }
-  else {
-    server.headers = (server.headers || []).filter((header: any) => header.name.toLowerCase() !== 'authorization')
-    if (token) server.headers.push({ name: 'Authorization', value: token.startsWith('Bearer ') ? token : `Bearer ${token}` })
-  }
+  server.headers = (server.headers || []).filter((header: any) => header.name.toLowerCase() !== 'authorization')
+  if (token) server.headers.push({ name: 'Authorization', value: token.startsWith('Bearer ') ? token : `Bearer ${token}` })
 }
 export async function configureMcpConnection(input: { id: string; url?: string; token?: string }, options: { root?: string; home?: string } = {}) {
   if (!input.id || input.url === undefined && input.token === undefined) throw new Error('请指定 MCP 连接 ID 及地址或 Token')
@@ -251,7 +253,7 @@ export async function configureInteractive({ root = runtimeRoot(), home = proces
       const field = server.specUrl ? 'specUrl' : server.url ? 'url' : undefined
       if (!field) continue
       const label = server.description || server.serverName || server.id
-      const address = await ask(`MCP ${label} 地址（留空保留 ${server[field]}）：`)
+      const address = await ask(server.specUrl ? `MCP ${label} 是旧 OpenAPI 连接，请先在平台接入并填写发布后的 MCP URL：` : `MCP ${label} 地址（留空保留 ${server[field]}）：`)
       const key = await ask(`MCP ${label} 凭据（留空保留，输入不显示）：`, true)
       updateMcpConnection(server, { ...(address ? { url: address } : {}), ...(key ? { token: key } : {}) })
     }

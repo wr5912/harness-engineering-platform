@@ -1,2 +1,34 @@
-// 平台 MCP 配置由数据工作区保存，不向原生 Settings 暴露可写 Config。
-export { name, inject, apply } from './manager.ts'
+// 平台 MCP 管理独占 OpenAPI 接入、上游 HTTPS 调用和组合编排执行器。
+import type { Context } from '@deepseek-ai/cordis'
+import * as manager from 'harness-mcp-manager-server'
+import { loadOpenApi } from 'harness-mcp-manager-openapi'
+import { workspaceConfigPath } from '../workspace.ts'
+import { publishedCompositionService, readCompositions } from './compositions.ts'
+import { executableCatalog } from './extension.ts'
+import { inspectDraftBinding } from './draft-bindings.ts'
+import { createPublishedCompositionClient } from './index.ts'
+import { createManagedMcpHandler } from './native.ts'
+import { applyManager, type ManagerConfig } from './manager.ts'
+
+export const { name, inject, validateConfiguration } = manager
+// 数据工作区维护可写配置，不向原生 Settings 暴露 Config。
+export function apply(ctx: Context, config: ManagerConfig) {
+  applyManager(ctx, config, {
+    manager,
+    publishedService(assetRoot, extension) {
+      const catalog = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json')).catalog
+      const { compositions: drafts, error: draftBindingError } = inspectDraftBinding(assetRoot)
+      const available = executableCatalog(catalog, extension)
+      return { ...publishedCompositionService({ ...available, compositions: [...available.compositions.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }), draftBindingError }
+    },
+    compositionClient(assetRoot, servers, extension) {
+      const compositionHandler = createManagedMcpHandler(assetRoot, servers, { extension })
+      return { compositionHandler, platformClient: createPublishedCompositionClient(assetRoot, compositionHandler) }
+    },
+    async connectionOrigins(server) {
+      return server.specUrl
+        ? new Set([...(await loadOpenApi(server)).operations.values()].map(operation => operation.base.origin))
+        : new Set([new URL(server.url).origin])
+    },
+  })
+}

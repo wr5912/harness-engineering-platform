@@ -36,7 +36,7 @@ function isRecord(value: unknown): value is Record<string, any> {
 }
 
 const serverFields = new Set(['id', 'serverName', 'description', 'enabled', 'specUrl', 'authType', 'authHeader',
-  'loginUrl', 'loginTokenPath', 'url', 'headers', 'managementUrl', 'tools'])
+  'insecureSkipVerify', 'loginUrl', 'loginTokenPath', 'url', 'headers', 'managementUrl', 'tools'])
 const groupFields = new Set(['id', 'members'])
 const memberFields = new Set(['serverId', 'names', 'resourceUris', 'resourceTemplates'])
 const privateFields = new Set(['apiKey', 'loginUsername', 'loginPassword', 'headers'])
@@ -53,6 +53,7 @@ function checkDocument(document: any, secrets: any): asserts document is Documen
     || !isRecord(secrets.servers)) throw new Error('MCP 数据配置或本地凭据结构无效')
   for (const server of document.servers) {
     if (!isRecord(server) || !onlyFields(server, serverFields) || typeof server.id !== 'string'
+      || server.insecureSkipVerify !== undefined && typeof server.insecureSkipVerify !== 'boolean'
       || server.tools !== undefined && (!isRecord(server.tools) || !onlyFields(server.tools, new Set(['mode', 'names'])))
       || server.headers !== undefined && (!Array.isArray(server.headers)
         || server.headers.some((header: unknown) => !isRecord(header) || !onlyFields(header, new Set(['name']))

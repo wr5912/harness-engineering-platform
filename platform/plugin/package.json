@@ -126,6 +126,7 @@
     "react": "^18.2.0"
   },
   "dependencies": {
+    "@apidevtools/json-schema-ref-parser": "16.0.3",
     "@deepseek-ai/dsh-util-workspace-path": "0.2.2-rc.2",
     "@deepseek-ai/dsh-web-fetch-http": "0.2.2-rc.2",
     "@langchain/core": "1.1.48",
@@ -141,7 +142,10 @@
     "pdfjs-dist": "6.4.299",
     "react-dom": "18.3.1",
     "semver": "7.7.3",
+    "swagger-client": "3.39.0",
+    "swagger-converter": "2.1.0",
     "typescript": "^5.8.0",
+    "undici": "8.11.2",
     "unpdf": "2.0.0",
     "zod": "4.6.6"
   }

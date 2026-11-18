@@ -7,7 +7,8 @@ const MAX_DEPTH = 64
 export class DiscoveryBudget {
   private nodes = 0
   private bytes = 0
-  constructor(private readonly source: string) {}
+  private readonly source: string
+  constructor(source: string) { this.source = source }
 
   fail(kind: string, limit: number, location: string): never {
     throw new Error(`${this.source}：发现目录超出${kind}上限 ${limit}（${location}）；请缩小接口规范或分组后重新发现`)

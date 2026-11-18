@@ -1,11 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
-import * as manager from 'harness-mcp-manager-server'
-import { workspaceConfigPath } from '../workspace.ts'
-import { COMPOSITION_SERVICE_ID, publishedCompositionService, readCompositions } from './compositions.ts'
-import { createPublishedCompositionClient } from './index.ts'
-import { createManagedMcpHandler } from './native.ts'
-import { executableCatalog, type CompositionExtension } from './extension.ts'
+import * as manager from 'harness-mcp-manager-core'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { getBusinessControl, currentBusinessContext, withBusinessContext, withSignedRuntimeSession } from '../business-control/core.ts'
 import { BusinessTransportError, businessRpcDigest, readBusinessSecret, requireBusinessToken, resolveBusinessInstance, verifyBusinessAssertion, type BusinessGatewayConfig, type RuntimeAssertion } from '../business-control/gateway.ts'
@@ -13,10 +8,11 @@ import { platformEntryUrl, platformGroupServer, platformGroupUrl, platformSource
 import { managedDispatch, managementDispatch } from './control.ts'
 import { setBusinessReportHeaderResolver } from '../business-control/reports.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
-import { loadOpenApi } from 'harness-mcp-manager-openapi'
 import { McpConfigStore, type McpConfigurationView } from './store.ts'
+import { COMPOSITION_SERVICE_ID } from './compositions.ts'
+import type { CompositionExtension } from './extension.ts'
 import type { BusinessContext } from '../business-control/contracts.ts'
-import { inspectDraftBinding, withDraftInstance } from './draft-bindings.ts'
+import { withDraftInstance } from './draft-bindings.ts'
 import { bindPlatformGroupConnection, mountMcpServers } from './connections.ts'
 import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
 
@@ -35,7 +31,7 @@ export interface ManagerConfig {
   saveConfiguration?: (ops: any[], revision: string) => McpConfigurationView
 }
 
-const connectionFields = ['specUrl', 'url', 'managementUrl', 'authType', 'authHeader', 'loginUrl',
+const connectionFields = ['insecureSkipVerify', 'specUrl', 'url', 'managementUrl', 'authType', 'authHeader', 'loginUrl',
   'loginTokenPath', 'apiKey', 'loginUsername', 'loginPassword', 'headers'] as const
 
 /** 仅补充来源已声明、但没有本地客户端的组成员引用；不发布平台全部目录。 */
@@ -90,23 +86,35 @@ function businessServers(assetRoot: string, candidateServers: any[], platformSer
 declare module '@deepseek-ai/cordis' {
   interface Context { platformMcp: ManagerConfig }
 }
+/** 平台入口注入服务器能力；业务入口的依赖图不包含 OpenAPI 或编排执行器。 */
+export interface PlatformMcpServices {
+  manager: typeof manager
+  publishedService(assetRoot: string, extension: CompositionExtension): any
+  compositionClient(assetRoot: string, servers: () => any[], extension: CompositionExtension): {
+    compositionHandler: ConnectionRpcHandler; platformClient: any
+  }
+  connectionOrigins(server: any): Promise<Set<string>>
+}
+
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
+  applyManager(ctx, suppliedConfig)
+}
+
+export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platform?: PlatformMcpServices) {
   const assetRoot = process.env.HARNESS_ASSET_ROOT
   if (!assetRoot) throw new Error('未设置 HARNESS_ASSET_ROOT')
   const businessRuntime = (ctx as any).get('businessRuntime')
+  const mcpManager = platform?.manager ?? manager
   const compositionExtension: CompositionExtension = {}
-  const publishedService = () => {
-    const catalog = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json')).catalog
-    const { compositions: drafts, error: draftBindingError } = inspectDraftBinding(assetRoot)
-    const available = executableCatalog(catalog, compositionExtension)
-    return { ...publishedCompositionService({ ...available, compositions: [...available.compositions.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }), draftBindingError }
-  }
+  const publishedService = () => platform?.publishedService(assetRoot, compositionExtension)
   const store = new McpConfigStore(assetRoot, value => {
     if (value.servers.some(server => server.id === COMPOSITION_SERVICE_ID || server.platformComposition)) {
       throw new Error('platform-compositions 是已发布编排的保留服务 ID')
     }
     const service = publishedService()
-    manager.validateConfiguration({ ...value, servers: service ? [...value.servers, service] : value.servers })
+    // 业务侧读取平台登记只用于生成 MCP 出口，不能按客户端配置校验上游 OpenAPI。
+    const servers = businessRuntime ? businessServers(assetRoot, value.servers, value.servers) : value.servers
+    mcpManager.validateConfiguration({ ...value, servers: service ? [...servers, service] : servers })
   })
   if (businessRuntime) store.view()
   else store.ensureGroupToken()
@@ -129,8 +137,7 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     sharedToken: { get: () => store.view().value.sharedToken },
   }
   let dispatch: ManagerConfig['dispatch']
-  const compositionHandler = createManagedMcpHandler(assetRoot, () => config.servers.get(), { extension: compositionExtension })
-  const platformClient = createPublishedCompositionClient(assetRoot, compositionHandler)
+  const { compositionHandler, platformClient } = platform?.compositionClient(assetRoot, () => config.servers.get(), compositionExtension) ?? {}
   const control = getBusinessControl(assetRoot)
   const execute = managedDispatch(assetRoot)
   const businessGroupRequests = new WeakMap<object, RuntimeAssertion>()
@@ -138,11 +145,11 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
   ctx.effect(() => setBusinessReportHeaderResolver(assetRoot, async (serverId, expectedOrigin) => {
     const server = config.servers.get().find(value => value.id === serverId && value.enabled !== false)
     if (!server) throw new Error('报告依赖连接已停用')
-    manager.assertConnectionReady(server)
+    mcpManager.assertConnectionReady(server)
     const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
     const expected = fingerprint(server)
-    const currentOrigin = server.specUrl ? (await loadOpenApi(server)).base.origin : new URL(server.url).origin
-    if (currentOrigin !== expectedOrigin) throw new Error('报告依赖连接的实际目标已经变化')
+    const currentOrigins = platform ? await platform.connectionOrigins(server) : new Set([new URL(server.url).origin])
+    if (!currentOrigins.has(expectedOrigin)) throw new Error('报告依赖连接的实际目标已经变化')
     const headers = Object.fromEntries((server.headers ?? []).map((header: any) => [header.name, header.value])) as Record<string, string>
     Object.assign(headers, execute.requestHeaders?.(expectedOrigin))
     if (server.apiKey) headers[server.authHeader ?? 'Authorization'] = server.authType === 'credential' ? server.apiKey : `Bearer ${server.apiKey}`
@@ -153,7 +160,7 @@ export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
     } }
   }))
   const controlHandler = createBusinessControlHandler(assetRoot)
-  manager.apply(ctx, { ...config, platformClient, autoMountServers: Boolean(businessRuntime),
+  mcpManager.apply(ctx, { ...config, platformClient, autoMountServers: Boolean(businessRuntime),
     platformExecute: execute,
     ...(businessRuntime ? {
       // 引用成员仅供组服务内部调用，不自动变成主/子角色的新底层MCP客户端。

@@ -8,7 +8,7 @@ import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
 import { connectionIssue, assertConnectionReady } from '../../../plugins/mcp-manager/connection.ts'
 
 process.env.HARNESS_DSH_ENTRY ??= new URL('../package.json', import.meta.url).pathname
-const { validateConfiguration } = await import('../lib/mcp-manager.js')
+const { validateConfiguration } = await import('../lib/platform-mcp-manager.js')
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'mcp-store-'))

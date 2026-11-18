@@ -35,7 +35,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     rmSync(root, { recursive: true, force: true }) })
   // 先完成原生 SDK 的同步冷装载，避免阻塞事件循环后复用已过期的 HTTP 连接。
   const nativeMcp = createRequire(runtimeRequire('@deepseek-ai/dsh-mcp-client').resolve('@deepseek-ai/dsh-mcp-client'))('@modelcontextprotocol/client')
-  const { apply } = await import('../lib/mcp-manager.js')
+  const { apply } = await import('../lib/platform-mcp-manager.js')
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
   const secret = randomBytes(48), secretFile = join(root, 'business.secret')

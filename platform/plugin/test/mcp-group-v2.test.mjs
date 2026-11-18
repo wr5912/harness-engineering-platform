@@ -36,8 +36,9 @@ async function rawOpenApiModule(t) {
   const directory = await mkdtemp(join(tmpdir(), 'mcp-openapi-signal-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const outfile = join(directory, 'openapi.mjs')
+  await symlink(join(process.cwd(), 'node_modules'), join(directory, 'node_modules'), 'dir')
   await build({ entryPoints: [new URL('../../../plugins/mcp-manager/openapi.ts', import.meta.url).pathname],
-    outfile, bundle: true, platform: 'node', format: 'esm' })
+    outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external' })
   return import(pathToFileURL(outfile).href)
 }
 
@@ -593,7 +594,10 @@ test('服务基址迁移后分组工具、资源和模板实际访问新地址�
     assert.equal(JSON.parse(result.contents[0].text).label, 'new')
   }
   assert.equal(JSON.parse((await v2.callTool({ name: 'update_item', arguments: {} })).content[0].text).label, 'new')
-  assert.ok(calls.some(call => call.path === '/items/A%20B?q=x+y'))
+  assert.ok(calls.some(call => {
+    const url = new URL(call.path, current)
+    return url.pathname === '/items/A%20B' && url.searchParams.get('q') === 'x y'
+  }))
   assert.ok(calls.every(call => call.label === 'new'), JSON.stringify(calls))
 })
 
@@ -636,7 +640,8 @@ test('OpenAPI 同一操作只发布一个工具，保留资源读取与已选包
   const uri = new UriTemplate(templates[0].uriTemplate).expand({ id: 'A', q: 'x y' })
   const result = await v2.readResource({ uri })
   assert.equal(JSON.parse(result.contents[0].text).q, 'x y')
-  assert.equal(calls.at(-1), `${endpoint}/item/A?q=x+y`)
+  assert.equal(new URL(calls.at(-1)).pathname, '/item/A')
+  assert.equal(new URL(calls.at(-1)).searchParams.get('q'), 'x y')
   await assert.rejects(v2.readResource({ uri: uri + '&unknown=1' }))
   groups[0].members[0].names = []
   assert.deepEqual((await v2.listTools()).tools.map(item => item.name), ['get_item'])

@@ -205,11 +205,12 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   process.env.HARNESS_ASSET_ROOT = root
   t.after(() => { if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot })
   const manager = await import('../lib/mcp-manager.js')
+  const platformManager = await import('../lib/platform-mcp-manager.js')
   const platform = { get: () => undefined, webServer: { publicPath: path => `/hep${path}`,
     register: route => { sourceRoutes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
     connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: create => create(), on() {}, provide(name, value) { this[name] = value } }
-  manager.apply(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
+  platformManager.apply(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
   await ctx.plugin({ name: 'projected-real-business-manager', inject: ['businessRuntime', 'webServer', 'connection', 'tools'], apply(inner) {
     manager.apply(inner, { servers: { get: () => [{ id: 'source', serverName: 'candidate-source', enabled: true,
       specUrl: 'http://127.0.0.1:1/old', tools: { mode: 'all', names: [] } }] },

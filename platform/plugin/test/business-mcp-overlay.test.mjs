@@ -17,7 +17,7 @@ async function sourceManager(t) {
   symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')
   const output = join(directory, 'manager.mjs')
-  await build({ stdin: { contents: "export * from './src/mcp/manager.ts'; export { BusinessConnection } from './src/business-control/runtime.ts'; export { platformSourceUrl } from './src/business-control/group-link.ts'; export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
+  await build({ stdin: { contents: "export * from './src/mcp/manager.ts'; export { apply as applyPlatform } from './src/mcp/platform-manager.ts'; export { BusinessConnection } from './src/business-control/runtime.ts'; export { platformSourceUrl } from './src/business-control/group-link.ts'; export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
     resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
     bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
     define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-module') } })
@@ -121,7 +121,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   ]
   const candidateGroups = [{ id: 'candidate-group', members: [{ serverId: 'source', names: ['echo'] }] }]
   const events = []
-  const manager = await sourceManager(t), { apply } = manager, platformUrl = await platformProxy(t, apply)
+  const manager = await sourceManager(t), { apply } = manager, platformUrl = await platformProxy(t, manager.applyPlatform)
   const accessPath = join(root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
   access.gateway.managementUrl = platformUrl; writeFileSync(accessPath, JSON.stringify(access))
   const connection = { businessConfig: { assetRoot: root, binding }, control }
@@ -273,7 +273,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   const candidate = [{ id: 'source', serverName: 'candidate-name', enabled: true,
     specUrl: 'http://127.0.0.1:1/old.json', tools: { mode: 'selected', names: ['echo'] } }]
   const businessManager = await sourceManager(t)
-  access.gateway.managementUrl = await platformProxy(t, businessManager.apply)
+  access.gateway.managementUrl = await platformProxy(t, businessManager.applyPlatform)
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
   const runtimeConnection = { businessConfig: { assetRoot: root, binding, sharedSecretFile: join(directory, 'business.secret') }, control }
   services = ctx.plugin({ name: 'business-mcp-overlay-services', apply(inner) {
@@ -404,7 +404,7 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   writeFileSync(join(root, '.local/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
     web_base_path: '/agents/soc/instances/fixture/', business_control: { runtime_generation: 'one', source_digest: 'fixed', origin: 'http://127.0.0.1:44001' } }))
   const accessPath = join(root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
-  access.gateway.managementUrl = await platformProxy(t, apply)
+  access.gateway.managementUrl = await platformProxy(t, manager.applyPlatform)
   writeFileSync(accessPath, JSON.stringify(access))
   const control = getBusinessControl(root), { binding } = manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'fixture' })
   control.registerInstance(binding)

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
 const folder = mkdtempSync(join(tmpdir(), 'mcp-discovery-test-')), outfile = join(folder, 'discovery.mjs')
+symlinkSync(new URL('../node_modules', import.meta.url).pathname, join(folder, 'node_modules'), 'dir')
 await build({ stdin: { contents: `export * from '../../plugins/mcp-manager/discovery.ts'; export * from '../../plugins/mcp-manager/limits.ts'; export * from '../../plugins/mcp-manager/openapi.ts'`,
-  resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm' })
+  resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external' })
 const { discover, DiscoveryBudget, limitedText, loadOpenApi } = await import(outfile)
 test.after(() => rmSync(folder, { recursive: true, force: true }))
 
