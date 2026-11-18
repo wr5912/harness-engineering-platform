@@ -1,5 +1,7 @@
 # Harness 工程平台项目验收矩阵
 
+2026-11-18，`PA-06/13` 打包实机发现标准镜像的两个安装层重复切换 APT 源时，第二次因仅接受 Debian 原始 URI 而退出。源切换现接受原始 URI 或本次已选 URI，继续强制两个 Debian Signed-By 和索引签名核验；异常 URI、签名配置缺失提供具体原因。下载源专项 16/16 通过，含三种源重复执行、索引失败退出码保留及错误源/签名拒绝。ARM64 完整包与 Harness-Test 离线安装另按实机交付记录验收，本项不代替最终部署结论。
+
 2026-11-14 UTC，实例入口按运行中的平台地址派生，自动地址不受同步回旧 IP 的配置影响；更新、恢复和迁移保留自动模式，显式域名与反向代理入口继续保留。入口与管理定向测试 73 项、适配器 24 项、生命周期与部署 73 项、原生 Compose 与 Harness Runtime 10 项通过。实际回放旧地址后列表、打开入口仍指向当前地址；真实 UI 打开 security-operations-expert-test 返回 HTTP 200，定向重载成功且资产状态 current。证据位于 `.local/acceptance/runtime-dependencies-20261114/address-*.json`；本项不代表 ARM64 完整包或全部业务效果验收完成。
 
 2026-11-14 UTC，补充旧版软链接 Harness 的资产刷新维护入口：校验同源链接、备份及失败恢复、迁移后宿主挂载修正、源目录外插件依赖保留、同步重建 init。定向回归 4 项、相邻投影回归 4 项通过；通过该入口刷新并定向重启 18506 实例，保留镜像、端口、HOME、会话及业务仓软链接。见[装载合同](platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)和[回归用例](../platform/deploy/test/agent-linked-assets.test.mjs)。业务通知、图标与布局验证由 data 仓记录；平台业务 Evaluation 预览受默认模型连接缺失阻塞，未创建 Run，不提升业务 Evaluation 或 Research Release 状态。

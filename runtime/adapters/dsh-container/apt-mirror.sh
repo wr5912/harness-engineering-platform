@@ -23,15 +23,31 @@ esac
 
 task_sources=/etc/apt/sources.list.d/debian.sources
 
-test -f "$task_sources"
-test "$(grep -c '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg$' "$task_sources")" -eq 2
-grep -q "^URIs: $official_main\$" "$task_sources"
-grep -q "^URIs: $official_security\$" "$task_sources"
+if [ ! -f "$task_sources" ]; then
+  printf 'APT source file does not exist: %s\n' "$task_sources" >&2
+  exit 1
+fi
+if [ "$(grep -c '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg$' "$task_sources" || true)" -ne 2 ]; then
+  printf 'APT sources must retain both Debian archive keyring Signed-By entries: %s\n' "$task_sources" >&2
+  exit 1
+fi
 
-if [ "$task_main_mirror" != "$official_main" ]; then
-  # 原始 URI 已被精确 grep 锁定；镜像的 main/security 均保持签名校验。
+if [ "$(grep -c '^URIs:' "$task_sources" || true)" -ne 2 ]; then
+  printf 'APT sources must contain exactly two URI entries: %s\n' "$task_sources" >&2
+  exit 1
+fi
+if grep -Fqx "URIs: $task_main_mirror" "$task_sources" \
+  && grep -Fqx "URIs: $task_security_mirror" "$task_sources"; then
+  # 同一构建的多个阶段可以重复调用，已选择的源仍须重新核验索引签名。
+  :
+elif grep -Fqx "URIs: $official_main" "$task_sources" \
+  && grep -Fqx "URIs: $official_security" "$task_sources"; then
   sed -i "s#^URIs: $official_main\$#URIs: $task_main_mirror#" "$task_sources"
   sed -i "s#^URIs: $official_security\$#URIs: $task_security_mirror#" "$task_sources"
+else
+  printf 'APT source URIs match neither Debian originals nor selected mirrors (%s, %s): %s\n' \
+    "$task_main_mirror" "$task_security_mirror" "$task_sources" >&2
+  exit 1
 fi
 
 grep -Fqx "URIs: $task_main_mirror" "$task_sources"

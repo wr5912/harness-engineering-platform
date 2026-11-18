@@ -89,7 +89,7 @@ task_image_tag=runtime:fixture
             assert "native build failure" in result.stderr
 
 
-@pytest.mark.parametrize("mirror,security", [(ALIYUN, "http://mirrors.aliyun.com/debian-security"), (OFFICIAL, "http://deb.debian.org/debian-security")])
+@pytest.mark.parametrize("mirror,security", [(ALIYUN, "http://mirrors.aliyun.com/debian-security"), (OFFICIAL, "http://deb.debian.org/debian-security"), ("http://mirrors.tuna.tsinghua.edu.cn/debian", "http://deb.debian.org/debian-security")])
 def test_apt_source_rewrite_retains_signed_metadata_validation(tmp_path, mirror, security):
     sources = tmp_path / "debian.sources"
     sources.write_text("Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bookworm bookworm-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: bookworm-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n")
@@ -107,6 +107,24 @@ def test_apt_source_rewrite_retains_signed_metadata_validation(tmp_path, mirror,
     args = (tmp_path / "apt-args").read_text()
     assert "APT::Update::Error-Mode=any" in args
     assert "AllowInsecure" not in args and "Check-Valid-Until=false" not in args
+    # Dockerfile 的两层会对同一源文件调用本脚本；第二次仍要更新、校验索引。
+    (tmp_path / "apt-args").unlink()
+    repeated = subprocess.run(["sh", "-eu", "-s", "--", mirror], input=script, env=env, capture_output=True, text=True)
+    assert repeated.returncode == 0, repeated.stderr
+    assert sources.read_text() == content
+    assert (tmp_path / "apt-args").read_text() == args
+    failed_update = subprocess.run(["sh", "-eu", "-s", "--", mirror], input=script, env={**env, "APT_STATUS": "100"}, capture_output=True, text=True)
+    assert failed_update.returncode == 100
+    for changed, diagnostic in [
+        (content.replace(f"URIs: {mirror}\n", "URIs: http://unexpected.invalid/debian\n"), "match neither Debian originals nor selected mirrors"),
+        (content.replace("Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg", "Signed-By: /tmp/other.gpg", 1), "must retain both Debian archive keyring"),
+    ]:
+        sources.write_text(changed)
+        (tmp_path / "apt-args").unlink(missing_ok=True)
+        rejected = subprocess.run(["sh", "-eu", "-s", "--", mirror], input=script, env=env, capture_output=True, text=True)
+        assert rejected.returncode == 1
+        assert diagnostic in rejected.stderr
+        assert not (tmp_path / "apt-args").exists()
 
 
 def test_final_image_installs_from_selected_npm_and_pip_sources():
