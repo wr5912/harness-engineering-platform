@@ -45,6 +45,8 @@ export function installationClosure(anchor, trustedRoots = [installRoot, runtime
       let found
       for (const path of createRequire(current.anchor).resolve.paths(dep) ?? []) {
         const candidate = join(path, dep)
+        // HOME 回退投影可能经 /node_modules 进入查找路径，不能反向改变镜像依赖闭包。
+        if (!insideInstall(candidate, trustedRoots)) continue
         if (existsSync(join(candidate, 'package.json'))) {
           found = candidate
           break
