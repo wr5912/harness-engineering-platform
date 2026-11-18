@@ -1,6 +1,13 @@
 allowBuilds:
   esbuild: true
   koffi: false
+  # Swagger Client 的 ApiDOM 解析器需要平台侧的原生解析依赖；使用发行包内的预编译文件。
+  tree-sitter: true
+  tree-sitter-json: true
+  "@tree-sitter-grammars/tree-sitter-yaml": true
+  # 不执行遥测和安装提示脚本；这些脚本不提供运行制品。
+  "@scarf/scarf": false
+  core-js-pure: false
 overrides:
   # 文档只提取文字，不安装 PDF 渲染所需的原生 canvas。
   "pdfjs-dist@6.4.299>@napi-rs/canvas": "-"
