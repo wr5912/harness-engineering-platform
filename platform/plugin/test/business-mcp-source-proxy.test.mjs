@@ -46,7 +46,7 @@ async function serve(t, handler) {
   return `http://127.0.0.1:${server.address().port}`
 }
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'business-source-proxy-'))
   const previousRoot = process.env.HARNESS_ASSET_ROOT, previousEntry = process.env.HARNESS_DSH_ENTRY
   process.env.HARNESS_ASSET_ROOT = root
@@ -105,7 +105,10 @@ async function fixture(t) {
   const token = 'a'.repeat(64), sourceDigest = `sha256:${'a'.repeat(64)}`
   const selectedNames = ['preview_action', 'list_assets', 'get_task']
   const platformConfig = { schemaVersion: 1, servers: [{ id: 'source', serverName: 'platform-source', enabled: true,
-    specUrl: `${sourceOrigin}/openapi.json`, authType: 'credential', tools: { mode: 'selected', names: selectedNames } }], groups: [] }
+    specUrl: `${sourceOrigin}/openapi.json`, authType: 'credential', tools: { mode: 'selected', names: selectedNames } }],
+    groups: options.compositions ? [{ id: 'inspection-compositions', members: [{
+      serverId: 'platform-compositions', names: ['get_composition_details'],
+    }] }] : [] }
   const save = () => writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify(platformConfig))
   save()
   writeFileSync(manager.mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1, sharedToken: token,
@@ -197,6 +200,34 @@ test('原生来源出口保留 raw 工具名、来源选择、绝对资源 URI �
     && item.context.scope.instanceId === f.binding.instanceId), '工具和资源请求均保留真实业务 Session')
   assert.ok(f.operations.some(item => item.operation.operationId === 'get_task' && item.operation.method === 'GET'))
   assert.ok(f.operations.some(item => item.operation.operationId === 'preview_action' && item.operation.method === 'POST'))
+})
+
+test('业务客户端读取含平台虚拟编排成员的登记，仍能调用独立 MCP 来源', async t => {
+  const f = await fixture(t, { compositions: true })
+  assert.ok(f.business.mcpSessionManager)
+  assert.equal(f.business.platformMcp.servers.get()[0].specUrl, undefined)
+  const client = await f.open()
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'list_assets'))
+  assert.notEqual((await client.callTool({ name: 'list_assets', arguments: {} })).isError, true)
+  f.platformConfig.groups[0].members[0].serverId = 'missing-source'; f.save()
+  assert.throws(() => f.business.platformMcp.servers.get(), /inspection-compositions: 分组成员 missing-source 引用了不存在的 MCP 服务器/)
+  const warnings = []
+  const start = () => {
+    const ctx = { get: name => name === 'businessRuntime' ? f.runtime : undefined,
+      effect: create => create(), on() {}, provide(name, value) { this[name] = value },
+      webServer: { publicPath: path => path, register: () => () => {} }, connection: {},
+      logger: { warn: message => warnings.push(message) } }
+    f.manager.apply(ctx, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => 'b'.repeat(64) } })
+    assert.ok(ctx.mcpSessionManager)
+    assert.ok(ctx.platformMcp)
+    return ctx
+  }
+  start()
+  assert.ok(warnings.some(message => message.includes('missing-source')))
+  rmSync(f.manager.mcpCredentialPaths(f.root).file)
+  const missing = start()
+  assert.throws(() => missing.platformMcp.servers.get(), /MCP 数据配置或本地凭据不存在/)
+  assert.ok(warnings.some(message => message.includes('本地凭据不存在')))
 })
 
 test('业务连接通过源代理装载并执行，保留组模板类型和取消语义', async t => {

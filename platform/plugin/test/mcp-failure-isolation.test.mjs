@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import test from 'node:test'
+import { build } from 'esbuild'
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
+import { toNodeHandler } from '@modelcontextprotocol/node'
+import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+
+const [{ Context }, { SystemPrompt }, { ToolRuntime }, { createScope }] = await Promise.all([
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-scope',
+].map(name => runtimeModule(name)))
+
+test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 Session，修复后新 Session 恢复工具', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mcp-failure-isolation-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
+  symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
+  const { managerSources } = await import('../build.mjs')
+  const output = join(directory, 'manager.mjs')
+  await build({ stdin: { contents: "export * from 'harness-mcp-manager-core'", resolveDir: pluginRoot, loader: 'ts' },
+    outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
+  const manager = await import(pathToFileURL(output).href)
+  const routes = [], warnings = [], scopes = [], ctx = new Context(), preset = {}
+  const server = createServer((request, response) => {
+    const route = routes.find(route => route.path === request.url)
+    if (route) return route.handler(request, response)
+    response.writeHead(404).end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { await Promise.all(scopes.map(scope => scope.dispose())); await ctx.fiber.dispose(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const upstream = createServer(toNodeHandler(createMcpHandler(() => {
+    const mcp = new McpServer({ name: 'healthy-fixture', version: '1' }, { capabilities: { tools: {} } })
+    mcp.server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }))
+    mcp.server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: 'healthy' }] }))
+    return mcp
+  })))
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
+  const closed = createServer()
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
+  const closedPort = closed.address().port
+  await new Promise(resolve => closed.close(resolve))
+  let unavailable = false
+  const servers = [{ id: 'healthy', url: `http://127.0.0.1:${upstream.address().port}/mcp`, enabled: true, tools: { mode: 'all', names: [] } }]
+  let groups = [{ id: 'inspection-compositions', members: [{ serverId: 'missing-source', names: ['echo'] }] }]
+  const config = { servers: { get() { if (unavailable) throw new Error('MCP 本地凭据不存在：fixture'); return servers } },
+    groups: { get: () => groups }, sharedToken: { get: () => 'a'.repeat(64) } }
+  await ctx.plugin({ name: 'fixture-services', apply(inner) {
+    inner.provide('agents', {})
+    inner.provide('webServer', { register: route => { routes.push(route); return () => {} }, getOrigin: () => origin })
+    inner.provide('connection', { requestRejection: () => undefined })
+    new SystemPrompt(inner, {}); new ToolRuntime(inner)
+  } })
+  await ctx.plugin({ name: 'faulty-mcp', inject: ['tools', 'webServer', 'connection'], apply(inner) {
+    Object.defineProperty(inner, 'logger', { value: { warn: message => warnings.push(message) } })
+    manager.apply(inner, config)
+  } })
+  let uiReady = false
+  await ctx.plugin({ name: 'dependent-ui', inject: ['mcpSessionManager'], apply() { uiReady = true } })
+  assert.equal(uiReady, true)
+  assert.ok(ctx.mcpSessionManager)
+  const newSession = async id => {
+    const agent = { id, session: { id } }, scope = createScope(ctx, agent, { parent: preset })
+    agent.ctx = scope.ctx; scopes.push(scope)
+    await ctx.serial('agent/created', { agent })
+    return agent
+  }
+  const rejected = await newSession('invalid-member')
+  assert.equal(ctx.tools.get('mcp__healthy__echo', rejected), undefined)
+  let response = await fetch(`${origin}/api/mcp-manager`)
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /inspection-compositions: 分组成员 missing-source 引用了不存在的 MCP 服务器/)
+  groups = [{ id: 'bad-selection', members: [{ serverId: 'healthy', names: ['echo', 'echo'] }] }]
+  await newSession('duplicate-selection')
+  assert.throws(() => manager.validateConfiguration({ servers, groups, sharedToken: 'a'.repeat(64) }), /bad-selection: 分组成员 healthy 的 names 存在重复选择/)
+  unavailable = true
+  await newSession('missing-credentials')
+  response = await fetch(`${origin}/api/mcp-manager`)
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /本地凭据不存在/)
+  unavailable = false; groups = []
+  servers.push({ id: 'offline', enabled: true, url: `http://127.0.0.1:${closedPort}/mcp`, tools: { mode: 'all', names: [] } })
+  const repaired = await newSession('repaired')
+  for (let i = 0; i < 500 && (!ctx.tools.get('mcp__healthy__echo', repaired) || !warnings.some(message => message.includes('offline'))); i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(ctx.tools.get('mcp__healthy__echo', repaired), `修复后无需重启进程即可恢复健康工具：${warnings.join('\n')}`)
+  assert.equal(ctx.tools.get('mcp__offline__echo', repaired), undefined)
+  assert.ok(warnings.some(message => /missing-source/.test(message)))
+  assert.ok(warnings.some(message => /names 存在重复选择/.test(message)))
+  assert.ok(warnings.some(message => /本地凭据不存在/.test(message)))
+  assert.ok(warnings.some(message => /MCP 服务 offline.*ECONNREFUSED/.test(message)), warnings.join('\n'))
+  assert.equal((await fetch(`${origin}/api/mcp-manager`)).status, 200)
+})

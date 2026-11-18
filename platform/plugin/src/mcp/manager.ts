@@ -111,13 +111,14 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     if (value.servers.some(server => server.id === COMPOSITION_SERVICE_ID || server.platformComposition)) {
       throw new Error('platform-compositions 是已发布编排的保留服务 ID')
     }
-    const service = publishedService()
+    // 虚拟服务参与平台登记的引用校验，业务仍只连接已发布 MCP，不装载编排执行器。
+    const service = businessRuntime ? { id: COMPOSITION_SERVICE_ID, enabled: true,
+      url: platformSourceUrl(assetRoot, COMPOSITION_SERVICE_ID), tools: { mode: 'all', names: [] } } : publishedService()
     // 业务侧读取平台登记只用于生成 MCP 出口，不能按客户端配置校验上游 OpenAPI。
     const servers = businessRuntime ? businessServers(assetRoot, value.servers, value.servers) : value.servers
     mcpManager.validateConfiguration({ ...value, servers: service ? [...servers, service] : servers })
   })
-  if (businessRuntime) store.view()
-  else store.ensureGroupToken()
+  if (!businessRuntime) store.ensureGroupToken()
   const config = businessRuntime ? { ...suppliedConfig,
     groups: { get: () => businessGroups(suppliedConfig.servers.get(), suppliedConfig.groups.get(), store.view().value) },
     servers: { get: () => {

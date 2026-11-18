@@ -134,10 +134,14 @@ function snapshot(config: any) {
     groupIds.add(group.id)
     for (const member of group.members) {
       const selections = [member.names ?? [], member.resourceUris ?? [], member.resourceTemplates ?? []]
-      if (!ids.has(member.serverId) || !selections.some(items => items.length)
-        || selections.some(items => items.some((item: unknown) => typeof item !== 'string' || !item)
-          || new Set(items).size !== items.length)) {
-        throw new Error(`${group.id}: 分组成员、工具或资源选择无效/重复`)
+      if (!ids.has(member.serverId)) throw new Error(`${group.id}: 分组成员 ${member.serverId} 引用了不存在的 MCP 服务器`)
+      if (!selections.some(items => items.length)) throw new Error(`${group.id}: 分组成员 ${member.serverId} 未选择工具或资源`)
+      for (const [index, items] of selections.entries()) {
+        const field = ['names', 'resourceUris', 'resourceTemplates'][index]
+        if (items.some((item: unknown) => typeof item !== 'string' || !item)) {
+          throw new Error(`${group.id}: 分组成员 ${member.serverId} 的 ${field} 包含空值或非字符串`)
+        }
+        if (new Set(items).size !== items.length) throw new Error(`${group.id}: 分组成员 ${member.serverId} 的 ${field} 存在重复选择`)
       }
     }
   }
@@ -800,7 +804,16 @@ export function apply(ctx: any, config: any): void {
     unavailable: Set<string>; retry?: Promise<void> }>()
   const registeredTools = new Map<string, number>()
   const registeredResourceServers = new Map<string, number>()
-  snapshot(config)
+  const warn = (message: string, error: unknown) => {
+    const reasons: string[] = []
+    const seen = new Set<unknown>()
+    for (let cause: any = error; cause && !seen.has(cause); cause = cause.cause) {
+      seen.add(cause)
+      const reason = cause instanceof Error ? `${(cause as any).code ? `${(cause as any).code}: ` : ''}${cause.message}` : String(cause)
+      if (!reasons.includes(reason)) reasons.push(reason)
+    }
+    ctx.logger?.warn(`${message}：${reasons.join('；')}；智能体继续运行，修复后可在 MCP 管理重试`)
+  }
   const currentGroup = (id: string): Extract<Target, { kind: 'group' }> | undefined => {
     const current = snapshot(config), group = current.groups.find(item => item.id === id)
     return group ? { kind: 'group', group, servers: current.servers } : undefined
@@ -994,8 +1007,7 @@ export function apply(ctx: any, config: any): void {
       const result = discoveries[index]
       if (result.status === 'rejected') {
         if (server.platformSignal?.aborted) throw result.reason
-        const status = result.reason instanceof Error ? result.reason.message.match(/\bHTTP\s+([1-5]\d\d)\b/)?.[1] : undefined
-        ctx.logger?.warn(`MCP 服务 ${server.id} 工具发现失败${status ? `（HTTP ${status}）` : ''}；本次 Session 不装载该服务，请在 MCP 管理检查连接`)
+        warn(`MCP 服务 ${server.id} 工具发现失败，本次 Session 不装载该服务`, result.reason)
         unavailable.add(server.id)
         continue
       }
@@ -1063,16 +1075,21 @@ export function apply(ctx: any, config: any): void {
         scopes.pop()
         await scope.dispose()
         unavailable.add(server.id)
-        ctx.logger?.warn(`MCP 服务 ${server.id} 工具注册失败；本次 Session 不装载该服务，请检查工具定义`)
+        warn(`MCP 服务 ${server.id} 工具注册失败，本次 Session 不装载该服务`, error)
       }
     }
   }
 
+  // 配置是可修复的扩展能力状态，不是插件或原生 Session 的启动前置条件。
+  try { snapshot(config) } catch (error) { warn('MCP 配置不可用', error) }
   if (config.autoMountServers !== false) ctx.on('agent/created', ({ agent }: any) => {
     const preset = scopeParentOf(agent)
     if (!preset) return
-    const current = snapshot(config)
-    if (config.mountServers) current.servers = config.mountServers(current.servers)
+    let current: ReturnType<typeof snapshot>
+    try {
+      current = snapshot(config)
+      if (config.mountServers) current.servers = config.mountServers(current.servers)
+    } catch (error) { warn('MCP 配置不可用，本次 Session 不装载 MCP 工具', error); return }
     const version = JSON.stringify([current.servers, current.sharedToken])
     let entry = mounted.get(preset)
     const reused = entry?.version === version
@@ -1132,7 +1149,7 @@ export function apply(ctx: any, config: any): void {
         }
       }
       catch (error) {
-        ctx.logger?.warn('MCP 工具装载未完成；智能体继续运行，请在 MCP 管理检查连接')
+        warn('MCP 工具装载未完成', error)
       }
     })()
   }, { prepend: true })

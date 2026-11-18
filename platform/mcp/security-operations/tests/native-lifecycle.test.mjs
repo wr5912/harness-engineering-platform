@@ -69,7 +69,7 @@ test('真实 Cordis 生命周期保持已发布服务身份，扩展前后原生
   const configuration = join(temporary, 'config/mcp-manager.json')
   const saved = await readFile(configuration, 'utf8')
   await writeFile(configuration, JSON.stringify({ schemaVersion: 1, servers: [], groups: [{ id: 'invalid-group', members: [{ serverId: 'missing-server', names: ['basic'] }] }] }))
-  assert.throws(() => context.platformMcp.groups.get(), /invalid-group: 分组成员、工具或资源选择无效/)
+  assert.throws(() => context.platformMcp.groups.get(), /invalid-group: 分组成员 .*不存在的 MCP 服务器/)
   await writeFile(configuration, saved)
   assert.deepEqual((await client.listTools()).tools, [])
 })
