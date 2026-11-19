@@ -61,6 +61,7 @@ test('独立包公开入口落deployment.env且不被credential seed固化，现
 
 
 test('原生Docker Compose实际把现场公开参数送入DSH环境，不启动容器', async t => {
+  const env = { ...process.env }
   const probe = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' })
   if (probe.status !== 0) { t.skip('本机无Docker Compose，配置解析集成需在具备产品依赖的主机执行'); return }
   const f = fixture(t); declare(f)
@@ -68,7 +69,9 @@ test('原生Docker Compose实际把现场公开参数送入DSH环境，不启动
   const result = await packAgent(f.input), root = join(f.root, 'compose-onsite'); zipExtract(result.archive, root)
   const path = join(root, 'config/deployment.env'), onsite = 'https://onsite.test/api/assets?scope=all&limit=5'
   write(path, readFileSync(path, 'utf8').replace(/^INSPECTION_ASSET_URL=.*$/m, `INSPECTION_ASSET_URL='${onsite}'`))
-  const config = JSON.parse(command('docker', ['compose', '--project-directory', root, '--env-file', path, '-f', join(root, 'config/compose.yaml'), 'config', '--format', 'json']))
+  const resultConfig = spawnSync('docker', ['compose', '--project-directory', root, '--env-file', path, '-f', join(root, 'config/compose.yaml'), 'config', '--format', 'json'], { env, encoding: 'utf8' })
+  assert.equal(resultConfig.status, 0, resultConfig.stderr)
+  const config = JSON.parse(resultConfig.stdout)
   assert.equal(config.services.dsh.environment.INSPECTION_ASSET_URL, onsite)
   assert.equal(config.services.dsh.pull_policy, 'never')
 })

@@ -71,7 +71,9 @@ RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
 
 # 平台开发适配器仍可 bind 挂载；独立运行的通用适配器和依赖属于共享标准镜像。
 COPY --from=standalone_runtime / /opt/dsh-standalone/
-RUN cd /opt/dsh-standalone/dependencies \
+# BuildKit 保留宿主暂存权限。只读运行文件须对镜像内的非 root 用户可读。
+RUN chmod -R a+rX /opt/dsh-standalone \
+    && cd /opt/dsh-standalone/dependencies \
     && test -n "$DSH_NPM_REGISTRY" && test -n "$DSH_PIP_INDEX_URL" \
     # ARM64 原生依赖不保证提供预编译产物，必须能从锁定源码编译。
     && sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \

@@ -41,13 +41,13 @@ test('资源准备仅保存共享镜像，不把业务准备目录变成部署�
   assert.ok((await packAgent(input)).archive)
 })
 
-test('依赖与镜像版本差异提示后继续准备和导出当前资产', async t => {
+test('标准镜像缺少兼容业务依赖时拒绝准备和导出', async t => {
   const f = fixture(t)
   await prepareBusinessDependency(f)
   for (const dependencies of [{}, { fixture: '2.0.0' }]) {
     catalog(f, dependencies)
     assert.equal(previewAgentPackage(f.input).resourceReady, true)
-    await prepareAgentResources({ ...f.input, imageArchive: join(f.resources, 'images/dsh-runtime.tar') })
-    assert.ok((await packAgent(f.input)).archive)
+    await assert.rejects(prepareAgentResources({ ...f.input, imageArchive: join(f.resources, 'images/dsh-runtime.tar') }), /尚未包含兼容依赖.*fixture/)
+    await assert.rejects(packAgent(f.input), /尚未包含兼容依赖.*fixture/)
   }
 })

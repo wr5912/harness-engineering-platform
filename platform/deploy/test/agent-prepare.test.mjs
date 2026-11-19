@@ -67,7 +67,12 @@ test('导出本地镜像保留标准标签，归档仍须通过不可变 ID 和�
   copyFileSync(join(f.resources, manifest.image.archive), saved)
   rmSync(join(f.resources, manifest.image.archive))
   const original = readFileSync(docker, 'utf8')
-  write(docker, original.replace("if(args[0]==='image'", `if(args[0]==='save'){fs.copyFileSync(${JSON.stringify(saved)},args[args.indexOf('-o')+1]);process.exit(0)};if(args[0]==='image'`), 0o755)
+  const mockSave = `if (args[0] === 'save') {
+  fs.copyFileSync(${JSON.stringify(saved)}, args[args.indexOf('-o') + 1])
+  process.exit(0)
+}
+`
+  write(docker, original.replace("if (args[0] === 'image'", mockSave + "if (args[0] === 'image'"), 0o755)
   const result = await prepareAgentResources(f.input)
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.equal(calls.find(args => args[0] === 'save').at(-1), manifest.image.tag)
