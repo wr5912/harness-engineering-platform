@@ -29,6 +29,8 @@ export type WorkflowContext = {
   call<T>(call: () => Promise<T>): Promise<T>
   map<T, R>(items: T[], call: (item: T, index: number) => Promise<R>): Promise<R[]>
 }
+type WorkflowArtifact = { id: string; filename: string; contentType: string; body: string }
+type WorkflowArtifactContext = Pick<WorkflowContext, 'runId' | 'shared'> & { config: CompositionConfig }
 export type CompositionWorkflow = {
   responseMode?: 'complete'
   native?: { digest(config: CompositionConfig): string; freeze(config: CompositionConfig): string }
@@ -41,7 +43,7 @@ export type CompositionWorkflow = {
   components?: Record<string, (input: Record<string, any>, config: CompositionConfig, context: WorkflowContext) => Promise<Record<string, any>> | Record<string, any>>
   execute?(input: Record<string, any>, config: CompositionConfig, context: WorkflowContext): Promise<Record<string, any>>
   aggregate?(steps: Record<string, any>, input: Record<string, any>, context: WorkflowContext): Promise<Record<string, any>>
-  artifacts?(result: Record<string, any>): { id: string; filename: string; contentType: string; body: string }[]
+  artifacts?(result: Record<string, any>, context?: WorkflowArtifactContext): WorkflowArtifact[] | Promise<WorkflowArtifact[]>
 }
 export type CompositionCall = { ok: boolean; status: number; json: any; receipt: any }
 export type CompositionFlow = {

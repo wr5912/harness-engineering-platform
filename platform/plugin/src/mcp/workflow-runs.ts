@@ -133,9 +133,10 @@ export function workflowRuns(root: string) {
         record.status = 'running'; record.started_at = now(); persist()
         const value = await execute(context)
         record.result = value.result ?? value
+        const artifacts = await workflow.artifacts?.(record.result, { runId, shared: context.shared, config: request.config }) ?? []
+        record.artifacts.push(...artifacts)
         record.status = value.ok === false ? 'failed' : 'completed'
         if (value.error) record.error = value.error
-        record.artifacts.push(...(workflow.artifacts?.(record.result) ?? []))
       } catch (error) {
         record.status = 'failed'; record.error = error instanceof Error ? error.message : '工作流执行失败'
       } finally {

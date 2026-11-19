@@ -23,7 +23,9 @@ export function apply(ctx: any) {
   const soc = Object.assign(createSoc(dispatch, servers), { propose: diagnosticProposalService(ctx.llm,
     () => ctx.settingsController.describe().namespaces.find((item: any) => item.ns === 'agent-default-model')?.value) })
   const workflows = Object.fromEntries(Object.entries(workflowFactories)
-    .map(([id, create]) => [id, lfxWorkflow(root, id, { ...create(soc), sourceDigest: __WORKFLOW_DIGESTS__[id] }, soc)]))
+    .map(([id, create]) => [id, lfxWorkflow(root, id, { ...create(soc), sourceDigest: __WORKFLOW_DIGESTS__[id] }, soc, {
+      artifactsFromFrozenBundle: id === 'troubleshooting-business-access' || id === 'troubleshooting-device-offline',
+    })]))
   const threat = createThreatRuntime(root, createNativeThreatServices(root, dispatch, ctx.llm,
     () => ctx.settingsController.describe().namespaces.find((item: any) => item.ns === 'agent-default-model')?.value, servers))
   ctx.effect(() => {
