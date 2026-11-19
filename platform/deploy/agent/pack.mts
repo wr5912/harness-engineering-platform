@@ -35,15 +35,21 @@ export function previewAgentPackage(input: AgentPackageInput) {
   const normalized = { ...input, resourcesDir: input.resourcesDir ?? defaultAgentResourcesDir(input) }
   const snapshot = inspectAgentSnapshot(normalized)
   const resources = inspectAgentResources(normalized)
-  const issues = [...resources.issues, ...runtimeDependencies(normalized, snapshot).filter(item => !item.ready).map(item => ({ code: 'dependencies_missing', message: `业务依赖尚未准备：${item.name}${item.reason ? `；${item.reason}` : ''}`, path: item.sourceFile ?? item.path }))]
+  const dependencies = runtimeDependencies(normalized, snapshot)
   const knowledge = inspectKnowledge({ roots: knowledgeRoots(snapshot), mode: input.mode })
+  const issues = [
+    ...resources.issues,
+    ...dependencies.filter(item => !item.ready).map(item => ({ code: 'dependencies_missing', message: `业务依赖尚未准备：${item.name}${item.reason ? `；${item.reason}` : ''}`, path: item.sourceFile ?? item.path })),
+    ...knowledge.missing.filter(item => item.required).map(item => ({ code: 'knowledge_missing', message: item.message, path: item.source, line: item.line })),
+  ]
+  const resourceReady = Boolean(resources.manifest?.image?.archive && existsSync(join(resources.directory, resources.manifest.image.archive)))
   return {
     agentId: snapshot.agentId, experimentId: snapshot.experimentId, profile: snapshot.source.profile ?? 'web', arch: input.arch, mode: input.mode,
     candidateSha256: snapshot.candidateSha256, dirty: snapshot.git.dirty,
     files: snapshot.files.map(file => ({ path: `harness/${file.sourcePath}`, sha256: file.sha256 })),
     omitted: snapshot.omitted,
-    dependencyPackages: runtimeDependencies(normalized, snapshot).map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
-    resourceReady: Boolean(resources.manifest?.image?.archive && existsSync(join(resources.directory, resources.manifest.image.archive))), issues,
+    dependencyPackages: dependencies.map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
+    resourceReady, packageReady: resourceReady && issues.length === 0, issues,
     image: resources.manifest?.image,
     knowledge,
   }
