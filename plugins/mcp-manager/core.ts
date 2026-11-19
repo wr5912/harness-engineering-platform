@@ -509,7 +509,7 @@ async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
 async function discoverServer(server: any, groups: string[] = []): Promise<any> {
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
-    return { tools: discoveryMetadata(server, 'tools', source.tools, groups),
+    return { openapiDiscovery: source.discovery, tools: discoveryMetadata(server, 'tools', source.tools, groups),
       resources: { resources: discoveryMetadata(server, 'r', source.resources, groups) },
       resourceTemplates: { resourceTemplates: discoveryMetadata(server, 't', source.resourceTemplates, groups) } }
   }

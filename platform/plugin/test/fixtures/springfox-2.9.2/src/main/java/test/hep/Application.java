@@ -10,6 +10,7 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import springfox.documentation.builders.*;
 import springfox.documentation.service.ApiKey;
 import springfox.documentation.service.AuthorizationScope;
@@ -55,6 +56,18 @@ public class Application {
   @RestController
   @RequestMapping(value = "/items", produces = MediaType.APPLICATION_JSON_VALUE)
   public static class Items {
+    @ApiOperation(value = "不支持的表单", nickname = "springfox_form")
+    @PostMapping(value = "/form", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+    public void form(@RequestParam("title") String title) {
+      throw new IllegalStateException("Skipped form operation must not be called");
+    }
+
+    @ApiOperation(value = "不支持的上传", nickname = "springfox_upload")
+    @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public void upload(@RequestParam("file") MultipartFile file) {
+      throw new IllegalStateException("Skipped upload operation must not be called");
+    }
+
     @ApiOperation(value = "读取条目", nickname = "springfox_get")
     @GetMapping("/{id}")
     public Map<String, Object> get(@ApiParam(required = true) @PathVariable("id") Long id,

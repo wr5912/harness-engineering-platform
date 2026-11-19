@@ -30,9 +30,13 @@ try {
   const manager = await import(pathToFileURL(join(directory, 'server.mjs')))
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=local-browser-acceptance',
     '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', join(directory, 'key.pem'), '-out', join(directory, 'cert.pem')], { stdio: 'ignore' })
-  const upstream = await listen(createHttpsServer({ key: await readFile(join(directory, 'key.pem')), cert: await readFile(join(directory, 'cert.pem')) }, (_req, res) => {
-    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ swagger: '2.0', info: { title: 'HTTPS UI 验收', version: '1' },
-      paths: { '/health': { get: { operationId: 'health', responses: { 200: { description: 'ok' } } } } } }))
+  const uploadPath = '/upload/' + 'long-path-for-wrapping-'.repeat(12)
+  const upstream = await listen(createHttpsServer({ key: await readFile(join(directory, 'key.pem')), cert: await readFile(join(directory, 'cert.pem')) }, (req, res) => {
+    const mode = new URL(req.url, 'https://localhost').searchParams.get('mode')
+    const paths = { '/health': { get: { operationId: 'health', responses: { 200: { description: 'ok' } } } } }
+    if (mode !== 'fixed') paths[uploadPath] = { post: { operationId: 'upload_file', consumes: ['multipart/form-data'], parameters: [{ name: 'file', in: 'formData', type: 'file', required: true }], responses: { 200: { description: 'ok' } } } }
+    if (mode === 'all') delete paths['/health']
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ swagger: '2.0', info: { title: 'HTTPS UI 验收', version: '1' }, paths }))
   }))
   const asset = join(directory, 'data'), credentials = mcpCredentialPaths(asset)
   await mkdir(join(asset, 'config'), { recursive: true }); await mkdir(credentials.directory, { recursive: true })
@@ -45,7 +49,7 @@ try {
   await build({ stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import { Manager } from 'harness-mcp-manager-client';
     function Host() { const [state,setState]=React.useState(null); const read=async()=>{const value=await(await fetch('/form')).json();setState({status:'ready',writable:true,...value})};
       React.useEffect(()=>{void read()},[]); const write=async(ops,revision)=>{const result=await(await fetch('/form',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ops,revision})})).json();await read();return result};
-      return <Manager view="servers" form={{state}} write={write}/> }
+      return <Manager form={{state}} write={write}/> }
     createRoot(document.getElementById('root')).render(<Host/>);`, resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'tsx' },
     outfile: join(directory, 'client.js'), bundle: true, platform: 'browser', format: 'iife', nodePaths: [fileURLToPath(new URL('../../node_modules', import.meta.url))], define: { 'process.env.NODE_ENV': '"production"' }, plugins: [managerSources] })
   const origin = await listen(createServer(async (req, res) => {
@@ -95,17 +99,45 @@ try {
   await page.reload(); await page.getByRole('button', { name: '连接配置', exact: true }).click()
   assert.equal(await skip.isChecked(), true)
   await page.getByRole('button', { name: '连接测试', exact: true }).click()
-  await page.waitForFunction(() => document.body.textContent.includes('规范已读取'))
+  await page.getByText('已接入 1 个接口，已跳过 1 个接口。', { exact: true }).waitFor()
+  assert.ok(await page.getByText('部分可用', { exact: true }).count())
+  await page.getByText('查看已跳过接口（1）', { exact: true }).click()
+  await page.getByText('file (formData/file)', { exact: true }).waitFor()
+  await page.getByText('POST ' + uploadPath, { exact: true }).waitFor()
   await page.screenshot({ path: join(output, 'https-connected.png'), fullPage: true })
+  // 在真实调试页重新发现，保持同一批诊断；GET 只作为资源也算可用接口。
+  await page.getByRole('button', { name: '调试工具', exact: true }).click()
+  await page.getByRole('button', { name: '发现工具与资源', exact: true }).click()
+  await page.getByLabel('OpenAPI 接口解析结果', { exact: true }).getByRole('status').getByText('已接入 1 个接口，已跳过 1 个接口。', { exact: true }).waitFor()
+  await page.getByText('查看已跳过接口（1）', { exact: true }).click()
+  await page.screenshot({ path: join(output, 'debug-partial.png'), fullPage: true })
+  await page.getByRole('button', { name: /^MCP 服务器/ }).click()
   await page.getByRole('button', { name: '连接配置', exact: true }).click()
   await page.getByRole('combobox', { name: /^接入方式/ }).selectOption('mcp'); assert.equal(await skip.count(), 0)
   await page.getByRole('combobox', { name: /^接入方式/ }).selectOption('openapi'); assert.equal(await skip.isChecked(), true)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.evaluate(() => { document.body.setAttribute('data-ds-dark-theme', ''); document.body.style.cssText = '--hep-text:#e1e7ef;--hep-muted:#a3b0c2;--hep-border:#40516a;--hep-surface:#182232;--hep-surface-muted:#202d40; background:#111923' })
-  await page.screenshot({ path: join(output, 'mobile-dark.png'), fullPage: true })
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
-  assert.equal(overflow, false); assert.deepEqual(errors, [])
-  await writeFile(join(output, 'result.json'), JSON.stringify({ passed: true, checks: ['create', 'skip-verification-default', 'explicit-strict', 'save-reread', 'certificate-reason', 'edit-tls', 'https-discovery', 'type-switch', 'mobile-dark-no-overflow'], browserErrors: errors }, null, 2) + '\n')
+  for (const mode of ['all', 'fixed']) {
+    await page.getByLabel('OpenAPI 接口规范地址', { exact: true }).fill(upstream + '/swagger.json?mode=' + mode)
+    await page.getByRole('button', { name: '保存更改', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('配置已保存'))
+    assert.equal(await page.getByLabel('OpenAPI 接口解析结果', { exact: true }).count(), 0)
+    await page.getByRole('button', { name: '连接测试', exact: true }).click()
+    await page.getByText(mode === 'all' ? '无可用接口，已跳过 1 个接口。' : '已接入 1 个接口，已跳过 0 个接口。', { exact: true }).waitFor()
+    assert.equal(await page.getByText('查看已跳过接口（1）', { exact: true }).count(), mode === 'all' ? 1 : 0)
+    await page.screenshot({ path: join(output, mode + '-result.png'), fullPage: true })
+  }
+  await page.getByLabel('OpenAPI 接口规范地址', { exact: true }).fill(upstream + '/swagger.json')
+  await page.getByRole('button', { name: '保存更改', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('配置已保存'))
+  await page.getByRole('button', { name: '连接测试', exact: true }).click()
+  await page.getByText('查看已跳过接口（1）', { exact: true }).click()
+  for (const width of [1440, 768, 390]) for (const dark of [false, true]) {
+    await page.setViewportSize({ width, height: 1050 })
+    await page.evaluate(dark => { document.body.toggleAttribute('data-ds-dark-theme', dark); document.body.style.cssText = dark ? '--hep-text:#e1e7ef;--hep-muted:#a3b0c2;--hep-border:#40516a;--hep-surface:#182232;--hep-surface-muted:#202d40;background:#111923' : '' }, dark)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overflow: ${width}/${dark}`)
+    await page.screenshot({ path: join(output, `${width}-${dark ? 'dark' : 'light'}.png`), fullPage: true })
+  }
+  assert.deepEqual(errors, [])
+  await writeFile(join(output, 'result.json'), JSON.stringify({ passed: true, checks: ['create', 'skip-verification-default', 'explicit-strict', 'save-reread', 'certificate-reason', 'edit-tls', 'https-discovery', 'partial-operations', 'skip-details', 'debug-diagnostics', 'no-available-operations', 'stale-diagnostics-cleared', 'type-switch', '1440-768-390-light-dark-no-overflow'], browserErrors: errors }, null, 2) + '\n')
   console.log(JSON.stringify({ passed: true, evidence: output }))
   await page.close()
 } finally {

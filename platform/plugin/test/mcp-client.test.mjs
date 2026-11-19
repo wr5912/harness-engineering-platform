@@ -129,6 +129,28 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
 const discoveryReply = (tools = []) => ({ ok: true, json: async () => ({ tools, resources: { resources: [] }, resourceTemplates: { resourceTemplates: [] } }) })
 const flushBatch = async ui => { await new Promise(setImmediate); ui.render() }
 
+test('OpenAPI 部分可用与全部跳过保留诊断，调试和配置修改不显示过期结果', async () => {
+  const discovery = { totalOperations: 2, availableOperations: 1, skippedOperations: [{ method: 'POST', path: '/upload', operationId: 'upload',
+    code: 'unsupported-form-data', reason: '当前不支持表单或文件上传参数，已跳过整个接口', parameters: [{ name: 'file', in: 'formData', type: 'file' }] }] }
+  const ui = editor({ fetch: async () => ({ ok: true, json: async () => ({ tools: [], resources: { resources: [{ uri: 'https://fixture/health', name: 'health' }] }, openapiDiscovery: discovery }) }) })
+  ui.button('连接测试').props.onClick(); await flushBatch(ui)
+  assert.match(ui.text(ui.render()), /部分可用/)
+  assert.match(ui.text(ui.render()), /已接入 1 个接口，已跳过 1 个接口/)
+  assert.match(ui.text(ui.render()), /POST \/upload.*file \(formData\/file\)/)
+  ui.setView('connection'); await ui.button('发现工具与资源').props.onClick(); ui.render()
+  assert.match(ui.text(ui.render()), /已接入 1 个接口，已跳过 1 个接口/)
+  discovery.availableOperations = 0
+  discovery.totalOperations = 1
+  await ui.button('发现工具与资源').props.onClick(); ui.render()
+  assert.match(ui.text(ui.render()), /无可用接口，已跳过 1 个接口/)
+  ui.setView('servers')
+  assert.match(ui.text(ui.render()), /无可用接口/)
+  ui.refreshValue(undefined, 'r2')
+  assert.doesNotMatch(ui.text(ui.render()), /已跳过 1 个接口|file \(formData\/file\)/)
+  ui.setView('connection')
+  assert.doesNotMatch(ui.text(ui.render()), /已跳过 1 个接口|file \(formData\/file\)/)
+})
+
 test('全局连接测试按保存配置检查全部启用服务，忽略筛选并保留分组和未保存输入', async () => {
   const requests = []
   const ui = editor({ fetch: async (_url, options) => {

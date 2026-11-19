@@ -65,3 +65,12 @@ test('小型共享引用文档拒绝指数展开，正常文档仍能发现', as
   schema = { type: 'object', properties: { name: { type: 'string' } } }
   assert.equal((await loadOpenApi(config)).tools.length, 1)
 })
+
+test('跳过的表单接口仍计入操作数量上限', async t => {
+  const paths = Object.fromEntries(Array.from({ length: 2001 }, (_, index) => [`/upload/${index}`, { post: {
+    operationId: `upload_${index}`, parameters: [{ name: 'file', in: 'formData', type: 'file' }], responses: {},
+  } }]))
+  const server = createServer((_req, res) => res.end(JSON.stringify({ swagger: '2.0', paths })))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close())
+  await assert.rejects(loadOpenApi({ id: 'bounded-skipped', specUrl: `http://127.0.0.1:${server.address().port}/spec` }), /操作数.*2000/)
+})

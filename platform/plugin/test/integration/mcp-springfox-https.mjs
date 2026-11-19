@@ -65,6 +65,9 @@ print(json.dumps({'passed': True, 'dependencies': result}))
   assert.ok(spec.definitions.ItemInput.properties.detail.$ref)
   assert.equal(spec.securityDefinitions.fixtureKey.name, 'X-API-Key')
   const getName = spec.paths['/items/{id}'].get.operationId, postName = spec.paths['/items'].post.operationId
+  for (const path of ['/items/form', '/items/upload']) {
+    assert.ok(spec.paths[path].post.parameters.some(parameter => parameter.in === 'formData'), `Springfox must generate formData: ${path}`)
+  }
   await symlink(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(directory, 'node_modules'), 'dir')
   process.env.HARNESS_DSH_ENTRY ??= fileURLToPath(new URL('../../package.json', import.meta.url))
   await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: fileURLToPath(new URL('../../', import.meta.url)), loader: 'ts' },
@@ -80,11 +83,21 @@ print(json.dumps({'passed': True, 'dependencies': result}))
     Promise.resolve(route.handler(req, res)).catch(error => { res.writeHead(500).end(error.message) })
   })
   http.listen(0, '127.0.0.1'); await once(http, 'listening')
+  const discoveryResponse = await fetch(`http://127.0.0.1:${http.address().port}/api/mcp-manager`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test', serverId: server.id }),
+  })
+  assert.equal(discoveryResponse.status, 200)
+  const { openapiDiscovery } = await discoveryResponse.json()
+  assert.equal(openapiDiscovery.totalOperations, 4)
+  assert.equal(openapiDiscovery.availableOperations, 2)
+  assert.deepEqual(openapiDiscovery.skippedOperations.map(operation => operation.path).sort(), ['/items/form', '/items/upload'])
+  assert.ok(openapiDiscovery.skippedOperations.some(operation => operation.parameters.some(parameter => parameter.type === 'file')))
   client = new Client({ name: 'springfox-real-acceptance', version: '1' }, { versionNegotiation: { mode: 'auto' } })
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${http.address().port}/mcp/servers/springfox/v2`),
     { requestInit: { headers: { Authorization: `Bearer ${token}` } } }))
   const tools = (await client.listTools()).tools
   assert.equal(tools.length, 2)
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [getName, postName].sort())
   const input = tools.find(tool => tool.name === postName).inputSchema.properties.body
   assert.ok(input.required.includes('name')); assert.equal(input.properties.count.minimum, 1); assert.equal(input.properties.count.maximum, 10)
   assert.equal(input.properties.detail.properties.active.type, 'boolean')
@@ -96,6 +109,7 @@ print(json.dumps({'passed': True, 'dependencies': result}))
   assert.deepEqual(created, body)
   const credential = join(directory, 'credential'); await writeFile(credential, server.apiKey, { mode: 0o600 })
   const legacy = await loadOpenApi({ id: 'springfox-legacy', specUrl, authHeader: 'X-API-Key', credentialRef: { kind: 'file', path: credential } })
+  assert.deepEqual(legacy.discovery, openapiDiscovery)
   const response = await callOpenApiOperation(legacy, postName, { body }, new AbortController().signal)
   assert.equal(response.status, 201); assert.deepEqual(response.json, body)
   const script = `import assert from 'node:assert/strict'; import { loadOpenApi, callOpenApiOperation } from ${JSON.stringify(new URL('../../src/mcp/openapi.ts', import.meta.url).href)};
@@ -110,7 +124,7 @@ print(json.dumps({'passed': True, 'dependencies': result}))
     platformUrl: `http://127.0.0.1:${http.address().port}/mcp/servers/springfox/v2`, platformToken: token, getName, postName, body })
   await writeFile(join(output, 'runtime-consumer.json'), JSON.stringify(consumer, null, 2) + '\n')
   const result = { passed: true, framework: { 'springfox-swagger-common': '2.9.2', 'springfox-swagger2': '2.9.2', 'swagger-annotations': '1.5.20', 'swagger-models': '1.5.20' },
-    specUrl, swagger: spec.swagger, basePath: spec.basePath, tools: tools.map(tool => tool.name), checks: ['real-framework-generated-spec', 'default-skip-certificate-verification', 'strict-certificate-rejection', 'authenticated-discovery', 'int64-path', 'enum-and-array-query', 'nested-model', 'json-post-201', 'native-mcp-call', 'legacy-platform-call', 'strict-private-ca-call', ...consumer.checks] }
+    specUrl, swagger: spec.swagger, basePath: spec.basePath, tools: tools.map(tool => tool.name), openapiDiscovery, checks: ['real-framework-generated-spec', 'real-form-data-and-file-parameters', 'operation-level-skip', 'management-discovery-diagnostics', 'default-skip-certificate-verification', 'strict-certificate-rejection', 'authenticated-discovery', 'int64-path', 'enum-and-array-query', 'nested-model', 'json-post-201', 'native-mcp-call', 'legacy-platform-call', 'strict-private-ca-call', ...consumer.checks] }
   await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n')
   console.log(JSON.stringify(result))
 } finally {

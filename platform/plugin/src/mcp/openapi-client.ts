@@ -7,7 +7,13 @@ import { DiscoveryBudget, MAX_CATALOG_BYTES, MAX_CATALOG_ITEMS } from '../../../
 import { openApiError, safeUrl, type OpenApiStage } from './openapi-http.ts'
 
 type Reader = (url: string, stage: OpenApiStage) => Promise<string>
-export type ApiDescription = { spec: any; base: URL; specUrl: string; version: string; operations: Map<string, any>; documents: Record<string, string> }
+export type SkippedOpenApiOperation = {
+  method: string; path: string; operationId: string; pointer: string
+  code: 'unsupported-form-data' | 'unsupported-upload-body'; reason: string
+  parameters?: { name: string; in: string; type: string }[]; mediaTypes?: string[]
+}
+export type OpenApiDiscovery = { totalOperations: number; availableOperations: number; skippedOperations: SkippedOpenApiOperation[] }
+export type ApiDescription = { spec: any; base: URL; specUrl: string; version: string; operations: Map<string, any>; documents: Record<string, string>; discovery: OpenApiDiscovery }
 const methods = new Set(['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace', 'query'])
 const versions = new Set(['1.0', '1.1', '1.2', '2.0', '3.0.0', '3.0.1', '3.0.2', '3.0.3', '3.0.4', '3.1.0', '3.1.1', '3.1.2', '3.2.0'])
 
@@ -104,20 +110,28 @@ export async function readApiDescription(specUrl: string, reader: Reader): Promi
     }
   } catch (error) { throw openApiError(readFailure ?? error, { stage: version.startsWith('1.') ? 'conversion' : 'reference', url: specUrl, version }) }
   const operations = new Map<string, any>()
+  const discovery: OpenApiDiscovery = { totalOperations: 0, availableOperations: 0, skippedOperations: [] }
   const budget = new DiscoveryBudget(`OpenAPI 服务 ${safeUrl(specUrl)}`)
   for (const [path, pathItem] of Object.entries(spec.paths) as [string, any][]) {
     const entries = [...Object.entries(pathItem).filter(([method]) => methods.has(method)), ...Object.entries(pathItem.additionalOperations ?? {})]
     for (const [method, raw] of entries as [string, any][]) {
       if (!raw || typeof raw !== 'object') continue
       const name = String(raw.operationId || `${method}_${path}`).replace(/[^A-Za-z0-9_.-]/g, '_')
-      if (operations.size >= MAX_CATALOG_ITEMS) budget.fail('操作数', MAX_CATALOG_ITEMS, name)
-      if (operations.has(name)) throw new Error(`OpenAPI 操作名重复：${name}`)
+      if (++discovery.totalOperations > MAX_CATALOG_ITEMS) budget.fail('操作数', MAX_CATALOG_ITEMS, name)
       const combined = new Map<string, any>()
       for (const parameter of [...(pathItem.parameters ?? []), ...(raw.parameters ?? [])]) combined.set(`${parameter.in}:${parameter.name}`, parameter)
       const parameters = [...combined.values()].filter(parameter => parameter.in !== 'body')
       const bodyParameter = [...combined.values()].find(parameter => parameter.in === 'body')
       const body = raw.requestBody ?? (bodyParameter ? { required: bodyParameter.required,
         content: Object.fromEntries((raw.consumes ?? spec.consumes ?? ['application/json']).map((type: string) => [type, { schema: bodyParameter.schema }])) } : undefined)
+      // 按完整接口隔离能力限制，不删除参数后发布一个无法正确调用的工具。
+      const unsupported = unsupportedInput(parameters, body)
+      if (unsupported) {
+        discovery.skippedOperations.push({ method: method.toUpperCase(), path, operationId: String(raw.operationId || name),
+          pointer: `/paths/${path.replace(/~/g, '~0').replace(/\//g, '~1')}/${method}`, ...unsupported })
+        continue
+      }
+      if (operations.has(name)) throw new Error(`OpenAPI 操作名重复：${name}`)
       try {
         const inputSchema = operationSchema(spec, parameters, body, budget, name)
         const base = new URL(raw['x-hep-base-url'] ?? Swagger.getBaseUrl({ spec, contextUrl: specUrl, pathName: path, method, operation: raw }), specUrl)
@@ -130,7 +144,8 @@ export async function readApiDescription(specUrl: string, reader: Reader): Promi
     }
   }
   const base = operations.values().next().value?.base ?? new URL('/', specUrl)
-  return { spec, base, specUrl, version, operations, documents }
+  discovery.availableOperations = operations.size
+  return { spec, base, specUrl, version, operations, documents, discovery }
 }
 
 function legacyBounds(source: any, target: any) {
@@ -234,10 +249,22 @@ function jsonContent(content: any) {
   return Object.entries(content ?? {}).find(([type]) => /^application\/(?:[\w.+-]+\+)?json(?:;|$)/i.test(type)) as [string, any] | undefined
 }
 
+function unsupportedInput(parameters: any[], body: any): Pick<SkippedOpenApiOperation, 'code' | 'reason' | 'parameters' | 'mediaTypes'> | undefined {
+  const form = parameters.filter(parameter => parameter.in === 'formData')
+  if (form.length) return { code: 'unsupported-form-data', reason: '当前不支持表单或文件上传参数，已跳过整个接口',
+    parameters: form.map(parameter => ({ name: parameter.name, in: parameter.in, type: parameter.type ?? parameter.schema?.type ?? '未声明' })) }
+  if (body && !jsonContent(body.content)) {
+    const content = Object.entries(body.content ?? {}) as [string, any][]
+    if (content.some(([type, value]) => /^(?:multipart\/|application\/(?:x-www-form-urlencoded|octet-stream)(?:;|$))/i.test(type)
+      || value?.schema?.type === 'file' || ['binary', 'base64'].includes(value?.schema?.format))) {
+      return { code: 'unsupported-upload-body', reason: '当前不支持表单或文件上传请求体，已跳过整个接口', mediaTypes: content.map(([type]) => type) }
+    }
+  }
+}
+
 function operationSchema(spec: any, parameters: any[], body: any, budget: DiscoveryBudget, location: string) {
   const properties: Record<string, any> = Object.create(null), required: string[] = []
   for (const parameter of parameters) {
-    if (parameter.in === 'formData') throw new Error('当前不支持表单或文件上传参数')
     if (!['path', 'query', 'header', 'cookie', 'querystring'].includes(parameter.in)) throw new Error(`不支持的参数位置：${parameter.in}`)
     if (Object.hasOwn(properties, parameter.name) || body && parameter.name === 'body') throw new Error(`参数名冲突：${parameter.name}；当前 MCP 使用平面参数与 body`)
     const fromContent = parameter.content ? Object.values(parameter.content)[0] as any : undefined

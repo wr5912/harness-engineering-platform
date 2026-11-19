@@ -343,7 +343,7 @@ test('Swagger 1.2 多个声明保留各自 HTTPS basePath、同名模型和 Head
   }
 })
 
-test('不支持的递归、上传及未知版本明确拒绝；登录错误给出地址、阶段和缺失字段', async t => {
+test('递归及未知版本仍明确拒绝；登录错误给出地址、阶段和缺失字段', async t => {
   const f = await fixture(t, async ({ url, json, response, origin }) => {
     if (url.pathname === '/login-broken') { response.end('not-json'); return true }
     if (url.pathname === '/login-missing') { json(200, { data: {} }); return true }
@@ -351,14 +351,12 @@ test('不支持的递归、上传及未知版本明确拒绝；登录错误给�
     if (url.pathname.startsWith('/schema-')) {
       const doc = modern('3.1.2', origin)
       if (url.pathname.endsWith('recursive')) doc.components.schemas.Item = { ...structuredClone(item), properties: { ...item.properties, child: { $ref: '#/components/schemas/Item' } } }
-      if (url.pathname.endsWith('upload')) doc.paths['/items'].post.requestBody.content = { 'multipart/form-data': { schema: item } }
       if (url.pathname.endsWith('version')) doc.openapi = '4.0.0'
       json(200, doc); return true
     }
     return false
   })
   await assert.rejects(manager.loadOpenApi(config('unsupported-recursive', f.origin + '/schema-recursive')), /递归/)
-  await assert.rejects(manager.loadOpenApi(config('unsupported-upload', f.origin + '/schema-upload')), /不支持表单、文件上传/)
   await assert.rejects(manager.loadOpenApi(config('unsupported-version', f.origin + '/schema-version')), /不支持的规范版本：4.0.0/)
   for (const mode of ['broken', 'missing']) await assert.rejects(manager.loadOpenApi(config('login-' + mode, f.origin + '/private', {
     authType: 'login', loginUrl: f.origin + '/login-' + mode, loginUsername: 'fixture', loginPassword: 'fixture-password', loginTokenPath: 'data.token',
@@ -368,4 +366,106 @@ test('不支持的递归、上传及未知版本明确拒绝；登录错误给�
     assert.match(error.message, mode === 'broken' ? /不是有效 JSON/ : /data.token/)
     assert.ok(!error.message.includes('fixture-password')); return true
   })
+})
+
+test('Swagger 2.0 表单与上传按接口跳过：HTTPS → 管理发现 → 实际 MCP GET/JSON POST/资源', async t => {
+  const f = await fixture(t, async ({ url, json, origin }) => {
+    if (!url.pathname.startsWith('/partial')) return false
+    const doc = modern('2.0', origin)
+    doc.parameters = { upload: { name: 'file', in: 'formData', required: true, type: 'file' } }
+    const upload = { operationId: 'upload_file', consumes: ['multipart/form-data'], parameters: [{ $ref: '#/parameters/upload' }], responses: { 200: { description: 'ok' } } }
+    const form = { operationId: 'submit_form', consumes: ['application/x-www-form-urlencoded'], parameters: [{ name: 'title', in: 'formData', required: false, type: 'string' }], responses: { 200: { description: 'ok' } } }
+    // 一个路径的 GET 与 POST 分开判断；路径级参数和本地引用也必须识别。
+    doc.paths['/items/{id}'].post = upload
+    doc.paths['/form'] = { parameters: form.parameters, post: { ...form, parameters: [] } }
+    if (url.pathname === '/partial-all') doc.paths = { '/upload': { post: upload }, '/form': doc.paths['/form'] }
+    if (url.pathname === '/partial-reversed') doc.paths = Object.fromEntries(Object.entries(doc.paths).reverse())
+    if (url.pathname === '/partial-fixed') { delete doc.paths['/items/{id}'].post; delete doc.paths['/form'] }
+    json(200, doc); return true
+  })
+  const server = config('partial-swagger', f.origin + '/partial')
+  const source = await manager.loadOpenApi(server)
+  const legacySource = await loadPlatform(server)
+  assert.deepEqual(legacySource.discovery, source.discovery)
+  assert.equal(source.discovery.totalOperations, 4)
+  assert.equal(source.discovery.availableOperations, 2)
+  assert.deepEqual(source.discovery.skippedOperations.map(operation => [operation.method, operation.path, operation.parameters]), [
+    ['POST', '/items/{id}', [{ name: 'file', in: 'formData', type: 'file' }]],
+    ['POST', '/form', [{ name: 'title', in: 'formData', type: 'string' }]],
+  ])
+  assert.equal(source.discovery.skippedOperations[0].pointer, '/paths/~1items~1{id}/post')
+  const reversed = await manager.loadOpenApi({ ...server, specUrl: f.origin + '/partial-reversed' })
+  assert.deepEqual([...reversed.operations.keys()].sort(), [...source.operations.keys()].sort())
+  const g = await gateway(t, [server])
+  const response = await fetch(g.origin + '/api/mcp-manager', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test', serverId: server.id }) })
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json()).openapiDiscovery, source.discovery)
+  const client = await g.client(server.id)
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['create_item', 'get_item'])
+  const read = await client.callTool({ name: 'get_item', arguments: { id: 42, q: 'a & 中' } })
+  assert.equal(read.isError, false, JSON.stringify(read))
+  const created = await client.callTool({ name: 'create_item', arguments: { body: { name: 'HTTPS实测', count: 2 } } })
+  assert.equal(created.isError, false, JSON.stringify(created))
+  const templates = await client.listResourceTemplates()
+  assert.equal(templates.resourceTemplates.length, 1)
+  const resource = await client.readResource({ uri: f.origin + '/api/items/42?q=a%20%26%20%E4%B8%AD' })
+  assert.ok(resource.contents.length)
+  const before = f.calls.filter(call => call.path.startsWith('/api/')).length
+  try { const skipped = await client.callTool({ name: 'upload_file', arguments: { file: 'invalid' } }); assert.equal(skipped.isError, true) }
+  catch (error) { assert.match(error.message, /upload_file|not found|不存在|unknown|不属于当前 OpenAPI 范围/i) }
+  assert.equal(f.calls.filter(call => call.path.startsWith('/api/')).length, before)
+  const all = await manager.loadOpenApi({ ...server, specUrl: f.origin + '/partial-all' })
+  assert.equal(all.discovery.availableOperations, 0)
+  assert.equal(all.discovery.skippedOperations.length, 2)
+  assert.equal(all.tools.length, 0)
+  assert.equal(all.resources.length, 0)
+  const allServer = { ...server, id: 'all-skipped', specUrl: f.origin + '/partial-all' }
+  const allGateway = await gateway(t, [allServer])
+  assert.deepEqual((await (await allGateway.client(allServer.id)).listTools()).tools, [])
+  // 修改规范后重新读取，不能沿用旧的跳过诊断。
+  server.specUrl = f.origin + '/partial-fixed'
+  const fixedResponse = await fetch(g.origin + '/api/mcp-manager', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test', serverId: server.id }) })
+  assert.equal(fixedResponse.status, 200)
+  assert.deepEqual((await fixedResponse.json()).openapiDiscovery, { totalOperations: 2, availableOperations: 2, skippedOperations: [] })
+})
+
+test('Swagger 1.0/1.1/1.2 转换后同样只跳过表单接口', async t => {
+  const f = await fixture(t, async ({ url, json, origin }) => {
+    const match = /^\/old-form\/(1\.[012])$/.exec(url.pathname)
+    if (!match) return false
+    const version = match[1], doc = legacy(version, origin, false)
+    doc.apis.push({ path: '/upload', operations: [{ nickname: 'upload', [version === '1.2' ? 'method' : 'httpMethod']: 'POST',
+      [version === '1.2' ? 'type' : 'responseClass']: 'void', consumes: ['multipart/form-data'],
+      parameters: [{ name: 'file', paramType: 'form', [version === '1.2' ? 'type' : 'dataType']: 'File', required: true }] }] })
+    json(200, doc); return true
+  })
+  for (const version of ['1.0', '1.1', '1.2']) {
+    const source = await manager.loadOpenApi(config('legacy-form-' + version, f.origin + '/old-form/' + version))
+    assert.equal(source.discovery.availableOperations, 2, version)
+    assert.equal(source.discovery.skippedOperations.length, 1, version)
+    assert.equal(source.discovery.skippedOperations[0].path, '/upload', version)
+  }
+})
+
+test('OpenAPI 3 表单请求体跳过，JSON 与 multipart 并存时保留 JSON；其他解析错误不吞掉', async t => {
+  const f = await fixture(t, async ({ url, json, origin }) => {
+    if (!url.pathname.startsWith('/body-')) return false
+    const doc = modern('3.1.2', origin)
+    const content = { [url.pathname === '/body-form' ? 'application/x-www-form-urlencoded' : 'multipart/form-data']: { schema: item } }
+    if (url.pathname === '/body-json') content['application/json'] = { schema: item }
+    if (url.pathname === '/body-xml') { delete content['multipart/form-data']; content['application/xml'] = { schema: item } }
+    doc.paths['/items'].post.requestBody.content = content
+    json(200, doc); return true
+  })
+  for (const mode of ['form', 'multipart']) {
+    const source = await manager.loadOpenApi(config('body-' + mode, f.origin + '/body-' + mode))
+    assert.equal(source.discovery.availableOperations, 1)
+    assert.equal(source.discovery.skippedOperations[0].code, 'unsupported-upload-body')
+    assert.equal(source.operations.has('create_item'), false)
+  }
+  const mixed = await manager.loadOpenApi(config('body-json', f.origin + '/body-json'))
+  assert.equal(mixed.discovery.skippedOperations.length, 0)
+  const result = await manager.callOpenApiTool(mixed, 'create_item', { body: { name: 'HTTPS实测', count: 2 } })
+  assert.equal(result.isError, false, JSON.stringify(result))
+  await assert.rejects(manager.loadOpenApi(config('body-xml', f.origin + '/body-xml')), /JSON/)
 })

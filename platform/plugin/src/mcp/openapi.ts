@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { ManagedDispatch } from './control.ts'
 import type { BusinessOperation } from '../business-control/contracts.ts'
-import { readApiDescription, buildApiRequest } from './openapi-client.ts'
+import { readApiDescription, buildApiRequest, type OpenApiDiscovery } from './openapi-client.ts'
 import { serviceFetch, openApiError } from './openapi-http.ts'
 
 const MAX_DOCUMENT = 2 * 1024 * 1024
@@ -26,6 +26,7 @@ export type LoadedOpenApi = {
   specDigest: string
   base: URL
   operations: Map<string, any>
+  discovery: OpenApiDiscovery
   tools: { name: string; description: string; inputSchema: any }[]
 }
 

@@ -22,6 +22,21 @@ window.__ModuleLoader__.load({
     const duplicateMemberIds = members => [...new Set(members.map(member => member.serverId)
       .filter((serverId, index, ids) => ids.indexOf(serverId) !== index))]
     const button = (label, action, disabled = false) => <button type="button" onClick={action} disabled={disabled}>{label}</button>
+    const openApiSummary = discovery => discovery.availableOperations
+      ? `已接入 ${discovery.availableOperations} 个接口，已跳过 ${discovery.skippedOperations.length} 个接口。`
+      : `无可用接口，已跳过 ${discovery.skippedOperations.length} 个接口。`
+    const openApiDiagnostics = discovery => discovery && <div aria-label="OpenAPI 接口解析结果">
+      <p className="mcp-muted" role="status">{openApiSummary(discovery)}</p>
+      {discovery.skippedOperations.length > 0 && <details className="mcp-section">
+        <summary>查看已跳过接口（{discovery.skippedOperations.length}）</summary>
+        <ul className="mcp-catalog">{discovery.skippedOperations.map(operation => <li key={`${operation.method}:${operation.path}`}>
+          <strong>{operation.method} {operation.path}</strong>
+          <small>{operation.reason}</small>
+          <small>{operation.parameters?.map(parameter => `${parameter.name} (${parameter.in}/${parameter.type})`).join('、') || operation.mediaTypes?.join('、')}</small>
+          <small>operationId: {operation.operationId}</small>
+        </li>)}</ul>
+      </details>}
+    </div>
     const styles = `
       .mcp-manager{--mcp-ink:var(--hep-text,var(--dsw-alias-label-primary,#20344c));--mcp-muted:var(--hep-muted,var(--dsw-alias-label-secondary,#607186));--mcp-line:var(--hep-border,var(--dsw-alias-border-l3,#dfe6ee));--mcp-tint:var(--hep-surface-muted,color-mix(in srgb,var(--mcp-surface) 96%,#0075ca));--mcp-blue:var(--hep-primary,#0075ca);--mcp-link:var(--hep-link,#0075ca);--mcp-surface:var(--hep-surface,var(--dsw-alias-bg-layer-1,#fff));--mcp-active:var(--hep-primary-soft,color-mix(in srgb,var(--mcp-surface) 92%,var(--mcp-blue)));width:100%;max-width:1200px;margin:20px auto 40px;color:var(--mcp-ink);font-size:14px;line-height:1.6}
       body[data-ds-dark-theme] .mcp-manager{--mcp-link:var(--hep-link,var(--dsw-alias-link,#7aaaff))}
@@ -256,13 +271,15 @@ window.__ModuleLoader__.load({
           resourceTemplates: data.resourceTemplates?.unavailable ? undefined : data.resourceTemplates?.resourceTemplates,
         } }))
         const unavailable = [data.toolsUnavailable && '工具', data.resources?.unavailable && '资源', data.resourceTemplates?.unavailable && '模板'].filter(Boolean)
+        const empty = data.openapiDiscovery?.availableOperations === 0
+        const partial = unavailable.length > 0 || empty || data.openapiDiscovery?.skippedOperations?.length > 0
         setChecks(previous => ({ ...previous, [server.id]: { at: new Date().toLocaleString(), revision: state.revision,
           tools: data.toolsUnavailable ? undefined : data.tools?.length ?? 0,
           resources: data.resources?.unavailable ? undefined : data.resources?.resources?.length,
           templates: data.resourceTemplates?.unavailable ? undefined : data.resourceTemplates?.resourceTemplates?.length,
-          partial: unavailable.length > 0, reason: unavailable.length ? [data.toolsError, data.resources?.error, data.resourceTemplates?.error].filter(Boolean).join('；') || `${unavailable.join('、')}目录读取失败，可重试连接测试。` : '',
+          openapiDiscovery: data.openapiDiscovery, empty, partial, reason: unavailable.length ? [data.toolsError, data.resources?.error, data.resourceTemplates?.error].filter(Boolean).join('；') || `${unavailable.join('、')}目录读取失败，可重试连接测试。` : '',
           kind: server.platformComposition ? 'platform' : server.specUrl ? 'openapi' : 'mcp' } }))
-        return unavailable.length > 0
+        return partial
       }
       async function testConnections() {
         if (batchRequest.current || busy || !active || state?.status !== 'ready') return
@@ -472,17 +489,10 @@ window.__ModuleLoader__.load({
             }
             setCatalog({ targetKey, ...(isGroup ? { groupId: diagnosticId } : { serverId: diagnosticId }), data })
             if (!isGroup) {
-            setDiscovered(previous => ({ ...previous,
-              [diagnosticId]: data.toolsUnavailable ? undefined : data.tools ?? [] }))
-            setDiscoveredResources(previous => ({ ...previous, [diagnosticId]: {
-              resourceUris: data.resources?.unavailable ? undefined : data.resources?.resources,
-              resourceTemplates: data.resourceTemplates?.unavailable ? undefined : data.resourceTemplates?.resourceTemplates,
-            } }))
-            setChecks(previous => ({ ...previous, [diagnosticId]: { at: new Date().toLocaleString(), revision: state.revision, tools: data.tools?.length ?? 0,
-              kind: (state.value.servers ?? []).find(server => server.id === diagnosticId)?.specUrl ? 'openapi' : 'mcp' } }))
+              recordDiscovery(savedServers.find(server => server.id === diagnosticId) ?? { id: diagnosticId }, data)
             }
           }
-          if (visible()) setStatus(action === 'test' ? (data.toolsUnavailable || data.resources?.unavailable || data.resourceTemplates?.unavailable ? '部分列表读取失败，已保留可用的发现结果；可重试发现。' : isGroup ? '已连接已发布分组端点并读取能力列表；业务效果请以实际调用结果为准。' : '配置解析与工具发现成功；新会话仍需单独验证。')
+          if (visible()) setStatus(action === 'test' ? (data.openapiDiscovery ? '' : data.toolsUnavailable || data.resources?.unavailable || data.resourceTemplates?.unavailable ? '部分列表读取失败，已保留可用的发现结果；可重试发现。' : isGroup ? '已连接已发布分组端点并读取能力列表；业务效果请以实际调用结果为准。' : '配置解析与工具发现成功；新会话仍需单独验证。')
             : execution ? '' : '上游操作已返回；请检查下方结果和新会话。')
         } catch (error) { if (!current()) return; if (action === 'test' && !isGroup) setChecks(previous => ({ ...previous, [diagnosticId]: { at: new Date().toLocaleString(), revision: state.revision, failed: true } })); if (execution) receipt(rejected ? 'failed' : 'unknown', null, String(error)); else if (visible()) setStatus(String(error)) }
         finally { if (current()) { if (execution) capabilityRequests.current.delete(receiptKey); if (visible()) setBusy(false) } }
@@ -670,6 +680,7 @@ window.__ModuleLoader__.load({
                       : check?.pending ? ['检查中', 'neutral']
                       : connectionIssue(server) ? [connectionIssue(server), 'changed']
                       : check?.failed ? ['检查失败', 'failed']
+                      : check?.empty ? ['无可用接口', 'changed']
                       : check?.partial ? ['部分可用', 'changed']
                       : check ? [check.kind === 'platform' ? '平台目录已读取' : check.kind === 'openapi' ? '规范已读取' : '连接已验证', 'verified']
                       : checks[server.id] ? ['配置已变，需重查', 'changed']
@@ -697,11 +708,12 @@ window.__ModuleLoader__.load({
                     <div className="mcp-actions">{!connectionTestTarget && <button type="button" disabled={busy || !editingServer.id || serverDraftChanged(editingServer) || editingServer.enabled === false} onClick={() => void callTest(editingServer.id)}>连接测试</button>}<button className="mcp-primary" type="button" disabled={!editingServer.id} onClick={() => openDiagnostic(editingServer.id)}>调试工具</button><label className="mcp-switch"><input type="checkbox" checked={editingServer.enabled !== false} onChange={event => editServer(currentServerIndex, 'enabled', event.target.checked)} />启用</label></div>
                   </div>
                   <div className="mcp-service-summary" aria-label="当前服务状态">
-                    <article><small>连接状态</small><strong>{serverDraftChanged(editingServer) ? '配置未保存' : currentCheck?.pending ? '检查中' : currentCheck?.failed ? '检查失败' : currentCheck?.partial ? '部分可用' : currentCheck ? currentCheck.kind === 'openapi' ? '规范已读取' : '连接成功' : '待检查'}</strong></article>
+                    <article><small>连接状态</small><strong>{serverDraftChanged(editingServer) ? '配置未保存' : currentCheck?.pending ? '检查中' : currentCheck?.failed ? '检查失败' : currentCheck?.empty ? '无可用接口' : currentCheck?.partial ? '部分可用' : currentCheck ? currentCheck.kind === 'openapi' ? '规范已读取' : '连接成功' : '待检查'}</strong></article>
                     <article><small>工具发现</small><strong>{currentCheck?.tools !== undefined ? `${currentCheck.tools} 个工具` : '待核对'}</strong><small>{currentCheck?.tools !== undefined ? '已枚举工具定义' : '尚无可用的发现结果'}</small></article>
                     {currentCheck && !currentCheck.pending && !currentCheck.failed && <article><small>资源与模板</small><strong>{currentCheck.resources ?? '未知'} 个资源 · {currentCheck.templates ?? '未知'} 个模板</strong></article>}
                   </div>
                   <p className="mcp-service-scope">{checks[editingServer.id]?.at ? `最近检查 ${checks[editingServer.id].at}。${!currentCheck ? '配置已变化，旧结果已过期，请重新检查。' : ''}` : ''}{serverDraftChanged(editingServer) ? '当前配置未保存，连接测试使用已保存配置；保存后可检查新配置。' : '连接检查只确认接口读取与工具枚举；实际调用和业务结果待验证。'}{currentCheck?.reason && <span role="alert">{currentCheck.reason}</span>}</p>
+                  {openApiDiagnostics(currentCheck?.openapiDiscovery)}
                   <nav className="mcp-service-tabs" aria-label="服务详情"><button type="button" aria-current={servicePane === 'tools' ? 'page' : undefined} onClick={() => setServicePane('tools')}>工具与调试</button><button type="button" aria-current={servicePane === 'connection' ? 'page' : undefined} onClick={() => setServicePane('connection')}>连接配置</button></nav>
                   {servicePane === 'tools' && <section className="mcp-section"><h3>已发现的工具</h3>{currentTools.length ? <ul className="mcp-discovered-list">{currentTools.map(tool => <li key={tool.name}><div><strong>{tool.name}</strong>{tool.description && <p className="mcp-muted">{tool.description}</p>}</div><button type="button" onClick={() => openDiagnostic(editingServer.id, tool.name)}>调试</button></li>)}</ul> : <p className="mcp-muted">{currentCheck?.failed ? '最近一次检查失败，暂不能列出当前配置的工具。' : '当前配置尚无已验证的工具目录。保存配置后运行连接测试，才能显示实际发现的工具。'}</p>}</section>}
                   {servicePane === 'connection' && <>
@@ -921,6 +933,7 @@ window.__ModuleLoader__.load({
                 {!diagnosticId && <p role="alert">调试目标不存在或尚未保存，请重新选择。</p>}
               </div>
               <section className="mcp-card mcp-debug-selection" aria-label="选择调试能力">
+                {openApiDiagnostics(currentCatalog?.openapiDiscovery)}
                 <nav className="mcp-service-tabs" aria-label="能力类型">{[['tools', '工具'], ['resources', '资源 URI'], ['templates', '资源模板']].map(([kind, label]) => <button key={kind} type="button" aria-current={debugType === kind ? 'page' : undefined} onClick={() => selectDebugType(kind)}>{label}</button>)}</nav>
                 {!currentCatalog ? <p className="mcp-empty">先发现当前对象的工具与资源。</p> : <>
                   {debugType === 'tools' && <>
