@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import * as manager from 'harness-mcp-manager-core'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { getBusinessControl, currentBusinessContext, withBusinessContext, withSignedRuntimeSession } from '../business-control/core.ts'
@@ -8,13 +9,14 @@ import { platformEntryUrl, platformGroupServer, platformGroupUrl, platformSource
 import { managedDispatch, managementDispatch } from './control.ts'
 import { setBusinessReportHeaderResolver } from '../business-control/reports.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
-import { McpConfigStore, type McpConfigurationView } from './store.ts'
+import { McpConfigStore, readMcpRuntimeCatalog, type McpConfigurationView } from './store.ts'
 import { COMPOSITION_SERVICE_ID } from './compositions.ts'
 import type { CompositionExtension } from './extension.ts'
 import type { BusinessContext } from '../business-control/contracts.ts'
 import { withDraftInstance } from './draft-bindings.ts'
 import { bindPlatformGroupConnection, mountMcpServers } from './connections.ts'
 import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
+import { workspaceConfigPath } from '../workspace.ts'
 
 export const { name, Config, validateConfiguration } = manager
 export const inject = manager.inject
@@ -118,11 +120,16 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     const servers = businessRuntime ? businessServers(assetRoot, value.servers, value.servers) : value.servers
     mcpManager.validateConfiguration({ ...value, servers: service ? [...servers, service] : servers })
   })
-  if (!businessRuntime) store.ensureGroupToken()
+  if (!businessRuntime) {
+    store.ensureGroupToken()
+    store.prepareRuntimeCatalog()
+  }
+  const businessCatalog = () => existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))
+    ? store.view().value : readMcpRuntimeCatalog(assetRoot) ?? store.view().value
   const config = businessRuntime ? { ...suppliedConfig,
-    groups: { get: () => businessGroups(suppliedConfig.servers.get(), suppliedConfig.groups.get(), store.view().value) },
+    groups: { get: () => businessGroups(suppliedConfig.servers.get(), suppliedConfig.groups.get(), businessCatalog()) },
     servers: { get: () => {
-      const platform = store.view().value, declared = suppliedConfig.servers.get()
+      const platform = businessCatalog(), declared = suppliedConfig.servers.get()
       const referenced = businessGroups(declared, suppliedConfig.groups.get(), platform).flatMap(group => group.members)
       const servers = [...declared]
       for (const member of referenced) if (!declared.some((server: any) => server.id === member.serverId)) {

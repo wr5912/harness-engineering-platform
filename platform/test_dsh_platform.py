@@ -39,6 +39,9 @@ class TestPlatformLauncher:
         self.plugin.mkdir(parents=True)
         shutil.copytree(PLATFORM / "plugin/assets", self.plugin / "assets")
         shutil.copytree(PLATFORM / "plugin/src", self.plugin / "src")
+        manager = self.repo / "plugins/mcp-manager"
+        manager.mkdir(parents=True)
+        shutil.copyfile(PLATFORM.parent / "plugins/mcp-manager/resource-address.ts", manager / "resource-address.ts")
         self.web = self.repo / "runtime" / "adapters" / "dsh-web"
         self.web.mkdir(parents=True)
         adapter = self.repo / "runtime/adapters/dsh-container"
@@ -368,6 +371,13 @@ if sys.argv[1:] == ["run", "build"]:
         private = {"schemaVersion": 1, "sharedToken": "", "servers": {}}
         assert json.loads(private_path.read_text()) == private
         assert stat.S_IMODE(private_path.stat().st_mode) == 0o600
+        if public_location == "mcp/manager.json":
+            migrated = json.loads(public_path.read_text())
+            assert migrated["schemaVersion"] == 2
+            assert migrated["servers"][0]["auth"] == {"type": "none"}
+            assert stat.S_IMODE(public_path.stat().st_mode) == 0o600
+            assert (self.assets / "mcp/.local/runtime/manager.json").is_file()
+            preserved[public_path] = public_path.read_bytes()
         private.update(sharedToken="fixture-group-token", servers={"saved": {"apiKey": "fixture-api-key"}})
         private_path.write_text(json.dumps(private) + "\n", encoding="utf-8")
         preserved[private_path] = private_path.read_bytes()

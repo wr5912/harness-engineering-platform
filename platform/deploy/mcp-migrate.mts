@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from '../lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
 import { readCompositions, compositionConfig } from '../plugin/src/mcp/compositions.ts'
+import { McpConfigStore } from '../plugin/src/mcp/store.ts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
@@ -111,6 +112,9 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
     for (const [legacy, target] of [['.local/credentials/mcp-manager.json', 'credentials.json'], ['.local/credentials/mcp-manager.lock', 'credentials.lock']]) {
       backup(legacy); const path = join(plan.root, legacy); rmSync(path, { force: true }); symlinkSync(relative(dirname(path), join(plan.root, 'mcp/.local/credentials', target)), path)
     }
+    // Prepare may replace the moved v1 document with v2 before startup succeeds.
+    backup('mcp/manager.json')
+    backup('mcp/.local/runtime')
     await activate()
     writeFileSync(join(directory, 'receipt.json'), JSON.stringify({ status: 'applied', paths: [...plan.moves.map(item => item.to), ...plan.writes.map(item => item.path)] }, null, 2))
     return directory
@@ -124,7 +128,22 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
 
 export async function migrateMcp(input: Options) {
   const options = { ...input, programRoot: resolve(input.programRoot), dataRoot: resolve(input.dataRoot) }, plan = planMcpMigration(options.dataRoot)
-  if (plan.complete) return { status: 'unchanged', paths: [] }
+  if (plan.complete) {
+    const manager = join(options.dataRoot, 'mcp/manager.json')
+    const store = new McpConfigStore(options.dataRoot, () => {})
+    if (json(manager).schemaVersion === 2) {
+      if (!options.dryRun) store.prepareRuntimeCatalog()
+      return { status: 'unchanged', paths: [] }
+    }
+    store.view()
+    if (!options.dryRun) {
+      if (managedState(options.dataRoot, options.programRoot)) {
+        throw new Error('平台正在使用 v1 MCP 配置。请停止当前平台并使用新版 prepare，再启动平台及托管实例。')
+      }
+      store.migrate()
+    }
+    return { status: options.dryRun ? 'planned' : 'applied', paths: ['mcp/manager.json'] }
+  }
   const state = managedState(options.dataRoot, options.programRoot)
   if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程与监听不符，未迁移')
   const busy = state ? await readUpdateActivity(options, state, workspaceIdentity(options.dataRoot).id) : []

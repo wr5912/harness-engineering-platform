@@ -17,6 +17,7 @@ function configurations(root: string): Record<string, { label: string; value: ()
   [existsSync(join(root, 'config/mcp-compositions.json')) && !existsSync(join(root, 'mcp/compositions.json')) ? 'config/mcp-compositions.json' : 'mcp/compositions.json']: { label: '组合目录', value: () => ({ schema_version: '2.0', compositions: [] }), valid: v => ['1.0', '2.0'].includes(v?.schema_version) && Array.isArray(v.compositions) },
 } }
 const accountFile = '.local/credentials/admin.json'
+const mcpManagerFile = 'mcp/manager.json'
 const accountValid = (v: any) => typeof v?.username === 'string' && Boolean(v.username.trim()) && v.username.length <= 256 && typeof v.password === 'string' && Boolean(v.password) && v.password.length <= 1024
 export function selectedRoot(value: string) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('请填写数据工作区目录')
@@ -128,6 +129,7 @@ export async function previewWorkspace(input: SetupRequest) {
   const plannedChanges = input.action === 'clone' ? ['克隆完整 Git 历史到临时目录，检查结构后移动到目标位置'] : []
   if (state.checks.find(c => c.id === 'repository')?.status !== 'ok' && input.action !== 'clone') plannedChanges.push('在目标数据目录执行 git init，不添加或提交已有文件')
   for (const c of state.checks) if (c.status === 'missing' && c.id in configurations(root)) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
+  if (input.action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
   const ignore = missingIgnoreRules(root)
   if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
   if (state.needsAccount) plannedChanges.push('仅在不存在时创建本地账号文件 .local/credentials/admin.json（权限 0600）')
@@ -179,6 +181,9 @@ export async function initializeWorkspace(input: SetupRequest) {
       if (plan.checks.find(c => c.id === 'repository')?.status !== 'ok') await git(['init', '--', root])
     }
     for (const [relative, spec] of Object.entries(configurations(working))) writeMissing(working, relative, spec.value())
+    if (input.action === 'new') writeMissing(working, mcpManagerFile, {
+      schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
+    })
     const ignore = missingIgnoreRules(working)
     if (ignore.missing.length) appendFileSync(join(working, '.gitignore'), `${ignore.content && !ignore.content.endsWith('\n') ? '\n' : ''}${ignore.missing.join('\n')}\n`)
     initializeLocalAccount(working, account)

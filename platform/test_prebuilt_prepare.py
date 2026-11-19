@@ -36,7 +36,7 @@ def prepared_platform(tmp_path, monkeypatch):
         platform.PLATFORM_PATCH: "[]\n",
     })
     events = []
-    monkeypatch.setattr(platform, "migrate_mcp_patch", lambda _profile: events.append("migrate"))
+    monkeypatch.setattr(platform, "prepare_mcp_configuration", lambda _profile: events.append("migrate"))
     monkeypatch.setattr(platform, "link_bundle", lambda _profile: events.append("link"))
     monkeypatch.setattr(platform, "synchronize_runtime_image_references", lambda _home: events.append("references"))
 

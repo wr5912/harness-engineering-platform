@@ -760,6 +760,41 @@ def mcp_row_removed(source, row):
     return source[:start] + source[end:]
 
 
+def prepare_mcp_configuration(profile):
+    canonical = asset_root() / "mcp/manager.json"
+    if canonical.is_symlink() or canonical.parent.is_symlink():
+        raise PlatformError("MCP 配置路径必须是实体路径。")
+    selected = mcp_store_paths()[0]
+    if selected.is_symlink():
+        raise PlatformError("MCP 配置路径必须是实体路径。")
+    if selected.exists():
+        try:
+            with selected.open(encoding="utf-8") as handle:
+                document = json.load(handle)
+            if not isinstance(document, dict):
+                raise ValueError("not an object")
+            schema = document.get("schemaVersion")
+        except (ValueError, UnicodeError):
+            raise PlatformError("MCP 配置 JSON 无效。") from None
+    else:
+        schema = None
+    if schema != 2:
+        migrate_mcp_patch(profile)
+    else:
+        patch = profile / "cordis.patch.yml"
+        if patch.is_symlink():
+            raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
+        source = patch.read_text(encoding="utf-8")
+        normalized_mcp_patch(profile, source)
+        if split_legacy_mcp(source):
+            raise PlatformError("原生 Patch 仍含 MCP 配置，与 manager.json 并存；保留两份配置。")
+    if canonical.exists() or schema == 2:
+        result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
+                                 str(asset_root())], capture_output=True, text=True)
+        if result.returncode != 0:
+            raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
+
+
 def migrate_mcp_patch(profile):
     paths = mcp_credential_paths()
     for directory in (asset_root() / ".local", paths["directory"].parent, paths["directory"]):
@@ -1046,8 +1081,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
     if not user_patch.exists():
         user_patch.write_text("[]\n", encoding="utf-8")
     # 在重建 bundle 链接前核对旧 MCP 身份并迁出配置；换链后会丢失旧来源关系。
-    # MCP 数据与本地凭据的准备不取决于 HOME 是否受 Git 管理。
-    migrate_mcp_patch(profile)
+    prepare_mcp_configuration(profile)
     link_bundle(profile)
     if versioned:
         rendered = {PLATFORM_PATCH: rendered[PLATFORM_PATCH]}

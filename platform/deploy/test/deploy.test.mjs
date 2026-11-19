@@ -361,6 +361,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
     const identityA = { tag: 'hep:frozen-a', fingerprint: `sha256:${'a'.repeat(64)}` }
     const identityB = { tag: 'hep:advanced-b', fingerprint: `sha256:${'b'.repeat(64)}` }
+    const manager = { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'same-batch-mcp-token' } }
     const sourceAccess = { enabled: true, policy: 'keep-policy', gateway: { host: '127.0.0.1', port: 53105,
       sharedSecretFile: '.local/credentials/business-shared.key', instances: [{ agentId: 'agent', instanceId: 'source-instance' }] } }
     const controlState = { schemaVersion: 1, restrictionVersion: 7, instances: { source: {} }, sessions: { session: {} },
@@ -372,11 +373,20 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
       events: [{ id: 'historical-event' }], additionalHistory: 'keep-history' }
     for (const [repo, file] of [[program, 'platform/deploy/install.sh'], [data, 'workspace.json']]) {
       write(join(repo, file), '{}')
-      write(join(repo, '.gitignore'), '.local/\n')
+      write(join(repo, '.gitignore'), '.local/\nnode_modules/\n')
       if (repo === data) {
         write(join(data, 'config/business-access.json'), JSON.stringify(sourceAccess))
-        write(join(data, 'mcp/manager.json'), JSON.stringify({ sharedToken: 'same-batch-mcp-token', servers: [] }))
+        write(join(data, 'mcp/manager.json'), JSON.stringify(manager))
+        write(join(data, 'agents/fixture/harness.yaml'), '{}')
       } else {
+        const standalone = join(program, 'runtime/adapters/dsh-container/standalone-deps')
+        write(join(standalone, 'package.json'), '{"dependencies":{}}')
+        write(join(standalone, 'package-lock.json'), '{"packages":{"":{"dependencies":{}}}}')
+        write(join(standalone, 'requirements.txt'), '')
+        write(join(program, 'platform/plugin/package.json'), '{}')
+        for (const name of ['mcp-manager.js', 'business-runtime.js']) {
+          write(join(program, 'platform/plugin/lib', name), 'export default true\n')
+        }
         write(join(program, 'runtime-identity.json'), JSON.stringify(identityA))
         write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), 'from pathlib import Path\nprint((Path(__file__).parents[3] / "runtime-identity.json").read_text())\n')
         write(join(program, 'platform/plugin/build.mjs'), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -399,6 +409,8 @@ if(existsSync(advance)) {
       git('remote', 'add', 'origin', 'https://example.invalid/repo.git')
       git('add', '.'); git('commit', '-m', 'fixture')
     }
+    symlinkSync(new URL('../../plugin/node_modules/', import.meta.url), join(program, 'platform/plugin/node_modules'))
+    write(join(data, 'mcp/.local/runtime/manager.json'), 'generated catalog')
     const patch = '.local/platform-home/profiles/harness-platform/cordis.patch.yml'
     const hostResources = join(program, '.local/docker-resources/amd64')
     write(join(assets, 'standard-node/node_modules/zod/package.json'), '{"name":"zod","version":"4.6.5"}')
@@ -445,7 +457,10 @@ if(existsSync(advance)) {
     assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/credentials/models.llm-api-key')), true)
     assert.deepEqual(JSON.parse(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'))), { ...sourceAccess, gateway: { ...sourceAccess.gateway, instances: [] } })
     assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/instances')), false)
-    assert.equal(JSON.parse(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/mcp/manager.json'))).sharedToken, 'same-batch-mcp-token')
+    const archivedManager = join(unpacked, 'manager-workspace/harness-engineering-platform-data/mcp/manager.json')
+    assert.deepEqual(JSON.parse(readFileSync(archivedManager)), manager)
+    assert.equal(statSync(archivedManager).mode & 0o777, 0o600)
+    assert.equal(existsSync(join(archivedManager, '../.local/runtime')), false)
     assert.equal(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/credentials/business-shared.key'), 'utf8'), 'gateway-credential')
     const control = JSON.parse(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/business-control/state.json')))
     assert.deepEqual(control, { ...controlState, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: controlState.riskFacts.portable }, localRiskFacts: {},
@@ -489,8 +504,7 @@ if(existsSync(advance)) {
     run('tar', ['-C', image, '-cf', archive, 'manifest.json', `${digest}.json`])
     const frozenCommit = run('git', ['-C', program, 'rev-parse', 'HEAD']).trim()
     write(join(program, '.local/advance-source'), 'advance after snapshot')
-    const frozen = pack({ ...options, out: join(root, 'source-advanced-out'), includeWorkingTree: true,
-      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` })
+    const frozen = pack({ ...options, out: join(root, 'source-advanced-out'), includeWorkingTree: true })
     assert.notEqual(run('git', ['-C', program, 'rev-parse', 'HEAD']).trim(), frozenCommit)
     assert.deepEqual(JSON.parse(readFileSync(join(program, 'runtime-identity.json'), 'utf8')), identityB)
     const frozenRoot = join(root, 'source-advanced-unpacked')
@@ -499,14 +513,8 @@ if(existsSync(advance)) {
     assert.equal(frozenManifest.package.commit, frozenCommit)
     assert.ok(frozenManifest.package.warnings.some(message => message.includes('程序来源在打包期间') && message.includes(frozenCommit)))
     assert.deepEqual(JSON.parse(readFileSync(join(frozenRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityA)
-    assert.equal(frozenManifest.image.fingerprint, identityA.fingerprint)
-    assert.equal(frozenManifest.image.id, `sha256:${digest}`)
-    const differentSource = pack({ ...options, out: join(root, 'different-source-out'), includeWorkingTree: true,
-      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` })
-    const differentRoot = join(root, 'different-source-unpacked')
-    zipExtract(differentSource.archive, differentRoot)
-    assert.equal(JSON.parse(readFileSync(join(differentRoot, 'install/manifest.json'), 'utf8')).image.id, `sha256:${digest}`)
-    assert.deepEqual(JSON.parse(readFileSync(join(differentRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityB)
+    assert.throws(() => pack({ ...options, out: join(root, 'different-source-out'), includeWorkingTree: true,
+      includeImage: true, imageArchive: archive, imageId: `sha256:${digest}` }), /标准 Runtime 严格校验失败.*镜像构建指纹不符/)
     write(join(program, 'platform/plugin/build.mjs'), 'throw new Error("fixture-frozen-build-failed")\n')
     const failedOutput = join(root, 'build-failed-out')
     assert.throws(() => pack({ ...options, out: failedOutput, includeWorkingTree: true }), /打包端编译程序快照失败.*fixture-frozen-build-failed/s)
@@ -585,16 +593,22 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
   try {
     const source = join(root, 'source'), target = join(root, 'target'), home = join(root, 'manager')
     const write = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, value) }
-    for (const path of ['config/mcp-manager.json', '.local/agent-access/state.json', '.local/credentials/models.llm-api-key', 'mcp/.local/runs/one.json']) write(join(source, path), path)
-    for (const path of ['.local/build-cache/obsolete', 'mcp/.local/cache/source/obsolete', '.local/platform-service/status.json']) write(join(source, path), 'transient')
+    const retained = ['config/mcp-manager.json', '.local/agent-access/state.json', '.local/credentials/models.llm-api-key',
+      'mcp/manager.json', 'mcp/.local/runs/one.json']
+    for (const path of retained) write(join(source, path), path)
+    for (const path of ['.local/build-cache/obsolete', 'mcp/.local/cache/source/obsolete', '.local/platform-service/status.json',
+      'mcp/.local/runtime/manager.json', 'mcp/manager.json.lock']) write(join(source, path), 'transient')
     for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
     write(join(home, 'profiles/harness-platform/node_modules/obsolete'), 'regenerate')
     process.env.HARNESS_MANAGER_DSH_HOME = home
     process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
-    for (const path of ['config/mcp-manager.json', '.local/agent-access/state.json', '.local/credentials/models.llm-api-key', 'mcp/.local/runs/one.json']) assert.equal(readFileSync(join(target, path), 'utf8'), path)
+    for (const path of retained) assert.equal(readFileSync(join(target, path), 'utf8'), path)
     for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) assert.equal(readFileSync(join(target, '.local/platform-home', path), 'utf8'), path)
-    for (const path of ['.local/build-cache', 'mcp/.local/cache', '.local/platform-service', '.local/platform-home/profiles/harness-platform/node_modules']) assert.equal(existsSync(join(target, path)), false)
+    for (const path of ['.local/build-cache', 'mcp/.local/cache', '.local/platform-service',
+      '.local/platform-home/profiles/harness-platform/node_modules', 'mcp/.local/runtime', 'mcp/manager.json.lock']) {
+      assert.equal(existsSync(join(target, path)), false)
+    }
     write(join(source, '.local/artifacts/agent-deployments/export.zip'), 'installation archive')
     write(join(source, '.local/asset-dependencies/old/node_modules/cache'), 'dependency cache')
     const installed = '.local/acceptance/custom-name/installed'

@@ -11,6 +11,8 @@ import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-c
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
 import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
 import { instanceStateRoot } from '../../../platform/plugin/src/workspace.ts'
+import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
+import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
@@ -31,9 +33,11 @@ const containerPatch = '/opt/harness-business/business.patch.yml'
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
 export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string, uid: number, gid: number, business: boolean) {
   const credentials = mcpCredentialPaths(assetRoot)
-  const directories = business ? [join(assetRoot, 'config'), credentials.directory].filter(existsSync) : []
-  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'),
-    join(assetRoot, 'mcp/manager.json'), credentials.file].filter(existsSync) : [])]
+  const projection = mcpRuntimeCatalogPath(assetRoot)
+  const projected = existsSync(projection)
+  const directories = business ? [join(assetRoot, 'config'), projected ? dirname(projection) : credentials.directory].filter(existsSync) : []
+  const mcpFiles = projected ? [projection] : [join(assetRoot, 'mcp/manager.json'), credentials.file]
+  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), ...mcpFiles].filter(existsSync) : [])]
   for (const path of [...directories, ...new Set(files)]) {
     try {
       if (process.geteuid?.() === 0) chownSync(path, uid, gid)
@@ -211,8 +215,17 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const retainedGroups = manager?.config.groups ?? []
   const declaredGroups = sourceManager?.config?.groups ?? []
   if (!Array.isArray(retainedGroups) || !Array.isArray(declaredGroups)) throw new Error('业务来源 MCP 配置种子无效')
-  const managerConfig = manager && { ...manager.config, groups: [...retainedGroups,
-    ...declaredGroups.filter((group: any) => !retainedGroups.some((current: any) => current.id === group.id))] }
+  const projection = mcpRuntimeCatalogPath(config.assetRoot)
+  const projected = existsSync(projection)
+  const groups = [...retainedGroups, ...declaredGroups.filter((group: any) => !retainedGroups.some((current: any) => current.id === group.id))]
+  const managerConfig = manager && (projected ? {
+    servers: (manager.config.servers ?? []).map((server: any) => {
+      const group = bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
+      return { id: server.id, enabled: server.enabled, tools: server.tools ?? { mode: 'all', names: [] },
+        ...(group ? { url: group.url } : {}) }
+    }),
+    groups,
+  } : { ...manager.config, groups })
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
   if (manager) for (const file of ['lib/mcp-manager.js', 'business/mcp-manager.js']) {
     if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 MCP manager 插件尚未构建')
@@ -242,7 +255,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const managedEntries = input.managedPatch ? yaml.load(readFileSync(input.managedPatch, 'utf8'), { schema: patchSchema }) : []
   if (!Array.isArray(managedEntries)) throw new Error('业务来源配置 Patch 无效')
   const connectionPatches = managedEntries.flatMap(item => [item, ...(item?.insert ?? [])]).flatMap(item => {
-    if (!item?.id || !item.config) return []
+    if (!item?.id || !item.config || item.id === manager?.id) return []
     const config = projectLinks(item.config)
     return JSON.stringify(config) === JSON.stringify(item.config) ? [] : [{ id: item.id, config }]
   })
@@ -269,21 +282,34 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   service.environment.push(`HARNESS_BUSINESS_AGENT_ID=${input.agentId}`)
   service.environment.push(`HARNESS_BUSINESS_INSTANCE_ID=${input.name}`)
   const configDirectory = join(config.assetRoot, 'config'), credentials = mcpCredentialPaths(config.assetRoot)
-  const usesMcpCredentials = unrestricted || Boolean(manager)
-  const hasMcpCredentials = existsSync(credentials.file)
-  if (lstatSync(configDirectory).isSymbolicLink() || !lstatSync(configDirectory).isDirectory()
-    || usesMcpCredentials && (hasMcpCredentials
-      ? lstatSync(credentials.directory).isSymbolicLink() || !lstatSync(credentials.directory).isDirectory()
-        || lstatSync(credentials.file).isSymbolicLink() || !lstatSync(credentials.file).isFile()
-      : Boolean(manager) || existsSync(credentials.legacyFile))) {
+  const canonical = join(config.assetRoot, 'mcp/manager.json')
+  const legacyManager = join(configDirectory, 'mcp-manager.json')
+  const usesMcp = unrestricted || Boolean(manager)
+  const hasLegacyCredentials = existsSync(credentials.file)
+  const inlineLegacyAuth = existsSync(legacyManager) && JSON.parse(readFileSync(legacyManager, 'utf8')).schemaVersion === 2
+  // 旧位置中的单文件凭据须留在平台侧。
+  const configMounts = (projected && existsSync(legacyManager)) || inlineLegacyAuth
+    ? ['business-access.json', 'sites.json'].filter(name => existsSync(join(configDirectory, name))).map(name => ({
+      type: 'bind', source: join(configDirectory, name), target: `${containerAssets}/config/${name}`, read_only: true,
+    }))
+    : [{ type: 'bind', source: configDirectory, target: `${containerAssets}/config`, read_only: true }]
+  const invalidLegacy = () => inlineLegacyAuth || (existsSync(canonical) && JSON.parse(readFileSync(canonical, 'utf8')).schemaVersion === 2)
+    || (hasLegacyCredentials
+      ? !lstatSync(credentials.directory).isDirectory() || !lstatSync(credentials.file).isFile()
+      : Boolean(manager) || existsSync(credentials.legacyFile))
+  if (!lstatSync(configDirectory).isDirectory() || usesMcp && (projected
+    ? !lstatSync(dirname(projection)).isDirectory() || !lstatSync(projection).isFile()
+    : invalidLegacy())) {
     throw new Error('业务 Runtime 配置或 MCP 专用凭据目录尚未准备；请运行平台 prepare')
   }
   service.volumes.push(
     { type: 'bind', source: pluginRoot, target: containerPlugin, read_only: true },
-    { type: 'bind', source: configDirectory, target: `${containerAssets}/config`, read_only: true },
-    ...(usesMcpCredentials && hasMcpCredentials ? [{ type: 'bind', source: credentials.directory,
-      target: mcpCredentialPaths(containerAssets, existsSync(join(config.assetRoot, 'mcp/manager.json'))).directory, read_only: true }] : []),
-    ...(existsSync(join(config.assetRoot, 'mcp/manager.json')) ? [{ type: 'bind', source: join(config.assetRoot, 'mcp/manager.json'), target: `${containerAssets}/mcp/manager.json`, read_only: true }] : []),
+    ...configMounts,
+    ...(usesMcp && projected ? [{ type: 'bind', source: dirname(projection),
+      target: dirname(mcpRuntimeCatalogPath(containerAssets)), read_only: true }] : []),
+    ...(usesMcp && !projected && hasLegacyCredentials ? [{ type: 'bind', source: credentials.directory,
+      target: mcpCredentialPaths(containerAssets, existsSync(canonical)).directory, read_only: true }] : []),
+    ...(usesMcp && !projected && existsSync(canonical) ? [{ type: 'bind', source: canonical, target: `${containerAssets}/mcp/manager.json`, read_only: true }] : []),
     ...(!unrestricted ? [{ type: 'bind', source: config.sharedSecretFile!, target: containerSecret, read_only: true }] : []),
     { type: 'bind', source: '${DSH_BUSINESS_PATCH_HOST:?业务控制 Patch 由启动器注入}', target: containerPatch, read_only: true },
   )

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -120,6 +120,9 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   removeTree(join(target, '.git'))
   copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', ...deploymentInstanceStatePaths], true)
   initializeDeploymentInstanceState(target)
+  for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
+    if (existsSync(path)) chmodSync(path, 0o600)
+  }
   const profile = externalHome ? relative(target, join(staging, bundlePaths.managerHome, 'profiles/harness-platform')) : '.local/platform-home/profiles/harness-platform'
   const resourceProfile = '.local/platform-home/profiles/harness-platform'
   const sourceProfile = join(managerHome(dataRoot), 'profiles/harness-platform')
@@ -300,7 +303,8 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     extensions,
     image,
     data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
-    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
+    sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, `${bundlePaths.data}/mcp/manager.json`,
+      `${bundlePaths.repositories}/data.bundle`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,
   }
   writeManifest(join(staging, bundlePaths.manifest), manifest)
   const archive = join(out, `${packageName}.zip`)

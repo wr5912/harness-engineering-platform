@@ -70,7 +70,7 @@ test('hep mcp exposes read-only catalog and composition receipts', t => {
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
   mkdirSync(join(dataRoot, 'mcp'))
   writeFileSync(join(dataRoot, 'mcp/manager.json'), JSON.stringify({ servers: [{ id: 'fixture-service' }], groups: [{ id: 'fixture-group' }] }))
-  writeFileSync(join(dataRoot, 'mcp/current-manifest.json'), JSON.stringify({ registered_count: 1, compositions: [{ id: 'fixture-composition' }] }))
+  writeFileSync(join(dataRoot, 'mcp/validate_catalog.py'), `print('{"registered_count":1,"compositions":[{"id":"fixture-composition"}]}')\n`)
   const catalog = run(hep, ['mcp', 'catalog', '--data-root', dataRoot, '--json'])
   assert.equal(catalog.status, 0, catalog.stderr)
   const catalogValue = JSON.parse(catalog.stdout)

@@ -54,6 +54,10 @@ test('新工作区预览无写入，初始化保持空业务并可复用账号�
   await initializeWorkspace(request)
   assert.equal((await inspectWorkspace(f.root)).ready, true)
   assert.equal(JSON.parse(readFileSync(join(f.root, 'mcp/compositions.json'))).schema_version, '2.0')
+  assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'mcp/manager.json'))), {
+    schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
+  })
+  assert.equal(existsSync(join(f.root, 'mcp/.local/credentials/manager.json')), false)
   assert.equal(existsSync(join(f.root, 'config/mcp-compositions.json')), false)
   assert.equal(existsSync(join(f.root, 'agents')), false)
   assert.equal(existsSync(join(f.root, 'evolution')), false)

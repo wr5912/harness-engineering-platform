@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
       ...(server.builtinTools ?? []).map(tool => ({ ...tool, originLabel: '平台内置 · 运行查询' })),
     ].map(tool => ({ ...tool, name: tool.toolName || tool.name }))
     const emptyServer = () => ({ id: '', description: '', specUrl: '', insecureSkipVerify: true, authType: 'credential',
-      apiKey: '', authHeader: 'Authorization', loginUrl: '', loginUsername: '', loginPassword: '', loginTokenPath: 'data.token',
+      apiKey: '', authHeader: 'Authorization', loginUrl: '', loginUsername: '', loginPassword: '', loginTokenPath: '',
       enabled: true, tools: { mode: 'all', names: [] } })
     const commonHeaders = ['Authorization', 'X-API-Key', 'Api-Key', 'X-Auth-Token']
     const emptyGroup = () => ({ id: '', members: [] })
@@ -364,9 +364,20 @@ window.__ModuleLoader__.load({
           onSelectServerId?.(value)
         }
         setDraft(previous => {
-        const next = structuredClone(previous)
-        next.servers[index][field] = value
-        return next
+          const next = structuredClone(previous)
+          const server = next.servers[index]
+          server[field] = value
+          if (field === 'authType' && value === 'login') {
+            delete server.apiKey
+            delete server.authHeader
+          }
+          if (field === 'authType' && value === 'credential') {
+            delete server.loginUrl
+            delete server.loginUsername
+            delete server.loginPassword
+            delete server.loginTokenPath
+          }
+          return next
         })
       }
       const switchServerType = (index, type) => {
@@ -738,7 +749,7 @@ window.__ModuleLoader__.load({
                       <label className="mcp-field mcp-wide">登录接口地址{input(editingServer.loginUrl, value => editServer(currentServerIndex, 'loginUrl', value), { placeholder: 'https://…/login' })}</label>
                       <label className="mcp-field">用户名{input(editingServer.loginUsername, value => editServer(currentServerIndex, 'loginUsername', value), { autoComplete: 'username' })}</label>
                       <label className="mcp-field">密码{input(editingServer.loginPassword, value => editServer(currentServerIndex, 'loginPassword', value), { type: 'password', autoComplete: 'new-password' })}</label>
-                      <label className="mcp-field">登录响应中的凭据字段{input(editingServer.loginTokenPath, value => editServer(currentServerIndex, 'loginTokenPath', value), { placeholder: 'token 或 data.access_token' })}</label>
+                      <label className="mcp-field">令牌响应字段路径{input(editingServer.loginTokenPath, value => editServer(currentServerIndex, 'loginTokenPath', value), { placeholder: '默认 token，也可填写 data.access_token' })}</label>
                       <p className="mcp-muted mcp-wide">以 JSON 的 username、password 字段登录；凭据按 OpenAPI 安全声明发送。规范发现遇 401 可重新登录一次；已派发的业务调用不自动重放。</p>
                     </> : <>
                       <label className="mcp-field">凭据 Header 字段<select value={commonHeaders.includes(editingServer.authHeader ?? 'Authorization') ? (editingServer.authHeader ?? 'Authorization') : 'custom'} onChange={event => editServer(currentServerIndex, 'authHeader', event.target.value === 'custom' ? '' : event.target.value)}>

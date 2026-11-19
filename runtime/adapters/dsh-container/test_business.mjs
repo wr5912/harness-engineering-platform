@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, renderBusinessInstance, syncSourceMcp } from './business.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
+import { McpConfigStore, mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { bindPlatformEntry } from '../../../platform/plugin/src/business-control/runtime-address.ts'
 const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
 const yaml = require('js-yaml')
@@ -293,6 +294,37 @@ test('未迁移的凭据拒绝生成研究挂载，不回退到整个数据根',
   const f = fixture(t)
   rmSync(mcpCredentialPaths(f.config.assetRoot).directory, { recursive: true })
   assert.throws(() => renderBusinessInstance(f.config, f.input), /平台 prepare/)
+})
+
+test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选择和组身份', t => {
+  const f = fixture(t), root = f.config.assetRoot
+  writeFileSync(join(root, 'config/sites.json'), '{"platform":"/"}')
+  const main = join(root, 'config/mcp-manager.json')
+  const projection = mcpRuntimeCatalogPath(root)
+  const tools = { mode: 'selected', names: ['lookup'] }
+  writeFileSync(main, JSON.stringify({ schemaVersion: 2, publicationAuth: { bearerToken: 'fixture-token' },
+    servers: [{ id: 'soc', enabled: true, specUrl: 'https://upstream.invalid/spec.json',
+      auth: { type: 'header', name: 'X-API-Key', value: 'fixture-key' }, tools }], groups: [] }))
+  new McpConfigStore(root, () => {}).prepareRuntimeCatalog()
+  const seed = join(f.managed, 'web-profile.seed.patch.yml')
+  writeFileSync(seed, yaml.dump([{ id: 'mcp-session-manager', name: '/opt/dsh-managed/mcp-manager/index.mjs', config: {
+    servers: [{ id: 'soc', enabled: true, specUrl: 'https://old.invalid/spec.json', apiKey: 'old-key', tools },
+      { id: 'published', url: 'http://old.invalid/mcp/groups/published/v2', tools }],
+    groups: [],
+  } }]))
+  const accessFile = join(root, 'config/business-access.json')
+  writeFileSync(accessFile, JSON.stringify({ schemaVersion: 1, enabled: true, gateway: { managementUrl: 'http://host.docker.internal:53190/' } }))
+  const rendered = renderBusinessInstance(f.config, f.input)
+  const compose = yaml.load(rendered.compose)
+  const patch = yaml.load(rendered.patch).flatMap(item => item.insert ?? [])
+  const [source, group] = patch.find(item => item.id === 'business-mcp-manager').config.servers
+  assert.deepEqual(source, { id: 'soc', enabled: true, tools })
+  assert.equal(group.url, 'http://host.docker.internal:53190/mcp/groups/published/v2')
+  assert.ok(!rendered.patch.includes('old-key') && !rendered.patch.includes('old.invalid') && !rendered.patch.includes('fixture-token'))
+  const mounted = compose.services.dsh.volumes.map(item => item.source)
+  assert.ok(mounted.includes(dirname(projection)))
+  assert.ok(!mounted.includes(main) && !mounted.includes(dirname(main)) && !mounted.includes(mcpCredentialPaths(root).directory))
+  assert.ok(!readFileSync(projection, 'utf8').includes('fixture-key'))
 })
 
 test('业务公开根使用网关来源和实例子路径，不暴露容器监听地址', t => {

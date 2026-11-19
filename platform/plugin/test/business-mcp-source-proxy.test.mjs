@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,6 +28,7 @@ async function sourceManager(t) {
     "export { BusinessConnection } from './src/business-control/runtime.ts'",
     "export { platformSourceUrl } from './src/business-control/group-link.ts'",
     "export { mcpCredentialPaths } from './src/mcp/credential-path.ts'",
+    "export { McpConfigStore, readMcpSharedToken } from './src/mcp/store.ts'",
   ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
   bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
   define: { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify('fixture-only-source-proxy') } })
@@ -148,20 +149,51 @@ async function fixture(t, options = {}) {
     groupUrl: id => `${platformOrigin}/hep/mcp/groups/${id}/v2`, groupFetch: (id, sessionId) => connection.groupFetch(id, sessionId) }
   const template = `${sourceOrigin}/tasks/{taskId}{?includeUnits,pageNum}`
   const business = context(runtime)
-  manager.apply(business, { servers: { get: () => [{ id: 'source', serverName: 'business-source', enabled: true,
+  const store = new manager.McpConfigStore(root, () => {})
+  let businessRoot = root
+  if (options.projected) {
+    store.migrate()
+    businessRoot = join(root, 'business')
+    mkdirSync(join(businessRoot, 'config'), { recursive: true })
+    mkdirSync(join(businessRoot, 'mcp/.local'), { recursive: true })
+    for (const file of ['sites.json', 'business-access.json']) {
+      copyFileSync(join(root, 'config', file), join(businessRoot, 'config', file))
+    }
+    symlinkSync(join(root, 'mcp/.local/runtime'), join(businessRoot, 'mcp/.local/runtime'), 'dir')
+  }
+  process.env.HARNESS_ASSET_ROOT = businessRoot
+  try {
+    manager.apply(business, { servers: { get: () => [{ id: 'source', serverName: 'business-source', enabled: true,
     specUrl: 'http://127.0.0.1:1/retired.json', tools: { mode: 'selected', names: [...selectedNames, 'hidden_action'] } }] },
-  groups: { get: () => [{ id: 'business-tools', members: [{ serverId: 'source', names: selectedNames,
-    resourceUris: [`${sourceOrigin}/assets`], resourceTemplates: [template, `${sourceOrigin}/tasks/{taskId}/scope`] }] }] }, sharedToken: { get: () => 'b'.repeat(64) } })
+    groups: { get: () => [{ id: 'business-tools', members: [{ serverId: 'source', names: selectedNames,
+      resourceUris: [`${sourceOrigin}/assets`], resourceTemplates: [template, `${sourceOrigin}/tasks/{taskId}/scope`] }] }] }, sharedToken: { get: () => 'b'.repeat(64) } })
+  } finally { process.env.HARNESS_ASSET_ROOT = root }
   const open = async (fetcher = runtime.sourceFetch('source', 'session-source')) => {
     const client = new Client({ name: 'business-source-proxy-test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
     await client.connect(new StreamableHTTPClientTransport(new URL(runtime.sourceUrl('source')), { fetch: fetcher }))
     t.after(() => client.close())
     return client
   }
-  return { root, manager, sourceOrigin, platformOrigin, platformConfig, save, token, binding, control,
+  return { root, businessRoot, store, manager, sourceOrigin, platformOrigin, platformConfig, save, token, binding, control,
     runtime, business, open, template, calls, operations, sourceFetches, fixtureState, routingMessages,
     nextSource: () => serve(t, sourceHandler), nextPlatform: () => serve(t, platformHandler) }
 }
+
+test('业务实例仅挂载生成目录，读到单文件保存后的工具选择和发布令牌', async t => {
+  const f = await fixture(t, { projected: true })
+  const client = await f.open()
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'list_assets'))
+  assert.equal(f.manager.readMcpSharedToken(f.businessRoot), f.token)
+  const projection = readFileSync(join(f.businessRoot, 'mcp/.local/runtime/manager.json'), 'utf8')
+  assert.ok(!projection.includes('fixture-upstream-only'))
+  const token = 'c'.repeat(64)
+  f.store.mutate([
+    { op: 'set', path: ['servers', 0, 'tools', 'names'], value: ['preview_action'] },
+    { op: 'set', path: ['sharedToken'], value: token },
+  ], f.store.view().revision)
+  assert.deepEqual(f.business.platformMcp.servers.get()[0].tools.names, ['preview_action'])
+  assert.equal(f.manager.readMcpSharedToken(f.businessRoot), token)
+})
 
 test('原生来源出口保留 raw 工具名、来源选择、绝对资源 URI 和带类型的模板', async t => {
   const f = await fixture(t), client = await f.open()

@@ -2,8 +2,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
-type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string }
+type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string; dryRun?: boolean }
 
 function defaultDataRoot(): string {
   const value = process.env.HARNESS_ASSET_ROOT
@@ -16,6 +17,7 @@ function parse(argv: string[]): { command: string; options: Options } {
   const options: Options = { json: false }
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index]!
+    if (value === '--dry-run') { options.dryRun = true; continue }
     if (value === '--json') { options.json = true; continue }
     if (value === '--help' || value === '-h') { options.json = false; return { command: 'help', options } }
     if (!value.startsWith('--')) throw Object.assign(new Error(`无法识别的参数：${value}`), { code: 'invalid_argument' })
@@ -56,7 +58,7 @@ function usage(jsonOutput = false) {
     name: 'hep-mcp',
     status: 'succeeded',
     usage: 'platform/hep mcp <catalog|validate|show|migrate> [选项]',
-    options: ['--data-root <数据根>', '--id <组合 ID>', '--request-id <id>', '--json'],
+    options: ['--data-root <数据根>', '--id <组合 ID>', '--request-id <id>', '--json', '--dry-run（migrate）'],
     notes: ['catalog/validate/show 只读当前 MCP 清单和 server/group ID。', '配置保存、发布、下架和实际执行继续通过平台 GUI/RPC。', 'migrate 转发到 dsh-deploy mcp-migrate。'],
   }
   if (jsonOutput) process.stdout.write(JSON.stringify(value, null, 2) + '\n')
@@ -68,21 +70,29 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
   if (command === 'help') { usage(options.json); return 0 }
   const root = resolve(options.dataRoot ?? defaultDataRoot())
   if (command === 'migrate') {
-    const cli = join(root, '..', 'harness-engineering-platform', 'platform', 'deploy', 'cli.mts')
-    const result = spawnSync(process.execPath, [cli, 'mcp-migrate', ...(options.json ? ['--json'] : [])], { cwd: root, encoding: 'utf8', env: process.env })
-    process.stdout.write(result.stdout)
-    process.stderr.write(result.stderr)
+    const cli = fileURLToPath(new URL('./deploy/cli.mts', import.meta.url))
+    const result = spawnSync(process.execPath, [cli, 'mcp-migrate', '--data-root', root,
+      ...(options.dryRun ? ['--dry-run'] : []), ...(options.json ? ['--json'] : [])], { cwd: root, encoding: 'utf8', env: process.env })
+    process.stdout.write(result.stdout ?? '')
+    process.stderr.write(result.stderr ?? '')
     return result.status ?? 1
   }
-  const manifestPath = join(root, 'mcp/current-manifest.json')
-  const managerPath = join(root, 'mcp/manager.json')
-  if (!existsSync(manifestPath) || !existsSync(managerPath)) throw Object.assign(new Error('当前 MCP 清单或 manager.json 不存在，请先准备数据根'), { code: 'mcp_catalog_missing' })
-  if (command === 'catalog') {
-    const manifest = readJson(manifestPath)
-    return emit(receipt('succeeded', options, { ...manifest, manager: managerSummary(root) }), options)
+  if (!['catalog', 'validate', 'show'].includes(command)) throw Object.assign(new Error(`未知 MCP 命令：${command}`), { code: 'unknown_command' })
+  const script = join(root, 'mcp/validate_catalog.py')
+  if (!existsSync(script) || !existsSync(join(root, 'mcp/manager.json'))) {
+    throw Object.assign(new Error('MCP 清单校验器或 manager.json 不存在，请先准备数据根'), { code: 'mcp_catalog_missing' })
+  }
+  const result = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || 'python3', [script, '--json'], {
+    cwd: root, encoding: 'utf8',
+  })
+  let manifest: any
+  try { manifest = JSON.parse(result.stdout ?? '') } catch { /* The command failure is reported below. */ }
+  if (result.status !== 0 || !manifest) {
+    emit(receipt('failed', options, undefined, { code: 'mcp_catalog_invalid',
+      message: manifest?.errors?.join('; ') || 'MCP 当前清单校验失败' }), options)
+    return 1
   }
   if (command === 'show') {
-    const manifest = readJson(manifestPath)
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []
     if (options.id) {
       const composition = entries.find((item: any) => item?.id === options.id)
@@ -91,15 +101,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     }
     return emit(receipt('succeeded', options, { summary: { registered_count: manifest.registered_count, published_count: manifest.published_count, draft_count: manifest.draft_count, unregistered_count: manifest.unregistered_count }, manager: managerSummary(root) }), options)
   }
-  if (command === 'validate') {
-    const script = join(root, 'mcp/validate_catalog.py')
-    const result = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [script, '--json'], { cwd: root, encoding: 'utf8', env: process.env })
-    let value: unknown
-    try { value = JSON.parse(result.stdout) } catch { value = { stdout: result.stdout.trim() } }
-    if (result.status !== 0) return emit(receipt('failed', options, undefined, { code: 'mcp_catalog_invalid', message: String((value as any)?.errors?.join?.('; ') ?? 'MCP 当前清单校验失败') }), options)
-    return emit(receipt('succeeded', options, { ...(value as object), manager: managerSummary(root) }), options)
-  }
-  throw Object.assign(new Error(`未知 MCP 命令：${command}`), { code: 'unknown_command' })
+  return emit(receipt('succeeded', options, { ...manifest, manager: managerSummary(root) }), options)
 }
 
 function emit(value: unknown, options: Options): number {

@@ -3,11 +3,11 @@ import { basename, join, relative } from 'node:path'
 import { copyTree } from './fsutil.mts'
 import { managerHome } from '../manager-home.mts'
 
-export const dataStatePaths = ['config', '.local', 'mcp/.local'] as const
+export const dataStatePaths = ['config', '.local', 'mcp/.local', 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
   || dataStatePaths.some(root => path === root || path.startsWith(root + '/'))
 
-const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime', 'mcp/.local/build-cache', 'mcp/.local/cache']
+const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime', 'mcp/.local/build-cache', 'mcp/.local/cache', 'mcp/.local/runtime', 'mcp/manager.json.lock']
 const homeTransient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs'])
 export const deploymentInstanceStatePaths = ['.local/instances'] as const
 
