@@ -46,7 +46,7 @@ export async function verifyMcpConsumer({ directory, platformUrl, platformToken,
     assert.deepEqual(parse(await client.callTool({ name: getName, arguments: { id: 17, state: 'closed', labels: ['中文 &?', 'second'] } })),
       { id: 17, state: 'closed', labels: ['中文 &?', 'second'] })
     assert.deepEqual(parse(await client.callTool({ name: postName, arguments: { body } })), body)
-    return { passed: true, checks: ['business-plugin-to-platform-mcp-to-real-https', 'business-dependency-graph',
+    return { passed: true, checks: ['business-plugin-to-platform-mcp-to-real-upstream', 'business-dependency-graph',
       'mcp-url-and-token-only', 'native-mcp-get', 'native-mcp-post'] }
   } finally {
     await client?.close()

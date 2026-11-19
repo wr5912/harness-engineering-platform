@@ -15,10 +15,10 @@ import { managerSources } from '../../build.mjs'
 
 const { chromium } = await import(pathToFileURL(process.env.HEP_BROWSER_DRIVER).href)
 const output = resolve(process.env.HEP_BROWSER_EVIDENCE ?? 'test/evidence/mcp-openapi-https-20261117/browser')
-const directory = await mkdtemp(join(tmpdir(), 'hep-openapi-browser-')), servers = []
-let browser
-const listen = async server => {
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); servers.push(server)
+const directory = await mkdtemp(join(tmpdir(), 'hep-openapi-browser-')), servers = [], disposers = []
+let browser, healthCalls = 0
+const listen = async (server, port = 0) => {
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve) }); servers.push(server)
   return `${server instanceof (await import('node:https')).Server ? 'https' : 'http'}://127.0.0.1:${server.address().port}`
 }
 try {
@@ -32,19 +32,23 @@ try {
     '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', join(directory, 'key.pem'), '-out', join(directory, 'cert.pem')], { stdio: 'ignore' })
   const uploadPath = '/upload/' + 'long-path-for-wrapping-'.repeat(12)
   const upstream = await listen(createHttpsServer({ key: await readFile(join(directory, 'key.pem')), cert: await readFile(join(directory, 'cert.pem')) }, (req, res) => {
+    if (new URL(req.url, 'https://localhost').pathname === '/health') {
+      healthCalls++
+      res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ ok: true, port: Number(new URL(upstream).port) }))
+    }
     const mode = new URL(req.url, 'https://localhost').searchParams.get('mode')
     const paths = { '/health': { get: { operationId: 'health', responses: { 200: { description: 'ok' } } } } }
     if (mode !== 'fixed') paths[uploadPath] = { post: { operationId: 'upload_file', consumes: ['multipart/form-data'], parameters: [{ name: 'file', in: 'formData', type: 'file', required: true }], responses: { 200: { description: 'ok' } } } }
     if (mode === 'all') delete paths['/health']
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ swagger: '2.0', info: { title: 'HTTPS UI 验收', version: '1' }, paths }))
-  }))
+  }), Number(process.env.HEP_OPENAPI_PORT ?? 0))
   const asset = join(directory, 'data'), credentials = mcpCredentialPaths(asset)
   await mkdir(join(asset, 'config'), { recursive: true }); await mkdir(credentials.directory, { recursive: true })
   await writeFile(join(asset, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
   await writeFile(credentials.file, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} }), { mode: 0o600 })
   const store = new McpConfigStore(asset, () => {})
   const routes = [], context = { webServer: { register: route => { routes.push(route); return () => {} }, publicPath: path => '/hep' + path },
-    connection: { requestRejection: () => undefined }, effect: fn => fn(), on: () => {}, provide(name, value) { this[name] = value } }
+    connection: { requestRejection: () => undefined }, effect(fn) { const dispose = fn(); if (dispose) disposers.push(dispose) }, on: () => {}, provide(name, value) { this[name] = value } }
   manager.apply(context, { servers: { get: () => store.view().value.servers }, groups: { get: () => [] }, sharedToken: { get: () => store.view().value.sharedToken } })
   await build({ stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import { Manager } from 'harness-mcp-manager-client';
     function Host() { const [state,setState]=React.useState(null); const read=async()=>{const value=await(await fetch('/form')).json();setState({status:'ready',writable:true,...value})};
@@ -110,6 +114,12 @@ try {
   await page.getByRole('button', { name: '发现工具与资源', exact: true }).click()
   await page.getByLabel('OpenAPI 接口解析结果', { exact: true }).getByRole('status').getByText('已接入 1 个接口，已跳过 1 个接口。', { exact: true }).waitFor()
   await page.getByText('查看已跳过接口（1）', { exact: true }).click()
+  await page.getByRole('button', { name: '资源 URI', exact: true }).click()
+  await page.getByRole('textbox', { name: '资源 URI', exact: true }).fill(upstream + '/health')
+  await page.getByRole('button', { name: '读取资源', exact: true }).click()
+  await page.getByLabel('本次调试结果', { exact: true }).getByText('调用完成', { exact: true }).waitFor()
+  assert.equal(healthCalls, 1)
+  assert.match(await page.getByLabel('本次调试结果', { exact: true }).innerText(), /"ok":\s*true/)
   await page.screenshot({ path: join(output, 'debug-partial.png'), fullPage: true })
   await page.getByRole('button', { name: /^MCP 服务器/ }).click()
   await page.getByRole('button', { name: '连接配置', exact: true }).click()
@@ -137,11 +147,12 @@ try {
     await page.screenshot({ path: join(output, `${width}-${dark ? 'dark' : 'light'}.png`), fullPage: true })
   }
   assert.deepEqual(errors, [])
-  await writeFile(join(output, 'result.json'), JSON.stringify({ passed: true, checks: ['create', 'skip-verification-default', 'explicit-strict', 'save-reread', 'certificate-reason', 'edit-tls', 'https-discovery', 'partial-operations', 'skip-details', 'debug-diagnostics', 'no-available-operations', 'stale-diagnostics-cleared', 'type-switch', '1440-768-390-light-dark-no-overflow'], browserErrors: errors }, null, 2) + '\n')
+  await writeFile(join(output, 'result.json'), JSON.stringify({ passed: true, upstream, healthCalls, checks: ['create', 'skip-verification-default', 'explicit-strict', 'save-reread', 'certificate-reason', 'edit-tls', 'https-discovery', 'partial-operations', 'skip-details', 'debug-diagnostics', 'debug-real-resource-call', 'no-available-operations', 'stale-diagnostics-cleared', 'type-switch', '1440-768-390-light-dark-no-overflow'], browserErrors: errors }, null, 2) + '\n')
   console.log(JSON.stringify({ passed: true, evidence: output }))
   await page.close()
 } finally {
   await browser?.close()
+  for (const dispose of disposers.reverse()) await dispose()
   for (const server of servers.reverse()) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
   await rm(directory, { recursive: true, force: true })
 }

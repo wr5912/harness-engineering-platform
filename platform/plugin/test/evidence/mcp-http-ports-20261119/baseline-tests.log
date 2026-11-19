@@ -1,0 +1,41 @@
+✖ 业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，仍校验本地配置 (2014.288077ms)
+✖ 旧分组可继续读取同一服务重复成员，v2 拒绝歧义来源 (110.88117ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2521.117915
+
+✖ failing tests:
+
+test at test/mcp-group-v2.test.mjs:290:1
+✖ 业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，仍校验本地配置 (2014.288077ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async TestContext.<anonymous> (file:///home/luopeng/hep-lab/.hep-lab/operations/mcp-http-ports-20261119/baseline/platform/plugin/test/mcp-group-v2.test.mjs:438:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /MCP 服务器 ID 或名称重复\/无效/,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at test/mcp-group-v2.test.mjs:676:1
+✖ 旧分组可继续读取同一服务重复成员，v2 拒绝歧义来源 (110.88117ms)
+  AssertionError [ERR_ASSERTION]: Missing expected exception.
+      at TestContext.<anonymous> (file:///home/luopeng/hep-lab/.hep-lab/operations/mcp-http-ports-20261119/baseline/platform/plugin/test/mcp-group-v2.test.mjs:687:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: /服务 ID 重复/,
+    operator: 'throws',
+    diff: 'simple'
+  }

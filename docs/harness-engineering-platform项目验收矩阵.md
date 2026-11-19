@@ -381,6 +381,8 @@
 
 ### PA-12 全局 DSH 平台启动、认证与研究工具
 
+- **MCP 上游端口限制移除（2026-11-19）**：平台以 Undici `request` 替代 Fetch 端口拦截，覆盖 OpenAPI、第三方 MCP、已保存分组调试、旧版调用及 LFX 控制；TLS 选项和业务 Runtime 依赖边界保持原合同。真实 Springfox 2.9.2 服务在 HTTP/HTTPS 10080 完成规范接入、GET/JSON POST 和业务 MCP 消费，管理页面 HTTPS 10080 实际调试调用通过。定向检查、构建、基线既有失败及独立 Runtime 测试环境缺口见[专项记录](../platform/plugin/test/evidence/mcp-http-ports-20261119/README.md)。本轮为本地插件链路验收，未更新远端或重新打包。
+
 - **Swagger/OpenAPI 接口级跳过（2026-11-18）**：表单或文件上传参数按完整接口跳过，正常接口继续发现和调用；管理页面与调试页显示可用数、跳过明细及“无可用接口”，配置变化清除旧结果。类型检查、构建和 85 项定向回归通过；真实 Springfox 2.9.2 生成的 4 个接口保留 2 个正常接口并完成平台及业务 MCP 的 HTTPS GET/JSON POST 调用，三种屏宽、明暗主题的实际浏览器复测通过。职责、证据、过程失败与验证限制见[专项记录](../platform/plugin/test/evidence/mcp-openapi-partial-20261118/README.md)；本轮为本地插件集成验收，不提升远端离线部署或 SOC 业务结论。
 
 - **MCP HTTPS 配置实际浏览器（2026-11-17）**：真实管理组件与原生插件完成创建、默认忽略证书的保存回读、显式严格证书失败原因展示、编辑 TLS 设置、再次保存与 HTTPS 发现，以及服务类型切换；390px 深色界面无横向溢出，未观察到脚本异常，见[截图与回执](../platform/plugin/test/evidence/mcp-openapi-https-20261117/README.md)。临时文件配置存储与本地 HTTPS fixture 隔离了现场数据；结果限定于组件交互，不提升完整 DSH 平台会话或模型验收状态。

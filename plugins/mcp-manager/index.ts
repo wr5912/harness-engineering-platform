@@ -2,12 +2,21 @@
 export * from './core.ts'
 import * as core from './core.ts'
 import * as openapi from './openapi.mjs'
-import { errorResponse } from '../../platform/plugin/src/mcp/openapi-http.ts'
+import { closeOpenApiTransports, errorResponse, retainOpenApiTransports } from '../../platform/plugin/src/mcp/openapi-http.ts'
+import { closeHttpTransports, serverFetch } from '../../platform/plugin/src/mcp/http.ts'
 
 export function validateConfiguration(value: Parameters<typeof core.validateConfiguration>[0]): void {
   core.validateConfiguration(value, openapi)
 }
 
 export function apply(ctx: any, config: any): void {
-  core.apply(ctx, { ...config, openapi, errorResponse })
+  ctx.effect(() => () => Promise.all([closeOpenApiTransports(), closeHttpTransports()]).then(() => {}))
+  core.apply(ctx, { ...config, openapi, errorResponse,
+    servers: { ...config.servers, get: () => {
+      const servers = config.servers.get()
+      retainOpenApiTransports(servers)
+      return servers
+    } },
+    platformFetchForServer: config.platformFetchForServer ?? (() => serverFetch),
+  })
 }

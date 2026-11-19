@@ -8,6 +8,7 @@ import { programRoot } from '../workspace.ts'
 import type { CompositionWorkflow, WorkflowContext } from './extension.ts'
 import { freezeLfxBundle, lfxCanvas, lfxDigest, loadLfxBundle, type LfxBundle } from './lfx-assets.ts'
 import { lfxHttpError } from './lfx-http.ts'
+import { serverFetch } from './http.ts'
 
 type Invoke = (connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, fingerprint?: string) => Promise<any>
 const moduleDigest = (source: string) => createHash('sha256').update(source).digest('hex')
@@ -59,7 +60,11 @@ async function runtime() {
         if (!Number.isInteger(ready.port)) return
         const url = `http://127.0.0.1:${ready.port}`
         for (let attempt = 0; attempt < 100; attempt++) {
-          try { if ((await fetch(url + '/health')).ok) break } catch {}
+          try {
+            const response = await serverFetch(url + '/health', { signal: AbortSignal.timeout(3000) })
+            await response.body?.cancel()
+            if (response.ok) break
+          } catch {}
           await new Promise(resolve => setTimeout(resolve, 50))
           if (attempt === 99) throw new Error('LFX 尚未就绪')
         }
@@ -103,7 +108,7 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
   const port = (server.address() as any).port
   const headers = { 'content-type': 'application/json', 'x-api-key': host.key }
   const api = async (path: string, body?: any, method = 'POST', signal = context.signal) => {
-    const response = await fetch(host.url + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal })
+    const response = await serverFetch(host.url + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal })
     if (!response.ok) throw await lfxHttpError(response.status, method, path, response.body)
     return response.status === 204 ? null : response.json()
   }

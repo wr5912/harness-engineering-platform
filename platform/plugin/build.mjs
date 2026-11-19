@@ -79,7 +79,7 @@ export { Manager };`
 
 /** 核对实际构建依赖，防止平台接入和执行代码再次进入业务 Runtime。 */
 export function assertBusinessMcpBoundary(result) {
-  const source = /(?:^|\/)(?:plugins\/mcp-manager\/(?:index|openapi)\.ts|src\/mcp\/(?:platform-manager|openapi(?:-client|-http)?|index|native|executor)\.ts)$/
+  const source = /(?:^|\/)(?:plugins\/mcp-manager\/(?:index|openapi)\.ts|src\/mcp\/(?:platform-manager|openapi(?:-client|-http)?|http|index|native|executor)\.ts)$/
   const dependency = /^(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici)(?:\/|$)/
   const invalid = Object.keys(result.metafile.inputs).filter(path => source.test(path)
     || /(?:^|\/)node_modules\/(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici)\//.test(path)
@@ -102,7 +102,7 @@ execFileSync(process.execPath, [fileURLToPath(new URL('../../runtime/adapters/ds
 
 const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
 // 固定已打包执行代码的身份，不能用运行时工作树替代实际装载制品。
-const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
+const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
   .map(file => `platform/plugin/src/mcp/${file}`)
   .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
     'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',

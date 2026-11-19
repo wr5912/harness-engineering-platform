@@ -148,11 +148,12 @@ function snapshot(config: any) {
   return { servers: servers.map(server => {
     const expected = serverFingerprint(server)
     const groupTransport = config.platformTransportForServer?.(server)
+    const platformFetch = groupTransport?.fetch ?? config.platformFetchForServer?.(server)
     const assertCurrent = () => {
       const current = config.servers.get().find((item: any) => item.id === server.id)
       if (!current || current.enabled === false || serverFingerprint(current) !== expected) throw new Error('MCP 当前连接或工具范围已变化')
     }
-    return { ...server, ...(server.specUrl ? { platformOpenApi: config.openapi } : {}), ...(groupTransport ? { platformFetch: groupTransport.fetch, platformGroup: true } : {}),
+    return { ...server, ...(server.specUrl ? { platformOpenApi: config.openapi } : {}), ...(platformFetch ? { platformFetch } : {}), ...(groupTransport ? { platformGroup: true } : {}),
       platformToolResources: true, platformAssertCurrent: assertCurrent,
       platformRequestHeaders: config.platformExecute?.requestHeaders,
       platformExecute: config.platformExecute ? (operation: any, dispatch: (signal: AbortSignal) => Promise<any>, signal?: AbortSignal) =>
@@ -753,7 +754,7 @@ async function upstream(server: any, method: string, path: string, data?: unknow
   if (!server.managementUrl) throw new Error(`${server.id}: 未设置 OpenAPI 管理地址`)
   const root = validateUrl(server.managementUrl)
   const target = new URL(path, root.endsWith('/') ? root : `${root}/`)
-  const dispatch = (signal?: AbortSignal) => fetch(target, {
+  const dispatch = (signal?: AbortSignal) => (server.platformFetch ?? fetch)(target, {
     method,
     headers: data === undefined ? {} : { 'content-type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
@@ -819,9 +820,12 @@ export function apply(ctx: any, config: any): void {
     return group ? { kind: 'group', group, servers: current.servers } : undefined
   }
   const groupConnection = (id: string) => {
-    if (currentGroup(id)) return { id, enabled: true,
-      url: config.groupUrl ? config.groupUrl(id) : new URL(publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href,
-      headers: [{ name: 'Authorization', value: `Bearer ${config.sharedToken.get()}` }], tools: { mode: 'all', names: [] } }
+    if (currentGroup(id)) {
+      const server = { id, enabled: true,
+        url: config.groupUrl ? config.groupUrl(id) : new URL(publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href,
+        headers: [{ name: 'Authorization', value: `Bearer ${config.sharedToken.get()}` }], tools: { mode: 'all', names: [] } }
+      return { ...server, platformFetch: config.platformFetchForServer?.(server) }
+    }
     const server = snapshot(config).servers.find(item => item.id === id && item.enabled !== false)
     if (!server?.url) throw new Error('MCP 分组或远端连接不存在')
     return server
@@ -952,7 +956,10 @@ export function apply(ctx: any, config: any): void {
         return { id: request.groupId, enabled: true, url: config.groupUrl(request.groupId),
           headers: [{ name: 'Authorization', value: `Bearer ${current.sharedToken}` }], tools: { mode: 'all', names: [] } }
       })() : undefined)
-      if (server) server.platformSignal = signal
+      if (server) {
+        server.platformSignal = signal
+        server.platformFetch ??= config.platformFetchForServer?.(server)
+      }
       if (Boolean(request.serverId) === Boolean(request.groupId)) return send(res, 400, { error: '请选择一个服务器或已保存分组' })
       if (!server) return send(res, 404, { error: request.groupId ? '已保存分组不存在，请重新选择' : 'MCP server not found' })
       if (request.groupId && !['test', 'callTool', 'resources', 'resourceTemplates', 'readResource'].includes(request.action)) return send(res, 400, { error: '分组调试不提供来源管理操作' })
