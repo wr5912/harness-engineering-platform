@@ -3049,6 +3049,52 @@ class TestBindHomeMigration:
             (directory / "session-fixture.json").write_text('{}')
             assert (dev.selected_home_directory("probe", current, migrate_home=True)) == (str(directory))
 
+    def test_business_creation_resets_heartbeat_while_restart_keeps_web_profile(self, tmp_path):
+        seed_directory = tmp_path / "managed"
+        seed_directory.mkdir()
+        seed = seed_directory / "web-profile.seed.patch.yml"
+        seed_text = ("- insert:\n  - id: mcp-session-manager\n    config:\n      servers: [{id: fixture}]\n"
+                     "- id: typert-gateway\n  config: {websocketHeartbeatIntervalMs: 2000, customOption: true}\n")
+        seed.write_text(seed_text)
+        contract = {
+            "source_id": "business:example-agent", "source_kind": "business",
+            "agent_id": "example-agent", "workspace": "/tmp/workspace", "presets": "/tmp/presets",
+            "managed": str(seed_directory), "profile_manifest": str(seed_directory / "web-profile.package.json"),
+            "preset_id": "example-agent", "patch": "/opt/dsh-managed/example.patch.yml",
+            "evaluation_patch": "/opt/dsh-adapter/evaluation-registry.patch.yml", "required_env_names": [],
+            "image": {"local_image_tag": IMAGE_TAG}, "business_control": {"config_file": "/tmp/business.json"},
+        }
+        business = {"compose": "", "patch": "{}", "localModelRoutes": {}, "registration": {}}
+        with mock.patch.object(dev, "STATE_ROOT", tmp_path / "instances"), \
+             mock.patch.object(dev, "render_business_instance", return_value=business), \
+             mock.patch.object(dev, "project_containers", return_value=[]):
+            create = partial(dev.write_instance, mode="verification", contract=contract, port=3081)
+            home = create("probe") / "dsh-home"
+            settings = home / "profiles/web/cordis.patch.yml"
+            initial = yaml.safe_load(settings.read_text())
+            assert initial[0] == yaml.safe_load(seed_text)[0]
+            assert initial[1]["config"] == {"websocketHeartbeatIntervalMs": 5000, "customOption": True}
+            assert seed.read_text() == seed_text
+
+            session = home / "session-fixture.json"
+            session.write_text('{"fixture":true}')
+            for old_value in (8000, 2000):
+                manual = settings.read_text().replace("5000", str(old_value))
+                settings.write_text(manual)
+                create("probe")
+                assert settings.read_text() == manual
+                manifest = dev.load_instance("probe")[1]
+                assert dev.delete_instance("probe", manifest)["home_preserved"]
+                create("probe")
+                assert yaml.safe_load(settings.read_text()) == initial
+                assert session.read_text() == '{"fixture":true}'
+
+            seed.unlink()
+            renamed = create("probe-other") / "dsh-home/profiles/web/cordis.patch.yml"
+            assert yaml.safe_load(renamed.read_text()) == [
+                {"id": "typert-gateway", "config": {"websocketHeartbeatIntervalMs": 5000}},
+            ]
+
     def test_new_instance_bind_home_survives_delete_and_can_be_registered_again(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
             contract = {

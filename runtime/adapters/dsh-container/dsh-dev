@@ -1236,8 +1236,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
             if os.geteuid() == 0:
                 def walk_error(error):
                     raise error
-                for current, _, files in os.walk(home_directory, followlinks=False, onerror=walk_error):
-                    for path in (Path(current), *(Path(current) / name for name in files)):
+                for root, _, files in os.walk(home_directory, followlinks=False, onerror=walk_error):
+                    for path in (Path(root), *(Path(root) / name for name in files)):
                         if not path.is_symlink():
                             os.chown(path, 1000, 1000, follow_symlinks=False)
         except OSError as error:
@@ -1272,10 +1272,6 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
     if contract.get("business_control"):
         business = render_business_instance(contract, name, port, rendered)
         rendered = business["compose"]
-        (target / "business.patch.yml").write_text(business["patch"], encoding="utf-8")
-        os.chmod(target / "business.patch.yml", 0o600)
-        if os.geteuid() == 0:
-            os.chown(target / "business.patch.yml", 1000, 1000)
     policy = contract.get("model_policy") or (analysis_model_policy(contract["agent_id"]) if analysis_workspace else
         _model_policy({"agent_id": contract["agent_id"], "allowed": [], "default": None}, contract["agent_id"],
                       source="business-config", manifest_sha256=None))
@@ -1291,6 +1287,18 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         if projection.returncode:
             fail("无法投影本次 MCP Mock Compose，未启动实例")
         rendered = json.loads(projection.stdout)
+    if business:
+        if current is None:
+            user = runtime_user(home_directory)
+            business_command(["--initialize-web-profile"], {
+                "settings": str(Path(home_directory) / "profiles/web/cordis.patch.yml"),
+                "profileManifest": original_profile,
+                "uid": int(user["DSH_RUNTIME_UID"]), "gid": int(user["DSH_RUNTIME_GID"]),
+            })
+        (target / "business.patch.yml").write_text(business["patch"], encoding="utf-8")
+        os.chmod(target / "business.patch.yml", 0o600)
+        if os.geteuid() == 0:
+            os.chown(target / "business.patch.yml", 1000, 1000)
     (target / "compose.yaml").write_text(rendered, encoding="utf-8")
     manifest = {
         "schema_version": INSTANCE_SCHEMA_VERSION,

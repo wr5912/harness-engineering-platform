@@ -66,7 +66,7 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function readBoundedExisting(path, prior, allowEmpty = false) {
+export function readBoundedExisting(path, prior, allowEmpty = false) {
   if (typeof constants.O_NOFOLLOW !== 'number') {
     throw new Error('O_NOFOLLOW is required for verification home preparation')
   }

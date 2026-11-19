@@ -15,6 +15,7 @@ import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/co
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
+import { readBoundedExisting } from './prepare-verification-home.mjs'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -29,6 +30,55 @@ const containerAssets = '/opt/harness-business-assets'
 const containerPlugin = '/opt/harness-platform'
 const containerSecret = '/opt/harness-business/shared-secret'
 const containerPatch = '/opt/harness-business/business.patch.yml'
+const businessHeartbeatIntervalMs = 5000
+
+/** 创建实例时更新原生 Web Profile，保留已有 HOME 或来源种子中的其他设置。 */
+export function initializeBusinessWebProfile(settings: string, profileManifest: string, uid: number, gid: number) {
+  const previous = lstatSync(settings, { throwIfNoEntry: false })
+  const seed = join(dirname(profileManifest), 'web-profile.seed.patch.yml')
+  const source = previous ? settings : existsSync(seed) ? seed : join(import.meta.dirname, 'verification-home-controls/locked-user.patch.yml')
+  const state = previous ?? lstatSync(source)
+  if (!state.isFile() || state.nlink !== 1) throw new Error('业务实例 Web Profile 必须是普通文件')
+  const original = readBoundedExisting(source, state)
+  let rows: any[]
+  try {
+    rows = yaml.load(original.toString('utf8'), { schema: patchSchema })
+  } catch {
+    throw new Error('业务实例 Web Profile YAML 无效，无法初始化心跳')
+  }
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row)
+    || row.insert !== undefined && !Array.isArray(row.insert))) {
+    throw new Error('业务实例 Web Profile 必须是原生 DSH Patch 列表')
+  }
+  // DSH 按顺序替换插件 config，更新最终配置并保留其中的其他字段。
+  const gateway = rows.flatMap(row => row.insert ?? [row])
+    .findLast(row => row?.id === 'typert-gateway' && row.config !== undefined)
+  if (gateway) {
+    if (!gateway.config || typeof gateway.config !== 'object' || Array.isArray(gateway.config) || gateway.config instanceof String) {
+      throw new Error('业务实例 Web Profile 的 typert-gateway config 必须是映射')
+    }
+    if (previous && gateway.config.websocketHeartbeatIntervalMs === businessHeartbeatIntervalMs) return
+    gateway.config.websocketHeartbeatIntervalMs = businessHeartbeatIntervalMs
+  } else {
+    rows.push({ id: 'typert-gateway', config: { websocketHeartbeatIntervalMs: businessHeartbeatIntervalMs } })
+  }
+  const content = yaml.dump(rows, { schema: patchSchema, lineWidth: -1 })
+  if (Buffer.byteLength(content) > 64 * 1024) throw new Error('业务实例 Web Profile 超出 DSH HOME 文件大小限制')
+  const temporary = `${settings}.${randomUUID()}.tmp`
+  try {
+    const mode = previous ? previous.mode & 0o777 : 0o600
+    writeFileSync(temporary, content, { flag: 'wx', mode })
+    chmodSync(temporary, mode)
+    if (process.geteuid?.() === 0) chownSync(temporary, previous?.uid ?? uid, previous?.gid ?? gid)
+    const current = lstatSync(settings, { throwIfNoEntry: false })
+    if (previous ? !current || current.nlink !== 1 || !readBoundedExisting(settings, previous).equals(original) : current) {
+      throw new Error('业务实例 Web Profile 在创建期间发生变化，请重试')
+    }
+    renameSync(temporary, settings)
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary)
+  }
+}
 
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
 export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string, uid: number, gid: number, business: boolean) {
@@ -197,7 +247,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   if (!service || service.network_mode !== 'host') throw new Error('业务 Compose 缺少受控 dsh 网络入口')
   const seed = input.runtimeSettings && existsSync(input.runtimeSettings) ? input.runtimeSettings : join(dirname(input.profileManifest), 'web-profile.seed.patch.yml')
   // 可选来源种子只按数据读取；无 MCP manager 时保留 DSH 原生装载。
-  const entries = existsSync(seed) ? yaml.load(readFileSync(seed, 'utf8')) ?? [] : []
+  const entries = existsSync(seed) ? yaml.load(readFileSync(seed, 'utf8'), { schema: patchSchema }) ?? [] : []
   if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
   const managers = entries.flatMap(item => [item, ...(item?.insert ?? [])])
     .filter(item => item?.id === 'mcp-session-manager' || typeof item?.name === 'string' && /(?:^|\/)mcp-manager\/(?:index\.(?:mjs|js|ts))$/.test(item.name))
@@ -209,7 +259,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const manager = managers[0]
   // 保留HOME里的其它设置；来源中明确新增的组依赖不能因旧运行设置而丢失。
   const sourceSeed = join(dirname(input.profileManifest), 'web-profile.seed.patch.yml')
-  const sourceEntries = seed !== sourceSeed && existsSync(sourceSeed) ? yaml.load(readFileSync(sourceSeed, 'utf8')) ?? [] : entries
+  const sourceEntries = seed !== sourceSeed && existsSync(sourceSeed) ? yaml.load(readFileSync(sourceSeed, 'utf8'), { schema: patchSchema }) ?? [] : entries
   if (!Array.isArray(sourceEntries)) throw new Error('业务来源 MCP 配置种子无效')
   const sourceManager = sourceEntries.flatMap(item => [item, ...(item?.insert ?? [])]).find(item => item?.id === manager?.id)
   const retainedGroups = manager?.config.groups ?? []
@@ -325,6 +375,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv[2] === '--prepare-mounts') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
       console.log(JSON.stringify(prepareRuntimeConfiguration(resolve(process.argv[3]!), input.sitesFile, input.uid, input.gid, input.business)))
+      process.exit(0)
+    }
+    if (process.argv[2] === '--initialize-web-profile') {
+      const input = JSON.parse(readFileSync(0, 'utf8'))
+      initializeBusinessWebProfile(input.settings, input.profileManifest, input.uid, input.gid)
+      console.log('{}')
       process.exit(0)
     }
     if (process.argv[2] === '--sync-source-mcp') {
