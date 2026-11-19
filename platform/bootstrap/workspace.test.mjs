@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -90,10 +90,11 @@ test('已有非Git数据预览git init且保留文件，损坏身份不得静默
   await initializeWorkspace({ action: 'existing', root: f.root, account: f.account })
   assert.equal(readFileSync(join(f.root, 'keep.txt'), 'utf8'), 'existing data')
   const finalIgnore = readFileSync(join(f.root, '.gitignore'), 'utf8')
-  assert.equal(finalIgnore, originalIgnore + '\n.local/\n*.llm-api-key\n')
-  for (const file of ['.local/credentials/admin.json', '.local/platform-home/session.json', 'local.llm-api-key', 'config/provider.llm-api-key']) {
+  assert.equal(finalIgnore, originalIgnore + '\n.local/\n')
+  for (const file of ['.local/credentials/admin.json', '.local/platform-home/session.json', 'config/provider.llm-api-key']) {
     execFileSync('git', ['check-ignore', '--no-index', '--quiet', '--', file], { cwd: f.root })
   }
+  assert.equal(spawnSync('git', ['check-ignore', '--no-index', '--quiet', '--', 'local.llm-api-key'], { cwd: f.root }).status, 1)
   await initializeWorkspace({ action: 'existing', root: f.root })
   assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), finalIgnore)
   writeFileSync(join(f.root, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-test","legacyRoots":["relative"]}')
@@ -101,7 +102,7 @@ test('已有非Git数据预览git init且保留文件，损坏身份不得静默
   await assert.rejects(() => initializeWorkspace({ action: 'existing', root: f.root }), /已有文件无效/)
 })
 
-test('克隆本地Git历史并保留来源，失败不留下半成品或覆盖目标', async t => {
+test('克隆保留Git来源且允许凭据提交，失败不留下半成品或覆盖目标', async t => {
   const f = fixture(t), source = join(f.directory, 'source')
   mkdirSync(source)
   execFileSync('git', ['init', '--quiet', source])
@@ -111,9 +112,15 @@ test('克隆本地Git历史并保留来源，失败不留下半成品或覆盖�
   execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], { cwd: source })
   await initializeWorkspace({ action: 'clone', root: f.root, repositoryUrl: source, account: f.account })
   assert.equal(readFileSync(join(f.root, 'source.txt'), 'utf8'), 'fixed source')
-  assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), 'reports/\n.local/\n*.llm-api-key\n')
-  for (const file of ['.local/credentials/admin.json', 'test.llm-api-key']) execFileSync('git', ['check-ignore', '--quiet', '--', file], { cwd: f.root })
+  assert.equal(readFileSync(join(f.root, '.gitignore'), 'utf8'), 'reports/\n.local/\n')
+  execFileSync('git', ['check-ignore', '--quiet', '--', '.local/credentials/admin.json'], { cwd: f.root })
   assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: f.root, encoding: 'utf8' }), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }))
+  const credentialFiles = ['.env', '.env.lab', '.credentials.yaml', 'test.llm-api-key', 'service.token', 'private.key', 'certificate.pem']
+  for (const file of credentialFiles) writeFileSync(join(f.root, file), 'synthetic-credential-fixture\n')
+  execFileSync('git', ['add', '--', ...credentialFiles], { cwd: f.root })
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Track credential fixtures'], { cwd: f.root })
+  const committed = execFileSync('git', ['ls-tree', '--name-only', 'HEAD'], { cwd: f.root, encoding: 'utf8' }).trim().split('\n')
+  for (const file of credentialFiles) assert.ok(committed.includes(file), `${file} should be committable`)
   const failed = join(f.directory, 'failed')
   await assert.rejects(() => initializeWorkspace({ action: 'clone', root: failed, repositoryUrl: join(f.directory, 'absent'), account: f.account }), /克隆失败/)
   assert.equal(existsSync(failed), false)

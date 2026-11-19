@@ -36,7 +36,7 @@ export function stageSdkRuntime(staging: string, programRoot: string, snapshot: 
 \`./standalone_agent_launcher prepare-sdk\` 初始化同一标准镜像内的 SDK 环境。\`./standalone_agent_launcher example '你的输入'\` 执行 \`sdk/example.ts\` 的可运行副本；应用使用镜像内同版本 SDK，不另装 DSH。
 运行选项位于容器的 \`/var/lib/dsh/standalone/sdk-options.json\`，通过 \`HARNESS_SDK_OPTIONS\` 提供。Harness、Preset 和插件保持只读，应用工作目录与 Session 在 HOME 内持久保存。SDK 调用、会话与能力边界以版本接入说明为准。
 
-模型和 MCP 重新配置沿用 \`./standalone_agent_launcher configure --config-file <JSON>\`。LLM API Key 仅保存在专用忽略文件中，不写入示例或普通日志。
+模型和 MCP 重新配置沿用 \`./standalone_agent_launcher configure --config-file <JSON>\`。LLM API Key 使用配置文件保存，可按任务需要纳入 Git，不写入示例或普通日志。
 
 `)
 }

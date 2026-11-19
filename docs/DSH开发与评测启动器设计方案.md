@@ -102,7 +102,7 @@ python3 runtime/adapters/dsh-container/dsh-dev up \
 python3 runtime/adapters/dsh-container/dsh-dev url security-operations-expert-ui
 ```
 
-`--lan-access` 仍使用普通 `web` Profile 和本次进程的 Token 认证，只通过独立 Patch 将 Web 监听地址改为 `0.0.0.0`；不加载 `dsh-auth-gate`，也不要求预先安装 `web-lan` Profile。默认不带该选项时只监听 `127.0.0.1`。`dsh-dev url` 返回本机回环的认证 URL；从受信局域网访问时，把其中的主机名换成宿主机局域网 IP，不能把带 Token 的 URL 写入文档或门户公共配置。此模式是纯 HTTP，Token 与 Cookie 在网络上传输，宿主防火墙范围不由启动器修改；跨不受信网络应使用 HTTPS 反向代理。运行时凭据由受信环境注入，不进入 Git 或 Harness 资产。
+`--lan-access` 仍使用普通 `web` Profile 和本次进程的 Token 认证，只通过独立 Patch 将 Web 监听地址改为 `0.0.0.0`；不加载 `dsh-auth-gate`，也不要求预先安装 `web-lan` Profile。默认不带该选项时只监听 `127.0.0.1`。`dsh-dev url` 返回本机回环的认证 URL；从受信局域网访问时，把其中的主机名换成宿主机局域网 IP，不能把带 Token 的 URL 写入文档或门户公共配置。此模式是纯 HTTP，Token 与 Cookie 在网络上传输，宿主防火墙范围不由启动器修改；跨不受信网络应使用 HTTPS 反向代理。运行时凭据由调用环境注入；凭据文件可按根级规则纳入 Git，运行实例配置仍不回流 Harness 资产。
 
 **源码或 Profile Plugin 改了不等于已经生效。** 容器里的进程不会因为 bind 挂载内容变化或 Profile 依赖变化而自动重启，普通 `docker compose up -d` 也不会仅因挂载内容变化重建容器；Preset 又存在按 ID 的驻留装载。因此改完 preset、managed、适配层脚本或执行 `dsh plugin` 安装后必须真正重启实例：
 

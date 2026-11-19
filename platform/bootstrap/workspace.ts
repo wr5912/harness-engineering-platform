@@ -109,9 +109,9 @@ function missingIgnoreRules(root: string) {
   readable(file, root)
   const content = existsSync(file) ? readFileSync(file, 'utf8') : ''
   const lines = content.split(/\r?\n/).map(line => line.trim())
-  // 将缺失规则追加在末尾，避免已有的反向匹配重新暴露本地状态或模型密钥。
+  // 只补充本地运行状态规则，不按凭据文件名添加忽略规则。
   const lastException = lines.reduce((last, line, index) => line.startsWith('!') ? index : last, -1)
-  const missing = ['.local/', '*.llm-api-key'].filter(rule => lines.lastIndexOf(rule) < 0 || lines.lastIndexOf(rule) < lastException)
+  const missing = ['.local/'].filter(rule => lines.lastIndexOf(rule) < 0 || lines.lastIndexOf(rule) < lastException)
   return { content, missing }
 }
 

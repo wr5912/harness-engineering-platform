@@ -172,7 +172,7 @@ function usage(): string {
     --data-root <目录>          数据工作区，默认当前关联工作区
     --out <目录>                agent-pack 输出目录
     --evidence-dir <目录>       导出证据目录，默认数据仓本地制品目录
-    --seed-file <*.llm-api-key> agent-pack 连接与凭据种子；不传时保留原生资产配置和工作区环境
+    --seed-file <FILE>          agent-pack 连接与凭据种子；不传时保留原生资产配置和工作区环境
     --expected-candidate-sha256 <摘要>  agent-pack 核对先前预览的实际资产
     --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./standalone_agent_launcher restart 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
@@ -427,7 +427,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         const seedFile = text(options, 'seed-file')
         let seed
         if (seedFile) {
-          if (!seedFile.endsWith('.llm-api-key')) throw new Error('连接种子可能包含模型凭据，请保存为本地忽略的 *.llm-api-key 文件')
           try { seed = JSON.parse(readFileSync(resolve(seedFile), 'utf8')) }
           catch { throw new Error('连接配置种子无法读取或不是有效 JSON') }
         } else {

@@ -186,17 +186,10 @@ def validate_governance(root: Path, errors: list[dict[str, str]]) -> None:
         "禁止过度工程化和过度安全化",
         "简洁优先（Simplicity First）",
         "精准修改（Surgical Changes）",
-        "LLM API Key 禁止提交或推送",
     )
     for phrase in required_phrases:
         if phrase not in agents_text:
             errors.append(issue("RESEARCH_MODE", f"AGENTS.md 缺少：{phrase}", "AGENTS.md"))
-    try:
-        gitignore_lines = {line.strip() for line in read_text(root / ".gitignore").splitlines()}
-        if "*.llm-api-key" not in gitignore_lines:
-            errors.append(issue("LLM_KEY_IGNORE", ".gitignore 必须忽略 *.llm-api-key", ".gitignore"))
-    except (OSError, ValueError) as exc:
-        errors.append(issue("GOVERNANCE_READ", str(exc), ".gitignore"))
     matrix_link = f"](./{PROJECT_MATRIX})"
     if matrix_link not in readme_text:
         errors.append(issue("MATRIX_LINK", "README 必须链接项目验收矩阵", "README.md"))
