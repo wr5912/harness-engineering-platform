@@ -64,7 +64,23 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
   catalog({ program })
   const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')
-  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs'),args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(args)+'\\n');if(args[0]==='image'&&args[1]==='inspect')console.log(JSON.stringify([{Id:${JSON.stringify('sha256:' + imageId)},Architecture:${JSON.stringify(arch)},Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':${JSON.stringify(fingerprint)}}},RepoTags:[${JSON.stringify(tag)}]}]));else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));else process.exit(91);\n`, 0o755)
+  write(join(bin, 'docker'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n')
+if (args[0] === 'image' && args[1] === 'inspect') {
+  console.log(JSON.stringify([{ Id: ${JSON.stringify('sha256:' + imageId)}, Architecture: ${JSON.stringify(arch)},
+    Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': ${JSON.stringify(fingerprint)} } },
+    RepoTags: [${JSON.stringify(tag)}] }]))
+} else if (args[0] === 'run') {
+  const mount = args[args.indexOf('--mount') + 1]
+  const probe = mount.split(',').find(field => field.startsWith('source=')).slice('source='.length)
+  if (!(fs.statSync(probe).mode & 0o004)) throw new Error('Runtime probe is unreadable by the container user')
+  console.log(JSON.stringify({ status: 'passed' }))
+} else {
+  process.exit(91)
+}
+`, 0o755)
   process.env.PATH = bin + ':' + beforePath
   t.after(() => { process.env.PATH = beforePath })
   return { root, candidate, program, data, business, resources, out, id, trace, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }

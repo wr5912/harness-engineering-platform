@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,7 +64,9 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
   const directory = mkdtempSync(join(tmpdir(), 'hep-runtime-audit-'))
   try {
     const script = join(directory, 'audit.mjs')
-    writeFileSync(script, runtimeDependencyProbe(contract), { mode: 0o644 })
+    writeFileSync(script, runtimeDependencyProbe(contract))
+    // 宿主临时目录保持私有，单文件挂载后由镜像内的非 root 用户读取。
+    chmodSync(script, 0o644)
     console.error(`标准 Runtime 强制校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
     const receipt = JSON.parse(run('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--platform', `linux/${arch}`,
       '--entrypoint', 'node', '--mount', `type=bind,source=${script},target=/opt/dsh-standalone/audit.mjs,readonly`, info.id,
