@@ -25,7 +25,7 @@ async function sourceManager(t) {
 }
 import { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
 import { resolveBusinessInstance } from '../lib/business-gateway.js'
-import { McpConfigStore } from '../src/mcp/store.ts'
+import { McpConfigStore, mcpRuntimeCatalogPath } from '../src/mcp/store.ts'
 import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
@@ -163,9 +163,13 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
     { 'io.deepseek.dsh/mcp-group-target': { version: 2, digest: oldDigest } }, execution)
   assert.equal(JSON.parse(current.content[0].text).reached, 'b')
   assert.deepEqual(sourceCalls, [{ path: '/b/echo', credential: true }])
-  assert.ok(!readFileSync(publicFile, 'utf8').includes(secret))
-  assert.ok(!readFileSync(publicFile, 'utf8').includes('fixture-replaced-credential'))
-  assert.equal(statSync(secretFile).mode & 0o777, 0o600)
+  const saved = JSON.parse(readFileSync(publicFile, 'utf8'))
+  assert.equal(saved.schemaVersion, 2)
+  assert.deepEqual(saved.servers[0].auth,
+    { type: 'header', name: 'Authorization', value: 'fixture-replaced-credential' })
+  assert.equal(statSync(publicFile).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(readFileSync(secretFile, 'utf8')).servers.source.apiKey, secret)
+  assert.ok(!readFileSync(mcpRuntimeCatalogPath(root), 'utf8').includes('fixture-replaced-credential'))
   view = store.mutate([{ op: 'set', path: ['servers', '0', 'enabled'], value: false }], view.revision)
   assert.equal(context.platformMcp.servers.get()[0].enabled, false)
   await assert.rejects(context.mcpSessionManager.callGroupTool('candidate-group', 2, 'source__echo', {},
@@ -180,7 +184,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.equal(restarted.platformMcp.servers.get()[0].enabled, false, '业务实例重启时缺少同 ID 平台服务仍须停用')
   assert.equal(restarted.platformMcp.servers.get()[0].specUrl, undefined)
   assert.equal(restarted.platformMcp.servers.get()[1].url, businessRuntime.groupUrl('candidate-only'), '重启仍使用当前平台入口')
-  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config'])
+  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'])
   assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['credentials', 'instances'])
   assert.deepEqual(readdirSync(join(root, '.local/credentials')), ['mcp-manager'])
 })
@@ -344,8 +348,13 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     signal: new AbortController().signal })
   assert.equal(currentCall.isError, false, JSON.stringify(currentCall))
   assert.deepEqual(calls, Array.from({ length: 2 }, () => ({ path: '/b/echo', hasCurrentCredential: true })))
-  assert.ok(!readFileSync(publicFile, 'utf8').includes('fixture-current-private'))
-  assert.equal(statSync(secretFile).mode & 0o777, 0o600)
+  const saved = JSON.parse(readFileSync(publicFile, 'utf8'))
+  assert.equal(saved.schemaVersion, 2)
+  assert.deepEqual(saved.servers[0].auth,
+    { type: 'header', name: 'Authorization', value: 'fixture-current-private' })
+  assert.equal(statSync(publicFile).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(readFileSync(secretFile, 'utf8')).servers.source.apiKey, 'fixture-old-private')
+  assert.ok(!readFileSync(mcpRuntimeCatalogPath(root), 'utf8').includes('fixture-current-private'))
   view = store.mutate([{ op: 'set', path: ['servers', '0', 'enabled'], value: false }], view.revision)
   heartbeat()
   const disabledCall = await executeNative(ctx, { name, arguments: {}, callId: 'disabled-call', agent: second,
@@ -356,7 +365,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   const third = await newSession('session-C')
   for (let i = 0; i < 300 && ctx.tools.get(name, third); i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')
-  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
+  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
   assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['credentials', 'instances'])
   assert.equal(JSON.parse(readFileSync(join(root, '.local/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
   assert.deepEqual(readdirSync(join(root, '.local/credentials')), ['mcp-manager'])
