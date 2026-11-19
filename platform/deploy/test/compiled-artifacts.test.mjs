@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -23,8 +23,15 @@ for(const file of ['lib/index.js','lib/client.js','business/runtime.js','busines
   f.write(join(f.data, 'mcp/input.txt'), '冻结的数据源码')
   f.write(join(f.program, 'platform/extensions/fixture/build.mjs'), `import {mkdirSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';import {join} from 'node:path';
 const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
-  const outputs = compileProgramArtifacts(f.program, f.data)
+  const previousMask = process.umask(0o077)
+  let outputs
+  try { outputs = compileProgramArtifacts(f.program, f.data) }
+  finally { process.umask(previousMask) }
   assert.deepEqual(outputs, [{ id: 'fixture-extension', output: 'mcp/.local/build-cache/frozen-output' }])
+  for (const path of ['platform/plugin/lib', 'platform/plugin/business', 'runtime/adapters/dsh-web/lib']) {
+    assert.equal(statSync(join(f.program, path)).mode & 0o777, 0o755)
+  }
+  assert.equal(statSync(join(f.program, 'platform/plugin/business/runtime.js')).mode & 0o777, 0o644)
   const output = join(f.data, outputs[0].output)
   assert.equal(readFileSync(join(output, 'plugin.js'), 'utf8'), 'export default "冻结的数据源码";\n')
   assert.equal(existsSync(join(output, 'node_modules')), false)

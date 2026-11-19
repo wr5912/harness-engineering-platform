@@ -98,7 +98,8 @@ function copyAsset(source: string, target: string): void {
 
 export function copyProgram(programRoot: string, staging: string, assetsDir?: string, workingTree = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.program)
-  const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree)
+  const repository = snapshotRepository(programRoot, target, join(staging, bundlePaths.repositories, 'program.bundle'), workingTree,
+    file => /^(?:platform\/plugin\/|runtime\/adapters\/dsh-(?:container|web)\/)/.test(file))
   removeTree(join(target, '.git'))
   // 标准镜像指纹包含已编译的 Web 文件集；Git 快照不包含这些生成文件。
   const web = join(programRoot, 'runtime/adapters/dsh-web/lib')

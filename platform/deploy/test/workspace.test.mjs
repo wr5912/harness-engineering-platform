@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -22,7 +22,9 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     const home = join(root, 'platform-manager-dsh-home'), business = join(root, 'manager-workspace/business-agents')
     repository(root, { '.hep-lab/sources.json': '{}', '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\nmanager-workspace/\nstaging/\n' })
     repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.gitignore': '.credentials.yaml\nsessions/\nnode_modules/\n' })
-    repository(business, { 'agents/example/harness.yaml': 'native' }, 'gitlab')
+    const managedPlugin = 'agents/example/dsh/managed/runtime.mjs'
+    repository(business, { 'agents/example/harness.yaml': 'native', [managedPlugin]: 'export {}' }, 'gitlab')
+    chmodSync(join(business, managedPlugin), 0o600)
     git(business, 'tag', '-a', 'example-v1', '-m', 'release')
     write(join(home, 'AGENTS.md'), 'uncommitted')
     write(join(home, '.credentials.yaml'), 'fixture-secret')
@@ -32,8 +34,14 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
     process.env.HARNESS_MANAGER_DSH_HOME = home
     let workspace
-    try { workspace = packWorkspace(join(root, 'harness-engineering-platform'), data, staging) }
+    const workingStage = join(root, 'staging/working')
+    try {
+      workspace = packWorkspace(join(root, 'harness-engineering-platform'), data, staging)
+      packWorkspace(join(root, 'harness-engineering-platform'), data, workingStage, true)
+    }
     finally { if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous }
+    assert.equal(statSync(join(workingStage, 'manager-workspace/business-agents', managedPlugin)).mode & 0o777, 0o644)
+    assert.equal(statSync(join(business, managedPlugin)).mode & 0o777, 0o600)
     assert.deepEqual(workspace.repositories.map(repo => repo.name), ['control', 'manager-home', 'business'])
     const targetHome = join(staging, 'platform-manager-dsh-home')
     assert.equal(readFileSync(join(targetHome, 'AGENTS.md'), 'utf8'), 'committed')

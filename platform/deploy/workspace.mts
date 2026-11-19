@@ -29,7 +29,8 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     ['business', join(dirname(data), 'business-agents'), bundlePaths.business],
   ] as const) {
     const target = join(staging, path)
-    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree)
+    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
+      name === 'business' ? file => /^agents\/[^/]+\/dsh\/(?:managed|presets|workspace)\//.test(file) : undefined)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') copyManagerState(source, target)
     repositories.push({ name, source, path, ...repository })
