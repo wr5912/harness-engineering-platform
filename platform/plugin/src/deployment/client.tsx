@@ -75,7 +75,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     } finally { if (generation.current === token) setBusy(false) }
   }
   function start() {
-    if (!ready || busy) return
+    if (!preview || busy) return
     const id = crypto.getRandomValues(new Uint8Array(16))
     id[6] = (id[6] & 15) | 64; id[8] = (id[8] & 63) | 128
     const hex = [...id].map(value => value.toString(16).padStart(2, '0')).join('')
@@ -90,7 +90,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     catch (error) { if (generation.current === token) { setError((error as Error).message); setCancelling(false) } }
   }
   const issues = preview?.issues ?? []
-  const ready = Boolean(preview) && !issues.some((issue: { code?: string }) => issue.code === 'knowledge_missing')
+  const ready = Boolean(preview)
   const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MB`
   return <dialog ref={dialog} className="harness-asset-dialog agent-deployment-dialog" aria-labelledby="agent-deployment-title" onCancel={event => { event.preventDefault(); onClose() }}>
     <h2 id="agent-deployment-title">导出独立运行包</h2>
@@ -105,10 +105,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
         <p className="agent-muted">{mode === 'offline' ? '保留本地知识，并归档可读取的必需静态参考。目标内网的模型和 MCP 服务仍需可达。' : '包含运行依赖和已有本地知识，允许使用外部模型、MCP 及在线参考。'}</p>
         {busy && <LoadingIndicator label="检查与准备安装包" />}
         {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? '已准备' : preview.canPrepareResources ? '生成时自动准备' : '需要导入对应架构资源'}</dd></div></dl>
-          {issues.length > 0 && <ul className="agent-deployment-issues">{issues.map((issue: any, index: number) => <li key={index}>
-            {issue.message ?? String(issue)}
-            {issue.code === 'knowledge_missing' && issue.path && <div className="agent-muted">引用位置 {issue.path}{issue.line ? ` 第 ${issue.line} 行` : ''}</div>}
-          </li>)}</ul>}
+          {issues.length > 0 && <ul className="agent-deployment-issues">{issues.map((issue: any, index: number) => <li key={index}>{issue.message ?? String(issue)}</li>)}</ul>}
           {!preview.resourceReady && !preview.canPrepareResources && <>
             <button type="button" onClick={() => setResourcesHelp(!resourcesHelp)}>查看运行资源准备步骤</button>
             {resourcesHelp && <section aria-label="运行资源准备步骤"><p>在所选架构的在线准备机上，使用相同程序与数据版本运行：</p><pre className="harness-asset-content">{`./platform/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --arch ${arch} --mode ${mode}`}</pre><p>将生成的 .local/deploy-assets/{arch}/ 复制到当前平台程序目录中的同名位置，再点击“检查安装包”。准备机需具备匹配的标准 DSH 镜像；新增运行依赖须先纳入标准镜像的依赖清单。</p><p className="agent-muted">也可通过 CLI 的 --image-archive 导入对应架构的标准镜像。目标机需预装 Docker 和 Compose。</p></section>}

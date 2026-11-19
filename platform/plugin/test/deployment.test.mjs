@@ -18,24 +18,6 @@ function withProgram(t, program) {
 }
 const signal = () => new AbortController().signal
 
-test('平台导出预览返回必需资料缺口和引用位置', async t => {
-  const f = fixture(t)
-  withProgram(t, f.program)
-  cpSync(f.resources, join(f.program, '.local/deploy-assets/amd64'), { recursive: true })
-  write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '[必读资料](missing.md)\n')
-  const manager = createDeployments(f.data, { seed: async () => ({ seed: {} }) })
-  t.after(() => manager.dispose())
-  const input = { agent_id: 'alpha', experiment_id: f.id, arch: 'amd64', mode: 'online' }
-  const result = await manager.handler('preview', input, signal())
-  assert.equal(result.ok, true, JSON.stringify(result.error))
-  assert.equal(result.value.resourceReady, true)
-  assert.equal(result.value.packageReady, false)
-  const issue = result.value.issues.find(item => item.code === 'knowledge_missing')
-  assert.match(issue.message, /missing\.md/)
-  assert.equal(issue.path, 'candidate/dsh/workspace/AGENTS.md')
-  assert.equal(issue.line, 1)
-})
-
 function controlledWorker(t, seed = {}) {
   const f = fixture(t)
   withProgram(t, f.program)

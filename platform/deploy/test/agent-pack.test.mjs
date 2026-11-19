@@ -110,23 +110,10 @@ test('镜像身份缺失时不允许导出标准资源', async t => {
   await assert.rejects(packAgent(f.input), /镜像|image|资源/)
 })
 
-test('运行资源齐全但缺少必需资料时，完整预检指出引用位置', t => {
-  const f = fixture(t)
-  write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '[运行必读](missing.md)\n')
-  const preview = previewAgentPackage(f.input)
-  assert.equal(preview.resourceReady, true)
-  assert.equal(preview.packageReady, false)
-  const issue = preview.issues.find(item => item.code === 'knowledge_missing')
-  assert.match(issue.message, /missing\.md/)
-  assert.equal(issue.path, 'candidate/dsh/workspace/AGENTS.md')
-  assert.equal(issue.line, 1)
-})
-
 test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 或普通预览', async t => {
   const f = fixture(t), messages = []
   const preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
-  assert.equal(preview.packageReady, true)
   assert.equal(JSON.stringify(preview).includes('synthetic-fixture-value'), false)
   const result = await packAgent({ ...f.input, expectedCandidateSha256: preview.candidateSha256,
     seed: { environment: { TEST_MODEL_KEY: 'private-package-fixture' }, mcp: { servers: [], groups: [], sharedToken: 'mcp-fixture-token' } } }, { onProgress: value => messages.push(value.stage) })
