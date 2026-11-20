@@ -82,6 +82,8 @@ Managed 插件从自身目录向上解析 Node 依赖。主容器在 `/opt/node_
 
 发布包不安装或装载 `dsh-codex-connect`。升级准备阶段清理旧管理 HOME 中该插件的登记、安装文件和专有认证状态，并保留其他插件、模型配置和会话；平台启动不再调用该插件的浏览器来源登记。原生 DSH Codex 能力按其自身依赖保留。
 
+从源码工作区启动时，独立 Git 工作树中的管理助手 HOME 由原生 Profile 管理。平台准备和启动保留该 Profile 声明的 Codex Connect 及其本机 OAuth 状态。
+
 Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 锁定，避免从可写 HOME 装载私有 Plugin。选择旧 `@deepseek-ai/dsh-experimental-schedule-bundle` 的固定 Candidate 在实例目录生成只读兼容 manifest；投影移除已退役的 bundle 引用，由受控适配 Patch 提前补回原生 `tool-schedule`，保持旧 bundle 的根工具集合，并为目标自定义 Preset 补齐 `time-context`。不重复 Schedule 服务和任务界面；原 Guard 继续隐藏子 Agent 的任务工具，原生工具继续拒绝被委派调用。原 manifest 及其摘要记录在实例投影的 `origin.json`，原 Candidate 不变。Web Profile 的初始 MCP seed 始终从原 manifest 同目录读取。已有 HOME 中的 manifest 仅在字节匹配原来源时迁移；不匹配时拒绝覆盖。其他来源仍使用默认 Web Profile。旧版 DSH 使用共享 fallback 卷中的安装链接；新版 DSH 使用原生模块解析，两种路径均须解析到镜像内 `/opt/dsh/`。Runtime 安装 fallback 卷名包含当前镜像构建指纹，升级使用新派生卷并保留旧卷用于回退；它不属于业务 HOME。旧 HOME 中被 deny-layer 隐藏的本地模块不会自动删除。
 
 同一旧 Profile 的 Managed Patch 若仍声明 `persona`、`toolFilter` 前台委派，启动器只替换运行投影中的模块入口，原提示词与工具名单不变。适配器通过原生 include Patch 覆盖子角色 Persona，复用原 Preset 的 Guard 与确认器，在最终 Agent 层应用原白名单；前台桥使用公开 `startActivation(delivery: caller)` 等待结果、取消与清理，保留旧 `foreground` 回执，避免子结果重复通知。原文件与投影摘要记录在 `managed-origin.json`。当前兼容范围仅为已固定的 `spawn`、`enableRunInBackground: false`、`backgroundMode: one-shot` 配置，其他退役配置明确失败。

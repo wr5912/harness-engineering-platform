@@ -419,7 +419,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const assetRoot = resolve(process.argv[3]!), instanceId = process.argv[4]!
       const { manifest } = JSON.parse(readFileSync(0, 'utf8'))
       const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
-        sourceDigest: manifest.business_control?.source_digest }
+        sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
+        identityMode: manifest.business_control?.identity_mode }
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)
         || [registration.agentId, registration.sourceId, registration.sourceDigest].some(value => typeof value !== 'string' || !value)) {
         throw new Error('受控实例来源登记不完整，请先核对实例与网关配置')

@@ -367,7 +367,9 @@ def without_codex_patch(source):
 
 
 def uninstall_codex_connect(home):
-    """升级旧 HOME 时清理插件登记、安装文件和插件私有状态。"""
+    """清理发行安装和旧 HOME 中的 Codex Connect；源码工作树由原生 Profile 管理。"""
+    if repository_home(home) and not (REPO / ".local/installation.json").is_file():
+        return
     profile = home / "profiles" / PROFILE_NAME
     manifest = profile / "package.json"
     if manifest.is_file():

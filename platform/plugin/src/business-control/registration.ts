@@ -18,21 +18,26 @@ export async function businessAccess(assetRoot: string, validate = true, options
   return access as Record<string, unknown> & { gateway: Record<string, unknown> }
 }
 
-function assertMatchingRegistration(instances: Record<string, unknown>[], input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, previousSourceDigest?: string): void {
+function assertMatchingRegistration(instances: Record<string, unknown>[], input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove: boolean, previousSourceDigest?: string): void {
   const existing = instances.find(row => row.instanceId === input.instanceId)
   const previousMatches = Boolean(previousSourceDigest && existing?.sourceDigest === previousSourceDigest)
   const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => typeof source === 'string'
     && /^business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?$/.exec(source)?.[1] === input.agentId)
+  // 未固定版本的业务来源可以重载出新摘要，已落盘的网关登记可能仍是上一版。
+  const sameUnpinnedSourceForDelete = remove && input.sourceId === `business:${input.agentId}` && existing?.sourceId === input.sourceId
+    && (input.accessMode === 'anonymous' || input.accessMode === 'authenticated')
+    && (input.identityMode === 'development' || input.identityMode === 'published')
+    && typeof existing.sourceDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(existing.sourceDigest) && /^sha256:[a-f0-9]{64}$/.test(input.sourceDigest)
   if (existing && (existing.agentId !== input.agentId || existing.sourceId && existing.sourceId !== input.sourceId && !(previousMatches && sameAgentVersion)
     || existing.sourceDigest && existing.sourceDigest !== input.sourceDigest
-      && !previousMatches
+      && !previousMatches && !sameUnpinnedSourceForDelete
     || input.accessMode && (existing.accessMode ?? 'authenticated') !== input.accessMode
     || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖')
 }
 
 export async function preflightGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string): Promise<void> {
   const access = await businessAccess(assetRoot, !remove, { recoverInstances: !remove })
-  assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, previousSourceDigest)
+  assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, remove, previousSourceDigest)
   if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
 }
 
@@ -55,7 +60,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
     // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
     const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
     const instances = access.gateway.instances as Record<string, unknown>[]
-    assertMatchingRegistration(instances, input, previousSourceDigest)
+    assertMatchingRegistration(instances, input, remove, previousSourceDigest)
     if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
     const existing = instances.find(row => row.instanceId === input.instanceId)
     const next = remove ? instances.filter(row => row.instanceId !== input.instanceId)

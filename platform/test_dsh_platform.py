@@ -902,8 +902,15 @@ if sys.argv[1:] == ["run", "build"]:
         assert normalize(source) == expected
         assert normalize(expected) == expected
 
-    def test_uninstall_codex_connect_removes_only_plugin_state(self):
+    @pytest.mark.parametrize("git_home,published", [(False, False), (True, False), (True, True)])
+    def test_uninstall_codex_connect_respects_source_profile_and_removes_only_legacy_state(self, git_home, published):
         namespace = runpy.run_path(str(self.launcher))
+        if git_home:
+            (self.home / '.git').mkdir(parents=True)
+        if published:
+            receipt = self.repo / '.local/installation.json'
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text('{}')
         profile = self.home / 'profiles' / 'harness-platform'
         profile.mkdir(parents=True, exist_ok=True)
         manifest = {'dependencies': {'dsh-codex-connect': '1.0.0', '@openai/codex': '0.1.0'},
@@ -919,6 +926,14 @@ if sys.argv[1:] == ["run", "build"]:
             path.write_text('preserved')
         namespace['uninstall_codex_connect'](self.home)
         result = json.loads((profile / 'package.json').read_text())
+        if git_home and not published:
+            assert result == manifest
+            assert 'llm-openai-codex' in (profile / 'cordis.patch.yml').read_text()
+            assert 'dsh-codex-connect' in (profile / 'pnpm-lock.yaml').read_text()
+            assert (profile / 'node_modules/dsh-codex-connect').is_dir()
+            assert (self.home / '.openai-codex-auth.json').read_text() == 'preserved'
+            assert (self.home / '.openai-codex-trusted-origins.json').read_text() == 'preserved'
+            return
         assert result['dependencies'] == {'@openai/codex': '0.1.0'}
         assert result['dsh']['profile']['bundles'] == ['native-bundle']
         assert (profile / 'cordis.patch.yml').read_text() == '- id: local-qwen\n  config: {model: Qwen3.8-27B}\n'

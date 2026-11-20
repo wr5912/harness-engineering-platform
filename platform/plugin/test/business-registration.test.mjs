@@ -48,7 +48,7 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
   await assert.rejects(preflightGatewayRegistration(root, { ...registration, sourceDigest: next, identityMode: identityMode === 'development' ? 'published' : 'development' }), /拒绝覆盖/)
 })
 
-test('CLI 注销前复核来源，重复注销不会重建登记或影响其他实例', t => {
+test('CLI 注销前复核来源，重复注销不会重建登记或影响其他实例', async t => {
   const root = mkdtempSync(join(tmpdir(), 'business-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')
@@ -59,7 +59,8 @@ test('CLI 注销前复核来源，重复注销不会重建登记或影响其他�
   const manifest = { agent_id: 'example', source_id: registration.sourceId, business_control: { source_digest: digest } }
   writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   const other = { ...registration, instanceId: 'other' }
-  const config = { schemaVersion: 1, enabled: false, gateway: { instances: [registration, other] } }
+  const config = { schemaVersion: 1, enabled: false, gateway: { host: '127.0.0.1', port: 53105,
+    publicOrigin: 'http://business.example:53105', instances: [registration, other] } }
   writeFileSync(access, JSON.stringify(config))
   const cli = (operation, input = manifest) => execFileSync(process.execPath, ['--experimental-strip-types',
     '../runtime/adapters/dsh-container/business.ts', operation, root, 'probe'], {
@@ -72,4 +73,21 @@ test('CLI 注销前复核来源，重复注销不会重建登记或影响其他�
   cli('--unregister')
   assert.deepEqual(JSON.parse(readFileSync(access, 'utf8')).gateway.instances, [other])
   assert.deepEqual(JSON.parse(readFileSync(join(directory, 'instance.json'), 'utf8')), manifest)
+
+  const sourceId = 'business:example'
+  const stale = { ...registration, sourceId, accessMode: 'anonymous', identityMode: 'development' }
+  const current = { ...manifest, source_id: sourceId, business_control: {
+    source_digest: 'sha256:' + 'b'.repeat(64), access_mode: 'anonymous', identity_mode: 'development',
+  } }
+  const withStale = { ...config, gateway: { ...config.gateway, instances: [stale, other] } }
+  writeFileSync(access, JSON.stringify(withStale))
+  await assert.rejects(preflightGatewayRegistration(root, { ...stale, sourceDigest: current.business_control.source_digest }), /拒绝覆盖/)
+  assert.throws(() => cli('--preflight-unregister', { ...current, agent_id: 'other' }), /拒绝覆盖/)
+  assert.throws(() => cli('--preflight-unregister', { ...current, source_id: sourceId + '@' + 'a'.repeat(40) }), /拒绝覆盖/)
+  assert.throws(() => cli('--preflight-unregister', { ...current, business_control: { ...current.business_control, access_mode: 'authenticated' } }), /拒绝覆盖/)
+  assert.throws(() => cli('--preflight-unregister', { ...current, business_control: { ...current.business_control, identity_mode: 'published' } }), /拒绝覆盖/)
+  cli('--preflight-unregister', current)
+  assert.deepEqual(JSON.parse(readFileSync(access, 'utf8')), withStale)
+  cli('--unregister', current)
+  assert.deepEqual(JSON.parse(readFileSync(access, 'utf8')).gateway.instances, [other])
 })
