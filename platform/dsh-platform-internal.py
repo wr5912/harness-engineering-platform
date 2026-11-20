@@ -367,9 +367,7 @@ def without_codex_patch(source):
 
 
 def uninstall_codex_connect(home):
-    """清理发行安装和旧 HOME 中的 Codex Connect；源码工作树由原生 Profile 管理。"""
-    if repository_home(home) and not (REPO / ".local/installation.json").is_file():
-        return
+    """清理平台管理助手 HOME 中的 Codex Connect 注册、安装与专属状态。"""
     profile = home / "profiles" / PROFILE_NAME
     manifest = profile / "package.json"
     if manifest.is_file():
@@ -405,15 +403,20 @@ def uninstall_codex_connect(home):
         if after != before:
             lock.write_text(after)
     modules = profile / "node_modules"
-    for entry in [modules / "dsh-codex-connect", *modules.glob(".pnpm/dsh-codex-connect@*")]:
+    for entry in [
+        modules / "dsh-codex-connect",
+        *modules.glob(".pnpm/dsh-codex-connect@*"),
+        *(modules / ".bin").glob("dsh-codex-connect*"),
+        home / ".openai-codex-auth.json",
+        home / ".openai-codex-auth.json.v1-backup",
+        home / ".openai-codex-trusted-origins.json",
+        home / "dsh-codex-connect",
+        home / "codex-connect-tasks",
+    ]:
         if entry.is_symlink() or entry.is_file():
             entry.unlink()
         elif entry.is_dir():
             shutil.rmtree(entry)
-    for entry in (modules / ".bin").glob("*codex-connect*"):
-        entry.unlink()
-    for name in (".openai-codex-auth.json", ".openai-codex-trusted-origins.json"):
-        (home / name).unlink(missing_ok=True)
 
 
 def normalized_mcp_patch(profile, source=None):

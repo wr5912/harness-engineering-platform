@@ -903,7 +903,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert normalize(expected) == expected
 
     @pytest.mark.parametrize("git_home,published", [(False, False), (True, False), (True, True)])
-    def test_uninstall_codex_connect_respects_source_profile_and_removes_only_legacy_state(self, git_home, published):
+    def test_uninstall_codex_connect_removes_only_plugin_state(self, git_home, published):
         namespace = runpy.run_path(str(self.launcher))
         if git_home:
             (self.home / '.git').mkdir(parents=True)
@@ -920,20 +920,20 @@ if sys.argv[1:] == ["run", "build"]:
         (profile / 'pnpm-lock.yaml').write_text('importers:\n  .:\n    dependencies:\n      dsh-codex-connect:\n        specifier: 1.0.0\n        version: 1.0.0\n      keep:\n        specifier: 2.0.0\npackages:\n  dsh-codex-connect@1.0.0:\n    resolution: {integrity: fixture}\n\n  keep@2.0.0:\n    resolution: {integrity: keep}\nsnapshots:\n  dsh-codex-connect@1.0.0:\n    dependencies:\n      keep: 2.0.0\n\n  keep@2.0.0: {}\n')
         for relative in ['node_modules/dsh-codex-connect', 'node_modules/.pnpm/dsh-codex-connect@1.0.0']:
             (profile / relative).mkdir(parents=True, exist_ok=True)
-        for relative in ['.openai-codex-auth.json', '.openai-codex-trusted-origins.json', 'sessions/keep.json']:
+        plugin_files = [
+            '.openai-codex-auth.json',
+            '.openai-codex-auth.json.v1-backup',
+            '.openai-codex-trusted-origins.json',
+            'dsh-codex-connect/images/v1/fixture.png',
+            'codex-connect-tasks/fixture.json',
+            'profiles/harness-platform/node_modules/.bin/dsh-codex-connect',
+        ]
+        for relative in [*plugin_files, 'sessions/keep.json']:
             path = self.home / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('preserved')
         namespace['uninstall_codex_connect'](self.home)
         result = json.loads((profile / 'package.json').read_text())
-        if git_home and not published:
-            assert result == manifest
-            assert 'llm-openai-codex' in (profile / 'cordis.patch.yml').read_text()
-            assert 'dsh-codex-connect' in (profile / 'pnpm-lock.yaml').read_text()
-            assert (profile / 'node_modules/dsh-codex-connect').is_dir()
-            assert (self.home / '.openai-codex-auth.json').read_text() == 'preserved'
-            assert (self.home / '.openai-codex-trusted-origins.json').read_text() == 'preserved'
-            return
         assert result['dependencies'] == {'@openai/codex': '0.1.0'}
         assert result['dsh']['profile']['bundles'] == ['native-bundle']
         assert (profile / 'cordis.patch.yml').read_text() == '- id: local-qwen\n  config: {model: Qwen3.8-27B}\n'
@@ -941,8 +941,9 @@ if sys.argv[1:] == ["run", "build"]:
         assert 'keep@2.0.0' in (profile / 'pnpm-lock.yaml').read_text()
         assert not (profile / 'node_modules/dsh-codex-connect').exists()
         assert not list((profile / 'node_modules/.pnpm').glob('dsh-codex-connect@*'))
-        assert not (self.home / '.openai-codex-auth.json').exists()
-        assert not (self.home / '.openai-codex-trusted-origins.json').exists()
+        assert all(not (self.home / path).exists() for path in plugin_files)
+        assert not (self.home / 'dsh-codex-connect').exists()
+        assert not (self.home / 'codex-connect-tasks').exists()
         assert (self.home / 'sessions/keep.json').read_text() == 'preserved'
 
     def test_missing_yaml_dependency_does_not_block_bootstrap_check(self):
