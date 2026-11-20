@@ -48,35 +48,28 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
   await assert.rejects(preflightGatewayRegistration(root, { ...registration, sourceDigest: next, identityMode: identityMode === 'development' ? 'published' : 'development' }), /拒绝覆盖/)
 })
 
-test('CLI 删除经共享事务移除网关登记，保留 HOME 和其它实例', t => {
+test('CLI 注销前复核来源，重复注销不会重建登记或影响其他实例', t => {
   const root = mkdtempSync(join(tmpdir(), 'business-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')
   const digest = 'sha256:' + 'a'.repeat(64)
   const registration = { agentId: 'example', instanceId: 'probe', sourceId: 'experiment:EXP-example-001', sourceDigest: digest }
-  mkdirSync(directory, { recursive: true }); mkdirSync(join(root, 'config'))
-  mkdirSync(join(root, 'runtime/adapters/dsh-container'), { recursive: true })
-  writeFileSync(join(directory, 'instance.json'), JSON.stringify({ agent_id: 'example', source_id: registration.sourceId,
-    business_control: { source_digest: digest } }))
-  writeFileSync(join(directory, 'home-marker'), 'retained')
-  writeFileSync(access, JSON.stringify({ schemaVersion: 1, enabled: false, gateway: { instances: [registration, { ...registration, instanceId: 'other' }] } }))
-  // 仅替换 Docker 删除边界，实际运行 CLI 与共享网关事务。
-  writeFileSync(join(root, 'runtime/adapters/dsh-container/dsh-dev'), `import json,os
-from pathlib import Path
-def load_instance(name):
-    path = Path(os.environ['HARNESS_ASSET_ROOT']) / '.local/instances' / name / 'instance.json'
-    return path.parent,json.loads(path.read_text())
-def delete_instance(name,manifest):
-    path,_ = load_instance(name)
-    (path / 'instance.json').unlink()
-    return {'name':name,'deleted':True,'home_preserved':True}
-`)
-  const result = JSON.parse(execFileSync(process.execPath, ['--experimental-strip-types',
-    '../runtime/adapters/dsh-container/business.ts', '--delete', root, 'probe'], {
-    cwd: new URL('../../', import.meta.url), encoding: 'utf8',
-    env: { ...process.env, HARNESS_PROGRAM_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: '', XDG_STATE_HOME: '' },
-  }))
-  assert.equal(result.deleted, true)
-  assert.equal(readFileSync(join(directory, 'home-marker'), 'utf8'), 'retained')
-  assert.deepEqual(JSON.parse(readFileSync(access, 'utf8')).gateway.instances.map(row => row.instanceId), ['other'])
+  mkdirSync(directory, { recursive: true })
+  mkdirSync(join(root, 'config'))
+  const manifest = { agent_id: 'example', source_id: registration.sourceId, business_control: { source_digest: digest } }
+  writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
+  const other = { ...registration, instanceId: 'other' }
+  const config = { schemaVersion: 1, enabled: false, gateway: { instances: [registration, other] } }
+  writeFileSync(access, JSON.stringify(config))
+  const cli = (operation, input = manifest) => execFileSync(process.execPath, ['--experimental-strip-types',
+    '../runtime/adapters/dsh-container/business.ts', operation, root, 'probe'], {
+    cwd: new URL('../../', import.meta.url), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], input: JSON.stringify({ manifest: input }),
+  })
+  assert.throws(() => cli('--preflight-unregister', { ...manifest, business_control: { source_digest: 'sha256:' + 'b'.repeat(64) } }), /同名实例的来源/)
+  cli('--preflight-unregister')
+  assert.deepEqual(JSON.parse(readFileSync(access, 'utf8')), config)
+  cli('--unregister')
+  cli('--unregister')
+  assert.deepEqual(JSON.parse(readFileSync(access, 'utf8')).gateway.instances, [other])
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'instance.json'), 'utf8')), manifest)
 })

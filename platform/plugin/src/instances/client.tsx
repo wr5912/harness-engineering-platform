@@ -78,6 +78,7 @@ interface ActionRequest {
   name: string
   source?: string
   expected_source_id?: string
+  expected_instance_id?: string
   expected_source_digest?: string
   expected_asset_digest?: string
   expected_generation_digest?: string
@@ -137,7 +138,7 @@ interface OperationPreview {
   name: string
   operation: Operation
   ok: boolean
-  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published' }
+  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; instance_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published' }
   error?: Receipt['error']
 }
 
@@ -155,7 +156,7 @@ const impacts: Record<Operation, string> = {
   stop: '停止并移除此实例容器',
   restart: '停止旧容器并以同一来源重建',
   reload: '按当前资产重建目标容器，核验实际加载；保留 HOME、会话、端口、模型与网关身份。进行中的请求可能中断，不会自动重放。',
-  delete: '先停止实例，再移除容器与本实例管理登记；进行中的业务请求可能终止。',
+  delete: '停止实例并永久删除其目录、专用 HOME、会话和附件。',
 }
 
 const detailTabs = [{ id: 'overview', label: '概览' }, { id: 'embed', label: '网站嵌入' }, { id: 'logs', label: '运行日志' }, { id: 'receipts', label: '操作回执' }] as const
@@ -812,7 +813,15 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             return { ...result, ok: false, error: { message } }
           }
           frozen.push({ ...item, expected_source_id: source, expected_state: state })
-        } else frozen.push({ ...item, expected_source_id: source })
+        } else {
+          const identity = result.value.instance_id
+          if (!identity) {
+            const message = '预览缺少实例标识，请重新预览。'
+            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
+            return { ...result, ok: false, error: { message } }
+          }
+          frozen.push({ ...item, expected_source_id: source, expected_instance_id: identity })
+        }
         return result
       })
       setPreviews(shown)
@@ -1430,7 +1439,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                 {['create', 'start', 'restart'].includes(item.operation) && <div><dt>默认模型</dt><dd>{modelLabel(models?.catalog, value?.model_selection)}{value?.model_selection?.reasoningEffort ? ` · 推理档位 ${value.model_selection.reasoningEffort}` : ''}<small className="instance-muted">应用到本次实例启动配置；已有 Session 需另行核对。</small></dd></div>}
                 <div><dt>{observed?.business_gateway ? '内部 Runtime 端口' : '访问端口'}</dt><dd>{typeof port === 'number' ? port : '未确认或不适用'}</dd></div>
                 {observed?.business_gateway && <div><dt>网关入口</dt><dd>{observed.access_url || '网关深链尚未核对'}；{observed.access_mode === 'anonymous' ? '无需登录' : '需要个人登录'}</dd></div>}
-                <div><dt>保留</dt><dd>{retention ? `HOME：${retention.home || '未确认'}；Session：${retention.sessions || '未确认'}；来源：${retention.source || '未确认'}；Run：${retention.runs || '未确认'}` : '未确认'}</dd></div>
+                <div><dt>数据处置</dt><dd>{retention ? `HOME：${retention.home || '未确认'}；Session：${retention.sessions || '未确认'}；来源：${retention.source || '未确认'}；Run：${retention.runs || '未确认'}` : '未确认'}</dd></div>
                 <div><dt>登记处置</dt><dd>{retention?.registration || '未确认'}</dd></div>
               </dl>}
               <details className="instance-preview-technical"><summary>技术详情 · {singleReference ? '操作参数' : '预览参数'}</summary><pre className="instance-pre">{JSON.stringify(item, null, 2)}</pre></details>

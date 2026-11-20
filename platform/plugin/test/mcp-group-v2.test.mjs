@@ -435,7 +435,9 @@ test('业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，
   assert.ok(ctx.tools.get('mcp__Healthy__echo', denied.agent))
   assert.equal(ctx.tools.get('mcp__Recovering__echo', denied.agent), undefined)
   servers.push({ ...servers[0] })
-  await assert.rejects(session('duplicate-local-id'), /MCP 服务器 ID 或名称重复\/无效/)
+  const invalidLocal = await session('duplicate-local-id')
+  assert.equal(ctx.tools.get('mcp__Healthy__echo', invalidLocal.agent), undefined)
+  await assert.rejects(existingTool.execute({}, {}), /MCP 服务器 ID 或名称重复\/无效/)
 })
 
 test('原始 OpenAPI 发现尊重调用方取消信号，包括登录授权过程', async t => {
@@ -577,19 +579,21 @@ test('服务基址迁移后分组工具、资源和模板实际访问新地址�
   const { client } = await groupServer(t, manager, servers, groups)
   const v2 = await client(2)
   const sourceUri = uri => Buffer.from(uri.split('/').at(-1).split('{')[0], 'base64url').toString('utf8')
-  assert.equal(sourceUri((await v2.listResources()).resources[0].uri), `${old}/status`)
+  const originalResource = (await v2.listResources()).resources[0].uri
+  assert.equal(sourceUri(originalResource), '/status')
   const previous = structuredClone({ servers })
   servers[0].specUrl = `${current}/spec`
   migrateServiceOrigins(previous, { servers, groups })
   offline = true
   calls.length = 0
   const resource = (await v2.listResources()).resources[0].uri
-  assert.equal(sourceUri(resource), `${current}/status`)
+  assert.equal(resource, originalResource)
   const template = (await v2.listResourceTemplates()).resourceTemplates[0].uriTemplate
-  assert.equal(sourceUri(template), `${current}/items/{id}{?q}`)
+  assert.equal(sourceUri(template), '/items/{id}{?q}')
   assert.ok((await v2.listTools()).tools.some(tool => tool.name === 'update_item'))
   const uri = new UriTemplate(template).expand({ id: 'A B', q: 'x y' })
-  for (const address of [resource, uri]) {
+  const legacyResource = `mcp-group:/migration/api/r/${Buffer.from(`${old}/status`).toString('base64url')}`
+  for (const address of [resource, legacyResource, uri]) {
     const result = await v2.readResource({ uri: address })
     assert.equal(JSON.parse(result.contents[0].text).label, 'new')
   }
@@ -684,7 +688,8 @@ test('旧分组可继续读取同一服务重复成员，v2 拒绝歧义来源',
   const v1 = await client(1)
   assert.deepEqual((await v1.listTools()).tools.map(tool => tool.name), ['mcp__Display__echo', 'mcp__Display__echo'])
   assert.match(context.mcpSessionManager.currentGroup('legacy-group').targetDigest, /^[0-9a-f]{64}$/)
-  assert.throws(() => context.mcpSessionManager.currentGroup('legacy-group', 2), /服务 ID 重复/)
+  assert.equal(context.mcpSessionManager.currentGroup('legacy-group', 2), undefined)
+  await assert.rejects(context.mcpSessionManager.listGroupTools('legacy-group', 2), /服务 ID 重复/)
 })
 
 test('分组允许只有 Resource 能力的服务，工具发现不要求上游 tools 能力', async t => {

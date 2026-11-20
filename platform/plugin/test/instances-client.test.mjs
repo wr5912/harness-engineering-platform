@@ -50,6 +50,8 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
       if (endpoint === 'instances/url') return { ok: true, value: { url: `http://127.0.0.1:${instances.find(item => item.name === payload.name).port}/assistant/`, lan_access: false } }
       if (endpoint === 'instances/preview' && payload.operation === 'reload') return { ok: true, value: { operation: payload.operation, name: payload.name,
         plan: { source_id: instances.find(item => item.name === payload.name)?.source_id, current_asset_digest: assetDigest, generation_digest: generationDigest }, model_policy_hash: previewHash } }
+      if (endpoint === 'instances/preview' && payload.operation === 'delete') return { ok: true, value: { ...payload,
+        source_id: instances.find(item => item.name === payload.name)?.source_id, instance_id: 'a'.repeat(32) } }
       if (endpoint === 'instances/preview') return { ok: true, value: { operation: payload.operation, name: payload.name, plan: { source_id: 'experiment:EXP-basic-001', port: payload.port ?? instances.find(item => item.name === payload.name)?.port ?? 3199, ...(payload.operation === 'create' ? { business_control: { source_digest: 'sha256:' + 'a'.repeat(64) } } : {}) }, ...(payload.operation === 'create' ? { access_mode: payload.access_mode, identity_mode: payload.identity_mode } : {}), ...(['create', 'start', 'restart'].includes(payload.operation) ? { model_selection: payload.model_selection ?? instances.find(item => item.name === payload.name)?.model_policy?.default ?? defaultModel, model_policy_hash: previewHash } : {}), ...(payload.operation === 'stop' ? { observed_state: instances.find(item => item.name === payload.name)?.state ?? 'running', observed_at: '2026-10-21T01:00:00.000Z' } : {}) } }
       if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, ok: true } }
       throw new Error('unexpected operation')
@@ -186,14 +188,14 @@ test('运行中 Web 与 SDK 实例均可一次确认删除，只派发删除而�
     } })
     await ui.settle()
     await ui.button('删除').props.onClick(); await ui.settle()
-    assert.match(ui.text(), /先停止实例，再移除容器与本实例管理登记/)
-    assert.match(ui.text(), /进行中的业务请求可能终止/)
+    assert.match(ui.text(), /永久删除其目录、专用 HOME、会话和附件/)
     assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 0)
     await ui.button('确认删除 1 项').props.onClick(); await ui.settle()
     const writes = ui.calls.filter(call => call.endpoint === 'instances/start-operation')
     assert.equal(writes.length, 1)
     assert.equal(writes[0].payload.operation, 'delete')
     assert.equal(writes[0].payload.name, 'running-delete')
+    assert.equal(writes[0].payload.expected_instance_id, 'a'.repeat(32))
     assert.match(ui.text(), /操作回执：成功 1 项/)
   }
 })

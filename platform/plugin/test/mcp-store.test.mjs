@@ -283,3 +283,22 @@ test('平台 MCP 入口不暴露原生 Settings 配置，业务入口保留自�
     else process.env.HARNESS_DSH_ENTRY = previous
   }
 })
+
+test('已发布分组 ID 不可改写，删除与重建分别保存', t => {
+  const { root } = fixture(t)
+  const store = new McpConfigStore(root, () => {})
+  const before = store.migrate()
+  for (const operations of [
+    [{ op: 'set', path: ['groups', '0', 'id'], value: 'replacement' }],
+    [{ op: 'set', path: ['groups', '0'], value: { id: 'replacement', members: [] } }],
+    [{ op: 'unset', path: ['groups', '0'] }],
+  ]) {
+    assert.throws(() => store.mutate(operations, before.revision), /分组/)
+    assert.deepEqual(store.view(), before)
+  }
+  const deleted = store.mutate([{ op: 'deleteGroup', path: ['groups', 'group'] }], before.revision)
+  assert.deepEqual(deleted.value.groups, [])
+  assert.deepEqual(JSON.parse(readFileSync(mcpRuntimeCatalogPath(root), 'utf8')).groups, [])
+  const created = store.mutate([{ op: 'set', path: ['groups', '0'], value: { id: 'replacement', members: [] } }], deleted.revision)
+  assert.equal(created.value.groups[0].id, 'replacement')
+})

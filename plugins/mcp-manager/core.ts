@@ -7,7 +7,7 @@ import { runtimeRequire as resolveRuntimeRequire } from '../../runtime/adapters/
 import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from './limits.ts'
 import { discover } from './discovery.ts'
-import { matchResourceAddress, resourceAddressIdentity } from './resource-address.ts'
+import { isOpenApiResourceSource, resolveGroupResourceAddress, resourceAddressIdentity } from './resource-address.ts'
 export { assertConnectionReady } from './connection.ts'
 
 const containerRuntime = '/opt/dsh/apps/cli/package.json'
@@ -89,9 +89,12 @@ function validateUrl(value: string): string {
 }
 
 function snapshot(config: any) {
-  const servers = structuredClone(config.servers.get()) as any[]
-  const groups = structuredClone(config.groups.get()) as any[]
-  const sharedToken = config.sharedToken.get() as string
+  const value = config.readConfiguration?.() ?? {
+    servers: config.servers.get(), groups: config.groups.get(), sharedToken: config.sharedToken.get(),
+  }
+  const servers = structuredClone(value.servers) as any[]
+  const groups = structuredClone(value.groups) as any[]
+  const sharedToken = value.sharedToken as string
   if (sharedToken && !/^[0-9a-f]{64}$/.test(sharedToken)) throw new Error('统一 Token 格式无效；请在工具分组页重新生成')
   const ids = new Set<string>()
   const names = new Set<string>()
@@ -551,14 +554,16 @@ async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: 
     const candidates = new Set<string>(catalog.map(item => kind === 'r' ? item.uri : item.uriTemplate))
     const resolved = new Set<string>()
     for (const uri of selected) {
-      const current = matchResourceAddress(uri, candidates)
+      const current = resolveGroupResourceAddress(server, uri, candidates)
       if (current) resolved.add(current)
       else unavailable.push(`${server.id}: ${uri}（已选资源当前不可用）`)
     }
     for (const item of catalog) {
       const sourceUri = kind === 'r' ? item.uri : item.uriTemplate
       if (!resolved.has(sourceUri)) continue
-      const uri = groupResourceUri(target.group.id, server.id, kind, sourceUri)
+      const identity = resourceAddressIdentity(sourceUri)
+      const stable = isOpenApiResourceSource(server) && resolveGroupResourceAddress(server, identity, candidates) === sourceUri
+      const uri = groupResourceUri(target.group.id, server.id, kind, stable ? identity : sourceUri)
       if (uris.has(uri)) throw new Error('MCP 分组 Resource URI 重复')
       uris.add(uri)
       let parsed: ReturnType<typeof sourceTemplate> | undefined
@@ -655,13 +660,16 @@ async function readGroupResource(target: GroupTarget, uri: string, signal?: Abor
   if (proxy.groupId !== target.group.id || !server || !selected.length) throw new Error('Resource URI 不属于当前 MCP 分组')
   const catalog = await resourceCatalog({ ...server, platformSignal: signal ?? server.platformSignal }, proxy.kind)
   const candidates = new Set<string>(catalog.map(item => proxy.kind === 'r' ? item.uri : item.uriTemplate))
-  if (!selected.some(value => matchResourceAddress(value, candidates) === proxy.sourceUri)) throw new Error('Resource URI 不属于当前 MCP 分组')
+  const currentUri = resolveGroupResourceAddress(server, proxy.sourceUri, candidates)
+  if (!currentUri || !selected.some(value => resolveGroupResourceAddress(server, value, candidates) === currentUri)) {
+    throw new Error('Resource URI 不属于当前 MCP 分组或已不可用')
+  }
   const sources = catalog.filter(item =>
-    (proxy.kind === 'r' ? item.uri : item.uriTemplate) === proxy.sourceUri)
+    (proxy.kind === 'r' ? item.uri : item.uriTemplate) === currentUri)
   if (sources.length !== 1) throw new Error(sources.length ? '来源 Resource URI 重复' : '已选 Resource 在来源中不可用')
-  let upstreamUri = proxy.sourceUri
+  let upstreamUri = currentUri
   if (proxy.kind === 't' && args === undefined) {
-    const { template, variableNames, requiredNames } = sourceTemplate(proxy.sourceUri)
+    const { template, variableNames, requiredNames } = sourceTemplate(currentUri)
     const values = templateValues(proxy.query, variableNames)
     if (requiredNames.some(name => !Object.hasOwn(values, name))) throw new Error('Resource URI 模板缺少路径参数')
     upstreamUri = template.expand(values)

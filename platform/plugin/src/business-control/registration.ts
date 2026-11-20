@@ -1,9 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { execFile as execFileCallback } from 'node:child_process'
-import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
-import { instanceStateRoot, programRoot, workspaceConfigPath } from '../workspace.ts'
+import { open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { workspaceConfigPath } from '../workspace.ts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateBusinessGateway } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
@@ -34,7 +31,7 @@ function assertMatchingRegistration(instances: Record<string, unknown>[], input:
 }
 
 export async function preflightGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string): Promise<void> {
-  const access = await businessAccess(assetRoot, !remove)
+  const access = await businessAccess(assetRoot, !remove, { recoverInstances: !remove })
   assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, previousSourceDigest)
   if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
 }
@@ -51,7 +48,7 @@ async function acquireGatewayLock(lock: string, signal?: AbortSignal): Promise<A
   }
 }
 
-export async function updateGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string, beforeCommit?: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+export async function updateGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string, signal?: AbortSignal): Promise<void> {
   const path = businessAccessPath(assetRoot), lock = `${path}.lock`, temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   const handle = await acquireGatewayLock(lock, signal)
   try {
@@ -71,49 +68,6 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
       await writeFile(temporary, JSON.stringify(access, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
       prepareBusinessRuntimeFile(temporary)
     }
-    // 删除前持有共享配置锁并准备好新配置，避免并发删除在 DSH 已删除后才发现锁冲突。
-    await beforeCommit?.()
     if (changed) await rename(temporary, path)
   } finally { await handle.close(); await rm(lock, { force: true }); await rm(temporary, { force: true }) }
 }
-
-export async function deleteBusinessInstance(assetRoot: string, name: string, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error('实例名必须是小写 kebab-case')
-  const directory = join(instanceStateRoot(assetRoot), name), path = join(directory, 'instance.json')
-  const before = JSON.parse(await readFile(path, 'utf8'))
-  const digest = before.business_control?.source_digest
-  if (typeof before.agent_id !== 'string' || typeof before.source_id !== 'string' || typeof digest !== 'string') {
-    throw new Error('受控实例来源登记不完整，拒绝删除；请先核对实例与网关配置')
-  }
-  let result: { stdout: string; stderr: string } | undefined
-  try {
-    await updateGatewayRegistration(assetRoot, { agentId: before.agent_id, instanceId: name,
-      sourceId: before.source_id, sourceDigest: digest }, true, undefined, async () => {
-      signal?.throwIfAborted()
-      // 与 CLI 共用底层容器删除；调用后不再取消，避免中止已开始的 Docker 操作。
-      try {
-        result = await promisify(execFileCallback)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c',
-          'import json,runpy,sys; m=runpy.run_path(sys.argv[1]); _,manifest=m["load_instance"](sys.argv[2]); print(json.dumps(m["delete_instance"](sys.argv[2],manifest),ensure_ascii=False))',
-          join(programRoot(), 'runtime/adapters/dsh-container/dsh-dev'), name], {
-          cwd: assetRoot, env: { ...process.env, HARNESS_ASSET_ROOT: assetRoot, HARNESS_PROGRAM_ROOT: programRoot() },
-          encoding: 'utf8', maxBuffer: 1024 * 1024,
-        })
-      } catch (error) {
-        const failed = error as Error & { stderr?: string; stdout?: string }
-        throw new Error(failed.stderr || failed.stdout || failed.message)
-      }
-    }, signal)
-  } catch (error) {
-    if (!result) throw error
-    // 容器已删除时恢复登记，保留 HOME 并允许同名重试网关清理。
-    try {
-      await mkdir(directory, { recursive: true })
-      await writeFile(path, JSON.stringify(before, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-    } catch (recoveryError) {
-      throw new Error(`DSH 容器已删除，但网关清理与实例登记恢复未完成；请核对两处登记。${(error as Error).message}；${(recoveryError as Error).message}`)
-    }
-    throw new Error(`DSH 容器已删除，HOME 与实例登记已保留，可修复网关配置后重试删除。${(error as Error).message}`)
-  }
-  return result!
-}
-

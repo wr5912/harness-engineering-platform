@@ -309,7 +309,13 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
       || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('重载预览缺少来源、运行代次或模型摘要，请重新核对')
     return { ...input, expected_source_id: source, expected_asset_digest: asset, expected_generation_digest: generation, expected_model_policy_hash: hash }
   }
-  if (input.operation === 'delete') return { ...input, expected_source_id: source }
+  if (input.operation === 'delete') {
+    const identity = value.instance_id
+    if (typeof identity !== 'string' || !/^(?:[a-f0-9]{32}|legacy:[a-f0-9]{64})$/.test(identity)) {
+      throw new Error('实例删除预览缺少实例标识，请重新预览')
+    }
+    return { ...input, expected_source_id: source, expected_instance_id: identity }
+  }
   throw new Error('未知实例操作')
 }
 

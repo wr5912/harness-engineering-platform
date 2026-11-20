@@ -13,12 +13,22 @@ export function resourceAddressIdentity(value: string): string {
 }
 
 /** 只接受唯一的同路径候选，模板占位符及查询参数保持逐字一致。 */
-export function matchResourceAddress(value: string, candidates: Set<string>): string | undefined {
+export function matchResourceAddress(value: string, candidates: Set<string>, allowPath = false): string | undefined {
   if (candidates.has(value)) return value
-  const address = httpAddress(value)
-  if (!address) return
-  const matches = [...candidates].filter(candidate => httpAddress(candidate)?.suffix === address.suffix)
+  const suffix = httpAddress(value)?.suffix ?? (allowPath && /^\/(?!\/)/.test(value) ? value : undefined)
+  if (!suffix) return
+  const matches = [...candidates].filter(candidate => httpAddress(candidate)?.suffix === suffix
+    || allowPath && candidate === suffix)
   return matches.length === 1 ? matches[0] : undefined
+}
+
+export function isOpenApiResourceSource(server: any): boolean {
+  return Boolean(server?.specUrl || server?.platformSource?.kind === 'openapi')
+}
+
+export function resolveGroupResourceAddress(server: any, value: string, candidates: Set<string>): string | undefined {
+  if (isOpenApiResourceSource(server)) return matchResourceAddress(value, candidates, true)
+  return candidates.has(value) ? value : undefined
 }
 
 /** 保存连接地址时同步所有分组；不依赖旧地址仍然可访问。 */

@@ -256,12 +256,15 @@ export class McpConfigStore {
     throw new Error('MCP 配置正在保存或保存锁未释放，请稍后重试')
   }
   prepareRuntimeCatalog(): void {
-    this.withLock(() => this.writeRuntimeCatalog(this.readView().value))
+    this.withLock(() => {
+      const { value, revision } = this.readView()
+      this.writeRuntimeCatalog(value, revision)
+    })
   }
-  private writeRuntimeCatalog(value: McpConfiguration, commit?: () => void): void {
+  private writeRuntimeCatalog(value: McpConfiguration, revision: string, commit?: () => void): void {
     const path = mcpRuntimeCatalogPath(this.assetRoot)
     const servers = value.servers.map(({ id, enabled, tools, specUrl, url }) => ({ id, enabled, tools, specUrl, url }))
-    const content = JSON.stringify({ schemaVersion: 'runtime', servers, groups: value.groups,
+    const content = JSON.stringify({ schemaVersion: 'runtime', revision, servers, groups: value.groups,
       publicationAuth: { bearerToken: value.sharedToken } }) + '\n'
     if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(path, content, 0o600, true, commit)
     else commit?.()
@@ -310,11 +313,28 @@ export class McpConfigStore {
     const current = this.readView(document, credentials)
     if (current.revision !== revision) throw new Error('MCP 配置已变化；请刷新后重试')
     const next = structuredClone(current.value) as Record<string, any>
+    let deletedGroup: string | undefined
     for (const op of ops) {
       const path = op?.path
       if (!Array.isArray(path) || !path.length || !['servers', 'groups', 'sharedToken'].includes(path[0])
-        || path.some((part: unknown) => !/^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]+$/.test(String(part)))
-        || !['set', 'unset'].includes(op.op)) throw new Error('MCP 修改路径或操作无效')
+        || path.some((part: unknown) => !/^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]+$/.test(String(part)))) {
+        throw new Error('MCP 修改路径或操作无效')
+      }
+      if (op.op === 'deleteGroup') {
+        if (ops.length !== 1 || path[0] !== 'groups' || path.length !== 2
+          || typeof path[1] !== 'string' || !current.value.groups.some(group => group.id === path[1])) {
+          throw new Error('删除分组须单独指定已保存的分组 ID')
+        }
+        deletedGroup = path[1]
+        next.groups = current.value.groups.filter(group => group.id !== deletedGroup)
+        continue
+      }
+      if (!['set', 'unset'].includes(op.op)) throw new Error('MCP 修改路径或操作无效')
+      if (path[0] === 'groups' && path.length === 3 && path[2] === 'id'
+        && current.value.groups[Number(path[1])]
+        && (op.op !== 'set' || op.value !== current.value.groups[Number(path[1])].id)) {
+        throw new Error('已保存的分组 ID 不能修改；请单独删除原分组后新建')
+      }
       let parent: any = next
       for (const part of path.slice(0, -1)) {
         if (parent === null || typeof parent !== 'object' || !Object.hasOwn(parent, part)) throw new Error('MCP 修改路径不存在')
@@ -331,6 +351,10 @@ export class McpConfigStore {
     if (!Array.isArray(next.servers) || !Array.isArray(next.groups) || typeof next.sharedToken !== 'string') {
       throw new Error('MCP 配置字段无效')
     }
+    const nextIds = new Set(next.groups.map(group => group?.id))
+    if (current.value.groups.some(group => group.id !== deletedGroup && !nextIds.has(group.id))) {
+      throw new Error('已保存的分组 ID 固定。删除分组须使用独立的删除操作')
+    }
     if (next.groups.length && !next.sharedToken) next.sharedToken = randomBytes(32).toString('hex')
     this.validate(next as McpConfiguration)
     migrateServiceOrigins(current.value, next as McpConfiguration)
@@ -345,8 +369,17 @@ export class McpConfigStore {
       }) + '\n', 0o600)
     }
     // Finish staging the runtime view before publishing the canonical revision.
-    this.writeRuntimeCatalog(value, () =>
-      atomicReplace(this.configFile, JSON.stringify(canonical, null, 2) + '\n', 0o600, true))
+    const content = JSON.stringify(canonical, null, 2) + '\n'
+    let committed = false
+    try {
+      this.writeRuntimeCatalog(value, createHash('sha256').update(content).digest('hex'), () => {
+        atomicReplace(this.configFile, content, 0o600, true)
+        committed = true
+      })
+    } catch (error) {
+      if (committed) atomicReplace(this.configFile, document.raw, 0o600, true)
+      throw error
+    }
     return this.readView()
   }
 }

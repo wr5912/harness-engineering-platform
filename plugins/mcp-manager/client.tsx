@@ -578,6 +578,28 @@ window.__ModuleLoader__.load({
         } catch (error) { setStatus(String(error)) }
         finally { setBusy(false) }
       }
+      const deleteGroup = async (group, index, savedGroup) => {
+        if (!window.confirm(savedGroup ? `删除分组「${group.id}」？现有 MCP 链接将失效。` : `删除未保存的分组「${group.id}」？`)) return
+        const remaining = previous => previous.groups.filter((_, at) => at !== index)
+        if (!savedGroup) {
+          setDraft(previous => ({ ...previous, groups: remaining(previous) }))
+          setActiveGroup(Math.max(0, index - 1))
+          return
+        }
+        setBusy(true)
+        setStatus('')
+        try {
+          const response = await write([{ op: 'deleteGroup', path: ['groups', group.id] }], draft.revision)
+          if (!response.ok) throw new Error(response.error.message)
+          const saved = response.value
+          draftBase.current = JSON.stringify({ servers: saved.value.servers, groups: saved.value.groups, sharedToken: saved.value.sharedToken })
+          setDraft(previous => ({ ...previous, groups: remaining(previous), revision: saved.revision }))
+          setActiveGroup(Math.max(0, index - 1))
+          setCatalog(null)
+          setStatus('分组已删除，原 MCP 链接已失效。')
+        } catch (error) { setStatus(`删除失败：${error.message}`) }
+        finally { setBusy(false) }
+      }
       const toggleSelection = (groupIndex, serverId, field, value) => editGroup(groupIndex, group => {
         let member = group.members.find(item => item.serverId === serverId)
         if (!member) { member = { serverId, names: [], resourceUris: [], resourceTemplates: [] }; group.members.push(member) }
@@ -820,7 +842,9 @@ window.__ModuleLoader__.load({
                 </aside>
                 {editingGroup ? <div className="mcp-card">
                   <div className="mcp-card-head"><div><h3>{editingGroup.id || '新分组'}</h3><p className="mcp-muted">仅开放此组勾选的工具与资源。</p></div></div>
-                  <section className="mcp-section"><div className="mcp-fields"><label className="mcp-field">分组 ID{input(editingGroup.id, value => editGroup(activeGroup, group => { group.id = value }))}</label></div>
+                  <section className="mcp-section"><div className="mcp-fields"><label className="mcp-field">分组 ID{input(editingGroup.id, value => {
+                    if (!savedGroup) editGroup(activeGroup, group => { group.id = value })
+                  }, { readOnly: Boolean(savedGroup) })}{savedGroup && <small>保存后 ID 固定。使用新 ID 时请删除此分组并重新创建。</small>}</label></div>
                     {/^[A-Za-z0-9_-]{1,32}$/.test(editingGroup.id) && <div className="mcp-actions"><span className="mcp-muted">MCP 链接</span>{linkReady && <code className="mcp-link">{new URL(`mcp/groups/${editingGroup.id}/v2`, state.publicUrl ?? document.baseURI).href}</code>}
                       {button('调试分组', () => openGroupDiagnostic(savedGroup.id), !linkReady)}
                       {button('复制分组链接', () => copy(`group:${editingGroup.id}`, new URL(`mcp/groups/${editingGroup.id}/v2`, state.publicUrl ?? document.baseURI).href), !linkReady)}
@@ -928,11 +952,9 @@ window.__ModuleLoader__.load({
                     {editingGroup.members.filter(member => !visibleServers.some(server => server.id === member.serverId)).map(member => <p className="mcp-note" key={member.serverId}>已选来源 {member.serverId} 不在服务列表中；请恢复该服务或取消此分组引用。</p>)}
                     {!visibleServers.length && <p className="mcp-note">请先添加 MCP 服务器。</p>}
                   </section>
-                  <div className="mcp-actions"><button className="mcp-danger" type="button" onClick={() => {
-                    if (!window.confirm(`删除分组「${editingGroup.id}」？`)) return
-                    setDraft(previous => ({ ...previous, groups: previous.groups.filter((_, at) => at !== activeGroup) }))
-                    setActiveGroup(Math.max(0, activeGroup - 1))
-                  }}>删除分组</button></div>
+                  <div className="mcp-actions"><button className="mcp-danger" type="button"
+                    disabled={busy || Boolean(savedGroup) && (!state.writable || conflict)}
+                    onClick={() => deleteGroup(editingGroup, activeGroup, savedGroup)}>删除分组</button></div>
                 </div> : <div className="mcp-card mcp-empty"><strong>暂无分组</strong><p>从左侧新增工具与资源分组。</p></div>}
               </div>
             </>}

@@ -95,7 +95,7 @@ const hints: Record<AssistantDomain, Hint[]> = {
   mcp: [
     ['list', '', '读取连接身份、登记/发现/调用状态、编排版本绑定与字符串 revision；模型目录省略流程图和版本配置，不能据此认定已读源码或重写完整编排。流程和源码按 compositionGraph/compositionSource 读取，真实工具及 inputSchema 按 test(serverId) 发现。'],
     ['configuration', '', '读取当前公开配置及字符串 revision；凭据仅返回已配置状态，通过 MCP 管理页面维护。'],
-    ['saveConfiguration', 'ops revision', 'revision 使用 configuration 返回的字符串；ops 为 {op:"set"|"unset",path:string[],value?:any}。只修改所需服务或分组：新增服务用 ["servers",String(value.servers.length)]，新增分组用 ["groups",String(value.groups.length)]；更新用当前索引，删除用 unset。分组值为 {id,members:[{serverId,names,resourceUris,resourceTemplates}]}，成员身份与选择来自真实目录；不替换整个配置，不改其他分组。保存自动校验并重载，随后回读配置和分组实际目录；冲突先重新读取 revision，不盲重试。凭据和 Header 值通过页面维护。'],
+    ['saveConfiguration', 'ops revision', 'revision 使用 configuration 返回的字符串；ops 项为 {op:"set"|"unset"|"deleteGroup",path:string[],value?:any}。新增服务用 ["servers",String(value.servers.length)]，新增分组用 ["groups",String(value.groups.length)]；更新用当前索引，删除服务用 unset。分组值为 {id,members:[{serverId,names,resourceUris,resourceTemplates}]}，成员选择来自实际目录。已保存分组的 ID 固定，删除分组只发送 {op:"deleteGroup",path:["groups",分组ID]}，成功后可以另行新建。保存后回读配置和实际目录，发生冲突时先重新读取 revision。凭据和 Header 值通过页面维护。'],
     ['test resources resourceTemplates sources/list', 'serverId', 'serverId 来自当前配置。test 和 sources/components 提供真实可用工具及其输入合同。'],
     ['sources/components sources/logs sources/refresh', 'serverId sourceId'],
     ['readResource', 'serverId uri'], ['callTool', 'serverId toolName arguments', '先读取实际工具 inputSchema，再传 arguments；执行遵循 DSH 原生权限。'],

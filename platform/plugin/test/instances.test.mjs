@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -150,12 +150,18 @@ if (args[0] === 'ps') {
   const fs = require('node:fs'), path = require('node:path')
   if (fs.existsSync(path.join(__dirname, 'delay-delete'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
   const stateRoot = process.env.HARNESS_INSTANCE_STATE_ROOT || (process.env.XDG_STATE_HOME ? path.join(process.env.XDG_STATE_HOME, 'dsh-dev') : path.join(process.env.HARNESS_ASSET_ROOT, '.local/instances'))
-  fs.rmSync(path.join(stateRoot, args[1], 'instance.json'), {force:true})
-  if (fs.existsSync(path.join(__dirname, 'fail-gateway-commit'))) {
-    const access = path.join(process.env.HARNESS_ASSET_ROOT, 'config/business-access.json')
-    fs.renameSync(access, access + '.saved'); fs.mkdirSync(access)
+  const directory = path.join(stateRoot, args[1])
+  const file = path.join(directory, 'instance.json')
+  if (fs.existsSync(file)) {
+    const raw = fs.readFileSync(file)
+    const identity = JSON.parse(raw).instance_id ?? 'legacy:' + require('node:crypto').createHash('sha256').update(raw).digest('hex')
+    if (args[args.indexOf('--expected-instance-id') + 1] !== identity) {
+      process.stderr.write('实例已变化，请重新预览后删除')
+      process.exit(1)
+    }
   }
-  out({name:args[1], deleted:true, home_preserved:true})
+  fs.rmSync(directory, {recursive:true, force:true})
+  out({name:args[1], deleted:true, home_deleted:true})
 } else if (args[0] === 'url') {
   if (!['running-one', 'new-business'].includes(args[1])) { process.stderr.write('实例没有运行中的容器'); process.exit(1) }
   const manifest = JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev', args[1], 'instance.json')))
@@ -196,7 +202,7 @@ test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler �
   const adapter = join(fx.root, 'runtime/adapters/dsh-container')
   writeFileSync(join(adapter, 'delay-delete'), 'delay')
   const handler = module.createInstancesHandler(fx.root), other = module.createInstancesHandler(fx.root)
-  const signal = new AbortController(), request = { operation_id: randomUUID(), operation: 'delete', name: 'operation-target' }
+  const signal = new AbortController(), request = { operation_id: randomUUID(), operation: 'delete', name: 'operation-target', expected_instance_id: 'a'.repeat(32) }
   const [first, second] = await Promise.all([
     handler('start-operation', request, signal.signal), other('start-operation', request, new AbortController().signal),
   ])
@@ -224,7 +230,7 @@ test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler �
 test('生命周期回执区分未受理、真实失败和查询目标不符，敏感输出不落盘', async t => {
   const { module, cleanup } = await loadModule(), fx = fixture()
   t.after(() => { fx.cleanup(); cleanup() })
-  const handler = module.createInstancesHandler(fx.root), request = { operation_id: randomUUID(), operation: 'delete', name: 'fail-one' }
+  const handler = module.createInstancesHandler(fx.root), request = { operation_id: randomUUID(), operation: 'delete', name: 'fail-one', expected_instance_id: 'a'.repeat(32) }
   assert.equal((await handler('operation', request, new AbortController().signal)).error.code, 'not_found')
   assert.equal((await handler('start-operation', request, new AbortController().signal)).ok, true)
   let queried
@@ -635,137 +641,32 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   assert.ok(!calls.some(args => args[0] === 'stop' && args[1] === name))
 })
 
-test('受控实例在网关关闭后仍可删除对应登记，来源冲突则在 CLI 前拒绝', async t => {
+test('删除转交 CLI 核对预览代次并清理专属目录，同名替换时拒绝旧请求', async t => {
   const { module, cleanup } = await loadModule()
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
-  const sourceDigest = 'sha256:' + 'a'.repeat(64)
-  const sourceId = 'business:real-agent'
-  const instance = name => ({ name, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } })
-  const row = name => ({ agentId: 'real-agent', instanceId: name, sourceId, sourceDigest })
-  for (const name of ['stopped-business', 'conflict-business']) {
-    mkdirSync(join(fx.state, 'dsh-dev', name), { recursive: true })
-    writeFileSync(join(fx.state, 'dsh-dev', name, 'instance.json'), JSON.stringify(instance(name)))
-  }
-  mkdirSync(join(fx.root, 'config'), { recursive: true })
-  const accessPath = join(fx.root, 'config/business-access.json')
-  writeFileSync(accessPath, JSON.stringify({ schemaVersion: 1, enabled: false, gateway: { instances: [row('stopped-business'),
-    { ...row('conflict-business'), sourceDigest: 'sha256:' + 'b'.repeat(64) }] } }))
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
-  const deleted = await handler('run', { operation: 'delete', name: 'stopped-business' }, signal)
-  assert.equal(deleted.value.ok, true, JSON.stringify(deleted))
-  assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')).gateway.instances.map(item => item.instanceId), ['conflict-business'])
-  const callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
-  const callsBeforeConflict = readFileSync(callsPath, 'utf8')
-  const rejected = await handler('run', { operation: 'delete', name: 'conflict-business' }, signal)
-  assert.equal(rejected.value.ok, false)
-  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式或实例阶段不一致/)
-  assert.equal(readFileSync(callsPath, 'utf8'), callsBeforeConflict)
-})
-
-test('五路删除等待共享网关锁，串行提交并保留其它登记、配置及 HOME', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
-  process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const accessPath = join(fx.root, 'config/business-access.json'), callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
-  const sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
-  const names = Array.from({ length: 5 }, (_, index) => `delete-${index}`)
-  const config = JSON.parse(readFileSync(accessPath, 'utf8'))
-  const other = { agentId: 'other-agent', instanceId: 'keep-business', sourceId: 'business:other-agent', sourceDigest }
-  config.gateway.instances = [...names.map(instanceId => ({ agentId: 'real-agent', instanceId, sourceId, sourceDigest })), other]
-  config.gateway.externalInstances = [{ instanceId: 'keep-external' }]
-  for (const name of names) {
-    const directory = join(fx.state, 'dsh-dev', name)
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
-    writeFileSync(join(directory, 'home-marker'), 'retained')
-  }
-  writeFileSync(accessPath, JSON.stringify(config))
-  writeFileSync(`${accessPath}.lock`, 'another writer')
-  writeFileSync(join(fx.root, 'runtime/adapters/dsh-container/delay-delete'), '')
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
-  const pending = Promise.all(names.map(name => handler('run', { operation: 'delete', name, expected_source_id: sourceId }, signal)))
-  await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(existsSync(callsPath), false, '拿到配置锁前不得调用 DSH 删除')
-  assert.ok(names.every(name => existsSync(join(fx.state, 'dsh-dev', name, 'instance.json'))))
-  rmSync(`${accessPath}.lock`)
-  const results = await pending
-  assert.ok(results.every(result => result.value.ok), JSON.stringify(results))
-  assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')), { ...config, gateway: { ...config.gateway, instances: [other] } })
-  for (const name of names) {
-    assert.equal(existsSync(join(fx.state, 'dsh-dev', name, 'instance.json')), false)
-    assert.equal(readFileSync(join(fx.state, 'dsh-dev', name, 'home-marker'), 'utf8'), 'retained')
-  }
-  assert.equal(existsSync(`${accessPath}.lock`), false)
-})
-
-test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错误不误报为忙碌', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
-  process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const name = 'stopped-business', sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
-  const directory = join(fx.state, 'dsh-dev', name), accessPath = join(fx.root, 'config/business-access.json')
-  const callsPath = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
-  mkdirSync(directory, { recursive: true })
-  writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
-  const config = JSON.parse(readFileSync(accessPath, 'utf8'))
-  config.gateway.instances = [{ agentId: 'real-agent', instanceId: name, sourceId, sourceDigest }]
-  writeFileSync(accessPath, JSON.stringify(config))
-  writeFileSync(`${accessPath}.lock`, 'another writer')
-  const handler = module.createInstancesHandler(fx.root), controller = new AbortController()
-  const canceled = handler('run', { operation: 'delete', name }, controller.signal)
-  setTimeout(() => controller.abort(), 75)
-  assert.equal((await canceled).value.ok, false)
-  assert.equal(existsSync(`${accessPath}.lock`), true, '不得移除其它写入者的锁')
-  const waiting = handler('run', { operation: 'delete', name }, new AbortController().signal)
-  await new Promise(resolve => setTimeout(resolve, 75))
-  config.gateway.instances[0].sourceDigest = 'sha256:' + 'b'.repeat(64)
-  writeFileSync(accessPath, JSON.stringify(config))
-  rmSync(`${accessPath}.lock`)
-  const conflict = await waiting
-  assert.match(conflict.value.error.message, /同名实例的来源/)
-  rmSync(join(fx.root, 'config'), { recursive: true })
-  const missing = await handler('run', { operation: 'delete', name }, new AbortController().signal)
-  assert.match(missing.value.error.message, /ENOENT/)
-  assert.doesNotMatch(missing.value.error.message, /正在更新|持续被占用/)
-  assert.equal(existsSync(callsPath), false)
-  assert.equal(existsSync(join(directory, 'instance.json')), true)
-})
-
-test('DSH 删除失败不提交网关配置，网关提交失败则保留实例登记供重试', async t => {
-  const { module, cleanup } = await loadModule(), fx = fixture(), previous = process.env.XDG_STATE_HOME
-  process.env.XDG_STATE_HOME = fx.state
-  t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
-  const sourceId = 'business:real-agent', sourceDigest = 'sha256:' + 'a'.repeat(64)
-  const accessPath = join(fx.root, 'config/business-access.json'), adapter = join(fx.root, 'runtime/adapters/dsh-container')
-  const config = JSON.parse(readFileSync(accessPath, 'utf8'))
-  config.gateway.instances = ['fail-one', 'stopped-business'].map(instanceId => ({ agentId: 'real-agent', instanceId, sourceId, sourceDigest }))
-  for (const row of config.gateway.instances) {
-    const directory = join(fx.state, 'dsh-dev', row.instanceId)
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'instance.json'), JSON.stringify({ name: row.instanceId, agent_id: 'real-agent', source_id: sourceId, asset_root: fx.root, business_control: { source_digest: sourceDigest } }))
-  }
-  writeFileSync(accessPath, JSON.stringify(config))
-  const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
-  const rejected = await handler('run', { operation: 'delete', name: 'fail-one' }, signal)
-  assert.equal(rejected.value.ok, false)
-  assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')), config)
-  const manifestPath = join(fx.state, 'dsh-dev/stopped-business/instance.json'), manifest = readFileSync(manifestPath, 'utf8')
-  writeFileSync(join(adapter, 'fail-gateway-commit'), '')
-  const failed = await handler('run', { operation: 'delete', name: 'stopped-business' }, signal)
-  assert.equal(failed.value.ok, false)
-  assert.match(failed.value.error.message, /实例登记已保留.*重试删除/)
-  assert.deepEqual(JSON.parse(readFileSync(manifestPath, 'utf8')), JSON.parse(manifest))
-  rmSync(accessPath, { recursive: true })
-  renameSync(`${accessPath}.saved`, accessPath)
-  rmSync(join(adapter, 'fail-gateway-commit'))
-  const retried = await handler('run', { operation: 'delete', name: 'stopped-business', expected_source_id: sourceId }, signal)
-  assert.equal(retried.value.ok, true, JSON.stringify(retried))
-  assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')).gateway.instances.map(row => row.instanceId), ['fail-one'])
-  assert.equal(existsSync(manifestPath), false)
-  assert.equal(existsSync(`${accessPath}.lock`), false)
+  const handler = module.createInstancesHandler(fx.root)
+  const signal = new AbortController().signal
+  const name = 'running-one'
+  const directory = join(fx.state, 'dsh-dev', name)
+  const file = join(directory, 'instance.json')
+  writeFileSync(join(directory, 'session'), 'fixture')
+  const preview = async () => (await handler('preview', { operation: 'delete', name }, signal)).value
+  const first = await preview()
+  assert.match(first.instance_id, /^legacy:[a-f0-9]{64}$/)
+  const replacement = 'c'.repeat(32)
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), instance_id: replacement }))
+  const remove = identity => handler('run', { operation: 'delete', name, expected_instance_id: identity }, signal)
+  const stale = await remove(first.instance_id)
+  assert.match(stale.value.error.message, /实例已变化/)
+  assert.equal(existsSync(join(directory, 'session')), true)
+  assert.equal((await preview()).instance_id, replacement)
+  const receipt = await remove(replacement)
+  assert.equal(receipt.value.value.value.home_deleted, true)
+  assert.equal(existsSync(directory), false)
+  assert.equal(existsSync(join(fx.state, 'dsh-dev', 'unknown-one', 'instance.json')), true)
 })
 
 test('preview uses real sources and rejects invented sources', async () => {
@@ -1009,17 +910,17 @@ test('165 项删除委托 CLI 逐项核验，保留失败回执且不扫描全�
   const fx = fixture()
   t.after(() => { fx.cleanup(); cleanup() })
   const handler = module.createInstancesHandler(fx.root)
-  const items = Array.from({ length: 165 }, (_, index) => ({ operation: 'delete', name: `batch-${String(index).padStart(3, '0')}` }))
+  const items = Array.from({ length: 165 }, (_, index) => ({ operation: 'delete', name: `batch-${String(index).padStart(3, '0')}`, expected_instance_id: 'a'.repeat(32) }))
   const result = await handler('batch', { items }, new AbortController().signal)
   assert.equal(result.ok, true)
   assert.equal(result.value.partial_success, true)
   assert.equal(result.value.receipts.length, 165)
   assert.equal(result.value.receipts.filter(item => item.ok).length, 164)
   assert.equal(result.value.receipts[83].ok, false)
-  assert.equal(result.value.receipts[164].value.value.home_preserved, true)
-  const running = await handler('run', { operation: 'delete', name: 'running-one' }, new AbortController().signal)
+  assert.equal(result.value.receipts[164].value.value.home_deleted, true)
+  const running = await handler('run', { operation: 'delete', name: 'running-one', expected_instance_id: 'a'.repeat(32) }, new AbortController().signal)
   assert.equal(running.value.ok, true)
-  const rejected = await handler('run', { operation: 'delete', name: 'unknown-one' }, new AbortController().signal)
+  const rejected = await handler('run', { operation: 'delete', name: 'unknown-one', expected_instance_id: 'a'.repeat(32) }, new AbortController().signal)
   assert.equal(rejected.value.status, 'unknown')
   assert.match(rejected.value.error.message, /状态无法确认/)
   const calls = readFileSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line))

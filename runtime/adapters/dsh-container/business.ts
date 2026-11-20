@@ -9,10 +9,11 @@ import { platformGroupUrl } from '../../../platform/plugin/src/business-control/
 import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
 import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
-import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
+import { preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
 import { instanceStateRoot } from '../../../platform/plugin/src/workspace.ts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
-import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
+import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../platform/plugin/src/mcp/store.ts'
+import { resourceAddressIdentity } from '../../../plugins/mcp-manager/resource-address.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 import { readBoundedExisting } from './prepare-verification-home.mjs'
@@ -267,7 +268,23 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   if (!Array.isArray(retainedGroups) || !Array.isArray(declaredGroups)) throw new Error('业务来源 MCP 配置种子无效')
   const projection = mcpRuntimeCatalogPath(config.assetRoot)
   const projected = existsSync(projection)
-  const groups = [...retainedGroups, ...declaredGroups.filter((group: any) => !retainedGroups.some((current: any) => current.id === group.id))]
+  const openApiIds = new Set(projected ? readMcpRuntimeCatalog(config.assetRoot)?.servers.filter(server => server.specUrl).map(server => server.id) : [])
+  const groups = retainedGroups.map((group: any) => {
+    const declared = declaredGroups.find((item: any) => item.id === group.id)
+    return { ...group, members: group.members.map((member: any) => {
+      if (!openApiIds.has(member.serverId)) return member
+      const source = declared?.members.find((item: any) => item.serverId === member.serverId)
+      const next = { ...member }
+      for (const field of ['resourceUris', 'resourceTemplates']) if (Array.isArray(member[field])) {
+        next[field] = [...new Set(member[field].map((uri: string) => {
+          const identity = resourceAddressIdentity(uri)
+          return /^\/(?!\/)/.test(identity) && source?.[field]?.includes(identity) ? identity : uri
+        }))]
+      }
+      return next
+    }) }
+  })
+  groups.push(...declaredGroups.filter((group: any) => !retainedGroups.some((current: any) => current.id === group.id)))
   const managerConfig = manager && (projected ? {
     servers: (manager.config.servers ?? []).map((server: any) => {
       const group = bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
@@ -398,10 +415,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(JSON.stringify({ valid: true }))
       process.exit(0)
     }
-    if (process.argv[2] === '--delete') {
-      const result = await deleteBusinessInstance(resolve(process.argv[3]!), process.argv[4]!)
-      process.stdout.write(result.stdout)
-      process.stderr.write(result.stderr)
+    if (['--preflight-unregister', '--unregister'].includes(process.argv[2]!)) {
+      const assetRoot = resolve(process.argv[3]!), instanceId = process.argv[4]!
+      const { manifest } = JSON.parse(readFileSync(0, 'utf8'))
+      const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
+        sourceDigest: manifest.business_control?.source_digest }
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)
+        || [registration.agentId, registration.sourceId, registration.sourceDigest].some(value => typeof value !== 'string' || !value)) {
+        throw new Error('受控实例来源登记不完整，请先核对实例与网关配置')
+      }
+      if (process.argv[2] === '--preflight-unregister') await preflightGatewayRegistration(assetRoot, registration, true)
+      else await updateGatewayRegistration(assetRoot, registration, true)
+      console.log('{}')
       process.exit(0)
     }
     if (process.argv[2] === '--register') {
@@ -463,7 +488,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       '实例名必须是小写 kebab-case',
       '业务网关配置持续被占用或保存锁未释放；请稍后重试并核对配置锁',
     ])
-    const reason = error instanceof Error && (known.has(error.message) || ['--delete', '--prepare-mounts'].includes(process.argv[2]!)) ? error.message
+    const reason = error instanceof Error && (known.has(error.message) || ['--preflight-unregister', '--unregister', '--prepare-mounts'].includes(process.argv[2]!)) ? error.message
       : ['--entry', '--check-entry'].includes(process.argv[2]!) ? '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
         : '业务启动配置或来源文件解析失败'
     console.error(`BUSINESS_STARTUP_ERROR:${reason}`)

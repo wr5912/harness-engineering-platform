@@ -10,7 +10,7 @@ Docker CLI 与 Compose；实例配置生成在仓库外，Token 不落盘、不�
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext, redirect_stderr
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr
 import fcntl
 import hashlib
 import io
@@ -1302,6 +1302,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
     (target / "compose.yaml").write_text(rendered, encoding="utf-8")
     manifest = {
         "schema_version": INSTANCE_SCHEMA_VERSION,
+        "instance_id": (current[1].get("instance_id") if current else None) or secrets.token_hex(16),
         "asset_root": str(REPO),
         "workspace_id": workspace_id(REPO),
         **({"home_directory": home_directory} if home_directory else {}),
@@ -2561,6 +2562,7 @@ def save_runtime_image_previous(name: str, previous: dict) -> None:
 
 def _command_image_switch(args: argparse.Namespace) -> None:
     """只切换镜像；前一登记与验证回执保留在同一实例目录，失败核验恢复结果。"""
+    require_not_deleting(args.name)
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
     if not manifest.get("image_platform"):
@@ -2900,23 +2902,26 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
                                     or not payload["session_id"].strip() or len(payload["session_id"]) > 256):
         fail("SDK session_id 必须为非空字符串且不超过 256 个字符")
     _sdk_cancel_checkpoint(args)
-    current = existing_instance(args.name)
-    if current is not None:
-        if current[1].get("profile") != "sdk":
-            fail("同名实例使用 Web Profile，请为 SDK 使用新的实例名")
-        validate_existing_identity(args.name, current[1], contract, "verification", None)
-        if selected_home_directory(args.name, current) is None:
-            fail("既有 SDK 实例缺少 HOME 登记；拒绝创建空 HOME 替代")
-        require_docker_registration(args.name, current[1])
-    else:
-        require_unused_docker_name(args.name)
-    target = instance_dir(args.name)
-    target.mkdir(parents=True, exist_ok=True)
-    with (target / "sdk.lock").open("w") as lock:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            fail("此 SDK 实例已有执行，等待完成或停止后再试")
+    with ExitStack() as stack:
+        with instance_startup_lock():
+            current = existing_instance(args.name)
+            if current is not None:
+                if current[1].get("profile") != "sdk":
+                    fail("同名实例使用 Web Profile，请为 SDK 使用新的实例名")
+                validate_existing_identity(args.name, current[1], contract, "verification", None)
+                if selected_home_directory(args.name, current) is None:
+                    fail("既有 SDK 实例缺少 HOME 登记；拒绝创建空 HOME 替代")
+                require_docker_registration(args.name, current[1])
+            else:
+                require_unused_docker_name(args.name)
+            target = instance_dir(args.name)
+            target.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(target / "sdk.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            stack.callback(os.close, descriptor)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                fail("此 SDK 实例已有执行，等待完成或停止后再试")
         running_id, query_failed = running_dsh_image_id(args.name)
         if query_failed or running_id:
             fail("此实例容器仍在运行或无法确认状态，未启动另一执行")
@@ -2934,6 +2939,7 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         _sdk_cancel_checkpoint(args)
         manifest = {"schema_version": INSTANCE_SCHEMA_VERSION, "asset_root": str(REPO),
                     "workspace_id": workspace_id(REPO), "name": args.name, "container_name": args.name,
+                    "instance_id": (current[1].get("instance_id") if current else None) or secrets.token_hex(16),
                     "project": project_name(args.name), "source_id": contract["source_id"],
                     "source_kind": contract["source_kind"], "agent_id": contract["agent_id"],
                     "mode": "verification", "purpose": "sdk", "target_preset": contract["preset_id"],
@@ -2988,20 +2994,32 @@ def command_ps(args: argparse.Namespace) -> None:
     unowned_record_count = 0
     observation = docker_instance_observation()
     if STATE_ROOT.is_dir():
-        for target in sorted(STATE_ROOT.iterdir()):
+        targets = {target for target in STATE_ROOT.iterdir() if target.is_dir() and not target.is_symlink()}
+        if show_all:
+            targets.update(STATE_ROOT / path.name[len(".deleting-"):-len(".json")]
+                           for path in STATE_ROOT.glob(".deleting-*.json")
+                           if NAME_RE.fullmatch(path.name[len(".deleting-"):-len(".json")]))
+        for target in sorted(targets):
             manifest_path = target / "instance.json"
-            if not manifest_path.is_file():
+            pending = pending_delete_path(target.name) if NAME_RE.fullmatch(target.name) else None
+            deleting = pending is not None and not pending.is_symlink() and pending.is_file()
+            if not deleting and not manifest_path.is_file():
                 continue
             # 共享状态内损坏的登记无法确认归属，不将名称或状态归入当前用户。
             owned = False
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = (json.loads(pending.read_text(encoding="utf-8"))["manifest"] if deleting
+                            else json.loads(manifest_path.read_text(encoding="utf-8")))
                 if not isinstance(manifest, dict):
                     raise ValueError("状态文件根必须是 JSON 对象")
                 if not instance_belongs_to_workspace(REPO, manifest):
                     continue
                 owned = True
                 entry = instance_entry(target, manifest, observation)
+                if deleting:
+                    if show_all:
+                        entries.append(entry)
+                    continue
                 try:
                     generation = (observation.get("generations") or {}).get(manifest.get("container_name") or target.name)
                     loaded = manifest.get("asset_load") or {}
@@ -3520,6 +3538,8 @@ def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
     names = [line for line in (listing.stdout or "").split() if line]
     if not names:
         return declared, False
+    if len(names) != 1:
+        return None, None
     return names[0], True
 
 
@@ -3569,82 +3589,118 @@ def command_stop(args: argparse.Namespace) -> None:
     print(json.dumps(report, ensure_ascii=False))
 
 
-def delete_instance(name: str, manifest: dict) -> dict:
-    """先停止实例，再删除容器与本地登记，保留 HOME 卷和研究资产。"""
-    require_docker_registration(name, manifest)
+def instance_identity(raw: bytes, manifest: dict) -> str:
+    return manifest.get("instance_id") or "legacy:" + hashlib.sha256(raw).hexdigest()
+
+
+def pending_delete_path(name: str) -> Path:
+    return instance_dir(name).with_name(f".deleting-{name}.json")
+
+
+def require_not_deleting(name: str) -> None:
+    pending = pending_delete_path(name)
+    if pending.exists() or pending.is_symlink():
+        fail(f"实例 {name} 有未完成的删除，请重试删除")
+
+
+def validate_delete_directory(name: str, manifest: dict) -> Path:
     target = instance_dir(name)
+    if target.resolve() != target or target.exists() and not target.is_dir():
+        fail("实例目录或其父级不是登记的实体路径")
+    for field, scope in (("home_directory", "dsh-home"), ("project_workspace_host", "project-workspace")):
+        if manifest.get(field):
+            path = target / scope
+            if Path(manifest[field]) != path or path.is_symlink() or path.exists() and not path.is_dir():
+                fail(f"实例 {field} 超出实例目录或归属无法确认")
+    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+        mount = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), line.split()[4]))
+        if mount.is_relative_to(target):
+            fail(f"实例目录仍包含宿主挂载点 {mount}，请解除挂载后重试")
+    return target
+
+
+def delete_instance(name: str, manifest: dict) -> dict:
+    target = validate_delete_directory(name, manifest)
+    require_docker_registration(name, manifest)
     containers = project_containers(name)
-    report = {
-        "name": name,
-        "project": manifest.get("project"),
-        "registration_dir": str(target),
-    }
-    if containers is None:
-        report["deleted"] = "unknown"
-        report["detail"] = "docker ps 查询失败，无法确认实例是否已停止；拒绝删除登记"
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        raise SystemExit(1)
-    state = normalized_instance_state(containers)
-    report["state"] = state
-    report["containers_before"] = containers
+    state = normalized_instance_state(containers) if containers is not None else "unknown"
     if state == "unknown":
-        report["deleted"] = False
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        fail(f"实例 {name} 当前状态无法确认，拒绝停止和删除；请刷新状态后重试")
-    before_volume, before_preserved = home_volume(manifest)
-    report["home_volume_before"] = before_volume
-    report["home_preserved_before"] = before_preserved
+        fail(f"实例 {name} 的 Docker 状态无法确认，请重试删除")
+    volume, preserved = home_volume(manifest)
+    if preserved is None:
+        fail(f"实例 {name} 的 HOME 卷归属无法确认，请重试删除")
+    report = {"name": name, "project": manifest.get("project"), "registration_dir": str(target),
+              "containers_before": containers, "home_volume": volume, "state": state}
     if containers:
         report["stop"] = stop_instance(name, manifest)
-        containers = report["stop"]["containers"]
-    if containers:
-        completed = run(compose_command(target, name, "rm", "-f", "-s"),
-                        check=False, env=instance_compose_env(manifest))
-        if completed.returncode != 0:
-            detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
-            fail(f"删除 {name} 已停止容器失败（docker compose rm 退出码 {completed.returncode}）：{detail[-400:]}")
+    remaining = project_containers(name)
+    if remaining and report.get("stop", {}).get("stopped"):
+        run(compose_command(target, name, "rm", "--force"), check=False, env=instance_compose_env(manifest))
         remaining = project_containers(name)
-        if remaining is None:
-            report["deleted"] = "unknown"
-            report["detail"] = "容器删除后无法复查；拒绝删除登记"
-            print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-            raise SystemExit(1)
-        if remaining:
-            report["deleted"] = False
-            report["containers_after"] = remaining
-            print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-            fail(f"实例 {name} 仍有容器记录，拒绝删除登记")
-    after_volume, after_preserved = home_volume(manifest)
-    report["home_volume"] = after_volume
-    report["home_preserved"] = after_preserved
-    if after_preserved is None:
-        report["deleted"] = "unknown"
-        report["detail"] = "删除后无法复查 HOME 卷；拒绝删除登记"
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        raise SystemExit(1)
-    if before_preserved is True and after_preserved is not True:
-        report["deleted"] = False
-        report["detail"] = "删除后 HOME 卷未保留；拒绝删除登记"
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        raise SystemExit(1)
-    if manifest.get("home_directory") or manifest.get("project_workspace_host"):
-        # HOME 位于登记目录之下；删除实例不能同时删除 Session 和原生 MCP 设置。
-        (target / "instance.json").unlink()
-        (target / "compose.yaml").unlink(missing_ok=True)
-        (target / "model.patch.yml").unlink(missing_ok=True)
-        (target / "business.patch.yml").unlink(missing_ok=True)
-    else:
+    if remaining is None or remaining:
+        fail(f"实例 {name} 的容器清理尚未确认，请重试删除")
+    if manifest.get("business_control"):
+        business_command(["--unregister", str(REPO), name], {"manifest": manifest}, timeout=None)
+    if volume and preserved:
+        # Docker refuses removal if another container still references this exact volume.
+        run(["docker", "volume", "rm", volume], check=False)
+        if home_volume(manifest)[1] is not False:
+            fail(f"实例 {name} 的 HOME 卷尚未删除，请检查卷占用后重试")
+    validate_delete_directory(name, manifest)
+    if target.exists():
         shutil.rmtree(target)
-    report["deleted"] = True
-    report["registration_deleted"] = True
+    report.update(deleted=True, registration_deleted=True, home_deleted=True)
     return report
 
 
 def command_delete(args: argparse.Namespace) -> None:
-    """先停止再删除实例容器和登记；不删除 HOME、Session、Agent/source 或历史 Run。"""
-    _, manifest = load_instance(args.name)
-    report = business_command(["--delete", str(REPO), args.name], timeout=None) if manifest.get("business_control") \
-        else delete_instance(args.name, manifest)
+    name = args.name
+    with instance_startup_lock():
+        target = instance_dir(name)
+        pending = pending_delete_path(name)
+        if pending.is_symlink() or pending.exists() and not pending.is_file():
+            fail("实例待删除登记必须是普通文件")
+        if pending.exists():
+            record = json.loads(pending.read_text(encoding="utf-8"))
+            manifest, identity = record["manifest"], record["instance_id"]
+            require_instance_workspace(name, manifest)
+        else:
+            if (target / "instance.json").is_symlink():
+                fail("实例登记必须是普通文件")
+            _, manifest = load_instance(name)
+            identity = instance_identity((target / "instance.json").read_bytes(), manifest)
+        expected = getattr(args, "expected_instance_id", None)
+        if expected and expected != identity:
+            fail("实例已变化，请重新预览后删除")
+        validate_delete_directory(name, manifest)
+        sdk_lock = target / "sdk.lock"
+        if sdk_lock.is_symlink():
+            fail("实例 SDK 锁必须是普通文件")
+        descriptor = os.open(sdk_lock, os.O_RDONLY | os.O_NOFOLLOW) if sdk_lock.exists() else None
+        try:
+            if descriptor is not None:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    fail("此 SDK 实例仍有执行，请停止执行后删除")
+            if not pending.exists():
+                require_docker_registration(name, manifest)
+                if manifest.get("business_control"):
+                    business_command(["--preflight-unregister", str(REPO), name], {"manifest": manifest})
+                with tempfile.NamedTemporaryFile(dir=STATE_ROOT, prefix=".delete-", delete=False) as stream:
+                    temporary = Path(stream.name)
+                    try:
+                        stream.write(json.dumps({"instance_id": identity, "manifest": manifest}).encode())
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                        temporary.replace(pending)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            report = delete_instance(name, manifest)
+            pending.unlink()
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
     print(json.dumps(report, ensure_ascii=False))
 
 
@@ -3671,6 +3727,7 @@ def validate_existing_identity(name: str, manifest: dict, contract: dict, mode: 
 
 
 def existing_instance(name: str) -> tuple[Path, dict] | None:
+    require_not_deleting(name)
     target = instance_dir(name)
     if not target.exists():
         return None
@@ -3935,8 +3992,9 @@ def main() -> None:
     stop_parser.add_argument("name")
     stop_parser.set_defaults(handler=command_stop)
 
-    delete_parser = commands.add_parser("delete", help="先停止再删除实例容器和登记；保留 HOME")
+    delete_parser = commands.add_parser("delete", help="永久删除实例容器、登记和专用 HOME")
     delete_parser.add_argument("name")
+    delete_parser.add_argument("--expected-instance-id")
     delete_parser.set_defaults(handler=command_delete)
 
     promote_parser = commands.add_parser("mcp-promote", help="已停用：MCP 配置由平台服务目录管理")
