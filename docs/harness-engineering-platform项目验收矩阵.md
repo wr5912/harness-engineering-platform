@@ -318,6 +318,8 @@
 
 ### PA-08 DSH Runtime API 与 Web UI 的 Session、消息与结果闭环
 
+- **共享实例资产清单事件桥（2026-11-20，关联 PA-12）**：1120 的清单通道因统一网关转发被旧插件的 loopback 检查误拒绝，修为通过现有 `businessRuntime.registerApiRoute` 接入受管 API；仅适配无需登录的共享实例，保留同源、消息结构、会话/批次及一次性确认校验，切为需要登录时立即拒绝共享通道。原生浏览器实际完成 iframe 内草稿编辑、取消回传及取消后的重新展示，刷新后的最新清单再次填写通过；Qwen3.8-27B 在原任务上只查询、预览及取消，未重扫、未提交纳管。原发现任务完成 205 个地址、发现 9 台；最新 SOC 基线为 8 台已纳管、1 台待补全，不将并行期间的登记归因于本轮验收。[桥及生命周期专项](<../platform/plugin/test/business-ui-bridge.test.mjs>) 11/11 通过；业务产物相关回归 40/40 通过。确认与重复提交通过受控外部边界夹具验证，不等同真实 SOC 写入；本轮未执行真实纳管。运行证据保留在数据工作区原生会话 `session-a7e806cf-6035-4204-800d-e90d6c1e15a3`，原失败会话的 37 条事件前缀保持不变。正式 Evaluation 因现有 `U-INS-024` 用例解析错误未启动，不将本次实机会话冒充评测 Run。
+
 - **HTTPS Swagger/OpenAPI → MCP（2026-11-17，关联 PA-12/13）**：13 个不同规范版本经实际 MCP HTTP 初始化、目录、GET、POST 与 Resource 读取通过；指定 Springfox 2.9.2 / Swagger 1.5.20 四依赖的真实 Java 服务生成 Swagger 2.0，带认证的 HTTPS 查询与 JSON 写入 201 通过。业务插件仅持 MCP URL 与 MCP 凭据，经平台完成真实 HTTPS 查询和写入；构建依赖图校验平台解析与执行依赖不进入业务制品。严格私有 CA、证书原因及凭据隔离均已实测，MCP 与独立运行回归 255/255，业务访问两组 232/232、25/25，见[验收证据与边界](../platform/plugin/test/evidence/mcp-openapi-https-20261117/README.md)。不据此认定标准镜像或离线部署、全部可选规范特性、真实模型或业务 SOC 效果通过。
 
 - **原生 MCP 会话实测（2026-11-13）**：Qwen3.8-27B 读取业务 Harness 与 Skill、计算、重启及升级后的会话续接通过；平台不可达时仍能完成普通对话。恢复连接后，同一原生会话启动基线组合、查询状态并读取报告，浏览器显示同 Run 报告卡且无脚本异常。DeepSeek Flash 管理会话核对了平台工具和操作方法；未据此验证所有业务语义。
@@ -380,6 +382,8 @@
 - **自动化边界**：清单、摘要和解析进入测试；真实 DSH 重新装载用复现探针。该结论不包含生产部署验收。
 
 ### PA-12 全局 DSH 平台启动、认证与研究工具
+
+- **原生页面核验镜像与有界 iframe 定位（2026-11-20，关联 PA-08）**：默认复用公开 Runtime 镜像目录中经来源校验的 selected，只有未选择时才使用 expected；显式配置失败不暗中回退。按不可变镜像 ID 启动并使用 `--pull=never`，不因缺失源码指纹标签向仓库拉取；依赖、启动、动作及截图失败分别保留阶段和受限进程证据。移除会在冷启动误超时的重复 `chromium --version` 探测。受限定位器支持精确 iframe 标题及显式有界索引，重名不隐选首尾，不开放 CSS/JS/evaluate。[浏览器专项](<../platform/plugin/test/assistant-browser.test.mjs>)、[真实业务装配](<../platform/plugin/test/business-mcp-overlay.test.mjs>)及连接回归共 51 项：50 通过、1 个真实容器自动化用例跳过；另由原生 `platform_browser` 在已登记 1120 实例实测镜像选择、截图、iframe 填写和取消回传。类型检查、受管构建及原入口更新已核对，不替换 DSH 对话或新建服务器。相邻未修改测试仍有两项失败：[`standalone-mcp.test.mjs:159`](<../platform/plugin/test/standalone-mcp.test.mjs#L159>) 的迁移工具等待，以及 [`business-gateway.test.mjs:238`](<../platform/plugin/test/business-gateway.test.mjs#L238>) 的 MCP 目录预期，均隔离复现且未计为通过；本轮不提升全套回归、需登录交互、离线包或远端部署结论。
 
 - **MCP 上游端口限制移除（2026-11-19）**：平台以 Undici `request` 替代 Fetch 端口拦截，覆盖 OpenAPI、第三方 MCP、已保存分组调试、旧版调用及 LFX 控制；TLS 选项和业务 Runtime 依赖边界保持原合同。真实 Springfox 2.9.2 服务在 HTTP/HTTPS 10080 完成规范接入、GET/JSON POST 和业务 MCP 消费，管理页面 HTTPS 10080 实际调试调用通过。定向检查、构建、基线既有失败及独立 Runtime 测试环境缺口见[专项记录](../platform/plugin/test/evidence/mcp-http-ports-20261119/README.md)。本轮为本地插件链路验收，未更新远端或重新打包。
 

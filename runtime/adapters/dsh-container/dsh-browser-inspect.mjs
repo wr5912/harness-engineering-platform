@@ -16,6 +16,19 @@ function diagnostic(error) {
     .slice(0, 500)
 }
 
+function validateFrame(value) {
+  if (value.frame_title !== undefined && (typeof value.frame_title !== 'string' || !value.frame_title.trim() || value.frame_title.trim().length > 240)) throw new Error('iframe 标题无效')
+  if (value.frame_index !== undefined && (!Number.isInteger(value.frame_index) || value.frame_index < 0 || value.frame_index > 99 || value.frame_title === undefined)) throw new Error('frame_index 必须是 0–99 的整数，并同时提供精确的 frame_title')
+}
+
+function validateLocator(value) {
+  if (!value || !locatorKinds.has(value.kind) || typeof value.value !== 'string' || !value.value.trim() || value.value.length > 240) throw new Error('页面定位器无效')
+  if (Object.keys(value).some(key => !['kind', 'value', 'name', 'exact', 'frame_title', 'frame_index'].includes(key))) throw new Error('页面定位器包含不支持的字段')
+  if (value.name !== undefined && (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 240)) throw new Error('页面定位器名称无效')
+  if (value.exact !== undefined && typeof value.exact !== 'boolean') throw new Error('页面定位器 exact 无效')
+  validateFrame(value)
+}
+
 async function input() {
   const chunks = []
   for await (const chunk of process.stdin) chunks.push(chunk)
@@ -33,27 +46,44 @@ async function input() {
     if (!item || typeof item !== 'object' || !actionKinds.has(item.action)) throw new Error('页面操作类型不受支持')
     if (item.action === 'wait_for') {
       if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 500) throw new Error('等待文本无效')
+      validateFrame(item)
     } else {
-      if (!item.locator || !locatorKinds.has(item.locator.kind) || typeof item.locator.value !== 'string'
-        || !item.locator.value.trim() || item.locator.value.length > 240) throw new Error('页面定位器无效')
-      if (item.locator.name !== undefined && (typeof item.locator.name !== 'string' || !item.locator.name.trim() || item.locator.name.length > 240)) throw new Error('页面定位器名称无效')
+      validateLocator(item.locator)
       if (item.action === 'fill' && (typeof item.value !== 'string' || item.value.length > 4096)) throw new Error('填充内容无效')
       if (item.action === 'press' && (typeof item.key !== 'string' || !item.key.trim() || item.key.length > 80)) throw new Error('按键无效')
     }
   }
-  if (!screenshotScopes.has(value.screenshot.scope)
-    || (value.screenshot.scope === 'element' && (!value.screenshot.locator || !locatorKinds.has(value.screenshot.locator.kind)
-      || typeof value.screenshot.locator.value !== 'string' || !value.screenshot.locator.value.trim() || value.screenshot.locator.value.length > 240))) throw new Error('截图范围无效')
+  if (!screenshotScopes.has(value.screenshot.scope)) throw new Error('截图范围无效')
+  if (value.screenshot.scope === 'element') validateLocator(value.screenshot.locator)
   return value
 }
 
-function locator(page, value) {
+async function frameScope(page, value, timeout) {
+  if (value.frame_title === undefined) return page
+  const title = value.frame_title.trim()
+  // 标题只作为精确文本传入，不拼接选择器；仅定位当前页面中的 iframe。
+  const frames = page.locator('iframe').and(page.getByTitle(title, { exact: true }))
+  const ambiguous = () => new Error(`iframe 标题“${title}”匹配多个对象，请显式提供 frame_index（0 起，最大 99）`)
+  const count = await frames.count()
+  if (value.frame_index === undefined && count > 1) throw ambiguous()
+  if (value.frame_index !== undefined && count > 0 && value.frame_index >= count) throw new Error(`iframe 标题“${title}”仅匹配 ${count} 个对象，frame_index ${value.frame_index} 超出范围`)
+  const selected = value.frame_index === undefined ? frames : frames.nth(value.frame_index)
+  try { await selected.waitFor({ state: 'attached', timeout }) }
+  catch (error) {
+    if (value.frame_index === undefined && await frames.count() > 1) throw ambiguous()
+    throw error
+  }
+  return selected.contentFrame()
+}
+
+async function locator(page, value, timeout) {
+  const scope = await frameScope(page, value, timeout)
   const options = { exact: value.exact === true }
-  if (value.kind === 'role') return page.getByRole(value.value, value.name ? { name: value.name, exact: value.exact === true } : options)
-  if (value.kind === 'label') return page.getByLabel(value.value, options)
-  if (value.kind === 'text') return page.getByText(value.value, options)
-  if (value.kind === 'placeholder') return page.getByPlaceholder(value.value, options)
-  if (value.kind === 'test_id') return page.getByTestId(value.value)
+  if (value.kind === 'role') return scope.getByRole(value.value, value.name ? { name: value.name, exact: value.exact === true } : options)
+  if (value.kind === 'label') return scope.getByLabel(value.value, options)
+  if (value.kind === 'text') return scope.getByText(value.value, options)
+  if (value.kind === 'placeholder') return scope.getByPlaceholder(value.value, options)
+  if (value.kind === 'test_id') return scope.getByTestId(value.value)
   throw new Error('页面定位器类型不受支持')
 }
 
@@ -108,14 +138,19 @@ async function inspect(value) {
     }
     stage = 'action'
     for (const item of value.actions) {
-      if (item.action === 'wait_for') await page.getByText(item.text, { exact: false }).waitFor({ state: 'visible', timeout: value.timeout_ms })
-      else if (item.action === 'click') await locator(page, item.locator).click({ timeout: value.timeout_ms })
-      else if (item.action === 'fill') await locator(page, item.locator).fill(item.value, { timeout: value.timeout_ms })
-      else if (item.action === 'press') await locator(page, item.locator).press(item.key, { timeout: value.timeout_ms })
+      if (item.action === 'wait_for') {
+        const scope = await frameScope(page, item, value.timeout_ms)
+        await scope.getByText(item.text, { exact: false }).waitFor({ state: 'visible', timeout: value.timeout_ms })
+      } else {
+        const target = await locator(page, item.locator, value.timeout_ms)
+        if (item.action === 'click') await target.click({ timeout: value.timeout_ms })
+        else if (item.action === 'fill') await target.fill(item.value, { timeout: value.timeout_ms })
+        else if (item.action === 'press') await target.press(item.key, { timeout: value.timeout_ms })
+      }
       assertSameOrigin(page, origin)
     }
     stage = 'screenshot'
-    if (value.screenshot.scope === 'element') await locator(page, value.screenshot.locator).screenshot({ path: join(evidence, screenshotFile), timeout: value.timeout_ms })
+    if (value.screenshot.scope === 'element') await (await locator(page, value.screenshot.locator, value.timeout_ms)).screenshot({ path: join(evidence, screenshotFile), timeout: value.timeout_ms })
     else await page.screenshot({ path: join(evidence, screenshotFile), fullPage: value.screenshot.scope === 'full_page', timeout: value.timeout_ms })
     const text = await snapshot(page)
     await writeFile(join(evidence, actionsFile), JSON.stringify(value.actions.map(item => item.action === 'fill' ? { ...item, value: '<已填入>' } : item), null, 2))

@@ -4,10 +4,13 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { load } from 'js-yaml'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { harnessMcpConnections } from '../src/mcp/connections.ts'
 
 // 沿用现有MCP测试的来源夹具，只在临时目录转译待测模块，不写lib/business制品。
 async function sourceManager(t) {
@@ -27,16 +30,17 @@ import { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceId
 import { resolveBusinessInstance } from '../lib/business-gateway.js'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../src/mcp/store.ts'
 import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
-import { workspaceIdentity } from '../src/workspace.ts'
+import { businessAgentPath, workspaceConfigPath, workspaceIdentity } from '../src/workspace.ts'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 const [{ Context }, { SystemPrompt }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope, scopeParentOf }] = await Promise.all([
   '@deepseek-ai/cordis', '@deepseek-ai/dsh-system-prompt', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope',
 ].map(name => runtimeModule(name)))
 
-async function platformProxy(t, apply) {
+async function platformProxy(t, apply, observe = () => {}) {
   const routes = []
   const server = createServer((request, response) => {
+    observe(request)
     const path = new URL(request.url, 'http://localhost').pathname
     const route = routes.find(item => item.kind === 'exact' ? item.path === path : path.startsWith(item.path))
     if (!route) return response.writeHead(404).end()
@@ -488,4 +492,269 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
     assert.equal(context.mcpSessionManager.currentGroup(group.id, 2), undefined)
   }
   assert.deepEqual(fetches, [])
+})
+
+test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源，空 selected 不放行', async t => {
+  const assetRoot = process.env.HARNESS_ASSET_ROOT
+  assert.ok(assetRoot, '专项测试通过 source platform/tool-env.sh 定位真实业务仓与平台配置')
+  const agentRoot = dirname(businessAgentPath(assetRoot, 'security-operations-expert', 'harness.yaml'))
+  const harness = load(readFileSync(join(agentRoot, 'harness.yaml'), 'utf8'))
+  const managed = join(agentRoot, harness.loadable_assets.managed_root)
+  const preset = load(readFileSync(join(agentRoot, harness.loadable_assets.preset_root, harness.loadable_assets.preset_file), 'utf8'))
+  const backendEntry = preset.find(plugin => plugin.id === 'asset-onboarding-runtime' && plugin.disabled !== true)
+  const guardEntry = preset.find(plugin => plugin.id === 'security-operations-guard' && plugin.disabled !== true)
+  assert.ok(backendEntry && guardEntry, '真实主 Preset 必须声明实际运行的 backend 与模型 Guard')
+  const native = harnessMcpConnections(managed, basename(harness.loadable_assets.profile_patch))
+  const selected = native.servers.find(server => server.id === 'asset-management')
+  assert.ok(selected, '必须测试真实 Harness 声明，不能以手工连接替代')
+  assert.deepEqual(native.groups, [], '真实业务仅使用远程分组，不添加本地组绕过选择')
+  const writes = ['create_soc_asset_probe', 'create_soc_discovery_identify', 'create_soc_discovery_tasks',
+    'start_soc_discovery_tasks', 'create_soc_discovery_tasks_adopt', 'create_soc_asset']
+  const reads = ['get_soc_discovery_tasks_by_task_id', 'get_soc_discovery_tasks_scope', 'get_soc_asset_by_asset_id', 'list_soc_asset']
+  const saved = JSON.parse(readFileSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'), 'utf8'))
+  const savedGroup = saved.groups.find(group => group.id === selected.id)
+  assert.equal(savedGroup?.members.length, 1)
+  const member = savedGroup.members[0], source = saved.servers.find(server => server.id === member.serverId)
+  assert.equal(member.serverId, 'ai-soc-master')
+  assert.deepEqual(member.names, writes)
+  assert.equal(member.resourceTemplates.length, 4)
+
+  const root = mkdtempSync(join(tmpdir(), 'asset-harness-overlay-'))
+  const previousEntry = process.env.HARNESS_DSH_ENTRY
+  process.env.HARNESS_ASSET_ROOT = root
+  process.env.HARNESS_DSH_ENTRY ??= new URL('../package.json', import.meta.url).pathname
+  t.after(() => {
+    process.env.HARNESS_ASSET_ROOT = assetRoot
+    if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry
+    rmSync(root, { recursive: true, force: true })
+  })
+  // 读取 Preset 实际声明的 mjs 产物，只导出已审阅的公开纯函数，不执行 apply 或整个业务入口。
+  const output = join(root, 'asset-backend.mjs')
+  await build({ stdin: { contents: [
+    `export { createAssetGroupBackend } from ${JSON.stringify(`./${basename(backendEntry.name)}`)}`,
+    `export { createSecurityOperationsGuard } from ${JSON.stringify(`./${basename(guardEntry.name)}`)}`,
+  ].join('\n'), resolveDir: managed, loader: 'js' }, outfile: output, bundle: true, treeShaking: true, platform: 'node', format: 'esm', packages: 'external' })
+  const { createAssetGroupBackend, createSecurityOperationsGuard } = await import(pathToFileURL(output).href)
+  const writePaths = ['/soc/asset/probe', '/soc/discovery/identify', '/soc/discovery/tasks',
+    '/soc/discovery/tasks/{taskId}/start', '/soc/discovery/tasks/{taskId}/adopt', '/soc/asset']
+  const readPaths = ['/soc/discovery/tasks/{taskId}', '/soc/discovery/tasks/{taskId}/scope', '/soc/asset/{assetId}', '/soc/asset/list']
+  const hidden = 'fixture_unselected_asset_write', calls = [], routing = []
+  const listParameters = member.resourceTemplates[3].match(/\{\?([^}]+)\}$/)[1].split(',')
+  const parameters = path => [...(path.includes('{taskId}') ? [{ name: 'taskId', in: 'path', required: true, schema: { type: 'integer', format: 'int64' } }] : []),
+    ...(path.includes('{assetId}') ? [{ name: 'assetId', in: 'path', required: true, schema: { type: 'integer' } }] : [])]
+  const paths = Object.fromEntries([...writes, hidden].map((operationId, index) => {
+    const path = writePaths[index] ?? '/fixture-unselected'
+    return [path, { post: { operationId, parameters: parameters(path), requestBody: { required: true, content: { 'application/json': {
+      schema: { type: 'object', properties: { autoAdopt: { type: 'boolean', enum: [false] } }, required: ['autoAdopt'] },
+    } } }, responses: { 200: { description: 'fixture only' } } } }]
+  }))
+  for (const [index, operationId] of reads.entries()) {
+    const path = readPaths[index]
+    paths[path] = { ...paths[path], get: { operationId, parameters: [...parameters(path),
+      ...(index === 3 ? listParameters.map(name => ({ name, in: 'query', schema: { type: ['pageNum', 'pageSize'].includes(name) ? 'integer' : 'string' } })) : [])],
+      responses: { 200: { description: 'fixture only' } } } }
+  }
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url, `http://${request.headers.host}`)
+    response.setHeader('content-type', 'application/json')
+    if (url.pathname === '/openapi.json') return response.end(JSON.stringify({ openapi: '3.0.0', info: { title: '无外部副作用的 SOC 边界夹具', version: '1' },
+      servers: [{ url: url.origin }], paths }))
+    const chunks = []; for await (const chunk of request) chunks.push(chunk)
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined
+    calls.push({ method: request.method, path: request.url, body, subject: request.headers['x-control-subject-id'] })
+    const data = url.pathname === '/soc/asset/list' ? { rows: [{ assetId: 9106, ip: '192.0.2.1' }], total: 1 }
+      : { taskId: /^\/soc\/discovery\/tasks\/(\d+)/.exec(url.pathname)?.[1] ?? '8001', assetId: 9106,
+        stage: 'preview', autoAdopt: false, fixture: true, sideEffect: false }
+    response.end(JSON.stringify({ code: 200, data }))
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
+  const origin = `http://127.0.0.1:${upstream.address().port}`
+  mkdirSync(join(root, 'config'))
+  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
+  writeFileSync(mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} }))
+  writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
+  const platformConfig = { schemaVersion: 1,
+    servers: [{ id: source.id, enabled: source.enabled, specUrl: `${origin}/openapi.json`, tools: source.tools }],
+    groups: [{ ...savedGroup, members: [{ ...member, resourceTemplates: member.resourceTemplates.map(uri => uri.replace(/^https?:\/\/[^/]+/, origin)) }] }] }
+  writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify(platformConfig))
+  const sourceDigest = `sha256:${'c'.repeat(64)}`, sessionId = 'asset-harness-session', instanceId = 'asset-harness-instance'
+  const access = { schemaVersion: 1, enabled: false, agents: [], riskAssessment: { endpoint: origin, testRunId: 'asset-harness-fixture' },
+    gateway: { managementUrl: 'http://127.0.0.1:18120/hep/', instances: [{ agentId: harness.agent.id, instanceId, sourceDigest,
+      accessMode: 'anonymous', identityMode: 'development' }] } }
+  writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
+  mkdirSync(join(root, '.local/instances', instanceId), { recursive: true })
+  writeFileSync(join(root, '.local/instances', instanceId, 'instance.json'), JSON.stringify({ asset_root: root,
+    source_id: `business:${harness.agent.id}`, agent_id: harness.agent.id, web_base_path: `/agents/${harness.agent.id}/instances/${instanceId}/`,
+    business_control: { runtime_generation: 'one', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
+  configureBusinessControlStateRoot(root, join(root, 'business-state'))
+  const manager = await sourceManager(t)
+  access.gateway.managementUrl = await platformProxy(t, manager.applyPlatform, request => {
+    const encoded = request.headers['x-harness-business-context']
+    if (encoded) routing.push(JSON.parse(Buffer.from(encoded, 'base64url').toString()).routing)
+  })
+  writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
+  const control = getBusinessControl(root), { binding } = manager.resolveBusinessInstance(root, { agentId: harness.agent.id, instanceId })
+  control.registerInstance(binding)
+  const business = control.createContext(sharedInstanceIdentity(binding), binding)
+  control.bindSession(business, sessionId)
+  const connection = { businessConfig: { assetRoot: root, binding }, control }
+  let rewriteContents
+  const runtime = { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, access.gateway.managementUrl).href,
+    groupFetch: (id, session) => {
+      const fetcher = manager.BusinessConnection.prototype.groupFetch.call(connection, id, session)
+      return async (input, init) => {
+        const request = new Request(input, init)
+        const rpc = rewriteContents && request.method === 'POST' ? await request.clone().json() : undefined
+        const response = await fetcher(request)
+        if (!rewriteContents || rpc?.method !== 'tools/call' || !reads.slice(0, 2).includes(rpc.params.name)) return response
+        // 只在远程 MCP HTTP 回执边界注入错误；实际目录、摘要、选择及派发均由原生 manager 执行。
+        let rewritten = false
+        const rewrite = payload => {
+          if (payload.result?.structuredContent?.contents) {
+            payload.result.structuredContent.contents = rewriteContents(payload.result.structuredContent.contents)
+            rewritten = true
+          }
+          return JSON.stringify(payload)
+        }
+        const text = await response.text(), headers = new Headers(response.headers)
+        const body = headers.get('content-type')?.includes('application/json') ? rewrite(JSON.parse(text))
+          : text.replace(/^data: ?([^\r\n]+)/gm, (_line, data) => `data: ${rewrite(JSON.parse(data))}`)
+        assert.equal(rewritten, true, '错误夹具必须改变真实 MCP 工具回执，不能仅触发前置失败')
+        headers.delete('content-length')
+        return new Response(body, { status: response.status, headers })
+      }
+    },
+    sourceUrl: id => manager.platformSourceUrl(root, id), sourceFetch: (id, session) => manager.BusinessConnection.prototype.sourceFetch.call(connection, id, session) }
+  const context = { get: key => key === 'businessRuntime' ? runtime : undefined, effect: create => create(), on() {},
+    provide(name, value) { this[name] = value }, webServer: { publicPath: path => path, register: () => () => {} }, connection: { requestRejection: () => undefined } }
+  let candidate = structuredClone(native)
+  candidate.servers.find(server => server.id === selected.id).tools = { mode: 'selected', names: [] }
+  manager.apply(context, { servers: { get: () => candidate.servers }, groups: { get: () => candidate.groups }, sharedToken: { get: () => candidate.sharedToken } })
+  const backend = createAssetGroupBackend(context)
+  const exec = callId => ({ callId, signal: new AbortController().signal, agent: { id: sessionId, session: { id: sessionId,
+    header: { id: sessionId, version: 4, createdAt: 0, isSeeded: false }, snapshotEvents: () => [{ type: 'turn/start' },
+      { type: 'user/message', data: { id: 'fixture-user', source: { kind: 'user' }, content: [{ type: 'text', text: '仅专项夹具验证，不执行真实扫描或纳管' }] } }] } } })
+  const client = new Client({ name: 'asset-harness-regression', version: '1' })
+  await client.connect(new StreamableHTTPClientTransport(new URL(runtime.groupUrl(selected.id)), { fetch: runtime.groupFetch(selected.id, sessionId) }))
+  t.after(() => client.close())
+  const remote = await client.listTools()
+  assert.deepEqual(new Set(remote.tools.map(tool => tool.name)), new Set([...writes, ...reads]))
+  assert.equal(remote.tools.length, 10, '平台原生 v2 服务确实已有六工具四资源')
+
+  await t.test('旧 seed 的 selected 空值返回零绑定并拒绝全部调用', async () => {
+    const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)
+    assert.deepEqual(directory.tools, [])
+    const status = await backend.status(exec('empty-status'))
+    assert.equal(status.tooling_ready, false)
+    assert.equal(status.binding_error, 'ASSET_GROUP_BINDING_NOT_UNIQUE')
+    assert.ok(status.interfaces.every(item => item.registered_count === 0 && !item.source_verified))
+    for (const name of [...writes, ...reads]) await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, name,
+      { taskId: 8001, body: { autoAdopt: false } }, remote._meta, exec(`empty-${name}`)), /不属于当前 MCP 范围/)
+    assert.deepEqual(calls, [], '失败发生在选择边界，不得触达 SOC 业务接口')
+  })
+  candidate = native // 正向严格消费真实 seed；不在测试内补齐正确 names。
+  await t.test('修复后的真实 seed 唯一绑定六写四模板且 status 不发起业务写入', async () => {
+    assert.deepEqual(selected.tools, { mode: 'selected', names: [...writes, ...reads] })
+    assert.equal(context.platformMcp.servers.get().find(server => server.id === selected.id).url, runtime.groupUrl(selected.id))
+    assert.equal(context.mcpSessionManager.currentGroup(selected.id, 2), undefined, '此路径必须经过远程连接，而非本地组捷径')
+    const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)
+    assert.equal(directory.tools.length, 10)
+    assert.deepEqual(new Set(directory.tools.map(tool => tool.name)), new Set([...writes, ...reads]))
+    for (const tool of directory.tools) assert.deepEqual(tool._meta['io.deepseek.dsh/mcp-group-tool'], {
+      serverId: member.serverId, sourceName: tool.name, kind: writes.includes(tool.name) ? 'tool' : 'template',
+      ...(!writes.includes(tool.name) ? { sourceUri: platformConfig.groups[0].members[0].resourceTemplates[reads.indexOf(tool.name)] } : {}),
+    })
+    const status = await backend.status(exec('ready-status'))
+    assert.equal(status.tooling_ready, true)
+    assert.equal(status.binding_error, null)
+    assert.ok(status.interfaces.every(item => item.registered_count === 1 && item.source_verified))
+    assert.equal(status.task_query_template_count, 1)
+    assert.equal(status.task_scope_template_count, 1)
+    assert.ok(status.readonly_bindings.every(item => item.count === 1))
+    assert.deepEqual(calls, [], '目录和 status 不启动扫描，也不自动纳管')
+  })
+  await t.test('四资源经真实 backend 与远程 MCP 读派发', async () => {
+    const wire = await client.callTool({ name: reads[0], arguments: { taskId: 8001 }, _meta: remote._meta })
+    assert.equal(wire.structuredContent.contents[0].uri,
+      `mcp-group:/${selected.id}/${member.serverId}/t/${Buffer.from(readPaths[0]).toString('base64url')}`,
+      '真实 OpenAPI 分组回执使用不含部署 origin 的稳定代理 URI')
+    const before = calls.length, failures = []
+    for (const [index, operation] of reads.entries()) {
+      try {
+        const result = index < 2 ? await backend.resource(8001, exec(operation), operation)
+          : await backend.readAsset(operation, index === 2 ? { assetId: 9106 } : { ip: '192.0.2.1', pageNum: 1, pageSize: 10 }, exec(operation))
+        assert.equal(index < 2 ? result.taskId : index === 2 ? result.assetId : result.rows[0].assetId, index < 2 ? '8001' : 9106)
+      } catch (error) { failures.push(`${operation}: ${error.message}`) }
+    }
+    assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), [
+      ['GET', '/soc/discovery/tasks/8001'], ['GET', '/soc/discovery/tasks/8001/scope'],
+      ['GET', '/soc/asset/9106'], ['GET', '/soc/asset/list?pageNum=1&pageSize=10&ip=192.0.2.1'],
+    ])
+    assert.deepEqual(failures, [])
+  })
+  await t.test('19 位 taskId 经 int64 模板与 backend 查询不丢精度', async () => {
+    const taskId = '9223372036854775807', before = calls.length, failures = []
+    for (const operation of reads.slice(0, 2)) {
+      try { assert.equal((await backend.resource(taskId, exec(`long-${operation}`), operation)).taskId, taskId) }
+      catch (error) { failures.push(`${operation}: ${error.message}`) }
+    }
+    assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), [
+      ['GET', `/soc/discovery/tasks/${taskId}`], ['GET', `/soc/discovery/tasks/${taskId}/scope`],
+    ])
+    assert.deepEqual(failures, [])
+  })
+  await t.test('错误 group/source/taskId、无关模板和重复正文不能冒充已绑定任务资源', async () => {
+    const faults = [
+      ['wrong-group', entries => entries.map(item => ({ ...item, uri: item.uri.replace(`/${selected.id}/`, '/wrong-group/') }))],
+      ['wrong-source', entries => entries.map(item => ({ ...item, uri: item.uri.replace(`/${member.serverId}/`, '/wrong-source/') }))],
+      ['wrong-task', entries => entries.map(item => ({ ...item, uri: `${item.uri}?taskId=8002` }))],
+      ['unrelated-template', entries => entries.map(item => ({ ...item,
+        uri: `mcp-group:/${selected.id}/${member.serverId}/t/${Buffer.from(readPaths[2]).toString('base64url')}` }))],
+      ['duplicate-content', entries => [...entries, { ...entries[0] }]],
+    ]
+    try {
+      for (const [label, corrupt] of faults) for (const operation of reads.slice(0, 2)) {
+        rewriteContents = corrupt
+        const before = calls.length
+        await assert.rejects(backend.resource(8001, exec(`${label}-${operation}`), operation), /回执与已绑定资源URI不匹配/)
+        assert.equal(calls.length, before + 1, '必须在真实派发后的回执绑定边界拒绝')
+      }
+    } finally { rewriteContents = undefined }
+  })
+  await t.test('旧绝对 URI 仅兼容已核来源、模板及本次 taskId', async () => {
+    try {
+      for (const operation of reads.slice(0, 2)) for (const query of ['', '?taskId=8001']) {
+        const uri = remote.tools.find(tool => tool.name === operation)._meta['io.deepseek.dsh/mcp-group-tool'].sourceUri
+        rewriteContents = entries => entries.map(item => ({ ...item,
+          uri: `mcp-group:/${selected.id}/${member.serverId}/t/${Buffer.from(uri).toString('base64url')}${query}` }))
+        assert.equal((await backend.resource(8001, exec(`legacy-${operation}-${query}`), operation)).taskId, '8001')
+      }
+    } finally { rewriteContents = undefined }
+  })
+  await t.test('六写可由受信 backend 派发，但模型直调 Guard 仍拒绝且自动纳管关闭', async () => {
+    const guard = createSecurityOperationsGuard()
+    for (const operation of writes) {
+      for (const sourceId of [selected.id, member.serverId]) assert.match(guard.decide({ ...exec(`model-${operation}`),
+        name: `mcp__${sourceId}__${operation}`, arguments: {} }), /受信纳管流程/)
+      const result = await backend.call(operation, { ...(['start_soc_discovery_tasks', 'create_soc_discovery_tasks_adopt'].includes(operation) ? { taskId: 8001 } : {}),
+        body: { autoAdopt: false } }, exec(`runtime-${operation}`))
+      assert.equal(result.sideEffect, false)
+    }
+    const dispatched = calls.filter(call => call.method === 'POST')
+    assert.equal(dispatched.length, 6, '仅有六次显式夹具调用，不自动追加 adopt/create')
+    assert.deepEqual(dispatched.map(call => call.path), writePaths.map(path => path.replace('{taskId}', '8001')))
+    assert.ok(dispatched.every(call => call.body.autoAdopt === false))
+    assert.ok(calls.every(call => call.subject === business.subject.id), '实际叶子请求保留业务主体，不能降级为平台管理身份')
+    assert.ok(routing.some(value => value.sessionId === sessionId && value.invocationId === `runtime-${writes[0]}`))
+  })
+  await t.test('远端新增工具不扩大真实 seed 的 selected 范围', async () => {
+    const store = new McpConfigStore(root, () => {})
+    store.mutate([{ op: 'set', path: ['groups', '0', 'members', '0', 'names'], value: [...member.names, hidden] }], store.view().revision)
+    assert.ok((await client.listTools()).tools.some(tool => tool.name === hidden), '外部远程目录真实提供反例工具')
+    assert.ok(!(await context.mcpSessionManager.listGroupTools(selected.id, 2)).tools.some(tool => tool.name === hidden))
+    const before = calls.length
+    await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, hidden, { body: { autoAdopt: false } }, undefined, exec('unselected')), /不属于当前 MCP 范围/)
+    assert.equal(calls.length, before, '未选工具在本地范围边界拒绝，不向上游派发')
+  })
 })
