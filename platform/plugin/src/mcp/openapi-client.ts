@@ -262,6 +262,24 @@ function unsupportedInput(parameters: any[], body: any): Pick<SkippedOpenApiOper
   }
 }
 
+const maxInt64 = '9223372036854775807'
+const positiveInt64TaskPath = (parameter: any) => parameter.in === 'path' && parameter.name === 'taskId'
+  && parameter.schema?.type === 'integer' && parameter.schema?.format === 'int64'
+
+function acceptsTaskPathValue(parameter: any, schema: any, value: unknown) {
+  if (positiveInt64TaskPath(parameter) && typeof value === 'string') {
+    return /^[1-9][0-9]{0,18}$/.test(value) && (value.length < maxInt64.length || value <= maxInt64)
+  }
+  if (schema.type === 'string') {
+    if (typeof value !== 'string') return false
+    const length = schema.minLength !== undefined || schema.maxLength !== undefined ? [...value].length : value.length
+    return !(length < schema.minLength || length > schema.maxLength)
+      && (schema.pattern === undefined || new RegExp(schema.pattern, 'u').test(value))
+  }
+  return !(positiveInt64TaskPath(parameter) || ['number', 'integer'].includes(schema.type))
+    || Number.isSafeInteger(value) && Number(value) > 0
+}
+
 function operationSchema(spec: any, parameters: any[], body: any, budget: DiscoveryBudget, location: string) {
   const properties: Record<string, any> = Object.create(null), required: string[] = []
   for (const parameter of parameters) {
@@ -273,7 +291,7 @@ function operationSchema(spec: any, parameters: any[], body: any, budget: Discov
     if (parameter.description) properties[parameter.name].description = parameter.description
     if (parameter.example !== undefined) properties[parameter.name].example = parameter.example
     if (parameter.examples) properties[parameter.name].examples = Object.values(parameter.examples).filter((item: any) => item && Object.hasOwn(item, 'value')).map((item: any) => item.value)
-    if (parameter.in === 'path' && parameter.name === 'taskId' && parameter.schema?.type === 'integer' && parameter.schema?.format === 'int64') {
+    if (positiveInt64TaskPath(parameter)) {
       properties[parameter.name] = { oneOf: [{ type: 'string', pattern: '^[1-9][0-9]{0,18}$' }, { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }] }
     }
     if (parameter.required || parameter.in === 'path') required.push(parameter.name)
@@ -300,6 +318,10 @@ export function buildApiRequest(source: { spec: any; specUrl: string }, item: an
     if (args[parameter.name] === undefined || args[parameter.name] === null) {
       if (parameter.required || parameter.in === 'path') throw new Error(`缺少参数：${parameter.name}`)
       delete parameters[parameter.name]
+    }
+    if (parameter.in !== 'path' || parameter.name !== 'taskId') continue
+    if (!acceptsTaskPathValue(parameter, item.inputSchema.properties.taskId, args.taskId)) {
+      throw Object.assign(new Error('任务号超出当前 OpenAPI 路径参数可无损传输的范围'), { code: 'OPENAPI_TASK_ID_CONTRACT_MISMATCH', notSent: true })
     }
   }
   // Swagger Client 用 null 跳过参数，避免旧模板隐式发送新参数的 Swagger 2 默认值。

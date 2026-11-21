@@ -1007,6 +1007,73 @@ test('复杂 GET 查询只作为原生工具，标量与 int64 组合类型保�
   assert.ok(!listed._meta['io.deepseek.dsh/mcp-group-discovery']?.unavailable?.length)
 })
 
+test('任务号按 OpenAPI 契约逐字传输，超界请求在发到上游前拒绝', async t => {
+  const manager = await managerModule(t), calls = []
+  const contracts = {
+    opaque: {type: 'string', pattern: '^[1-9][0-9]*$'},
+    bounded: {type: 'string', minLength: 4, maxLength: 20, pattern: '^7[0-9]*$'},
+    legacy: {type: 'integer', format: 'int64'},
+    numeric: {type: 'number'},
+  }
+  let endpoint
+  endpoint = await serve(t, (req, res) => {
+    const path = new URL(req.url, endpoint).pathname
+    res.setHeader('content-type', 'application/json')
+    if (path === '/openapi.json') {
+      const operation = (method, name, schema) => ({operationId: `${method}_${name}`,
+        parameters: [{name: 'taskId', in: 'path', required: true, schema}], responses: {200: {description: 'ok'}}})
+      return res.end(JSON.stringify({openapi: '3.0.0', info: {title: 'Task contract', version: '1'},
+        servers: [{url: endpoint}], paths: Object.fromEntries(Object.entries(contracts).map(([name, schema]) => [
+          `/${name}/{taskId}`, {get: operation('read', name, schema), post: operation('start', name, schema)},
+        ]))}))
+    }
+    calls.push([req.method, path])
+    res.end(JSON.stringify({path}))
+  })
+  const templates = Object.keys(contracts).map(name => `${endpoint}/${name}/{taskId}`)
+  const names = Object.keys(contracts).map(name => `start_${name}`)
+  const {origin, token, client: groupClient} = await groupServer(t, manager,
+    [{id: 'api', enabled: true, specUrl: `${endpoint}/openapi.json`, tools: {mode: 'all', names: []}}],
+    [{id: 'queries', members: [{serverId: 'api', names, resourceUris: [], resourceTemplates: templates}]}])
+  const source = new Client({name: 'task-contract', version: '1'}, {versionNegotiation: {mode: 'auto'}})
+  await source.connect(new StreamableHTTPClientTransport(new URL('/mcp/servers/api/v2', origin), {
+    requestInit: {headers: {Authorization: `Bearer ${token}`}},
+  }))
+  t.after(() => source.close())
+  const group = await groupClient(2)
+  const {tools} = await group.listTools()
+  const aliases = Object.fromEntries(Object.keys(contracts).map(name => [name, tools.find(tool =>
+    tool._meta?.['io.deepseek.dsh/mcp-group-tool']?.sourceUri === `${endpoint}/${name}/{taskId}`)?.name]))
+  const call = (client, name, taskId) => client.callTool({name, arguments: {taskId}})
+  const read = (name, id) => source.readResource({uri: `${endpoint}/${name}/${id}`})
+  const prefix = '7123781331989164033'
+  for (const taskId of [prefix, prefix + '1', prefix + '2', prefix + '3'.repeat(13), prefix + '4'.repeat(241)]) {
+    const path = `/opaque/${taskId}`
+    assert.equal(JSON.parse((await read('opaque', taskId)).contents[0].text).path, path)
+    assert.equal(JSON.parse((await call(group, aliases.opaque, taskId)).content[0].text).path, path)
+    assert.equal(JSON.parse((await call(group, 'start_opaque', taskId)).content[0].text).path, path)
+  }
+  for (const [name, taskId] of [['legacy', '9223372036854775807'], ['bounded', prefix + '1'],
+    ['numeric', Number.MAX_SAFE_INTEGER]]) {
+    const path = `/${name}/${taskId}`
+    assert.equal(JSON.parse((await read(name, taskId)).contents[0].text).path, path)
+    assert.equal(JSON.parse((await call(group, aliases[name], taskId)).content[0].text).path, path)
+    assert.equal(JSON.parse((await call(source, `start_${name}`, taskId)).content[0].text).path, path)
+  }
+  const before = calls.length
+  for (const [name, ids] of [
+    ['legacy', ['9223372036854775808', prefix + '1', '01', '%22123%22']],
+    ['bounded', [prefix + '12', '700', '1234']],
+    ['numeric', ['9007199254740992', '001', '1e3', '12.5']],
+  ]) {
+    for (const taskId of ids) await assert.rejects(read(name, taskId), /任务号/)
+  }
+  await assert.rejects(call(group, aliases.legacy, '9223372036854775808'), /任务号/)
+  for (const client of [group, source]) await assert.rejects(call(client, 'start_legacy', '9223372036854775808'), /任务号/)
+  await assert.rejects(call(group, aliases.numeric, 9007199254740992), /任务号/)
+  assert.equal(calls.length, before)
+})
+
 test('三类发现遍历全部分页，模板不支持与坏来源不阻塞其他资源工具，二进制保留原文', async t => {
   const manager = await managerModule(t)
   let templatesSupported = true

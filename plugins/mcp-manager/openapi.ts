@@ -207,7 +207,7 @@ export async function readOpenApiResource(source: any, uri: string, args?: Recor
     const expected = template.pathname.split('/').map(decodeURIComponent)
     const actual = request.pathname.split('/')
     if (expected.length !== actual.length) continue
-    const args: Record<string, string> = Object.create(null)
+    const args: Record<string, string | number> = Object.create(null)
     if (!expected.every((part, index) => {
       const variable = /^\{([^{}]+)\}$/.exec(part)
       if (variable) { args[variable[1]] = decodeURIComponent(actual[index]); return true }
@@ -218,6 +218,13 @@ export async function readOpenApiResource(source: any, uri: string, args?: Recor
     for (const name of queryNames) {
       const value = request.searchParams.get(name)
       if (value !== null) args[name] = value
+    }
+    const taskId = args.taskId
+    if (typeof taskId === 'string' && /^[1-9][0-9]{0,15}$/.test(taskId)
+      && ['integer', 'number'].includes(item.inputSchema.properties.taskId?.type)) {
+      // Resource URI 的路径变量是文本。仅将可以精确表示的纯数值契约转回数字。
+      const value = Number(taskId)
+      if (Number.isSafeInteger(value) && String(value) === taskId) args.taskId = value
     }
     return readResourceOperation(source, item, args, uri)
   }
