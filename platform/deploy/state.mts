@@ -46,12 +46,13 @@ export function initializeDeploymentInstanceState(target: string): void {
 }
 
 export function copyDataState(source: string, target: string, includeHome = true, excluded: readonly string[] = [], excludeStandaloneDeployments = false): void {
+  const isExcluded = (name: string) => excluded.some(root => name === root || name.startsWith(root + '/'))
   for (const path of dataStatePaths) {
     if (!existsSync(join(source, path))) continue
     rmSync(join(target, path), { recursive: true, force: true })
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
-      if (excluded.some(root => name === root || name.startsWith(root + '/'))) return false
+      if (isExcluded(name)) return false
       // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
       if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
         let manifest: any
@@ -68,5 +69,6 @@ export function copyDataState(source: string, target: string, includeHome = true
   if (home === join(source, '.local/platform-home')) return
   const destination = join(target, '.local/platform-home')
   rmSync(destination, { recursive: true, force: true })
-  copyTree(home, destination, path => !homeTransient.has(basename(path)))
+  copyTree(home, destination, path => !homeTransient.has(basename(path))
+    && !isExcluded(`.local/platform-home/${relative(home, path).split('\\').join('/')}`))
 }

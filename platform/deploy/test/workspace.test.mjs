@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { run } from '../fsutil.mts'
 import { restoreRepository } from '../repository.mts'
-import { packWorkspace, workspaceTargets } from '../workspace.mts'
+import { copyManagerState, packWorkspace, workspaceTargets } from '../workspace.mts'
 
 test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式不混入 Harness 改动', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep five repos '))
@@ -21,7 +21,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
   try {
     const home = join(root, 'platform-manager-dsh-home'), business = join(root, 'manager-workspace/business-agents')
     repository(root, { '.hep-lab/sources.json': '{}', '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\nmanager-workspace/\nstaging/\n' })
-    repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.gitignore': '.credentials.yaml\nsessions/\nnode_modules/\n' })
+    repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.gitignore': '.credentials.yaml\nsessions/\nnode_modules/\n/plugins/subscriptions/\n' })
     const managedPlugin = 'agents/example/dsh/managed/runtime.mjs'
     repository(business, { 'agents/example/harness.yaml': 'native', [managedPlugin]: 'export {}' }, 'gitlab')
     chmodSync(join(business, managedPlugin), 0o600)
@@ -29,6 +29,8 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     write(join(home, 'AGENTS.md'), 'uncommitted')
     write(join(home, '.credentials.yaml'), 'fixture-secret')
     write(join(home, 'sessions/saved.json'), '{}')
+    write(join(home, 'plugins/subscriptions/auth.json'), 'fixture-subscription')
+    write(join(home, 'plugins/subscriptions/proxy.json'), 'fixture-proxy')
     write(join(home, 'node_modules/excluded'), 'cache')
     const staging = join(root, 'staging'), data = join(root, 'manager-workspace/harness-engineering-platform-data')
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
@@ -48,6 +50,11 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     assert.equal(readFileSync(join(targetHome, '.credentials.yaml'), 'utf8'), 'fixture-secret')
     assert.ok(existsSync(join(targetHome, 'sessions/saved.json')))
     assert.ok(!existsSync(join(targetHome, 'node_modules')))
+    assert.equal(existsSync(join(targetHome, 'plugins/subscriptions')), false)
+    assert.equal(existsSync(join(workingStage, 'platform-manager-dsh-home/plugins/subscriptions')), false)
+    copyManagerState(home, targetHome, 'update')
+    assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/auth.json'), 'utf8'), 'fixture-subscription')
+    assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/proxy.json'), 'utf8'), 'fixture-proxy')
     const target = join(staging, 'manager-workspace/business-agents'), info = workspace.repositories[2]
     restoreRepository(target, join(staging, 'install/repositories/business.bundle'), info.commit, info.origin)
     assert.equal(git(target, 'tag', '--list'), 'example-v1')

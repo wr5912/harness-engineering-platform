@@ -219,7 +219,7 @@ export function install(options: InstallOptions): InstallReport {
     process.env.PATH = env.PATH
     try {
       // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
-      if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome)
+      if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
       const repositories = [
         ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, origin: manifest.source.programOrigin }] : []),
         ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, origin: manifest.source.dataOrigin }] : []),
