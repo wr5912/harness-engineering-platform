@@ -594,10 +594,26 @@ def target_preset(contract: dict) -> str:
 
 
 def run(command: list[str], *, check: bool = True, capture: bool = True,
-        env: dict | None = None, timeout: float | None = 300) -> subprocess.CompletedProcess:
-    completed = subprocess.run(
-        command, text=True, capture_output=capture, check=False, env=env, timeout=timeout
-    )
+        env: dict | None = None, timeout: float | None = 300,
+        kill_group: bool = False) -> subprocess.CompletedProcess:
+    if kill_group:
+        output = subprocess.PIPE if capture else None
+        with subprocess.Popen(command, text=True, stdout=output, stderr=output,
+                              env=env, start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Docker CLI spawns the Compose plugin, which inherits its output pipes.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+            completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    else:
+        completed = subprocess.run(
+            command, text=True, capture_output=capture, check=False, env=env, timeout=timeout
+        )
     if check and completed.returncode != 0:
         detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
         fail(f"命令失败（{command[0]}）：{detail[-400:]}")
@@ -1548,7 +1564,7 @@ def first_available_port(name: str) -> int:
 
 
 @contextmanager
-def instance_startup_lock(timeout: float = 120.0):
+def instance_startup_lock(timeout: float = 120.0, *, deleting: bool = False):
     """互斥选端口、登记与真正监听；只读 fd 也可 flock，供其它账户共用。"""
     while True:
         try:
@@ -1570,6 +1586,8 @@ def instance_startup_lock(timeout: float = 120.0):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
+                    if deleting:
+                        fail("等待宿主机上的实例操作完成超时，本项删除尚未开始，请稍后重试")
                     fail("等待其它实例完成启动超时；未分配端口或更改实例，请稍后重试")
                 time.sleep(0.1)
         yield
@@ -3381,12 +3399,12 @@ def command_logs(args: argparse.Namespace) -> None:
     sys.stdout.write(redact_secrets(logs))
 
 
-def project_containers(name: str) -> list[dict] | None:
+def project_containers(name: str, *, timeout: float = 300) -> list[dict] | None:
     """查询本实例实际容器状态；查询失败返回 None，由调用方按未知处理。"""
     listing = run(
         ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
          "--format", "{{.ID}}\t{{.State}}\t{{.Status}}\t{{.Names}}\t{{.Label \"com.docker.compose.service\"}}"],
-        check=False,
+        check=False, timeout=timeout,
     )
     if listing.returncode != 0:
         return None
@@ -3433,10 +3451,11 @@ def docker_registration_matches(name: str, containers: list[dict]) -> bool:
     return True
 
 
-def require_docker_registration(name: str, manifest: dict) -> None:
+def require_docker_registration(name: str, manifest: dict, *, timeout: float = 300) -> None:
     require_instance_workspace(name, manifest)
     listed = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
-                  "--format", '{"ConfigFiles":{{json (.Label "com.docker.compose.project.config_files")}},"WorkingDir":{{json (.Label "com.docker.compose.project.working_dir")}}}'], check=False)
+                  "--format", '{"ConfigFiles":{{json (.Label "com.docker.compose.project.config_files")}},"WorkingDir":{{json (.Label "com.docker.compose.project.working_dir")}}}'],
+                 check=False, timeout=timeout)
     try:
         containers = [json.loads(line) for line in (listed.stdout or "").splitlines() if line.strip()]
         matched = listed.returncode == 0 and docker_registration_matches(name, containers)
@@ -3518,7 +3537,7 @@ def wait_for_instance_listener(name: str, port: int, timeout: float = 120.0) -> 
         time.sleep(0.25)
 
 
-def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
+def home_volume(manifest: dict, *, timeout: float = 300) -> tuple[str | None, bool | None]:
     """按 Compose 自身的卷标签解析本实例 HOME 卷，返回 (卷名, 是否存在)。
 
     Compose 会把项目名前缀加到卷名上，因此不能按模板里的声明名或 `<project>-home` 猜测；
@@ -3532,7 +3551,7 @@ def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
     listing = run(["docker", "volume", "ls",
                    "--filter", f"label=com.docker.compose.project={project}",
                    "--filter", f"label=com.docker.compose.volume={declared}",
-                   "--format", "{{.Name}}"], check=False)
+                   "--format", "{{.Name}}"], check=False, timeout=timeout)
     if listing.returncode != 0:
         return None, None
     names = [line for line in (listing.stdout or "").split() if line]
@@ -3543,18 +3562,32 @@ def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
     return names[0], True
 
 
-def stop_instance(name: str, manifest: dict, *, remove: bool = True) -> dict:
+DELETE_DOCKER_TIMEOUT = 45
+DELETE_PROBE_TIMEOUT = 10
+
+
+@contextmanager
+def deletion_stage(name: str, stage: str):
+    try:
+        yield
+    except subprocess.TimeoutExpired as error:
+        fail(f"实例 {name} 在{stage}时等待 {error.timeout:g} 秒超时，无法确认删除结果。请刷新实例状态，核对后可重试删除。")
+
+
+def stop_instance(name: str, manifest: dict, *, remove: bool = True, deleting: bool = False) -> dict:
     """普通停止保留容器与端口；替换和删除移除容器，两者均保留 HOME。"""
-    require_docker_registration(name, manifest)
+    probe_timeout = DELETE_PROBE_TIMEOUT if deleting else 300
+    require_docker_registration(name, manifest, timeout=probe_timeout)
     target = instance_dir(name)
     action = ["down", "--remove-orphans"] if remove else ["stop"]
     completed = run(compose_command(target, name, *action),
-                    check=False, env=instance_compose_env(manifest))
+                    check=False, env=instance_compose_env(manifest),
+                    timeout=DELETE_DOCKER_TIMEOUT if deleting else 300, kill_group=deleting)
     if completed.returncode != 0:
         detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
         fail(f"停止 {name} 失败（docker compose {action[0]} 退出码 {completed.returncode}），实例状态未确认：{detail[-400:]}")
-    containers = project_containers(name)
-    resolved_volume, preserved = home_volume(manifest)
+    containers = project_containers(name, timeout=probe_timeout)
+    resolved_volume, preserved = home_volume(manifest, timeout=probe_timeout)
     report = {
         "name": name,
         "project": manifest.get("project"),
@@ -3621,31 +3654,36 @@ def validate_delete_directory(name: str, manifest: dict) -> Path:
 
 def delete_instance(name: str, manifest: dict) -> dict:
     target = validate_delete_directory(name, manifest)
-    require_docker_registration(name, manifest)
-    containers = project_containers(name)
-    state = normalized_instance_state(containers) if containers is not None else "unknown"
-    if state == "unknown":
-        fail(f"实例 {name} 的 Docker 状态无法确认，请重试删除")
-    volume, preserved = home_volume(manifest)
+    with deletion_stage(name, "查询 Docker 容器和 HOME 卷"):
+        require_docker_registration(name, manifest, timeout=DELETE_PROBE_TIMEOUT)
+        containers = project_containers(name, timeout=DELETE_PROBE_TIMEOUT)
+        state = normalized_instance_state(containers) if containers is not None else "unknown"
+        if state == "unknown":
+            fail(f"实例 {name} 的 Docker 状态无法确认，请重试删除")
+        volume, preserved = home_volume(manifest, timeout=DELETE_PROBE_TIMEOUT)
     if preserved is None:
         fail(f"实例 {name} 的 HOME 卷归属无法确认，请重试删除")
     report = {"name": name, "project": manifest.get("project"), "registration_dir": str(target),
               "containers_before": containers, "home_volume": volume, "state": state}
     if containers:
-        report["stop"] = stop_instance(name, manifest)
-    remaining = project_containers(name)
-    if remaining and report.get("stop", {}).get("stopped"):
-        run(compose_command(target, name, "rm", "--force"), check=False, env=instance_compose_env(manifest))
-        remaining = project_containers(name)
+        with deletion_stage(name, "停止和移除 Docker 容器"):
+            report["stop"] = stop_instance(name, manifest, deleting=True)
+    with deletion_stage(name, "核对并清理 Docker 容器"):
+        remaining = project_containers(name, timeout=DELETE_PROBE_TIMEOUT)
+        if remaining and report.get("stop", {}).get("stopped"):
+            run(compose_command(target, name, "rm", "--force"), check=False, env=instance_compose_env(manifest),
+                timeout=DELETE_DOCKER_TIMEOUT, kill_group=True)
+            remaining = project_containers(name, timeout=DELETE_PROBE_TIMEOUT)
     if remaining is None or remaining:
         fail(f"实例 {name} 的容器清理尚未确认，请重试删除")
     if manifest.get("business_control"):
         business_command(["--unregister", str(REPO), name], {"manifest": manifest}, timeout=None)
     if volume and preserved:
         # Docker refuses removal if another container still references this exact volume.
-        run(["docker", "volume", "rm", volume], check=False)
-        if home_volume(manifest)[1] is not False:
-            fail(f"实例 {name} 的 HOME 卷尚未删除，请检查卷占用后重试")
+        with deletion_stage(name, "删除并核对 Docker HOME 卷"):
+            run(["docker", "volume", "rm", volume], check=False, timeout=DELETE_DOCKER_TIMEOUT)
+            if home_volume(manifest, timeout=DELETE_PROBE_TIMEOUT)[1] is not False:
+                fail(f"实例 {name} 的 HOME 卷尚未删除，请检查卷占用后重试")
     validate_delete_directory(name, manifest)
     if target.exists():
         shutil.rmtree(target)
@@ -3655,7 +3693,7 @@ def delete_instance(name: str, manifest: dict) -> dict:
 
 def command_delete(args: argparse.Namespace) -> None:
     name = args.name
-    with instance_startup_lock():
+    with instance_startup_lock(deleting=True):
         target = instance_dir(name)
         pending = pending_delete_path(name)
         if pending.is_symlink() or pending.exists() and not pending.is_file():
@@ -3684,9 +3722,12 @@ def command_delete(args: argparse.Namespace) -> None:
                 except BlockingIOError:
                     fail("此 SDK 实例仍有执行，请停止执行后删除")
             if not pending.exists():
-                require_docker_registration(name, manifest)
-                if manifest.get("business_control"):
-                    business_command(["--preflight-unregister", str(REPO), name], {"manifest": manifest})
+                try:
+                    require_docker_registration(name, manifest, timeout=DELETE_PROBE_TIMEOUT)
+                    if manifest.get("business_control"):
+                        business_command(["--preflight-unregister", str(REPO), name], {"manifest": manifest})
+                except subprocess.TimeoutExpired as error:
+                    fail(f"实例 {name} 在删除预检时等待 {error.timeout:g} 秒超时，本项删除尚未开始，请稍后重试")
                 with tempfile.NamedTemporaryFile(dir=STATE_ROOT, prefix=".delete-", delete=False) as stream:
                     temporary = Path(stream.name)
                     try:

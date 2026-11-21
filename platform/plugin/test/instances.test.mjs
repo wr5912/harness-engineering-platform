@@ -207,13 +207,13 @@ test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler �
     handler('start-operation', request, signal.signal), other('start-operation', request, new AbortController().signal),
   ])
   assert.equal(first.ok, true)
-  assert.equal(first.value.state, 'running')
+  assert.equal(first.value.state, 'queued')
   assert.equal(second.value.operation_id, first.value.operation_id)
   signal.abort()
   let queried
   for (let index = 0; index < 80; index++) {
     queried = await other('operation', request, new AbortController().signal)
-    if (queried.value?.state !== 'running') break
+    if (!['queued', 'running'].includes(queried.value?.state)) break
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   assert.equal(queried.ok, true)
@@ -236,7 +236,7 @@ test('生命周期回执区分未受理、真实失败和查询目标不符，�
   let queried
   for (let index = 0; index < 80; index++) {
     queried = await handler('operation', request, new AbortController().signal)
-    if (queried.value?.state !== 'running') break
+    if (!['queued', 'running'].includes(queried.value?.state)) break
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   assert.equal(queried.value.state, 'responded')

@@ -200,6 +200,46 @@ test('运行中 Web 与 SDK 实例均可一次确认删除，只派发删除而�
   }
 })
 
+test('批量删除分别更新回执，排队期间可将弹窗转到后台再打开', async () => {
+  const instances = ['remove-first', 'remove-next'].map(name => ({ name, state: 'running', source_id: 'experiment:EXP-basic-001' }))
+  const jobs = [deferred(), deferred()]
+  const ui = page({ instances, respond(endpoint, payload) {
+    if (endpoint === 'instances/batch-preview') return { ok: true, value: { previews: payload.items.map(item => ({
+      ...item, ok: true, value: { ...item, instance_id: 'a'.repeat(32), source_id: instances[0].source_id },
+    })) } }
+    const index = payload?.name === 'remove-first' ? 0 : 1
+    if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, state: index === 0 ? 'running' : 'queued' } }
+    if (endpoint === 'instances/operation') return jobs[index].promise.then(() => ({
+      ok: true, value: { ...payload, state: 'responded', result: { name: payload.name, operation: payload.operation, ok: true } },
+    }))
+  } })
+  await ui.settle()
+  ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '全选当前列表实例').props.onChange({ target: { checked: true } })
+  ui.render()
+  await ui.button('删除').props.onClick(); await ui.settle()
+  const executing = ui.button('确认删除 2 项').props.onClick()
+  await ui.settle()
+  assert.match(ui.text(), /remove-first · 删除 · 正在执行/)
+  assert.match(ui.text(), /remove-next · 删除 · 排队中/)
+  ui.button('转到后台').props.onClick(); ui.render()
+  assert.doesNotMatch(ui.text(), /删除业务实例/)
+  assert.equal(ui.button('删除'), undefined)
+
+  while (!ui.calls.some(call => call.endpoint === 'instances/operation' && call.payload.name === 'remove-first')) {
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+  jobs[0].resolve()
+  await ui.settle()
+  ui.button('查看删除回执（排队 1 项，执行中 0 项）').props.onClick({ currentTarget: {} }); ui.render()
+  assert.match(ui.text(), /已收到 1 \/ 2 项回执/)
+  assert.match(ui.text(), /remove-first · 删除 · 成功/)
+  assert.match(ui.text(), /remove-next · 删除 · 排队中/)
+  jobs[1].resolve()
+  await executing; await ui.settle()
+  assert.match(ui.text(), /成功 2 项/)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 2)
+})
+
 test('资产状态筛选区分待重载、当前和无回执旧实例，详情显示来源摘要与历史回执', async () => {
   const instances = ['pending_reload', 'current', 'legacy'].map((status, index) => ({ name: status, agent_id: 'basic-agent', source_id: 'experiment:EXP-basic-001', state: 'running', port: 18500 + index,
     ...(status !== 'legacy' ? { asset_status: { status, current_digest: assetDigest, reason: '资产已变化需重载，变化项相对最后实际加载回执', checked_at: '2026-11-04T00:01:00Z', changed_files: [{ path: '/opt/dsh-managed/plugin/new.js', change: 'added' }], loaded: { digest: generationDigest, loaded_at: '2026-11-04T00:00:00Z', container_id: 'container-previous', started_at: '2026-11-04T00:00:00Z' } } } : {}) }))

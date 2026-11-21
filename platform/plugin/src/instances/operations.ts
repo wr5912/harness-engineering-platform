@@ -9,7 +9,7 @@ export type InstanceOperationRecord = {
   workspace_id: string
   name: string
   operation: InstanceOperation
-  state: 'running' | 'responded' | 'unknown'
+  state: 'queued' | 'running' | 'responded' | 'unknown'
   created_at: string
   updated_at: string
   result?: InstanceActionReceipt
@@ -18,6 +18,8 @@ export type InstanceOperationRecord = {
 
 type SavedOperation = InstanceOperationRecord & { request_sha256: string }
 const active = new Set<string>()
+// Deletion holds the runtime adapter's host-wide lifecycle lock.
+let deleteTail = Promise.resolve()
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value
@@ -50,11 +52,18 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
     if (value.operation_id !== id || value.workspace_id !== workspace) {
       throw new InstanceOperationError('unknown', '原操作回执的工作区或身份不匹配；请核对原实例')
     }
-    if (!['running', 'responded', 'unknown'].includes(value.state) || typeof value.request_sha256 !== 'string') {
+    if (!['queued', 'running', 'responded', 'unknown'].includes(value.state) || typeof value.request_sha256 !== 'string') {
       throw new InstanceOperationError('unknown', '原操作回执不完整；请核对实例状态，不要重新派发')
     }
-    return value.state === 'running' && !active.has(path)
-      ? { ...value, state: 'unknown', message: '原操作未留下最终回执；请核对实例状态，平台不会自动重新执行' } : value
+    if (active.has(path)) return value
+    if (value.state === 'queued') return { ...value, state: 'responded', result: {
+      name: value.name, operation: value.operation, ok: false, status: 'not_dispatched',
+      error: { code: 'not_dispatched', message: '平台在派发本项删除前已重启，可以重新预览后提交。' },
+    } }
+    if (value.state === 'running') return {
+      ...value, state: 'unknown', message: '原操作未留下最终回执；请核对实例状态，平台不会自动重新执行',
+    }
+    return value
   }
   function read(id: unknown, target: { name: string; operation: InstanceOperation }): InstanceOperationRecord | undefined {
     const saved = readSaved(id)
@@ -78,7 +87,7 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
     const now = new Date().toISOString()
     let record: SavedOperation = { operation_id: id as string, workspace_id: workspace,
       name: request.name, operation: request.operation, request_sha256: digest,
-      state: 'running', created_at: now, updated_at: now }
+      state: request.operation === 'delete' ? 'queued' : 'running', created_at: now, updated_at: now }
     // 受理回执先落盘，再调用可能改变 Docker 网络和中断浏览器连接的 CLI。
     try { writeFileSync(path, JSON.stringify(record, null, 2) + '\n', { flag: 'wx', mode: 0o600 }) }
     catch (error) {
@@ -86,14 +95,23 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
       return start(id, request, run)
     }
     active.add(path)
-    void Promise.resolve().then(run).then(result => {
+    const dispatch = (request.operation === 'delete' ? deleteTail : Promise.resolve()).then(async () => {
+      if (record.state === 'queued') {
+        const running: SavedOperation = { ...record, state: 'running', updated_at: new Date().toISOString() }
+        save(path, running)
+        record = running
+      }
+      const result = await run()
       record = { ...record, state: 'responded', result: sanitize(result), updated_at: new Date().toISOString() }
       save(path, record)
     }).catch(() => {
-      record = { ...record, state: 'unknown', updated_at: new Date().toISOString(),
-        message: '原操作未留下完整回执；请核对实例状态，平台不会自动重新执行' }
-      try { save(path, record) } catch { /* 受理记录仍保留；查询会如实报告未知。 */ }
+      if (record.state !== 'queued') {
+        record = { ...record, state: 'unknown', updated_at: new Date().toISOString(),
+          message: '原操作未留下完整回执；请核对实例状态，平台不会自动重新执行' }
+        try { save(path, record) } catch { /* 查询仍可从受理记录恢复状态。 */ }
+      }
     }).finally(() => { active.delete(path) })
+    if (request.operation === 'delete') deleteTail = dispatch
     return project(record)
   }
   return { read, start }

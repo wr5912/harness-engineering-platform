@@ -102,7 +102,7 @@ interface Receipt {
   operation: Operation
   ok: boolean
   port?: number
-  status?: 'success' | 'failed' | 'unknown' | 'not_dispatched' | 'running'
+  status?: 'success' | 'failed' | 'unknown' | 'not_dispatched' | 'running' | 'queued'
   operation_id?: string
   requested_source_id?: string
   model_selection?: ModelSelection
@@ -238,6 +238,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const [receiptHistory, setReceiptHistory] = useState<Receipt[]>([])
   const [restoredReceipts, setRestoredReceipts] = useState<Receipt[]>([])
   const [actionDialog, setActionDialog] = useState<Operation | null>(null)
+  const [deleteInBackground, setDeleteInBackground] = useState(false)
+  const canBackgroundDelete = actionDialog === 'delete' && (actionPhase === 'execute' || actionPhase === 'readback')
   const [creating, setCreating] = useState(false)
   const [sdkOpen, setSdkOpen] = useState(false)
   const [sdkTarget, setSdkTarget] = useState<{ source: string; agentId: string; label: string; initialInstance?: string; tab: 'debug' | 'guide' } | null>(null)
@@ -664,6 +666,13 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     setPending(null)
   }
 
+  function dismissAction() {
+    if (canBackgroundDelete) {
+      setDeleteInBackground(true)
+      setActionDialog(null)
+    } else closeAction()
+  }
+
   useEffect(() => {
     if (actionPhase !== 'execute' && actionPhase !== 'readback') closeAction()
   }, [target?.page, target?.instance_name, active, instanceView])
@@ -703,16 +712,29 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     } catch { /* 浏览器禁用存储不影响服务器保存真实回执。 */ }
   }
 
+  function updateLiveReceipt(item: Receipt) {
+    const replace = (current: Receipt[]) => {
+      const index = current.findIndex(value => value.operation_id === item.operation_id)
+      if (index < 0) return current
+      if ((item.status === 'queued' || item.status === 'running') &&
+          current[index].status === item.status && current[index].error?.message === item.error?.message) return current
+      return current.map((value, position) => position === index ? item : value)
+    }
+    setReceipts(replace)
+    setRestoredReceipts(replace)
+  }
+
   async function observeOperation(item: Receipt, submit?: unknown): Promise<Receipt> {
     const result = await instanceOperation<Receipt>(call, { operation_id: item.operation_id!, name: item.name, operation: item.operation }, {
       submit, signal: operationLifetime.current?.signal,
-      onProgress(message) {
-        setReceipts(current => current.map(value => value.operation_id === item.operation_id ? { ...value, status: 'running', error: { message } } : value))
+      onProgress(message, status) {
+        updateLiveReceipt({ ...item, status, error: { message } })
       },
     })
     const receipt = { ...item, ...result, port: item.port, model_selection: item.model_selection,
       status: result.status ?? (result.ok ? 'success' as const : 'failed' as const) }
     if (!operationLifetime.current?.signal.aborted) retainOperation(receipt, receipt.status !== 'unknown')
+    if (item.operation === 'delete') updateLiveReceipt(receipt)
     return receipt
   }
 
@@ -741,6 +763,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++actionPreviewRequest.current
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) actionOpener.current = document.activeElement
     setActionDialog(operation)
+    setDeleteInBackground(false)
     setReceipts([])
     setActionPhase('preview')
     setError('')
@@ -857,7 +880,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             }
             return { ...receipt, port: item.port, model_selection: item.model_selection, status: receipt.status ?? (receipt.ok ? 'success' as const : 'failed' as const) }
           } catch (err) {
-            return { ...submitted, status: 'unknown' as const, error: { message: `回执暂时不可读，请查询原操作。${(err as Error).message}` } }
+            const receipt = { ...submitted, status: 'unknown' as const, error: { message: `回执暂时不可读，请查询原操作。${(err as Error).message}` } }
+            if (item.operation === 'delete') updateLiveReceipt(receipt)
+            return receipt
           }
         }))
         all.push(...results)
@@ -1063,6 +1088,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     .sort((left, right) => runtimeImageSort === 'arch' ? left.arch.localeCompare(right.arch) : runtimeImageSort === 'tag' ? (left.tag || left.id).localeCompare(right.tag || right.id) : Number(right.id === runtimeImages?.selected?.id) - Number(left.id === runtimeImages?.selected?.id))
   const missingSelections = selectedNames.filter(name => !instances.some(item => item.name === name))
   const detailReceipts = receiptHistory.filter(item => item.name === detail?.instance.name)
+  const queuedCount = receipts.filter(item => item.status === 'queued').length
+  const runningCount = receipts.filter(item => item.status === 'running').length
   const needsRegistrationReadback = receipts.some(item => item.operation_id && item.status === 'unknown' || item.registration?.status === 'unknown'
     || item.registration?.status === 'verified' && !registrationMatchesReceipt(item))
 
@@ -1086,8 +1113,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       const status = item.status || (item.ok ? 'success' : 'failed')
       const registration = item.registration
       const command = item.value && typeof item.value === 'object' ? (item.value as { value?: Record<string, unknown> }).value : undefined
-      return <div key={`${item.operation}-${item.name}-${index}`} className={status === 'success' || status === 'running' ? 'instance-receipt-ok' : 'instance-receipt-bad'}>
-        <strong>{item.name}</strong> · {labels[item.operation]} · {status === 'success' ? '成功' : status === 'failed' ? '失败' : status === 'unknown' ? '结果未知，请查询回执' : status === 'running' ? '正在执行，等待回执' : '未派发'}
+      return <div key={`${item.operation}-${item.name}-${index}`} className={status === 'success' || status === 'running' || status === 'queued' ? 'instance-receipt-ok' : 'instance-receipt-bad'}>
+        <strong>{item.name}</strong> · {labels[item.operation]} · {status === 'success' ? '成功' : status === 'failed' ? '失败' : status === 'unknown' ? '结果未知，请查询回执' : status === 'running' ? '正在执行，等待回执' : status === 'queued' ? '排队中' : '未派发'}
         {item.error?.message && <div>{item.error.message}</div>}
         {item.error?.details?.stage && <div>失败阶段：{item.error.details.stage === 'candidate-assets' ? '来源资产预检' : item.error.details.stage}；路径：<code>{item.error.details.path}</code></div>}
         {item.error?.details?.reason && <div>{item.error.details.reason}</div>}
@@ -1117,11 +1144,15 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <button type="button" role="tab" aria-selected={instanceView === 'external'} onClick={() => { setExternalVisited(true); setInstanceView('external'); onNavigate?.({ page: 'instances', tab: 'external' }) }}>接入实例</button>
       </div>
       <div hidden={instanceView !== 'managed'} role="tabpanel" aria-label="平台托管">
+      {deleteInBackground && <button type="button" className="instance-button" onClick={event => {
+        actionOpener.current = event.currentTarget
+        setActionDialog('delete')
+      }}>查看删除回执{busy ? `（排队 ${queuedCount} 项，执行中 ${runningCount} 项）` : ''}</button>}
       {restoredReceipts.length > 0 && <section className="instance-muted" aria-label="历史操作提示" role="status">
         <p>已找回 {restoredReceipts.length} 项历史操作记录{restoredReceipts.some(item => item.status === 'unknown') ? '，其中有结果尚未确认的操作' : ''}。仅查询原回执，不会重新执行。</p>
         <button type="button" className="instance-button" disabled={busy} onClick={event => {
           actionOpener.current = event.currentTarget
-          setPreviews([]); setPending(null); setReceipts(restoredReceipts); setActionDialog(restoredReceipts[0].operation)
+          setPreviews([]); setPending(null); setReceipts(restoredReceipts); setActionDialog(restoredReceipts[0].operation); setDeleteInBackground(false)
         }}>查看历史操作回执</button>
       </section>}
 
@@ -1387,11 +1418,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       ) : null}
 
       <dialog ref={dialog} aria-labelledby="instance-action-title" className="instance-dialog"
-        onCancel={event => { if (actionDialogLocked) event.preventDefault(); else closeAction() }}>
+        onCancel={event => { event.preventDefault(); if (!actionDialogLocked || canBackgroundDelete) dismissAction() }}>
         {actionDialog && <>
-        <header className="instance-dialog-heading instance-action-heading"><div><h2 id="instance-action-title">{receipts.length && !pending && !previews.length ? '操作回执' : actionDialog === 'create' ? '确认创建业务实例' : actionDialog === 'stop' ? '停止业务实例？' : `${actionDialog && labels[actionDialog]}业务实例`}</h2><p>{receipts.length && !pending && !previews.length ? '查看已提交操作的结果；此处不会再次创建或执行。' : actionDialog === 'create' ? '核对来源、影响对象和验证范围后再执行。' : actionDialog === 'stop' ? '这是对业务实例的操作，不会取消独立的评测任务。' : '核对目标和实际影响，再确认执行。'}</p></div><button type="button" className="instance-dialog-close" aria-label="关闭操作预览" disabled={actionDialogLocked} onClick={closeAction}>×</button></header>
+        <header className="instance-dialog-heading instance-action-heading"><div><h2 id="instance-action-title">{receipts.length && !pending && !previews.length ? '操作回执' : actionDialog === 'create' ? '确认创建业务实例' : actionDialog === 'stop' ? '停止业务实例？' : `${actionDialog && labels[actionDialog]}业务实例`}</h2><p>{receipts.length && !pending && !previews.length ? '查看已提交操作的结果；此处不会再次创建或执行。' : actionDialog === 'create' ? '核对来源、影响对象和验证范围后再执行。' : actionDialog === 'stop' ? '这是对业务实例的操作，不会取消独立的评测任务。' : '核对目标和实际影响，再确认执行。'}</p></div><button type="button" className="instance-dialog-close" aria-label={canBackgroundDelete ? '转到后台' : '关闭操作预览'} disabled={actionDialogLocked && !canBackgroundDelete} onClick={dismissAction}>×</button></header>
         <div className="instance-dialog-content">
-        {actionPhase === 'preview' ? <LoadingIndicator label="读取操作预览" block={!previews.length} /> : actionPhase && <p role="status">{actionPhase === 'execute' ? `正在执行：已收到 ${receipts.filter(item => item.status !== 'not_dispatched' && item.status !== 'running').length} / ${pending?.items.length ?? 0} 项回执` : '正在查询操作回执与实例登记；请勿重复提交操作。'}</p>}
+        {actionPhase === 'preview' ? <LoadingIndicator label="读取操作预览" block={!previews.length} /> : actionPhase && <p role="status">{actionPhase === 'execute' ? `正在执行：已收到 ${receipts.filter(item => item.operation_id && item.status !== 'queued' && item.status !== 'running').length} / ${pending?.items.length ?? 0} 项回执` : '正在查询操作回执与实例登记；请勿重复提交操作。'}</p>}
         {error && <div role="alert" className="instance-error">{error}</div>}
         {previews.length ? <section aria-label="操作预览">
           {!(previews.length === 1 && ['create', 'stop'].includes(actionDialog || '')) && <><p className="instance-preview-summary">共选择 {previews.length} 项 · 可确认 {pending?.items.length || 0} 项 · 预览失败 {previews.filter(item => !item.ok).length} 项</p><p className="instance-muted">确认只会派发下方可确认的目标。来源、模型与启动端口沿用本次预览；配置变化或端口占用时，本项会失败并提示重新预览。</p></>}
@@ -1448,13 +1479,13 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </section> : null}
         {receipts.length ? <section aria-live="polite" aria-label="操作回执">
           <strong>操作回执：成功 {receipts.filter(item => item.status === 'success' || (!item.status && item.ok)).length} 项，失败 {receipts.filter(item => item.status === 'failed').length} 项，结果未知 {receipts.filter(item => item.status === 'unknown').length} 项，未派发 {receipts.filter(item => item.status === 'not_dispatched').length} 项</strong>
-          {receipts.some(item => item.status === 'running') && <p role="status">正在执行 {receipts.filter(item => item.status === 'running').length} 项；连接中断后会继续查询同一回执。</p>}
+          {(queuedCount > 0 || runningCount > 0) && <p role="status">{queuedCount > 0 && `排队中 ${queuedCount} 项。 `}{runningCount > 0 && `正在执行 ${runningCount} 项。 `}连接中断后会继续查询同一回执。</p>}
           {receiptItems(receipts)}
-          {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy} onClick={() => void retryRegistrationReadback()}>{receipts.some(item => item.status === 'unknown') ? '查询操作回执' : '重新读取实例登记'}</button>}
+          {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy || queuedCount > 0 || runningCount > 0} onClick={() => void retryRegistrationReadback()}>{receipts.some(item => item.status === 'unknown') ? '查询操作回执' : '重新读取实例登记'}</button>}
         </section> : null}
         </div>
         <footer className="instance-dialog-actions">
-          <button type="button" disabled={actionDialogLocked} onClick={closeAction} className="instance-button">{actionDialog === 'create' && creating ? '返回修改' : pending?.operation === 'stop' ? '保持运行' : pending ? '取消' : '关闭'}</button>
+          <button type="button" disabled={actionDialogLocked && !canBackgroundDelete} onClick={dismissAction} className="instance-button">{canBackgroundDelete ? '转到后台' : actionDialog === 'create' && creating ? '返回修改' : pending?.operation === 'stop' ? '保持运行' : pending ? '取消' : '关闭'}</button>
           {previews.length && pending ? <button type="button" onClick={execute} disabled={busy} className={pending.operation === 'stop' ? 'instance-danger-button' : 'harness-primary'}>{pending.items.length === 1 && pending.operation === 'create' ? '确认创建' : pending.items.length === 1 && pending.operation === 'stop' ? '确认停止' : `确认${labels[pending.operation]} ${pending.items.length} 项`}</button> : null}
         </footer>
         </>}

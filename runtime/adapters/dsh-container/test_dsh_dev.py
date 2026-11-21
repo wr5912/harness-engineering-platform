@@ -1647,6 +1647,29 @@ class TestDeleteCommand:
         assert report["home_deleted"]
         assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
+    def test_compose_timeout_keeps_pending_delete_and_allows_same_identity_to_retry(self):
+        running = subprocess.CompletedProcess([], 0, stdout="abc\trunning\tUp\tdelete-probe\tdsh\n", stderr="")
+        empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        path = dev.STATE_ROOT / "delete-probe" / "instance.json"
+        identity = dev.instance_identity(path.read_bytes(), json.loads(path.read_text()))
+        timeout = subprocess.TimeoutExpired(["docker", "compose", "down"], 45)
+        code, printed, errors = self.call([running, empty, timeout], expected_instance_id=identity)
+        assert code != 0
+        assert not printed
+        assert "停止和移除 Docker 容器时等待 45 秒超时，无法确认删除结果" in errors
+        assert "Traceback" not in errors
+        assert "down" in self.runner.call_args.args[0]
+        assert self.runner.call_args.kwargs["kill_group"]
+        assert self.runner.call_args.kwargs["timeout"] == 45
+        assert dev.pending_delete_path("delete-probe").is_file()
+        assert path.is_file()
+
+        code, printed, errors = self.call([empty, empty, empty], expected_instance_id=identity)
+        assert code == 0, errors
+        assert json.loads(printed)["deleted"]
+        assert not dev.pending_delete_path("delete-probe").exists()
+        assert not path.exists()
+
     def test_delete_retries_when_home_recheck_is_unknown(self):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
