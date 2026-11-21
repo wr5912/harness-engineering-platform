@@ -13,7 +13,7 @@ import { restoreRepository } from './repository.mts'
 import { prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
-import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
+import { alignBusinessRepository, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 
@@ -239,6 +239,7 @@ export function install(options: InstallOptions): InstallReport {
       } } : manifest
       alignBusinessRepository(actual, prefix, dataRoot)
     } finally { process.env.PATH = previousPath }
+    restrictManagerCredentialPermissions(workspace?.managerHome ?? join(dataRoot, '.local/platform-home'))
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
     } else {

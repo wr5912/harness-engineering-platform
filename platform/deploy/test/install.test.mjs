@@ -65,10 +65,14 @@ function imageContract(path, code) {
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
 
-test('全新离线安装在 prepare 前创建首次账号，更新保留现场账号', () => {
+test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据，更新保留现场账号', () => {
   const path = bundle('first-local-account'), prefix = join(root, 'first-local-account-program')
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-first-account"}')
-  writeLauncher(path, 'import json, os\naccount = json.load(open(os.path.join(os.environ["HARNESS_ASSET_ROOT"], ".local/credentials/admin.json")))\nassert account["username"] and account["password"]\n')
+  const credentialPath = '.local/platform-home/.credentials.yaml'
+  const packagedCredential = join(path, 'manager-workspace/harness-engineering-platform-data', credentialPath)
+  write(packagedCredential, 'fixture-secret')
+  chmodSync(packagedCredential, 0o644)
+  writeLauncher(path, 'import json, os, stat\ndata = os.environ["HARNESS_ASSET_ROOT"]\naccount = json.load(open(os.path.join(data, ".local/credentials/admin.json")))\nassert account["username"] and account["password"]\nassert stat.S_IMODE(os.stat(os.path.join(data, ".local/platform-home/.credentials.yaml")).st_mode) == 0o600\n')
   manifest(path)
   const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
   recorded.data = { sensitive: false }
@@ -77,6 +81,7 @@ test('全新离线安装在 prepare 前创建首次账号，更新保留现场�
   const file = join(prefix + '-data', '.local/credentials/admin.json')
   assert.deepEqual(JSON.parse(readFileSync(file)), { username: 'admin', password: 'admin123' })
   assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readFileSync(join(prefix + '-data', credentialPath), 'utf8'), 'fixture-secret')
   const preserved = '{"username":"existing-owner","password":"existing-private"}\n'
   writeFileSync(file, preserved)
   mkdirSync(join(prefix + '-data', '.local/platform-home'), { recursive: true })
@@ -271,6 +276,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
   repository(home, { 'AGENTS.md': 'old-harness', '.gitignore': 'sessions/\n.credentials.yaml\nnode_modules/\n' })
   write(join(home, 'sessions/saved.json'), '{"saved":true}')
   write(join(home, '.credentials.yaml'), 'fixture-secret')
+  chmodSync(join(home, '.credentials.yaml'), 0o644)
   write(join(home, 'node_modules/cache'), 'discard')
   write(join(prefix, '.local/installation.json'), '{}')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', extensions: [] }))
@@ -304,6 +310,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
     for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(workspace, alias)), false)
     assert.equal(readFileSync(join(home, 'AGENTS.md'), 'utf8'), 'new-harness')
     assert.equal(readFileSync(join(home, '.credentials.yaml'), 'utf8'), 'fixture-secret')
+    assert.equal(statSync(join(home, '.credentials.yaml')).mode & 0o777, 0o600)
     assert.equal(readFileSync(join(home, 'sessions/saved.json'), 'utf8'), '{"saved":true}')
     assert.equal(existsSync(join(home, 'node_modules')), false)
     for (const relative of ['.', 'harness-engineering-platform', 'manager-workspace/harness-engineering-platform-data', 'platform-manager-dsh-home', 'manager-workspace/business-agents']) {

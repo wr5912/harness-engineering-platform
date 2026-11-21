@@ -12,7 +12,7 @@ import { snapshotRepository } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
 import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
 import { managerHome } from '../manager-home.mts'
-import { managerSubscriptionsState, packWorkspace } from './workspace.mts'
+import { managerSubscriptionsState, packWorkspace, restrictManagerCredentialPermissions } from './workspace.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
@@ -123,6 +123,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
     '.local/asset-dependencies', '.local/artifacts/agent-deployments',
     `.local/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths,
   ], true)
+  if (!externalHome) restrictManagerCredentialPermissions(join(target, '.local/platform-home'))
   initializeDeploymentInstanceState(target)
   for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
     if (existsSync(path)) chmodSync(path, 0o600)

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { snapshotRepository } from './repository.mts'
@@ -7,6 +7,12 @@ import { managerHome } from '../manager-home.mts'
 import { bundlePaths } from './bundle-layout.mts'
 
 export const managerSubscriptionsState = 'plugins/subscriptions'
+
+/** Git 不记录文件读写权限，DSH 的 credentials-local 要求凭据仅可由属主访问。 */
+export function restrictManagerCredentialPermissions(home: string): void {
+  const credentials = join(home, '.credentials.yaml')
+  if (lstatSync(credentials, { throwIfNoEntry: false })?.isFile()) chmodSync(credentials, 0o600)
+}
 
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
 export function copyManagerState(source: string, target: string, purpose: 'package' | 'update'): void {
@@ -35,7 +41,10 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
       name === 'business' ? file => /^agents\/[^/]+\/dsh\/(?:managed|presets|workspace)\//.test(file) : undefined)
     rmSync(join(target, '.git'), { recursive: true, force: true })
-    if (name === 'manager-home') copyManagerState(source, target, 'package')
+    if (name === 'manager-home') {
+      copyManagerState(source, target, 'package')
+      restrictManagerCredentialPermissions(target)
+    }
     repositories.push({ name, source, path, ...repository })
   }
   const managerWorkspace = join(staging, 'manager-workspace')
