@@ -129,6 +129,72 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
 const discoveryReply = (tools = []) => ({ ok: true, json: async () => ({ tools, resources: { resources: [] }, resourceTemplates: { resourceTemplates: [] } }) })
 const flushBatch = async ui => { await new Promise(setImmediate); ui.render() }
 
+test('接口更新比较已保存模板，只在复核通过后保存采用结果', async () => {
+  const address = 'http://127.0.0.1:18080/soc/asset/list'
+  const saved = `${address}{?ip}`
+  const current = `${address}{?ip,deptIdExact}`
+  const requests = []
+  let mode = 'optional'
+  const ui = editor({ fetch: async (_url, init) => {
+    assert.equal(JSON.parse(init.body).action, 'test')
+    requests.push(init)
+    if (mode === 'pending') return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('cancelled'))))
+    if (mode === 'offline') return { ok: false, json: async () => ({ error: 'fixture offline' }) }
+    const template = { uriTemplate: current, name: 'list_soc_asset', httpOperation: { method: 'GET', path: '/soc/asset/list' },
+      inputSchema: { type: 'object', properties: { ip: { type: 'string' }, deptIdExact: { type: 'string' } },
+        ...(mode === 'required' ? { required: ['deptIdExact'] } : {}) } }
+    return { ok: true, json: async () => ({ tools: [], resources: { resources: [] }, resourceTemplates: { resourceTemplates: [template] } }) }
+  } })
+  ui.refreshValue({ servers: [ui.server], sharedToken: 'fixture-token', groups: [{ id: 'research', members: [
+    { serverId: ui.server.id, names: [], resourceTemplates: [saved] },
+  ] }, { id: 'other', members: [] }] })
+  ui.setView('groups')
+  ui.enableBatch()
+  assert.equal(ui.button('保存更改').props.disabled, true)
+
+  ui.button('发现工具与资源').props.onClick(); await flushBatch(ui)
+  assert.match(ui.text(ui.render()), /旧模板可用/)
+  assert.equal(ui.button('保存更改').props.disabled, true)
+  ui.button('检测接口更新').props.onClick(); await flushBatch(ui)
+  assert.match(ui.text(ui.nodes().find(node => node.type === 'dialog')), /deptIdExact（可选）/)
+  ui.button('采用新版').props.onClick(); ui.render()
+  assert.equal(ui.writes.length, 0)
+  assert.equal(ui.button('保存更改').props.disabled, false)
+
+  mode = 'offline'
+  ui.button('重新检测').props.onClick(); await flushBatch(ui)
+  assert.match(ui.text(ui.render()), /检测失败.*fixture offline/)
+  ui.button('撤销采用').props.onClick(); ui.render()
+  assert.equal(ui.button('保存更改').props.disabled, true)
+  mode = 'optional'
+  ui.button('重新检测').props.onClick(); await flushBatch(ui)
+  ui.button('采用新版').props.onClick(); ui.render()
+  ui.button('关闭').props.onClick(); ui.render()
+
+  mode = 'required'
+  await ui.button('保存更改').props.onClick(); ui.render()
+  assert.match(ui.text(ui.render()), /目录已经变化/)
+  assert.equal(ui.writes.length, 0)
+  ui.button('检测接口更新').props.onClick(); await flushBatch(ui)
+  assert.match(ui.text(ui.nodes().find(node => node.type === 'dialog')), /deptIdExact（必填）/)
+  ui.button('撤销采用').props.onClick(); ui.render()
+  ui.button('采用新版').props.onClick(); ui.render()
+  ui.button('关闭').props.onClick(); ui.render()
+  await ui.button('保存更改').props.onClick(); ui.render()
+  assert.equal(ui.writes.length, 1)
+  assert.equal(ui.writes[0].revision, 'r1')
+  const groups = ui.writes[0].ops.find(op => op.path[0] === 'groups').value
+  assert.deepEqual([...groups[0].members[0].resourceTemplates], [current])
+  assert.equal(groups[1].members.length, 0)
+
+  mode = 'pending'
+  ui.button('检测接口更新').props.onClick(); ui.render()
+  const signal = requests.at(-1).signal
+  ui.setGroupId('other'); await flushBatch(ui)
+  assert.equal(signal.aborted, true)
+  assert.equal(ui.nodes().some(node => node.type === 'dialog'), false)
+})
+
 test('OpenAPI 部分可用与全部跳过保留诊断，调试和配置修改不显示过期结果', async () => {
   const discovery = { totalOperations: 2, availableOperations: 1, skippedOperations: [{ method: 'POST', path: '/upload', operationId: 'upload',
     code: 'unsupported-form-data', reason: '当前不支持表单或文件上传参数，已跳过整个接口', parameters: [{ name: 'file', in: 'formData', type: 'file' }] }] }

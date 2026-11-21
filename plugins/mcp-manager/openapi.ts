@@ -162,8 +162,8 @@ async function loadOpenApiDocument(server: any): Promise<any> {
   return { ...description, tools, businessTools, resources, resourceTemplates, readable, server }
 }
 
-export async function execute(source: any, item: any, args: any): Promise<{ response: Response; text: string; uri: string }> {
-  const { url, init } = buildApiRequest(source, item, args)
+export async function execute(source: any, item: any, args: any, omittedQueryNames?: string[]): Promise<{ response: Response; text: string; uri: string }> {
+  const { url, init } = buildApiRequest(source, item, args, omittedQueryNames)
   const controlled = { serverId: source.server.id, operationId: item.name, kind: 'write',
     target: url.href, method: item.method.toUpperCase(), args,
     schemaDigest: createHash('sha256').update(JSON.stringify(item.raw)).digest('hex') }
@@ -187,17 +187,17 @@ export async function callOpenApiTool(source: any, name: string, args: any): Pro
       { stage: 'operation', url: uri, method: item.method.toUpperCase(), httpStatus: response.status }).message }] : [])], isError: !response.ok }
 }
 
-async function readResourceOperation(source: any, item: any, args: any, uri: string): Promise<any> {
-  const { response, text } = await execute(source, item, args)
+async function readResourceOperation(source: any, item: any, args: any, uri: string, omittedQueryNames?: string[]): Promise<any> {
+  const { response, text } = await execute(source, item, args, omittedQueryNames)
   if (!response.ok) throw openApiError(new Error(`HTTP ${response.status} ${response.statusText}`), { stage: 'operation', url: item.uri, method: item.method.toUpperCase(), httpStatus: response.status })
   return { contents: [{ uri, mimeType: response.headers.get('content-type')?.split(';')[0] || 'application/json', text }] }
 }
 
-export async function readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>): Promise<any> {
+export async function readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>, omittedQueryNames?: string[]): Promise<any> {
   if (args !== undefined) {
     const resource = [...source.resources, ...source.resourceTemplates].find(item => (item.uri ?? item.uriTemplate) === uri)
     if (!resource) throw new Error('Resource URI 不属于当前 OpenAPI 范围')
-    return readResourceOperation(source, source.operations.get(resource.name), args, uri)
+    return readResourceOperation(source, source.operations.get(resource.name), args, uri, omittedQueryNames)
   }
   const request = new URL(uri)
   if (request.hash) throw new Error('Resource URI 不属于当前 OpenAPI 范围')

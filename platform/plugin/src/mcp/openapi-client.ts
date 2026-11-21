@@ -294,7 +294,7 @@ export function structuredSchema(schema: any): boolean {
     || ['oneOf', 'anyOf', 'allOf'].some(key => schema[key]?.some(structuredSchema)))
 }
 
-export function buildApiRequest(source: { spec: any; specUrl: string }, item: any, args: Record<string, any> = {}) {
+export function buildApiRequest(source: { spec: any; specUrl: string }, item: any, args: Record<string, any> = {}, omittedQueryNames: string[] = []) {
   const parameters = { ...args }
   for (const parameter of item.parameters) {
     if (args[parameter.name] === undefined || args[parameter.name] === null) {
@@ -302,6 +302,8 @@ export function buildApiRequest(source: { spec: any; specUrl: string }, item: an
       delete parameters[parameter.name]
     }
   }
+  // Swagger Client 用 null 跳过参数，避免旧模板隐式发送新参数的 Swagger 2 默认值。
+  for (const name of omittedQueryNames) parameters[name] = null
   if (item.body?.required && args.body === undefined) throw new Error('缺少参数：body')
   if (item.bodyParameter) parameters[item.bodyParameter.name] = args.body
   const contentType = jsonContent(item.body?.content)?.[0]

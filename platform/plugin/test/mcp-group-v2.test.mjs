@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,7 @@ import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding, withDraftInstance } from '../src/mcp/draft-bindings.ts'
-import { migrateServiceOrigins } from '../../../plugins/mcp-manager/resource-address.ts'
+import { inspectOpenApiTemplate, migrateServiceOrigins } from '../../../plugins/mcp-manager/resource-address.ts'
 
 async function waitFor(check) {
   for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10))
@@ -659,6 +660,97 @@ test('OpenAPI 同一操作只发布一个工具，保留资源读取与已选包
   await assert.rejects(v2.callTool({ name: alias, arguments: { id: 'A', q: 'removed' } }))
   groups[0].members = []
   assert.deepEqual((await v2.listTools()).tools, [])
+})
+
+test('已选 OpenAPI 模板兼容可选查询参数漂移，显式切换后才发布新参数', async t => {
+  const manager = await managerModule(t)
+  const calls = []
+  const query = (name, required = false) => ({ name, in: 'query', required, schema: { type: 'string' } })
+  let parameters = [query('name'), query('ip')]
+  let swagger2 = false
+  const origin = await serve(t, (req, res) => {
+    const url = new URL(req.url, origin)
+    const version = swagger2 ? { swagger: '2.0', host: url.host, schemes: ['http'] } : { openapi: '3.0.0', servers: [{ url: origin }] }
+    const queryParameters = swagger2 ? parameters.map(({ schema, ...parameter }) => ({
+      ...parameter, type: schema.type, ...(parameter.name === 'deptIdExact' ? { default: 'implicit-filter' } : {}),
+    })) : parameters
+    const body = url.pathname === '/openapi.json' ? {
+      ...version, info: { title: 'assets', version: '1' }, paths: {
+        '/soc/asset/list': { get: { operationId: 'list_soc_asset', parameters: queryParameters } },
+        '/other/soc/asset/list': { get: { operationId: 'different_catalog', parameters: queryParameters } },
+      },
+    } : (calls.push(url), { code: 200, rows: [] })
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  })
+  const saved = `${origin}/soc/asset/list{?name,ip}`
+  const updated = `${origin}/soc/asset/list{?ip,deptIdExact,name}`
+  const groups = [{ id: 'assets', members: [{ serverId: 'soc', names: [], resourceTemplates: [saved] }] }]
+  const { client, context } = await groupServer(t, manager, [{ id: 'soc', enabled: true, specUrl: `${origin}/openapi.json` }], groups)
+  const mcp = await client(2)
+  const catalog = () => mcp.listTools()
+  const templates = async () => (await mcp.listResourceTemplates()).resourceTemplates
+  const alias = 'soc__template_list_soc_asset_' + createHash('sha256').update(`t\0${saved}`).digest('hex').slice(0, 12)
+  const original = await catalog()
+  const [{ uriTemplate }] = await templates()
+  const digest = () => context.mcpSessionManager.currentGroup('assets', 2).targetDigest
+  const initialDigest = digest()
+  assert.deepEqual(original.tools.map(item => item.name), ['list_soc_asset'])
+  assert.deepEqual(Object.keys(original.tools[0].inputSchema.properties), ['name', 'ip'])
+
+  const reordered = [query('ip'), query('name')]
+  const expanded = [query('ip'), query('deptIdExact'), query('name')]
+  for (const [spec, compatible] of [[false, reordered], [false, expanded], [true, expanded]]) {
+    swagger2 = spec
+    parameters = compatible
+    const discovered = await catalog()
+    assert.deepEqual(discovered.tools, original.tools)
+    assert.equal(discovered._meta[manager.GROUP_DISCOVERY_META_KEY], undefined)
+    assert.equal(digest(), initialDigest)
+    assert.equal((await templates())[0].uriTemplate, uriTemplate)
+    const result = await mcp.callTool({ name: alias, arguments: { name: 'host-01' } })
+    assert.deepEqual(JSON.parse(result.structuredContent.contents[0].text), { code: 200, rows: [] })
+    const uri = new UriTemplate(uriTemplate).expand({ name: 'host-02' })
+    assert.equal((await mcp.readResource({ uri })).contents[0].uri, uri)
+    const total = calls.length
+    await assert.rejects(mcp.callTool({ name: 'list_soc_asset', arguments: { deptIdExact: 'restricted' } }), /参数/)
+    await assert.rejects(mcp.readResource({ uri: uri + '&deptIdExact=restricted' }), /参数/)
+    const unsavedUri = `mcp-group:/assets/soc/t/${Buffer.from('/soc/asset/list{?ip,deptIdExact,name}').toString('base64url')}`
+    await assert.rejects(mcp.readResource({ uri: unsavedUri }), /范围|不可用|分组/)
+    assert.equal(calls.length, total)
+  }
+  assert.ok(calls.every(url => url.pathname === '/soc/asset/list' && !url.searchParams.has('deptIdExact')))
+
+  swagger2 = false
+  for (const incompatible of [[query('name'), query('ip'), query('deptIdExact', true)], [query('ip')], [query('hostname'), query('ip')], []]) {
+    parameters = incompatible
+    const total = calls.length
+    const discovered = await catalog()
+    assert.deepEqual(discovered.tools, [])
+    assert.match(JSON.stringify(discovered._meta), /已选资源当前不可用/)
+    assert.deepEqual(await templates(), [])
+    await assert.rejects(mcp.callTool({ name: alias, arguments: { name: 'unsafe' } }))
+    await assert.rejects(mcp.readResource({ uri: new UriTemplate(uriTemplate).expand({ name: 'unsafe' }) }))
+    assert.equal(calls.length, total)
+  }
+  parameters = [query('ip'), query('deptIdExact', true), query('name')]
+  groups[0].members[0].resourceTemplates = [updated]
+  assert.notEqual(digest(), initialDigest)
+  assert.deepEqual((await catalog()).tools[0].inputSchema.required, ['deptIdExact'])
+  await assert.rejects(mcp.callTool({ name: 'list_soc_asset', arguments: {} }), /参数/)
+  await mcp.callTool({ name: 'list_soc_asset', arguments: { deptIdExact: 'approved' } })
+  assert.equal(calls.at(-1).searchParams.get('deptIdExact'), 'approved')
+  await assert.rejects(mcp.callTool({ name: alias, arguments: { name: 'stale' } }))
+  await assert.rejects(mcp.readResource({ uri: new UriTemplate(uriTemplate).expand({ name: 'stale' }) }))
+})
+
+test('OpenAPI 模板漂移完整路径必须唯一', () => {
+  const item = (path, parameters) => ({ uriTemplate: `http://example.test${path}{?${parameters.join(',')}}`,
+    httpOperation: { method: 'GET' }, inputSchema: { properties: Object.fromEntries(parameters.map(name => [name, {}])) } })
+  const saved = '/api/soc/asset/list{?name}'
+  const current = item('/api/soc/asset/list', ['name', 'deptIdExact'])
+  assert.equal(inspectOpenApiTemplate(saved, [item('/other/api/soc/asset/list', ['name'])]).state, 'unavailable')
+  assert.equal(inspectOpenApiTemplate(saved, [current, current]).state, 'ambiguous')
+  assert.equal(inspectOpenApiTemplate(saved, [current, item('/api/soc/asset/list', ['newName'])]).state, 'ambiguous')
 })
 
 test('v2 分组可列出并读取包含多个普通变量的来源资源模板', async t => {

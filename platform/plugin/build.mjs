@@ -22,7 +22,7 @@ export const managerSources = {
         contents = `import * as React from 'react'; const { useEffect, useState, useRef } = React;
 import { connectionIssue } from './connection.ts';
 import { copyText } from './clipboard.ts';
-import { matchResourceAddress } from './resource-address.ts';
+import { inspectOpenApiTemplate, matchResourceAddress, resourceAddressIdentity, templateSchemaSignature } from './resource-address.ts';
 import { createParameterEditor, initialArguments, parameterErrors, templateParameterSchema } from './debug-parameters.tsx';
 const ParameterEditor = createParameterEditor(React);
 ${client}

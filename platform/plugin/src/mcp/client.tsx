@@ -117,8 +117,9 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
     </header>
     <div className="harness-mcp-module-toolbar">
       <nav className="harness-mcp-toolbar harness-mcp-tabs" aria-label="MCP 工作区">{tabs.map(tab => <button key={tab.id} type="button" aria-current={page === tab.id ? 'page' : undefined} onClick={() => selectTab(tab.id)}>{tab.title}</button>)}</nav>
+      {page === 'groups' && <div className="harness-mcp-actions harness-mcp-group-actions" ref={setToolbarTarget} />}
     </div>
-    <div className="harness-mcp-actions harness-mcp-save-actions" ref={setToolbarTarget} />
+    {page !== 'groups' && <div className="harness-mcp-actions harness-mcp-save-actions" ref={setToolbarTarget} />}
     {state.error && <p role="alert">{state.error}</p>}
     {state.status === 'loading' && page !== 'composition' && <LoadingIndicator label="读取 MCP 配置" block />}
     {serviceError && <p role="alert">{serviceError}</p>}
