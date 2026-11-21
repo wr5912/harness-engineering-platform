@@ -114,6 +114,33 @@ test('组合深链恢复冻结发布版本，失效版本不回退到当前发�
   assert.equal(ui.calls.at(-1).payload.versionId, 'c'.repeat(64))
 })
 
+test('草稿深链显示当前发布状态和版本 ID，并可切换到发布版本', async () => {
+  const draftRoute = id => ({ page: 'mcp', tab: 'composition', composition_id: id, version: 'draft' })
+  const draft = { ...currentConfig, title: '待编辑草稿', toolName: 'find_asset_draft' }
+  const ui = workbench(draftRoute('with-release'), {
+    extraCompositions: [
+      { id: 'with-release', draft, published: currentConfig, publishedVersionId: currentId, versions: [{ versionId: currentId, config: currentConfig }] },
+      { id: 'draft-only', draft },
+    ],
+  })
+  await ui.settle()
+  assert.match(ui.text(), /正在查看草稿 · 已有发布版本/)
+  assert.doesNotMatch(ui.text(), /草稿尚未发布/)
+  const drawer = ui.nodes().find(node => node.props?.title === '编排资料')
+  assert.match(ui.text(drawer), new RegExp(`当前发布版本 ID${currentId}`))
+  const versions = ui.nodes().find(node => node.props?.label === '编排版本')
+  assert.equal(versions.props.value, 'draft')
+  versions.props.onChange(currentId)
+  await ui.settle()
+  assert.equal(ui.navigations.at(-1).version_id, currentId)
+  assert.match(ui.text(), /当前版本已发布/)
+
+  ui.setTarget(draftRoute('draft-only'))
+  await ui.settle()
+  assert.match(ui.text(), /草稿尚未发布/)
+  assert.doesNotMatch(ui.text(), /当前发布版本 ID/)
+})
+
 test('组合目录冲突后保留草稿，读取最新并手工重应用再保存', async () => {
   const ui = workbench({ page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: currentId })
   await ui.settle()

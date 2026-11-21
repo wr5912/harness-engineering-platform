@@ -443,6 +443,10 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     ...(entry.published ? [{ value: entry.publishedVersionId ?? 'published', label: '当前发布版本', description: entry.publishedVersionId, group: '已发布' }] : []),
     ...(entry.versions ?? []).filter(version => version.versionId !== entry.publishedVersionId).map(version => ({ value: version.versionId, label: `历史版本 ${version.versionId.slice(0, 12)}`, description: `${version.versionId} · ${version.publishedAt ?? '发布时间未记录'}`, group: '历史版本' })),
   ] : []
+  const viewingDraft = selection?.version === 'draft'
+  const versionStatus = viewingDraft
+    ? entry?.published ? '正在查看草稿 · 已有发布版本' : '草稿尚未发布'
+    : historical ? '历史发布版本，只读查看' : '当前版本已发布'
   const testStatus = busy && pendingAction !== 'list' ? '正在处理…'
     : unresolved ? attempt?.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'
       : result?.mode === 'dry' ? 'dry 校验通过，未请求上游'
@@ -511,12 +515,13 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           <div className="harness-mcp-actions"><button className="harness-primary" disabled={busy || conflict || !mappingValid} type="submit">保存草稿</button><button disabled={busy || !mappingValid} type="button" onClick={() => { setRecoveryDraft(editor); setEditor(null); setError('草稿已暂存于当前页面。刷新或关闭前请复制或下载，继续编辑时请手工核对最新目录。') }}>暂存并返回详情</button></div>
           <p>草稿保存到仓库编排目录；已发布版本继续供 MCP 调用。</p>
         </form> : <div className="harness-composition-summary">
-          <span>{selection?.version === 'draft' ? '草稿尚未发布' : historical ? '历史发布版本，只读查看' : '当前版本已发布'} · {upstream ? '依赖已登记，等待实际调用验证' : threat ? '请编辑连接或选择已发布的固定子版本' : '请先接入所需的服务器'}</span>
+          <span>{versionStatus} · {upstream ? '依赖已登记，等待实际调用验证' : threat ? '请编辑连接或选择已发布的固定子版本' : '请先接入所需的服务器'}</span>
           <DetailDrawer title="编排资料" trigger="资料" active={active} identity={selectionKey}>
             <h3>{config?.title}</h3><p>{config?.description}</p>
-            <dl className="harness-fields"><div><dt>版本状态</dt><dd>{selection?.version === 'draft' ? '草稿尚未发布' : historical ? '历史发布版本' : '当前发布版本'}</dd></div>
-              <div><dt>版本 ID</dt><dd><code>{selection?.version === 'draft' ? '未发布' : selection?.versionId ?? entry?.publishedVersionId ?? '未提供'}</code>{selection?.version === 'published' && <button type="button" onClick={() => void copyText(selection.versionId ?? entry?.publishedVersionId ?? '').then(() => setError('版本 ID 已复制。')).catch(() => setError('无法自动复制，请从资料中手动复制版本 ID。'))}>复制版本 ID</button>}</dd></div>
-              <div><dt>发布时间</dt><dd>{historical ? frozenVersion?.publishedAt ?? '未记录' : entry?.published?.publishedAt ?? '未发布'}</dd></div>
+            <dl className="harness-fields"><div><dt>版本状态</dt><dd>{versionStatus}</dd></div>
+              {viewingDraft && entry?.published && <div><dt>当前发布版本 ID</dt><dd><code>{entry.publishedVersionId ?? '未提供'}</code></dd></div>}
+              {selection?.version === 'published' && <div><dt>版本 ID</dt><dd><code>{selection.versionId ?? entry?.publishedVersionId ?? '未提供'}</code><button type="button" onClick={() => void copyText(selection.versionId ?? entry?.publishedVersionId ?? '').then(() => setError('版本 ID 已复制。')).catch(() => setError('无法自动复制，请从资料中手动复制版本 ID。'))}>复制版本 ID</button></dd></div>}
+              <div><dt>{viewingDraft && entry?.published ? '当前版本发布时间' : '发布时间'}</dt><dd>{historical ? frozenVersion?.publishedAt ?? '未记录' : entry?.published ? entry.published.publishedAt ?? '未记录' : '未发布'}</dd></div>
               <div><dt>工具</dt><dd><code>{config?.toolName}</code></dd></div>
               <div><dt>工作流与连接</dt><dd>{config?.kind === 'threat-stage' ? <>SOC：<code>{config.bindings?.socConnectionId}</code> · 报告：<code>{config.bindings?.reportConnectionId}</code></> : workflow ? <><code>{config?.workflow}</code><pre>{JSON.stringify(config?.connections, null, 2)}</pre></> : config?.kind === 'composite' ? '调用画布中的固定子组合版本' : <><code>{config?.connectionId}</code>{config?.flow && <> → <code>{config.alertsConnectionId}</code></>}</>}</dd></div>
             </dl><h3>调用与发布说明</h3><p>MCP 入口：<code>{new URL('api/harness-platform/mcp', document.baseURI).href}</code>。入口受平台登录认证保护，仅列出并执行已发布版本。草稿供查看与测试，发布后调用方需重新发现工具。</p>
