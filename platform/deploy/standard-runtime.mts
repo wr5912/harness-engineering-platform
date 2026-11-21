@@ -1,6 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, platformMcpServerPackages } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
@@ -66,20 +64,15 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
     const loadedProblems = verifyImageInfo(info, { arch, fingerprint: expected.fingerprint, id: archiveId })
     if (loadedProblems.length) throw new Error(loadedProblems.join('；'))
   }
-  const directory = mkdtempSync(join(tmpdir(), 'hep-runtime-audit-'))
-  try {
-    const script = join(directory, 'audit.mjs')
-    writeFileSync(script, runtimeDependencyProbe(contract))
-    // 宿主临时目录保持私有，单文件挂载后由镜像内的非 root 用户读取。
-    chmodSync(script, 0o644)
-    console.error(`标准 Runtime 强制校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
-    const receipt = JSON.parse(run('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--platform', `linux/${arch}`,
-      '--entrypoint', 'node', '--mount', `type=bind,source=${script},target=/opt/dsh-standalone/audit.mjs,readonly`, info.id,
-      '/opt/dsh-standalone/audit.mjs'], { timeout: 0 }).trim().split('\n').at(-1)!)
-    if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
-    console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
-    return { image: info.id, fingerprint: expected.fingerprint, ...receipt }
-  } finally { rmSync(directory, { recursive: true, force: true }) }
+  console.error(`标准 Runtime 强制校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
+  // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
+  const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--platform', `linux/${arch}`,
+    '--workdir', '/opt/dsh-standalone', '--entrypoint', 'node', info.id, '--input-type=module', '-'],
+    { input: runtimeDependencyProbe(contract), timeout: 0 })
+  const receipt = JSON.parse(output.trim().split('\n').at(-1)!)
+  if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
+  console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
+  return { image: info.id, fingerprint: expected.fingerprint, ...receipt }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

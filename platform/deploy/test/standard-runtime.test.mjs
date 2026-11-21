@@ -76,12 +76,13 @@ test('每次缓存复用均在断网容器实测，镜像启动失败禁止返�
   assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { archive }), /81|docker|Command/i)
 })
 
-test('直接构建入口使用不可变镜像 ID，收紧 umask 后非 root 仍可读取探针', t => {
+test('直接构建入口使用不可变镜像 ID，断网探针由标准输入交给 Docker', t => {
   const f = fixture(t)
-  const previousMask = process.umask(0o077)
-  try {
-    assert.equal(assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag: 'dsh:fixture-amd64' }).status, 'passed')
-  } finally { process.umask(previousMask) }
+  assert.equal(assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag: 'dsh:fixture-amd64' }).status, 'passed')
   const run = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).find(args => args[0] === 'run')
-  assert.match(run[run.length - 2], /^sha256:[0-9a-f]{64}$/)
+  assert.match(run.at(-3), /^sha256:[0-9a-f]{64}$/)
+  assert.deepEqual(run.slice(-2), ['--input-type=module', '-'])
+  assert.equal(run[run.indexOf('--workdir') + 1], '/opt/dsh-standalone')
+  assert.ok(run.includes('--interactive'))
+  assert.ok(!run.includes('--mount'))
 })

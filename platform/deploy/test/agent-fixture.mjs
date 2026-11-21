@@ -73,9 +73,8 @@ if (args[0] === 'image' && args[1] === 'inspect') {
     Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': ${JSON.stringify(fingerprint)} } },
     RepoTags: [${JSON.stringify(tag)}] }]))
 } else if (args[0] === 'run') {
-  const mount = args[args.indexOf('--mount') + 1]
-  const probe = mount.split(',').find(field => field.startsWith('source=')).slice('source='.length)
-  if (!(fs.statSync(probe).mode & 0o004)) throw new Error('Runtime probe is unreadable by the container user')
+  const input = fs.readFileSync(0, 'utf8')
+  if (!input.includes('const contract = ')) throw new Error('Runtime probe was not provided on stdin')
   console.log(JSON.stringify({ status: 'passed' }))
 } else {
   process.exit(91)
