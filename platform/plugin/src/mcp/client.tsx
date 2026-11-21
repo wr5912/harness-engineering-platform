@@ -13,6 +13,8 @@ import { CompositionPanel, useCompositionFullscreen, useCompositionNarrow } from
 import { PasswordInput } from './components.tsx'
 import { CHANNEL, type PlatformNavigation, type PlatformPageProps } from '../protocol.ts'
 import type { CompositionConfig, CompositionEntry } from './compositions.ts'
+import { compositionQueries } from './definition.ts'
+import type { McpConfigurationView } from './store.ts'
 import type { PlatformUpdates } from '../realtime/client.ts'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
 import { compositionTestInput, isThreatComposition, ThreatConfigurationFields, ThreatRunResult, threatEditorStyle } from './threat-editor.tsx'
@@ -20,6 +22,8 @@ import { compositionTestInput, isThreatComposition, ThreatConfigurationFields, T
 type LivePageProps = { updates?: PlatformUpdates; onContext?(context: Record<string, unknown>): void }
 type NavigationProps = { target?: PlatformNavigation; onNavigate?(target: PlatformNavigation): void; active?: boolean }
 type CompositionAttempt = { execution_id: string; selection_key: string; asset: string; payload: any; state: 'running' | 'unknown' | 'responded'; run_ids?: string[]; message?: string }
+type ConfigurationState = { status: 'loading' | 'unavailable' | 'ready'; value?: McpConfigurationView['value']; error?: string }
+const runQueryTools = compositionQueries.filter(tool => tool.toolName === 'get_composition_run' || tool.toolName === 'get_composition_artifact')
 
 function transportDetail(error: unknown) {
   if (error instanceof Error && error.message) return error.message
@@ -160,7 +164,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
   </main>
 }
 
-function CompositionPage({ rpc, configuration, onCatalogChange, updates, onContext, active, target, onNavigate }: PlatformPageProps & LivePageProps & NavigationProps & { configuration: unknown; active: boolean; onCatalogChange(value: any): void }) {
+function CompositionPage({ rpc, configuration, onCatalogChange, updates, onContext, active, target, onNavigate }: PlatformPageProps & LivePageProps & NavigationProps & { configuration: ConfigurationState; active: boolean; onCatalogChange(value: any): void }) {
   const [data, setData] = useState<any>(null)
   const [selection, setSelection] = useState<{ id: string; version: 'draft' | 'published'; versionId?: string } | null>(null)
   const [editor, setEditor] = useState<{ id?: string; revision: string; value: CompositionConfig } | null>(null)
@@ -447,6 +451,21 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const versionStatus = viewingDraft
     ? entry?.published ? '正在查看草稿 · 已有发布版本' : '草稿尚未发布'
     : historical ? '历史发布版本，只读查看' : '当前版本已发布'
+  const published = entry?.published
+  const service = data?.publishedService
+  const serviceHasTool = published && service?.tools?.names?.includes(published.toolName)
+  const bindings = published && service && configuration.value?.groups
+    ? (configuration.value.groups as { id: string; members: { serverId: string; names: string[] }[] }[]).flatMap(group => {
+      const member = group.members.find(item => item.serverId === service.id && item.names.includes(published.toolName))
+      return member ? [{ id: group.id, missing: published.engine === 'lfx' ? runQueryTools.filter(tool => !member.names.includes(tool.toolName)) : [] }] : []
+    })
+    : undefined
+  const groupStatus = !published ? '发布后可加入分组'
+    : configuration.status === 'loading' ? '正在读取分组配置'
+      : configuration.error || !bindings ? '分组配置暂不可用'
+        : !serviceHasTool ? '当前发布工具暂不可用'
+          : bindings.length === 0 ? '当前发布工具未加入分组'
+            : bindings.some(binding => binding.missing.length > 0) ? '已加入分组，部分分组缺少查询工具' : '已加入分组'
   const testStatus = busy && pendingAction !== 'list' ? '正在处理…'
     : unresolved ? attempt?.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'
       : result?.mode === 'dry' ? 'dry 校验通过，未请求上游'
@@ -515,7 +534,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           <div className="harness-mcp-actions"><button className="harness-primary" disabled={busy || conflict || !mappingValid} type="submit">保存草稿</button><button disabled={busy || !mappingValid} type="button" onClick={() => { setRecoveryDraft(editor); setEditor(null); setError('草稿已暂存于当前页面。刷新或关闭前请复制或下载，继续编辑时请手工核对最新目录。') }}>暂存并返回详情</button></div>
           <p>草稿保存到仓库编排目录；已发布版本继续供 MCP 调用。</p>
         </form> : <div className="harness-composition-summary">
-          <span>{versionStatus} · {upstream ? '依赖已登记，等待实际调用验证' : threat ? '请编辑连接或选择已发布的固定子版本' : '请先接入所需的服务器'}</span>
+          <span>{versionStatus} · {published && <>{groupStatus} · </>}{upstream ? '依赖已登记，等待实际调用验证' : threat ? '请编辑连接或选择已发布的固定子版本' : '请先接入所需的服务器'}</span>
           <DetailDrawer title="编排资料" trigger="资料" active={active} identity={selectionKey}>
             <h3>{config?.title}</h3><p>{config?.description}</p>
             <dl className="harness-fields"><div><dt>版本状态</dt><dd>{versionStatus}</dd></div>
@@ -523,8 +542,13 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
               {selection?.version === 'published' && <div><dt>版本 ID</dt><dd><code>{selection.versionId ?? entry?.publishedVersionId ?? '未提供'}</code><button type="button" onClick={() => void copyText(selection.versionId ?? entry?.publishedVersionId ?? '').then(() => setError('版本 ID 已复制。')).catch(() => setError('无法自动复制，请从资料中手动复制版本 ID。'))}>复制版本 ID</button></dd></div>}
               <div><dt>{viewingDraft && entry?.published ? '当前版本发布时间' : '发布时间'}</dt><dd>{historical ? frozenVersion?.publishedAt ?? '未记录' : entry?.published ? entry.published.publishedAt ?? '未记录' : '未发布'}</dd></div>
               <div><dt>工具</dt><dd><code>{config?.toolName}</code></dd></div>
+              <div><dt>当前发布工具的分组</dt><dd>{groupStatus}{!configuration.error && bindings && bindings.length > 0 && <ul>{bindings.map(binding => <li key={binding.id}>
+                {onNavigate ? <button type="button" onClick={() => onNavigate({ page: 'mcp', tab: 'groups', group_id: binding.id })}>{binding.id}</button> : <code>{binding.id}</code>}
+                {binding.missing.length > 0 ? <> · 缺少 {binding.missing.map(tool => <code key={tool.toolName}> {tool.toolName}</code>)}</>
+                  : published?.engine === 'lfx' && ' · 已配置运行查询和报告读取'}
+              </li>)}</ul>}</dd></div>
               <div><dt>工作流与连接</dt><dd>{config?.kind === 'threat-stage' ? <>SOC：<code>{config.bindings?.socConnectionId}</code> · 报告：<code>{config.bindings?.reportConnectionId}</code></> : workflow ? <><code>{config?.workflow}</code><pre>{JSON.stringify(config?.connections, null, 2)}</pre></> : config?.kind === 'composite' ? '调用画布中的固定子组合版本' : <><code>{config?.connectionId}</code>{config?.flow && <> → <code>{config.alertsConnectionId}</code></>}</>}</dd></div>
-            </dl><h3>调用与发布说明</h3><p>MCP 入口：<code>{new URL('api/harness-platform/mcp', document.baseURI).href}</code>。入口受平台登录认证保护，仅列出并执行已发布版本。草稿供查看与测试，发布后调用方需重新发现工具。</p>
+            </dl><h3>调用与发布说明</h3><p>平台管理调试入口 <code>{new URL('api/harness-platform/mcp', document.baseURI).href}</code> 仅列出并执行已发布版本。业务调用从各自分组发现工具。分组状态来自已保存的选择，实际调用结果需单独验证。</p>
           </DetailDrawer>
         </div>}
         {!editor && <div className="harness-composition-layout" data-node-open={nodeOpen}><div className="harness-composition-graph">
