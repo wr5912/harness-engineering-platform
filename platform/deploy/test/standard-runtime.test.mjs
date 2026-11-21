@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
@@ -51,6 +52,43 @@ test('断网探针拒绝镜像安装树中的 MCP 服务端包', t => {
   const result = spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8' })
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /服务端依赖.*@modelcontextprotocol\/server/)
+})
+
+test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
+  const f = fixture(t)
+  const root = join(f.root, 'dsh')
+  const client = join(root, 'packages/mcp/mcp-client')
+  const modules = join(client, 'node_modules/@modelcontextprotocol')
+  const store = join(root, 'node_modules/.pnpm')
+  const serverEntry = join(store, '@modelcontextprotocol+server@2.2.0')
+  const clientEntry = join(store, '@modelcontextprotocol+client@2.2.0')
+  write(join(serverEntry, 'package.json'), '{}')
+  write(join(clientEntry, 'package.json'), '{}')
+  write(join(client, 'package.json'), JSON.stringify({
+    dependencies: { '@modelcontextprotocol/client': '2.2.0' },
+    devDependencies: { '@modelcontextprotocol/server': '2.2.0' },
+  }))
+  write(join(modules, 'client/package.json'), '{}')
+  symlinkSync(serverEntry, join(modules, 'server'), 'dir')
+  write(join(f.root, 'audit-bin/npm'), '#!/bin/sh\nexit 0\n', 0o755)
+  const input = runtimeDependencyProbe({ agents: [], node: {}, imports: [], python: [] })
+    .replace("'/opt/dsh/node_modules/.pnpm'", JSON.stringify(store))
+  const probe = spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8' })
+  assert.equal(probe.status, 1, probe.stderr)
+  assert.match(probe.stderr, /原生 DSH.*@modelcontextprotocol\/server/)
+
+  const script = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/omit-dsh-mcp-test-deps.mjs', import.meta.url))
+  const prune = () => spawnSync(process.execPath, [script, root], { encoding: 'utf8' })
+  write(join(root, 'package.json'), '{"optionalDependencies":{"@modelcontextprotocol/server":"2.2.0"}}')
+  assert.match(prune().stderr, /运行时依赖.*@modelcontextprotocol\/server/)
+  assert.ok(existsSync(serverEntry))
+  write(join(root, 'package.json'), '{}')
+  const result = prune()
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(!existsSync(serverEntry))
+  assert.ok(!existsSync(join(modules, 'server')))
+  assert.ok(existsSync(clientEntry))
+  assert.ok(existsSync(join(modules, 'client')))
 })
 
 test('标准依赖版本或完整性摘要未锁定即失败', t => {

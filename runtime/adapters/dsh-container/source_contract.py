@@ -64,7 +64,10 @@ CONTAINER_EVAL_INPUT = "/work/eval-input"
 IMAGE_FINGERPRINT_VERSION = "3"
 IMAGE_LABEL_KEY = "org.harness-engineering-platform.dsh.image-build-fingerprint"
 # source_contract.py 只在宿主读取来源，不进入镜像；路径/目录调整不能改变 Runtime 镜像身份。
-IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "stage-standalone.mts")
+IMAGE_BUILD_FILES = (
+    "Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh",
+    "omit-dsh-mcp-test-deps.mjs", "stage-standalone.mts",
+)
 IMAGE_ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
 

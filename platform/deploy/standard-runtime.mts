@@ -9,7 +9,7 @@ export type RuntimeDependencyContract = ReturnType<typeof assertStandardRuntimeD
 
 /** 在镜像自己的 Node/Python 中执行，禁止用宿主依赖或联网安装掩盖缺失。 */
 export function runtimeDependencyProbe(contract: RuntimeDependencyContract) {
-  return `import { readFileSync } from 'node:fs';
+  return `import { readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const contract = ${JSON.stringify(contract)};
 const dependencyRoot = '/opt/dsh-standalone/dependencies';
@@ -26,6 +26,12 @@ const check = (command, args) => {
 const installed = check('npm', ['ls', '--omit=dev', '--all', '--parseable', '--prefix', dependencyRoot]).trim().split('\\n');
 for (const name of ${JSON.stringify(platformMcpServerPackages)}) {
   if (installed.some(path => path.endsWith('/node_modules/' + name))) throw new Error('共享标准 Runtime 不允许包含 MCP 服务端依赖：' + name);
+}
+const nativeStore = readdirSync('/opt/dsh/node_modules/.pnpm');
+for (const name of [...${JSON.stringify(platformMcpServerPackages)}, '@modelcontextprotocol/server-everything', '@modelcontextprotocol/server-filesystem']) {
+  if (nativeStore.some(entry => entry.startsWith(name.replace('/', '+') + '@'))) {
+    throw new Error('共享标准 Runtime 的原生 DSH 不允许包含 MCP 服务端测试依赖：' + name);
+  }
 }
 check('python3', ['-m', 'pip', 'check']);
 check('python3', ['-c', ${JSON.stringify(`import importlib, importlib.metadata as md, json, sys
