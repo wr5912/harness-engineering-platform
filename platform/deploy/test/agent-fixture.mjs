@@ -32,7 +32,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
   write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps({"tag":${JSON.stringify(tag)},"fingerprint":${JSON.stringify(fingerprint)}}))\n`)
-  for (const name of ['mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
+  for (const name of ['mcp-client-manager.js', 'mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
   write(join(program, 'runtime/adapters/dsh-container/runtime-compat/index.mjs'), 'export {}\n')

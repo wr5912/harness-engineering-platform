@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
+import { assertStandardRuntimeDependencies, platformMcpServerPackages } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import type { Arch } from './manifest.mts'
@@ -14,16 +14,21 @@ export function runtimeDependencyProbe(contract: RuntimeDependencyContract) {
   return `import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const contract = ${JSON.stringify(contract)};
+const dependencyRoot = '/opt/dsh-standalone/dependencies';
 for (const [name, expected] of Object.entries(contract.node)) {
-  const actual = JSON.parse(readFileSync('/opt/dsh-standalone/dependencies/node_modules/' + name + '/package.json', 'utf8')).version;
+  const actual = JSON.parse(readFileSync(dependencyRoot + '/node_modules/' + name + '/package.json', 'utf8')).version;
   if (actual !== expected) throw new Error(name + ': expected ' + expected + ', got ' + actual);
 }
 for (const specifier of contract.imports) await import(specifier);
 const check = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8' });
   if (result.error || result.status !== 0) throw new Error(command + ': ' + (result.error?.message || result.stderr || result.stdout));
+  return result.stdout;
 };
-check('npm', ['ls', '--omit=dev', '--all', '--prefix', '/opt/dsh-standalone/dependencies']);
+const installed = check('npm', ['ls', '--omit=dev', '--all', '--parseable', '--prefix', dependencyRoot]).trim().split('\\n');
+for (const name of ${JSON.stringify(platformMcpServerPackages)}) {
+  if (installed.some(path => path.endsWith('/node_modules/' + name))) throw new Error('共享标准 Runtime 不允许包含 MCP 服务端依赖：' + name);
+}
 check('python3', ['-m', 'pip', 'check']);
 check('python3', ['-c', ${JSON.stringify(`import importlib, importlib.metadata as md, json, sys
 from packaging.requirements import Requirement

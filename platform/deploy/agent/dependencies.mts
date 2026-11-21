@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { standardDependencies } from '../../../runtime/adapters/dsh-container/standard-dependencies.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
 
+export const platformMcpServerPackages = ['@modelcontextprotocol/server', '@modelcontextprotocol/node']
+
 /** 导出只使用标准镜像已锁定的第三方依赖，不复制宿主 node_modules 或 venv。 */
 export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSourceSnapshot) {
   if (!snapshot.dependencies.length) return []
@@ -30,8 +32,16 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
   const catalog = standardDependencies(programRoot)
   const { load } = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml')
   const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
-  const lockedNode = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
+  const runtime = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+  const lockedNode = runtime.dependencies
   const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
+  for (const name of platformMcpServerPackages) {
+    const declared = [runtime.dependencies, runtime.optionalDependencies, runtime.devDependencies, runtime.peerDependencies]
+      .some(dependencies => Object.hasOwn(dependencies ?? {}, name))
+    const locked = Object.entries<{ name?: string }>(lock.packages ?? {})
+      .some(([path, pkg]) => `/${path}`.endsWith(`/node_modules/${name}`) || pkg.name === name)
+    if (declared || locked) throw new Error(`共享标准 Runtime 不允许包含 MCP 服务端依赖：${name}`)
+  }
   for (const [name, version] of Object.entries(lockedNode)) {
     const item = lock.packages?.['node_modules/' + name]
     if (lock.packages?.['']?.dependencies?.[name] !== version || item?.version !== version || !item.integrity) {
@@ -82,7 +92,7 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
     }
   }
   const manifest = JSON.parse(readFileSync(join(programRoot, 'platform/plugin/package.json'), 'utf8'))
-  for (const name of ['mcp-manager.js', 'business-runtime.js']) {
+  for (const name of ['mcp-client-manager.js', 'mcp-manager.js', 'business-runtime.js']) {
     const path = join(programRoot, 'platform/plugin/lib', name)
     const imported = specifiers(path, true)
     for (const specifier of imported) imports.add(specifier)

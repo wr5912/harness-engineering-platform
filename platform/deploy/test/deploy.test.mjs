@@ -384,7 +384,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(standalone, 'package-lock.json'), '{"packages":{"":{"dependencies":{}}}}')
         write(join(standalone, 'requirements.txt'), '')
         write(join(program, 'platform/plugin/package.json'), '{}')
-        for (const name of ['mcp-manager.js', 'business-runtime.js']) {
+        for (const name of ['mcp-client-manager.js', 'mcp-manager.js', 'business-runtime.js']) {
           write(join(program, 'platform/plugin/lib', name), 'export default true\n')
         }
         write(join(program, 'runtime-identity.json'), JSON.stringify(identityA))
