@@ -655,7 +655,7 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   })
   candidate = native // 正向严格消费真实 seed；不在测试内补齐正确 names。
   await t.test('修复后的真实 seed 唯一绑定六写四模板且 status 不发起业务写入', async () => {
-    assert.deepEqual(selected.tools, { mode: 'selected', names: [...writes, ...reads] })
+    assert.deepEqual(selected.tools, { mode: 'selected', names: ['discover_assets', 'get_composition_run', 'get_composition_artifact', ...writes, ...reads] })
     assert.equal(context.platformMcp.servers.get().find(server => server.id === selected.id).url, runtime.groupUrl(selected.id))
     assert.equal(context.mcpSessionManager.currentGroup(selected.id, 2), undefined, '此路径必须经过远程连接，而非本地组捷径')
     const directory = await context.mcpSessionManager.listGroupTools(selected.id, 2)

@@ -452,4 +452,8 @@ test('已发布分组的资源链接和模板在上游切换与回切后继续�
     assert.equal((await client.readResource({ uri: task })).contents[0].uri, task)
     assert.deepEqual([f.calls.at(-1).origin, f.calls.at(-1).path], [origin, '/tasks/8001?pageNum=2'])
   }
+  const reads = f.calls.length
+  const outOfRange = new UriTemplate(template.uriTemplate).expand({ taskId: '9007199254740992' })
+  await assert.rejects(client.readResource({ uri: outOfRange }), /任务号超出当前 OpenAPI 路径参数可无损传输的范围/)
+  assert.equal(f.calls.length, reads, '纯数字路径契约拒绝不安全整数，且不访问上游')
 })

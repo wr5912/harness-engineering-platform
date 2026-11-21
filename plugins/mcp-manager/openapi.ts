@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { assertConnectionReady } from './connection.ts'
 import { DiscoveryBudget, limitedText } from './limits.ts'
 import { discover } from './discovery.ts'
+import type { OpenApiResourceOptions } from './core.ts'
 import { readApiDescription, buildApiRequest, structuredSchema } from '../../platform/plugin/src/mcp/openapi-client.ts'
 import { serviceFetch, openApiError, type OpenApiStage } from '../../platform/plugin/src/mcp/openapi-http.ts'
 
@@ -195,11 +196,22 @@ async function readResourceOperation(source: any, item: any, args: any, uri: str
   return { contents: [{ uri, mimeType: response.headers.get('content-type')?.split(';')[0] || 'application/json', text }] }
 }
 
-export async function readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>, omittedQueryNames?: string[]): Promise<any> {
+function decodeResourcePathArguments(item: any, args: Record<string, unknown>): Record<string, unknown> {
+  const taskId = args.taskId
+  if (typeof taskId !== 'string' || !/^[1-9][0-9]{0,15}$/.test(taskId)
+    || !['integer', 'number'].includes(item.inputSchema.properties.taskId?.type)
+    || !item.parameters.some((parameter: any) => parameter.in === 'path' && parameter.name === 'taskId')) return args
+  const value = Number(taskId)
+  // Resource URI 的路径变量是文本。仅将可以精确表示的纯数值契约转回数字。
+  return Number.isSafeInteger(value) && String(value) === taskId ? { ...args, taskId: value } : args
+}
+
+export async function readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>, options: OpenApiResourceOptions = {}): Promise<any> {
   if (args !== undefined) {
     const resource = [...source.resources, ...source.resourceTemplates].find(item => (item.uri ?? item.uriTemplate) === uri)
     if (!resource) throw new Error('Resource URI 不属于当前 OpenAPI 范围')
-    return readResourceOperation(source, source.operations.get(resource.name), args, uri, omittedQueryNames)
+    const item = source.operations.get(resource.name)
+    return readResourceOperation(source, item, options.uriArguments ? decodeResourcePathArguments(item, args) : args, uri, options.omittedQueryNames)
   }
   const request = new URL(uri)
   if (request.hash) throw new Error('Resource URI 不属于当前 OpenAPI 范围')
@@ -209,7 +221,7 @@ export async function readOpenApiResource(source: any, uri: string, args?: Recor
     const expected = template.pathname.split('/').map(decodeURIComponent)
     const actual = request.pathname.split('/')
     if (expected.length !== actual.length) continue
-    const args: Record<string, string | number> = Object.create(null)
+    const args: Record<string, string> = Object.create(null)
     if (!expected.every((part, index) => {
       const variable = /^\{([^{}]+)\}$/.exec(part)
       if (variable) { args[variable[1]] = decodeURIComponent(actual[index]); return true }
@@ -221,14 +233,7 @@ export async function readOpenApiResource(source: any, uri: string, args?: Recor
       const value = request.searchParams.get(name)
       if (value !== null) args[name] = value
     }
-    const taskId = args.taskId
-    if (typeof taskId === 'string' && /^[1-9][0-9]{0,15}$/.test(taskId)
-      && ['integer', 'number'].includes(item.inputSchema.properties.taskId?.type)) {
-      // Resource URI 的路径变量是文本。仅将可以精确表示的纯数值契约转回数字。
-      const value = Number(taskId)
-      if (Number.isSafeInteger(value) && String(value) === taskId) args.taskId = value
-    }
-    return readResourceOperation(source, item, args, uri)
+    return readResourceOperation(source, item, decodeResourcePathArguments(item, args), uri)
   }
   throw new Error('Resource URI 不属于当前 OpenAPI 范围')
 }

@@ -54,12 +54,17 @@ export const Config = z.object({
   sharedToken: z.string().default('').volatile(),
 })
 
+export interface OpenApiResourceOptions {
+  omittedQueryNames?: string[]
+  uriArguments?: boolean
+}
+
 export interface OpenApiBackend {
   validateSpecUrl(value: string): string
   validateAuthHeader(value: string): string
   loadOpenApi(server: any): Promise<any>
   callOpenApiTool(source: any, name: string, args: any): Promise<any>
-  readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>): Promise<any>
+  readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>, options?: OpenApiResourceOptions): Promise<any>
 }
 
 const namePattern = /^[A-Za-z0-9_-]{1,32}$/
@@ -704,10 +709,12 @@ function templateValues(query: string | undefined, variableNames: string[]): Rec
   return result
 }
 
-async function readBoundOpenApiTemplate(binding: any, uri: string, args: Record<string, unknown>, assertCurrent?: () => void) {
+async function readBoundOpenApiTemplate(binding: any, uri: string, args: Record<string, unknown>, assertCurrent?: () => void,
+  uriArguments = false) {
   assertCurrent?.()
   binding.server.platformAssertCurrent?.()
-  const response = await binding.server.platformOpenApi.readOpenApiResource(binding.source, binding.current, args, binding.omittedQueryNames)
+  const response = await binding.server.platformOpenApi.readOpenApiResource(binding.source, binding.current, args,
+    { omittedQueryNames: binding.omittedQueryNames, uriArguments })
   return { ...response, contents: response.contents?.map((item: any) => ({ ...item, uri })) ?? [] }
 }
 
@@ -728,7 +735,7 @@ async function readGroupResource(target: GroupTarget, uri: string, signal?: Abor
     if (binding.parsed.requiredNames.some((name: string) => !Object.hasOwn(values, name))) throw new Error('Resource URI 模板缺少路径参数')
     const wireValues = Object.fromEntries(Object.entries(values)
       .map(([name, value]) => [name, Array.isArray(value) ? value.join(',') : value]))
-    return readBoundOpenApiTemplate(binding, uri, wireValues, assertCurrent)
+    return readBoundOpenApiTemplate(binding, uri, wireValues, assertCurrent, true)
   }
   const catalog = await resourceCatalog({ ...server, platformSignal: signal ?? server.platformSignal }, proxy.kind)
   const candidates = new Set<string>(catalog.map(item => proxy.kind === 'r' ? item.uri : item.uriTemplate))

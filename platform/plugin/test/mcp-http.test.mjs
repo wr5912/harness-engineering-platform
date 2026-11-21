@@ -32,7 +32,7 @@ async function listen(t, server, port = 0) {
 test('平台 HTTP 传输不能进入业务 Runtime 构建', async () => {
   const result = await build({ entryPoints: [fileURLToPath(new URL('../src/mcp/http.ts', import.meta.url))],
     outfile: join(directory, 'http.mjs'), write: false, bundle: true, metafile: true, platform: 'node', format: 'esm', packages: 'external' })
-  assert.throws(() => assertBusinessMcpBoundary(result), /业务 MCP 制品错误引入平台 OpenAPI\/编排依赖/)
+  assert.throws(() => assertBusinessMcpBoundary(result), /业务 MCP 制品错误引入平台服务端依赖：.*src\/mcp\/http\.ts, undici/)
 })
 
 test('HTTP/HTTPS 的完整 Fetch 禁止端口集合均能派发至底层传输', async () => {
