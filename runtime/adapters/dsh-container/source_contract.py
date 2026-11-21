@@ -90,7 +90,7 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
     for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts", "prepare-verification-home.mjs", "runtime-packages.mjs"):
         paths[name] = adapter / name
     program = adapter.parent.parent.parent
-    for name in ("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js", "model-binding-runtime.js"):
+    for name in ("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js", "model-binding-runtime.js", "mcp-client-manager.js"):
         paths[f"standalone/{name}"] = program / "platform/plugin/lib" / name
     web = program / "runtime/adapters/dsh-web/lib"
     manifest_path = web / "build.outputs.json"

@@ -7,8 +7,6 @@
     "@deepseek-ai/schemastery": "3.18.4",
     "@langchain/langgraph": "1.5.0",
     "@modelcontextprotocol/client": "2.0.0",
-    "@modelcontextprotocol/node": "2.0.0",
-    "@modelcontextprotocol/server": "2.0.0",
     "bufferutil": "4.2.0",
     "esbuild": "0.25.12",
     "jose": "6.2.12",

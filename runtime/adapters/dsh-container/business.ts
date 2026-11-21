@@ -250,10 +250,13 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   // 可选来源种子只按数据读取；无 MCP manager 时保留 DSH 原生装载。
   const entries = existsSync(seed) ? yaml.load(readFileSync(seed, 'utf8'), { schema: patchSchema }) ?? [] : []
   if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
+  const isManagerPlugin = (name: unknown) => typeof name === 'string' && (
+    name === 'file:///opt/dsh-standalone/mcp-client-manager.js'
+    || /(?:^|\/)mcp-manager\/index\.(?:mjs|js|ts)$/.test(name))
   const managers = entries.flatMap(item => [item, ...(item?.insert ?? [])])
-    .filter(item => item?.id === 'mcp-session-manager' || typeof item?.name === 'string' && /(?:^|\/)mcp-manager\/(?:index\.(?:mjs|js|ts))$/.test(item.name))
+    .filter(item => item?.id === 'mcp-session-manager' || isManagerPlugin(item?.name))
   if (managers.length > 1 || managers.length === 1 && (typeof managers[0]?.id !== 'string' || !managers[0].id
-    || typeof managers[0]?.name !== 'string' || !/(?:^|\/)mcp-manager\/(?:index\.(?:mjs|js|ts))$/.test(managers[0].name)
+    || !isManagerPlugin(managers[0].name)
     || !managers[0].config || typeof managers[0].config !== 'object' || Array.isArray(managers[0].config))) {
     throw new Error('业务来源 MCP manager 声明冲突或配置无效')
   }

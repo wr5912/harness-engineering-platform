@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { projectProfile } from './profile-compat.ts'
-import { ensureTarget } from './prepare-verification-home.mjs'
+import { ensureTarget, migrateVerificationMcpClient } from './prepare-verification-home.mjs'
 import { clockForAgent } from './schedule-compat/root-scope.ts'
 
 test('legacy Schedule profile projects without changing its fixed source and permits only exact HOME migration', () => {
@@ -33,6 +33,21 @@ test('legacy Schedule profile projects without changing its fixed source and per
     writeFileSync(settings, '# user settings\n')
     ensureTarget(settings, source, false, true)
     assert.equal(readFileSync(settings, 'utf8'), '# user settings\n')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('existing verification profiles replace the retired MCP module and keep user settings', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-mcp-profile-'))
+  try {
+    const path = join(dir, 'cordis.patch.yml')
+    const oldUrl = 'file:///opt/dsh-managed/mcp-manager/index.mjs'
+    const newUrl = 'file:///opt/dsh-standalone/mcp-client-manager.js'
+    const row = `    name: '${oldUrl}' # 保留行内备注`
+    const settings = `# 中文备注 ${oldUrl}\r\n- insert:\r\n  - id: mcp-session-manager\r\n${row}\r\n    config: { sharedToken: saved-value }\r\n`
+    writeFileSync(path, settings)
+    migrateVerificationMcpClient(path)
+    migrateVerificationMcpClient(path)
+    assert.equal(readFileSync(path, 'utf8'), settings.replace(row, row.replace(oldUrl, newUrl)))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

@@ -21,7 +21,7 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')
   const output = join(directory, 'manager.mjs')
-  await build({ stdin: { contents: "export * from 'harness-mcp-manager-core'", resolveDir: pluginRoot, loader: 'ts' },
+  await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: pluginRoot, loader: 'ts' },
     outfile: output, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(output).href)
   const routes = [], warnings = [], scopes = [], ctx = new Context(), preset = {}

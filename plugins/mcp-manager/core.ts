@@ -1,8 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
-import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeRequire as resolveRuntimeRequire } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from './limits.ts'
@@ -19,7 +17,7 @@ const McpClient = await import(runtimeRequire.resolve('@deepseek-ai/dsh-mcp-clie
 const { validateJsonSchemaValue } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-tools'))
 
 export const name = 'mcp-session-manager'
-export const inject = ['agents', 'webServer', 'connection', 'tools']
+export const inject = ['agents', 'tools']
 
 const key = z.string().required().pattern(/^[A-Za-z0-9_-]{1,32}$/)
 const toolPolicy = z.object({
@@ -186,6 +184,7 @@ function publicToolName(name: string, rawName: string): string {
 }
 
 async function serverTools(server: any): Promise<any[]> {
+  if (server.platformLocalGroup) return server.platformLocalGroup.tools(server.platformSignal)
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return server.platformToolResources ? source.businessTools : source.tools
@@ -254,6 +253,7 @@ async function withClient<T>(server: any, run: (client: any) => Promise<T>): Pro
 async function callManagedTool(server: any, name: string, args: any, meta?: Record<string, unknown>): Promise<any> {
   if (server.enabled === false) throw new Error('MCP 服务器已停用')
   if (server.tools?.mode === 'selected' && !server.tools.names.includes(name)) throw new Error('工具不属于当前 MCP 范围')
+  if (server.platformLocalGroup) return server.platformLocalGroup.call(name, args, meta, server.platformSignal)
   if (server.specUrl) return server.platformOpenApi.callOpenApiTool(await server.platformOpenApi.loadOpenApi(server), name, args)
   return withClient(server, async client => {
     const tool = (await listCatalog(client, 'tools', server.platformSignal)).find((item: any) => item.name === name)
@@ -280,6 +280,7 @@ async function callManagedTool(server: any, name: string, args: any, meta?: Reco
 
 async function readManagedResource(server: any, uri: string, args?: Record<string, unknown>): Promise<any> {
   if (server.enabled === false) throw new Error('MCP 服务器已停用')
+  if (server.platformLocalGroup) return server.platformLocalGroup.read(uri, server.platformSignal)
   if (server.specUrl) return server.platformOpenApi.readOpenApiResource(await server.platformOpenApi.loadOpenApi(server), uri, args)
   return withClient(server, client => {
     const dispatch = (signal?: AbortSignal) => client.readResource({ uri }, { signal: signal ?? server.platformSignal })
@@ -502,6 +503,7 @@ function sourceTemplate(value: string): { template: any; variableNames: string[]
 }
 
 async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
+  if (server.platformLocalGroup) return server.platformLocalGroup.resources(kind, server.platformSignal)
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return kind === 'r' ? source.resources : source.resourceTemplates
@@ -759,7 +761,13 @@ function assertGroupTarget(target: GroupTarget, currentTarget: (() => Target | u
     || groupTargetDigest(current, version) !== digest)) throw new Error('MCP 分组目标已变化')
 }
 
-async function serveMcp(req: any, res: any, target: Target, currentTarget?: () => Target | undefined,
+export interface McpPublisher {
+  McpServer: typeof import('@modelcontextprotocol/server').McpServer
+  createMcpHandler: typeof import('@modelcontextprotocol/server').createMcpHandler
+  toNodeHandler: typeof import('@modelcontextprotocol/node').toNodeHandler
+}
+
+async function serveMcp({ McpServer, createMcpHandler, toNodeHandler }: McpPublisher, req: any, res: any, target: Target, currentTarget?: () => Target | undefined,
   version: GroupVersion = 1, withGroupRequest?: (req: any, rpcMethod: string, run: () => Promise<any>, rpcRequest: any) => Promise<any>): Promise<void> {
   const digest = target.kind === 'group' ? groupTargetDigest(target, version) : undefined
   let wireRequest: any
@@ -875,7 +883,7 @@ async function manage(server: any, request: any): Promise<any> {
   throw new Error('不支持的 OpenAPI 管理操作')
 }
 
-export function apply(ctx: any, config: any): void {
+export function apply(ctx: any, config: any, publisher?: McpPublisher): void {
   const errorResponse = config.errorResponse ?? ((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
   const publicPath = (path: string) => ctx.webServer.publicPath?.(path) ?? path
   const withToolContext = (execution: any, task: () => Promise<any>) => config.withToolContext ? config.withToolContext(execution, task) : task()
@@ -897,8 +905,28 @@ export function apply(ctx: any, config: any): void {
     const current = snapshot(config), group = current.groups.find(item => item.id === id)
     return group ? { kind: 'group', group, servers: current.servers } : undefined
   }
+  const selectedServers = (servers: any[]) => (config.mountServers ? config.mountServers(servers) : servers).map((server: any) => {
+    if (!server.localGroup) return server
+    const run = async (operation: (target: GroupTarget, assertTarget: () => void) => Promise<any>, meta?: Record<string, unknown>) => {
+      const target = currentGroup(server.id)
+      if (!target) throw new Error('MCP 分组已移除')
+      const assertTarget = () => assertGroupTarget(target, () => currentGroup(server.id), 2, { params: { _meta: meta } })
+      assertTarget()
+      const result = await operation(target, assertTarget)
+      assertTarget()
+      return result
+    }
+    return { ...server, platformLocalGroup: {
+      tools: (signal?: AbortSignal) => run(target => toolsFor(target, 2, signal)),
+      call: (name: string, args: any, meta?: Record<string, unknown>, signal?: AbortSignal) =>
+        run((target, assertTarget) => callSelectedTool(target, 2, name, args, meta, signal, assertTarget), meta),
+      resources: (kind: 'r' | 't', signal?: AbortSignal) => run(target => resourcesFor(target, kind, signal)),
+      read: (uri: string, signal?: AbortSignal) => run((target, assertTarget) => readGroupResource(target, uri, signal, assertTarget)),
+    } }
+  })
   const groupConnection = (id: string) => {
     if (currentGroup(id)) {
+      if (!publisher) throw new Error('本地 MCP 分组没有发布地址，请配置平台发布的 MCP URL')
       const server = { id, enabled: true,
         url: config.groupUrl ? config.groupUrl(id) : new URL(publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href,
         headers: [{ name: 'Authorization', value: `Bearer ${config.sharedToken.get()}` }], tools: { mode: 'all', names: [] } }
@@ -959,53 +987,55 @@ export function apply(ctx: any, config: any): void {
     return withToolContext(exec, dispatch)
   } })
 
-  const serveTransport = async (req: any, res: any, version: GroupVersion, run: () => Promise<any>) => {
-    const business = version === 2 && (req.headers['x-harness-business-context'] !== undefined
-      || req.headers['x-harness-business-signature'] !== undefined)
-    if (business) {
-      // 业务上下文存在时必须核验业务接入，不能降级成管理身份。
+  if (publisher) {
+    const serveTransport = async (req: any, res: any, version: GroupVersion, run: () => Promise<any>) => {
+      const business = version === 2 && (req.headers['x-harness-business-context'] !== undefined
+        || req.headers['x-harness-business-signature'] !== undefined)
+      if (business) {
+        // 业务上下文存在时必须核验业务接入，不能降级成管理身份。
+        try {
+          if (!config.acceptGroupTransport || !await config.acceptGroupTransport(req)) return send(res, 401, { error: 'business_registration_invalid', stage: 'registration' })
+        } catch (error) {
+          const stage = ['token', 'registration', 'binding', 'signature', 'context'].includes((error as any)?.stage) ? (error as any).stage : 'registration'
+          return send(res, 401, { error: `business_${stage}_invalid`, stage })
+        }
+      } else if (!bearerAccepted(req, config.sharedToken.get())) return send(res, 401, { error: 'Bearer token required' })
       try {
-        if (!config.acceptGroupTransport || !await config.acceptGroupTransport(req)) return send(res, 401, { error: 'business_registration_invalid', stage: 'registration' })
-      } catch (error) {
-        const stage = ['token', 'registration', 'binding', 'signature', 'context'].includes((error as any)?.stage) ? (error as any).stage : 'registration'
-        return send(res, 401, { error: `business_${stage}_invalid`, stage })
-      }
-    } else if (!bearerAccepted(req, config.sharedToken.get())) return send(res, 401, { error: 'Bearer token required' })
-    try {
-      if (config.withGroupTransport) await config.withGroupTransport(req, run)
-      else await run()
-    } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
+        if (config.withGroupTransport) await config.withGroupTransport(req, run)
+        else await run()
+      } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
+    }
+
+    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {
+      const route = /^\/mcp\/groups\/([A-Za-z0-9_-]{1,32})(?:\/(v2))?$/.exec(new URL(req.url, 'http://localhost').pathname)
+      if (!route) return send(res, 404, { error: 'group endpoint not found' })
+      const id = route[1], version: GroupVersion = route[2] === 'v2' ? 2 : 1
+      return serveTransport(req, res, version, async () => {
+        const current = snapshot(config)
+        const group = current.groups.find(item => item.id === id)
+        if (!group) return send(res, 404, { error: 'group not found' })
+        await serveMcp(publisher, req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id), version,
+          config.withGroupRequest)
+      })
+    } }), 'mcp-manager.groups')
+
+    // 与已有单 Agent 出口共用协议实现；真实上游连接只在平台宿主执行。
+    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/servers', handler: async (req: any, res: any) => {
+      const route = /^\/mcp\/servers\/([A-Za-z0-9_-]{1,32})\/v2$/.exec(new URL(req.url, 'http://localhost').pathname)
+      if (!route) return send(res, 404, { error: 'server endpoint not found' })
+      return serveTransport(req, res, 2, async () => {
+        const selected = () => snapshot(config).servers.find(server => server.id === route[1] && server.enabled !== false && !server.platformComposition)
+        const server = selected()
+        if (!server) return send(res, 404, { error: 'server not found' })
+        await serveMcp(publisher, req, res, { kind: 'agent', server }, () => {
+          const current = selected()
+          return current ? { kind: 'agent', server: current } : undefined
+        }, 2, config.withGroupRequest)
+      })
+    } }), 'mcp-manager.servers')
   }
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {
-    const route = /^\/mcp\/groups\/([A-Za-z0-9_-]{1,32})(?:\/(v2))?$/.exec(new URL(req.url, 'http://localhost').pathname)
-    if (!route) return send(res, 404, { error: 'group endpoint not found' })
-    const id = route[1], version: GroupVersion = route[2] === 'v2' ? 2 : 1
-    return serveTransport(req, res, version, async () => {
-      const current = snapshot(config)
-      const group = current.groups.find(item => item.id === id)
-      if (!group) return send(res, 404, { error: 'group not found' })
-      await serveMcp(req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id), version,
-        config.withGroupRequest)
-    })
-  } }), 'mcp-manager.groups')
-
-  // 与已有单 Agent 出口共用协议实现；真实上游连接只在平台宿主执行。
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/servers', handler: async (req: any, res: any) => {
-    const route = /^\/mcp\/servers\/([A-Za-z0-9_-]{1,32})\/v2$/.exec(new URL(req.url, 'http://localhost').pathname)
-    if (!route) return send(res, 404, { error: 'server endpoint not found' })
-    return serveTransport(req, res, 2, async () => {
-      const selected = () => snapshot(config).servers.find(server => server.id === route[1] && server.enabled !== false && !server.platformComposition)
-      const server = selected()
-      if (!server) return send(res, 404, { error: 'server not found' })
-      await serveMcp(req, res, { kind: 'agent', server }, () => {
-        const current = selected()
-        return current ? { kind: 'agent', server: current } : undefined
-      }, 2, config.withGroupRequest)
-    })
-  } }), 'mcp-manager.servers')
-
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
+  if (publisher) ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
     const rejected = ctx.connection.requestRejection(req)
     if (rejected) return send(res, rejected, { error: 'unauthorized' })
     if (config.withManagement) {
@@ -1083,7 +1113,8 @@ export function apply(ctx: any, config: any): void {
       if (failed) throw failed.reason
       return
     }
-    const enabled = selected.filter(server => server.enabled && !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server)))
+    const enabled = selected.filter(server => server.enabled && (server.platformLocalGroup
+      || !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server))))
     // 并发发现有界执行；单个上游失败时，其余工具仍可装载。
     const discoveries = await Promise.allSettled(enabled.map(server => {
       const timeoutMs = Number.isSafeInteger(server.platformTimeoutMs) && server.platformTimeoutMs > 0
@@ -1107,8 +1138,7 @@ export function apply(ctx: any, config: any): void {
         {
           const currentServer = () => {
             const current = snapshot(config)
-            const latest = (config.mountServers ? config.mountServers(current.servers) : current.servers)
-              .find((item: any) => item.id === server.id && item.enabled !== false)
+            const latest = selectedServers(current.servers).find((item: any) => item.id === server.id && item.enabled !== false)
             if (!latest) throw new Error('MCP 服务器已停用或移除')
             return latest
           }
@@ -1177,9 +1207,9 @@ export function apply(ctx: any, config: any): void {
     let current: ReturnType<typeof snapshot>
     try {
       current = snapshot(config)
-      if (config.mountServers) current.servers = config.mountServers(current.servers)
+      current.servers = selectedServers(current.servers)
     } catch (error) { warn('MCP 配置不可用，本次 Session 不装载 MCP 工具', error); return }
-    const version = JSON.stringify([current.servers, current.sharedToken])
+    const version = JSON.stringify([current.servers, current.groups, current.sharedToken])
     let entry = mounted.get(preset)
     const reused = entry?.version === version
     if (!reused) {

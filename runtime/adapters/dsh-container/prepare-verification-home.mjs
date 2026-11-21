@@ -130,6 +130,18 @@ export function ensureTarget(path, source, allowEmpty = false, mutable = false, 
   }
 }
 
+export function migrateVerificationMcpClient(path) {
+  const previous = readBoundedExisting(path, lstatSync(path))
+  const migrated = Buffer.from(previous.toString('latin1').replace(
+    /^( *name:[ \t]*)(['"]?)file:\/\/\/opt\/dsh-managed\/mcp-manager\/index\.mjs\2([ \t]*(?:[ \t]#[^\r\n]*)?\r?)$/gm,
+    '$1$2file:///opt/dsh-standalone/mcp-client-manager.js$2$3',
+  ), 'latin1')
+  if (previous.equals(migrated)) return
+  const temporary = `${path}.mcp-client-${process.pid}`
+  writeFileSync(temporary, migrated, { flag: 'wx', mode: 0o600 })
+  renameSync(temporary, path)
+}
+
 export async function prepareControlledHome() {
   const mode = process.env.DSH_HARNESS_MODE
   if (mode !== 'verification') {
@@ -160,7 +172,9 @@ export async function prepareControlledHome() {
   const patch = join(controls, 'locked-user.patch.yml')
   ensureTarget(join(home, 'cordis.patch.yml'), patch)
   const seed = '/opt/dsh-profile-seed/web-profile.seed.patch.yml'
-  ensureTarget(join(home, 'profiles', 'web', 'cordis.patch.yml'), existsSync(seed) ? seed : patch, false, true)
+  const profilePatch = join(home, 'profiles', 'web', 'cordis.patch.yml')
+  ensureTarget(profilePatch, existsSync(seed) ? seed : patch, false, true)
+  migrateVerificationMcpClient(profilePatch)
   ensureTarget(join(home, 'AGENTS.md'), join(controls, 'locked-global.AGENTS.md'), true)
   ensureTarget(join(home, '.env'), join(controls, 'locked-bootstrap.env'))
 

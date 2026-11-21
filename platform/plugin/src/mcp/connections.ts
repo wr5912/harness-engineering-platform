@@ -36,13 +36,13 @@ export function bindPlatformGroupConnection(server: any, groupUrl: (id: string) 
 
 /** 两种运行方式使用相同的直接连接和本地分组装配规则。 */
 export function mountMcpServers(servers: any[], groups: any[], ids: string[] | undefined,
-  overrides: Record<string, any> | undefined, groupConnection: (id: string) => { url: string; headers?: any[] }): any[] {
+  overrides: Record<string, any> | undefined, groupConnection?: (id: string) => { url: string; headers?: any[] }): any[] {
   if (!ids) return servers
   return ids.flatMap(id => {
     const direct = servers.find(server => server.id === id)
     if (direct) return [{ ...direct, ...overrides?.[id] }]
     if (!groups.some(group => group.id === id)) return []
-    return [{ id, enabled: true, ...groupConnection(id), tools: { mode: 'all', names: [] },
+    return [{ id, enabled: true, ...(groupConnection ? groupConnection(id) : { localGroup: true }), tools: { mode: 'all', names: [] },
       platformConnection: 'group', platformGroup: true, ...overrides?.[id] }]
   })
 }

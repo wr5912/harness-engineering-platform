@@ -50,7 +50,7 @@ export { Manager };`
       }
       if (path.endsWith('core')) {
         // 从同一个原生 HTTP 处理函数提取业务 dispatch，供 AI 工具复用。
-        const adminStart = contents.indexOf("  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager'")
+        const adminStart = contents.indexOf("  if (publisher) ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager'")
         const dispatchStart = contents.indexOf('      const server = current.servers.find', adminStart)
         const dispatchEnd = contents.indexOf('    } catch (error)', dispatchStart)
         if (adminStart < 0 || dispatchStart < 0 || dispatchEnd < 0) throw new Error('MCP 管理 dispatch 合同已变化')
@@ -80,14 +80,14 @@ export { Manager };`
 /** 核对实际构建依赖，防止平台接入和执行代码再次进入业务 Runtime。 */
 export function assertBusinessMcpBoundary(result) {
   const source = /(?:^|\/)(?:plugins\/mcp-manager\/(?:index|openapi)\.ts|src\/mcp\/(?:platform-manager|openapi(?:-client|-http)?|http|index|native|executor)\.ts)$/
-  const dependency = /^(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici)(?:\/|$)/
+  const dependency = /^(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici|@modelcontextprotocol\/(?:server|node))(?:\/|$)/
   const invalid = Object.keys(result.metafile.inputs).filter(path => source.test(path)
-    || /(?:^|\/)node_modules\/(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici)\//.test(path)
+    || /(?:^|\/)node_modules\/(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici|@modelcontextprotocol\/(?:server|node))\//.test(path)
     || /manager-source:harness-mcp-manager-(?:server|openapi)$/.test(path))
   for (const output of Object.values(result.metafile.outputs)) {
     invalid.push(...output.imports.filter(item => dependency.test(item.path)).map(item => item.path))
   }
-  if (invalid.length) throw new Error(`业务 MCP 制品错误引入平台 OpenAPI/编排依赖：${[...new Set(invalid)].join(', ')}`)
+  if (invalid.length) throw new Error(`业务 MCP 制品错误引入平台服务端依赖：${[...new Set(invalid)].join(', ')}`)
   return result
 }
 
@@ -174,6 +174,7 @@ await build({ entryPoints: ['src/sdk/worker.ts'], outfile: 'lib/sdk-worker.js', 
 assertBusinessMcpBoundary(await build({ entryPoints: {
   'standalone-bootstrap': 'src/standalone/bootstrap.ts', 'standalone-plugin': 'src/standalone/plugin.ts',
   'standalone-connection': 'src/standalone/connection.ts',
+  'mcp-client-manager': 'src/mcp/client-manager.ts',
   'standalone-bridge': 'src/standalone/bridge.ts', 'standalone-knowledge': 'src/standalone-knowledge/index.ts',
 }, outdir: 'lib', bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm', packages: 'bundle',
   external: ['@deepseek-ai/*'], legalComments: 'none', define: implementationDefine, plugins: [managerSources],
