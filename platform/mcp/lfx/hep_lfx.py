@@ -14,6 +14,7 @@ from lfx.schema import Data
 current_run = contextvars.ContextVar("hep_run")
 current_path = contextvars.ContextVar("hep_path", default="root")
 modules = {}
+CALLBACK_TIMEOUT = 65
 
 
 def payload(value):
@@ -32,8 +33,10 @@ def business(name="inspection"):
 
 async def callback(action, **values):
     run = current_run.get()
+    # TypeScript 节点可能在一次回调中多次轮询。平台 Run 到期或取消时会关闭回调连接。
+    options = {"timeout": httpx.Timeout(CALLBACK_TIMEOUT, read=None)} if action == "component" else {}
     response = await run["client"].post(run["callback"], json={"action": action, **values},
-                                        headers={"authorization": "Bearer " + run["token"]})
+                                        headers={"authorization": "Bearer " + run["token"]}, **options)
     response.raise_for_status()
     result = response.json()
     if result.get("error"):

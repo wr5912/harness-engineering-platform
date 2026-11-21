@@ -8,7 +8,7 @@ import uvicorn
 from fastapi import HTTPException, Request
 from lfx.cli.serve_app import FlowRegistry, create_multi_serve_app
 
-from hep_lfx import current_run
+from hep_lfx import CALLBACK_TIMEOUT, current_run
 
 app = create_multi_serve_app(registry=FlowRegistry(no_env_fallback=True))
 runs = {}
@@ -47,7 +47,7 @@ class RunContext:
             from starlette.responses import JSONResponse
             return await JSONResponse({"error": "运行上下文不存在"}, status_code=403)(scope, receive, send)
         # ASGI 生命周期覆盖整个 SSE 响应；断开后官方执行器负责取消 Graph。
-        async with httpx.AsyncClient(timeout=65, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=CALLBACK_TIMEOUT, trust_env=False) as client:
             token = current_run.set({**runs[run_id], "client": client})
             try:
                 await self.app(scope, receive, send)
