@@ -26,7 +26,7 @@ test('链接发布目录中的扩展编译使用一致的真实程序和数据�
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
     write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
-for(const file of ['lib/index.js','lib/client.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const path=new URL(file,import.meta.url);mkdirSync(dirname(path.pathname),{recursive:true});writeFileSync(path,'built');
 }`)
     write(join(data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'example' }] }))
@@ -394,7 +394,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
 import {execFileSync} from 'node:child_process';
 import {dirname} from 'node:path';
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
-for(const file of ['lib/index.js','lib/client.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
 }
 const advance=${JSON.stringify(join(program, '.local/advance-source'))};
@@ -562,6 +562,39 @@ test('重叠路径只替换原文一次，合法目标和同值映射不被旧HO
     writeFileSync(file, JSON.stringify(value))
     assert.deepEqual(scanKnownOldPaths(root, ['/home/old'], mappings.map(item => item.to)), [{ file, pattern: '/home/old' }])
     assert.throws(() => rewriteKnownPaths(root, [{ from: '/same', to: '/a' }, { from: '/same', to: '/b' }]), /不同目标/)
+  } finally { close() }
+})
+
+test('安装迁移按配置值处理，保留 YAML 注释、锚点和原生标签', () => {
+  const { root, close } = workspace()
+  try {
+    const directory = join(root, '.local', 'instances', 'agent-1')
+    mkdirSync(directory, { recursive: true })
+    const compose = join(directory, 'compose.yaml')
+    const instance = join(directory, 'instance.json')
+    writeFileSync(compose, [
+      '# 保留历史路径说明 /home/old',
+      'x-source: &source /home/old/space here # 保留挂载说明',
+      'x-ref: *source',
+      'x-script: !!js process.env.HEP_ROOT',
+      'x-command: |',
+      '  cd /home/old/space here',
+      'x-unrelated: /srv/home/old/copy',
+      '',
+    ].join('\n'))
+    writeFileSync(instance, '{"mount":"\/home\/old\/private","/home/old":"label"}'.replaceAll('/', '\\/'))
+    const report = rewriteKnownPaths(root, [{ from: '/home/old', to: '/srv/new "data"' }])
+    assert.deepEqual(report.oldReferences, [])
+    assert.equal(readFileSync(compose, 'utf8'), [
+      '# 保留历史路径说明 /home/old',
+      'x-source: &source "/srv/new \\"data\\"/space here" # 保留挂载说明',
+      'x-ref: *source',
+      'x-script: !!js process.env.HEP_ROOT',
+      'x-command: "cd /srv/new \\"data\\"/space here\\n"',
+      'x-unrelated: /srv/home/old/copy',
+      '',
+    ].join('\n'))
+    assert.deepEqual(JSON.parse(readFileSync(instance, 'utf8')), { mount: '/srv/new "data"/private', '/home/old': 'label' })
   } finally { close() }
 })
 

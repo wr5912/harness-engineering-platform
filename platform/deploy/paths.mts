@@ -1,9 +1,13 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { isAbsolute, join } from 'node:path'
 import { managerHome } from '../manager-home.mts'
+import { workspaceLocalPath } from '../paths.mts'
 import { prepareBusinessRuntimeFile } from '../plugin/src/business-control/secret-file.ts'
 import { initializeBusinessGateway } from '../plugin/src/business-control/configuration.ts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
+
+const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('yaml') as typeof import('../plugin/node_modules/yaml')
 
 export interface PathMapping {
   from: string
@@ -16,7 +20,7 @@ export interface RewriteReport {
 }
 
 function instanceFiles(dataRoot: string): string[] {
-  const root = join(dataRoot, '.local', 'instances')
+  const root = workspaceLocalPath(dataRoot, 'instances')
   if (!existsSync(root)) return []
   const files: string[] = []
   for (const name of readdirSync(root).sort()) {
@@ -43,15 +47,68 @@ export function knownPathFiles(dataRoot: string): string[] {
   return files.concat(instanceFiles(dataRoot))
 }
 
+function stripTrailingSlashes(path: string): string {
+  let end = path.length
+  while (end > 1 && path[end - 1] === '/') end--
+  return path.slice(0, end)
+}
+
 function normalizeMapping(mapping: PathMapping): PathMapping {
-  const from = mapping.from.replace(/\/+$/, '')
-  const to = mapping.to.replace(/\/+$/, '')
-  if (!from || !to) throw new Error('路径映射不能为空')
+  const from = stripTrailingSlashes(mapping.from)
+  const to = stripTrailingSlashes(mapping.to)
+  if (![from, to].every(path => isAbsolute(path) && path !== '/')) throw new Error('路径映射须使用绝对目录且不能映射根目录')
   return { from, to }
 }
 
-function longestPattern(values: string[]): RegExp {
-  return new RegExp('(?:' + values.sort((a, b) => b.length - a.length).map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![A-Za-z0-9_.-])', 'g')
+function isPathStart(value: string, index: number): boolean {
+  return index === 0 || " \t\r\n=:'\"([{".includes(value[index - 1])
+    || value.slice(index - 7, index) === 'file://'
+    || value.slice(index - 2, index) === ':-'
+}
+
+function isPathEnd(value: string, index: number): boolean {
+  const next = value[index]
+  return next === undefined || !'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-'.includes(next)
+}
+
+function visitPaths(value: string, roots: string[], replace: (root: string) => string): string {
+  let result = '', cursor = 0, start = value.indexOf('/')
+  while (start >= 0) {
+    const root = isPathStart(value, start) && roots.find(root => value.startsWith(root, start) && isPathEnd(value, start + root.length))
+    if (root) {
+      result += value.slice(cursor, start) + replace(root)
+      cursor = start + root.length
+    }
+    start = value.indexOf('/', Math.max(cursor, start + 1))
+  }
+  return result + value.slice(cursor)
+}
+
+/** 只遍历配置值。保留注释、锚点、原生标签与其他配置字节。 */
+function visitConfigPaths(file: string, source: string, roots: string[], replace: (root: string) => string): string {
+  if (file.endsWith('.json')) {
+    try { JSON.parse(source) } catch { throw new Error('路径映射输入 JSON 无效：' + file) }
+  }
+  const documents = yaml.parseAllDocuments(source, { prettyErrors: false })
+  const edits: { start: number; end: number; value: string }[] = []
+  for (const document of documents) {
+    if (document.errors.length) throw new Error('路径映射输入 YAML 无效：' + file)
+    yaml.visit(document, { Scalar(key, node) {
+      if (key === 'key' || typeof node.value !== 'string' || !node.range) return
+      const value = visitPaths(node.value, roots, replace)
+      if (value === node.value) return
+      const [start, end] = node.range
+      const terminator = source[end - 1] === '\n' ? (source[end - 2] === '\r' ? '\r\n' : '\n') : ''
+      edits.push({ start, end, value: JSON.stringify(value) + terminator })
+    } })
+  }
+  if (!edits.length) return source
+  let updated = '', offset = 0
+  for (const edit of edits) {
+    updated += source.slice(offset, edit.start) + edit.value
+    offset = edit.end
+  }
+  return updated + source.slice(offset)
 }
 
 export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[]): RewriteReport {
@@ -62,16 +119,17 @@ export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[]): Re
     replacements.set(mapping.from, mapping.to)
   }
   const report: RewriteReport = { changed: [], oldReferences: [] }
+  if (!replacements.size) return report
+  const entries = new Map<string, string>()
+  const roots = [...replacements.keys()]
   for (const file of knownPathFiles(dataRoot)) {
     const original = readFileSync(file, 'utf8')
-    const updated = replacements.size ? original.replace(longestPattern([...replacements.keys()]), from => replacements.get(from)!) : original
-    if (updated !== original) {
-      if (file.endsWith('.json')) {
-        try { JSON.parse(updated) } catch { throw new Error(`路径映射后 JSON 无效：${file}`) }
-      }
-      writeFileSync(file, updated, { encoding: 'utf8', mode: 0o600 })
-      report.changed.push(file)
-    }
+    const updated = visitConfigPaths(file, original, roots, root => replacements.get(root)!)
+    if (updated !== original) entries.set(file, updated)
+  }
+  for (const [file, updated] of entries) {
+    writeFileSync(file, updated, { encoding: 'utf8', mode: 0o600 })
+    report.changed.push(file)
   }
   report.oldReferences = scanKnownOldPaths(dataRoot, normalized.filter(mapping => mapping.from !== mapping.to).map(mapping => mapping.from), normalized.map(mapping => mapping.to))
   return report
@@ -80,12 +138,15 @@ export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[]): Re
 export function scanKnownOldPaths(dataRoot: string, patterns: string[], allowedTargets: string[] = []): Array<{ file: string; pattern: string }> {
   const found: Array<{ file: string; pattern: string }> = []
   const allowed = new Set(allowedTargets.filter(Boolean)), old = new Set(patterns.filter(Boolean))
-  const values = [...new Set([...allowed, ...old])]
+  const values = [...new Set([...allowed, ...old])].sort((a, b) => b.length - a.length)
   if (!values.length) return found
   for (const file of knownPathFiles(dataRoot)) {
     const text = readFileSync(file, 'utf8')
     const matches = new Set<string>()
-    for (const match of text.matchAll(longestPattern(values))) if (!allowed.has(match[0]) && old.has(match[0])) matches.add(match[0])
+    visitConfigPaths(file, text, values, root => {
+      if (!allowed.has(root) && old.has(root)) matches.add(root)
+      return root
+    })
     for (const pattern of matches) found.push({ file, pattern })
   }
   return found
