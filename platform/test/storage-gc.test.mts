@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -100,10 +100,21 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   const locked = makeImage('protected')
   const oldImage = makeImage('expired')
   const registeredImage = makeImage('registered')
+  const databaseImage = makeImage('database-run')
   put(join(roots.controlRoot, '.hep-lab/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
   put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), `container: fixture-linked-${suffix}\n`)
   put(workspaceLocalPath(roots.dataRoot, 'instances', 'fixture-registered', 'instance.json'), JSON.stringify({ name: 'fixture-registered', image_id: registeredImage.id }))
   assert.equal((await initializeCorePostgres(roots.programRoot, roots.dataRoot, postgres!)).status.state, 'ready')
+  const seed = createStore(readDatabaseUrl(pg.appUrlFile))
+  try {
+    await sql`insert into hep.workspaces (id, root, host) values (${roots.workspace}, ${roots.dataRoot}, ${hostname()})`.execute(seed)
+    await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
+      values (${roots.workspace}, 'evaluation', ${'a'.repeat(64)}, 1, now())`.execute(seed)
+    await sql`insert into hep.runs (id, agent_id, dataset_ref, status, workspace_id, run_key, manifest)
+      values ('gc-run-row', 'fixture-agent', '{}'::jsonb, 'complete', ${roots.workspace}, 'run-only-in-db',
+        ${JSON.stringify({ image_id: databaseImage.id })}::jsonb)`.execute(seed)
+  } finally { await seed.destroy() }
+  setEnvironment({ root: roots.programRoot, entries: ['HEP_EVALUATION_PG_ENABLED=true'] })
 
   const defaultPreview = JSON.parse(execFileSync(process.execPath, [hep, 'gc', '--root', roots.programRoot, '--data-root', roots.dataRoot], { encoding: 'utf8' }))
   assert.equal(defaultPreview.mode, 'dry-run')
@@ -122,6 +133,7 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   for (const id of [linked, registered, sibling]) assert.equal(docker('container', 'inspect', '--format', '{{.Id}}', id), id)
   assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', locked.tag), locked.id)
   assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', registeredImage.tag), registeredImage.id)
+  assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', databaseImage.tag), databaseImage.id)
   assert.notEqual(spawnSync('docker', ['image', 'inspect', oldImage.tag], { stdio: 'ignore' }).status, 0)
 
   const db = createStore(readDatabaseUrl(pg.appUrlFile))

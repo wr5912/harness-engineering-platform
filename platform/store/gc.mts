@@ -7,7 +7,7 @@ import { defaultAssetRoot, defaultProgramRoot, workspaceLocalPath } from '../pat
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { withGcAudit } from './gc-audit.mts'
 import { planDocker, removeDocker, type DockerCandidate } from './gc-docker.mts'
-import { releaseLocks, runReferences, runtimeSelections } from './gc-references.mts'
+import { postgresRunReferences, releaseLocks, runReferences, runtimeSelections } from './gc-references.mts'
 import { listInstanceRegistrations } from './registration.mts'
 
 type Roots = { programRoot: string; dataRoot: string; controlRoot?: string }
@@ -35,8 +35,9 @@ export async function runGc(options: GcOptions) {
   const collect = async () => {
     const registered = await listInstanceRegistrations(roots.programRoot, roots.dataRoot)
     const images = registered.flatMap(row => [row.image_id, row.image_tag].filter((value): value is string => typeof value === 'string'))
+    const pgRuns = await postgresRunReferences(roots.programRoot, roots.dataRoot)
     return planDocker({ workspace: workspaceId, dataRoot: roots.dataRoot, now, registrations: new Set(registered.map(row => row.name)),
-      references: [...images, ...runtimeSelections(roots.dataRoot), ...runReferences(roots.dataRoot), ...releaseLocks(roots.programRoot, roots.controlRoot)] })
+      references: [...images, ...runtimeSelections(roots.dataRoot), ...pgRuns, ...runReferences(roots.dataRoot), ...releaseLocks(roots.programRoot, roots.controlRoot)] })
   }
   const source = { ...roots, scope: `${workspaceId}:docker`, apply }
   let candidates: DockerCandidate[]
