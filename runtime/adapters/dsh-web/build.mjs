@@ -22,6 +22,8 @@ const result = await build({
   outdir: outputDirectory,
   outExtension: { '.js': '.mjs' },
   bundle: true,
+  // 保留相对依赖路径，避免链接到外部 node_modules 时把打包机路径写进 chunk。
+  preserveSymlinks: true,
   splitting: true,
   format: 'esm',
   platform: 'node',

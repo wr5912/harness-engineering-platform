@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { temporaryDirectory } from '../../../../platform/testkit/index.mts'
 import { stageStandalone, runtimeFiles, sdkFiles } from '../../dsh-container/stage-standalone.mts'
 
 test('构建清单可复现，镜像只装入当前输出并保留旧进程文件', t => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-  const temporary = mkdtempSync(join(tmpdir(), 'web-build-outputs-'))
-  t.after(() => rmSync(temporary, { recursive: true, force: true }))
+  const temporary = temporaryDirectory(t, 'web-build-outputs-')
   const first = join(temporary, 'first'), second = join(temporary, 'second')
+  const linkedCheckout = join(temporary, 'release-checkout')
   mkdirSync(first)
+  mkdirSync(linkedCheckout)
+  cpSync(join(root, 'build.mjs'), join(linkedCheckout, 'build.mjs'))
+  cpSync(join(root, 'package.json'), join(linkedCheckout, 'package.json'))
+  cpSync(join(root, 'src'), join(linkedCheckout, 'src'), { recursive: true })
+  symlinkSync(join(root, 'node_modules'), join(linkedCheckout, 'node_modules'), 'dir')
   writeFileSync(join(first, 'chunk-OBSOLETE.mjs'), 'old process artifact')
-  for (const output of [first, second]) execFileSync(process.execPath, ['build.mjs', '--out-dir', output], { cwd: root })
+  execFileSync(process.execPath, ['build.mjs', '--out-dir', first], { cwd: root })
+  execFileSync(process.execPath, ['build.mjs', '--out-dir', second], { cwd: linkedCheckout })
   const manifest = JSON.parse(readFileSync(join(first, 'build.outputs.json'), 'utf8'))
   assert.deepEqual(manifest, JSON.parse(readFileSync(join(second, 'build.outputs.json'), 'utf8')))
   assert.equal(existsSync(join(first, 'chunk-OBSOLETE.mjs')), true)
