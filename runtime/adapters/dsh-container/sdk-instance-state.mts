@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, resolve } from 'node:path'
+import { composeProcessEnvironment } from './instance-compose.mts'
 
 export type SdkContainerObservation = { state: string; stopped: boolean | null }
 
@@ -11,7 +12,7 @@ export async function observeSdkContainer(name: string, project: string, target:
   try {
     const format = '{"name":{{json .Names}},"state":{{json .State}},"config":{{json (.Label "com.docker.compose.project.config_files")}},"working":{{json (.Label "com.docker.compose.project.working_dir")}}}'
     const listed = await promisify(execFile)('docker', ['ps', '-a', '--filter', `label=com.docker.compose.project=${project}`,
-      '--filter', 'label=com.docker.compose.service=dsh', '--format', format], { timeout: 12000, maxBuffer: 1024 * 1024 })
+      '--filter', 'label=com.docker.compose.service=dsh', '--format', format], { env: composeProcessEnvironment(), timeout: 12000, maxBuffer: 1024 * 1024 })
     if (!ownsGeneration()) return unknown
     const containers = listed.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
     if (!containers.length) return { state: 'absent', stopped: true }

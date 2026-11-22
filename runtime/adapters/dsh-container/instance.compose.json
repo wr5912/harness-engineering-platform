@@ -1,0 +1,24 @@
+{
+  "service": {
+    "init": true,
+    "pull_policy": "never",
+    "stop_grace_period": "20s",
+    "logging": {
+      "driver": "json-file",
+      "options": { "max-size": "10m", "max-file": "3" }
+    }
+  },
+  "httpHealthcheck": {
+    "test": [
+      "CMD",
+      "node",
+      "-e",
+      "const [port,path,host]=process.argv.slice(1);const ipv4=()=>Object.values(require('node:os').networkInterfaces()).flat().find(i=>i.family==='IPv4'&&!i.internal)?.address;const hostname=host==='bridge-ipv4'?ipv4():host;if(!hostname)process.exit(1);const req=require('node:http').get({hostname,port,path,timeout:2500},res=>{res.resume();process.exit(res.statusCode>=200&&res.statusCode<400?0:1)});req.on('timeout',()=>req.destroy());req.on('error',()=>process.exit(1))"
+    ],
+    "interval": "30s",
+    "timeout": "5s",
+    "retries": 3,
+    "start_period": "90s"
+  },
+  "dockerEnvironmentKeys": ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG"]
+}

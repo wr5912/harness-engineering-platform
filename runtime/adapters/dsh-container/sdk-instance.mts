@@ -5,6 +5,7 @@ import { chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { composeProcessEnvironment, runtimeComposeService } from './instance-compose.mts'
 import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mts'
 
 const adapter = dirname(fileURLToPath(import.meta.url))
@@ -68,7 +69,7 @@ write(join(runtime, 'preset.patch.json'), [{ insert: [{ id: 'harness-sdk-preset'
 const options = {
   profile: 'sdk', dshBin: '/opt/dsh/apps/cli/lib/bin.js', dshHome: '/var/lib/dsh',
   cwd: contract.workspace_path ?? '/work/harness/workspace',
-  patches: ['/opt/dsh-adapter/sdk-profile.patch.yml', contract.patch,
+  patches: ['/opt/dsh-adapter/sdk-profile.patch.yml', contract.runtime_managed_patch ? '/opt/harness-sdk/managed.patch.yml' : contract.patch,
     '/opt/harness-sdk/model.patch.json', '/opt/harness-sdk/preset.patch.json'],
   ...launch.selection,
   moduleLinksPath: '/opt/node_modules',
@@ -85,17 +86,19 @@ const volumes = [mount(adapter, '/opt/dsh-adapter'), mount(runtime, '/opt/harnes
   mount(contract.candidate_source_root ?? dirname(contract.candidate_root), '/opt/harness-candidate'),
 ]
 if (contract.harness_runtime) volumes.push(mount(launch.modelBinding, '/opt/harness-model-runtime/model-binding-runtime.mjs'))
+if (contract.runtime_managed_patch) volumes.push(mount(contract.runtime_managed_patch, '/opt/harness-sdk/managed.patch.yml'))
 if (contract.project_workspace_host) volumes.push(mount(contract.project_workspace_host, '/work/project', false))
 for (const dependency of launch.dependencyMounts ?? contract.asset_dependencies?.mounts ?? []) volumes.push(mount(dependency.source, dependency.target))
-const compose = { ...(labels ? { networks: { default: { labels } } } : {}), services: { dsh: {
-  image: identity.image_id, pull_policy: 'never', container_name: containerName, init: true, labels,
-  user: '1000:1000', working_dir: options.cwd, read_only: true, stop_grace_period: '20s',
+const environmentNames: string[] = launch.environmentNames
+const compose = { ...(labels ? { networks: { default: { labels } } } : {}), services: { dsh: runtimeComposeService({
+  image: identity.image_id, container_name: containerName, labels,
+  user: '1000:1000', working_dir: options.cwd, read_only: true,
   entrypoint: ['node', '/opt/dsh-adapter/sdk-runner.mts'],
   command: ['/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'],
   environment: { DSH_TELEMETRY_DISABLED: '1', HARNESS_SDK_OPTIONS: '/opt/harness-sdk/options.json',
-    ...Object.fromEntries((launch.environmentNames as string[]).map(key => [key, `\${${key}}`])), HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh' },
+    ...Object.fromEntries(environmentNames.map(key => [key, `\${${key}}`])), HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh' },
   tmpfs: ['/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777'], volumes,
-} } }
+}) } }
 write(join(target, 'compose.yaml'), compose)
 const instance = { ...manifest, profile: 'sdk', port: null, base_url: null, web_base_path: null,
   sdk_operation_id: operationId,
@@ -103,12 +106,13 @@ const instance = { ...manifest, profile: 'sdk', port: null, base_url: null, web_
 cancelBeforeRuntime()
 write(join(target, 'instance.json'), instance)
 generationWritten = true
-const args = ['compose', '--project-name', project, '--file', join(target, 'compose.yaml')]
+const args = ['compose', '--env-file', '/dev/null', '--project-name', project, '--file', join(target, 'compose.yaml')]
 cancelBeforeRuntime()
 process.stdout.write(JSON.stringify({ type: 'launching', name, sdk_operation_id: operationId }) + '\n')
 cancelBeforeRuntime()
+const dockerEnv = composeProcessEnvironment(Object.fromEntries(environmentNames.map(name => [name, process.env[name]])))
 child = spawn('docker', [...args, 'up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'dsh', '--no-log-prefix', '--no-color'],
-  { cwd: target, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  { cwd: target, env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] })
 if (stopRequested()) stop()
 createInterface({ input: child.stdout! }).on('line', line => {
   try {
