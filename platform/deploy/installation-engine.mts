@@ -19,6 +19,8 @@ import { workspaceTargets } from './workspace.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { workspaceLocalPath } from '../paths.mts'
+import { installationDiskBudget, verifyRequestedPorts } from './installation-preflight.mts'
+import { setTimeout as delay } from 'node:timers/promises'
 
 export class InstallUsageError extends Error { readonly exitCode = 2 }
 interface MaintenanceOptions {
@@ -162,7 +164,7 @@ function verifyMedia(options: InstallOptions) {
     if (item.type === 'symlink' ? !stat.isSymbolicLink() || readlinkSync(path) !== item.target
       : !stat.isFile() || sha256File(path) !== item.sha256) throw new Error(`安装介质摘要不符：${item.path}`)
   }
-  return report
+  return { report, files: manifest.files }
 }
 
 async function stop(value: Snapshot) {
@@ -319,8 +321,16 @@ async function removePartialInstallation(location: InstallationLocation) {
 async function verifyReplacedPlatform(location: InstallationLocation) {
   const state = managedState(location.dataRoot, location.prefix)
   if (!state) throw new Error('重装后没有当前平台进程')
-  const response = await fetch(new URL('readyz', state.url), { signal: AbortSignal.timeout(10_000) })
-  if (!response.ok) throw new Error(`重装后平台未就绪（HTTP ${response.status}）`)
+  const deadline = Date.now() + 30_000
+  let status: number | undefined
+  do {
+    const response = await fetch(new URL('readyz', state.url), { signal: AbortSignal.timeout(1500) }).catch(() => undefined)
+    if (response) await response.body?.cancel().catch(() => {})
+    if (response?.ok && managedState(location.dataRoot, location.prefix)?.pid === state.pid) return
+    status = response?.status
+    await delay(100)
+  } while (Date.now() < deadline)
+  throw new Error(`重装后平台未就绪${status ? `（HTTP ${status}）` : ''}`)
 }
 
 async function applyReplacement(transaction: Transaction, path: string, installation: EngineOptions) {
@@ -447,14 +457,16 @@ async function resumeOverwrite(options: EngineOptions, root: string, packageSha2
   return lock(root, true, () => maintain(options, value, path, options))
 }
 
-async function overwriteInstallation(options: EngineOptions, root: string, packageSha256: string, report: InstallReport) {
+async function overwriteInstallation(options: EngineOptions, root: string, packageSha256: string, verified: ReturnType<typeof verifyMedia>) {
   const path = operationPath(root)
   const location = installedLocation(options.prefix, options.dataRoot)
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
   const value = await snapshot(location)
+  const storage = installationDiskBudget(location, options.bundleRoot, verified.files)
+  await verifyRequestedPorts(options, value.host, value.docker)
   const choice = options.overwrite ?? 'ask'
-  const preview = plan(value, choice === 'purge' ? undefined : options.backupDir ?? defaultBackupDir())
-  if (options.dryRun) return { ...report, status: 'planned' as const, plan: preview }
+  const preview = { ...plan(value, choice === 'purge' ? undefined : options.backupDir ?? defaultBackupDir()), storage }
+  if (options.dryRun) return { ...verified.report, status: 'planned' as const, plan: preview }
   const mode = await chooseMode(options, choice, preview)
   const transaction: Transaction = { schemaVersion: 1, kind: 'overwrite', phase: 'planned', mode, snapshot: value, packageSha256 }
   return lock(root, false, async () => {
@@ -462,6 +474,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
     const refreshed = await snapshot(location)
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
+    await verifyRequestedPorts(options, refreshed.host, refreshed.docker)
     writeJson(path, transaction)
     return maintain(options, transaction, path, options)
   })
@@ -487,6 +500,6 @@ export async function installDeployment(options: EngineOptions) {
   const prompt = process.stdin.isTTY && process.stdout.isTTY
   const confirmed = options.overwrite && options.overwrite !== 'ask' && options.yes
   if (!options.resume && !options.dryRun && !prompt && !confirmed) throw new InstallUsageError('已有安装；非交互环境须指定 --overwrite backup|purge --yes')
-  const report = verifyMedia(options), packageSha256 = sha256File(manifestPath)
-  return options.resume ? resumeOverwrite(options, root, packageSha256, report) : overwriteInstallation(options, root, packageSha256, report)
+  const verified = verifyMedia(options), packageSha256 = sha256File(manifestPath)
+  return options.resume ? resumeOverwrite(options, root, packageSha256, verified.report) : overwriteInstallation(options, root, packageSha256, verified)
 }

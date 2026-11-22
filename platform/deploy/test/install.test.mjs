@@ -4,6 +4,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
 import test from 'node:test'
 import { installRuntime } from '../runtime.mts'
 import { install } from '../install.mts'
@@ -108,7 +110,15 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
   const previousPath = process.env.PATH
   process.env.PATH = docker + ':' + previousPath
   try {
-    assert.equal((await installDeployment({ ...opts, dryRun: true })).status, 'planned')
+    const preview = await installDeployment({ ...opts, dryRun: true })
+    assert.equal(preview.status, 'planned')
+    assert.ok(preview.plan.storage.every(device => device.availableBytes > 0 && device.requiredBytes > 0))
+    const unrelated = createServer().listen(0, '127.0.0.1')
+    await once(unrelated, 'listening')
+    try {
+      await assert.rejects(installDeployment({ ...opts, dryRun: true, start: true, host: '127.0.0.1', port: unrelated.address().port }), /其它|之外/)
+    } finally { await new Promise(done => unrelated.close(done)) }
+    assert.equal(readFileSync(oldSession, 'utf8'), '原生会话夹具')
     assert.equal(existsSync(opts.backupDir), false)
     const standalone = await backupInstallation(opts)
     assert.equal(standalone.status, 'backed-up')

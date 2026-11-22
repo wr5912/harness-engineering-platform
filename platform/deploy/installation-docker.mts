@@ -22,6 +22,7 @@ interface Container {
   labels?: Labels | null
   running: boolean
   binds?: { Type: string; Source: string; Name?: string }[] | null
+  ports?: Record<string, { HostIp: string; HostPort: string }[] | null> | null
 }
 interface Volume { name: string; driver: string; labels?: Labels | null; options?: Record<string, string> | null; archive?: ArchiveFile }
 interface Network { id: string; name: string; driver: string; labels?: Labels | null; endpoints?: Record<string, unknown> | null }
@@ -102,7 +103,7 @@ export function discoverDocker(location: InstallationLocation): DockerState {
   const installations = registrations(location)
   const legacy = [...installations.keys()].filter(project => project.startsWith('dsh-dev-'))
   const containers = inspect<Container>('container', scopedIds('container', location.workspaceId, legacy),
-    '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}}}')
+    '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}}}')
   const owned = containers.filter(container => ownsContainer(location, installations, container))
   const legacyProjects = new Set(owned.flatMap(container => !container.labels?.[owner] && container.labels?.[projectLabel] ? [container.labels[projectLabel]] : []))
   const belongs = (labels: Labels | null | undefined) => labels?.[component] !== 'postgres'
