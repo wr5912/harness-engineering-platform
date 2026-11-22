@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, renderBusinessInstance, syncSourceMcp } from './business.ts'
-import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { bindPlatformEntry } from '../../../platform/plugin/src/business-control/runtime-address.ts'
 const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
 const yaml = require('js-yaml')
+
+function legacyFixtureCredential(root) {
+  return join(root, '.local/credentials/mcp-manager/credentials.json')
+}
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'business-startup-')); t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -44,9 +47,9 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   chmodSync(join(root, 'config'), 0o700)
   const projection = mcpRuntimeCatalogPath(root)
   chmodSync(dirname(projection), 0o700)
-  const credentials = mcpCredentialPaths(root)
-  mkdirSync(credentials.directory, { recursive: true })
-  writeFileSync(credentials.file, '{}', { mode: 0o640 })
+  const credential = legacyFixtureCredential(root)
+  mkdirSync(dirname(credential), { recursive: true })
+  writeFileSync(credential, '{}', { mode: 0o640 })
   const before = readFileSync(projection), uid = process.geteuid() || 1000, gid = process.geteuid() === 0 ? 1000 : process.getegid()
   const result = prepareRuntimeConfiguration(root, sites, uid, gid, true)
   for (const path of [...result.directories, ...result.files]) {
@@ -56,8 +59,8 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   }
   assert.equal(readFileSync(sites, 'utf8'), '{"中文":"保留"}')
   assert.deepEqual(readFileSync(projection), before)
-  assert.equal(statSync(credentials.file).mode & 0o777, 0o640)
-  assert.ok(!result.files.includes(credentials.file) && !result.directories.includes(credentials.directory))
+  assert.equal(statSync(credential).mode & 0o777, 0o640)
+  assert.ok(!result.files.includes(credential) && !result.directories.includes(dirname(credential)))
   assert.equal(statSync(join(root, 'config/unrelated.json')).mode & 0o777, 0o640)
   assert.throws(() => prepareRuntimeConfiguration(root, join(root, 'missing.json'), uid, gid, false), /missing.json.*目标用户.*ENOENT/)
 })
@@ -302,16 +305,16 @@ test('MCP 来源只有旧平台配置和凭据时提示先生成运行投影', t
   const projection = mcpRuntimeCatalogPath(root)
   const prepared = readFileSync(projection)
   rmSync(projection)
-  const credentials = mcpCredentialPaths(root)
-  mkdirSync(credentials.directory, { recursive: true })
-  writeFileSync(credentials.file, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-token', servers: {} }))
+  const credential = legacyFixtureCredential(root)
+  mkdirSync(dirname(credential), { recursive: true })
+  writeFileSync(credential, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-token', servers: {} }))
   writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
   assert.throws(() => renderBusinessInstance(f.config, f.input), /MCP 运行投影.*平台 prepare/)
   writeFileSync(projection, prepared)
   writeFileSync(join(root, 'config/mcp-manager.json'), 'retired config')
   const mounted = yaml.load(renderBusinessInstance(f.config, f.input).compose).services.dsh.volumes.map(item => item.source)
   assert.ok(mounted.includes(dirname(projection)))
-  assert.ok(!mounted.includes(join(root, 'config')) && !mounted.includes(credentials.directory))
+  assert.ok(!mounted.includes(join(root, 'config')) && !mounted.includes(dirname(credential)))
 })
 
 test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选择和组身份', t => {
@@ -341,7 +344,7 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
   assert.ok(!rendered.patch.includes('old-key') && !rendered.patch.includes('old.invalid') && !rendered.patch.includes('fixture-token'))
   const mounted = compose.services.dsh.volumes.map(item => item.source)
   assert.ok(mounted.includes(dirname(projection)))
-  assert.ok(!mounted.includes(main) && !mounted.includes(dirname(main)) && !mounted.includes(mcpCredentialPaths(root).directory))
+  assert.ok(!mounted.includes(main) && !mounted.includes(dirname(main)) && !mounted.includes(dirname(legacyFixtureCredential(root))))
   assert.ok(!readFileSync(projection, 'utf8').includes('fixture-key'))
 })
 
