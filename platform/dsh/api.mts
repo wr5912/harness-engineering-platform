@@ -31,6 +31,8 @@ type Package = {
   typings?: string
   main?: string
   exports?: Record<string, unknown>
+  private?: boolean
+  publishConfig?: { access?: string }
 }
 
 const json = <T,>(path: string): T => JSON.parse(readFileSync(path, 'utf8'))
@@ -90,13 +92,13 @@ export function publicDeclarationPaths(root: string): Record<string, string[]> {
   const mapping: Record<string, string[]> = {}
   for (const manifest of globSync(packagePaths, { cwd: root })) {
     const pkg = json<Package>(join(root, manifest))
-    if (!pkg.name || !nativePackage.test(pkg.name)) continue
+    if (!pkg.name || !nativePackage.test(pkg.name) || pkg.private || pkg.publishConfig?.access === 'restricted') continue
     const directory = dirname(join(root, manifest))
     const entries = pkg.exports ?? { '.': { types: pkg.types ?? pkg.typings } }
     for (const [name, face] of Object.entries(entries)) {
       if (name.includes('*') || name.startsWith('./src/')) continue
       const target = name === './package.json' ? 'package.json' : typeTarget(face)
-      if (!target) continue
+      if (!target || name !== './package.json' && !declaration.test(target)) continue
       const file = resolve(directory, target)
       const fromPackage = relative(directory, file)
       if (fromPackage.startsWith('../') || isAbsolute(fromPackage) || !regular(file)) continue

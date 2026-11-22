@@ -92,6 +92,20 @@ test('C-EXT-01 拦截非公开导入、闭包解析和哈希 CSS 类名', () => 
   assert.deepEqual(inspectDshInternals('example.ts', source).map(item => item.line), [1, 2, 3])
 })
 
+test('C-EXT-02 拒绝候选源码中的未发布私有包，即使仓库内有声明导出', t => {
+  const { native, write, run } = testSources(t)
+  write(native, 'packages/fixture/labels/package.json', {
+    name: '@deepseek-ai/dsh-contract-fixture', private: true, exports: { '.': { types: './index.d.ts' } },
+  })
+  write(native, 'packages/fixture/public/package.json', {
+    name: '@deepseek-ai/dsh-public-fixture', exports: { '.': { types: './index.d.ts' } },
+  })
+  write(native, 'packages/fixture/public/index.d.ts', 'export const title: string\n')
+  const result = run('check', '--declarations', native)
+  assert.equal(result.code, 1)
+  assert.ok(result.receipt.findings.some(item => item.path.endsWith('managed/hello.ts') && item.message.includes('缺少锁定版公开类型声明')))
+})
+
 test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败', t => {
   const { root, program, business, native, write } = testSources(t)
   write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
