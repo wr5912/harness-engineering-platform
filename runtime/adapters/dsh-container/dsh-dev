@@ -284,7 +284,17 @@ def _model_policy(raw: object, agent_id: str, *, source: str, manifest_sha256: s
 
 
 def read_business_model_policy(repo: Path) -> dict:
-    """统一默认模型来自本文件；业务可选目录由平台当前 DSH 模型目录派生。"""
+    """读取安装配置中的业务默认模型，已安装旧现场保留 JSON 迁移入口。"""
+    program = ADAPTER.parents[2]
+    if (program / "config/hep-platform.env").is_file():
+        result = subprocess.run([NODE_EXECUTABLE, str(program / "platform/env/cli.mts"),
+                                 "business-default", "--program-root", str(program), "--json"],
+                                capture_output=True, text=True, check=False, timeout=10)
+        if result.returncode != 0:
+            fail("平台安装的业务默认模型配置无效，请运行 hep config lint 校验")
+        managed = json.loads(result.stdout)
+        if managed:
+            return managed
     config = repo / "config"
     file = config / "business-model-default.json"
     if config.is_symlink() or file.is_symlink():

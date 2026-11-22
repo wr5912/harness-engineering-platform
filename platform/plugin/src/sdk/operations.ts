@@ -8,6 +8,7 @@ import { runtimeSource } from '../agents/business-source.ts'
 import { dataPath, sourceInfo } from '../tasks/files.ts'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
 import { redactRunText } from '../agents/run-files.ts'
+import { instanceModelSelection } from '../models/business-default.ts'
 
 export type SdkOperation = {
   id: string; request_id: string; fingerprint: string; workspace_id: string; source: string; instance_id: string
@@ -15,7 +16,7 @@ export type SdkOperation = {
   created_at: string; updated_at: string; worker_pid?: number; session_id?: string; final_response?: string
   events: unknown[]; error?: string; runtime_started?: boolean
 }
-export type SdkModelPolicy = (agentId: string, selected?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => Promise<{ policy: unknown; environment: Record<string, string> }>
+export type SdkModelPolicy = (agentId: string, selected?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string, instance?: string) => Promise<{ policy: unknown; environment: Record<string, string> }>
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}$/
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const ACTIVE = new Set(['starting', 'running', 'stopping', 'unknown'])
@@ -126,7 +127,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
         saveSdkOperation(directory, operation)
         try {
           writeFileSync(join(directory, 'input.json'), JSON.stringify({ input, ...(body.session_id ? { session_id: body.session_id } : {}) }), { mode: 0o600 })
-          const projected = options.modelPolicy ? await options.modelPolicy(source.agent_id, undefined, source.candidate) : undefined
+          const projected = options.modelPolicy ? await options.modelPolicy(source.agent_id, instanceModelSelection(programRoot(), root, instance), source.candidate, instance) : undefined
           if (existsSync(join(directory, 'stop-requested'))) {
             operation.status = 'stopped'; saveSdkOperation(directory, operation)
             return { ok: true, value: operation }

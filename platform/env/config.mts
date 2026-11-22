@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { defaultAssetRoot, instanceStateRoot } from '../paths.mts'
 import { environmentSchema, validateEnvSetting, type EnvScalar } from './schema.mts'
+import { openConfigLock, tryConfigLock } from './file-lock.mts'
 
 export const platformEnvName = 'hep-platform.env'
 export const instanceEnvName = 'hep-instance.env'
@@ -46,7 +47,14 @@ function decodeLines(lines: string[], layer: EnvLayer, path: string) {
 }
 
 export function parseEnv(text: string, layer: EnvLayer, path: string) {
-  return decodeLines(text.split(/\r?\n/), layer, path)
+  const parsed = decodeLines(text.split(/\r?\n/), layer, path)
+  parsed.issues.push(...credentialBindingIssues(parsed.values, path))
+  return parsed
+}
+
+function credentialBindingIssues(values: EnvRecord, path: string): EnvIssue[] {
+  if (values.HEP_LLM_API_KEY_FILE === undefined || typeof values.HEP_LLM_API_KEY_PROVIDER === 'string' && values.HEP_LLM_API_KEY_PROVIDER !== 'deepseek-account') return []
+  return [{ id: 'C-CFG-05', path, key: 'HEP_LLM_API_KEY_FILE', message: '凭据文件需要在同一层声明可用于业务的 HEP_LLM_API_KEY_PROVIDER' }]
 }
 
 function commandOverrides(entries: string[], layer: EnvLayer): EnvRecord {
@@ -74,7 +82,7 @@ export function platformEnvPath(root: string) {
 }
 
 export function instanceEnvPath(dataRoot: string, instance: string) {
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(instance)) throw Error('实例 ID 无效')
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instance)) throw Error('实例 ID 无效')
   return join(instanceStateRoot(dataRoot), instance, instanceEnvName)
 }
 
@@ -109,7 +117,7 @@ export function explainEnvironment(configuration: ReturnType<typeof loadEnvironm
   }))
 }
 
-function writeEnv(path: string, values: EnvRecord) {
+function writeEnv(path: string, values: EnvRecord, create = false) {
   const temporary = `${path}.${randomUUID()}.tmp`
   const previous = existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split(/\r?\n/) : ['# 由 hep config 管理的单行环境配置']
   const remaining = { ...values }
@@ -124,34 +132,37 @@ function writeEnv(path: string, values: EnvRecord) {
   const additional = Object.keys(remaining).sort().map(key => `${key}=${remaining[key]}`)
   try {
     writeFileSync(temporary, [...kept, ...additional, ''].join('\n'), { flag: 'wx', mode: 0o600 })
-    renameSync(temporary, path)
+    if (create) linkSync(temporary, path)
+    else renameSync(temporary, path)
   } finally { rmSync(temporary, { force: true }) }
 }
 
 function withEnvLock<T>(path: string, run: () => T): T {
   mkdirSync(dirname(path), { recursive: true })
-  const lock = path + '.lock'
-  let descriptor: number
-  try { descriptor = openSync(lock, 'wx', 0o600) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    throw Error(`${path} 正在被另一个配置操作编辑`)
-  }
-  try { return run() } finally { closeSync(descriptor); rmSync(lock, { force: true }) }
+  const descriptor = openConfigLock(path + '.lock')
+  try {
+    if (!tryConfigLock(descriptor)) throw Error(`${path} 正在被另一个配置操作编辑`)
+    return run()
+  } finally { closeSync(descriptor) }
 }
 
 export function ensurePlatformEnvironment(root: string, values: EnvRecord = {}) {
   const file = platformEnvPath(root)
-  return withEnvLock(file, () => {
-    if (existsSync(file)) { readEnv(file, 'platform', true); return false }
-    const parsed = decodeLines(Object.entries(values).map(([key, value]) => `${key}=${value}`), 'platform', file)
-    if (parsed.issues.length) throw new EnvironmentError(parsed.issues)
-    writeEnv(file, parsed.values)
-    return true
-  })
+  if (existsSync(file)) { readEnv(file, 'platform', true); return false }
+  const parsed = parseEnv(Object.entries(values).map(([key, value]) => `${key}=${value}`).join('\n'), 'platform', file)
+  if (parsed.issues.length) throw new EnvironmentError(parsed.issues)
+  mkdirSync(dirname(file), { recursive: true })
+  try { writeEnv(file, parsed.values, true); return true }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    readEnv(file, 'platform', true)
+    return false
+  }
 }
 
-export function setEnvironment(input: { root: string, dataRoot?: string, instance?: string, entries: string[] }) {
+export function setEnvironment(input: {
+  root: string, dataRoot?: string, instance?: string, entries: string[], clear?: readonly string[], beforeWrite?: () => void,
+}) {
   const layer = input.instance ? 'instance' : 'platform'
   const platform = platformEnvPath(input.root)
   const install = input.instance ? readEnv(platform, 'platform') : {}
@@ -159,13 +170,18 @@ export function setEnvironment(input: { root: string, dataRoot?: string, instanc
   const pending = commandOverrides(input.entries, layer)
   return withEnvLock(path, () => {
     const current = readEnv(path, layer)
+    input.beforeWrite?.()
+    for (const key of input.clear ?? []) delete current[key]
     const updated = { ...current, ...pending }
     if (layer === 'instance') {
       for (const key of Object.keys(updated)) {
         const inherited = install[key] ?? environmentSchema[key]?.default
+        if (key === 'HEP_LLM_API_KEY_PROVIDER' && typeof updated.HEP_LLM_API_KEY_FILE === 'string' && updated.HEP_LLM_API_KEY_FILE !== install.HEP_LLM_API_KEY_FILE) continue
         if (updated[key] === inherited) delete updated[key]
       }
     }
+    const issues = credentialBindingIssues(updated, path)
+    if (issues.length) throw new EnvironmentError(issues)
     writeEnv(path, updated)
     return { path, keys: Object.keys(pending) }
   })

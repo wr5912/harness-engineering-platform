@@ -56,7 +56,7 @@ test('安装默认环境保留已有配置与注释，CLI 修改验证后原子�
 test('explain 按 schema、安装、实例和单次命令给出来源，实例只持久化不同项', t => {
   const { root, stateRoot, run } = workspace(t)
   assert.equal(ensurePlatformEnvironment(root, {
-    HEP_LLM_MODEL: 'installed-model', HEP_LLM_API_KEY_FILE: '/run/secrets/model', HEP_DATABASE_URL_FILE: '/run/secrets/db',
+    HEP_LLM_MODEL: 'installed-model', HEP_LLM_API_KEY_FILE: '/run/secrets/model', HEP_LLM_API_KEY_PROVIDER: 'sample-provider', HEP_DATABASE_URL_FILE: '/run/secrets/db',
   }), true)
   const defaults = run('explain', '--instance', 'sample')
   assert.equal(defaults.status, 0, defaults.stderr)

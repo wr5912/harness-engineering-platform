@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { isIP } from 'node:net'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 export type EnvScope = 'platform' | 'shared' | 'instance'
 export type EnvScalar = string | number | boolean
@@ -42,8 +42,11 @@ export const environmentSchema: Readonly<Record<string, Setting>> = {
   HEP_INSTANCE_PORT: { kind: 'port', scope: 'instance', reset: 'restart-instance', description: '独立实例的宿主端口' },
   HEP_LLM_BASE_URL: { kind: 'url', scope: 'shared', reset: 'restart-instance', description: '模型服务地址' },
   HEP_LLM_BASE_URL_FILE: { kind: 'file', scope: 'shared', reset: 'restart-instance', secret: true, description: '特殊模型服务地址文件' },
+  HEP_LLM_PROVIDER: { kind: 'text', scope: 'shared', reset: 'restart-platform-or-instance', description: '默认模型提供方' },
   HEP_LLM_MODEL: { kind: 'text', scope: 'shared', reset: 'restart-instance', description: '模型名称' },
+  HEP_LLM_REASONING_EFFORT: { kind: 'text', scope: 'shared', reset: 'restart-platform-or-instance', description: '默认推理档位' },
   HEP_LLM_API_KEY_FILE: { kind: 'file', scope: 'shared', reset: 'restart-instance', secret: true, description: '实例可用的模型凭据文件' },
+  HEP_LLM_API_KEY_PROVIDER: { kind: 'text', scope: 'shared', reset: 'restart-platform-or-instance', description: '凭据文件所属的模型提供方' },
   HEP_MCP_GROUP_URL: { kind: 'url', scope: 'instance', reset: 'restart-instance', description: '实例可用的已发布 MCP 地址' },
   HEP_MCP_GROUP_URL_FILE: { kind: 'file', scope: 'instance', reset: 'restart-instance', secret: true, description: '特殊 MCP 地址文件' },
   HEP_AUTH_MODE: { kind: 'auth', scope: 'instance', reset: 'restart-instance', description: '实例认证方式' },
@@ -53,7 +56,8 @@ const shellScalar = /^[\p{L}\p{N}_.,:@%/+=\[\]?-]*$/u
 export const forbiddenKey = /^(?:DSH_.+|XDG_.+|HOME|PATH|NODE_OPTIONS|BASH_ENV|ENV|LD_.+)$/i
 const inlineSecretKeys = new Set(['HEP_LLM_API_KEY', 'HEP_DATABASE_URL', 'HEP_GATEWAY_SHARED_TOKEN'])
 const validPort = (value: string) => /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535
-const require = createRequire(new URL('../plugin/package.json', import.meta.url))
+const require = createRequire(process.env.HARNESS_PROGRAM_ROOT && isAbsolute(process.env.HARNESS_PROGRAM_ROOT)
+  ? join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/package.json') : new URL('../plugin/package.json', import.meta.url))
 
 function httpUrl(value: string) {
   try {

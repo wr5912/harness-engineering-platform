@@ -10,9 +10,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { build } from 'esbuild'
 
 const bundled = mkdtempSync(join(tmpdir(), 'models-handler-module-'))
+mkdirSync(join(bundled, 'node_modules'))
+symlinkSync(new URL('../node_modules/zod', import.meta.url), join(bundled, 'node_modules/zod'), 'dir')
 await build({ entryPoints: [new URL('../src/models/index.ts', import.meta.url).pathname], outfile: join(bundled, 'index.mjs'),
   bundle: true, platform: 'node', format: 'esm' })
 const { createModelsHandler } = await import(`file://${join(bundled, 'index.mjs')}`)
+import { readEnv } from '../../env/config.mts'
 test.after(() => rmSync(bundled, { recursive: true, force: true }))
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
@@ -64,7 +67,8 @@ function fixture(t) {
   const handler = createModelsHandler(root, deps)
   const rpc = (endpoint, payload = {}) => handler(endpoint, payload, new AbortController().signal)
   const file = join(root, 'config/business-model-default.json')
-  return { root, file, manifest, original, deps, rpc, get saved() { return saved },
+  const environment = join(root, 'config/hep-platform.env')
+  return { root, file, environment, manifest, original, deps, rpc, get saved() { return saved },
     set catalog(value) { currentCatalog = value }, set readiness(value) { readiness = value } }
 }
 
@@ -90,18 +94,19 @@ test('平台助手默认模型仍使用 DSH 原生目录与设置', async t => {
   assert.equal(fx.saved, 1)
 })
 
-test('业务默认模型直接保存为 schema 1.2，单文件修订冲突不覆盖', async t => {
+test('业务默认模型保存到安装环境，修订冲突不覆盖', async t => {
   const fx = fixture(t)
   const selected = { ...one, reasoningEffort: 'high' }
   const saved = await fx.rpc('saveBusinessDefault', { selection: selected, revision: sha256('') })
   assert.equal(saved.ok, true, JSON.stringify(saved))
   assert.deepEqual(saved.value.business_default, selected)
-  const text = readFileSync(fx.file, 'utf8')
-  assert.deepEqual(JSON.parse(text), { schema_version: '1.2', default: selected })
-  assert.equal(saved.value.business_model_revision, sha256(text))
+  const text = readFileSync(fx.environment, 'utf8')
+  assert.deepEqual(readEnv(fx.environment, 'platform'), { HEP_LLM_PROVIDER: one.provider, HEP_LLM_MODEL: one.model, HEP_LLM_REASONING_EFFORT: 'high' })
+  assert.equal(saved.value.business_model_revision, sha256(JSON.stringify(selected)))
   assert.deepEqual((await fx.rpc('list')).value.business_allowed, [one, two, three])
   assert.equal((await fx.rpc('saveBusinessDefault', { selection: two, revision: sha256('') })).error.code, 'conflict')
-  assert.equal(readFileSync(fx.file, 'utf8'), text)
+  assert.equal(readFileSync(fx.environment, 'utf8'), text)
+  assert.equal(existsSync(fx.file), false)
   assert.equal((await fx.rpc('saveBusinessModels', {})).error.code, 'method_not_found')
   assert.equal((await fx.rpc('saveAgent', {})).error.code, 'method_not_found')
 })
@@ -133,9 +138,10 @@ test('旧 1.0 和 1.1 只作迁移预选；运行中实例不阻断默认值确�
   fx.deps.observeInstances = async () => { throw new Error('运行实例不可停止') }
   const saved = await fx.rpc('saveBusinessDefault', { selection: two, revision: sha256(old) })
   assert.equal(saved.ok, true, JSON.stringify(saved))
-  assert.deepEqual(JSON.parse(readFileSync(fx.file, 'utf8')), { schema_version: '1.2', default: two })
+  assert.equal(readFileSync(fx.file, 'utf8'), old)
+  assert.deepEqual(readEnv(fx.environment, 'platform'), { HEP_LLM_PROVIDER: two.provider, HEP_LLM_MODEL: two.model })
   writeFileSync(fx.file, JSON.stringify({ schema_version: '1.0', default: one }))
-  assert.equal((await fx.rpc('list')).value.migration_required, true)
+  assert.equal((await fx.rpc('list')).value.migration_required, false)
 })
 
 test('原生目录变化会影响只读业务可选范围，已选默认缺失时不能重新保存', async t => {
@@ -229,13 +235,13 @@ console.log(JSON.stringify(response))
   const first = run('a', true)
   for (let attempt = 0; attempt < 200 && !existsSync(join(fx.root, 'inside-rename')); attempt++) await delay(10)
   assert.ok(existsSync(join(fx.root, 'inside-rename')))
-  assert.equal((await fx.rpc('list')).error.code, 'busy')
+  assert.equal((await fx.rpc('list')).value.business_default, null, '替换发布前仍读取完整的旧快照')
   const second = run('b', false)
   writeFileSync(join(fx.root, 'release-rename'), '')
   const [saved, stale] = await Promise.all([first, second])
   assert.equal(saved.ok, true, JSON.stringify(saved))
   assert.equal(stale.error.code, 'conflict', JSON.stringify(stale))
-  assert.deepEqual(JSON.parse(readFileSync(fx.file, 'utf8')).default, { provider: 'provider-a', model: 'model-a' })
+  assert.deepEqual(readEnv(fx.environment, 'platform'), { HEP_LLM_PROVIDER: 'provider-a', HEP_LLM_MODEL: 'model-a' })
   assert.equal(existsSync(join(fx.root, 'config/.business-model-policy.lock')), true)
-  assert.equal(existsSync(`${fx.file}.lock`), true)
+  assert.equal(existsSync(`${fx.environment}.lock`), true)
 })

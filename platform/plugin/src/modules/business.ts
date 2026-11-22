@@ -10,6 +10,8 @@ import { createDeployments } from '../deployment/index.ts'
 import { createDeploymentSeed } from '../deployment/seed.ts'
 import { managedRpc } from './rpc.ts'
 import { platformModelProjection } from './model-projection.ts'
+import { defaultProgramRoot } from '../../../paths.mts'
+import { managedModelCredential } from '../../../env/model-credential.mts'
 
 export const name = 'hep-business-control'
 export const inject = ['hepModules', 'connection', 'webServer', 'sessionController', 'settingsController', 'credentials', 'llm', 'agentDefaultModel']
@@ -73,8 +75,8 @@ export function apply(ctx: Context) {
     modelIssues: catalog => modelCompatibilityIssues(catalog, ctx.settingsController),
     providerReadiness: providers => modelProviderReadiness(providers, {
       settingsController: ctx.settingsController, credentials: ctx.credentials, llm: ctx.llm,
-    }),
+    }, managedModelCredential(defaultProgramRoot(), assetRoot)),
     currentSelection: () => ctx.agentDefaultModel.currentSelection(),
     saveSelection: value => ctx.agentDefaultModel.saveSelection(value as Parameters<typeof ctx.agentDefaultModel.saveSelection>[0]),
-  })))
+  }, defaultProgramRoot())))
 }

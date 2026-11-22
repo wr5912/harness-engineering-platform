@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,7 +14,38 @@ assert.ok(python, '请通过统一环境入口运行测试，先选择 Python �
 await build({ entryPoints: [new URL('../src/models/projection.ts', import.meta.url).pathname], outfile: join(bundled, 'projection.mjs'),
   bundle: true, platform: 'node', format: 'esm' })
 const { modelProviderReadiness, projectModelPolicy } = await import(`file://${join(bundled, 'projection.mjs')}`)
+import { ensurePlatformEnvironment, instanceEnvPath, setEnvironment } from '../../env/config.mts'
 test.after(() => rmSync(bundled, { recursive: true, force: true }))
+
+test('安装模型及实例 Key 覆盖只注入凭据所有者的原生引用', async () => {
+  const selected = { provider: 'deepseek-official', model: 'sample-model' }
+  const source = fixture({ allowed: [selected], default: selected })
+  const key = join(source.root, 'model-key'), instanceKey = join(source.root, 'instance-model-key')
+  try {
+    writeFileSync(key, 'fixture-install-value\n', { mode: 0o600 })
+    writeFileSync(instanceKey, 'fixture-instance-value\n', { mode: 0o600 })
+    ensurePlatformEnvironment(source.root, { HEP_LLM_PROVIDER: selected.provider, HEP_LLM_MODEL: selected.model,
+      HEP_LLM_API_KEY_FILE: key, HEP_LLM_API_KEY_PROVIDER: selected.provider })
+    const services = {
+      sessionController: { modelCatalog: async () => ({ default: selected, routableProviders: [selected.provider], failures: [], groups: [{ id: selected.provider, models: [{ id: selected.model }] }] }) },
+      settingsController: { describe: () => ({ namespaces: [] }) },
+      credentials: { resolve: async () => undefined },
+      llm: { listConfigurableProviders: () => [] },
+    }
+    const inherited = await projectModelPolicy(source.root, 'example-agent', services)
+    assert.deepEqual(inherited.policy.default, selected)
+    assert.deepEqual(inherited.environment, { DEEPSEEK_API_KEY: 'fixture-install-value' })
+    assert.doesNotMatch(JSON.stringify(inherited.policy), /fixture-install-value/)
+    setEnvironment({ root: source.root, dataRoot: source.root, instance: 'sample', entries: [
+      `HEP_LLM_API_KEY_FILE=${instanceKey}`, `HEP_LLM_API_KEY_PROVIDER=${selected.provider}`,
+    ] })
+    const overridden = await projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, 'sample')
+    assert.deepEqual(overridden.environment, { DEEPSEEK_API_KEY: 'fixture-instance-value' })
+    assert.ok(instanceEnvPath(source.root, 'sample').endsWith('sample/hep-instance.env'))
+    chmodSync(instanceKey, 0o644)
+    await assert.rejects(projectModelPolicy(source.root, 'example-agent', services, undefined, undefined, source.root, 'sample'), /0600 普通凭据文件/)
+  } finally { source.cleanup() }
+})
 
 function assertDshPolicyAccepted(policy, root) {
   const policyFile = join(root, 'model-policy-preview.json')

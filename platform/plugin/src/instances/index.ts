@@ -15,6 +15,7 @@ import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh
 import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
 import type { Arch } from '../../../deploy/manifest.mts'
+import { instanceModelSelection } from '../models/business-default.ts'
 
 const execFile = promisify(execFileCallback)
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -92,7 +93,7 @@ type InstanceRecord = Record<string, unknown> & {
   home_preserved?: unknown
 }
 
-type ModelPolicyProvider = (agentId: string, selected?: ModelSelection, candidatePath?: string) => Promise<{ policy: unknown; environment: Record<string, string> }>
+type ModelPolicyProvider = (agentId: string, selected?: ModelSelection, candidatePath?: string, instance?: string) => Promise<{ policy: unknown; environment: Record<string, string> }>
 
 function ok<T>(value: T): ConnectionRpcResult<T> {
   return { ok: true, value }
@@ -361,7 +362,7 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   const ref = instanceSourceRef(request.manifest)
   const source = runtimeSource(assetRoot, request.source!, ref?.slice(4))
   const candidate = join(source.repository_root, 'agents', agentId)
-  const projected = await provider(agentId, selected, candidate)
+  const projected = await provider(agentId, selected, candidate, request.name)
   const policy = projected.policy && typeof projected.policy === 'object' && !Array.isArray(projected.policy)
     ? projected.policy as Record<string, unknown> : {}
   const effective = modelSelection(policy.default)
@@ -482,7 +483,8 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   }
   const registeredDefault = manifest?.model_policy && typeof manifest.model_policy === 'object' && !Array.isArray(manifest.model_policy)
     ? (manifest.model_policy as Record<string, unknown>).default : undefined
-  if (requireRecordedModel && manifest && !request.model_selection && registeredDefault == null) {
+  const selectedModel = request.model_selection ?? (requireRecordedModel ? instanceModelSelection(programRoot(), assetRoot, request.name) : undefined)
+  if (requireRecordedModel && manifest && !selectedModel && registeredDefault == null) {
     throw new Error('此实例未记录默认模型，请先明确选择模型并重新预览；本次未执行。')
   }
   if (manifest && request.business_control !== undefined && request.business_control !== Boolean(manifest.business_control)) {
@@ -516,7 +518,7 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
     source: requestedSource ? assertSource(requestedSource) : undefined,
     workspace_capability: workspace,
     port: request.port ?? optionalPort(manifest?.port),
-    model_selection: request.model_selection ?? (registeredDefault == null ? undefined : modelSelection(registeredDefault)),
+    model_selection: selectedModel ?? (registeredDefault == null ? undefined : modelSelection(registeredDefault)),
   }
 }
 

@@ -1,12 +1,12 @@
-# 平台管理助手默认使用 DeepSeek-V4.1-Flash（API ID: deepseek-flash）。
-# 默认配置处于 bundle 层，原生配置编辑器可写入 Profile 用户 Patch；业务实例独立配置。
+# 安装环境提供共享缺省值，Profile 中的管理助手显式选择仍由 DSH 保存。
 - id: agent-default-model
   config:
-    provider: deepseek-official
-    model: deepseek-flash
-    reasoningEffort: max
+    provider: !!js process.env.HEP_LLM_PROVIDER ?? 'deepseek-official'
+    model: !!js process.env.HEP_LLM_MODEL ?? 'deepseek-flash'
+    reasoningEffort: !!js "process.env.HEP_LLM_PROVIDER ? process.env.HEP_LLM_REASONING_EFFORT : 'max'"
 - id: llm-deepseek
   config:
+    apiKeyEnv: !!js "process.env.HEP_LLM_API_KEY_PROVIDER === 'deepseek-official' && process.env.HEP_LLM_API_KEY_FILE ? 'HEP_MANAGED_LLM_API_KEY' : 'DEEPSEEK_API_KEY'"
     thinking: enabled
     reasoningEffort: max
 - id: directory-picker

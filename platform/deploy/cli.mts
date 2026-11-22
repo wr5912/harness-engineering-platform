@@ -417,7 +417,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           const { readBusinessDefault } = await import('../plugin/src/models/business-default.ts')
           const { platformGroupUrl } = await import('../plugin/src/business-control/group-link.ts')
           const project = createDeploymentSeed(input.assetRoot, async () => {
-            const defaults = readBusinessDefault(input.assetRoot)
+            const defaults = readBusinessDefault(input.assetRoot, REPO)
             return { policy: { patch: [], default: defaults.default }, environment: {} }
           }, id => platformGroupUrl(input.assetRoot, id))
           const projected = await project({ agent_id: input.agentId, experiment_id: input.experimentId }, controller.signal)

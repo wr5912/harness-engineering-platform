@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
-import { openModelLock, tryModelLock } from './file-lock.ts'
+import { loadEnvironment, platformEnvPath, readEnv, setEnvironment } from '../../../env/config.mts'
+import { openConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 
 type ModelRoute = Pick<ModelSelection, 'provider' | 'model'>
 export type BusinessDefault = { default: ModelSelection | null; revision: string; migrationRequired: boolean; legacyDefault: ModelSelection | null }
@@ -10,6 +11,7 @@ export type BusinessDefault = { default: ModelSelection | null; revision: string
 const emptyRevision = createHash('sha256').update('').digest('hex')
 const revisionOf = (text: string) => createHash('sha256').update(text).digest('hex')
 const modelIdentifier = /^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$/
+const modelSettings = ['HEP_LLM_PROVIDER', 'HEP_LLM_MODEL', 'HEP_LLM_REASONING_EFFORT'] as const
 
 export class BusinessDefaultError extends Error {
   readonly code: string
@@ -105,11 +107,31 @@ function decode(text: string | null): BusinessDefault {
   return { default: selected, revision, migrationRequired: false, legacyDefault: null }
 }
 
-/** 旧 1.0/1.1 文件只供迁移显示，不产生新的默认选择。 */
-export function readBusinessDefault(root: string): BusinessDefault {
+export function readManagedBusinessDefault(programRoot: string): BusinessDefault | null {
+  const values = readEnv(platformEnvPath(programRoot), 'platform')
+  const [provider, model, reasoningEffort] = modelSettings.map(key => values[key])
+  if (provider === undefined && model === undefined && reasoningEffort === undefined) return null
+  const selected = selection({ provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })
+  if (!selected || selected.provider === 'deepseek-account') throw new BusinessDefaultError('invalid_asset', '平台环境需要成对配置业务模型提供方和模型，账号登录仅用于平台')
+  return { default: selected, revision: revisionOf(JSON.stringify(selected)), migrationRequired: false, legacyDefault: null }
+}
+
+export function instanceModelSelection(programRoot: string, dataRoot: string, instance: string): ModelSelection | undefined {
+  const values = loadEnvironment({ root: programRoot, dataRoot, instance })
+  if (!modelSettings.some(key => values[key]?.source?.layer === 'instance')) return undefined
+  const [provider, model, reasoningEffort] = modelSettings.map(key => values[key]?.value)
+  const selected = selection({ provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })
+  if (!selected || selected.provider === 'deepseek-account') throw new BusinessDefaultError('invalid_asset', '实例环境需要成对配置可用于业务的模型提供方和模型')
+  return selected
+}
+
+/** 旧 1.0/1.1 文件只供迁移显示，1.2 在现场采用新配置前继续兼容。 */
+export function readBusinessDefault(root: string, programRoot = root): BusinessDefault {
+  const managed = readManagedBusinessDefault(programRoot)
+  if (managed) return managed
   const file = modelFile(root, false)
   let lock: number
-  try { lock = openModelLock(`${file}.lock`, false) }
+  try { lock = openConfigLock(`${file}.lock`, false) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return decode(fileText(file))
     throw error
@@ -117,7 +139,7 @@ export function readBusinessDefault(root: string): BusinessDefault {
   const pause = new Int32Array(new SharedArrayBuffer(4))
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
-      if (tryModelLock(lock, true)) return decode(fileText(file))
+      if (tryConfigLock(lock, true)) return decode(fileText(file))
       Atomics.wait(pause, 0, 0, 10)
     }
     throw new BusinessDefaultError('busy', '业务默认模型配置正在保存，请稍后重试')
@@ -125,31 +147,19 @@ export function readBusinessDefault(root: string): BusinessDefault {
 }
 
 /** 调用方须先持有 config/.business-model-policy.lock，和实例启动互斥。 */
-export async function saveBusinessDefault(root: string, defaultModel: ModelSelection | null,
-  revision: string, signal?: AbortSignal): Promise<BusinessDefault> {
+export function saveBusinessDefault(root: string, defaultModel: ModelSelection | null,
+  revision: string, signal?: AbortSignal, programRoot = root): BusinessDefault {
   const selected = defaultModel === null ? null : selection(defaultModel)
   if (!selected || selected.provider === 'deepseek-account') {
     throw new BusinessDefaultError('invalid_request', '请选择目录中可用于业务智能体的模型')
   }
-  const file = modelFile(root, true)
-  const lock = openModelLock(`${file}.lock`)
-  try {
-    for (let attempt = 0; !tryModelLock(lock); attempt++) {
-      if (signal?.aborted) throw new BusinessDefaultError('aborted', '模型操作已取消')
-      if (attempt === 120) throw new BusinessDefaultError('busy', '业务默认模型配置正在保存，请稍后重试')
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-    const current = decode(fileText(file))
-    if (current.revision !== revision) throw new BusinessDefaultError('conflict', '业务默认模型配置已变化，请刷新后重试')
+  const entries = [`HEP_LLM_PROVIDER=${selected.provider}`, `HEP_LLM_MODEL=${selected.model}`,
+    ...(selected.reasoningEffort ? [`HEP_LLM_REASONING_EFFORT=${selected.reasoningEffort}`] : [])]
+  setEnvironment({ root: programRoot, entries, clear: modelSettings, beforeWrite: () => {
     if (signal?.aborted) throw new BusinessDefaultError('aborted', '模型操作已取消')
-    const text = `${JSON.stringify({ schema_version: '1.2', default: selected }, null, 2)}\n`
-    const temporary = `${file}.${randomUUID()}.tmp`
-    try {
-      writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 })
-      chmodSync(temporary, 0o600)
-      if (decode(fileText(file)).revision !== revision) throw new BusinessDefaultError('conflict', '业务默认模型配置已变化，请刷新后重试')
-      renameSync(temporary, file)
-    } finally { rmSync(temporary, { force: true }) }
-    return { default: selected, revision: revisionOf(text), migrationRequired: false, legacyDefault: null }
-  } finally { closeSync(lock) }
+    if (readBusinessDefault(root, programRoot).revision !== revision) {
+      throw new BusinessDefaultError('conflict', '业务默认模型配置已变化，请刷新后重试')
+    }
+  } })
+  return readManagedBusinessDefault(programRoot)!
 }

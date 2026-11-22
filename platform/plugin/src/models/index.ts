@@ -4,7 +4,7 @@ import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh
 import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ProviderReadiness } from './projection.ts'
 import { businessCatalogRoutes, configuredModelCatalog } from './catalog.ts'
-import { openModelLock, tryModelLock } from './file-lock.ts'
+import { openConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { BusinessDefaultError, businessPolicyLockFile, readBusinessDefault, saveBusinessDefault } from './business-default.ts'
 
 type ModelRoute = Pick<ModelSelection, 'provider' | 'model'>
@@ -66,11 +66,11 @@ function requireSelection(catalog: ModelCatalog, selected: ModelSelection) {
 }
 
 async function acquireLock(file: string, signal?: AbortSignal): Promise<number> {
-  const descriptor = openModelLock(file)
+  const descriptor = openConfigLock(file)
   try {
     for (let attempt = 0; attempt <= 2400; attempt++) {
       if (signal?.aborted) throw new ModelsError('aborted', '模型操作已取消')
-      if (tryModelLock(descriptor)) return descriptor
+      if (tryConfigLock(descriptor)) return descriptor
       if (attempt === 2400) throw new ModelsError('busy', '业务默认模型配置正在保存或实例正在启动，请稍后重试')
       await new Promise(resolve => setTimeout(resolve, 50))
     }
@@ -82,7 +82,7 @@ const platformOnlyProviders = (readiness: Record<string, ProviderReadiness>) =>
   new Set(Object.entries(readiness).filter(([, value]) => value.state === 'platform_only').map(([provider]) => provider))
 
 /** 平台助手使用 DSH 原生默认；业务默认独立保存，业务可选范围来自当前原生目录。 */
-export function createModelsHandler(assetRoot: string, deps: ModelsDependencies): ConnectionRpcHandler {
+export function createModelsHandler(assetRoot: string, deps: ModelsDependencies, programRoot = assetRoot): ConnectionRpcHandler {
   const root = realpathSync(resolve(assetRoot))
   return async (endpoint, payload, signal) => {
     if (signal?.aborted) return fail('aborted', '模型操作已取消')
@@ -91,7 +91,7 @@ export function createModelsHandler(assetRoot: string, deps: ModelsDependencies)
       if (endpoint === 'list') {
         const catalog = configuredModelCatalog(await deps.modelCatalog(), deps.settingsNamespaces?.() ?? [])
         const providerReadiness = await deps.providerReadiness(catalog.groups.map(group => group.id))
-        const business = readBusinessDefault(root)
+        const business = readBusinessDefault(root, programRoot)
         const issues = deps.modelIssues?.(catalog) ?? {}
         return ok({ catalog, provider_readiness: providerReadiness, platform_default: deps.currentSelection(),
           model_unavailable: issues,
@@ -123,9 +123,9 @@ export function createModelsHandler(assetRoot: string, deps: ModelsDependencies)
         const lockFile = businessPolicyLockFile(root)
         const lock = await acquireLock(lockFile, signal)
         try {
-          const current = readBusinessDefault(root)
+          const current = readBusinessDefault(root, programRoot)
           if (current.revision !== body.revision) throw new ModelsError('conflict', '业务默认模型配置已变化，请刷新后重试')
-          const saved = await saveBusinessDefault(root, selected, current.revision, signal)
+          const saved = saveBusinessDefault(root, selected, current.revision, signal, programRoot)
           return ok({ business_default: saved.default, business_model_revision: saved.revision,
             migration_required: false, legacy_default: null })
         } finally { closeSync(lock) }

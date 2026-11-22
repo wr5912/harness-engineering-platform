@@ -14,6 +14,7 @@ import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
+import { nativeModelEnvironment } from './env/model-credential.mts'
 import { defaultProgramRoot } from './paths.mts'
 
 const programRoot = defaultProgramRoot()
@@ -586,7 +587,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
     const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
-    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...platformRuntimeEnvironment(), ...platformValues, NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
+    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...platformRuntimeEnvironment(), ...platformValues, ...nativeModelEnvironment(configuration), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
     if (fd !== undefined) closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })

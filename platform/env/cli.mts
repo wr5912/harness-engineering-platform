@@ -30,7 +30,12 @@ try {
       dataRoot: options['data-root'] ? resolve(options['data-root']) : undefined,
       instance: options.instance,
     }
-    if (command === 'defaults') {
+    if (command === 'business-default') {
+      if (entries.length) throw Error('business-default 不接受额外参数')
+      const { readManagedBusinessDefault } = await import('../plugin/src/models/business-default.ts')
+      const managed = readManagedBusinessDefault(input.root)
+      output(managed ? { default: managed.default, revision: managed.revision, migration_required: false } : {})
+    } else if (command === 'defaults') {
       if (entries.length) throw Error('defaults 不接受额外参数')
       output({ platformPort: DEFAULT_PLATFORM_PORT, instancePortRange: instancePortRange(input.root) })
     } else if (command === 'set') {

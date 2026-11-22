@@ -9,6 +9,7 @@ import { assertCandidatePath, resolveHarnessRuntime, type HarnessRuntime } from 
 import { resolvePreparedAssetDependencies, type PreparedAssetDependencies } from '../agents/asset-dependencies.ts'
 import { parseLocalCapabilities } from '../business-control/local-capabilities.ts'
 import { businessAgentsRoot } from '../workspace.ts'
+import { managedModelCredential, managedModelKeyRef } from '../../../env/model-credential.mts'
 export { resolveHarnessRuntime } from './harness-runtime.ts'
 
 type Route = { provider: string; model: string }
@@ -93,7 +94,7 @@ const unknownConnection = (provider: string): Connection => ({
   environment: {}, credentialRefs: [],
 })
 
-async function providerConnection(provider: string, namespaces: SettingsView[], directory: ReturnType<Services['llm']['listConfigurableProviders']>, credentials: Services['credentials']): Promise<Connection> {
+async function providerConnection(provider: string, namespaces: SettingsView[], directory: ReturnType<Services['llm']['listConfigurableProviders']>, credentials: Services['credentials'], managedKey?: string): Promise<Connection> {
   if (provider === 'deepseek-account') return {
     readiness: readiness('platform_only', '账号登录授权仅属于平台助手，不能用于业务实例。'),
     environment: {}, credentialRefs: [],
@@ -122,6 +123,8 @@ async function providerConnection(provider: string, namespaces: SettingsView[], 
   if (refs.some(ref => !/^[A-Z][A-Z0-9_]*$/.test(ref))) return unknownConnection(provider)
   const environment: Record<string, string> = {}
   for (const ref of refs) {
+    if (managedKey && ref === candidates[0]) { environment[ref] = managedKey; continue }
+    if (ref === managedModelKeyRef) continue
     try {
       const resolved = await credentials.resolve(ref)
       if (resolved?.value) environment[ref] = resolved.value
@@ -153,7 +156,7 @@ async function providerConnection(provider: string, namespaces: SettingsView[], 
 }
 
 /** 目录只公开连接状态；凭据值和引用留在进程内的实例启动投影中。 */
-export async function modelProviderReadiness(providers: readonly string[], services: ConnectionServices): Promise<Record<string, ProviderReadiness>> {
+export async function modelProviderReadiness(providers: readonly string[], services: ConnectionServices, managed?: ReturnType<typeof managedModelCredential>): Promise<Record<string, ProviderReadiness>> {
   let namespaces: SettingsView[]
   let directory: ReturnType<Services['llm']['listConfigurableProviders']>
   try {
@@ -163,7 +166,7 @@ export async function modelProviderReadiness(providers: readonly string[], servi
     return Object.fromEntries(providers.map(provider => [provider, unknownConnection(provider).readiness]))
   }
   const entries = await Promise.all(providers.map(async provider => {
-    try { return [provider, (await providerConnection(provider, namespaces, directory, services.credentials)).readiness] as const }
+    try { return [provider, (await providerConnection(provider, namespaces, directory, services.credentials, managed?.provider === provider ? managed.read() : undefined)).readiness] as const }
     catch { return [provider, unknownConnection(provider).readiness] as const }
   }))
   return Object.fromEntries(entries)
@@ -193,7 +196,7 @@ function checkedManifest(assetRoot: string, agentId: string, candidatePath?: str
 }
 
 /** 平台原生设置是模型目录与连接配置的唯一来源；实例 Patch 只是一份启动投影。 */
-export async function projectModelPolicy(assetRoot: string, agentId: string, services: Services, requestedSelection?: Selection | null, candidatePath?: string): Promise<{ policy: ModelPolicy; environment: Record<string, string> }> {
+export async function projectModelPolicy(assetRoot: string, agentId: string, services: Services, requestedSelection?: Selection | null, candidatePath?: string, programRoot = assetRoot, instance?: string): Promise<{ policy: ModelPolicy; environment: Record<string, string> }> {
   const { sha256 } = checkedManifest(assetRoot, agentId, candidatePath)
   const runtime = resolveHarnessRuntime(assetRoot, agentId, candidatePath)
   const matrix = 'dsh/managed/role-tool-matrix.yaml'
@@ -205,7 +208,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
     localRoutes = parseLocalCapabilities(readFileSync(file, 'utf8')).localModelRoutes
   }
   let dependencies: PreparedAssetDependencies | undefined
-  const business = readBusinessDefault(assetRoot)
+  const business = readBusinessDefault(assetRoot, programRoot)
   if (!runtime?.model_bindings && business.migrationRequired) throw new Error('请先在设置 → 模型中确认业务智能体统一默认模型；旧配置不会自动生效')
   if (!runtime?.model_bindings && !business.default) throw new Error('请先在设置 → 模型中选择业务智能体统一默认模型')
   const selected = selection(requestedSelection === undefined ? runtime?.model_bindings?.main ?? business.default : requestedSelection)
@@ -215,16 +218,18 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
   const deepseek = record(namespaces.find(item => item.ns === 'llm-deepseek')?.value)
   const pi = record(namespaces.find(item => item.ns === 'llm-pi-ai')?.value)
   const directory = services.llm.listConfigurableProviders()
+  const required = [selected, ...Object.values(runtime?.model_bindings?.presets ?? {})]
+  const requiredProviders = new Set(required.map(item => item.provider))
+  const managed = managedModelCredential(programRoot, assetRoot, instance)
   const connections = new Map<string, Awaited<ReturnType<typeof providerConnection>>>()
   for (const group of catalog.groups) {
-    if (!connections.has(group.id)) connections.set(group.id, await providerConnection(group.id, namespaces, directory, services.credentials))
+    if (!connections.has(group.id)) connections.set(group.id, await providerConnection(group.id, namespaces, directory, services.credentials,
+      managed?.provider === group.id && requiredProviders.has(group.id) ? managed.read() : undefined))
   }
   const platformOnly = new Set([...connections].filter(([, connection]) => connection.readiness.state === 'platform_only').map(([provider]) => provider))
   const issues = modelCompatibilityIssues(catalog, services.settingsController)
   const routes = businessCatalogRoutes(catalog, platformOnly).filter(item => !issues[JSON.stringify([item.provider, item.model])]).filter(item => !localRoutes.some(local => sameRoute(item, local)))
   const allowed = [...routes, ...localRoutes]
-  const required = [selected, ...Object.values(runtime?.model_bindings?.presets ?? {})]
-  const requiredProviders = new Set(required.map(item => item.provider))
   for (const binding of required) {
     if (issues[JSON.stringify([binding.provider, binding.model])]) throw new Error(issues[JSON.stringify([binding.provider, binding.model])])
     if (!allowed.some(item => sameRoute(item, binding))) throw new Error(`此实例默认模型或角色绑定 ${binding.provider}/${binding.model} 不在当前业务可用目录中；请重新选择`)

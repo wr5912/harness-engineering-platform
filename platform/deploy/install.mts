@@ -18,6 +18,7 @@ import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-l
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
 import { ensurePlatformEnvironment, platformEnvPath } from '../env/config.mts'
+import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 
@@ -205,9 +206,12 @@ export function install(options: InstallOptions): InstallReport {
       const previousEnvironment = platformEnvPath(options.preserveFrom.prefix)
       if (existsSync(previousEnvironment) && !existsSync(platformEnvPath(prefix))) copyTree(previousEnvironment, platformEnvPath(prefix))
     }
+    const initialModel = existsSync(platformEnvPath(prefix)) ? undefined : readBusinessDefault(dataRoot, prefix).default
     ensurePlatformEnvironment(prefix, {
       ...(options.host ? { HEP_PLATFORM_HOST: options.host, ...(options.port ? { HEP_PLATFORM_PORT: options.port } : {}) } : {}),
       ...(options.publicUrl ? { HEP_PLATFORM_PUBLIC_URL: options.publicUrl } : {}),
+      ...(initialModel ? { HEP_LLM_PROVIDER: initialModel.provider, HEP_LLM_MODEL: initialModel.model,
+        ...(initialModel.reasoningEffort ? { HEP_LLM_REASONING_EFFORT: initialModel.reasoningEffort } : {}) } : {}),
     })
 
     if (manifest.image && !options.skipImage) {
