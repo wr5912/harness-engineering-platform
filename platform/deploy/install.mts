@@ -1,9 +1,8 @@
 import { managerHome } from '../manager-home.mts'
 import { atomicWrite } from '../plugin/src/tasks/files.ts'
 import { randomUUID } from 'node:crypto'
-import { workspaceLocalPath, workspaceLocator } from '../paths.mts'
+import { userHome, workspaceLocalPath, workspaceLocator } from '../paths.mts'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { copyTree, run, safeRelative } from './fsutil.mts'
@@ -59,7 +58,7 @@ export interface InstallReport {
 }
 
 function instanceNames(dataRoot: string): string[] {
-  const root = join(dataRoot, '.local', 'instances')
+  const root = workspaceLocalPath(dataRoot, 'instances')
   if (!existsSync(root)) return []
   return readdirSync(root).sort()
 }
@@ -148,11 +147,11 @@ export function install(options: InstallOptions): InstallReport {
       }
       if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
     }
-    if (manifest.source.programRoot !== prefix || manifest.source.dataRoot !== dataRoot || manifest.source.home !== homedir() || manifest.source.managerDshHome) {
-      const mappings = [{ from: manifest.source.home, to: homedir() }]
+    if (manifest.source.programRoot !== prefix || manifest.source.dataRoot !== dataRoot || manifest.source.home !== userHome() || manifest.source.managerDshHome) {
+      const mappings = [{ from: manifest.source.home, to: userHome() }]
       if (manifest.source.programRoot) mappings.push({ from: manifest.source.programRoot, to: prefix })
       if (manifest.source.dataRoot) mappings.push({ from: manifest.source.dataRoot, to: dataRoot })
-      if (manifest.source.managerDshHome) mappings.push({ from: manifest.source.managerDshHome, to: workspace?.managerHome ?? join(dataRoot, '.local/platform-home') })
+      if (manifest.source.managerDshHome) mappings.push({ from: manifest.source.managerDshHome, to: workspace?.managerHome ?? workspaceLocalPath(dataRoot, 'platform-home') })
       if (workspace && manifest.workspace) mappings.push({ from: manifest.workspace.sourceRoot, to: workspace.root })
       const changedMappings = mappings.filter(mapping => mapping.from !== mapping.to)
       const rewritten = rewriteKnownPaths(dataRoot, mappings)
@@ -198,8 +197,8 @@ export function install(options: InstallOptions): InstallReport {
 
     console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
     const runtime = installRuntime(bundleRoot, prefix, dataRoot)
-    mkdirSync(join(prefix, '.local'), { recursive: true })
-    writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify(manifest), { mode: 0o600 })
+    mkdirSync(workspaceLocalPath(prefix), { recursive: true })
+    writeFileSync(workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest), { mode: 0o600 })
     report.runtime = runtime.versions
     warnings.push(...runtime.warnings)
 
