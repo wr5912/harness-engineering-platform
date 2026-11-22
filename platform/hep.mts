@@ -62,9 +62,12 @@ try {
   if (!(command in domains)) throw Object.assign(new Error(`未知命令：${command}`), { code: 'unknown_command' })
   const spec = domains[command as Domain]
   const args = argv.slice(1)
-  if (command === 'data' && args[0] !== 'doctor') {
+  if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'instances') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/instance-import-cli.mts')]
+    args.splice(0, 2)
+  } else if (command === 'data' && args[0] !== 'doctor') {
     if (args.some(arg => !['--help', '-h', '--json'].includes(arg))) {
-      throw Object.assign(new Error('数据命令使用 hep data doctor'), { code: 'unknown_command' })
+      throw Object.assign(new Error('数据命令使用 hep data doctor 或 hep data migrate-domain instances'), { code: 'unknown_command' })
     }
     args.unshift('doctor', '--help')
   }

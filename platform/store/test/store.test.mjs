@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,8 @@ import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../store.mts'
 import { backupDatabase, restoreDatabase } from '../backup.mts'
+import { importInstances, planInstanceImport } from '../instances.mts'
+import { instanceStateRoot } from '../../paths.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -37,7 +39,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       status = await inspectStore(urlFile)
     }
     assert.equal(status.state, 'schema_mismatch')
-    assert.deepEqual(await migrateStore(urlFile), ['0001_initial'])
+    assert.deepEqual(await migrateStore(urlFile), ['0001_initial', '0002_instance_payload'])
     assert.deepEqual(await migrateStore(urlFile), [])
     assert.equal((await inspectStore(urlFile)).state, 'ready')
 
@@ -58,6 +60,30 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, 1)
     await assert.rejects(sql`delete from hep.audit_events`.execute(app), { code: '42501' })
     await assert.rejects(sql`update hep.audit_events set outcome = 'other'`.execute(app), { code: '42501' })
+    const data = join(root, 'data')
+    mkdirSync(data)
+    const workspace = 'workspace-import-fixture'
+    writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
+    const legacy = name => {
+      const directory = join(instanceStateRoot(data), name)
+      mkdirSync(directory, { recursive: true })
+      const file = join(directory, 'instance.json')
+      writeFileSync(file, JSON.stringify({ name, asset_root: data, agent_id: 'demo-agent', port: 18001, profile: 'web', model_policy: { source: 'fixture' } }))
+      return file
+    }
+    legacy('saved-instance')
+    const duplicate = legacy('z-duplicate')
+    const conflicting = planInstanceImport(data)
+    assert.equal(conflicting.issues.length, 1)
+    await assert.rejects(importInstances(data, appFile, conflicting.source_digest), /对账/)
+    unlinkSync(duplicate)
+    const preview = planInstanceImport(data)
+    assert.deepEqual(preview.instances, [{ name: 'saved-instance', port: 18001, mode: 'explicit', status: 'unknown' }])
+    await assert.rejects(importInstances(data, appFile, '0'.repeat(64)), /已变化/)
+    assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'imported')
+    assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'unchanged')
+    const imported = await sql`select payload from hep.instances where workspace_id = ${workspace}`.execute(app)
+    assert.deepEqual(imported.rows[0].payload.model_policy, { source: 'fixture' })
     const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
     assert.match(backup.sha256, /^[a-f0-9]{64}$/)
