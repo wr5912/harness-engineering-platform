@@ -243,6 +243,15 @@ if sys.argv[1:] == ["run", "build"]:
     def mcp_store(self):
         return json.loads((self.assets / "mcp/manager.json").read_text())
 
+    def prepare_legacy_mcp_fixture(self):
+        self.prepare()
+        self.remove_mcp_store()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
+            sys.modules.pop("workspace_paths", None)
+            namespace = runpy.run_path(str(self.launcher))
+            namespace["migrate_mcp_patch"](self.profile)
+        return namespace
+
     def free_port(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -740,8 +749,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert started.returncode == 0, started.stderr
 
     def test_mcp_credentials_migrate_bytes_and_share_save_lock_with_legacy_readers(self):
-        self.prepare()
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.prepare_legacy_mcp_fixture()
         with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             paths["legacyFile"].unlink()
@@ -775,8 +783,7 @@ if sys.argv[1:] == ["run", "build"]:
             assert (paths["legacyFile"].is_symlink())
 
     def test_mcp_credentials_converge_identical_files_and_preserve_conflicts(self):
-        self.prepare()
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.prepare_legacy_mcp_fixture()
         with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             original = paths["file"].read_bytes()
@@ -795,8 +802,7 @@ if sys.argv[1:] == ["run", "build"]:
             assert (paths["legacyLock"].is_symlink())
 
     def test_mcp_credentials_reject_untrusted_directory_before_creating_any_lock(self):
-        self.prepare()
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.prepare_legacy_mcp_fixture()
         with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             paths["directory"].rename(paths["directory"].with_name("saved-mcp"))
@@ -809,8 +815,7 @@ if sys.argv[1:] == ["run", "build"]:
             assert (paths["legacyLock"].is_symlink())
 
     def test_mcp_credentials_preserve_other_writer_lock_and_release_own_failed_save(self):
-        self.prepare()
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.prepare_legacy_mcp_fixture()
         with mock.patch.dict(os.environ, self.env, clear=True):
             paths = namespace["mcp_credential_paths"]()
             paths["lock"].write_text("fixture-held-lock")
