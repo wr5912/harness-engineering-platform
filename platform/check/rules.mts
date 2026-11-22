@@ -10,6 +10,7 @@ import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
 import { externalChecks } from './external-checks.mts'
 import { configRules, managedEnvName } from './config-rules.mts'
+import { composeRules } from './compose-rules.mts'
 import { legacyMechanismsCheck } from './legacy-mechanisms.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -200,6 +201,7 @@ export const rules: Check[] = [
   ...isolationChecks,
   ...externalChecks,
   ...configRules,
+  ...composeRules,
 ]
 
 export function registryIds(contents: Buffer | undefined): string[] {

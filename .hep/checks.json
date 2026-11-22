@@ -19,6 +19,9 @@
     "C-EXT-01",
     "C-EXT-02",
     "C-CFG-01",
+    "C-CFG-02",
+    "C-CFG-03",
+    "C-CFG-04",
     "C-CFG-05"
   ],
   "test_suites": {
