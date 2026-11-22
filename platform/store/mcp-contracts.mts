@@ -103,6 +103,16 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
         }))
       })
     },
+    async catalogs(ids: string[]) {
+      if (!ids.length) return new Map<string, ContractCatalog>()
+      return use(async db => {
+        const { rows } = await sql<{ service_key: string; lkg_tools_digest: string }>`
+          select service_key, lkg_tools_digest from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+          where ${currentWorkspace} and service_key = any(${ids}::text[]) and lkg_tools_digest is not null`.execute(db)
+        return new Map(await Promise.all(rows.map(async row =>
+          [row.service_key, await readCatalog(workspace.root, row.lkg_tools_digest)] as const)))
+      })
+    },
     async retainedCatalog(serverId: string, digest: string) {
       if (!serviceId.test(serverId) || !digestPattern.test(digest)) return
       return use(async db => {

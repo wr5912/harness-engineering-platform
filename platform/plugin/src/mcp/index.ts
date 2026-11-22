@@ -11,7 +11,7 @@ import { programRoot, workspaceConfigPath, workspaceIdentity, workspaceOwnsInsta
 import { readInstanceRegistration } from '../../../store/registration.mts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from './execution-receipts.ts'
 import { executableCatalog, type CompositionExecutionContext } from './extension.ts'
-import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, compositionContractDrift, saveRegistry, type McpRegistry } from './executor.ts'
+import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, compositionContractCatalogs, compositionContractDrift, saveRegistry, type McpRegistry } from './executor.ts'
 import { callOpenApiOperation, limitedText, loadOpenApi, normalizeConnection, publicConnection, validateSpecUrl, type CredentialRef } from './openapi.ts'
 import { managedDispatch, managementDispatch, type ManagedDispatch } from './control.ts'
 import { currentBusinessContext, getBusinessControl } from '../business-control/core.ts'
@@ -34,7 +34,10 @@ function success<T>(value: T): ConnectionRpcResult<T> {
 async function listState(registry: McpRegistry, assetRoot: string, compositionsFile: string) {
   const { catalog, revision } = readCompositions(compositionsFile)
   const drafts = inspectDraftBinding(assetRoot)
-  const contracts = await registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()]).catch(() => undefined)
+  const [contracts, contractCatalogs] = await Promise.all([
+    registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()]).catch(() => undefined),
+    compositionContractCatalogs(registry).catch(() => undefined),
+  ])
   return {
     workspace_id: workspaceIdentity(assetRoot).id,
     connections: [
@@ -57,11 +60,11 @@ async function listState(registry: McpRegistry, assetRoot: string, compositionsF
       ...(entry.draft && contracts ? { reviewTools: await compositionContractDrift(registry, entry.draft, catalog, contracts).catch(() => []) } : {}),
       inputSchema: entry.published?.workflow && registry.extension?.workflows?.[entry.published.workflow] ? compositionInputSchema(entry.published, registry.extension) : undefined,
       ...(entry.published ? { binding: { compositionId: entry.id, versionId: entry.publishedVersionId,
-        expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry) } } : {}),
+        expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry, contractCatalogs) } } : {}),
       versions: entry.versions?.map(version => {
         try {
           return { ...version, binding: { compositionId: entry.id, versionId: version.versionId,
-            expectedImplementationDigest: compositionImplementationDigest(version.config, registry.extension, catalog, registry) } }
+            expectedImplementationDigest: compositionImplementationDigest(version.config, registry.extension, catalog, registry, contractCatalogs) } }
         } catch (error) {
           return { ...version, bindingError: error instanceof Error ? error.message : String(error) }
         }
@@ -242,10 +245,11 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
       if (endpoint === 'compositionTools') {
         const { catalog } = readCompositions(compositionsFile), drafts = inspectDraftBinding(assetRoot)
         const available = executableCatalog(catalog, registry.extension ?? (registry.threat ? { threat: registry.threat } : undefined))
+        const contractCatalogs = await compositionContractCatalogs(registry).catch(() => undefined)
         const tools = [
           ...available.compositions.filter(entry => !drafts.compositions.some(item => item.config.toolName === entry.published!.toolName)).map(entry => ({
             config: entry.published!, binding: { compositionId: entry.id, versionId: entry.publishedVersionId,
-              expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry) },
+              expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry, contractCatalogs) },
           })),
           ...drafts.compositions.map(item => ({ config: item.config, binding: undefined })),
         ].map(({ config, binding }) => ({ name: config.toolName, description: config.description || config.title,
@@ -402,13 +406,19 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         if (endpoint === 'publishComposition') {
           if (request.version !== 'draft') throw new Error('只能发布已保存的草稿')
           const dry = await dryRunComposition(registry, config, request.input ?? {}, catalog)
+          const drift = await compositionContractDrift(registry, config, catalog)
+          if (drift.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools: drift })
+          if (request.expectedImplementationDigest !== undefined) {
+            const preview = await compositionVersion(assetRoot, config, registry.extension, catalog, registry)
+            if (request.expectedImplementationDigest !== preview.implementationDigest) {
+              return failure('conflict', '组合实现或工具合同已变化，请重新预览后发布')
+            }
+          }
           const entry = catalog.compositions.find(item => item.id === request.compositionId)!
           const frozen = config.engine === 'lfx' ? { ...config, flowDigest: registry.extension?.workflows?.[config.workflow!]?.native?.freeze(config) } : config
           if (config.engine === 'lfx' && !frozen.flowDigest) throw new Error('LFX 冻结能力尚未装载')
           const actual = await compositionVersion(assetRoot, frozen, registry.extension, catalog, registry)
           const published = config.workflow ? { ...frozen, implementation: actual.implementationDigest } : frozen
-          const drift = await compositionContractDrift(registry, config, catalog)
-          if (drift.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools: drift })
           publishCompositionVersion(entry, published, config.workflow ? actual.implementationDigest : undefined)
           writeCompositions(compositionsFile, catalog, revision)
           return success({ ...await listState(registry, assetRoot, compositionsFile), dry })

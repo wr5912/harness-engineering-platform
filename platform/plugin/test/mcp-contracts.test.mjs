@@ -201,18 +201,26 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   })
   const owner = { principal: { kind: 'owner' } }
   const call = (endpoint, payload, peer = owner) => route(endpoint, payload, AbortSignal.timeout(7000), peer)
-  const publish = compositionId => call('publishComposition', {
+  const draftRequest = compositionId => ({
     compositionId, version: 'draft', revision: readCompositions(compositionsFile).revision, input: { asset: 'Demo' },
   })
+  const publish = (compositionId, expectedImplementationDigest) => call('publishComposition', { ...draftRequest(compositionId), expectedImplementationDigest })
+  const digest = async compositionId => {
+    const result = await call('dryRunComposition', draftRequest(compositionId))
+    assert.equal(result.ok, true, JSON.stringify(result.error))
+    return result.value.version.implementationDigest
+  }
   const accept = (digest, peer) => call('acceptContract', { serverId: openapi.id, digest }, peer)
 
+  const beforeAffected = await digest('forecast')
+  const beforeIndependent = await digest('calendar')
   replies.units = true
   const first = await observe()
   assert.equal(first.state, 'spec_drift')
   assert.match(first.pendingDigest, /^[a-f0-9]{64}$/)
   assert.equal((await accept(first.pendingDigest, { principal: { kind: 'external' } })).error.code, 'forbidden')
   assert.equal((await publish('forecast')).error.code, 'spec_drift')
-  assert.equal((await publish('calendar')).ok, true)
+  assert.equal((await publish('calendar', beforeIndependent)).ok, true)
   const listed = await call('list', {})
   assert.equal(listed.value.connections.find(item => item.id === openapi.id).contract.pendingDigest, first.pendingDigest)
   assert.deepEqual(listed.value.compositions.find(item => item.id === 'forecast').reviewTools, [{ service: 'weather', tool: 'get_asset' }])
@@ -235,7 +243,15 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.equal(results.filter(item => item.ok).length, 1)
   assert.equal(results.find(item => !item.ok).error.code, 'contract_conflict')
   assert.deepEqual((await observe()).drift, ['forecast_v2'])
-  assert.equal((await publish('forecast')).ok, true)
+  const preserved = await call('compositionTools', {})
+  assert.equal(preserved.value.tools.find(tool => tool.name === 'calendar')._meta.harness.expectedImplementationDigest, beforeIndependent)
+  const stale = await publish('forecast', beforeAffected)
+  assert.equal(stale.error.code, 'conflict', JSON.stringify(stale))
+  const afterAffected = await digest('forecast')
+  assert.notEqual(afterAffected, beforeAffected)
+  assert.equal((await publish('forecast', afterAffected)).ok, true)
+  const tools = await call('compositionTools', {})
+  assert.equal(tools.value.tools.find(tool => tool.name === 'forecast')._meta.harness.expectedImplementationDigest, afterAffected)
   assert.deepEqual(JSON.parse(await readFile(join(data, '.local', 'artifacts', 'mcp-contracts', baseline.lkgDigest + '.json'), 'utf8')), original)
 
   const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')

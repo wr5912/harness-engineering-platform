@@ -18,7 +18,8 @@ import { lfxDependencies } from './lfx-assets.ts'
 import { compositionExecutionDigest } from './execution-receipts.ts'
 import { currentBusinessContext } from '../business-control/core.ts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
-import type { ContractStatus } from '../../../mcp/contracts.mts'
+import type { ContractCatalog, ContractStatus } from '../../../mcp/contracts.mts'
+import { mcpImplementationFiles } from './implementation-files.mts'
 
 export type ConnectionStatus = {
   registered: boolean
@@ -36,7 +37,7 @@ export type McpRegistry = {
   threat?: ThreatRuntime
   extension?: CompositionExtension
   control?: ManagedDispatch
-  contracts?: Pick<McpContractStore, 'status'>
+  contracts?: Pick<McpContractStore, 'status'> & Partial<Pick<McpContractStore, 'catalogs'>>
   access?: { context(): unknown; assertRunRead(context: unknown, runId: string): void; bindRun(context: unknown, runId: string): void }
   native?: {
     load(connection: OpenApiConnection, signal?: AbortSignal): Promise<any>
@@ -98,15 +99,10 @@ let developmentSourceDigest: string | undefined
 function sourceDigestOf(): string {
   if (typeof __PLATFORM_MCP_IMPLEMENTATION_DIGEST__ !== 'undefined') return __PLATFORM_MCP_IMPLEMENTATION_DIGEST__
   if (developmentSourceDigest !== undefined) return developmentSourceDigest
-  const files = ['definition.ts', 'compositions.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'lfx-runtime.ts', 'lfx-assets.ts']
-    .map(file => `platform/plugin/src/mcp/${file}`)
-    .concat(['platform/plugin/build.mjs', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
-      'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',
-      ...['contracts.ts', 'core.ts', 'providers.ts', 'reports.ts'].map(file => `platform/plugin/src/business-control/${file}`),
-      ...['index.ts', 'openapi.ts'].map(file => `plugins/mcp-manager/${file}`), ...['hep_lfx.py', 'server.py', 'requirements.txt'].map(file => `platform/mcp/lfx/${file}`)])
   try {
+    const root = programRoot()
     const hash = createHash('sha256')
-    for (const file of files) hash.update(file).update('\0').update(readFileSync(join(programRoot(), file)))
+    for (const file of mcpImplementationFiles(root)) hash.update(file).update('\0').update(readFileSync(join(root, file)))
     return developmentSourceDigest = hash.digest('hex')
   } catch {
     return developmentSourceDigest = 'unknown'
@@ -153,10 +149,10 @@ function connectionIdentities(definition: any, registry?: McpRegistry): any[] {
   })
 }
 
-export async function compositionContractDrift(registry: McpRegistry, config: CompositionConfig, catalog: Catalog, known?: Map<string, ContractStatus>) {
-  if (!registry.contracts && !known) return []
+function contractReferences(registry: McpRegistry, definition: any) {
   const references = new Map<string, Set<string> | undefined>()
   function visit(entry: any) {
+    if (!entry) return
     if (entry.workflow) for (const id of registry.extension?.workflows?.[entry.workflow]?.connections(entry) ?? []) references.set(id, undefined)
     if (entry.kind === 'composite') {
       for (const child of entry.dependencies) visit(child.definition)
@@ -170,13 +166,22 @@ export async function compositionContractDrift(registry: McpRegistry, config: Co
       }
     }
   }
-  visit(dependencyDefinitions(config, catalog))
+  visit(definition)
+  return references
+}
+
+export async function compositionContractDrift(registry: McpRegistry, config: CompositionConfig, catalog: Catalog, known?: Map<string, ContractStatus>) {
+  if (!registry.contracts && !known) return []
+  const references = contractReferences(registry, dependencyDefinitions(config, catalog))
   if (!references.size) return []
   const statuses = known ?? await registry.contracts?.status([...references.keys()])
   return [...references].flatMap(([service, names]) => (statuses?.get(service)?.drift ?? [])
     .filter(name => !names || names.has(name)).map(tool => ({ service, tool })))
 }
-function compositionImplementation(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry) {
+type ContractCatalogs = ReadonlyMap<string, ContractCatalog>
+
+function compositionImplementation(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry,
+  contractCatalogs?: ContractCatalogs) {
   const sourceDigest = sourceDigestOf()
   const normalized = config ? compositionConfig(config) : undefined
   if (normalized) delete normalized.implementation
@@ -185,13 +190,28 @@ function compositionImplementation(config?: CompositionConfig, extension?: Compo
   const dependencies = dependencyDefinitions(config, catalog)
   const workflowSources = (value: any): any => value && ({ workflow: value.workflow, sourceDigest: value.engine === 'lfx' ? extension?.workflows?.[value.workflow]?.native?.digest(value) : extension?.workflows?.[value.workflow]?.sourceDigest, children: value.dependencies?.map((child: any) => workflowSources(child.definition)) })
   const businessExtension = extension?.id ? { id: extension.id, sourceDigest: config?.workflow ? workflowSources(dependencies) : extension.sourceDigest ?? 'unknown' } : undefined
-  const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies, connections: connectionIdentities(dependencies, registry) })).digest('hex')
+  const contracts = registry && contractCatalogs?.size ? [...contractReferences(registry, dependencies)]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .flatMap(([id, names]) => {
+      const upstream = contractCatalogs.get(id)
+      if (!upstream) return []
+      const tools = upstream.tools.filter(tool => !names || names.has(tool.name))
+        .map(({ name, fixed, fields }) => ({ name, fixed, fields }))
+      return [{ id, tools }]
+    }) : []
+  const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies,
+    connections: connectionIdentities(dependencies, registry), ...(contracts.length ? { contracts } : {}) })).digest('hex')
   return { sourceDigest, businessExtension, digest: implementationDigest, implementationDigest, definition,
     ...(config ? { versionId: compositionVersionId(config) } : {}) }
 }
 
-export function compositionImplementationDigest(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry): string {
-  return compositionImplementation(config, extension, catalog, registry).implementationDigest
+export function compositionImplementationDigest(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry,
+  contractCatalogs?: ContractCatalogs): string {
+  return compositionImplementation(config, extension, catalog, registry, contractCatalogs).implementationDigest
+}
+
+export async function compositionContractCatalogs(registry: McpRegistry) {
+  return registry.contracts?.catalogs?.([...registry.openapi.keys(), ...registry.mcp.keys()])
 }
 
 export async function compositionVersion(assetRoot: string, config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry) {
@@ -199,7 +219,10 @@ export async function compositionVersion(assetRoot: string, config?: Composition
   const programCommit = await gitCommitOf(programRoot())
   const programDirty = await gitDirtyOf(programRoot())
   const gitDirty = await gitDirtyOf(assetRoot)
-  return { gitCommit, gitDirty, programCommit, programDirty, ...compositionImplementation(config, extension, catalog, registry) }
+  const contracts = config && registry?.contracts?.catalogs
+    ? await registry.contracts.catalogs([...contractReferences(registry, dependencyDefinitions(config, catalog)).keys()])
+    : undefined
+  return { gitCommit, gitDirty, programCommit, programDirty, ...compositionImplementation(config, extension, catalog, registry, contracts) }
 }
 
 function statusFor(registry: McpRegistry, id: string): ConnectionStatus {

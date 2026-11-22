@@ -3,11 +3,11 @@ import { digestOf, redacted } from './openapi.ts'
 import { loadOpenApi, execute } from 'harness-mcp-manager-openapi'
 import type { ThreatRuntime, CompositionExtension } from './extension.ts'
 import { managedServer } from './control.ts'
-import type { McpContractStore } from '../../../store/mcp-contracts.mts'
+import type { McpRegistry } from './executor.ts'
 import { blockedContractTool } from '../../../mcp/contracts.mts'
 
 export function createManagedMcpHandler(assetRoot: string, servers: () => any[], options: {
-  threat?: ThreatRuntime; extension?: CompositionExtension; contracts?: Pick<McpContractStore, 'status'>
+  threat?: ThreatRuntime; extension?: CompositionExtension; contracts?: McpRegistry['contracts']
   observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
 } = {}) {
   return createMcpHandler(assetRoot, {
