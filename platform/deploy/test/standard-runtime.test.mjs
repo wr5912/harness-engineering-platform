@@ -6,6 +6,7 @@ import test from 'node:test'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
+import { pnpmLockCheck } from '../../check/dependency-rules.mts'
 import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
@@ -100,6 +101,25 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   symlinkSync(outside, join(runtime, 'node_modules/@deepseek-ai/foreign'))
   write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { '@deepseek-ai/foreign': '1.0.0' } }))
   assert.throws(() => checkRuntimePeerDependencies(f.program, f.data), /DSH dependency resolved outside immutable installation/)
+})
+
+test('C-DEP-04 拒绝当前锁以外的包与被替换的实际安装锁', t => {
+  const f = fixture(t)
+  // 用同一个解析器安装链接为夹具提供 YAML 解析；项目依赖树留在独立空目录。
+  const root = join(f.root, 'dependency-closure')
+  const lock = 'packages:\n  sample@1.0.0: {}\n'
+  for (const path of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+    write(join(root, path, 'pnpm-lock.yaml'), lock)
+    write(join(root, path, 'node_modules/.pnpm/lock.yaml'), lock)
+    write(join(root, path, 'node_modules/.pnpm/sample@1.0.0/node_modules/sample/package.json'), '{"name":"sample","version":"1.0.0"}')
+  }
+  symlinkSync(new URL('../../plugin/node_modules/yaml', import.meta.url), join(root, 'platform/plugin/node_modules/yaml'), 'dir')
+  assert.deepEqual(pnpmLockCheck.run({ root }), [])
+  const web = join(root, 'runtime/adapters/dsh-web/node_modules/.pnpm')
+  write(join(web, 'sample@0.9.0/node_modules/sample/package.json'), '{"name":"sample","version":"0.9.0"}')
+  assert.match(pnpmLockCheck.run({ root })[0].message, /包 sample@0\.9\.0/)
+  write(join(web, 'lock.yaml'), 'packages: {}\n')
+  assert.match(pnpmLockCheck.run({ root })[0].message, /与仓库锁不一致/)
 })
 
 test('每次缓存复用均在断网容器实测，镜像启动失败禁止返回可用资源', async t => {
