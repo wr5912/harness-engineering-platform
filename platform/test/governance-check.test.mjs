@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { gitleaksCommand } from '../check/rules.mts'
+
+const project = fileURLToPath(new URL('../../', import.meta.url))
+const runner = join(project, 'platform/check/runner.mts')
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-check-test-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const env = { ...process.env, HEP_CHECK_PROGRAM_ROOT: project, HEP_NODE: process.execPath }
+  const run = (command, args) => spawnSync(command, args, { cwd: root, env, encoding: 'utf8' })
+  const git = (...args) => {
+    const result = run('git', args)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  const write = (path, value) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), value)
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'fixture')
+  git('config', 'user.email', 'fixture@example.invalid')
+  write('.hep/checks.json', readFileSync(join(project, '.hep/checks.json')))
+  write('.hep/check-exemptions.yaml', '[]\n')
+  write('.hep/ratchet.json', '{}\n')
+  write('README.md', '# 建立测试仓\n')
+  git('add', '.')
+  git('commit', '-qm', '建立检查测试仓', '-m', '初始化基线配置和示例文档。')
+  const check = (id, ...options) => {
+    const result = run(process.execPath, [runner, '--json', '--strict', '--id', id, ...options])
+    assert.ok(result.stdout, result.stderr)
+    const report = JSON.parse(result.stdout).repositories[0]
+    assert.ok(report.checks, report.error)
+    assert.equal(report.checks.length, 1)
+    return { status: result.status, rule: report.checks[0], raw: result.stdout, report }
+  }
+  return { root, write, run, git, check }
+}
+
+test('C-DATA-01 从暂存区读取大文件，即使工作树已变小', t => {
+  const { write, git, check } = fixture(t)
+  write('bulk.txt', Buffer.alloc(1_000_001))
+  git('add', 'bulk.txt')
+  write('bulk.txt', '已缩小')
+  const result = check('C-DATA-01', '--point', 'H')
+  assert.equal(result.status, 1)
+  assert.equal(result.rule.findings[0].path, 'bulk.txt')
+})
+
+test('C-SSOT-06 拒绝生成目录中的改动，并检查暂存忽略规则', t => {
+  const { write, git, check } = fixture(t)
+  write('dist/result.txt', '生成内容')
+  write('.gitignore', 'dist/\n')
+  git('add', '.gitignore')
+  git('add', '-f', 'dist/result.txt')
+  const result = check('C-SSOT-06', '--point', 'H')
+  assert.equal(result.status, 1)
+  assert.ok(result.rule.findings.some(item => item.path === 'dist/result.txt'))
+  assert.ok(result.rule.findings.some(item => item.path === '.gitignore'))
+})
+
+test('真实 Git 提交经过 pre-commit 和 commit-msg，可用完整说明提交修复', t => {
+  const { root, write, run, git } = fixture(t)
+  cpSync(join(project, '.hep/hooks'), join(root, '.hep/hooks'), { recursive: true, verbatimSymlinks: true })
+  git('config', 'core.hooksPath', '.hep/hooks')
+  write('platform/new-code.py', 'print("fixture")\n')
+  git('add', 'platform/new-code.py')
+  const invalidCode = run('git', ['commit', '-qm', '添加示例源码', '-m', '用于测试提交入口。'])
+  assert.equal(invalidCode.status, 1)
+  assert.match(invalidCode.stderr, /C-TS-01\s+FAIL/)
+  git('rm', '--cached', 'platform/new-code.py')
+  write('README.md', '# 生成良好的提交说明\n')
+  git('add', 'README.md')
+  const invalidMessage = run('git', ['commit', '-qm', '修复问题', '-m', '有正文但标题泛化。'])
+  assert.equal(invalidMessage.status, 1)
+  assert.match(invalidMessage.stderr, /C-COMMIT-01\s+FAIL/)
+  git('commit', '-qm', '补充检查入口说明', '-m', '说明提交检查验证了暂存文件与提交消息。')
+})
+
+test('C-SEC-01 用 gitleaks 检测暂存日志中的合成凭据并只输出位置', t => {
+  const { write, git, check } = fixture(t)
+  const binary = spawnSync(gitleaksCommand(), ['version'], { encoding: 'utf8' })
+  assert.equal(binary.status, 0, '请先运行 platform/check/bootstrap-gitleaks.sh')
+  const fake = 'ghp_' + 'ABCDEFGHIJKLMNOP0123456789abcdefghij'
+  write('logs/test.log', `token=${fake}\n`)
+  git('add', 'logs/test.log')
+  write('logs/test.log', '已脱敏\n')
+  const result = check('C-SEC-01', '--point', 'H')
+  assert.equal(result.status, 1)
+  assert.equal(result.rule.findings[0].path, 'logs/test.log')
+  assert.ok(!result.raw.includes(fake))
+})
+
+test('C-PORT-01 拦截普通源码中的已登记端口，允许 env schema', t => {
+  const { write, check } = fixture(t)
+  write('platform/env/schema.mts', 'export const port = 18120\n')
+  write('platform/service.mts', 'export const port = 18120\n')
+  const result = check('C-PORT-01')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.map(({ path }) => path), ['platform/service.mts'])
+})
+
+test('C-DOC-02 校验缺失文件和同文件链接锚点', t => {
+  const { write, check } = fixture(t)
+  write('README.md', '# 初始说明\n\n[链接不存在](gone.md)\n[锚点不存在](#gone)\n[当前标题](#初始说明)\n')
+  const result = check('C-DOC-02')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.map(({ line }) => line), [3, 4])
+})
+
+test('C-TEST-01 拒绝套件无法到达的测试', t => {
+  const { write, check } = fixture(t)
+  write('platform/test/reachable.test.mjs', '')
+  write('platform/orphan.test.mjs', '')
+  const result = check('C-TEST-01')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.map(({ path }) => path), ['platform/orphan.test.mjs'])
+})
+
+test('C-REV-01 检测增加，自动下调基线，拒绝手工抬高计数', t => {
+  const { root, write, git, check } = fixture(t)
+  const nested = 'function check(value) { if (value) { if (value) { if (value) { if (value) { return true } } } } }\n'
+  write('platform/service.mts', nested)
+  const seeded = check('C-REV-01', '--init-ratchet')
+  assert.equal(seeded.status, 0)
+  assert.equal(seeded.rule.counts['max-depth'], 1)
+  assert.ok(seeded.report.changedBaseline)
+  git('add', '.hep/ratchet.json')
+  git('commit', '-qm', '记录检查基线', '-m', '以单项嵌套违规建立基线。')
+  write('platform/service.mts', nested + nested.replace('function check(', 'function another('))
+  assert.equal(check('C-REV-01').status, 1)
+  write('platform/service.mts', 'export const value = true\n')
+  const reduced = check('C-REV-01')
+  assert.equal(reduced.status, 0)
+  assert.equal(reduced.rule.counts['max-depth'], 0)
+  assert.ok(reduced.report.changedBaseline)
+  git('add', '.hep/ratchet.json')
+  git('commit', '-qm', '收紧嵌套深度基线', '-m', '移除嵌套链后以零项作为历史基线。')
+  const counters = JSON.parse(readFileSync(join(root, '.hep/ratchet.json')))
+  counters['C-REV-01']['max-depth'] = 2
+  write('.hep/ratchet.json', JSON.stringify(counters))
+  assert.equal(check('C-REV-01').status, 1)
+})
+
+test('有效豁免仅覆盖登记路径，到期后恢复检查', t => {
+  const { write, check } = fixture(t)
+  const day = new Date().toISOString().slice(0, 10)
+  write('README.md', '[缺失文件](gone.md)\n')
+  const exempt = expires => `- id: C-DOC-02\n  path: README.md\n  reason: 迁移窗口验证\n  expires: "${expires}"\n`
+  write('.hep/check-exemptions.yaml', exempt(day))
+  const accepted = check('C-DOC-02')
+  assert.equal(accepted.status, 0)
+  assert.equal(accepted.rule.accepted.length, 1)
+  write('.hep/check-exemptions.yaml', exempt('2020-01-01'))
+  assert.equal(check('C-DOC-02').status, 1)
+})

@@ -31,3 +31,11 @@ node_modules/
 
 # 离线安装包输出
 dist/
+
+# 准生产生成产物和本地证据
+lib/
+artifacts/
+evidence/
+screenshots/
+*.log
+*.tsbuildinfo

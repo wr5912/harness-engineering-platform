@@ -31,6 +31,12 @@ EOF
 
 run_python() { "$HEP_PYTHON" "$@"; }
 run_node() { "$HEP_NODE" "$@"; }
+run_node_suite() {
+  local -a task_files=()
+  mapfile -d '' -t task_files < <(run_node "$ROOT/platform/check/suite-files.mts" "$ROOT" "$1")
+  [[ ${#task_files[@]} -gt 0 ]] || return 2
+  run_node --test --test-concurrency=1 "${task_files[@]}"
+}
 run_pnpm() {
   if [[ -z "${HEP_PNPM:-}" ]]; then
     echo "test: 缺少 pnpm；请通过安装包环境或 HEP_PNPM 提供已生效路径" >&2
@@ -70,19 +76,18 @@ prepare_research() {
 
 test_research() {
   prepare_research
-  run_node --test --test-concurrency=1 runtime/research/test_*.mjs
+  run_node_suite test-research
   run_python -m pytest -q runtime/research/kev-data/tests/test_native_input.py runtime/research/kev-data/tests/test_platform_export.py -k 'actual_native_render_and_request_mapping or actual_upstream_loader_and_materializer'
 }
 
 test_deploy() {
   cd "$ROOT"
-  run_node --test --test-concurrency=1 platform/deploy/test/*.test.mjs
+  run_node_suite test-deploy
 }
 
 test_runtime() {
   cd "$ROOT"
-  local task_image_json task_runtime_image task_file
-  local -a task_tests=()
+  local task_image_json task_runtime_image
   task_runtime_image=${HARNESS_TEST_DSH_IMAGE:-}
   if [[ "${1:-}" == --image && $# == 2 ]]; then task_runtime_image=$2
   elif [[ $# != 0 ]]; then echo '用法：test-runtime [--image ID或tag]' >&2; return 2; fi
@@ -90,18 +95,13 @@ test_runtime() {
     task_image_json=$(run_python runtime/adapters/dsh-container/source_contract.py --image-identity-for "linux/$HEP_RUNTIME_ARCH")
     task_runtime_image=$(run_node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$task_image_json")
   fi
-  for task_file in runtime/adapters/dsh-container/test_*.mjs; do
-    # 此挂载证明仅读取被测容器的 /proc，由真实 Harness 驱动在容器内执行。
-    [[ "$task_file" == */test_home_submounts.mjs ]] || task_tests+=("$task_file")
-  done
-  task_tests+=(platform/test_lifecycle.mjs platform/test/*.test.mjs runtime/adapters/dsh-web/test/*.test.mjs)
-  HARNESS_TEST_DSH_IMAGE="$task_runtime_image" run_node --test --test-concurrency=1 "${task_tests[@]}"
+  HARNESS_TEST_DSH_IMAGE="$task_runtime_image" run_node_suite test-runtime
 }
 
 test_plugin() {
   cd "$ROOT/platform/plugin"
   run_pnpm run build
-  run_node --test --test-concurrency=1 test/*.test.mjs
+  run_node_suite test-plugin
 }
 
 case "${1:-help}" in

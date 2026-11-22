@@ -1,0 +1,12 @@
+{
+  "C-REV-01": {
+    "max-depth": 612,
+    "max-lines": 8,
+    "max-lines-per-function": 142,
+    "sonarjs/cognitive-complexity": 415
+  },
+  "C-ISO-01": {
+    "floating-promise": 224,
+    "misused-promise": 15
+  }
+}

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repository="$(git rev-parse --show-toplevel)"
+cursor="$repository"
+check_program="${HEP_CHECK_PROGRAM_ROOT:-}"
+while [[ -z "$check_program" ]]; do
+  if [[ -f "$cursor/platform/check/runner.mts" ]]; then
+    check_program="$cursor"
+  elif [[ -f "$cursor/.hep-lab/sources.json" && -f "$cursor/harness-engineering-platform/platform/check/runner.mts" ]]; then
+    check_program="$cursor/harness-engineering-platform"
+  elif [[ "$cursor" == / ]]; then
+    echo 'hep check: 找不到程序仓，请在五仓工作区执行，或设置 HEP_CHECK_PROGRAM_ROOT' >&2
+    exit 2
+  else
+    cursor="$(dirname -- "$cursor")"
+  fi
+done
+HARNESS_PROGRAM_ROOT="$check_program"
+. "$check_program/platform/interpreters.sh"
+check_node="${HEP_NODE:-$(hep_find_interpreter node || true)}"
+if ! hep_interpreter_compatible node "$check_node"; then
+  echo 'hep check: 需要 Node.js 24.9+' >&2
+  exit 2
+fi
+case "$(basename -- "$0")" in
+  pre-commit) exec "$check_node" "$check_program/platform/check/runner.mts" --root "$repository" --point H ;;
+  commit-msg) exec "$check_node" "$check_program/platform/check/runner.mts" --root "$repository" --point H --commit-msg "$1" ;;
+  pre-push) exec "$check_node" "$check_program/platform/check/runner.mts" --root "$repository" --point L ;;
+  *) echo 'hep check: 不支持的 Git hook' >&2; exit 2 ;;
+esac

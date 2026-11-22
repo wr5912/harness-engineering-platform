@@ -1,0 +1,41 @@
+{
+  "checks": [
+    "C-DATA-01",
+    "C-SSOT-06",
+    "C-COMMIT-01",
+    "C-SEC-01",
+    "C-PORT-01",
+    "C-DOC-02",
+    "C-TEST-01",
+    "C-REV-01",
+    "C-TS-01",
+    "C-ISO-01",
+    "C-ISO-02"
+  ],
+  "test_suites": {
+    "test-python": [
+      "platform/test_dsh_platform.py",
+      "tests/**/test_*.py",
+      "runtime/adapters/dsh-container/**/test_*.py",
+      "runtime/research/kev-data/tests/**/test_*.py",
+      "runtime/research/test_evaluation_contract.py",
+      ".agents/skills/reviewing-agent-skills/tests/**/test_*.py",
+      "platform/mcp/lfx/test_runtime.py"
+    ],
+    "test-deploy": [
+      "platform/deploy/test/*.test.mjs"
+    ],
+    "test-runtime": [
+      "runtime/adapters/dsh-container/test_*.mjs",
+      "platform/test_lifecycle.mjs",
+      "platform/test/*.test.mjs",
+      "runtime/adapters/dsh-web/test/*.test.mjs"
+    ],
+    "test-plugin": [
+      "platform/plugin/test/*.test.mjs"
+    ],
+    "test-research": [
+      "runtime/research/test_*.mjs"
+    ]
+  }
+}
