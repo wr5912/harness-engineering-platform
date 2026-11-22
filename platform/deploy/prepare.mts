@@ -23,15 +23,16 @@ function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
 export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {}, dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined) {
-  if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对全部业务智能体依赖')
-  assertStandardRuntimeDependencies(programRoot, dataRoot)
+  if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对所选业务智能体依赖')
+  const agentSource = source?.startsWith('business:') ? source : undefined
+  assertStandardRuntimeDependencies(programRoot, dataRoot, { source: agentSource, arch })
   const expected = expectedImage(programRoot, arch)
   if (existsSync(archive)) {
     try {
       const archived = inspectImageArchive(archive, expected?.tag)
       const problems = verifyImageInfo(archived, { arch, fingerprint: expected?.fingerprint })
       if (!problems.length) {
-        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive })
+        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive }, agentSource)
         return archived
       }
       for (const problem of problems) preparationWarning(problem, hooks)
@@ -50,12 +51,14 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
     const baseImage = cachedBaseImage(programRoot, arch)
     await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
-      ...(baseImage ? ['--base-image-archive', baseImage] : [])], { signal: hooks.signal, cwd: programRoot, capture: false })
+      ...(baseImage ? ['--base-image-archive', baseImage] : [])], {
+      signal: hooks.signal, cwd: programRoot, capture: false, env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot },
+    })
     image = inspectImage(expectedImage(programRoot, arch).tag)
   }
   const problems = verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint })
   if (problems.length) throw new Error(problems.join("；"))
-  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: image.id })
+  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: image.id }, agentSource)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
   const partial = `${archive}.${randomUUID()}.partial`

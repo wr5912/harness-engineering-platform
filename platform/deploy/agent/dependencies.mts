@@ -1,11 +1,13 @@
 import { createRequire, isBuiltin } from 'node:module'
+import { businessIdentity, businessSource } from '../../plugin/src/agents/business-source.ts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../../plugin/src/workspace.ts'
 import { dependencyPackages, pythonPackages } from './snapshot.mts'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { standardDependencies } from '../../../runtime/adapters/dsh-container/standard-dependencies.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
+import type { Arch } from '../manifest.mts'
 
 /** 导出只使用标准镜像已锁定的第三方依赖，不复制宿主 node_modules 或 venv。 */
 export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSourceSnapshot) {
@@ -25,8 +27,8 @@ export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSou
   })
 }
 
-/** 标准部分必须覆盖业务仓全部当前 Harness，以及平台注入业务容器的入口。 */
-export function assertStandardRuntimeDependencies(programRoot: string, assetRoot: string) {
+/** 单智能体包检查其实际 Git 来源；平台包检查 active 清单。两者均检查共享入口。 */
+export function assertStandardRuntimeDependencies(programRoot: string, assetRoot: string, options: { source?: string; arch?: Arch } = {}) {
   const catalog = standardDependencies(programRoot)
   const { load } = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml')
   const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
@@ -39,7 +41,14 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
     }
   }
   const repository = businessAgentsRoot(assetRoot)
-  const agents = join(repository, 'agents')
+  const selected = options.source ? businessIdentity(options.source) : undefined
+  const manifestPath = join(repository, 'manifest.yaml')
+  const manifest = load(readFileSync(manifestPath, 'utf8'))
+  if (!Array.isArray(manifest?.agents)) throw new Error(`业务仓 agents 清单无效：${manifestPath}`)
+  const agents: Array<{ agent_id: string; path: string }> = manifest.agents.filter((entry: any) =>
+    selected ? entry.agent_id === selected.id : entry.status === 'active')
+  if (selected?.tag && !agents.length) agents.push({ agent_id: selected.id, path: `agents/${selected.id}` })
+  if (!agents.length) throw new Error(selected ? `业务仓未登记智能体 ${selected.id}` : '未发现 active 业务 Harness，不能跳过标准 Runtime 依赖校验')
   const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
   const { buildSync } = require('esbuild')
   const specifiers = (path: string, bundle = false): string[] => {
@@ -49,22 +58,26 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
       .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
   }
   const problems: string[] = []
-  const checkedAgents: string[] = []
+  const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
   const imports = new Set<string>()
   const python = new Set<string>()
-  if (!existsSync(agents)) throw new Error(`业务仓缺少 agents 目录：${agents}`)
-  for (const entry of readdirSync(agents, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
-    const candidate = join(agents, entry.name)
-    if (!existsSync(join(candidate, 'harness.yaml'))) continue
+  for (const entry of agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id))) {
+    const id = businessIdentity(entry.agent_id).id
+    if (entry.path !== `agents/${id}`) throw new Error(`业务仓索引路径与智能体 ID 不一致：${id}`)
+    const source = options.source ?? `business:${id}`
+    const root = selected?.tag ? businessSource(assetRoot, source).repository_root : repository
+    const candidate = join(root, entry.path)
     const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
-    checkedAgents.push(entry.name)
+    if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
     const extra = harness?.project_workspace?.path
-    const input = { programRoot, assetRoot, arch: process.arch === 'arm64' ? 'arm64' : 'amd64' } as AgentPackageInput
+    const input = { programRoot, assetRoot, arch: options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64') } as AgentPackageInput
+    const agentImports = new Set<string>()
+    const agentPython = new Set<string>()
+    const agentProblems: string[] = []
     const dependencies = [...dependencyPackages(candidate, input, extra ? [extra] : []), ...pythonPackages(candidate, input, extra ? [extra] : [])]
     for (const dependency of dependencies) {
-      if (dependency.kind === 'python') for (const line of dependency.requirements ?? []) python.add(line.split(' --hash=')[0].trim())
-      else for (const name of dependency.dependencies) imports.add(name)
+      if (dependency.kind === 'python') for (const line of dependency.requirements ?? []) agentPython.add(line.split(' --hash=')[0].trim())
+      else for (const name of dependency.dependencies) agentImports.add(name)
     }
     // 无 package.json 的业务脚本也必须声明可装载的第三方模块；不能只检查清单。
     for (const file of candidateFiles(candidate, ['.venv', 'venv'])) {
@@ -72,28 +85,31 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
       if (/(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
       if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue
       for (const specifier of specifiers(join(candidate, file))) {
-        imports.add(specifier)
+        agentImports.add(specifier)
         const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]
-        if (!Object.hasOwn(lockedNode, name)) problems.push(`${entry.name}/${file}: 未锁定第三方导入 ${specifier}`)
+        if (!Object.hasOwn(lockedNode, name)) agentProblems.push(`${id}/${file}: 未锁定第三方导入 ${specifier}`)
       }
     }
     for (const dep of runtimeDependencies(input, { candidate, dependencies } as AgentSourceSnapshot)) {
-      if (!dep.ready) problems.push(`${entry.name}/${dep.path}: ${dep.reason}`)
+      if (!dep.ready) agentProblems.push(`${id}/${dep.path}: ${dep.reason}`)
     }
+    agentReports.push({ agent: id, source, imports: [...agentImports].sort(), python: [...agentPython].sort(), problems: agentProblems })
+    for (const name of agentImports) imports.add(name)
+    for (const line of agentPython) python.add(line)
+    problems.push(...agentProblems)
   }
-  const manifest = JSON.parse(readFileSync(join(programRoot, 'platform/plugin/package.json'), 'utf8'))
+  const pluginManifest = JSON.parse(readFileSync(join(programRoot, 'platform/plugin/package.json'), 'utf8'))
   for (const name of ['mcp-manager.js', 'business-runtime.js']) {
     const path = join(programRoot, 'platform/plugin/lib', name)
     const imported = specifiers(path, true)
     for (const specifier of imported) imports.add(specifier)
     const names = imported.map(name => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0])
-    for (const missing of catalog.node({ dependencies: { ...manifest.devDependencies, ...manifest.dependencies } }, names)) problems.push(`platform/${name}: ${missing}`)
+    for (const missing of catalog.node({ dependencies: { ...pluginManifest.devDependencies, ...pluginManifest.dependencies } }, names)) problems.push(`platform/${name}: ${missing}`)
   }
-  if (!checkedAgents.length) throw new Error('未发现任何当前业务 Harness，不能跳过标准 Runtime 依赖校验')
   if (problems.length) throw new Error(`共享标准 Runtime 依赖不完整，请更新依赖锁并重建镜像：\n${problems.join('\n')}`)
   const node = lockedNode
   // 无根导出的库按实际使用的子路径验证；其余全部直接依赖也必须实际加载。
   for (const name of Object.keys(node)) if (![...imports].some(item => item.startsWith(name + '/'))) imports.add(name)
   for (const line of readFileSync(join(directory, 'requirements.txt'), 'utf8').split(/\r?\n/)) if (line.trim() && !line.startsWith('#')) python.add(line.split(' --hash=')[0].trim())
-  return { agents: checkedAgents.sort(), node, imports: [...imports].sort(), python: [...python].sort() }
+  return { agents: agentReports.map(report => report.agent), agentReports, node, imports: [...imports].sort(), python: [...python].sort() }
 }

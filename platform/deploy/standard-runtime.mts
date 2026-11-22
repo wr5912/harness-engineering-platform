@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
@@ -46,9 +47,9 @@ console.log(JSON.stringify({ status: 'passed', agents: contract.agents, node: co
 }
 
 /** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
-export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string }) {
-  if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位完整业务仓，不能跳过全部智能体依赖校验')
-  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot)
+export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string }, source?: string) {
+  if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位业务仓')
+  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch })
   const expected = expectedImage(programRoot, arch)
   let info = image.archive ? inspectImageArchive(image.archive, expected.tag, arch) : inspectImage(image.id || image.tag || expected.tag)
   const problems = verifyImageInfo(info, { arch, fingerprint: expected.fingerprint, id: image.id })
@@ -67,21 +68,22 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
     writeFileSync(script, runtimeDependencyProbe(contract))
     // 宿主临时目录保持私有，单文件挂载后由镜像内的非 root 用户读取。
     chmodSync(script, 0o644)
-    console.error(`标准 Runtime 强制校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
+    console.error(`标准 Runtime 强制校验：${contract.agents.join('、')}；镜像 ${info.id}；禁用网络`)
     const receipt = JSON.parse(run('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--platform', `linux/${arch}`,
       '--entrypoint', 'node', '--mount', `type=bind,source=${script},target=/opt/dsh-standalone/audit.mjs,readonly`, info.id,
       '/opt/dsh-standalone/audit.mjs'], { timeout: 0 }).trim().split('\n').at(-1)!)
     if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
-    console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
-    return { image: info.id, fingerprint: expected.fingerprint, ...receipt }
+    console.error(`标准 Runtime 本次业务依赖校验通过：${contract.agents.join('、')}`)
+    return { image: info.id, fingerprint: expected.fingerprint, ...receipt, agentReports: contract.agentReports }
   } finally { rmSync(directory, { recursive: true, force: true }) }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [program, data, arch, target] = process.argv.slice(2)
-  if (!program || !data) throw new Error('需要 program-root 和 data-root')
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { agent: { type: 'string' } } })
+  const [program, data, arch, target] = positionals
+  if (!program || !data || positionals.length > 4) throw new Error('需要 program-root 和 data-root')
   if (target) {
     if (arch !== 'amd64' && arch !== 'arm64') throw new Error('需要 amd64 或 arm64')
-    console.log(JSON.stringify(assertStandardRuntimeImage(resolve(program), resolve(data), arch, target.startsWith('sha256:') ? { id: target } : { tag: target })))
-  } else console.log(JSON.stringify(assertStandardRuntimeDependencies(resolve(program), resolve(data))))
+    console.log(JSON.stringify(assertStandardRuntimeImage(resolve(program), resolve(data), arch, target.startsWith('sha256:') ? { id: target } : { tag: target }, values.agent)))
+  } else console.log(JSON.stringify(assertStandardRuntimeDependencies(resolve(program), resolve(data), { source: values.agent })))
 }

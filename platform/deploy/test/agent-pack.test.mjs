@@ -110,8 +110,17 @@ test('镜像身份缺失时不允许导出标准资源', async t => {
   await assert.rejects(packAgent(f.input), /镜像|image|资源/)
 })
 
-test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 或普通预览', async t => {
+test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 manifest 或普通预览', async t => {
   const f = fixture(t), messages = []
+  write(join(f.business, 'manifest.yaml'), `agents:
+- {agent_id: alpha, path: agents/alpha, status: active}
+- {agent_id: retired, path: agents/retired, status: inactive}
+- {agent_id: other, path: agents/other, status: active}
+`)
+  for (const id of ['retired', 'other']) {
+    write(join(f.business, 'agents', id, 'harness.yaml'), `agent: {id: ${id}}\n`)
+    write(join(f.business, 'agents', id, 'dsh/managed/package.json'), JSON.stringify({ dependencies: { 'fixture-missing-dependency': '1.0.0' } }))
+  }
   const preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
   assert.equal(JSON.stringify(preview).includes('synthetic-fixture-value'), false)
@@ -147,7 +156,9 @@ test('单 Agent 包归档、SHA与安装脚本完整，凭据不进入 manifest 
   assert.equal(healthcheck.start_period, '180s')
   assert.equal(healthcheck.retries, 30)
   assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'runtime-dependencies.validation.json', 'standalone_agent_launcher'])
-  assert.equal(JSON.parse(readFileSync(join(extracted, 'runtime-dependencies.validation.json'), 'utf8')).status, 'passed')
+  const audit = JSON.parse(readFileSync(join(extracted, 'runtime-dependencies.validation.json'), 'utf8'))
+  assert.equal(audit.status, 'passed')
+  assert.deepEqual(audit.agentReports.map(({ agent, problems }) => [agent, problems]), [['alpha', []]])
   assert.deepEqual(readdirSync(join(extracted, 'runtime')), ['bootstrap-docker.sh'])
   assert.equal(JSON.parse(readFileSync(join(extracted, 'host-resources/manifest.json'), 'utf8')).arch, f.input.arch)
   assert.ok(statSync(join(extracted, 'host-resources/docker-compose')).mode & 0o111)

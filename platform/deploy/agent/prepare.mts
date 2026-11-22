@@ -75,7 +75,7 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
     if (info.os !== 'linux') problems.push('标准镜像不是 Linux 镜像')
     if (problems.length) throw new Error(problems.join('；'))
-    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id })
+    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id }, input.experimentId)
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
       image: { tag: info.repoTags?.find(tag => tag === expected?.tag) ?? info.repoTags?.[0] ?? info.id, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: (info.arch ?? input.arch) as AgentResourceManifest['arch'], archive: imageArchive },

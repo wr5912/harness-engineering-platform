@@ -5,15 +5,38 @@ import test from 'node:test'
 import { assertStandardRuntimeDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
-import { fixture, write, catalog } from './agent-fixture.mjs'
+import { fixture, write, catalog, command } from './agent-fixture.mjs'
 
-test('标准镜像检查覆盖未选择的业务智能体及可选依赖', t => {
+test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
   const f = fixture(t), other = join(f.business, 'agents/beta')
+  const manifest = join(f.business, 'manifest.yaml')
+  const manifestWithBeta = status => `agents:
+- {agent_id: alpha, path: agents/alpha, status: active}
+- {agent_id: beta, path: agents/beta, status: ${status}}
+`
+  write(manifest, manifestWithBeta('inactive'))
   write(join(other, 'harness.yaml'), 'agent: {id: beta}\n')
   write(join(other, 'dsh/managed/package.json'), JSON.stringify({ optionalDependencies: { 'missing-runtime': '^1.0.0' } }))
+  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data).agents, ['alpha'])
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:beta' }), /beta.*missing-runtime/s)
+  write(manifest, manifestWithBeta('active'))
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /beta.*missing-runtime/s)
+  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:alpha' }).agents, ['alpha'])
   catalog(f, { 'missing-runtime': '1.0.0' })
-  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data).agents, ['alpha', 'beta'])
+  const contract = assertStandardRuntimeDependencies(f.program, f.data)
+  assert.deepEqual(contract.agents, ['alpha', 'beta'])
+  assert.deepEqual(contract.agentReports.map(({ agent, imports }) => [agent, imports]), [['alpha', []], ['beta', ['missing-runtime']]])
+})
+
+test('固定来源的依赖按实际 Git 资产校验', t => {
+  const f = fixture(t, 'amd64', 'business:alpha@locked')
+  write(join(f.candidate, 'dsh/managed/package.json'), JSON.stringify({ dependencies: { 'missing-at-head': '1.0.0' } }))
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:alpha' }), /missing-at-head/)
+  const pinned = command('git', ['rev-parse', 'refs/tags/locked'], f.business)
+  for (const source of ['business:alpha@locked', `business:alpha@${pinned}`]) {
+    const contract = assertStandardRuntimeDependencies(f.program, f.data, { source })
+    assert.deepEqual(contract.agentReports, [{ agent: 'alpha', source, imports: [], python: [], problems: [] }])
+  }
 })
 
 test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', t => {

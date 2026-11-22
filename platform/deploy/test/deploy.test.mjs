@@ -377,7 +377,8 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
       if (repo === data) {
         write(join(data, 'config/business-access.json'), JSON.stringify(sourceAccess))
         write(join(data, 'mcp/manager.json'), JSON.stringify(manager))
-        write(join(data, 'agents/fixture/harness.yaml'), '{}')
+        write(join(data, 'manifest.yaml'), 'agents:\n- {agent_id: fixture, path: agents/fixture, status: active}\n')
+        write(join(data, 'agents/fixture/harness.yaml'), 'agent: {id: fixture}\n')
       } else {
         const standalone = join(program, 'runtime/adapters/dsh-container/standalone-deps')
         write(join(standalone, 'package.json'), '{"dependencies":{}}')

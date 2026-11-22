@@ -472,15 +472,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       await prepareBuildEnvironment(command, programRoot)
       const { releasePlan } = await import('./release-config.mts')
       if (command === 'release-prepare') {
-        const { assertStandardRuntimeDependencies } = await import('./agent/dependencies.mts')
-        assertStandardRuntimeDependencies(programRoot, dataRoot)
         const plan = releasePlan(programRoot, dataRoot, environment)
         const { prepareRuntimeImage, preparePlatformResources } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
         try {
           const hooks = { signal: controller.signal, onProgress: (value: any) => console.error(value.message) }
-          await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, agentId ? `business:${agentId}` : undefined, hooks, dataRoot)
+          await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, kind === 'agent' ? `business:${agentId}` : undefined, hooks, dataRoot)
           if (kind !== 'agent') await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
           if (kind !== 'platform') {
             const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')

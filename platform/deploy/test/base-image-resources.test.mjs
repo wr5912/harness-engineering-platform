@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -9,6 +9,7 @@ import { baseImageSource, cachedBaseImage, prepareBaseImageResources } from '../
 import { inspectImageArchive } from '../image.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { baseArchiveFixture } from './base-image-fixture.mjs'
+import { catalog } from './agent-fixture.mjs'
 
 const write = (path, value, mode) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value, mode ? { mode } : {}) }
 function fixture(t) {
@@ -95,8 +96,16 @@ test('OCI 索引摘要差异只提醒，仍返回归档实际可读的镜像', t
 
 test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导入交给已有构建工具', async t => {
   const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH, built = join(f.root, 'built'), argsFile = join(f.root, 'build-args')
+  const data = join(f.root, 'data'), business = join(f.root, 'business-agents')
   t.after(() => { process.env.PATH = originalPath })
   await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true })
+  write(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
+  write(join(business, 'agents/alpha/harness.yaml'), 'agent: {id: alpha}\n')
+  mkdirSync(data)
+  write(join(f.program, 'platform/plugin/package.json'), '{}')
+  symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(f.program, 'platform/plugin/node_modules'), 'dir')
+  for (const name of ['mcp-manager.js', 'business-runtime.js']) write(join(f.program, 'platform/plugin/lib', name), 'export {}\n')
+  catalog(f)
   const fingerprint = 'sha256:' + 'a'.repeat(64), tag = 'fixture/runtime:fixed'
   const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
   const digest = createHash('sha256').update(config).digest('hex'), runtimeFiles = join(f.root, 'runtime-files'), runtimeArchive = join(f.root, 'runtime.tar')
@@ -107,10 +116,11 @@ test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导
   write(join(f.program, 'platform/deploy/bootstrap-docker.sh'), '#!/bin/sh\nexit 0\n', 0o755)
   write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ntouch '${built}'\n`, 0o755)
   const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }
-  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);\n`, 0o755)
+  write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));\n`, 0o755)
   process.env.PATH = bin + ':' + originalPath
-  await prepareRuntimeImage(f.program, 'arm64', join(f.root, 'published/runtime.tar'))
+  await prepareRuntimeImage(f.program, 'arm64', join(f.root, 'published/runtime.tar'), 'business:alpha', {}, data)
   const args = readFileSync(argsFile, 'utf8').trim().split('\n')
   assert.equal(args[args.indexOf('--base-image-archive') + 1], join(f.cache, 'node-base.tar'))
+  assert.equal(args[args.indexOf('--source') + 1], 'business:alpha')
   assert.ok(existsSync(join(f.root, 'published/runtime.tar')))
 })
