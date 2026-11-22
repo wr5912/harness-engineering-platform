@@ -269,7 +269,8 @@ export function inspectUpdate(target: Target) {
     const deleted = git(target.prefix, 'diff', '--name-only', '--diff-filter=D', '-z', manifest.package.commit, 'HEAD').toString().split('\0')
     for (const path of deleted) if (path && !existsSync(join(target.prefix, path))) sources[path] = null
   }
-  const dirtyData = git(target.dataRoot, 'diff', '--name-only', '-z', 'HEAD').toString().split('\0').filter(Boolean).map(path => {
+  // Git diff 的 stat 缓存刷新独立于 GIT_OPTIONAL_LOCKS，会干扰随后对 index 原字节的并发检查。
+  const dirtyData = git(target.dataRoot, '-c', 'diff.autorefreshindex=false', 'diff', '--name-only', '-z', 'HEAD').toString().split('\0').filter(Boolean).map(path => {
     let absolute: string
     try { absolute = safe(target.dataRoot, path) } catch (error) {
       if (error instanceof Error && error.message.includes('符号链接')) return { path, linked: true }

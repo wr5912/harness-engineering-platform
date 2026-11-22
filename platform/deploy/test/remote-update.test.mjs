@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -70,6 +70,17 @@ test('增量更新保留 inode、现场配置及无关改动；dry-run 和重试
   assert.equal(statSync(report.backup).mode & 0o777, 0o700)
   assert.equal(applyUpdate(target, update).status, 'unchanged')
   assert.equal(inspectUpdate(target).program, update.repositories[0].before)
+})
+
+test('增量核对只读 Git index，即使 Git 默认会刷新同内容文件的 stat 缓存', t => {
+  const { target, update } = fixture(t)
+  git(target.dataRoot, ['config', 'diff.autoRefreshIndex', 'true'])
+  const file = join(target.dataRoot, 'asset')
+  utimesSync(file, 1_000_000, 1_000_000)
+  const before = readFileSync(indexPath(target.dataRoot))
+  assert.equal(applyUpdate({ ...target, dryRun: true }, update).status, 'planned')
+  assert.deepEqual(readFileSync(indexPath(target.dataRoot)), before)
+  assert.equal(readFileSync(file, 'utf8'), 'old')
 })
 
 test('本机安装目录复用增量工具，冻结提交、预演、应用和重试均保留现场数据', t => {
