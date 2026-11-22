@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { background } from '../background.ts'
 
 export interface RuntimeImageMaintenanceImage {
   id: string
@@ -82,7 +83,7 @@ export function RuntimeImageMaintenance({ call, images, onImported, active = tru
         <p className="instance-muted">归档和构建证据路径位于运行平台的服务器。此入口读取服务器文件，不上传浏览器本地文件。</p>
         <label className="instance-field">服务器镜像归档绝对路径<input aria-label="服务器镜像归档绝对路径" className="instance-field-input" placeholder="/srv/images/dsh-runtime.tar" value={archive} disabled={disabled} onChange={event => setArchive(event.target.value)} /></label>
         <label className="instance-field">服务器构建证据绝对路径（可选）<input aria-label="服务器构建证据绝对路径（可选）" className="instance-field-input" placeholder="/srv/images/dsh-image-build.json" value={evidence} disabled={disabled} onChange={event => setEvidence(event.target.value)} /></label>
-        <button type="button" className="instance-button" disabled={disabled || !archive.trim()} onClick={() => void importArchive()}>导入镜像归档</button>
+        <button type="button" className="instance-button" disabled={disabled || !archive.trim()} onClick={() => { background('instances/runtime-images-client/importArchive', importArchive) }}>导入镜像归档</button>
         {imported && <div role="status"><p>已导入镜像：<code>{imported.imported.id}</code> · 架构 {imported.imported.arch || '未返回'}</p>{imported.imported.tag && <p><code>{imported.imported.tag}</code></p>}<Notices value={imported} /></div>}
       </div>
     </details>
@@ -92,7 +93,7 @@ export function RuntimeImageMaintenance({ call, images, onImported, active = tru
         <label className="instance-field">查询镜像使用情况<select aria-label="查询镜像使用情况" className="instance-field-input" value={selected?.id ?? ''} disabled={disabled || !images.length} onChange={event => setImageId(event.target.value)}><option value="" disabled>选择本机镜像</option>{images.map(image => <option key={image.id} value={image.id}>{image.tag || image.id} · {image.arch || '未知架构'}</option>)}</select></label>
         <div className="instance-actions">
           {(['inspect', 'validate'] as const).map(action => <button key={action} type="button" className="instance-button" disabled={disabled || !selected} onClick={() => {
-            if (selected) void execute<{ image: RuntimeImageMaintenanceImage }>(action === 'inspect' ? '正在读取镜像详情…' : '正在校验镜像…', `runtime-images/${action}`, { image: selected.id }, result => setDetail(result.image))
+            if (selected) background('instances/runtime-images-client/execute', () => execute<{ image: RuntimeImageMaintenanceImage }>(action === 'inspect' ? '正在读取镜像详情…' : '正在校验镜像…', `runtime-images/${action}`, { image: selected.id }, result => setDetail(result.image)))
           }}>{action === 'inspect' ? '读取镜像详情' : '校验所选镜像'}</button>)}
         </div>
         {detail && <div aria-label="镜像详情结果"><p><code>{detail.id}</code> · {detail.arch || '未知架构'} · {detail.standard ? '标准 Runtime 已验证' : '尚未验证为标准 Runtime'}</p>
@@ -100,20 +101,20 @@ export function RuntimeImageMaintenance({ call, images, onImported, active = tru
           {detail.fingerprint && <p>构建指纹：<code>{detail.fingerprint}</code></p>}{detail.source && <p>来源：{detail.source.kind}{detail.source.commit && <> · <code>{detail.source.commit}</code></>}{detail.source.scope && <> · {detail.source.scope}</>}</p>}<Notices value={detail} /></div>}
         <button type="button" className="instance-button" disabled={disabled || !selected} onClick={() => {
           setUsage(null)
-          if (selected) void execute<UsageResult>('正在查询镜像使用情况…', 'runtime-images/usage', { image_id: selected.id }, setUsage)
+          if (selected) background('instances/runtime-images-client/execute', () => execute<UsageResult>('正在查询镜像使用情况…', 'runtime-images/usage', { image_id: selected.id }, setUsage))
         }}>查询使用情况</button>
         {usage && <div aria-label="镜像使用情况结果"><p>镜像 <code>{usage.image_id}</code></p>{usage.instances.length ? <ul>{usage.instances.map(instance => <li key={instance.name}>{instance.name}{instance.image_tag && <> · <code>{instance.image_tag}</code></>}</li>)}</ul> : <p className="instance-muted">没有实例登记使用该镜像。</p>}<p>当前工作区引用：{usage.current_workspace_reference ? '有' : '无'}；其他工作区引用：{usage.other_workspace_reference_count ?? 0} 项。</p><Notices value={usage} /></div>}
         <p className="instance-muted">先预览无引用候选，再清理明确展示的候选。执行时重新核对默认、实例、回退、容器和其他工作区引用。</p>
         <button type="button" className="instance-button" disabled={disabled} onClick={() => {
           setPrune(null)
-          void execute<PruneResult>('正在读取镜像清理预览…', 'runtime-images/prune', { dry_run: true }, setPrune)
+          background('instances/runtime-images-client/execute', () => execute<PruneResult>('正在读取镜像清理预览…', 'runtime-images/prune', { dry_run: true }, setPrune))
         }}>预览可清理镜像</button>
         {prune && <div aria-label="镜像清理预览结果"><p>可清理候选：{prune.candidates.length} 项</p>{prune.candidates.length ? <ul>{prune.candidates.map(image => <li key={image.id}><code>{image.id}</code>{image.tag && <> · {image.tag}</>} · {image.arch || '未知架构'}</li>)}</ul> : <p className="instance-muted">没有可清理候选镜像。</p>}<p>受保护镜像：{prune.protected_image_ids.length} 项</p>{prune.protected_image_ids.length > 0 && <ul>{prune.protected_image_ids.map(id => <li key={id}><code>{id}</code></li>)}</ul>}{prune.dry_run && prune.candidates.length > 0 && <button type="button" className="instance-button" disabled={disabled || Boolean(prune.warnings?.length)} onClick={() => {
           const ids = prune.candidates.map(image => image.id)
-          void execute<PruneResult>('正在清理上述候选镜像…', 'runtime-images/prune', { dry_run: false, image_ids: ids }, async value => {
+          background('instances/runtime-images-client/execute', () => execute<PruneResult>('正在清理上述候选镜像…', 'runtime-images/prune', { dry_run: false, image_ids: ids }, async value => {
             setPrune(value)
             try { await onImported() } catch (failure) { throw new Error(`清理结果已保存，列表刷新失败：${failure instanceof Error ? failure.message : String(failure)}`) }
-          })
+          }))
         }}>清理上述候选</button>}
         {!prune.dry_run && <div role="status"><p>已清理：{prune.deleted?.length ?? 0} 项；因引用变化跳过：{prune.skipped_image_ids?.length ?? 0} 项；失败：{prune.failed?.length ?? 0} 项。</p>{prune.failed?.map(item => <p key={item.id}><code>{item.id}</code>：{item.error}</p>)}</div>}<Notices value={prune} /></div>}
       </div>

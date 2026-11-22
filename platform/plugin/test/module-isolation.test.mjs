@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -11,6 +11,8 @@ import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { background, registerShell } from '../lib/index.js'
 import { platformModuleEntries } from '../src/modules/state.ts'
+import { workflowRuns } from '../src/mcp/workflow-runs.ts'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const require = createRequire(import.meta.url)
 const webAppRequire = createRequire(require.resolve('@deepseek-ai/dsh-web-app'))
@@ -90,4 +92,45 @@ test('异步事件 reject 后进程仍响应，只有任务所属模块的状态
   const { modules } = await readiness.json()
   assert.deepEqual(modules.filter(row => row.state === 'degraded').map(row => row.id), ['assistant'])
   assert.match(modules.find(row => row.id === 'assistant').reason, /异步事件夹具/)
+})
+
+const evidenceRoot = process.env.HEP_RESILIENCE_EVIDENCE_ROOT
+test('编排进度证据盘 ENOSPC 时平台继续响应并可恢复末次回执', { skip: !evidenceRoot, timeout: 10_000 }, async t => {
+  const { root, url, assetRoot } = await createShell(t)
+  const filesystem = statfsSync(evidenceRoot)
+  assert.equal(filesystem.type, 0x01021994, '故障夹具必须是隔离 tmpfs')
+  const capacity = filesystem.blocks * filesystem.bsize
+  assert.ok(capacity >= 64 * 1024 && capacity <= 1024 * 1024, '故障夹具容量必须在 64 KiB 到 1 MiB')
+  const store = workflowRuns(evidenceRoot)
+  const timerArmed = Promise.withResolvers(), writeFailed = Promise.withResolvers(), release = Promise.withResolvers()
+  const occupancy = join(evidenceRoot, 'fill-test-disk.bin')
+  t.after(() => { rmSync(occupancy, { force: true }); release.resolve() })
+  const log = console.warn
+  t.mock.method(console, 'warn', (message, name, ...args) => {
+    if (name === '写入编排进度') writeFailed.resolve()
+    else log(message, name, ...args)
+  })
+  const request = { config: {}, catalog: {}, version: {}, input: {}, executionId: 'tmpfs-progress', compositionId: 'fixture' }
+  const accepted = await store.start(request, {}, async context => {
+    context.progress({ status: 'running', processed: 1 })
+    timerArmed.resolve()
+    await release.promise
+    return { result: { processed: 1 } }
+  })
+  await timerArmed.promise
+  assert.throws(() => writeFileSync(occupancy, Buffer.alloc(capacity)), { code: 'ENOSPC' })
+  assert.equal(statfsSync(evidenceRoot).bavail, 0)
+  await writeFailed.promise
+  assert.equal((await fetch(url + '/healthz')).status, 200)
+  const inventory = await root.hepModules.dispatch('inventory', {}, new AbortController().signal, root.connection.browserPeer)
+  assert.equal(inventory.ok, true)
+  assert.equal(inventory.value.root, assetRoot)
+  assert.equal(store.inspect(accepted.run_id).status, 'running')
+  assert.ok(readdirSync(join(evidenceRoot, 'mcp/.local/runs')).every(path => !path.endsWith('.tmp')))
+  rmSync(occupancy)
+  release.resolve()
+  const deadline = AbortSignal.timeout(3000)
+  while (store.active().length) await delay(10, undefined, { signal: deadline })
+  assert.deepEqual(store.inspect(accepted.run_id).result, { processed: 1 })
+  assert.equal(store.inspect(accepted.run_id).status, 'completed')
 })

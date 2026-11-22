@@ -5,6 +5,7 @@ import logo from '../assets/harness-logo.svg'
 import { initializeLoginCarousel } from './login-carousel.ts'
 import { initializeLoginTheme } from './login-theme.ts'
 import { initializeLoginBranding } from './login-branding.ts'
+import { background } from './background.ts'
 import { DEFAULT_BRANDING, type Branding } from './branding-defaults.ts'
 import { LOGIN_THEME_DRAFT, ThemeIcon } from './theme-toggle.tsx'
 import { LoginShowcase, loginShowcaseStyle } from './login-showcase.tsx'
@@ -14,7 +15,7 @@ export const loginCarouselScript = `(${initializeLoginCarousel.toString()})();`
 export const loginCarouselScriptHash = createHash('sha256').update(loginCarouselScript).digest('base64')
 export const loginThemeScript = `(${initializeLoginTheme.toString()})(${JSON.stringify(LOGIN_THEME_DRAFT)});`
 export const loginThemeScriptHash = createHash('sha256').update(loginThemeScript).digest('base64')
-export const loginBrandingScript = `(${initializeLoginBranding.toString()})();`
+export const loginBrandingScript = `(${initializeLoginBranding.toString()})(${background.toString()});`
 export const loginBrandingScriptHash = createHash('sha256').update(loginBrandingScript).digest('base64')
 
 const features = [

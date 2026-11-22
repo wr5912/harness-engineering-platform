@@ -3,6 +3,7 @@ import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import type { PlatformUpdates } from '../realtime/client.ts'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
 import { DeploymentDialog } from './client.tsx'
+import { background } from '../background.ts'
 
 type ExportJob = { id: string; agent_id: string; experiment_id: string; state: string; created_at: string; updated_at: string;
   progress?: string | { message?: string }; error?: string; download?: string; filename?: string; size?: number }
@@ -43,13 +44,13 @@ export function DeploymentNotifications({ rpc, updates, agentName = id => id }: 
     setSeen(ids)
     try { localStorage.setItem(`harness-export-notifications:${workspace.current}`, JSON.stringify(ids)) } catch { /* 服务器任务和下载仍然可用。 */ }
   }
-  useEffect(() => { void refresh() }, [])
+  useEffect(() => { background('deployment/notifications/refresh', refresh) }, [])
   useEffect(() => updates?.subscribe(() => {
-    if (updates.getSnapshot().domains.some(domain => domain === 'agents' || domain === 'catalog')) void refresh()
+    if (updates.getSnapshot().domains.some(domain => domain === 'agents' || domain === 'catalog')) background('deployment/notifications/refresh', refresh)
   }), [updates, refresh])
   const running = jobs.some(working)
   useEffect(() => {
-    const focus = () => { void refresh() }
+    const focus = () => { background('deployment/notifications/refresh', refresh) }
     window.addEventListener('focus', focus)
     const timer = running || open ? window.setInterval(focus, 2500) : undefined
     return () => { if (timer !== undefined) window.clearInterval(timer); window.removeEventListener('focus', focus) }
@@ -64,13 +65,13 @@ export function DeploymentNotifications({ rpc, updates, agentName = id => id }: 
   const unread = jobs.filter(job => !working(job) && !seen.includes(`${job.id}:${job.state}`)).length
   return <div className="hep-export-notifications" ref={element}>
     <style>{notificationStyle}</style>
-    <button ref={toggle} type="button" className="hep-notification-toggle" aria-label={`通知${unread ? `，${unread} 条未读` : ''}`} title="通知" aria-expanded={open} aria-controls="hep-export-notifications" onClick={() => { if (!open) { readAll(); void refresh() } setOpen(!open) }}>
+    <button ref={toggle} type="button" className="hep-notification-toggle" aria-label={`通知${unread ? `，${unread} 条未读` : ''}`} title="通知" aria-expanded={open} aria-controls="hep-export-notifications" onClick={() => { if (!open) { readAll(); background('deployment/notifications/refresh', refresh) } setOpen(!open) }}>
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>
       {unread > 0 ? <span className="hep-notification-count">{unread > 99 ? '99+' : unread}</span> : running ? <span className="hep-notification-dot" aria-label="有导出任务正在执行"/> : null}
     </button>
     {open && <section className="hep-notification-panel" id="hep-export-notifications" aria-label="导出通知">
       <header><h2>通知</h2><button type="button" onClick={readAll}>全部标为已读</button><button type="button" aria-label="关闭通知" onClick={() => { setOpen(false); toggle.current?.focus() }}>×</button></header>
-      {error && <p role="alert">通知暂时不可读：{error} <button type="button" onClick={() => void refresh()}>重新读取</button></p>}
+      {error && <p role="alert">通知暂时不可读：{error} <button type="button" onClick={() => { background('deployment/notifications/refresh', refresh) }}>重新读取</button></p>}
       {!jobs.length && !error && <p>暂无导出任务。</p>}
       <ul>{jobs.map(job => {
         const download = deploymentDownload(job, document.baseURI)
@@ -84,7 +85,7 @@ export function DeploymentNotifications({ rpc, updates, agentName = id => id }: 
         </li>
       })}</ul>
     </section>}
-    {selected && <DeploymentDialog rpc={rpc} active target={{ agent_id: selected.agent_id, experiment_id: selected.experiment_id, label: agentName(selected.agent_id) }} jobId={selected.id} onClose={() => { setSelected(null); void refresh() }}/>}
+    {selected && <DeploymentDialog rpc={rpc} active target={{ agent_id: selected.agent_id, experiment_id: selected.experiment_id, label: agentName(selected.agent_id) }} jobId={selected.id} onClose={() => { setSelected(null); background('deployment/notifications/refresh', refresh) }}/>}
   </div>
 }
 

@@ -1,8 +1,9 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
-import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { currentAccount } from './auth.ts'
+import { failure } from './rpc-failure.ts'
 import { DOMAIN_PREFIXES, isEvaluationAction, type Inventory, type RunAsset } from './protocol.ts'
 import { businessAgentsRoot, managementSessionRoots, workspaceIdentity } from './workspace.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
@@ -60,10 +61,6 @@ export function inventory(assetRoot: string): Inventory {
     experiments: [],
     runs,
   }
-}
-
-export function failure(code: string, message: string, details = {}): ConnectionRpcResult<never> {
-  return { ok: false, error: { code, message, details } }
 }
 
 export function createInventoryHandler(assetRoot: string): ConnectionRpcHandler {

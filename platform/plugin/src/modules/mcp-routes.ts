@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { applyMcpGateway } from '../mcp/index.ts'
 import { createManagedMcpHandler } from '../mcp/native.ts'
-import { failure } from '../platform-rpc.ts'
+import { failure } from '../rpc-failure.ts'
 import { managedRpc } from './rpc.ts'
 
 export function registerMcpRoutes(ctx: Context) {

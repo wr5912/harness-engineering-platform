@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { ConfigForm, SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { DEFAULT_BRANDING, type Branding, type BrandingSettings } from './branding-defaults.ts'
+import { background } from './background.ts'
 
 export type BrandingForm = ConfigForm<BrandingSettings>
 
@@ -52,12 +53,12 @@ export function BrandingSettingsRow({ form, describe }: { form: BrandingForm; de
       @media(pointer:coarse){.harness-branding-settings :is(input,button){min-height:44px}}
     `}</style>
     <div><h3 id="platform-branding-heading">平台名称</h3><p>用于顶栏、登录页和浏览器标题，保存后自动生效。</p></div>
-    {read.error ? <div><p role="alert">读取配置失败：{read.error}。{read.view ? '当前显示上次读取结果，输入仍保留；重新连接后会自动更新。' : '请检查连接，然后重新读取。'}</p>{!read.view && <button type="button" disabled={read.status === 'loading'} onClick={() => void describe.ensure()}>{read.status === 'loading' ? '正在重试…' : '重新读取配置'}</button>}</div>
+    {read.error ? <div><p role="alert">读取配置失败：{read.error}。{read.view ? '当前显示上次读取结果，输入仍保留；重新连接后会自动更新。' : '请检查连接，然后重新读取。'}</p>{!read.view && <button type="button" disabled={read.status === 'loading'} onClick={() => { background('branding/ensure', () => describe.ensure()) }}>{read.status === 'loading' ? '正在重试…' : '重新读取配置'}</button>}</div>
       : !readable && <p role="status">{snapshot.status === 'loading' ? '正在读取配置…' : '平台名称配置尚未装载，请刷新页面；若仍不可用，请检查平台更新结果。'}</p>}
     <label>名称<input value={value.name} onChange={event => edit('name', event.target.value)} disabled={saving || !writable} required /></label>
     <label>副标题（可留空）<input value={value.subtitle} onChange={event => edit('subtitle', event.target.value)} disabled={saving || !writable} /></label>
     {draft && snapshot.revision !== revision && <p role="status">其他页面已更新配置，当前名称：{current.name}；副标题：{current.subtitle || '无'}。输入仍保留。</p>}
     {failed && <p>当前名称：{current.name}；副标题：{current.subtitle || '无'}。</p>}
-    <div className="harness-branding-actions"><button type="button" disabled={saving || !writable || !changed} onClick={() => void save()}>{saving ? '正在保存…' : '保存平台名称'}</button><span role={failed ? 'alert' : 'status'}>{message}</span></div>
+    <div className="harness-branding-actions"><button type="button" disabled={saving || !writable || !changed} onClick={() => { background('branding/save', save) }}>{saving ? '正在保存…' : '保存平台名称'}</button><span role={failed ? 'alert' : 'status'}>{message}</span></div>
   </section>
 }

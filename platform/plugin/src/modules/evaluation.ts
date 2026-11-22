@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createAgentsHandler } from '../agents/index.ts'
 import { createRunDownloadHandler } from '../agents/run-files.ts'
 import { recentRuns } from '../dashboard.ts'
-import { failure } from '../platform-rpc.ts'
+import { failure } from '../rpc-failure.ts'
 import { managedRpc } from './rpc.ts'
 import { platformModelProjection } from './model-projection.ts'
 

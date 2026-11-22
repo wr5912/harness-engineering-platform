@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { background } from '../background.ts'
 
 export interface MigrationEntryTarget { agent_id: string; experiment_id: string; parent_ref?: string; name: string }
 
@@ -29,7 +30,7 @@ export function ImportAgentDialog({ active, target, onClose, onAssistant }: {
   }
   return <dialog ref={dialog} className="harness-asset-dialog" aria-labelledby="import-agent-title" onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
     <h2 id="import-agent-title">导入 / 迁移智能体</h2>
-    <form className="agent-dialog-form" onSubmit={event => { event.preventDefault(); void submit() }}>
+    <form className="agent-dialog-form" onSubmit={event => { event.preventDefault(); background('agents/import-agent-client/submit', submit) }}>
       <div className="agent-dialog-body">
         <p>由平台管理助手理解来源工程，转换为 DSH 的角色、技能、工具与编排资产，并继续完成装载和任务验证。</p>
         <label className="agent-field">来源类型<select value={kind} disabled={busy} onChange={event => setKind(event.target.value)}><option value="local">本地工程目录</option><option value="git">Git 仓库</option><option value="archive">归档或附件路径</option><option value="material">部分指令或配置材料</option></select></label>

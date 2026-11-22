@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { DecisionSlice, TraceEvent, TraceSource } from './trace.ts'
 import { DetailDrawer } from '../components/detail-drawer.tsx'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
+import { background } from '../background.ts'
 
 interface TracePage {
   files: TraceSource[]
@@ -56,7 +57,7 @@ export function RunTraceView({ send, runId, path, active = true, onEvidence, foc
   }
   useEffect(() => {
     setPage(null); setEvents([]); setDecisions([]); setSelectedSession(null)
-    if (runId) void load(path ?? focus?.path, false, focus?.line, focus?.source_sha256)
+    if (runId) background('evaluation/trace-view/load', () => load(path ?? focus?.path, false, focus?.line, focus?.source_sha256))
     return () => { generation.current++ }
   }, [runId, path, focus?.path, focus?.line, focus?.source_sha256])
   useEffect(() => {
@@ -65,8 +66,8 @@ export function RunTraceView({ send, runId, path, active = true, onEvidence, foc
   const sessions = [...new Set(events.map(row => row.ref.session_log ?? ''))]
   const groups = sessions.filter(session => selectedSession === null || session === selectedSession)
   return <section className="harness-run-trace" aria-label="结构化运行轨迹">
-    <div className="harness-eval-section-heading"><div><h3>结构化运行轨迹</h3><p className="harness-eval-muted">按 Session 查看真实事件和决策前缀；父子会话分别展示。后继结果单列，避免进入决策时输入。</p></div><button type="button" disabled={!runId || busy} onClick={() => void load(page?.path ?? path ?? focus?.path, false, (page?.path ?? path ?? focus?.path) === focus?.path ? focus?.line : undefined, (page?.path ?? path ?? focus?.path) === focus?.path ? focus?.source_sha256 : undefined)}>刷新轨迹{busy && page ? <LoadingIndicator label="刷新轨迹" /> : null}</button></div>
-    {page?.files.length ? <div className="harness-eval-filters">{!path && <label>轨迹来源<select aria-label="结构化轨迹来源" value={page.path ?? ''} disabled={busy} onChange={event => void load(event.target.value)}>{page.files.map(file => <option key={file.path} value={file.path}>{roleLabels[file.role]} · {file.path.split('/evidence/')[1] ?? file.path}</option>)}</select></label>}<label>Session<select aria-label="结构化轨迹 Session" value={selectedSession ?? '__all__'} onChange={event => setSelectedSession(event.target.value === '__all__' ? null : event.target.value)}><option value="__all__">全部已加载 Session</option>{sessions.map(session => <option key={session} value={session}>{session || '未记录 Session'}</option>)}</select></label></div> : null}
+    <div className="harness-eval-section-heading"><div><h3>结构化运行轨迹</h3><p className="harness-eval-muted">按 Session 查看真实事件和决策前缀；父子会话分别展示。后继结果单列，避免进入决策时输入。</p></div><button type="button" disabled={!runId || busy} onClick={() => { background('evaluation/trace-view/load', () => load(page?.path ?? path ?? focus?.path, false, (page?.path ?? path ?? focus?.path) === focus?.path ? focus?.line : undefined, (page?.path ?? path ?? focus?.path) === focus?.path ? focus?.source_sha256 : undefined)) }}>刷新轨迹{busy && page ? <LoadingIndicator label="刷新轨迹" /> : null}</button></div>
+    {page?.files.length ? <div className="harness-eval-filters">{!path && <label>轨迹来源<select aria-label="结构化轨迹来源" value={page.path ?? ''} disabled={busy} onChange={event => { background('evaluation/trace-view/load', () => load(event.target.value)) }}>{page.files.map(file => <option key={file.path} value={file.path}>{roleLabels[file.role]} · {file.path.split('/evidence/')[1] ?? file.path}</option>)}</select></label>}<label>Session<select aria-label="结构化轨迹 Session" value={selectedSession ?? '__all__'} onChange={event => setSelectedSession(event.target.value === '__all__' ? null : event.target.value)}><option value="__all__">全部已加载 Session</option>{sessions.map(session => <option key={session} value={session}>{session || '未记录 Session'}</option>)}</select></label></div> : null}
     {focus && <p className="harness-eval-note">样本来源定位：{focus.path} · 第 {focus.line} 行。当前决策的实际动作和后继结果仅用于审核，不属于决策前输入。</p>}
     {error && <p role="alert">{error}</p>}
     {page?.warnings.map(warning => <p key={warning} className="harness-eval-note">{warning}</p>)}
@@ -86,6 +87,6 @@ export function RunTraceView({ send, runId, path, active = true, onEvidence, foc
       </details></li>
     })}</ol></section>)}
     {page && <p className="harness-eval-muted">已加载 {events.length} 条记录，源文件共 {page.total_lines} 行。未知或损坏事件会保留定位并标明，不补造内容。</p>}
-    {page?.next_cursor !== null && page?.next_cursor !== undefined && <button type="button" disabled={busy} onClick={() => void load(page.path, true)}>继续加载轨迹</button>}
+    {page?.next_cursor !== null && page?.next_cursor !== undefined && <button type="button" disabled={busy} onClick={() => { background('evaluation/trace-view/load', () => load(page.path, true)) }}>继续加载轨迹</button>}
   </section>
 }

@@ -1,0 +1,82 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
+import { parseArgs } from 'node:util'
+
+const program = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const modules = 'platform/plugin/test/module-isolation.test.mjs'
+const tests = ['--test', '--test-reporter=tap']
+const testCommand = (file: string, pattern?: string) => [
+  process.execPath, ...tests, ...(pattern ? ['--test-name-pattern', pattern] : []), join(program, file),
+]
+const cases = {
+  'module-start': { command: () => testCommand(modules, '可选条目') },
+  'async-reject': { command: () => testCommand(modules, '异步事件') },
+  'mcp-upstream': { pending: '等待 MCP 超时、500、401 和合同漂移分类的全矩阵断言（T27）' },
+  'optional-plugin': { pending: '等待可选业务插件缺依赖场景（T17）' },
+  'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
+    env: { HEP_RESILIENCE_NATIVE: '1' } },
+  'supervisor-restart': { pending: '等待 systemd 进程重建与已运行实例隔离场景（T15）' },
+  'evidence-disk': {
+    command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
+      'sh', '-eu', '-c',
+      'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; export HEP_RESILIENCE_EVIDENCE_ROOT="$1"; shift; exec "$@"',
+      'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
+  },
+  'postgres-offline': { pending: '等待运行事实入库后停止 PG 的核心路径测试（T21）' },
+} as const
+
+type Scenario = keyof typeof cases
+const options = parseArgs({ options: {
+  scenario: { type: 'string', multiple: true },
+  json: { type: 'boolean' },
+  report: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+} }).values
+if (options.help) {
+  console.log('用法：hep test resilience [--scenario 场景] [--json] [--report 文件]')
+  console.log('场景：' + Object.keys(cases).join('、'))
+  process.exit(0)
+}
+
+const list = [...new Set(options.scenario ?? Object.keys(cases))]
+if (list.some(item => !Object.hasOwn(cases, item))) {
+  console.error('hep resilience: 含未知场景')
+  process.exit(2)
+}
+
+function git(...args: string[]) {
+  const result = spawnSync('git', ['-C', program, ...args], { encoding: 'utf8', timeout: 5000 })
+  if (result.status !== 0) throw Error('无法核对测试时的程序仓提交')
+  return result.stdout.trim()
+}
+
+const commit = git('rev-parse', 'HEAD')
+const dirty = Boolean(git('status', '--porcelain'))
+const results = (list as Scenario[]).map(id => {
+  const scenario = cases[id]
+  if ('pending' in scenario) return { id, status: 'pending', detail: scenario.pending }
+  const fixture = id === 'evidence-disk' ? mkdtempSync(join(tmpdir(), 'hep-resilience-disk-')) : undefined
+  try {
+    const [executable, ...args] = scenario.command(fixture ?? '')
+    const ran = spawnSync(executable!, args, {
+      cwd: program, encoding: 'utf8', timeout: 100_000, maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, ...('env' in scenario ? scenario.env : {}) },
+    })
+    const passed = Number(/^# pass (\d+)/m.exec(ran.stdout ?? '')?.[1] ?? 0)
+    if (ran.status === 0 && passed > 0) return { id, status: 'passed', passed }
+    const detail = ran.error?.name ?? (ran.stderr || ran.stdout || '没有执行断言').trim().slice(-2000)
+    return { id, status: 'failed', passed, detail }
+  } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
+})
+const report = {
+  schemaVersion: 1, commit, dirty, observedAt: new Date().toISOString(),
+  complete: results.length === Object.keys(cases).length && results.every(result => result.status === 'passed'),
+  results,
+}
+if (options.report) writeFileSync(resolve(options.report), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
+if (options.json) console.log(JSON.stringify(report, null, 2))
+else for (const item of results) console.log([item.id, item.status, 'passed' in item ? item.passed : item.detail].join('  '))
+process.exitCode = results.every(item => item.status === 'passed') ? 0 : 1

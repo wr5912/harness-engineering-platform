@@ -6,7 +6,7 @@
     "sonarjs/cognitive-complexity": 415
   },
   "C-ISO-01": {
-    "floating-promise": 224,
-    "misused-promise": 15
+    "floating-promise": 0,
+    "misused-promise": 0
   }
 }

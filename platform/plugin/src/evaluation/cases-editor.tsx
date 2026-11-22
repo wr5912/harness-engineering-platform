@@ -3,6 +3,7 @@ import { CaseExpectedPreview } from './case-expected.tsx'
 import { CHANNEL } from '../protocol.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import type { PlatformPageProps } from '../protocol.ts'
+import { background } from '../background.ts'
 
 type Draft = { case_id: string; title: string; scene: string; inputs: string[]; expected_behavior: string; fast: boolean }
 export interface CreatedCaseDocument {
@@ -87,7 +88,7 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
 
   useEffect(() => {
     if (active) dialog.current?.showModal()
-    void load()
+    background('evaluation/cases-editor/load', load)
     return () => { request.current++; dialog.current?.close() }
   }, [agentId, experimentId, sourceRun?.run_id, sourceRun?.case_id])
   useEffect(() => {
@@ -102,7 +103,7 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
     {sourceRun && <p className="harness-eval-note">来源：{sourceRun.run_id} / {sourceRun.case_id}。仅复制冻结输入，请调整为新的复现输入并独立填写预期行为；实际回答不会作为参考答案。</p>}
     {loading && !draft && <LoadingIndicator label="读取当前用例与来源" block />}
     {error && <p role="alert">{error}</p>}
-    {conflict && <p role="alert">用例文件已变化，请重新读取后核对。<button type="button" disabled={busy || loading} onClick={() => void load(true)}>保留草稿并重读最新版本</button></p>}
+    {conflict && <p role="alert">用例文件已变化，请重新读取后核对。<button type="button" disabled={busy || loading} onClick={() => { background('evaluation/cases-editor/load', () => load(true)) }}>保留草稿并重读最新版本</button></p>}
     {draft && <div className="harness-eval-editor">
       <label className="harness-eval-field">用例编号<input aria-label="新增用例编号" disabled={busy || loading} value={draft.case_id} placeholder="U-场景英文缩写-序号" onChange={event => update({ ...draft, case_id: event.target.value })} /><small>沿用场景已有英文缩写；新场景请填写有业务含义的缩写，不能使用 NEW 或 XXX。</small></label>
       <label className="harness-eval-field">场景<input aria-label="新增用例场景" list="evaluation-case-scenes" disabled={busy || loading} value={draft.scene} onChange={event => update({ ...draft, scene: event.target.value, case_id: document?.case_id_suggestions?.[event.target.value] ?? '' })} /><datalist id="evaluation-case-scenes">{document?.scenes?.map((scene: string) => <option key={scene} value={scene} />)}</datalist></label>
@@ -115,6 +116,6 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
     </div>}
     {message && <p role="status">{message}</p>}{preview && <details open><summary>新增用例差异</summary><pre className="harness-asset-content">{preview.diff}</pre></details>}
     </div>
-    {draft && <div className="harness-eval-actions harness-eval-dialog-footer"><button type="button" disabled={busy || loading || conflict} onClick={() => void perform(false)}>{busy ? '处理中…' : '预览差异'}</button><button type="button" className="harness-primary" disabled={busy || loading || conflict || !preview} onClick={() => void perform(true)}>确认新增用例</button></div>}
+    {draft && <div className="harness-eval-actions harness-eval-dialog-footer"><button type="button" disabled={busy || loading || conflict} onClick={() => { background('evaluation/cases-editor/perform', () => perform(false)) }}>{busy ? '处理中…' : '预览差异'}</button><button type="button" className="harness-primary" disabled={busy || loading || conflict || !preview} onClick={() => { background('evaluation/cases-editor/perform', () => perform(true)) }}>确认新增用例</button></div>}
   </dialog>
 }

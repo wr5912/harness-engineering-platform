@@ -16,6 +16,7 @@ import type { CompositionConfig, CompositionEntry } from './compositions.ts'
 import type { PlatformUpdates } from '../realtime/client.ts'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
 import { compositionTestInput, isThreatComposition, ThreatConfigurationFields, ThreatRunResult, threatEditorStyle } from './threat-editor.tsx'
+import { background } from '../background.ts'
 
 type LivePageProps = { updates?: PlatformUpdates; onContext?(context: Record<string, unknown>): void }
 type NavigationProps = { target?: PlatformNavigation; onNavigate?(target: PlatformNavigation): void; active?: boolean }
@@ -73,9 +74,9 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
       }).catch(error => setServiceError(`读取已发布组合服务失败：${transportDetail(error)}`)).finally(() => setServiceLoaded(true)),
     ])
   })
-  useEffect(() => { void refreshConfiguration() }, [rpc])
+  useEffect(() => { background('mcp/client/refreshConfiguration', refreshConfiguration) }, [rpc])
   useEffect(() => updates?.subscribe(() => {
-    if (updates.getSnapshot().domains.includes('mcp')) void refreshConfiguration()
+    if (updates.getSnapshot().domains.includes('mcp')) background('mcp/client/refreshConfiguration', refreshConfiguration)
   }), [updates])
   useEffect(() => {
     if (active && page !== 'composition') onContext?.({ page: 'mcp', tab: page, server_id: target?.server_id, group_id: target?.group_id })
@@ -204,7 +205,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     setResult(null); setError(''); setBusy(false)
   }, [target?.composition_id, target?.version, target?.version_id])
   useEffect(() => updates?.subscribe(() => {
-    if (updates.getSnapshot().domains.includes('mcp')) void refreshCatalog()
+    if (updates.getSnapshot().domains.includes('mcp')) background('mcp/client/refreshCatalog', refreshCatalog)
   }), [updates])
   useEffect(() => {
     if (!editor && !recoveryDraft) return
@@ -296,7 +297,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     if (!selectionKey || !data) return
     const saved = remembered()[selectionKey]
     setAttempt(saved ?? null); setRecoveredRuns([]); setAsset(continuedRun?.selectionKey === selectionKey ? continuedRun.runId : saved?.asset ?? '')
-    if (saved) { setResult(null); void recover(saved, true) }
+    if (saved) { setResult(null); background('mcp/client/recover', () => recover(saved, true)) }
   }, [selectionKey, data?.workspace_id, Boolean(data)])
   const threat = isThreatComposition(config)
   const workflow = Boolean(config?.workflow)
@@ -349,7 +350,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     } catch (error) { if (id === requestId.current) setError(`读取编排目录失败：${transportDetail(error)}`) }
     finally { if (id === requestId.current) setCatalogLoading(false) }
   })
-  useEffect(() => { void refreshCatalog(); return () => { requestId.current++ } }, [configuration])
+  useEffect(() => { background('mcp/client/refreshCatalog', refreshCatalog); return () => { requestId.current++ } }, [configuration])
 
   function select(item: CompositionEntry, version: 'draft' | 'published', versionId?: string, focus = true, preserveParents = false) {
     if (!preserveParents) setParents([])
@@ -450,7 +451,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     <style>{threatEditorStyle}</style>
     <nav className="harness-card harness-composition-sidebar" aria-label="工具编排列表">
       <h2>工具组合编排{data && (catalogLoading || busy && pendingAction === 'list') && <LoadingIndicator label="刷新编排目录" />}</h2><div className="harness-mcp-actions"><button className="harness-primary" type="button" disabled={busy || !!editor || !data} onClick={() => setEditor({ revision: data.revision, value: { toolName: '', title: '资产相关告警查询', description: '查询资产后查询相关告警的两步只读组合', connectionId: connections[0]?.id ?? '' } })}>新建编排</button>
-        <button type="button" disabled={busy || !!editor} onClick={() => void refreshCatalog()}>刷新</button></div>
+        <button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>
       <section aria-label="全部编排"><h3>全部编排（{entries.length}）</h3>
         {!data ? null : entries.length ? <ul>{entries.map(item => {
           const version = item.draft ? 'draft' : 'published'
@@ -463,7 +464,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       </section>
     </nav>
     <section ref={detailRef} tabIndex={-1} className="harness-card harness-composition-detail" aria-label="组合编排详情" role={fullscreen ? 'dialog' : undefined} aria-modal={fullscreen ? true : undefined}>
-      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editor} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editor || !data} onClick={() => setEditor({ revision: data.revision, value: { toolName: '', title: '资产相关告警查询', description: '查询资产后查询相关告警的两步只读组合', connectionId: connections[0]?.id ?? '' } })}>新建编排</button><button type="button" disabled={busy || !!editor} onClick={() => void refreshCatalog()}>刷新</button></div>}
+      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editor} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editor || !data} onClick={() => setEditor({ revision: data.revision, value: { toolName: '', title: '资产相关告警查询', description: '查询资产后查询相关告警的两步只读组合', connectionId: connections[0]?.id ?? '' } })}>新建编排</button><button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
       <div className="harness-composition-topbar">
         <button type="button" className="harness-composition-list-toggle" aria-expanded={listOpen && !fullscreen} disabled={fullscreen} onClick={() => setListOpen(!listOpen)}>{listOpen ? '收起列表' : '展开列表'}</button>
         <h2>{editor ? (editor.id ? '编辑草稿' : '新建编排') : config?.title ?? '工具组合编排'}</h2>
@@ -473,8 +474,8 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
           <Menu open={moreOpen} onClose={() => setMoreOpen(false)} portal align="end" anchor={<button ref={moreRef} type="button" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>更多</button>}>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('config') }}>查看配置</MenuItemButton>
             <MenuItemButton onSelect={() => { setMoreOpen(false); setPreview('source') }}>查看编排代码</MenuItemButton>
-            {entry?.published && <MenuItemButton disabled={busy} separatorBefore onSelect={() => { setMoreOpen(false); void action('withdrawComposition', { compositionId: entry.id, revision: data.revision }) }}>下架工具</MenuItemButton>}
-            <MenuItemButton disabled={busy} danger onSelect={() => { setMoreOpen(false); if (window.confirm(`删除编排“${config.title}”（${entry?.id}）及其源码、文档和发布包？历史运行记录保留。`)) void action('deleteComposition', { compositionId: entry?.id, revision: data.revision }) }}>删除编排</MenuItemButton>
+            {entry?.published && <MenuItemButton disabled={busy} separatorBefore onSelect={() => { setMoreOpen(false); background('mcp/client/action', () => action('withdrawComposition', { compositionId: entry.id, revision: data.revision })) }}>下架工具</MenuItemButton>}
+            <MenuItemButton disabled={busy} danger onSelect={() => { setMoreOpen(false); if (window.confirm(`删除编排“${config.title}”（${entry?.id}）及其源码、文档和发布包？历史运行记录保留。`)) background('mcp/client/action', () => action('deleteComposition', { compositionId: entry?.id, revision: data.revision })) }}>删除编排</MenuItemButton>
           </Menu>
         </>}
         <button type="button" className="harness-composition-fullscreen-toggle" aria-pressed={fullscreen} onClick={() => setFullscreen(!fullscreen)}>{fullscreen ? '退出全屏' : '全屏'}</button>
@@ -483,7 +484,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       {busy && pendingAction !== 'list' && <p role="status">正在处理…</p>}
       {config && !extensionReady && <p role="alert">此编排依赖的业务扩展尚未装载。已有目录保持可读，请先启用工作区的 DSH 扩展。</p>}
       {conflict && <section className="harness-composition-conflict" role="alert"><h3>编排目录版本冲突</h3><p>当前编辑基于版本 <code>{editor?.revision.slice(0, 12)}</code>，页面已读取的目录版本为 <code>{data?.revision?.slice(0, 12)}</code>。本地草稿仍在编辑器中；请先取回草稿，再读取最新内容并手工重应用修改。</p>
-        <div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(editor!.value, false)}>复制本地草稿</button><button type="button" onClick={() => exportDraft(editor!.value, true)}>下载本地草稿</button><button type="button" disabled={busy} onClick={() => void refreshCatalog()}>读取最新目录</button>{data && editor?.revision !== data.revision && <button type="button" onClick={() => {
+        <div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(editor!.value, false)}>复制本地草稿</button><button type="button" onClick={() => exportDraft(editor!.value, true)}>下载本地草稿</button><button type="button" disabled={busy} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>读取最新目录</button>{data && editor?.revision !== data.revision && <button type="button" onClick={() => {
           const latest = entries.find(item => item.id === editor!.id)
           setRecoveryDraft(editor); setEditor(latest ? { id: latest.id, revision: data.revision, value: structuredClone(latest.draft ?? latest.published!) } : null)
           setConflictDetected(false); setError(latest ? '已装载最新内容。保留的本地草稿可复制或下载，请手工重应用修改后保存。' : '原编排已不存在；本地草稿仍可复制或下载。')
@@ -491,7 +492,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       </section>}
       {recoveryDraft && <section className="harness-composition-conflict" role="status"><h3>保留的本地草稿</h3><p>原草稿基于版本 <code>{recoveryDraft.revision.slice(0, 12)}</code>；重新读取目录后请逐项核对并手工重应用。刷新页面前请复制或下载。</p><div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(recoveryDraft.value, false)}>复制保留草稿</button><button type="button" onClick={() => exportDraft(recoveryDraft.value, true)}>下载保留草稿</button><button type="button" onClick={() => setRecoveryDraft(null)}>放弃保留草稿</button></div></section>}
       {!config && !editor ? !data ? !error && <LoadingIndicator label="读取编排目录" block /> : <div className="harness-composition-empty"><svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="12" width="8" height="8" rx="2"/><rect x="21" y="3" width="8" height="8" rx="2"/><rect x="21" y="21" width="8" height="8" rx="2"/><path d="M11 16h5V7h5m-5 9v9h5"/></svg><h3>{selection ? '重新选择工具组合' : '从一组工具开始编排'}</h3><p>{selection ? `所选编排 ${selection.id} 的${selection.version === 'draft' ? '草稿' : selection.versionId ? `发布版本 ${selection.versionId}` : '当前发布版本'}已不存在，请重新选择。` : '在左侧选择一个工具组合，或点击“新建编排”开始。'}</p></div> : <>
-        {editor ? <form onSubmit={event => { event.preventDefault(); if (!mappingValid) return; void action('saveCompositionDraft', { compositionId: editor.id, revision: editor.revision, draft: editor.value }) }} className="harness-composition-editor">
+        {editor ? <form onSubmit={event => { event.preventDefault(); if (!mappingValid) return; background('mcp/client/action', () => action('saveCompositionDraft', { compositionId: editor.id, revision: editor.revision, draft: editor.value })) }} className="harness-composition-editor">
           <p>{editor.value.kind === 'workflow' ? '编辑代码工作流的连接，保存后进行 dry 校验和发布。' : isThreatComposition(editor.value) ? '编辑阶段连接或固定子版本，保存草稿后进行 dry 校验和发布。' : '复用当前 LangGraph 两步只读流程：查询资产 → 查询相关告警。保存草稿后进行 dry 测试和发布。'}</p>
           <label>编排标题<input required maxLength={80} value={editor.value.title} onChange={event => setEditor({ ...editor, value: { ...editor.value, title: event.target.value } })} /></label>
           <label>工具名称<input required maxLength={64} pattern="[A-Za-z0-9_.\-]+" value={editor.value.toolName} onChange={event => setEditor({ ...editor, value: { ...editor.value, toolName: event.target.value } })} /></label>
@@ -542,10 +543,10 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
             <DetailDrawer title="按已知运行恢复" trigger={carriedRun ? '更换运行（高级恢复）' : '按已知运行恢复（高级）'} active={active} identity={`${selectionKey}:${subflows.map(item => item.title).join('/')}`}><div className="harness-threat-editor"><p>填写已有阶段返回的运行 ID。关闭窗口后输入仍保留，实际执行仍需在本阶段点击“实际执行组合工具”。</p><label>运行 ID<input aria-label="组合运行 ID" disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setContinuedRun(null); setResult(null) }} placeholder="填写已有阶段返回的 run_id" /></label></div></DetailDrawer>
             {!asset && <p>从上一阶段的实际结果选择“继续”，即可自动带入同一运行；也可按已知运行恢复。</p>}
           </> : <label>{threat ? '事件 ID' : '查询资产'}<input aria-label={threat ? '组合事件 ID' : '组合查询资产'} disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={threat ? 'INC-20261015-000001' : config?.flow ? '资产 ID，如 9106' : '资产 ID、主机名或 IP'} /></label>}
-          <div className="harness-mcp-actions"><button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => void action('dryRunComposition', selectedPayload)}>测试（dry）</button>
-            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => void action('publishComposition', selectedPayload)}>发布工具</button>}
-            <button type="button" disabled={busy || Boolean(unresolved) || !asset.trim() || Boolean(inputError) || !upstream || !entry?.published && selection?.version === 'published'} onClick={() => void execute()}>实际执行组合工具</button></div>
-          {attempt?.selection_key === selectionKey && <section className="harness-composition-recovery" aria-label="组合执行回执"><p role="status">{attempt.state === 'responded' ? '已收到原执行回执' : attempt.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'}</p>{attempt.message && <p>{attempt.message}</p>}<p>执行标识：<code>{attempt.execution_id}</code></p>{attempt.asset !== asset && <p>当前输入已变化，下面核对的仍是原请求：<code>{attempt.asset}</code>。</p>}<button type="button" disabled={busy} onClick={() => void recover()}>核对原请求</button>{attempt.run_ids?.map(runId => <button key={runId} type="button" disabled={busy} onClick={() => void readOriginalRun(runId)}>读取原运行 {runId}</button>)}{recoveredRuns.map(run => <ThreatRunResult key={run.run_id} rpc={rpc} execution={{ result: run }} />)}</section>}
+          <div className="harness-mcp-actions"><button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('dryRunComposition', selectedPayload)) }}>测试（dry）</button>
+            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('publishComposition', selectedPayload)) }}>发布工具</button>}
+            <button type="button" disabled={busy || Boolean(unresolved) || !asset.trim() || Boolean(inputError) || !upstream || !entry?.published && selection?.version === 'published'} onClick={() => { background('mcp/client/execute', execute) }}>实际执行组合工具</button></div>
+          {attempt?.selection_key === selectionKey && <section className="harness-composition-recovery" aria-label="组合执行回执"><p role="status">{attempt.state === 'responded' ? '已收到原执行回执' : attempt.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'}</p>{attempt.message && <p>{attempt.message}</p>}<p>执行标识：<code>{attempt.execution_id}</code></p>{attempt.asset !== asset && <p>当前输入已变化，下面核对的仍是原请求：<code>{attempt.asset}</code>。</p>}<button type="button" disabled={busy} onClick={() => { background('mcp/client/recover', recover) }}>核对原请求</button>{attempt.run_ids?.map(runId => <button key={runId} type="button" disabled={busy} onClick={() => { background('mcp/client/readOriginalRun', () => readOriginalRun(runId)) }}>读取原运行 {runId}</button>)}{recoveredRuns.map(run => <ThreatRunResult key={run.run_id} rpc={rpc} execution={{ result: run }} />)}</section>}
           <p>测试及发布前校验均使用 dry，不请求上游。{workflow ? '运行接受后可刷新进度、读取明细和下载报告。' : threat ? '阶段测试不自动补跑其他阶段；完整流程请执行总组合。' : '实际执行会调用两个只读工具。'}</p>
           {result?.mode === 'dry' && <div role="status"><p>dry 校验通过 · 上游请求 {result.upstreamRequests} 次</p><p>{result.checks.join('、')}。未验证：{result.unverified.join('、')}。</p></div>}
           {result && result.mode !== 'dry' && (workflow ? <ThreatRunResult rpc={rpc} execution={result}/> : threat ? <><ThreatRunResult rpc={rpc} execution={result}/>{continuations.length > 0 && <div className="harness-mcp-actions" aria-label="继续当前运行">{continuations.map(next => <button type="button" key={next.entry.id} disabled={busy} onClick={() => { const runId = run.run_id; const versionId = next.version === 'published' ? next.entry.publishedVersionId : undefined; select(next.entry, next.version, versionId); setAsset(runId); setContinuedRun({ selectionKey: `${next.entry.id}:${next.version}:${versionId ?? ''}`, runId }) }}>继续{nextStage === 'infer' ? '模型研判' : nextStage === 'writeback' ? '结果回写' : '报告保存'} · {next.config.title}（{next.version === 'draft' ? '草稿' : '已发布'}）</button>)}</div>}</> : <div><p role="status">{result.ok ? '组合执行成功' : '组合执行失败'}</p>{result.error && <p role="alert">{result.error.message}</p>}

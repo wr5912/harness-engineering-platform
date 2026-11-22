@@ -1,6 +1,7 @@
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
+import { background } from '../background.ts'
 
 export type TrainingModelSource = 'huggingface' | 'modelscope' | 'local' | 'unspecified'
 
@@ -499,7 +500,7 @@ export function ComputePlanningDialog({ rpc, open, agentName, agentId, experimen
       </div>
       <div className="hep-plan-source"><span>父版本</span><strong>{agentName}</strong><span className="hep-plan-version">{versionLabel}</span><details><summary>版本来源</summary><code>{agentId}<br/>{experimentId}<br/>{parentRef || 'Git 引用未记录'}</code></details></div>
     </header>
-    <form id="hep-planning-form" ref={bodyRef} className="hep-plan-body" onSubmit={event => void submit(event)} noValidate>
+    <form id="hep-planning-form" ref={bodyRef} className="hep-plan-body" onSubmit={event => { background('agents/compute-planning-dialog/submit', () => submit(event)) }} noValidate>
       <div className="hep-plan-config-layout">
         <div className="hep-plan-config-main">
           {status === 'failure' && <div className="hep-plan-notice hep-plan-error-notice" role="alert"><strong>明确未发送</strong><p>{sendMessage || '请求未离开本页。'}填写内容已保留，可以重试。</p></div>}
@@ -547,7 +548,7 @@ export function ComputePlanningDialog({ rpc, open, agentName, agentId, experimen
                           <p className="hep-plan-hint">登记只表示资料已保存；SSH 连通性、GPU 与训练环境仍未验证。</p>
                         </> : <div className="hep-plan-notice">当前没有已登记的训练服务器 SSH 连接。可切换“新连接”填写并显式保存，或选“稍后配置”。</div>}
                     <div className="hep-plan-connection-actions"><button type="button" onClick={() => setServerRetry(value => value + 1)} disabled={serverState.phase === 'loading'}>刷新登记记录</button><span>列表来自当前数据工作区</span></div>
-                    {selectedServer && <div className="hep-plan-connection-actions"><button type="button" onClick={() => void probeConnection()} disabled={currentConnectionCheck?.status === 'probing'}>{currentConnectionCheck?.status === 'probing' ? '测试中…' : currentConnectionCheck?.status === 'unreachable' ? '重试连接测试' : '测试连接'}</button><span>真实端口与 SSH 标识探测</span><p role="status" data-status={currentConnectionCheck?.status || 'idle'}>{connectionMessage}{currentConnectionCheck?.checkedAt && <> · {runTime(currentConnectionCheck.checkedAt)}</>}</p></div>}
+                    {selectedServer && <div className="hep-plan-connection-actions"><button type="button" onClick={() => { background('agents/compute-planning-dialog/probeConnection', probeConnection) }} disabled={currentConnectionCheck?.status === 'probing'}>{currentConnectionCheck?.status === 'probing' ? '测试中…' : currentConnectionCheck?.status === 'unreachable' ? '重试连接测试' : '测试连接'}</button><span>真实端口与 SSH 标识探测</span><p role="status" data-status={currentConnectionCheck?.status || 'idle'}>{connectionMessage}{currentConnectionCheck?.checkedAt && <> · {runTime(currentConnectionCheck.checkedAt)}</>}</p></div>}
                     {serverSaveStatus === 'success' && <p className="hep-plan-notice hep-plan-blue-notice" role="status">{serverSaveMessage}</p>}
                     <FieldError text={errors.serverId} />
                   </> : draft.medium.serverMode === 'later' ? <div className="hep-plan-notice hep-plan-blue-notice">可以先策划。助手会列出训练资源和连接配置的待补项，本次不会连接服务器。</div> : <>
@@ -565,8 +566,8 @@ export function ComputePlanningDialog({ rpc, open, agentName, agentId, experimen
                     <p className="hep-plan-hint">只填 ref: 开头的凭据引用，不输入密码或私钥正文。仅策划不发起 SSH 或训练；生成并验证将按此连接执行。</p>
                   </>}
                   {draft.medium.serverMode === 'new' && <>
-                    <div className="hep-plan-connection-actions"><button type="button" onClick={() => void probeConnection()} disabled={currentConnectionCheck?.status === 'probing'}>{currentConnectionCheck?.status === 'probing' ? '测试中…' : currentConnectionCheck?.status === 'unreachable' ? '重试连接测试' : '测试连接'}</button><span>真实端口与 SSH 标识探测</span><p role="status" data-status={currentConnectionCheck?.status || 'idle'}>{connectionMessage}{currentConnectionCheck?.checkedAt && <> · {runTime(currentConnectionCheck.checkedAt)}</>}</p></div>
-                    <div className="hep-plan-connection-actions"><button type="button" onClick={() => void saveServer()} disabled={serverSaveStatus === 'saving' || serverSaveStatus === 'unknown'}>{serverSaveStatus === 'saving' ? '正在保存…' : '保存为已登记连接'}</button><span>仅点击此按钮才保存连接资料</span>
+                    <div className="hep-plan-connection-actions"><button type="button" onClick={() => { background('agents/compute-planning-dialog/probeConnection', probeConnection) }} disabled={currentConnectionCheck?.status === 'probing'}>{currentConnectionCheck?.status === 'probing' ? '测试中…' : currentConnectionCheck?.status === 'unreachable' ? '重试连接测试' : '测试连接'}</button><span>真实端口与 SSH 标识探测</span><p role="status" data-status={currentConnectionCheck?.status || 'idle'}>{connectionMessage}{currentConnectionCheck?.checkedAt && <> · {runTime(currentConnectionCheck.checkedAt)}</>}</p></div>
+                    <div className="hep-plan-connection-actions"><button type="button" onClick={() => { background('agents/compute-planning-dialog/saveServer', saveServer) }} disabled={serverSaveStatus === 'saving' || serverSaveStatus === 'unknown'}>{serverSaveStatus === 'saving' ? '正在保存…' : '保存为已登记连接'}</button><span>仅点击此按钮才保存连接资料</span>
                       {serverSaveStatus === 'error' && <p className="hep-plan-error-notice" role="alert">{serverSaveMessage}</p>}
                       {serverSaveStatus === 'unknown' && <p className="hep-plan-warning-notice" role="alert">{serverSaveMessage}<button type="button" onClick={() => { setServerSaveStatus('idle'); setServerSaveMessage('') }}>我已核对，确认未保存</button></p>}
                     </div>

@@ -4,6 +4,7 @@ import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/cli
 import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { CHANNEL } from '../protocol.ts'
 import type { RepositoryChoice, RepositorySnapshot } from './repositories.ts'
+import { background } from '../background.ts'
 
 type SessionId = Parameters<Context['sessions']['binding']>[0]
 type SessionReference = ReturnType<Context['sessions']['retain']>
@@ -159,7 +160,7 @@ export function createAssistant(ctx: Pick<Context, 'sessions' | 'uiSession' | 'u
       const reference = ctx.sessions.retain(sessionId, { source: 'harnessAssistant' })
       snapshot.reference?.release()
       publish({ sessionId, reference, platformContext: navigate || isProjectSession(sessionId), status: undefined, statusError: '', error: '' })
-      void syncContext()
+      background('assistant/client/syncContext', syncContext)
       await reference.ready
       if (current === generation && !disposed) { if (navigate) ctx.uiWorkspace.openSession(sessionId); await refresh() }
     }
@@ -204,11 +205,11 @@ export function createAssistant(ctx: Pick<Context, 'sessions' | 'uiSession' | 'u
       snapshot.reference?.release()
       publish({ sessionId: undefined, reference: undefined, platformContext: false, status: undefined, statusError: '', error: '' })
     }
-    if (sessionId && snapshot.sessionId !== sessionId) void select(sessionId, false)
+    if (sessionId && snapshot.sessionId !== sessionId) background('assistant/client/select', () => select(sessionId, false))
     else if (sessionId && snapshot.platformContext !== isProjectSession(sessionId)) {
       publish({ platformContext: isProjectSession(sessionId), status: undefined, statusError: '', error: '' })
-      void syncContext()
-      void refresh()
+      background('assistant/client/syncContext', syncContext)
+      background('assistant/client/refresh', refresh)
     }
   }
   const subscriptions = [ctx.uiSession.adapter.current.subscribe(restore), ctx.sessions.list.subscribe(restore)]
@@ -287,7 +288,7 @@ export function createAssistant(ctx: Pick<Context, 'sessions' | 'uiSession' | 'u
       if (JSON.stringify(context) === JSON.stringify(next)) return
       context = next
       viewRevision++
-      void syncContext()
+      background('assistant/client/syncContext', syncContext)
     },
     async reconnect() {
       const sessionId = snapshot.sessionId

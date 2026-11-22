@@ -2,6 +2,7 @@ import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/cli
 import { CHANNEL } from './protocol.ts'
 import type { Inventory } from './protocol.ts'
 import type { PlatformUpdates } from './realtime/client.ts'
+import { background } from './background.ts'
 
 export type CatalogSnapshot = {
   status: 'idle' | 'loading' | 'ready' | 'error'
@@ -37,7 +38,7 @@ export function createCatalog(rpc: ClientConnectionRpc, updates?: PlatformUpdate
     },
   }
   const dispose = updates?.subscribe(() => {
-    if (updates.getSnapshot().domains.some(domain => domain === 'catalog' || domain === 'agents')) void catalog.refresh()
+    if (updates.getSnapshot().domains.some(domain => domain === 'catalog' || domain === 'agents')) background('catalog/refresh', () => catalog.refresh())
   })
   return { ...catalog, dispose: () => { dispose?.(); request++; listeners.clear() } }
 }

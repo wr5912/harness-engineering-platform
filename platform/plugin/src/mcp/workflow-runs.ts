@@ -1,6 +1,7 @@
+import { background } from '../background.ts'
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { compositionExecutionDigest } from './execution-receipts.ts'
 import type { CompositionConfig, Catalog } from './compositions.ts'
@@ -12,8 +13,12 @@ const now = () => new Date().toISOString()
 const terminal = new Set(['completed', 'failed', 'interrupted'])
 function atomic(file: string, value: any) {
   const temporary = `${file}.${randomUUID()}.tmp`
-  writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-  renameSync(temporary, file)
+  try {
+    writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
+    renameSync(temporary, file)
+  } finally {
+    try { rmSync(temporary, { force: true }) } catch { /* 保留原证据写入错误。 */ }
+  }
 }
 
 /** 运行记录与队列属于平台；业务工作流仅提供准备、执行、汇总与报告。 */
@@ -41,7 +46,9 @@ export function workflowRuns(root: string) {
     while (state.running < 2 && state.queue.length) {
       const next = state.queue.shift()!
       state.running++
-      void next().catch(error => process.emitWarning(`组合运行记录保存失败：${error.code ?? 'unknown'}`)).finally(() => { state.running--; pump() })
+      background('执行编排并保留运行记录', async () => {
+        try { await next() } finally { state.running--; pump() }
+      })
     }
   }
   async function start(request: { config: CompositionConfig; input: Record<string, any>; catalog: Catalog; version: any; executionId: string; compositionId: string }, workflow: CompositionWorkflow,
@@ -116,7 +123,12 @@ export function workflowRuns(root: string) {
     state.active.add(runId)
     const persist = () => { record.updated_at = now(); atomic(path, record) }
     let progressTimer: ReturnType<typeof setTimeout> | undefined
-    const persistProgress = () => { progressTimer ??= setTimeout(() => { progressTimer = undefined; persist() }, 250) }
+    const persistProgress = () => {
+      progressTimer ??= setTimeout(() => {
+        progressTimer = undefined
+        background('写入编排进度', persist)
+      }, 250)
+    }
     const context: WorkflowContext = { runId, nodeId: 'root', signal: AbortSignal.timeout(36 * 60_000), shared: prepared,
       progress(value) {
         // 终态后迟到的进度只计数存档，不改写已冻结的节点与结果。

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { background } from '../background.ts'
 
 type Operation = {
   id: string; workspace_id?: string; source: string; instance_id: string; status: string; request_id?: string
@@ -104,12 +105,13 @@ export function SdkDebugDialog({ rpc, active, source, agentId, label, initialIns
     async function poll() {
       try {
         const value = await call('status', { operation_id: id })
-        if (!disposed && generation.current === token) { setOperation(matching(value, guide?.workspace_id, observedInstance)); setError(''); if (running(value)) timer = setTimeout(poll, 1200) }
+        if (!disposed && generation.current === token) { setOperation(matching(value, guide?.workspace_id, observedInstance)); setError(''); if (running(value)) timer = setTimeout(pollStatus, 1200) }
       } catch (error) {
-        if (!disposed && generation.current === token) { setError(`连接暂时中断，执行结果待核对，请勿重复执行。${(error as Error).message}`); timer = setTimeout(poll, 3000) }
+        if (!disposed && generation.current === token) { setError(`连接暂时中断，执行结果待核对，请勿重复执行。${(error as Error).message}`); timer = setTimeout(pollStatus, 3000) }
       }
     }
-    timer = setTimeout(poll, 800)
+    const pollStatus = () => { background('读取 SDK 运行状态', poll) }
+    timer = setTimeout(pollStatus, 800)
     return () => { disposed = true; clearTimeout(timer) }
   }, [active, operation?.id, operation?.status])
   async function refreshOperation() {
@@ -152,13 +154,13 @@ export function SdkDebugDialog({ rpc, active, source, agentId, label, initialIns
       {loading && <LoadingIndicator label="读取 SDK 接入信息" />}
       {tab === 'debug' ? <>
         <p className="agent-muted">TypeScript 应用通过官方 SDK 启动同容器内的 DSH。执行完成后正常退出，输入和本次操作会保留；关闭窗口不会停止执行。</p>
-        <form onSubmit={event => { event.preventDefault(); if (!locked && guide && input.trim() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instance)) void submit({ source, instance_id: instance, input, ...(session.trim() ? { session_id: session.trim() } : {}), request_id: requestId() }) }}>
+        <form onSubmit={event => { event.preventDefault(); if (!locked && guide && input.trim() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instance)) background('agents/sdk-client/submit', () => submit({ source, instance_id: instance, input, ...(session.trim() ? { session_id: session.trim() } : {}), request_id: requestId() })) }}>
           <label className="agent-field">实例名称<input aria-label="实例名称" value={instance} disabled={locked || Boolean(initialInstance)} required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={80} onChange={event => { setInstance(event.target.value); setSession(''); setSubmission(null) }} list="sdk-instance-names" /></label>
           <datalist id="sdk-instance-names">{instances.map(name => <option key={name} value={name} />)}</datalist>
           <label className="agent-field">测试输入<textarea aria-label="测试输入" value={input} disabled={locked} required rows={5} maxLength={60000} onChange={event => setInput(event.target.value)} /></label>
           <label className="agent-field">恢复 Session（可选）<input aria-label="恢复 Session（可选）" value={session} disabled={locked} placeholder="留空创建新会话" onChange={event => setSession(event.target.value)} /></label>
           <p className="agent-muted">填写 Session 表示明确恢复该实例的历史会话。停止会关闭本次 SDK Runtime。</p>
-          <div className="agent-actions"><button type="submit" className="agent-primary" disabled={locked || loading || !guide || !input.trim() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instance)}>启动并调试</button>{(running(operation) || operation?.status === 'unknown') && <button type="button" disabled={busy || operation?.status === 'stopping'} onClick={() => void stop()}>{operation?.status === 'unknown' ? '停止并核对原执行' : '停止本次执行'}</button>}</div>
+          <div className="agent-actions"><button type="submit" className="agent-primary" disabled={locked || loading || !guide || !input.trim() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instance)}>启动并调试</button>{(running(operation) || operation?.status === 'unknown') && <button type="button" disabled={busy || operation?.status === 'stopping'} onClick={() => { background('agents/sdk-client/stop', stop) }}>{operation?.status === 'unknown' ? '停止并核对原执行' : '停止本次执行'}</button>}</div>
         </form>
         {operation && <section aria-label="SDK 执行结果"><h3 role="status">{statusLabels[operation.status] ?? '结果待核对'}</h3><p>{operation.instance_id}{operation.updated_at && ` · 更新于 ${new Date(operation.updated_at).toLocaleString('zh-CN')}`}</p>
           {operation.session_id && <p>Session：<code>{operation.session_id}</code>{!running(operation) && operation.status !== 'unknown' && <button type="button" onClick={() => { setInstance(operation.instance_id); setSession(operation.session_id!); setSubmission(null) }}>用于继续会话</button>}</p>}
@@ -166,7 +168,7 @@ export function SdkDebugDialog({ rpc, active, source, agentId, label, initialIns
           {operation.error && <p role="alert">{typeof operation.error === 'string' ? operation.error : operation.error.message || '执行失败，请查看事件和运行日志。'}</p>}
           {operation.status === 'completed' && <p className="agent-muted">本次 SDK 执行已完成；业务结果需按任务要求核对。</p>}
           <details><summary>执行事件（{operation.events?.length ?? 0}）</summary><pre className="harness-asset-content">{JSON.stringify(operation.events ?? [], null, 2)}</pre></details>
-          <div className="agent-actions"><button type="button" disabled={busy} onClick={() => void refreshOperation()}>查询执行状态</button>{operation.status === 'unknown' && submission && <button type="button" disabled={busy} onClick={() => void submit(submission)}>重新确认本次请求</button>}</div>
+          <div className="agent-actions"><button type="button" disabled={busy} onClick={() => { background('agents/sdk-client/refreshOperation', refreshOperation) }}>查询执行状态</button>{operation.status === 'unknown' && submission && <button type="button" disabled={busy} onClick={() => { background('agents/sdk-client/submit', () => submit(submission)) }}>重新确认本次请求</button>}</div>
         </section>}
         {history.length > 0 && <details><summary>{initialInstance ? '此实例的最近调试' : '此版本的最近调试'}</summary><ul>{history.map(item => <li key={item.id}><button type="button" disabled={locked} onClick={() => { setInstance(initialInstance || item.instance_id); setOperation(matching(item)); setSession(''); setSubmission(null) }}>{item.instance_id} · {statusLabels[item.status] ?? '状态待核对'}{item.created_at && ` · ${new Date(item.created_at).toLocaleString('zh-CN')}`}</button></li>)}</ul></details>}
       </> : guide && <><p>应用与 DSH Runtime 在同一标准容器内运行，通过官方 SDK 调用；不需要业务 Web 地址。</p><h3>TypeScript 示例</h3><pre className="harness-asset-content">{guide.example}</pre><h3>使用说明</h3><article className="agent-sdk-guide"><MarkdownText text={guide.markdown} labels={{ code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' }} /></article></>}

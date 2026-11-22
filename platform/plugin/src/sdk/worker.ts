@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { redactRunText } from '../agents/run-files.ts'
 import { readSdkOperation, saveSdkOperation, sdkInstance, stopSdkInstance } from './operations.ts'
+import { background } from '../background.ts'
 
 const directory = process.argv[2]
 const config = JSON.parse(readFileSync(join(directory, 'worker.json'), 'utf8')) as {
@@ -33,13 +34,15 @@ const stop = async () => {
     return
   }
   stopPromise = stopSdkInstance(config.root, operation, cli, environment).then(() => {
-    child.kill('SIGTERM'); return true
-  }, error => {
-    operation.error = redact(error.message); operation.status = 'unknown'; save(); return false
+    child.kill('SIGTERM')
+    return true
+  }).catch(error => {
+    operation.error = redact(error.message)
+    operation.status = 'unknown'
+    try { save() } catch { console.warn('SDK 停止状态暂无法保存') }
+    return false
   })
 }
-process.on('SIGTERM', () => { void stop() })
-process.on('SIGINT', () => { void stop() })
 operation.worker_pid = process.pid; operation.status = 'running'; save()
 const args = [cli, '--repo', config.root, 'sdk-run', '--source', operation.source, '--instance', operation.instance_id, '--input-file', join(directory, 'input.json')]
 if (config.model_policy) args.push('--model-policy', join(directory, 'model-policy.json'))
@@ -72,7 +75,7 @@ const consumeStderr = (text: string) => {
 child.stdout.on('data', (chunk: Buffer) => consumeStdout(stdoutDecoder.write(chunk)))
 child.stderr.on('data', (chunk: Buffer) => consumeStderr(stderrDecoder.write(chunk)))
 child.once('error', error => { operation.error = redact(error.message) })
-child.once('close', async code => {
+async function finish(code: number | null) {
   consumeStdout(stdoutDecoder.end())
   consumeStderr(stderrDecoder.end())
   line(pending)
@@ -90,8 +93,27 @@ child.once('close', async code => {
     operation.final_response = typeof result.final_response === 'string' ? result.final_response : ''
   }
   if (operation.status === 'failed') operation.error = redact(result?.error || result?.message || operation.error || stderr || `SDK 调试程序退出（${code}），没有返回完成回执`)
-  save()
-  rmSync(join(directory, 'input.json'), { force: true })
-  rmSync(join(directory, 'model-policy.json'), { force: true })
+  try { save() } finally {
+    try { rmSync(join(directory, 'input.json'), { force: true }) }
+    finally { rmSync(join(directory, 'model-policy.json'), { force: true }) }
+  }
+}
+child.once('close', code => {
+  background('保存 SDK 运行结果', () => finish(code), { onError(type) {
+    process.exitCode = 1
+    console.warn('SDK 运行结果暂无法保存：%s', type)
+  } })
 })
-if (existsSync(join(directory, 'stop-requested'))) void stop()
+function requestStop() {
+  background('停止 SDK 运行', stop, { onError(type) {
+    process.exitCode = 1
+    // 仅中止本 Worker 创建的子进程，容器状态由现有归属核验确认。
+    child.kill('SIGTERM')
+    operation.status = 'unknown'
+    operation.error = `SDK 停止状态无法确认（${type}）`
+    try { save() } catch { console.warn('SDK 停止状态暂无法保存') }
+  } })
+}
+process.on('SIGTERM', requestStop)
+process.on('SIGINT', requestStop)
+if (existsSync(join(directory, 'stop-requested'))) requestStop()

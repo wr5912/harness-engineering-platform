@@ -1,5 +1,6 @@
+import { background } from './background.ts'
 /** 登录页只读取公开名称，不刷新页面或改动登录草稿。 */
-export function initializeLoginBranding() {
+export function initializeLoginBranding(runBackground = background) {
   let pending = false
   const sync = async () => {
     if (document.hidden || pending) return
@@ -19,7 +20,8 @@ export function initializeLoginBranding() {
     } catch {} // 网络恢复后继续同步，保留最近一次名称和登录输入。
     finally { pending = false }
   }
-  document.addEventListener('visibilitychange', sync)
-  window.setInterval(sync, 3000)
-  void sync()
+  const refresh = () => { runBackground('更新登录页品牌', sync).catch(() => { /* 下次读取继续使用现有品牌。 */ }) }
+  document.addEventListener('visibilitychange', refresh)
+  window.setInterval(refresh, 3000)
+  refresh()
 }

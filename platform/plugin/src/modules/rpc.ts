@@ -1,7 +1,7 @@
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { managementDispatch } from '../mcp/control.ts'
 import { currentBusinessContext, getBusinessControl } from '../business-control/core.ts'
-import { failure } from '../platform-rpc.ts'
+import { failure } from '../rpc-failure.ts'
 import type { PlatformModules } from './service.ts'
 
 export function managedRpc(assetRoot: string, notify: PlatformModules['notify'], domain: 'agents' | 'instances' | 'mcp' | 'models', handler: ConnectionRpcHandler): ConnectionRpcHandler {

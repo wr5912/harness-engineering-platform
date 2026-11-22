@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -50,27 +51,51 @@ async function runtime() {
     if (!python || !existsSync(python)) return reject(new Error('LFX 运行环境未准备；请执行 ./platform/hep platform prepare，启动入口会统一加载 HEP_LFX_PYTHON'))
     const key = randomUUID(), child = spawn(python, [join(directory, 'server.py')], { stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1', LANGFLOW_API_KEY: key, DO_NOT_TRACK: '1', LANGFLOW_DO_NOT_TRACK: 'true' } })
-    const timer = setTimeout(() => { child.kill(); reject(new Error('LFX 启动超时')) }, 60_000)
+    const startup = new AbortController()
+    const timer = setTimeout(() => fail(new Error('LFX 启动超时')), 60_000)
     child.stderr?.resume() // 第三方错误正文可能包含参数，不进入普通日志。
     const lines = createInterface({ input: child.stdout! })
-    lines.on('line', async line => {
-      try {
-        const ready = JSON.parse(line)
-        if (!Number.isInteger(ready.port)) return
-        const url = `http://127.0.0.1:${ready.port}`
+    function fail(error: Error) {
+      if (startup.signal.aborted) return
+      clearTimeout(timer)
+      startup.abort(error)
+      child.kill()
+      reject(error)
+    }
+    let checking = false
+    lines.on('line', line => {
+      if (checking || startup.signal.aborted) return
+      let port: number
+      try { port = JSON.parse(line)?.port } catch { return }
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) return
+      checking = true
+      background('核对 LFX Worker 就绪', async () => {
+        const url = `http://127.0.0.1:${port}`
         for (let attempt = 0; attempt < 100; attempt++) {
-          try { if ((await fetch(url + '/health')).ok) break } catch {}
+          startup.signal.throwIfAborted()
+          const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(1000)])
+          try {
+            const health = await fetch(url + '/health', { signal })
+            await health.body?.cancel()
+            if (health.ok) {
+              startup.signal.throwIfAborted()
+              clearTimeout(timer)
+              processState = { process: child, url, key }
+              child.unref(); (child.stdout as any)?.unref?.(); (child.stderr as any)?.unref?.()
+              resolve(processState)
+              return
+            }
+          } catch { /* 等待本次启动的 Worker 可响应。 */ }
           await new Promise(resolve => setTimeout(resolve, 50))
-          if (attempt === 99) throw new Error('LFX 尚未就绪')
         }
-        clearTimeout(timer)
-        processState = { process: child, url, key }
-        child.unref(); (child.stdout as any)?.unref?.(); (child.stderr as any)?.unref?.()
-        resolve(processState)
-      } catch { /* 仅识别启动回执。 */ }
+        fail(new Error('LFX 尚未就绪'))
+      }, { signal: startup.signal, onError(type) { fail(new Error(`LFX 就绪检查失败（${type}）`)) } })
     })
-    child.once('error', error => { clearTimeout(timer); reject(error) })
-    child.once('exit', () => { clearTimeout(timer); if (processState?.process === child) processState = undefined; reject(new Error('LFX 进程已退出')) })
+    child.once('error', fail)
+    child.once('exit', () => {
+      if (processState?.process === child) processState = undefined
+      fail(new Error('LFX 进程已退出'))
+    })
     process.once('exit', () => child.kill())
   }).finally(() => { starting = undefined })
   return starting
@@ -86,18 +111,23 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
   await register(bundle)
   const callback = lfxCallbacks(config, context, invoke, components)
   let callbackError: string | undefined
-  const server = createServer(async (request, response) => {
-    if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return }
-    try {
-      let text = ''; for await (const chunk of request) { text += chunk; if (text.length > 16 * 1024 * 1024) throw new Error('LFX 回调过大') }
-      const value = JSON.parse(text)
-      const result = await callback(value)
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ value: result ?? null }))
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'LFX 回调失败'
-      callbackError ??= message
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ error: message }))
-    }
+  const server = createServer((request, response) => {
+    background('处理 LFX Worker 回调', async () => {
+      if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return }
+      try {
+        let text = ''; for await (const chunk of request) { text += chunk; if (text.length > 16 * 1024 * 1024) throw new Error('LFX 回调过大') }
+        const value = JSON.parse(text)
+        const result = await callback(value)
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ value: result ?? null }))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'LFX 回调失败'
+        callbackError ??= message
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ error: message }))
+      }
+    }, { onError(type) {
+      callbackError ??= `LFX 回调处理异常（${type}）`
+      response.destroy()
+    } })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as any).port

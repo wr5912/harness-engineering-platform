@@ -3,6 +3,7 @@ import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import { GatewayWindow } from './window.tsx'
+import { background } from '../background.ts'
 
 type ProtocolDocument = { kind: 'risk-assessment' | 'access-control'; title: string; filename: string; version: string; content: string; sha256: string }
 const markdownLabels = { code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' }
@@ -49,14 +50,14 @@ export function ProviderProtocolView({ kind, rpc, active }: { kind: ProtocolDocu
     link.click()
   }
   return <div ref={container} className="harness-gateway-protocol-actions">
-    <button type="button" className="harness-gateway-text-button" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(true); if (!value && !loading) void read() }}>查看接口规范</button>
-    <button type="button" className="harness-gateway-text-button" disabled={loading} onClick={() => void download()}>下载接口规范</button>
+    <button type="button" className="harness-gateway-text-button" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(true); if (!value && !loading) background('business-control/provider-protocol-view/read', read) }}>查看接口规范</button>
+    <button type="button" className="harness-gateway-text-button" disabled={loading} onClick={() => { background('business-control/provider-protocol-view/download', download) }}>下载接口规范</button>
     {loading && !open && <LoadingIndicator label="读取接口规范" />}
-    {error && !open && <p role="alert">{error}<button type="button" onClick={() => void read()}>重新读取</button></p>}
+    {error && !open && <p role="alert">{error}<button type="button" onClick={() => { background('business-control/provider-protocol-view/read', read) }}>重新读取</button></p>}
     <GatewayWindow title={kind === 'risk-assessment' ? '风险评估接口规范' : '访问控制接口规范'} trigger={null} open={open} onOpenChange={setOpen} active={active} identity={kind}
-      footer={value && <button type="button" onClick={() => void download()}>下载本规范</button>}>
+      footer={value && <button type="button" onClick={() => { background('business-control/provider-protocol-view/download', download) }}>下载本规范</button>}>
       {loading && !value && <LoadingIndicator label="读取接口规范" block />}
-      {error && <p role="alert">{error}<button type="button" disabled={loading} onClick={() => void read()}>重新读取</button></p>}
+      {error && <p role="alert">{error}<button type="button" disabled={loading} onClick={() => { background('business-control/provider-protocol-view/read', read) }}>重新读取</button></p>}
       {value && <article className="harness-gateway-protocol-document"><p className="harness-gateway-protocol-meta">版本 {value.version} · 阅读与下载内容一致</p><MarkdownText text={value.content} labels={markdownLabels} /></article>}
     </GatewayWindow>
   </div>

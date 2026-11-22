@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
+import { background } from '../background.ts'
 
 type Target = { agent_id: string; experiment_id: string; label: string }
 type Result = { ok: true; value: any } | { ok: false; error: { message: string } }
@@ -44,10 +45,11 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     const token = generation.current
     let disposed = false, timer: ReturnType<typeof setTimeout>
     const poll = async () => {
-      try { const value = await call('status', { job_id: job.id }); if (!disposed && generation.current === token) { setJob(value); setError(''); if (value.state === 'running') timer = setTimeout(poll, 1500) } }
-      catch (error) { if (!disposed && generation.current === token) { setError(`状态暂时不可读，正在重试；请勿重复生成。${(error as Error).message}`); timer = setTimeout(poll, 3000) } }
+      try { const value = await call('status', { job_id: job.id }); if (!disposed && generation.current === token) { setJob(value); setError(''); if (value.state === 'running') timer = setTimeout(pollStatus, 1500) } }
+      catch (error) { if (!disposed && generation.current === token) { setError(`状态暂时不可读，正在重试；请勿重复生成。${(error as Error).message}`); timer = setTimeout(pollStatus, 3000) } }
     }
-    timer = setTimeout(poll, 1000)
+    const pollStatus = () => { background('读取导出进度', poll) }
+    timer = setTimeout(pollStatus, 1000)
     return () => { disposed = true; clearTimeout(timer) }
   }, [active, job?.id, job?.state])
   async function check() {
@@ -80,8 +82,8 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     id[6] = (id[6] & 15) | 64; id[8] = (id[8] & 63) | 128
     const hex = [...id].map(value => value.toString(16).padStart(2, '0')).join('')
     const request_id = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`
-    void submit({ request_id, agent_id: target.agent_id, experiment_id: target.experiment_id, arch, mode, expected_candidate_sha256: preview.candidateSha256,
-      knowledge_sources: Object.entries(knowledgeSources).filter(([, path]) => path).map(([url, path]) => ({ url, path })) })
+    background('deployment/client/submit', () => submit({ request_id, agent_id: target.agent_id, experiment_id: target.experiment_id, arch, mode, expected_candidate_sha256: preview.candidateSha256,
+      knowledge_sources: Object.entries(knowledgeSources).filter(([, path]) => path).map(([url, path]) => ({ url, path })) }))
   }
   async function cancel() {
     const token = generation.current
@@ -127,9 +129,9 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
       {error && <p role="alert">{error}</p>}
     </div>
     <div className="agent-actions agent-dialog-actions">
-      {!job && <><button type="button" disabled={busy} onClick={() => void check()}>检查安装包</button><button type="button" className="agent-primary" disabled={busy || !ready} onClick={() => void start()}>{preview?.canPrepareResources && !preview.resourceReady ? '准备并生成安装包' : '生成安装包'}</button></>}
-      {job?.state === 'running' && <button type="button" disabled={cancelling} onClick={() => void cancel()}>{cancelling ? '正在取消…' : '取消导出'}</button>}
-      {job?.state === 'submitting' && submission && <button type="button" disabled={busy} onClick={() => void submit(submission)}>重新确认本次导出</button>}
+      {!job && <><button type="button" disabled={busy} onClick={() => { background('deployment/client/check', check) }}>检查安装包</button><button type="button" className="agent-primary" disabled={busy || !ready} onClick={() => void start()}>{preview?.canPrepareResources && !preview.resourceReady ? '准备并生成安装包' : '生成安装包'}</button></>}
+      {job?.state === 'running' && <button type="button" disabled={cancelling} onClick={() => { background('deployment/client/cancel', cancel) }}>{cancelling ? '正在取消…' : '取消导出'}</button>}
+      {job?.state === 'submitting' && submission && <button type="button" disabled={busy} onClick={() => { background('deployment/client/submit', () => submit(submission)) }}>重新确认本次导出</button>}
       {job && !['running', 'submitting'].includes(job.state) && <button type="button" onClick={() => { setJob(null); setPreview(null); setError(''); setCancelling(false); setSubmission(null); try { sessionStorage.removeItem(storageKey) } catch {} }}>重新检查</button>}
       <button type="button" onClick={onClose}>{['running', 'submitting'].includes(job?.state) ? '收起进度' : '关闭'}</button>
     </div>

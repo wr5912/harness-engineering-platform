@@ -22,6 +22,7 @@ usage() {
   platform/test.sh test-python 执行平台 Python 全量测试（LFX 使用独立 Runtime）
   platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
   platform/test.sh test-plugin 执行插件构建和全部 Node 测试
+  platform/test.sh resilience [--scenario 场景] 执行隔离故障注入
   platform/test.sh test-runtime [--image ID或tag] 执行宿主 Runtime、CLI 与 Web 适配测试
   platform/test.sh test-research 准备固定 KEV 源码并执行全部研究 Node 与原生 API 回归
   platform/test.sh test-business-access 执行业务访问合同测试
@@ -135,6 +136,12 @@ case "${1:-help}" in
     ;;
   test-plugin)
     test_plugin
+    ;;
+  resilience|test-resilience)
+    shift
+    cd "$ROOT/platform/plugin"
+    if [[ "${1:-}" != --help && "${1:-}" != -h ]]; then run_pnpm run build >&2; fi
+    run_node "$ROOT/platform/test/resilience.mts" "$@"
     ;;
   test-business-access)
     cd "$ROOT/platform/plugin"

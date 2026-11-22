@@ -5,6 +5,7 @@ import { navigationHash } from '../navigation.ts'
 import { DetailDrawer } from '../components/detail-drawer.tsx'
 import type { ComputeMetric, ComputePlan } from './compute-variants.ts'
 import { ComputePlanningDialog, type ComputePlanningRequest } from './compute-planning-dialog.tsx'
+import { background } from '../background.ts'
 
 type Result = { ok: true; value: any } | { ok: false; error: { code: string; message: string } }
 type ComputeRun = { run_id: string; experiment_id: string; status: string; created_at: string; title?: string; effective_verdict?: 'passed' | 'failed' | 'inconclusive' | null }
@@ -261,19 +262,19 @@ export function ComputeVariantsPanel({ rpc, agentId, agentName, experimentId, ve
     <h3>所选 Run 的完整报告与工具证据</h3>{parentRuns.length || variantRuns.length ? <ul>{[...parentRuns, ...variantRuns].map(runId => <li key={runId}><a href={navigationHash({ page: 'evaluation', tab: 'runs', agent_id: agentId, experiment_id: context?.runs.find(run => run.run_id === runId)?.experiment_id, run_id: runId })} target="_blank" rel="noopener noreferrer">{runId}</a></li>)}</ul> : <p>尚未选择比较 Run。</p>}
   </DetailDrawer>
   return <section aria-label="算力变体" className="compute-variant-panel">
-    <header className="compute-heading"><h3>算力变体</h3><div className="compute-heading-actions"><span className="compute-source-tag">{context?.plan ? '当前变体' : '策划来源'} · {displayVersion}</span><button className="compute-refresh" aria-label="刷新计划与 Run" title="更新当前计划和封存 Run 列表" disabled={busy} onClick={() => void action(async () => {
+    <header className="compute-heading"><h3>算力变体</h3><div className="compute-heading-actions"><span className="compute-source-tag">{context?.plan ? '当前变体' : '策划来源'} · {displayVersion}</span><button className="compute-refresh" aria-label="刷新计划与 Run" title="更新当前计划和封存 Run 列表" disabled={busy} onClick={() => { background('agents/compute-variants/action', () => action(async () => {
       const request = generation.current, value = await invoke('context', { experiment_id: experimentId })
       if (request !== generation.current) return
       restoreContext(value); if (createOpen) setParentReload(value => value + 1); setFreezePreview(null); setMessage('已更新计划与封存 Run 列表。')
-    })}>刷新</button></div></header>
+    })) }}>刷新</button></div></header>
     <div className="compute-guidance"><div className="compute-guidance-eyebrow"><ComputeIcon kind="sparkle" /><strong>让运行经验成为更轻量的实现</strong></div><h4>{!context ? error ? '当前版本暂不可用' : '算力变体策划' : context.plan ? '围绕已有计划继续研究' : '先定义路线，再验证效果'}</h4>{!context && !error ? <LoadingIndicator label="读取计划与封存 Run" block /> : <p>{!context ? '读取失败，请查看提示并刷新重试。' : context.plan ? '查看已保存计划和真实 Run，再独立比较效果与资源；近似等效仍需评测和人工复核。' : '选择中算力或低算力路线，由平台 AI 助手根据已有轨迹策划实现与比较方案。近似等效是待验证目标。'}</p>}<div className="compute-actions">
     <button type="button" className="compute-primary" disabled={busy || !context || !onAssistant || !context.plan && !canStartPlanning} onClick={() => context?.plan ? void action(async () => {
       await onAssistant?.('请使用 compute-variant-research 分析当前算力变体的冻结计划、实际资产和已有 Run；解释效果与资源差异、可比性和缺口，提出下一步。先只读取证，不修改计划、不运行评测，不替我确认近似等效或 end。',
         { page: 'agents', tab: 'compute-variants', agent_id: agentId, experiment_id: experimentId, skill: 'compute-variant-research', workflow: 'compute-variants', variant_name: selectedVariantName ?? null, parent_run_ids: parentRuns, variant_run_ids: variantRuns })
     }) : canStartPlanning && setPlanningOpen(true)}>{context?.plan ? '请 AI 分析算力变体' : <><ComputeIcon kind="sparkle" />请 AI 策划算力变体</>}</button>
-      {context?.plan && context.generation && <button type="button" disabled={busy || !onAssistant} onClick={() => void action(async () => {
+      {context?.plan && context.generation && <button type="button" disabled={busy || !onAssistant} onClick={() => { background('agents/compute-variants/action', () => action(async () => {
         await onAssistant?.('请使用 compute-variant-research，在当前已派生目标生成并验证 LangGraph TypeScript 代码变体。保留已确定的 variant_name，不用策略正文替换名称；从当前上下文回读名称，名称缺失时先说明。核对已保存计划、固定父版、实际工具schema和来源轨迹；execution_mode=code-only 时使用公开纯代码会话适配器，业务全链不得调用模型。' + (context.plan?.execution_mode === 'hybrid' ? '中算力默认实际训练 KEV：按需加载 kev-trace-pipeline、kev-dataset-audit、kev-training 和 kev-deploy，从固定轨迹识别决策点、抽取并复核四分区数据，在真实训练服务器完成编码检查、训练、校准和冻结测试，回收日志与工件并绑定 decision_training。公开 checkpoint 仅作初始化，不能当作本次训练；已保存模型身份需要变化时，从固定完整父版准备新计划，不改写旧比较。' : '') + '按 DSH 原生权限保存实际代码、构建、展示真实数据Git差异并单独确认冻结，执行两侧固定Case并核对装载与完整资源记录。缺少输入或执行能力时保留未完成步骤和恢复位置。完成用实际Run比较，不替我确认end。', { page: 'agents', tab: 'compute-variants', skill: 'compute-variant-research', workflow: 'compute-variants', agent_id: agentId, experiment_id: experimentId, variant_name: selectedVariantName ?? null, execution_mode: context.plan?.execution_mode ?? null, generation_intent: 'implement' })
-      })}>{context.plan.execution_mode === 'hybrid' ? '请 AI 训练并验证中算力变体' : '请 AI 生成代码变体'}</button>}
+      })) }}>{context.plan.execution_mode === 'hybrid' ? '请 AI 训练并验证中算力变体' : '请 AI 生成代码变体'}</button>}
     </div>{planningDirty && !planningOpen && !context?.plan && <p className="compute-draft-note">本次页面内有策划草稿，再次点击可继续填写。</p>}</div>
 
     {context && <div className="compute-related-run"><ComputeIcon kind="run" /><div><strong>{displayVersion} · {latestRun?.title || (latestRun ? '最近封存 Run' : '运行轨迹')}</strong><p>{latestRun ? <>运行记录 <a href={navigationHash({ page: 'evaluation', tab: 'runs', agent_id: agentId, experiment_id: experimentId, run_id: latestRun.run_id })} target="_blank" rel="noopener noreferrer">{latestRun.run_id}</a> · {latestRun.created_at || '时间未记录'}；可作为本次策划的诊断轨迹，比较仍需新 Run。</> : '当前版本尚无封存 Run，可先在评测中心采集轨迹。'}</p></div><span className="compute-run-status" data-status={latestRun?.status === 'completed' ? latestRun.effective_verdict === 'passed' ? 'completed' : latestRun.effective_verdict === 'failed' ? 'failed' : 'empty' : latestRun?.status || 'empty'}>{latestRun ? runOutcome(latestRun) : '待采集'}</span></div>}
@@ -307,13 +308,13 @@ export function ComputeVariantsPanel({ rpc, agentId, agentName, experimentId, ve
       <label><input type="checkbox" disabled={codeOnly} checked={modelChange} onChange={event => setModelChange(event.target.checked)} /> 显式允许模型或推理强度变化</label>
       {modelChange && <div className="harness-fields"><label className="agent-field">目标模型<input value={model} onChange={event => setModel(event.target.value)} /></label><label className="agent-field">目标推理强度<input value={reasoning} onChange={event => setReasoning(event.target.value)} /></label></div>}
       <p className="agent-muted">派生会完整继承固定父版。默认继承固定父版的实际模型与推理配置；此计划不会自动修改模型或业务资产。创建后在 Harness 资产中实现策略，将数据仓库中的计划与 Candidate 提交到 Git，再分别评测父版和变体。已有旧 Run 可查看，但不能追认为预先冻结的比较。</p>
-      <div className="compute-actions"><button className="compute-primary" disabled={parentLoading || !variantName.trim() || !strategy.trim() || !selectedCases.length || !parentRef || codeMode && !sourceRuns.length} onClick={() => void action(async () => {
+      <div className="compute-actions"><button className="compute-primary" disabled={parentLoading || !variantName.trim() || !strategy.trim() || !selectedCases.length || !parentRef || codeMode && !sourceRuns.length} onClick={() => { background('agents/compute-variants/action', () => action(async () => {
         if (parentLoading || !parentRef || !creationContext || !selectedCases.length || codeMode && !sourceRuns.length) return
         const request = generation.current, sourceRequest = parentRequest.current
         const input = { agent_id: agentId, variant_name: variantName.trim(), parent_experiment_id: parent, parent_ref: parentRef, strategy, case_ids: selectedCases, critical_case_ids: critical, min_runs_per_case: minimum, max_pass_rate_drop_pp: drop, resource_metric: metric, min_resource_reduction_pct: reduction, allow_model_change: modelChange, variant_model: model, variant_reasoning_effort: reasoning, ...(codeMode ? { ...(codeOnly ? { execution_mode: 'code-only' } : {}), generation: { mode: 'langgraph-aot', entry_path: 'dsh/managed/compute-workflow/index.ts', source_run_ids: sourceRuns } } : {}) }
         const value = await invoke('preview', input)
         if (request === generation.current && sourceRequest === parentRequest.current && selectedParent.current === parent) setManualPreview({ input, value })
-      })}>预览派生计划</button></div>
+      })) }}>预览派生计划</button></div>
       {manualPreview && <div className="compute-plan-preview" role="region" aria-label="派生计划预览">
         <h4>确认这次派生</h4>
         {manualPreview.value.plan.execution_mode === 'code-only' && <p>执行约束：业务全链零 LLM，包含辅助标题与上下文处理；缺失计量不能按零通过。</p>}
@@ -322,13 +323,13 @@ export function ComputeVariantsPanel({ rpc, agentId, agentName, experimentId, ve
         <p>研究策略：{manualPreview.value.plan.strategy}</p>
         <p>任务 {Object.keys(manualPreview.value.plan.case_hashes).length} 项，每侧至少 {manualPreview.value.plan.min_runs_per_case} 次独立 Run；{labels[manualPreview.value.plan.resource_metric as ComputeMetric]} 目标改善 {manualPreview.value.plan.min_resource_reduction_pct}%。</p>
         <p className="agent-muted">将完整继承固定父版并保存研究计划。创建后仍需实现优化策略和独立评测。</p>
-        <button className="compute-primary" onClick={() => void action(async () => {
+        <button className="compute-primary" onClick={() => { background('agents/compute-variants/action', () => action(async () => {
           if (!creationContext || manualPreview.input.parent_experiment_id !== parent) return
           const request = generation.current
           const value = await invoke('create', { ...manualPreview.input, expected_preview_sha256: manualPreview.value.preview_sha256 })
           if (request !== generation.current) return
           setMessage(`已创建探索变体 ${value.experiment_id}。请实现策略并固定计划后评测。`); setCreateOpen(false); setManualPreview(null); setVariantName(''); setStrategy(''); setSourceRuns([]); onCreated?.(value.experiment_id); onChanged?.()
-        })}>确认创建探索性变体</button>
+        })) }}>确认创建探索性变体</button>
       </div>}
     </fieldset>}</details>
     {context?.plan && <div className="compute-plan-workspace">
@@ -344,10 +345,10 @@ export function ComputeVariantsPanel({ rpc, agentId, agentName, experimentId, ve
         <p className="agent-muted">状态来自实际文件、构建回执和 Run；保存源码不代表已装载或已节省资源。</p>
         {context.build?.error && <p role="alert">{context.build.error}</p>}
         <button disabled={busy || !context.workflow_status?.generated || !onOpenCode} onClick={() => onOpenCode?.(`evolution/experiments/${experimentId}/candidate/${context.generation!.entry_path}`)}>查看生成代码</button>
-        <button disabled={busy || !context.workflow_status?.built} onClick={() => void action(async () => { setFreezePreview(await invoke('freeze-preview', { experiment_id: experimentId, ...(context.candidate_sha256 ? { expected_candidate_sha256: context.candidate_sha256 } : {}) })) })}>预览冻结差异</button>
-        {freezePreview && <div><p>将预览列出的计划、生成源码和产物固定到本地数据 Git。</p><details open><summary>查看本次冻结的实际差异</summary><pre>{freezePreview.diff ?? JSON.stringify(freezePreview.files ?? freezePreview, null, 2)}</pre></details><button disabled={busy || !freezePreview.preview_sha256} onClick={() => void action(async () => {
+        <button disabled={busy || !context.workflow_status?.built} onClick={() => { background('agents/compute-variants/action', () => action(async () => { setFreezePreview(await invoke('freeze-preview', { experiment_id: experimentId, ...(context.candidate_sha256 ? { expected_candidate_sha256: context.candidate_sha256 } : {}) })) })) }}>预览冻结差异</button>
+        {freezePreview && <div><p>将预览列出的计划、生成源码和产物固定到本地数据 Git。</p><details open><summary>查看本次冻结的实际差异</summary><pre>{freezePreview.diff ?? JSON.stringify(freezePreview.files ?? freezePreview, null, 2)}</pre></details><button disabled={busy || !freezePreview.preview_sha256} onClick={() => { background('agents/compute-variants/action', () => action(async () => {
           await invoke('freeze', { ...(freezePreview.freeze_input ?? {}), experiment_id: experimentId, expected_preview_sha256: freezePreview.preview_sha256, confirmed: true }); setFreezePreview(null); restoreContext(await invoke('context', { experiment_id: experimentId })); onChanged?.()
-        })}>确认冻结本次差异</button></div>}
+        })) }}>确认冻结本次差异</button></div>}
       </section>}
       <p className="agent-muted">范围：{Object.keys(context.plan.case_hashes).join('、')}；关键任务：{context.plan.critical_case_ids.join('、') || '未指定'}；每侧至少 {context.plan.min_runs_per_case} 次独立 Run；允许下降 {context.plan.max_pass_rate_drop_pp} 个百分点；{labels[context.plan.resource_metric]} 至少改善 {context.plan.min_resource_reduction_pct}%。</p>
       <p className="agent-muted">评测前需在数据仓库提交冻结计划。确认 end 前还需提交当前 Candidate。通过现有“运行评测”分别执行两侧相同 Case；旧 Run 或不足的重复次数会明确显示限制。</p>
@@ -359,7 +360,7 @@ export function ComputeVariantsPanel({ rpc, agentId, agentName, experimentId, ve
           <div className="compute-run-list">{rows.length ? rows.map(run => <label key={run.run_id}><input aria-label={`${side} ${run.run_id}`} type="checkbox" checked={selected.includes(run.run_id)} onChange={() => changeRuns(side, run.run_id)} />{run.title || '运行记录'} · {runOutcome(run)}<span className="agent-muted">Run {run.run_id} · {run.created_at || '时间未记录'}</span></label>) : <p className="agent-muted">尚无封存 Run，请从现有评测入口运行。</p>}</div>
         </fieldset>
       })}</div>
-      <button disabled={busy || !parentRuns.length || !variantRuns.length} onClick={() => void action(async () => { const request = generation.current; const value = await invoke('compare', comparisonBody); if (request === generation.current) { setComparison(value); setHumanConfirmed(false) } })}>比较实际效果与资源</button>
+      <button disabled={busy || !parentRuns.length || !variantRuns.length} onClick={() => { background('agents/compute-variants/action', () => action(async () => { const request = generation.current; const value = await invoke('compare', comparisonBody); if (request === generation.current) { setComparison(value); setHumanConfirmed(false) } })) }}>比较实际效果与资源</button>
     </div>}
     {comparison && <div className="compute-comparison">
       {evidenceDrawer}
@@ -371,12 +372,12 @@ export function ComputeVariantsPanel({ rpc, agentId, agentName, experimentId, ve
       <div className="agent-muted">{comparison.notes.map((note: string) => <p key={note}>{note}</p>)}</div>
       <label><input aria-label="已审阅完整效果与工具结果" type="checkbox" checked={humanConfirmed} disabled={busy} onChange={event => setHumanConfirmed(event.target.checked)} />我已在评测中心核对所选 Run 的完整输出、工具结果、任务效果和比较限制。</label>
       <label className="agent-field">研究结论及限制<textarea aria-label="变体研究结论" value={reason} onChange={event => setReason(event.target.value)} rows={3} disabled={busy} /></label>
-      <div className="agent-actions">{(['continue', 'inconclusive', 'end'] as const).map(decision => <button key={decision} disabled={busy || !humanConfirmed || !reason.trim() || decision === 'end' && !comparison.eligible_for_end} onClick={() => void action(async () => {
+      <div className="agent-actions">{(['continue', 'inconclusive', 'end'] as const).map(decision => <button key={decision} disabled={busy || !humanConfirmed || !reason.trim() || decision === 'end' && !comparison.eligible_for_end} onClick={() => { background('agents/compute-variants/action', () => action(async () => {
         const request = generation.current
         const value = await invoke('confirm', { ...comparisonBody, decision, human_confirmed: humanConfirmed, reason, comparison_sha256: comparison.comparison_sha256 })
         if (request !== generation.current) return
         setMessage(`已记录 Decision ${value.decision}，版本类型 ${value.variant_kind}。`); setComparison(null); setHumanConfirmed(false); setReason(''); const refreshed = await invoke('context', { experiment_id: experimentId }); if (request === generation.current) { restoreContext(refreshed); onChanged?.() }
-      })}>{decision === 'end' ? '确认近似等效并标记 end' : decision === 'continue' ? '记录继续研究' : '记录证据不足'}</button>)}</div>
+      })) }}>{decision === 'end' ? '确认近似等效并标记 end' : decision === 'continue' ? '记录继续研究' : '记录证据不足'}</button>)}</div>
     </div>}
     {context && <ComputePlanningDialog rpc={rpc} open={planningOpen && active} agentName={displayAgent} agentId={agentId} experimentId={experimentId} versionLabel={displayVersion} parentRef={context.parent_ref} runs={selectedRuns} onClose={() => setPlanningOpen(false)} onSend={sendPlanning} onDirtyChange={setPlanningDirty} />}
   </section>

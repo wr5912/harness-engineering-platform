@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -86,14 +87,18 @@ export function createInstanceOperationStore(root: string, sanitize: (receipt: I
       return start(id, request, run)
     }
     active.add(path)
-    void Promise.resolve().then(run).then(result => {
-      record = { ...record, state: 'responded', result: sanitize(result), updated_at: new Date().toISOString() }
-      save(path, record)
-    }).catch(() => {
-      record = { ...record, state: 'unknown', updated_at: new Date().toISOString(),
-        message: '原操作未留下完整回执；请核对实例状态，平台不会自动重新执行' }
-      try { save(path, record) } catch { /* 受理记录仍保留；查询会如实报告未知。 */ }
-    }).finally(() => { active.delete(path) })
+    background('保留实例操作回执', async () => {
+      try {
+        // 受理 RPC 完成后交给后台，禁止同步执行调用方传入的运行函数。
+        const result = await Promise.resolve().then(run)
+        record = { ...record, state: 'responded', result: sanitize(result), updated_at: new Date().toISOString() }
+        save(path, record)
+      } catch {
+        record = { ...record, state: 'unknown', updated_at: new Date().toISOString(),
+          message: '原操作未留下完整回执；请核对实例状态，平台不会自动重新执行' }
+        try { save(path, record) } catch { /* 受理记录仍保留；查询会如实报告未知。 */ }
+      } finally { active.delete(path) }
+    })
     return project(record)
   }
   return { read, start }

@@ -7,6 +7,7 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { BusinessControlError, getBusinessControl } from './core.ts'
 import { readProviderProtocol } from './protocol-documents.ts'
 import { agentAccessActions, businessOperationMethods, validAgentToolPolicies, type AgentAccessRule, type BusinessAccessConfig, type BusinessContext, type ControlScope, type OperationRule, type ProviderConfig, type Restriction, type RiskFact, type SessionTrustFact } from './contracts.ts'
+import { background } from '../background.ts'
 
 const actions = ['read', 'write', 'publish'] as const
 const scopeKeys = ['workspaceId', 'agentId', 'subjectId', 'instanceId', 'runtimeGeneration', 'sessionId', 'serverId']
@@ -274,7 +275,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       const response = await fetch(endpoint, { method: 'OPTIONS', redirect: 'manual', signal: AbortSignal.any([signal, deadline]) })
       network = 'httpResponded'
       httpStatus = response.status
-      void response.body?.cancel().catch(() => {})
+      background('business-control/management/cancel', () => response.body?.cancel().catch(() => {}))
     } catch {
       signal.throwIfAborted()
       network = deadline.aborted ? 'timeout' : 'noResponse'

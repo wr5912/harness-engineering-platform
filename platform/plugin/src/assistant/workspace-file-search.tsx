@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { FileTypeIcon, MenuSurface, Tooltip, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -50,14 +51,16 @@ export function WorkspaceFileSearch({ sessionId, absolutePath, listFiles, sideba
     setResult(undefined)
     if (!visible || !query.trim()) return
     const controller = new AbortController()
-    const timer = setTimeout(async () => {
-      try {
-        const response = await listFiles(sessionId, query.trim(), controller.signal)
-        if (controller.signal.aborted) return
-        setResult(response.ok ? { query, items: response.value } : { query, error: response.error.message })
-      } catch (error) {
-        if (!controller.signal.aborted) setResult({ query, error: error instanceof Error ? error.message : '文件查找失败' })
-      }
+    const timer = setTimeout(() => {
+      background('读取工作区文件候选', async () => {
+        try {
+          const response = await listFiles(sessionId, query.trim(), controller.signal)
+          if (controller.signal.aborted) return
+          setResult(response.ok ? { query, items: response.value } : { query, error: response.error.message })
+        } catch (error) {
+          if (!controller.signal.aborted) setResult({ query, error: error instanceof Error ? error.message : '文件查找失败' })
+        }
+      }, { signal: controller.signal })
     }, 200)
     return () => { clearTimeout(timer); controller.abort() }
   }, [visible, query, retry, sessionId, absolutePath, listFiles])

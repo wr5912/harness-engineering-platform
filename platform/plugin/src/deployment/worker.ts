@@ -3,12 +3,16 @@ import { prepareAgentResources } from '../../../deploy/agent/prepare.mts'
 import { prepareRuntimeImage } from '../../../deploy/prepare.mts'
 import { prepareDockerResources } from '../../../deploy/docker-resources.mts'
 import { join } from 'node:path'
+import { background } from '../background.ts'
 
 const controller = new AbortController()
 process.on('SIGTERM', () => controller.abort(new Error('导出已取消')))
-process.on('message', async (message: any) => {
-  if (message?.type === 'cancel') { controller.abort(new Error('导出已取消')); return }
-  if (message?.type !== 'run') return
+let started = false
+function finish(payload: object, code: number) {
+  if (!process.connected || !process.send) { process.exit(code); return }
+  process.send(payload, error => process.exit(error ? 1 : code))
+}
+async function run(message: any) {
   try {
     const hooks = { signal: controller.signal, onProgress: (progress: unknown) => process.send?.({ type: 'progress', progress }) }
     let result
@@ -24,8 +28,16 @@ process.on('message', async (message: any) => {
       await prepareDockerResources(message.input.arch, hostResources, hooks)
       result = await packAgent(message.input, hooks)
     }
-    process.send?.({ type: 'result', result }, () => process.exit(0))
+    finish({ type: 'result', result }, 0)
   } catch (error) {
-    process.send?.({ type: 'error', message: error instanceof Error ? error.message : '导出未能完成' }, () => process.exit(1))
+    finish({ type: 'error', message: error instanceof Error ? error.message : '导出未能完成' }, 1)
   }
+}
+process.on('message', (message: any) => {
+  if (message?.type === 'cancel') { controller.abort(new Error('导出已取消')); return }
+  if (message?.type !== 'run' || started) return
+  started = true
+  background('执行导出 Worker', () => run(message), { onError(type) {
+    finish({ type: 'error', message: `导出 Worker 失败（${type}）` }, 1)
+  } })
 })

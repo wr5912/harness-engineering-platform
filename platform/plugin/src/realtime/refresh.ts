@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { background } from '../background.ts'
 
 /** 隐藏时只记脏；读取期间的通知合并为下一批，避免仅丢弃回执却重复发起读取。 */
 export function useQueuedRefresh(active: boolean, read: () => Promise<unknown>, scope = '') {
@@ -26,6 +27,6 @@ export function useQueuedRefresh(active: boolean, read: () => Promise<unknown>, 
     state.mounted = true
     return () => { state.mounted = false }
   }, [scope])
-  useEffect(() => { if (active && queue.current.pending) void refresh() }, [active])
+  useEffect(() => { if (active && queue.current.pending) background('realtime/refresh/refresh', refresh) }, [active])
   return refresh
 }

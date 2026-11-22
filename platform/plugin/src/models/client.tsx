@@ -4,6 +4,7 @@ import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/cli
 import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-session-controller'
 import { CHANNEL } from '../protocol.ts'
 import { modelSettingsTheme } from './style.ts'
+import { background } from '../background.ts'
 
 type ModelRef = Pick<ModelSelection, 'provider' | 'model'>
 type ProviderReadiness = { state: 'ready' | 'runtime_check' | 'missing_api_key' | 'platform_only' | 'unknown'; message: string }
@@ -173,7 +174,7 @@ function PlatformDefault({ data, save, writable }: { data: ModelList; save(paylo
     {!valid && <p className="hep-model-sharing-status" data-tone="warning">当前默认模型或推理档位不在目录中，请重新选择。</p>}
     {stale && <p className="hep-model-sharing-status" data-tone="warning">配置已在别处变化。未保存选择仍保留；请重新核对后放弃旧草稿。</p>}
     {dirty && <p className="hep-model-sharing-status" data-tone="warning">有未保存修改，关闭设置后仍会保留本次选择。</p>}
-    <div className="hep-model-sharing-actions"><button className="hep-model-sharing-primary" type="button" disabled={!writable || !dirty || !valid || stale || busy} onClick={() => void submit()}>{busy ? '正在保存并核对…' : '保存平台助手默认模型'}</button>
+    <div className="hep-model-sharing-actions"><button className="hep-model-sharing-primary" type="button" disabled={!writable || !dirty || !valid || stale || busy} onClick={() => { background('models/client/submit', submit) }}>{busy ? '正在保存并核对…' : '保存平台助手默认模型'}</button>
       {dirty && <button type="button" disabled={busy} onClick={() => { setDraft({ base: data.platform_default, value: data.platform_default }); setStatus(null) }}>放弃修改</button>}</div>
     <StatusLine status={status}/>
   </section>
@@ -219,7 +220,7 @@ function BusinessDefaultEditor({ data, save, writable }: { data: ModelList; save
     {stale && <p className="hep-model-sharing-status" data-tone="warning">默认模型已在别处变化。未保存选择仍保留；请核对当前设置后放弃旧草稿，再重新选择。</p>}
     {dirty && <p className="hep-model-sharing-status" data-tone="warning">有未保存修改，关闭设置后仍会保留本次选择。</p>}
     <div className="hep-model-sharing-actions"><button className="hep-model-sharing-primary" type="button" disabled={!writable || (!dirty && !data.migration_required) || Boolean(issue) || stale || busy}
-      onClick={() => void submit()}>{busy ? '正在保存并核对…' : '保存业务智能体统一默认'}</button>
+      onClick={() => { background('models/client/submit', submit) }}>{busy ? '正在保存并核对…' : '保存业务智能体统一默认'}</button>
       {dirty && <button type="button" disabled={busy} onClick={() => { setDraft(initialBusinessDraft(data)); setStatus(null) }}>放弃修改</button>}</div>
     <StatusLine status={status}/>
   </section>

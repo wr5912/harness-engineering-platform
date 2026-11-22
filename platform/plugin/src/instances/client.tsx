@@ -17,6 +17,7 @@ import { ExternalInstancesPage } from './external-client.tsx'
 import { externalInstanceTheme } from './external-style.ts'
 import { instanceOperation, instanceOperationId } from './operation-client.ts'
 import { RuntimeImageMaintenance } from './runtime-images-client.tsx'
+import { background } from '../background.ts'
 
 type Operation = 'create' | 'start' | 'stop' | 'restart' | 'reload' | 'delete'
 
@@ -406,7 +407,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     setRuntimeImageError('')
     setRuntimeImageMessage('')
     setRuntimeImageOpen(true)
-    void loadRuntimeImages()
+    background('instances/client/loadRuntimeImages', loadRuntimeImages)
   }
 
   async function selectRuntimeImage(image: RuntimeImageRow) {
@@ -517,7 +518,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   useEffect(() => {
     operationLifetime.current = new AbortController()
     for (const domain of ['instances', 'agents', 'catalog']) changedDomains.current.add(domain)
-    void refreshChanged()
+    background('instances/client/refreshChanged', refreshChanged)
     return () => { operationLifetime.current?.abort(); listRequest.current++; detailRequest.current++; sourceRequest.current++; sourceRunRequest.current++; modelRequest.current++ }
   }, [])
   useEffect(() => {
@@ -556,7 +557,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const check = () => {
       if (document.visibilityState !== 'visible') return
       changedDomains.current.add('instances')
-      void refreshChangedRef.current()
+      background('instances/client/current', () => refreshChangedRef.current())
     }
     const timer = window.setInterval(check, 30_000)
     window.addEventListener('focus', check)
@@ -572,7 +573,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const domains = updates.getSnapshot().domains.filter(domain => ['instances', 'agents', 'catalog'].includes(domain))
     if (!domains.length) return
     for (const domain of domains) changedDomains.current.add(domain)
-    void refreshChanged()
+    background('instances/client/refreshChanged', refreshChanged)
   }), [updates])
   useEffect(() => {
     const entering = lastTargetPage.current !== 'instances'
@@ -597,7 +598,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       if (detailName.current) closeDetail(true)
       return
     }
-    if (detailName.current !== name) void openDetail(name, false, true)
+    if (detailName.current !== name) background('instances/client/openDetail', () => openDetail(name, false, true))
     const tab = detailTabs.find(item => item.id === target.tab)?.id
     if (tab) setDetailTab(tab)
   }, [target?.page, target?.instance_name, target?.tab])
@@ -721,13 +722,13 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const saved = savedOperations().filter(item => item.operation_id && labels[item.operation])
     if (!saved.length) return
     setRestoredReceipts(saved)
-    void Promise.all(saved.map(item => observeOperation(item))).then(async items => {
+    background('instances/client/all', () => Promise.all(saved.map(item => observeOperation(item))).then(async items => {
       if (operationLifetime.current?.signal.aborted) return
       const checked = checkRegistrations(items, await refresh())
       setRestoredReceipts(checked)
       setReceipts(current => current.map(item => checked.find(value => value.operation_id === item.operation_id) ?? item))
       setReceiptHistory(current => [...checked, ...current])
-    })
+    }))
   }, [workspaceId])
 
   async function prepare(operation: Operation, names: string[], modelSelection?: ModelSelection) {
@@ -1134,7 +1135,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           onChange={event => updateForm({ ...form, name: event.target.value })} className="instance-field-input" /></label>
         {chosenSource?.profile === 'sdk' ? <p className="instance-field-hint">此版本通过官方 TypeScript SDK 调用。继续后输入测试内容，启动同一标准镜像中的 SDK 应用；实例不分配 Web 端口。</p> : <>
         <p className="instance-field-hint">此工作区的业务实例经统一网关访问，使用独立 HOME 与实例专属地址；已开放原生定时任务，任务到期按实例和会话的当前许可执行。</p>
-        {sourcesLoaded && !businessGatewayAvailable && <div role="alert" className="instance-error">业务网关未启用或配置不完整，暂时无法创建业务实例。请核对数据目录 config/business-access.json 并启动网关，再重新检查；已填写内容会保留。<button type="button" className="instance-button" disabled={sourceLoading} onClick={() => void loadSources()}>{sourceLoading ? '检查中…' : '重新检查网关'}</button></div>}
+        {sourcesLoaded && !businessGatewayAvailable && <div role="alert" className="instance-error">业务网关未启用或配置不完整，暂时无法创建业务实例。请核对数据目录 config/business-access.json 并启动网关，再重新检查；已填写内容会保留。<button type="button" className="instance-button" disabled={sourceLoading} onClick={() => { background('instances/client/loadSources', loadSources) }}>{sourceLoading ? '检查中…' : '重新检查网关'}</button></div>}
         <label className="instance-field">实例阶段<select aria-label="实例阶段" value={form.identity_mode} onChange={event => updateForm({ ...form, identity_mode: event.target.value as 'development' | 'published' })} className="instance-field-input">
           <option value="development">开发调试 · 不要求发布身份签名</option><option value="published">对外服务 · 验证智能体身份签名</option>
         </select><span className="instance-field-hint">开发调试仍经统一网关；对外服务时再启用智能体身份验证。</span></label>
@@ -1142,7 +1143,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <option value="authenticated">经过网关，需要登录</option><option value="anonymous">经过网关，无需认证（共享数据和会话）</option>
         </select><span className="instance-field-hint">无需登录时，所有访问者共享此实例的历史会话、任务与工作区数据。未发布实例不做风险评估，网关全部放行。</span></label>
         <div className="instance-create-model" aria-label="设置新实例默认模型">
-          <div className="instance-create-model-heading"><strong>此实例默认模型</strong>{modelError && <button type="button" className="instance-button" disabled={modelLoading} onClick={() => void loadModels()}>刷新模型{modelLoading ? <LoadingIndicator label="读取业务模型目录" /> : null}</button>}</div>
+          <div className="instance-create-model-heading"><strong>此实例默认模型</strong>{modelError && <button type="button" className="instance-button" disabled={modelLoading} onClick={() => { background('instances/client/loadModels', loadModels) }}>刷新模型{modelLoading ? <LoadingIndicator label="读取业务模型目录" /> : null}</button>}</div>
           <p className="instance-field-hint">{chosenSource?.model_binding && createModelDraft === undefined ? '使用所选版本的主角色模型绑定；此实例也可另选已配置模型。' : '版本未绑定模型时使用“设置 → 模型”的业务统一默认；此实例也可另选已配置模型。'}</p>
           {modelError && <p role="alert" className="instance-model-warning">模型目录读取失败：{modelError}。请刷新模型后再预览。</p>}
           {models && <ModelChoice catalog={models.catalog} allowed={createAllowed} value={createModel || null} label="新实例默认模型" onChange={selection => { setCreateModelDraft(selection); setPreviews([]); setPending(null) }} />}
@@ -1167,11 +1168,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             <div className="runtime-image-current-card"><span className="instance-muted">当前标准镜像</span><strong>{runtimeImages.selected?.tag || runtimeImages.selected?.id || '未选择'}</strong>{runtimeImages.selected && <small>{runtimeImages.selected.arch} · Image ID {runtimeImages.selected.id} · 指纹 {runtimeImages.selected.fingerprint || '未记录'}</small>}<code>当前构建标签：{runtimeImages.expected?.tag || '未读取'}</code></div>
             {runtimeImageCandidates.length === 0
               ? <div className="instance-embed-empty">{runtimeImageTagMatches.length === 0 ? <>当前锁定标准镜像未在本机找到。请准备或导入标签为 <code>{runtimeImages.expected?.tag || '当前 HEP Runtime tag'}</code> 的镜像后重新读取。</> : <>已找到当前锁定标签，但镜像未通过架构或构建指纹校验。请重新准备标签为 <code>{runtimeImages.expected?.tag}</code> 的标准镜像。</>}</div>
-              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong><span className="instance-muted">每行可设为默认或查看详情</span></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前' : '可用'}</span></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => void selectRuntimeImage(image)}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
+              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong><span className="instance-muted">每行可设为默认或查看详情</span></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前' : '可用'}</span></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => { background('instances/client/selectRuntimeImage', () => selectRuntimeImage(image)) }}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
           </>}
           <RuntimeImageMaintenance call={call} images={runtimeImages?.items ?? []} onImported={loadRuntimeImages} active={active && runtimeImageOpen} />
         </div>
-        <footer className="instance-dialog-actions"><button type="button" className="instance-button" onClick={() => setRuntimeImageOpen(false)}>关闭</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => void loadRuntimeImages()}>重新读取{runtimeImageLoading && <LoadingIndicator label="读取标准 Runtime 镜像" />}</button></footer>
+        <footer className="instance-dialog-actions"><button type="button" className="instance-button" onClick={() => setRuntimeImageOpen(false)}>关闭</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => { background('instances/client/loadRuntimeImages', loadRuntimeImages) }}>重新读取{runtimeImageLoading && <LoadingIndicator label="读取标准 Runtime 镜像" />}</button></footer>
         </>}
       </dialog>
       <section aria-label="实例筛选" className="instance-filter-panel" hidden={Boolean(detailName.current)}>
@@ -1186,8 +1187,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <label className="instance-filter-field">登记来源<SearchSelect label="实例登记来源筛选" value={sourceFilter} onChange={value => { setSourceFilter(value); if (!value) onNavigate?.({ page: 'instances' }) }} options={[{ value: '', label: '全部来源' }, ...sources.map(source => ({ value: source.source_id, label: source.experiment_id, description: agentName(source.agent_id) }))]} /></label>
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
-          <div className="instance-toolbar-actions"><button type="button" onClick={() => void refreshChanged()} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
-        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={creating} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; void refresh(true); void loadModels(); void loadSources(); setCreating(true) }}>新建实例</button></div>
+          <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/refreshChanged', refreshChanged) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
+        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={creating} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh(true)); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreating(true) }}>新建实例</button></div>
         </div>
         {listLoaded && <div className="instance-state-overview" aria-busy={loading}><DistributionChart title="实例状态分布" description={`${refreshError ? '上次观察；当前状态待核对。' : ''}当前搜索、来源与资产筛选下共 ${scopedInstances.length} 项登记；状态仅筛选下方列表。`} variant="bars" totalLabel="项登记" emptyText="当前搜索、来源与资产筛选范围没有实例登记。"
           segments={stateSegments} selectedKey={filter} onSelect={key => setFilter(current => current === key ? 'all' : key)} /></div>}
@@ -1205,7 +1206,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </> : <strong>勾选实例后可批量操作</strong>}</div>
 
       {error && !actionDialog ? <div role="alert" className="instance-error">{error}</div> : null}
-      {refreshError && <div role="alert" className="instance-error">实例列表读取失败：{refreshError}。{listLoaded ? `当前显示 ${lastListAt} 读取的列表，实例状态待核对。` : '当前无法确认是否有实例。'} <button type="button" className="instance-button" disabled={loading} onClick={() => void refreshChanged()}>重新读取</button></div>}
+      {refreshError && <div role="alert" className="instance-error">实例列表读取失败：{refreshError}。{listLoaded ? `当前显示 ${lastListAt} 读取的列表，实例状态待核对。` : '当前无法确认是否有实例。'} <button type="button" className="instance-button" disabled={loading} onClick={() => { background('instances/client/refreshChanged', refreshChanged) }}>重新读取</button></div>}
 
       <section ref={listSection} tabIndex={-1} aria-label="实例列表" className="instance-list-panel" hidden={Boolean(detailName.current)}>
         <div className="instance-table-wrap"><table className="instance-table">
@@ -1251,11 +1252,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                     {opening.has(item.name) ? '正在打开…' : '打开 Web'}
                   </button>
                   <div className="instance-muted instance-access-note">{item.state !== 'running' ? '实例运行后可访问' : !item.port ? '未记录端口' : item.business_gateway ? `${item.identity_mode === 'development' ? '开发调试' : '对外服务'} · 经统一网关 · ${item.access_mode === 'anonymous' ? '无需登录' : '需个人登录'}` : !item.lan_access ? '仅宿主机' : null}</div>
-                  {item.business_gateway && (item.access_url ? <button type="button" className="instance-access-address" title={item.access_url} aria-label={`查看 ${item.name} 的完整访问地址`} onClick={event => void openDetail(item.name, false, false, event.currentTarget)}>{item.access_url}</button> : <div className="instance-muted instance-access-note">网关深链尚未核对</div>)}</>}
+                  {item.business_gateway && (item.access_url ? <button type="button" className="instance-access-address" title={item.access_url} aria-label={`查看 ${item.name} 的完整访问地址`} onClick={event => { background('instances/client/openDetail', () => openDetail(item.name, false, false, event.currentTarget)) }}>{item.access_url}</button> : <div className="instance-muted instance-access-note">网关深链尚未核对</div>)}</>}
                 </td>
                 <td className="instance-list-td" data-label="操作"><div className="instance-actions">
                   <button type="button" onClick={event => openDetail(item.name, false, false, event?.currentTarget)} disabled={detailLoading} className="instance-button">详情</button>
-                  {!isSdk(item) && <button type="button" onClick={event => { void openDetail(item.name, false, false, event.currentTarget); void loadRuntimeImages() }} disabled={detailLoading || busy} className="instance-button">切换镜像</button>}
+                  {!isSdk(item) && <button type="button" onClick={event => { background('instances/client/openDetail', () => openDetail(item.name, false, false, event.currentTarget)); background('instances/client/loadRuntimeImages', loadRuntimeImages) }} disabled={detailLoading || busy} className="instance-button">切换镜像</button>}
                   {(isSdk(item) ? item.state === 'running' ? ['stop', 'delete'] : ['delete'] : item.state === 'running' ? ['stop', 'restart', 'reload', 'delete'] : item.state === 'stopped' || item.state === 'absent' ? ['start', 'delete'] : item.state === 'failed' ? ['start', 'stop', 'delete'] : []).map(operation =>
                     <button type="button" key={operation} disabled={busy} onClick={() => prepare(operation as Operation, [item.name])} className="instance-button">{labels[operation as Operation]}</button>)}
                   {item.state === 'unknown' && <span>观察失败，请刷新</span>}
@@ -1269,7 +1270,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       </section>
 
       {detailLoading && !detail && <LoadingIndicator label="读取实例详情" block />}
-      {!detail && !detailLoading && detailName.current && detailNotice && <div ref={detailNoticeSection} tabIndex={-1} role="alert" className="instance-error instance-detail-route-notice">{detailNotice} <button type="button" className="instance-button" onClick={() => void openDetail(detailName.current!, false, true)}>重新读取实例</button><button type="button" className="instance-button" onClick={() => closeDetail()}>返回实例列表</button></div>}
+      {!detail && !detailLoading && detailName.current && detailNotice && <div ref={detailNoticeSection} tabIndex={-1} role="alert" className="instance-error instance-detail-route-notice">{detailNotice} <button type="button" className="instance-button" onClick={() => { background('instances/client/openDetail', () => openDetail(detailName.current!, false, true)) }}>重新读取实例</button><button type="button" className="instance-button" onClick={() => closeDetail()}>返回实例列表</button></div>}
       {detail ? (
         <section ref={detailSection} tabIndex={-1} className="harness-instance-detail instance-panel" aria-label="实例详情">
           <header className="instance-detail-header">
@@ -1278,9 +1279,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               <span className="instance-state-badge" data-state={instanceState(detail.instance.state)}>{stateLabels[instanceState(detail.instance.state)]}</span>
             </div></div>
             <div className="instance-actions">
-              {isSdk(detail.instance) ? <><button type="button" className="harness-primary" onClick={() => openSdk(detail.instance)}>SDK 调试</button><button type="button" className="instance-button" onClick={() => openSdk(detail.instance, 'guide')}>接入文档</button></> : <button type="button" className="harness-primary" disabled={detail.instance.state !== 'running' || !detail.instance.port || opening.has(detail.instance.name)} onClick={() => void openWeb(detail.instance.name)}>{opening.has(detail.instance.name) ? '正在打开…' : '访问 DSH Web'}</button>}
-              <button type="button" className="instance-button" disabled={detailLoading} onClick={() => void openDetail(detail.instance.name, true)}>刷新详情{detailLoading ? <LoadingIndicator label="刷新实例详情" /> : null}</button>
-              {!isSdk(detail.instance) && <button type="button" className="instance-button" disabled={busy || detail.instance.state !== 'running'} onClick={() => void prepare('reload', [detail.instance.name])}>重载</button>}
+              {isSdk(detail.instance) ? <><button type="button" className="harness-primary" onClick={() => openSdk(detail.instance)}>SDK 调试</button><button type="button" className="instance-button" onClick={() => openSdk(detail.instance, 'guide')}>接入文档</button></> : <button type="button" className="harness-primary" disabled={detail.instance.state !== 'running' || !detail.instance.port || opening.has(detail.instance.name)} onClick={() => { background('instances/client/openWeb', () => openWeb(detail.instance.name)) }}>{opening.has(detail.instance.name) ? '正在打开…' : '访问 DSH Web'}</button>}
+              <button type="button" className="instance-button" disabled={detailLoading} onClick={() => { background('instances/client/openDetail', () => openDetail(detail.instance.name, true)) }}>刷新详情{detailLoading ? <LoadingIndicator label="刷新实例详情" /> : null}</button>
+              {!isSdk(detail.instance) && <button type="button" className="instance-button" disabled={busy || detail.instance.state !== 'running'} onClick={() => { background('instances/client/prepare', () => prepare('reload', [detail.instance.name])) }}>重载</button>}
               <button type="button" className="instance-button" onClick={() => closeDetail()}>返回实例列表</button>
             </div>
           </header>
@@ -1297,7 +1298,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
 
           <section id="instance-panel-overview" role="tabpanel" aria-labelledby="instance-tab-overview" hidden={detailTab !== 'overview'} className="instance-detail-body">
             <dl className="instance-detail-grid">
-              <div className="instance-fact"><dt className="instance-muted">实例登记来源</dt><dd className="instance-fact-value"><strong>{sourceLabel(detail.instance.source_id)}</strong><br/><code>{detail.instance.source_id || '未记录来源 ID'}</code>{detail.instance.source_id && <button type="button" className="instance-button instance-copy-id" onClick={() => void copySourceId(detail.instance.source_id!)}>复制来源 ID</button>}{sourceCopyNotice && <small role="status">{sourceCopyNotice}</small>}</dd></div>
+              <div className="instance-fact"><dt className="instance-muted">实例登记来源</dt><dd className="instance-fact-value"><strong>{sourceLabel(detail.instance.source_id)}</strong><br/><code>{detail.instance.source_id || '未记录来源 ID'}</code>{detail.instance.source_id && <button type="button" className="instance-button instance-copy-id" onClick={() => { background('instances/client/copySourceId', () => copySourceId(detail.instance.source_id!)) }}>复制来源 ID</button>}{sourceCopyNotice && <small role="status">{sourceCopyNotice}</small>}</dd></div>
               <div className="instance-fact"><dt className="instance-muted">登记默认模型</dt><dd className="instance-fact-value"><strong>{modelLabel(models?.catalog, instanceCurrentModel)}</strong>{instanceCurrentModel?.reasoningEffort && <small>推理档位：{instanceCurrentModel.reasoningEffort}</small>}<small>来自本实例登记，当前 Session 的实际模型需单独核对。</small></dd></div>
               {!isSdk(detail.instance) && <>
                 <div className="instance-fact"><dt className="instance-muted">资产生效状态</dt><dd className="instance-fact-value"><strong>{assetLabels[assetState(detail.instance)]}</strong><small>{detail.instance.asset_status?.reason || '没有实际加载回执，尚未核验。'}</small>{detail.instance.asset_status?.checked_at && <small>检查于 {new Date(detail.instance.asset_status.checked_at).toLocaleString('zh-CN')}</small>}{detail.instance.asset_status?.changed_files?.length ? <ul aria-label="资产变化项">{detail.instance.asset_status.changed_files.map(file => <li key={file.path}>{{ added: '新增', modified: '修改', removed: '删除' }[file.change]}：{file.path}</li>)}</ul> : null}{detail.instance.asset_status?.last_attempt && <small>最近重载尝试：{{ running: '正在执行', unknown: '结果未核验', verified: '已核验' }[detail.instance.asset_status.last_attempt.status] || '结果未核验'} · {new Date(detail.instance.asset_status.last_attempt.at).toLocaleString('zh-CN')} {detail.instance.asset_status.last_attempt.message}</small>}</dd></div>
@@ -1312,9 +1313,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             </dl>
             <p className="instance-muted">容器状态来自当前观察；来源和镜像为实例登记记录。当前 Session 的实际装载需通过运行观察核对。</p>
             {!isSdk(detail.instance) && <div className="instance-model-panel" aria-label="管理实例 Runtime 镜像">
-              <div className="instance-source-heading"><strong>实例 Runtime 镜像</strong><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => void loadRuntimeImages()}>读取标准镜像{runtimeImageLoading && <LoadingIndicator label="读取标准镜像" />}</button></div>
+              <div className="instance-source-heading"><strong>实例 Runtime 镜像</strong><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={() => { background('instances/client/loadRuntimeImages', loadRuntimeImages) }}>读取标准镜像{runtimeImageLoading && <LoadingIndicator label="读取标准镜像" />}</button></div>
               <p className="instance-muted">当前登记：<code>{detail.instance.image_tag || '未记录'}</code></p>
-              {runtimeImages && <div className="instance-runtime-image-update"><label className="instance-field">目标镜像<select aria-label="选择实例目标 Runtime 镜像" className="instance-field-input" value={runtimeImageTarget} onChange={event => setRuntimeImageTarget(event.target.value)}><option value="">选择已核验镜像</option>{runtimeImageCandidates.filter(image => image.fingerprint).map(image => <option key={image.id} value={image.id}>{image.tag || image.id} · {image.arch}</option>)}</select></label><div className="instance-model-actions"><button type="button" className="instance-button" disabled={!runtimeImageTarget || runtimeImageLoading} onClick={() => void updateRuntimeImage()}>切换实例镜像</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={async () => { setRuntimeImageMessage(`正在回退实例 ${detail.instance.name}…`); try { await call('runtime-images/rollback', { instance: detail.instance.name }); setRuntimeImageMessage('已提交 Runtime 镜像回退；请刷新详情核对实际加载。'); await openDetail(detail.instance.name, true) } catch (err) { setRuntimeImageMessage((err as Error).message) } }}>回退当前镜像</button></div></div>}
+              {runtimeImages && <div className="instance-runtime-image-update"><label className="instance-field">目标镜像<select aria-label="选择实例目标 Runtime 镜像" className="instance-field-input" value={runtimeImageTarget} onChange={event => setRuntimeImageTarget(event.target.value)}><option value="">选择已核验镜像</option>{runtimeImageCandidates.filter(image => image.fingerprint).map(image => <option key={image.id} value={image.id}>{image.tag || image.id} · {image.arch}</option>)}</select></label><div className="instance-model-actions"><button type="button" className="instance-button" disabled={!runtimeImageTarget || runtimeImageLoading} onClick={() => { background('instances/client/updateRuntimeImage', updateRuntimeImage) }}>切换实例镜像</button><button type="button" className="instance-button" disabled={runtimeImageLoading} onClick={async () => { setRuntimeImageMessage(`正在回退实例 ${detail.instance.name}…`); try { await call('runtime-images/rollback', { instance: detail.instance.name }); setRuntimeImageMessage('已提交 Runtime 镜像回退；请刷新详情核对实际加载。'); await openDetail(detail.instance.name, true) } catch (err) { setRuntimeImageMessage((err as Error).message) } }}>回退当前镜像</button></div></div>}
               {runtimeImageMessage && <p role="status" className="instance-muted">{runtimeImageMessage}</p>}
             </div>}
             <DetailDrawer title="Runtime 与存储信息" active={active && detailTab === 'overview'} identity={detail.instance.name}><dl className="instance-detail-grid">{[
@@ -1332,7 +1333,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               <div className="instance-source-heading"><strong>实例模型设置</strong><button type="button" className="instance-button" aria-expanded={Boolean(activeModelEdit)} disabled={!['running', 'stopped', 'absent'].includes(detail.instance.state || '')} onClick={() => {
                 if (activeModelEdit) setInstanceModelEdit(null)
                 else {
-                  void loadModels()
+                  background('instances/client/loadModels', loadModels)
                   setInstanceModelEdit({ name: detail.instance.name, base: instanceCurrentModel, selection: modelAllowed(instanceAllowed, instanceCurrentModel) ? instanceCurrentModel : modelAllowed(instanceAllowed, models?.business_default) ? models!.business_default : null })
                 }
               }}>{activeModelEdit ? '取消更改' : '更改默认模型'}</button></div>
@@ -1342,7 +1343,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                 {instanceEditStale && <p role="alert" className="instance-model-warning">此实例的登记默认模型已变化。请取消更改并重新核对。</p>}
                 {modelLoading ? !models && <LoadingIndicator label="读取业务模型目录" block /> : instanceEditIssue && <p role="status" className="instance-model-warning">{instanceEditIssue}</p>}
                 {sameModel(activeModelEdit.selection, instanceCurrentModel) && !instanceEditStale && <p role="status" className="instance-muted">当前选择与本实例登记相同。</p>}
-                <div className="instance-model-actions"><button type="button" className="instance-button" disabled={modelLoading} onClick={() => void loadModels()}>刷新可用模型{modelLoading && models ? <LoadingIndicator label="读取业务模型目录" /> : null}</button><button type="button" className="harness-primary" disabled={busy || modelLoading || Boolean(instanceEditIssue) || instanceEditStale || sameModel(activeModelEdit.selection, instanceCurrentModel)} onClick={() => void prepare(detail.instance.state === 'running' ? 'restart' : 'start', [detail.instance.name], activeModelEdit.selection!)}>预览并{detail.instance.state === 'running' ? '重启' : '启动'}</button></div>
+                <div className="instance-model-actions"><button type="button" className="instance-button" disabled={modelLoading} onClick={() => { background('instances/client/loadModels', loadModels) }}>刷新可用模型{modelLoading && models ? <LoadingIndicator label="读取业务模型目录" /> : null}</button><button type="button" className="harness-primary" disabled={busy || modelLoading || Boolean(instanceEditIssue) || instanceEditStale || sameModel(activeModelEdit.selection, instanceCurrentModel)} onClick={() => { background('instances/client/prepare', () => prepare(detail.instance.state === 'running' ? 'restart' : 'start', [detail.instance.name], activeModelEdit.selection!)) }}>预览并{detail.instance.state === 'running' ? '重启' : '启动'}</button></div>
               </> : <p className="instance-muted">本实例沿用自己的登记默认模型；修改统一默认模型不会改变已登记实例。</p>}
               {!['running', 'stopped', 'absent'].includes(detail.instance.state || '') && <p className="instance-model-warning">当前状态无法安全确认更改操作，请刷新或先处理实例状态。</p>}
             </div>
@@ -1353,10 +1354,10 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
 
           {!isSdk(detail.instance) && <section id="instance-panel-embed" role="tabpanel" aria-labelledby="instance-tab-embed" hidden={detailTab !== 'embed'} className="instance-detail-body">
             <div className="instance-embed-heading"><div><h3 className="instance-section-title">将智能体嵌入网站</h3><p className="instance-muted">生成 iframe 代码，粘贴到网站的 HTML 中即可展示此实例。</p></div>
-              <button type="button" className="instance-button" disabled={detail.instance.state !== 'running' || !detail.instance.port} onClick={() => void generateEmbed(detail.instance.name)}>{embedCode ? '重新生成代码' : '生成 iframe 代码'}</button>
+              <button type="button" className="instance-button" disabled={detail.instance.state !== 'running' || !detail.instance.port} onClick={() => { background('instances/client/generateEmbed', () => generateEmbed(detail.instance.name)) }}>{embedCode ? '重新生成代码' : '生成 iframe 代码'}</button>
             </div>
             {(detail.instance.state !== 'running' || !detail.instance.port) && <p role="status">实例运行且记录{detail.instance.business_gateway ? '内部 Runtime 端口' : '访问端口'}后，才可生成嵌入代码。</p>}
-            {embedCode ? <div className="instance-code-box"><div className="instance-code-heading"><span>HTML 嵌入代码</span><button type="button" className="instance-button" onClick={() => void copyEmbed()}>复制嵌入代码</button></div><pre className="instance-embed-code">{embedCode}</pre></div> : <div className="instance-embed-empty">点击“生成 iframe 代码”，获取使用此实例实际访问地址的代码。</div>}
+            {embedCode ? <div className="instance-code-box"><div className="instance-code-heading"><span>HTML 嵌入代码</span><button type="button" className="instance-button" onClick={() => { background('instances/client/copyEmbed', copyEmbed) }}>复制嵌入代码</button></div><pre className="instance-embed-code">{embedCode}</pre></div> : <div className="instance-embed-empty">点击“生成 iframe 代码”，获取使用此实例实际访问地址的代码。</div>}
             {embedMessage === '正在读取实例地址…' ? <LoadingIndicator label="读取实例地址" /> : embedMessage && <p role="status" className="instance-muted">{embedMessage}</p>}
             <DetailDrawer title="网站嵌入使用须知" trigger="使用须知" active={active && detailTab === 'embed'} identity={detail.instance.name}><ul className="instance-embed-notes">
               <li>网站访问者需要能连接到实例地址。供其他电脑访问时，使用局域网可达的地址；127.0.0.1 只指访问者自己的电脑。</li>
@@ -1441,7 +1442,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <strong>操作回执：成功 {receipts.filter(item => item.status === 'success' || (!item.status && item.ok)).length} 项，失败 {receipts.filter(item => item.status === 'failed').length} 项，结果未知 {receipts.filter(item => item.status === 'unknown').length} 项，未派发 {receipts.filter(item => item.status === 'not_dispatched').length} 项</strong>
           {receipts.some(item => item.status === 'running') && <p role="status">正在执行 {receipts.filter(item => item.status === 'running').length} 项；连接中断后会继续查询同一回执。</p>}
           {receiptItems(receipts)}
-          {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy} onClick={() => void retryRegistrationReadback()}>{receipts.some(item => item.status === 'unknown') ? '查询操作回执' : '重新读取实例登记'}</button>}
+          {needsRegistrationReadback && <button type="button" className="instance-button" disabled={busy} onClick={() => { background('instances/client/retryRegistrationReadback', retryRegistrationReadback) }}>{receipts.some(item => item.status === 'unknown') ? '查询操作回执' : '重新读取实例登记'}</button>}
         </section> : null}
         </div>
         <footer className="instance-dialog-actions">
@@ -1450,7 +1451,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </footer>
         </>}
       </dialog>
-      {sdkTarget && <SdkDebugDialog key={`${sdkTarget.source}:${sdkTarget.initialInstance || ''}`} rpc={rpc} active={active && instanceView === 'managed' && sdkOpen} {...sdkTarget} initialTab={sdkTarget.tab} onClose={() => { setSdkOpen(false); void refreshChanged() }} />}
+      {sdkTarget && <SdkDebugDialog key={`${sdkTarget.source}:${sdkTarget.initialInstance || ''}`} rpc={rpc} active={active && instanceView === 'managed' && sdkOpen} {...sdkTarget} initialTab={sdkTarget.tab} onClose={() => { setSdkOpen(false); background('instances/client/refreshChanged', refreshChanged) }} />}
       </div>
       {externalVisited && <ExternalInstancesPage rpc={rpc} active={active && instanceView === 'external'} updates={updates} target={target} onNavigate={onNavigate} onContext={onContext} />}
     </main>
