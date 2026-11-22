@@ -470,6 +470,12 @@ def stop_instance(name: str) -> bool:
     return True
 
 
+def browser_tools_image(runtime: str) -> str:
+    inspection = checked_process([NODE_EXECUTABLE, str(ADAPTER / "browser-tools.mts"), "inspect-tools"],
+                                 label="核对浏览器工具镜像", timeout=15, env=os.environ.copy())
+    return json.loads(inspection.stdout)["id"] or runtime
+
+
 def driver_command(executor: str, image: str, evidence_root: Path) -> tuple[list[str], str]:
     driver = API_DRIVER if executor == "api" else BROWSER_DRIVER
     override = os.environ.get(f"DSH_EVAL_{executor.upper()}_DRIVER")
@@ -477,6 +483,8 @@ def driver_command(executor: str, image: str, evidence_root: Path) -> tuple[list
         return [override], str(evidence_root)
     if not COMMON_DRIVER.is_file():
         raise EvaluationError("评测公共制品尚未准备；请运行 platform/hep platform prepare：platform/plugin/lib/dsh-eval-common.mjs")
+    if executor == "browser":
+        image = browser_tools_image(image)
     container_driver = f"/opt/dsh/apps/web/{driver.name}"
     return ([
         "docker", "run", "--rm", "-i", "--network", "host", "--read-only",

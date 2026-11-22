@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 const PLATFORM_ROOT = resolve(dirname(fileURLToPath(import.meta.url)))
 const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 
-type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'data' | 'test' | 'check' | 'dsh' | 'paths' | 'config' | 'backup' | 'restore' | 'uninstall' | 'db'
+type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'image' | 'mcp' | 'data' | 'test' | 'check' | 'dsh' | 'paths' | 'config' | 'backup' | 'restore' | 'uninstall' | 'db'
 const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
 const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
@@ -18,6 +18,7 @@ const domains: Record<Domain, { description: string; command: string[] }> = {
   agent: { description: 'Agent 资产、版本、迁移与融合', command: [effectiveNode, '--experimental-transform-types', join(PLATFORM_ROOT, 'plugin/src/agents/cli.ts')] },
   eval: { description: '确定性评测与 DSH 评测执行器', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-eval')] },
   instance: { description: 'DSH 实例创建、启停、重载和状态', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-dev')] },
+  image: { description: '构建共享 Runtime 和浏览器工具镜像', command: [effectiveNode, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/browser-tools.mts')] },
   mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
   data: { description: '诊断数据仓一致性，预演和对账迁移域', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
   db: { description: '检查、迁移、备份和恢复 PostgreSQL 存储', command: [effectiveNode, join(PLATFORM_ROOT, 'store/cli.mts')] },

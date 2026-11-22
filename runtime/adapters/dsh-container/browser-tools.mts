@@ -1,0 +1,96 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readDshLock } from '../../../platform/dsh/source.mts'
+
+const adapter = fileURLToPath(new URL('./', import.meta.url))
+const programRoot = resolve(adapter, '../../..')
+const identityLabel = 'io.hep.browser-tools-inputs'
+const files = ['Dockerfile.tools', 'apt-mirror.sh', 'browser-deps/package.json', 'browser-deps/package-lock.json',
+  'dsh-browser-inspect.mjs', 'dsh-eval-browser.mjs']
+
+export function browserToolsReference(arch: string) {
+  if (arch !== 'amd64' && arch !== 'arm64') throw new Error('浏览器工具镜像架构须为 amd64 或 arm64')
+  const base = readDshLock(programRoot).node_base
+  const hash = createHash('sha256').update(base).update('\0').update(arch).update('\0')
+  for (const file of files) hash.update(file).update('\0').update(readFileSync(join(adapter, file)))
+  const fingerprint = hash.digest('hex')
+  return { arch, base, fingerprint, tag: `hep-tools-browser:${fingerprint.slice(0, 16)}-${arch}` }
+}
+
+export function availableBrowserTools(arch: string) {
+  const reference = browserToolsReference(arch)
+  const call = spawnSync('docker', ['image', 'inspect', reference.tag], { encoding: 'utf8' })
+  if (call.status !== 0) return { ...reference, id: null }
+  const [image] = JSON.parse(call.stdout)
+  if (image.Os !== 'linux' || image.Architecture !== arch || image.Config.Labels?.[identityLabel] !== reference.fingerprint
+    || !/^sha256:[a-f0-9]{64}$/.test(image.Id)) throw new Error('本地浏览器工具镜像的架构或输入摘要不匹配')
+  return { ...reference, id: image.Id as string, size: image.Size as number }
+}
+
+function localBuildBase(reference: ReturnType<typeof browserToolsReference>): string {
+  const call = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}} {{.Architecture}}', reference.base], { encoding: 'utf8' })
+  if (call.status !== 0) return reference.base
+  const [id, arch] = call.stdout.trim().split(' ')
+  if (arch !== reference.arch || !/^sha256:[a-f0-9]{64}$/.test(id)) return reference.base
+  // Docker 离线归档可能只保留 digest，给已核对的实体创建工具专用别名。
+  const tag = `hep-tools-node-cache:${id.slice(7, 23)}-${arch}`
+  const result = spawnSync('docker', ['image', 'tag', id, tag], { stdio: ['ignore', 'ignore', 'inherit'] })
+  if (result.status !== 0) throw new Error('无法定位工具构建的已锁定本地 Node 底座')
+  return tag
+}
+
+function requiresHostNetwork(proxies: string[]) {
+  return proxies.filter(name => !name.toLowerCase().startsWith('no_')).some(name => {
+    try {
+      const host = new URL(process.env[name] ?? '').hostname
+      return host === 'localhost' || host === '[::1]' || host.startsWith('127.')
+    } catch { return false }
+  })
+}
+
+function buildBrowserTools(arch: string) {
+  const reference = browserToolsReference(arch)
+  const apt = process.env.HEP_APT_MIRROR || 'http://deb.debian.org/debian'
+  const npm = process.env.HEP_NPM_REGISTRY || 'https://registry.npmjs.org'
+  const proxies = ['http_proxy', 'https_proxy', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']
+  const command = spawnSync('docker', ['buildx', 'build', '--platform', `linux/${arch}`, '--load',
+    ...(requiresHostNetwork(proxies) ? ['--network', 'host'] : []),
+    '--build-arg', `DSH_NODE_BASE=${localBuildBase(reference)}`, '--build-arg', `DSH_APT_MIRROR=${apt}`, '--build-arg', `DSH_NPM_REGISTRY=${npm}`,
+    ...proxies.flatMap(name => ['--build-arg', name]),
+    '--label', `${identityLabel}=${reference.fingerprint}`, '-t', reference.tag, '-f', join(adapter, 'Dockerfile.tools'), adapter],
+  { stdio: ['ignore', 'inherit', 'inherit'] })
+  if (command.error || command.status !== 0) throw new Error(`浏览器工具镜像构建失败：${command.error?.message ?? command.status}`)
+  const image = availableBrowserTools(arch)
+  if (!image.id) throw new Error('未能从 Docker 装载构建好的浏览器工具镜像')
+  return image
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    const requested = process.argv.slice(2)
+    const json = requested.includes('--json')
+    const [command, ...args] = requested.filter(value => value !== '--json')
+    if (command === 'build') {
+      const runtime = spawnSync('bash', [join(adapter, 'build-image.sh'), ...args], {
+        stdio: ['inherit', json ? 2 : 'inherit', 'inherit'],
+      })
+      if (runtime.error || runtime.status !== 0) throw new Error(`Runtime 镜像构建失败：${runtime.error?.message ?? runtime.status}`)
+      if (json) console.log(JSON.stringify({ status: 'succeeded', role: 'runtime' }))
+      process.exit(0)
+    }
+    if (!['build-tools', 'inspect-tools', 'reference-tools'].includes(command)
+      || args.length !== 0 && (args.length !== 2 || args[0] !== '--arch')) {
+      throw new Error('使用 hep image <build|build-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [--json]')
+    }
+    const arch = args[1] ?? (process.arch === 'arm64' ? 'arm64' : 'amd64')
+    const identity = command === 'build-tools' ? buildBrowserTools(arch)
+      : command === 'inspect-tools' ? availableBrowserTools(arch) : browserToolsReference(arch)
+    console.log(JSON.stringify(identity))
+  } catch (error) {
+    console.error((error as Error).message)
+    process.exitCode = 2
+  }
+}

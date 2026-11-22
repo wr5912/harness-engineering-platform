@@ -1,0 +1,22 @@
+# 使用与 Runtime 同一锁定 Node 基础镜像；浏览器工具独立构建和交付。
+ARG DSH_NODE_BASE
+FROM ${DSH_NODE_BASE}
+
+ARG DSH_APT_MIRROR
+ARG DSH_NPM_REGISTRY
+COPY apt-mirror.sh /tmp/apt-mirror.sh
+RUN sh /tmp/apt-mirror.sh "$DSH_APT_MIRROR" \
+    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
+      install -y --no-install-recommends chromium fontconfig fonts-noto-cjk \
+    && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK' \
+    && chromium --version \
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-mirror.sh
+
+WORKDIR /opt/dsh/apps/web
+COPY browser-deps/package.json browser-deps/package-lock.json ./
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --omit=dev --omit=optional --registry="$DSH_NPM_REGISTRY" \
+    && node --input-type=module -e "await import('playwright')" \
+    && rm -rf /root/.npm
+COPY dsh-eval-browser.mjs dsh-browser-inspect.mjs ./
+USER node
+ENTRYPOINT ["node"]

@@ -110,6 +110,7 @@ test('每次缓存复用均在断网容器实测，镜像启动失败禁止返�
   for (const args of runs) {
     assert.equal(args[args.indexOf('--network') + 1], 'none')
     assert.equal(args[args.indexOf('--pull') + 1], 'never')
+    assert.ok(args.includes('--read-only'))
   }
   write(join(f.root, 'audit-bin/docker'), '#!/bin/sh\nexit 81\n', 0o755)
   assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { archive }), /81|docker|Command/i)

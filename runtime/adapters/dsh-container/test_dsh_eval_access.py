@@ -43,6 +43,16 @@ elif sys.argv[1]=="url": print("http://127.0.0.1:3081/?token=fixture-only")
 
 
 class TestEvaluationAccess:
+    def test_browser_driver_uses_measured_tools_image_and_keeps_existing_image_fallback(self):
+        image = "sha256:" + "f" * 64
+        for available, expected in ((image, image), (None, "fixture-runtime")):
+            reply = subprocess.CompletedProcess([], 0, json.dumps({"id": available}), "")
+            with mock.patch.object(evaluation, "run_process", return_value=reply) as inspect:
+                command, directory = evaluation.driver_command("browser", "fixture-runtime", self.root)
+            assert inspect.call_args.args[0][-1] == "inspect-tools"
+            assert command[-2:] == [expected, "/opt/dsh/apps/web/dsh-eval-browser.mjs"]
+            assert directory == "/work/evidence"
+
     def test_child_failure_explains_cause_without_leaking_credentials_or_traceback(self):
         reply = subprocess.CompletedProcess([], 17, "", "Traceback: internal details\nDSH: listener failed token=example-secret secret-env-value")
         with mock.patch.dict(os.environ, {"LLM_API_KEY": "secret-env-value"}), \

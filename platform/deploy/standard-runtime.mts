@@ -67,7 +67,9 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
     // 宿主临时目录保持私有，单文件挂载后由镜像内的非 root 用户读取。
     chmodSync(script, 0o644)
     console.error(`标准 Runtime 强制校验：${contract.agents.join('、')}；镜像 ${info.id}；禁用网络`)
-    const receipt = JSON.parse(run('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--platform', `linux/${arch}`,
+    const receipt = JSON.parse(run('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--read-only',
+      '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+      '--platform', `linux/${arch}`,
       '--entrypoint', 'node', '--mount', `type=bind,source=${script},target=/opt/dsh-standalone/audit.mjs,readonly`, info.id,
       '/opt/dsh-standalone/audit.mjs'], { timeout: 0 }).trim().split('\n').at(-1)!)
     if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
