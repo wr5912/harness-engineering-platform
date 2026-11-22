@@ -1,7 +1,7 @@
 import { globSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
-import { declarationsRoot, readDshLock } from '../../dsh/api.mts'
+import { declarationsRoot, readDshLock } from '../../dsh/source.mts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { installationClosure } from '../../../runtime/adapters/dsh-container/runtime-packages.mjs'
 

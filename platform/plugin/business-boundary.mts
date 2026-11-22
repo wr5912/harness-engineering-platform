@@ -55,7 +55,7 @@ function fileIdentity(input: string, cwd: string) {
   if (input.startsWith('manager-source:')) return { source: input }
   const absolute = resolve(cwd, input)
   const suffix = absolute.split('/node_modules/').at(-1)
-  if (suffix !== absolute) return { dependency: modulePackage(suffix) }
+  if (suffix && suffix !== absolute) return { dependency: modulePackage(suffix) }
   return { source: relative(programRoot, absolute) }
 }
 

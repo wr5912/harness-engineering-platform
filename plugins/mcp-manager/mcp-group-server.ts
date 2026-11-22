@@ -5,7 +5,7 @@ import {
   assertGroupTarget, callSelectedTool, GROUP_DISCOVERY_META_KEY, GROUP_TARGET_META_KEY, groupTargetDigest,
   readGroupResource, readManagedResource, resourceCatalog, resourcesFor, send, serverName, snapshot,
   sourceWireCatalog, toolsFor, type GroupTransportRegistration, type GroupVersion, type Target,
-} from 'harness-mcp-client-core'
+} from './mcp-client-core.ts'
 
 function bearerAccepted(req: any, sharedToken: string): boolean {
   if (!sharedToken) return false

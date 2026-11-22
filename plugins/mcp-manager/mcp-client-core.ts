@@ -484,7 +484,8 @@ function sourceTemplate(value: string): { template: any; variableNames: string[]
   const template = new UriTemplate(value)
   const variableNames = template.variableNames as string[]
   if (new Set(variableNames).size !== variableNames.length) throw new Error('Resource URI 模板变量重复')
-  const requiredNames = template.parts.flatMap((part: any) => typeof part === 'string' || ['?', '&'].includes(part.operator) ? [] : part.names)
+  const requiredNames = expressions.filter(expression => !['?', '&'].includes(expression[1]))
+    .flatMap(expression => expression.slice(1, -1).replace(/^[+#./]/, '').split(','))
   return { template, variableNames, requiredNames }
 }
 

@@ -26,6 +26,8 @@ export const managerSources = {
       const path = managerEntries.get(args.path)
       if (path) return { path, namespace: 'manager-source' }
     })
+    build.onResolve({ filter: /^\.\/(?:mcp-client-core|mcp-group-server|openapi)\.ts$/, namespace: 'manager-source' }, ({ path }) =>
+      ({ path: path.slice(2), namespace: 'manager-source' }))
     build.onLoad({ filter: /.*/, namespace: 'manager-source' }, async ({ path }) => {
       let contents = await readFile(resolve(managerSource, path), 'utf8')
       if (path === 'client.tsx') {
