@@ -14,15 +14,19 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 import yaml
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
 ADAPTER = Path(__file__).resolve().parent
 sys.path.insert(0, str(ADAPTER))
-from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id
+from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id, workspace_local_path
 REPO = asset_root()
 EVALUATION_SCRIPTS = PROGRAM_ROOT / "runtime/research"
 for import_root in (ADAPTER, EVALUATION_SCRIPTS):
@@ -59,6 +63,82 @@ STATUS_ZH = {"planned": "计划", "running": "运行中", "completed": "已完�
 EXECUTION_STATUS_ZH = {"completed": "已完成", "error": "执行错误", "skipped": "已跳过"}
 VERDICT_ZH = {"passed": "通过", "failed": "失败", "inconclusive": "无法判定"}
 NODE_EXECUTABLE = effective_node()
+_evaluation_projection = ContextVar("evaluation_projection", default=None)
+_evaluation_source = ContextVar("evaluation_source", default=None)
+
+
+def evaluation_store(repo: Path, command: str, *args: str):
+    completed = subprocess.run(
+        [NODE_EXECUTABLE, str(PROGRAM_ROOT / "platform/store/evaluation-io-cli.mts"),
+         command, "--data-root", str(repo), *args],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if completed.returncode:
+        raise ValueError(completed.stderr.strip() or "评测数据服务不可用")
+    return json.loads(completed.stdout) if completed.stdout.strip() else None
+
+
+@lru_cache(maxsize=1)
+def evaluation_pg_enabled() -> bool:
+    cli = PROGRAM_ROOT / "platform/store/evaluation-io-cli.mts"
+    return cli.is_file() and evaluation_store(REPO, "mode") is True
+
+
+def store_sealed_run(repo: Path, run_id: str) -> None:
+    if evaluation_pg_enabled():
+        receipt = evaluation_store(repo, "seal", "--run", run_id)
+        marker = runs_root(repo) / run_id / ".postgres-sealed.json"
+        temporary = marker.with_name(f".postgres-sealed.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+            temporary.replace(marker)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def evaluation_view(repo: Path, *runs: str, listing: bool = False):
+    if not evaluation_pg_enabled() or _evaluation_projection.get() == repo:
+        yield repo
+        return
+    with tempfile.TemporaryDirectory(prefix="hep-eval-view-") as temporary:
+        target = Path(temporary)
+        args = ["--destination", temporary]
+        for run in runs:
+            args.extend(["--run", run])
+        if listing:
+            args.append("--listing")
+        view = evaluation_store(repo, "view", *args)
+        output = target / "evolution/runs"
+        output.mkdir(parents=True, exist_ok=True)
+        staged = runs_root(repo)
+        candidates = view["missing"] if runs else [entry.name for entry in staged.glob("run-*")
+                                                   if entry.name not in view["available"]]
+        for run in candidates:
+            directory = staged / run
+            if not RUN_ID_RE.fullmatch(run) or not directory.is_dir() or directory.is_symlink():
+                continue
+            if any(item.is_symlink() for item in directory.rglob("*")):
+                raise ValueError("运行中的评测证据包含符号链接")
+            manifest = directory / "run.yaml"
+            if manifest.is_file() and read_run_manifest(manifest)["status"] in FINAL_STATUSES:
+                if runs:
+                    raise ValueError("Run 已在本地封存，等待提交至 PostgreSQL")
+                continue
+            if listing:
+                (output / run).mkdir()
+                for name in ("run.yaml", "inputs.lock.json", "results.jsonl", "summary.json", "analysis.json"):
+                    if (directory / name).is_file():
+                        shutil.copyfile(directory / name, output / run / name)
+            else:
+                shutil.copytree(directory, output / run)
+        token = _evaluation_projection.set(target)
+        source = _evaluation_source.set(repo)
+        try:
+            yield target
+        finally:
+            _evaluation_source.reset(source)
+            _evaluation_projection.reset(token)
 
 
 def utc_now() -> str:
@@ -127,7 +207,9 @@ def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path
 
 
 def runs_root(repo: Path) -> Path:
-    """当前评测 Run 的唯一存储根。"""
+    """文件模式使用旧目录，数据库模式使用运行期间的暂存目录。"""
+    if _evaluation_projection.get() != repo and evaluation_pg_enabled():
+        return workspace_local_path(repo, "evaluation-staging")
     return repo / "evolution" / "runs"
 
 
@@ -648,7 +730,7 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
     }
     if case_id and case_id not in frozen:
         raise ValueError(f"Run 未选择 Case：{case_id}")
-    evaluation_path = Path(inputs.get("evaluation_path", repo / manifest["evaluation_ref"]))
+    evaluation_path = Path(inputs.get("evaluation_path", (_evaluation_source.get() or repo) / manifest["evaluation_ref"]))
     try:
         current = load_evaluation(evaluation_path)["cases"]
     except (OSError, ValueError) as error:
@@ -944,14 +1026,16 @@ def command_index(repo: Path, args: argparse.Namespace) -> None:
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.agent):
         raise ValueError("agent 必须是小写 kebab-case")
     errors = []
-    experiments = agent_experiments(repo, args.agent, errors)
+    with evaluation_view(repo, listing=True) as view:
+        experiments = agent_experiments(view, args.agent, errors)
     print(json.dumps({"agent_id": args.agent, "evaluation_path": f"agents/{args.agent}/evaluation.md",
                       "experiments": experiments, "errors": errors}, ensure_ascii=False, indent=2))
 
 
 def command_overview(repo: Path) -> None:
     """全部 Agent 复用同次冻结事实；坏清单只产生一条读取错误。"""
-    records, errors = read_run_index(repo)
+    with evaluation_view(repo, listing=True) as view:
+        records, errors = read_run_index(view)
     agents = [{"agent_id": agent, "evaluation_path": f"agents/{agent}/evaluation.md",
                "experiments": grouped_agent_runs(records, agent)}
               for agent in sorted({agent for agent, _, _ in records})]
@@ -959,18 +1043,22 @@ def command_overview(repo: Path) -> None:
 
 
 def command_show(repo: Path, args: argparse.Namespace) -> None:
-    print(json.dumps(run_view(repo, args.run, args.case), ensure_ascii=False, indent=2))
+    with evaluation_view(repo, args.run) as view:
+        print(json.dumps(run_view(view, args.run, args.case), ensure_ascii=False, indent=2))
 
 
 def command_compare(repo: Path, args: argparse.Namespace) -> None:
-    left = comparison_run_view(repo, args.left, case_id=args.case)
-    right = comparison_run_view(repo, args.right, left["manifest"]["agent_id"], args.case)
+    with evaluation_view(repo, args.left, args.right) as view:
+        left = comparison_run_view(view, args.left, case_id=args.case)
+        right = comparison_run_view(view, args.right, left["manifest"]["agent_id"], args.case)
     result = compare_views(left, right)
     result.pop("markdown")
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def command_init(repo: Path, args: argparse.Namespace) -> None:
+    if evaluation_pg_enabled():
+        evaluation_store(repo, "verify")
     allocated_id = os.environ.get("HARNESS_EVAL_RUN_ID")
     supplied_id = getattr(args, "run_id", None)
     if supplied_id and allocated_id and supplied_id != allocated_id:
@@ -1003,7 +1091,8 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
     version = git_version(repo)
     comparison_ref = getattr(args, "compare_to", None)
     if comparison_ref:
-        comparison_run_view(repo, comparison_ref, agent_id)
+        with evaluation_view(repo, comparison_ref) as view:
+            comparison_run_view(view, comparison_ref, agent_id)
     run_dir = runs_root(repo) / run_id
     runs = runs_root(repo)
     runs.mkdir(parents=True, exist_ok=True)
@@ -1243,6 +1332,10 @@ def command_gap(repo: Path, args: argparse.Namespace) -> None:
 def command_finalize(repo: Path, args: argparse.Namespace) -> None:
     run_dir, manifest = load_run_manifest(repo, args.run)
     if manifest.get("status") not in {"planned", "running"}:
+        if manifest.get("status") in FINAL_STATUSES and evaluation_pg_enabled():
+            store_sealed_run(repo, args.run)
+            print(args.run)
+            return
         raise ValueError("Run is already finalized")
     results = run_dir / "results.jsonl"
     execution_counts = {name: 0 for name in EXECUTION_STATUSES}
@@ -1319,7 +1412,8 @@ def command_finalize(repo: Path, args: argparse.Namespace) -> None:
     manifest["finished_at"] = utc_now()
     comparison_markdown = None
     if inputs.get("compare_to_run_id"):
-        left = comparison_run_view(repo, inputs["compare_to_run_id"], manifest["agent_id"])
+        with evaluation_view(repo, inputs["compare_to_run_id"]) as view:
+            left = comparison_run_view(view, inputs["compare_to_run_id"], manifest["agent_id"])
         comparison_markdown = compare_views(left, run_view(repo, args.run))["markdown"]
     report_path = run_dir / "report.md"
     write_report(
@@ -1342,6 +1436,7 @@ def command_finalize(repo: Path, args: argparse.Namespace) -> None:
     if gaps.is_file():
         manifest["gaps_sha256"] = hashlib.sha256(gaps.read_bytes()).hexdigest()
     write_flat_yaml(run_dir / "run.yaml", manifest)
+    store_sealed_run(repo, args.run)
     if source_verification["status"] != "matched":
         print(f"{source_verification['reason']}: Run {args.run} 已按 {final_status} 封存，有效结论 inconclusive", file=sys.stderr)
     print(args.run)

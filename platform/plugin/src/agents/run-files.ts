@@ -4,14 +4,19 @@ import { separatedReview } from '../evaluation/review-state.ts'
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile, open } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { load as loadYaml } from 'js-yaml'
 import { zip, type AsyncZippable } from 'fflate'
+import { programRoot } from '../workspace.ts'
+import type { EvaluationArtifactRow } from '../../../store/evaluation.mts'
 
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const PREVIEW_LIMIT = 64 * 1024
 const FINAL_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 type JsonMap = Record<string, unknown>
-type RunLocation = { root: string; directory: string; path: string; id: string }
+type EvaluationStore = typeof import('../../../store/evaluation.mts')
+type RunLocation = { root: string; directory: string; path: string; id: string;
+  pending?: boolean; stored?: { files: Map<string, EvaluationArtifactRow>; api: EvaluationStore } }
 type FileEntry = { path: string; local: string; size: number; kind: 'text' | 'binary' }
 
 export class RunFileError extends Error {
@@ -39,15 +44,35 @@ async function assertNoLinks(root: string, path: string) {
   }
 }
 
+export async function evaluationRunOwner() {
+  const program = programRoot()
+  const registration = join(program, 'platform/store/evaluation-registration.mts')
+  if (!(await optionalStat(registration))) return
+  const url = pathToFileURL(registration).href
+  const selected: typeof import('../../../store/evaluation-registration.mts') = await import(url)
+  const database = selected.evaluationDatabase(program)
+  if (database) return { database, staging: selected.evaluationStaging, program }
+}
+
 async function locateRun(root: string, runId: string, signal?: AbortSignal): Promise<RunLocation> {
   checkCancelled(signal)
   if (!RUN_ID.test(runId)) throw new RunFileError('invalid_request', 'run_id 必须是 run-<UUIDv4>')
   const absoluteRoot = resolve(root)
-  const directory = join(absoluteRoot, 'evolution', 'runs', runId)
+  const path = ['evolution', 'runs', runId].join('/')
+  const owner = await evaluationRunOwner()
+  if (owner) {
+    const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
+    const api: EvaluationStore = await import(url)
+    const files = await api.evaluationRunArtifacts(absoluteRoot, owner.database, runId)
+    checkCancelled(signal)
+    if (files.length) return { root: absoluteRoot, directory: '', path, id: runId,
+      stored: { files: new Map(files.map(file => [file.path, file])), api } }
+  }
+  const directory = join(owner ? owner.staging(absoluteRoot) : join(absoluteRoot, 'evolution', 'runs'), runId)
   if (!(await optionalStat(directory))) throw new RunFileError('not_found', '未找到 Run')
   await assertNoLinks(absoluteRoot, directory)
   if (!(await lstat(directory)).isDirectory()) throw new RunFileError('path_rejected', 'Run 必须是目录')
-  return { root: absoluteRoot, directory, path: relative(absoluteRoot, directory).split(sep).join('/'), id: runId }
+  return { root: absoluteRoot, directory, path, id: runId, pending: Boolean(owner) }
 }
 
 function decodeText(data: Uint8Array): string | null {
@@ -55,9 +80,24 @@ function decodeText(data: Uint8Array): string | null {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data) } catch { return null }
 }
 
+function sampleKind(sample: Uint8Array): FileEntry['kind'] {
+  try {
+    if (sample.includes(0)) return 'binary'
+    new TextDecoder('utf-8', { fatal: true }).decode(sample, { stream: true })
+    return 'text'
+  } catch { return 'binary' }
+}
 
 async function filesInRun(location: RunLocation, signal?: AbortSignal): Promise<FileEntry[]> {
   const files: FileEntry[] = []
+  if (location.stored) {
+    for (const file of location.stored.files.values()) {
+      checkCancelled(signal)
+      const sample = await location.stored.api.sampleEvaluationArtifact(location.root, file)
+      files.push({ path: `${location.path}/${file.path}`, local: file.path, size: Number(file.bytes), kind: sampleKind(sample) })
+    }
+    return files
+  }
   async function visit(directory: string) {
     checkCancelled(signal)
     const entries = await readdir(directory, { withFileTypes: true })
@@ -73,12 +113,7 @@ async function filesInRun(location: RunLocation, signal?: AbortSignal): Promise<
         const sample = Buffer.alloc(Math.min(8192, stat.size))
         try { await handle.read(sample, 0, sample.length, 0) } finally { await handle.close() }
         // 文件头可能在 UTF-8 字符中间结束，允许解码时去掉末尾的不完整字符。
-        let kind: 'text' | 'binary' = 'text'
-        try {
-          if (sample.includes(0)) kind = 'binary'
-          else new TextDecoder('utf-8', { fatal: true }).decode(sample, { stream: true })
-        } catch { kind = 'binary' }
-        files.push({ path: `${location.path}/${local}`, local, size: stat.size, kind })
+        files.push({ path: `${location.path}/${local}`, local, size: stat.size, kind: sampleKind(sample) })
       }
     }
   }
@@ -87,15 +122,12 @@ async function filesInRun(location: RunLocation, signal?: AbortSignal): Promise<
 }
 
 async function runStatus(location: RunLocation) {
-  const yaml = join(location.directory, 'run.yaml')
-  const legacy = join(location.directory, 'run.json')
-  for (const file of [yaml, legacy]) {
-    const stat = await optionalStat(file)
-    if (!stat) continue
-    await assertNoLinks(location.root, file)
-    if (!stat.isFile()) throw new RunFileError('path_rejected', 'Run 元数据必须为普通文件')
-    const content = await readFile(file, 'utf8')
-    const manifest = (file === yaml ? loadYaml(content) : JSON.parse(content)) as JsonMap | null
+  for (const file of ['run.yaml', 'run.json']) {
+    const record = await optionalRunFile(location, file)
+    if (!record) continue
+    const content = record.data.toString('utf8')
+    const manifest = (file === 'run.yaml' ? loadYaml(content) : JSON.parse(content)) as JsonMap | null
+    if (location.pending && FINAL_STATUSES.has(String(manifest?.status))) return { sealed: false, status: 'unknown' }
     return { sealed: FINAL_STATUSES.has(String(manifest?.status)), status: String(manifest?.status ?? 'unknown') }
   }
   return { sealed: false, status: 'unknown' }
@@ -173,17 +205,32 @@ async function readLocalFile(location: RunLocation, path: string, signal?: Abort
   if (!local || local.startsWith('/') || local.includes('\\') || local.split('/').some(part => part === '..' || part === '.' || !part)) {
     throw new RunFileError('path_rejected', '文件路径必须位于所选 Run 内')
   }
+  if (local.endsWith('.llm-api-key')) throw new RunFileError('path_rejected', '凭据文件不作为 Run 证据导出')
+  if (location.stored) {
+    const file = location.stored.files.get(local)
+    if (!file) throw new RunFileError('not_found', 'Run 中没有此文件')
+    const size = Number(file.bytes)
+    if (maxBytes !== undefined && size > maxBytes) throw new RunFileError('file_too_large', '证据文件超过本次读取上限',
+      { path: `${location.path}/${local}`, size, max_bytes: maxBytes })
+    const data = await location.stored.api.readEvaluationArtifact(location.root, file, maxBytes, signal)
+    checkCancelled(signal)
+    return { data, path: `${location.path}/${local}`, local }
+  }
   const file = resolve(location.directory, local)
   if (!file.startsWith(`${location.directory}${sep}`)) throw new RunFileError('path_rejected', '文件路径必须位于所选 Run 内')
   const stat = await optionalStat(file)
   if (!stat) throw new RunFileError('not_found', 'Run 中没有此文件')
   await assertNoLinks(location.root, file)
   if (!stat.isFile()) throw new RunFileError('path_rejected', '只能读取 Run 内的普通文件')
-  if (local.endsWith('.llm-api-key')) throw new RunFileError('path_rejected', '凭据文件不作为 Run 证据导出')
   if (maxBytes !== undefined && stat.size > maxBytes) throw new RunFileError('file_too_large', '证据文件超过本次读取上限', { path: `${location.path}/${local}`, size: stat.size, max_bytes: maxBytes })
   const data = await readFile(file, { signal })
   checkCancelled(signal)
   return { data, path: `${location.path}/${local}`, local }
+}
+
+async function optionalRunFile(location: RunLocation, path: string, signal?: AbortSignal) {
+  try { return await readLocalFile(location, path, signal) }
+  catch (error) { if (!(error instanceof RunFileError) || error.code !== 'not_found') throw error }
 }
 
 /** 供确定性证据解析器使用；调用方必须在返回浏览器或模型前脱敏。 */
@@ -195,8 +242,8 @@ export async function readRunEvidenceFile(root: string, runId: string, path: str
 
 export async function readRunReport(root: string, runId: string, signal?: AbortSignal) {
   const location = await locateRun(root, runId, signal)
-  if (!(await optionalStat(join(location.directory, 'report.md')))) return { path: `${location.path}/report.md`, content: '', present: false }
-  const file = await readLocalFile(location, 'report.md', signal)
+  const file = await optionalRunFile(location, 'report.md', signal)
+  if (!file) return { path: `${location.path}/report.md`, content: '', present: false }
   const content = decodeText(file.data)
   if (content === null) throw new RunFileError('file_not_text', '报告不是 UTF-8 文本')
   return { path: file.path, content: redactRunText(content), present: true }

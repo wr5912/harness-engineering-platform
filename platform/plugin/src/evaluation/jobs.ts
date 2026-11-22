@@ -21,6 +21,7 @@ type Options = {
   command(payload: MapValue, runId: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> | { executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void };
   environment(): NodeJS.ProcessEnv; redact(text: string): string; onChange?: () => void;
   cleanup?: (runId: string) => void;
+  staging?: string;
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const RUN = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -81,10 +82,11 @@ function ownsProcess(job: RunControl, root: string): boolean {
   } catch { return false }
 }
 
-  /** 运行控制复用唯一 Run ID；当前 Run 只存放于 evolution/runs。 */
+/** 运行控制复用唯一 Run ID。 */
 export function createEvaluationJobs(assetRoot: string, options: Options) {
   const root = resolve(assetRoot), identity = workspaceIdentity(root), realRoot = realpathSync(root)
   const directory = workspaceLocalPath(root, 'evaluation-jobs')
+  const runs = options.staging ?? join(root, 'evolution/runs')
   const prepared = new Map<string, { digest: string; payload: MapValue }>()
   const live = new Map<string, { process: ReturnType<typeof spawn>; job: RunControl }>()
   const starting = new Map<string, { digest: string; promise: Promise<any> }>()
@@ -145,7 +147,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
   function runDirectory(job: RunControl): Run | undefined {
     const id = job.schema_version === '2.0' ? job.run_id : job.run_id ?? job.result?.run_id
     if (!id || !RUN.test(id)) return undefined
-    const path = join(root, 'evolution/runs', id)
+    const path = join(runs, id)
     if (!existsSync(path)) return undefined
     const run = inspectRun(path, id)
     if (run && job.schema_version === '2.0' && (run.manifest.run_id !== id || run.inputs.run_id !== id))
@@ -161,7 +163,9 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
       model_calls_basis: '轨迹请求头仅在配置变化时产生，不能据此推算实际模型调用或内部重试次数。' }
     if (!run) return result
     const { inputs, manifest } = run
-    Object.assign(result, { run_status: manifest.status, frozen_inputs_available: run.frozen_inputs_available, recovery_note: manifest.recovery_note, experiment_id: manifest.source_id, agent_id: manifest.agent_id,
+    const waitingForStore = options.staging && FINAL.has(manifest.status) && !existsSync(join(run.path, '.postgres-sealed.json'))
+    Object.assign(result, { run_status: waitingForStore ? 'unknown' : manifest.status, frozen_inputs_available: run.frozen_inputs_available,
+      recovery_note: waitingForStore ? 'Run 已在本地封存，等待提交至 PostgreSQL' : manifest.recovery_note, experiment_id: manifest.source_id, agent_id: manifest.agent_id,
       source: manifest.source_id, cases: inputs.evaluation_cases?.map((item: MapValue) => item.case_id) ?? (manifest.recovery_note ? [] : job.cases ?? []),
       candidate_sha256: inputs.candidate_sha256, evaluation_sha256: inputs.evaluation_sha256,
       program_origin: inputs.program_origin, evaluation_implementation: inputs.evaluation_implementation,
@@ -201,7 +205,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     if (before !== undefined) { const stored = JSON.parse(before); if (!ordinary(file) || stored.schema_version !== '2.0' || stored.run_id !== id || stored.request_sha256 !== job.request_sha256 || stored.workspace_id !== identity.id || !workspaceOwnsCwd(root, stored.asset_root)) throw new EvaluationJobError('cleanup_failed', '运行状态归属已变化，未清理') }
     if (runDirectory(job)) return
     if (job.source.startsWith('business:')) {
-      const path = join(root, 'evolution/runs', id)
+      const path = join(runs, id)
       if (existsSync(path)) {
         if (lstatSync(path).isSymbolicLink() || !realpathSync(path).startsWith(realRoot + '/')) throw new EvaluationJobError('cleanup_failed', '初始化目录归属无法核对，现场已保留')
         const markerPath = join(path, '.initialization.json')
@@ -238,7 +242,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     if (job.schema_version !== '2.0' || live.has(keyFor(job)) || starting.has(keyFor(job)) || !(job.pid ? processGone(job.pid, job.process_start) : job.process_finished === true)) return false
     let confirmed = job.process_finished === true && Number.isInteger(job.exit_code)
     if (!confirmed && job.source.startsWith('business:')) {
-      const markerPath = join(root, 'evolution/runs', job.run_id!, '.initialization.json')
+      const markerPath = join(runs, job.run_id!, '.initialization.json')
       if (existsSync(markerPath) && ordinary(markerPath)) { const marker = JSON.parse(readFileSync(markerPath, 'utf8')); confirmed = marker.schema_version === '1.0' && marker.run_id === job.run_id && marker.request_sha256 === job.request_sha256 && processGone(marker.pid, marker.process_start) && groupGone(marker.pid) }
     }
     if (!confirmed) return false
@@ -250,7 +254,9 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     if (cleanupLegacy(job, run)) throw new EvaluationJobError('not_found', '此旧启动请求未生成 Run，失败临时数据已清理。')
     const alive = live.has(id) || ownsProcess(job, root)
     let state: RunControl['status'] = legacyCancelling.has(id) ? 'cancelling' : job.status
-    if (run && FINAL.has(run.manifest.status)) state = run.manifest.status
+    if (run && FINAL.has(run.manifest.status)) {
+      state = options.staging && !existsSync(join(run.path, '.postgres-sealed.json')) ? 'unknown' : run.manifest.status
+    }
     else if (alive && FINAL.has(state)) state = 'unknown'
     else if (!FINAL.has(state) && !alive && !starting.has(id)
       && !(state === 'preparing' && !job.pid && job.owner_pid && job.owner_start && !processGone(job.owner_pid, job.owner_start))) state = 'unknown'
@@ -263,7 +269,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
   }
   function committedById(id: string): Run | undefined {
     if (!RUN.test(id)) return undefined
-    const path = join(root, 'evolution/runs', id)
+    const path = join(runs, id)
     if (existsSync(path)) return inspectRun(path, id)
   }
   function control(id: string): RunControl | undefined {
@@ -312,10 +318,11 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
   function remove(ids: unknown) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !RUN.test(id)) || new Set(ids).size !== ids.length)
       throw new EvaluationJobError('invalid_request', '请选择不重复的有效评测记录')
+    if (options.staging) throw new EvaluationJobError('unavailable', 'PostgreSQL 评测记录须按数据保留规则清理')
     const deleted: string[] = [], failed: { run_id: string; code: string; message: string }[] = []
     for (const id of ids as string[]) {
       try {
-        const path = join(root, 'evolution/runs', id)
+        const path = join(runs, id)
         if (!existsSync(path)) throw new EvaluationJobError('not_found', '评测记录已不存在，请刷新列表核对')
         if (realpathSync(path) !== join(realRoot, path.slice(root.length + 1))) throw new EvaluationJobError('run_read_failed', '评测目录包含符号链接，无法核对删除目标')
         const run = inspectRun(path, id)

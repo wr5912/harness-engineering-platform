@@ -126,8 +126,23 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
         return 1
       }
     }
+    let evaluation
+    if (environment.HEP_EVALUATION_PG_ENABLED.value === true) {
+      const file = environment.HEP_DATABASE_URL_FILE.value
+      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少评测域数据库连接文件'), { code: 'postgres_unavailable' })
+      try {
+        const { reconcileEvaluation } = await import('./store/evaluation.mts')
+        evaluation = await reconcileEvaluation(root, file)
+      } catch (error) {
+        throw Object.assign(new Error('数据服务不可用，无法核对评测登记', { cause: error }), { code: 'postgres_unavailable' })
+      }
+      if (!evaluation.active || evaluation.issues.length) {
+        emit({ ...receipt('failed', options, undefined, { code: 'evaluation_reconcile_failed', message: 'PostgreSQL 评测登记未通过对账' }), evaluation }, options)
+        return 1
+      }
+    }
     return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans,
-      ...(instances ? { instances } : {}) }), options)
+      ...(instances ? { instances } : {}), ...(evaluation ? { evaluation } : {}) }), options)
   }
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []

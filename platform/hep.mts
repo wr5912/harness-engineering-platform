@@ -72,6 +72,9 @@ try {
   } else if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'business-control') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/business-import-cli.mts')]
     args.splice(0, 2)
+  } else if (command === 'data' && (args[0] === 'migrate-domain' || args[0] === 'reconcile') && args[1] === 'evaluation') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/evaluation-import-cli.mts'), ...(args[0] === 'reconcile' ? ['--reconcile'] : [])]
+    args.splice(0, 2)
   } else if (command === 'data' && args[0] === 'reconcile') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/instance-import-cli.mts'), '--reconcile']
     args.splice(0, args[1] === 'instances' ? 2 : 1)
@@ -80,6 +83,10 @@ try {
       throw Object.assign(new Error('可用数据命令为 doctor、reconcile instances、migrate-domain instances'), { code: 'unknown_command' })
     }
     args.unshift('doctor', '--help')
+  }
+  if (command === 'eval' && args[0] === 'export-decision') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/evaluation-import-cli.mts')]
+    args[0] = '--export-decision'
   }
   if (command === 'mcp' && args[0] === 'migrate') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts'), 'mcp-migrate']

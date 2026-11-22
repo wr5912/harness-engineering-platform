@@ -13,13 +13,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   existsSync,
   chmodSync,
-  closeSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
-  readSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -29,7 +26,8 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
-import { RunFileError, readRunReport, listRunFiles, previewRunFile, redactRunText } from './run-files.ts'
+import { RunFileError, evaluationRunOwner, readRunReport, listRunFiles, previewRunFile, redactRunText } from './run-files.ts'
+import { evaluationDatabase, evaluationStaging } from '../../../store/evaluation-registration.mts'
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
@@ -1658,14 +1656,16 @@ async function runRecord(root: string, op: 'index' | 'overview' | 'show' | 'comp
   const args = [RUN_RECORD, '--repo', root, op]
   if (op === 'index') args.push('--agent', agentIdField(payload))
   if (op === 'show') {
-    assertRunFiles(root, stringField(payload, 'run_id'))
+    if (!await evaluationRunOwner()) assertRunFiles(root, stringField(payload, 'run_id'))
     args.push('--run', stringField(payload, 'run_id'))
     const caseId = optionalString(payload, 'case_id')
     if (caseId) args.push('--case', caseId)
   }
   if (op === 'compare') {
-    assertRunFiles(root, stringField(payload, 'left'))
-    assertRunFiles(root, stringField(payload, 'right'))
+    if (!await evaluationRunOwner()) {
+      assertRunFiles(root, stringField(payload, 'left'))
+      assertRunFiles(root, stringField(payload, 'right'))
+    }
     args.push('--left', stringField(payload, 'left'), '--right', stringField(payload, 'right'))
     const caseId = optionalString(payload, 'case_id')
     if (caseId) args.push('--case', caseId)
@@ -1706,15 +1706,7 @@ async function readRunEvidence(root: string, payload: JsonMap, signal?: AbortSig
   const selected = cases.find(item => item.case_id === caseId)
   const entry = (selected?.raw_evidence as Record<string, { path: string; present: boolean }> | undefined)?.[filename]
   if (!entry?.present) throw new RpcError('not_found', '该 Run/Case 没有此轨迹或证据文件')
-  const file = repoPath(root, entry.path)
-  assertNoSymlinkPath(root, file)
-  const limit = 64 * 1024
-  const buffer = Buffer.alloc(limit + 1)
-  const fd = openSync(file, 'r')
-  let size: number
-  try { size = readSync(fd, buffer, 0, buffer.length, 0) } finally { closeSync(fd) }
-  // shortcut: 轨迹只展示前 64 KiB；日常使用需要完整浏览时再增加分页读取。
-  return ok({ path: entry.path, content: redact(buffer.subarray(0, Math.min(size, limit)).toString('utf8'), Infinity), truncated: size > limit })
+  return ok(await previewRunFile(root, stringField(payload, 'run_id'), entry.path, signal))
 }
 
 function decisionChange(root: string, payload: JsonMap) {
@@ -1806,6 +1798,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
     command: (payload, runId) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId),
     environment: () => programEnvironment(root), redact: text => redact(text, 16 * 1024), onChange,
     cleanup: runId => cleanupEvalPolicies(root, runId),
+    staging: evaluationDatabase() ? evaluationStaging(root) : undefined,
   }) : undefined
   const previews = new Map<string, VersionPreview>()
   const datasets = createDecisionDatasetHandler(root)
