@@ -1,7 +1,7 @@
 import type { Check, Context, Finding } from './types.mts'
 
 const source = /^(?:platform|runtime|plugins)\/.*(?:\.(?:[cm]?[tj]sx?|py|sh|json|ya?ml)|\/dsh-(?:dev|eval|deploy|platform))$/
-const fixtures = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence|check)(?:\/|$)|(?:^|\/)test_[^/]+\.py$|\.test\.[cm]?[tj]sx?$/
+const fixtures = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence|check)(?:\/|$)|(?:^|\/)test_[^/]+\.(?:py|[cm]?[tj]sx?)$|\.test\.[cm]?[tj]sx?$/
 const migration = /^platform\/deploy\/mcp-(?:schema-)?migration\.mts$|^platform\/deploy\/mcp-migrate\.mts$/
 const experiment = /evolution(?:\/|["',\s]+)experiments/
 const credentials = /(?:mcpCredentialFile|mcpCredentialPaths|mcp_credential_paths|mcp_store_paths|mcp_legacy_alias|mcp-credential-layout\.json|credentials\/mcp-manager(?:[./"']|$)|mcp\/\.local\/credentials\b)/

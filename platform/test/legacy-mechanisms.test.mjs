@@ -9,6 +9,7 @@ test('遗留引用棘轮覆盖真实源文件和凭据配置，不计迁移与�
     ['platform/plugin/assets/mcp-credential-layout.json', '{ "legacyFile": ".local/credentials/mcp-manager.json" }'],
     ['platform/deploy/mcp-migrate.mts', 'const legacy = ".local/credentials/mcp-manager.json"'],
     ['platform/plugin/test/mcp-store.test.mjs', 'const paths = mcpCredentialPaths(root)'],
+    ['runtime/adapters/dsh-container/test_business.mjs', 'const paths = mcpCredentialPaths(root)'],
     ['platform/plugin/src/help.ts', 'const path = join(root, "evolution", "experiments")'],
     ['platform/plugin/src/unrelated.ts', 'const data = { schemaVersion: 1 }'],
   ])
