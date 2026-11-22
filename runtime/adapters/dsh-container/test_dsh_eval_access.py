@@ -47,11 +47,20 @@ class TestEvaluationAccess:
         image = "sha256:" + "f" * 64
         for available, expected in ((image, image), (None, "fixture-runtime")):
             reply = subprocess.CompletedProcess([], 0, json.dumps({"id": available}), "")
-            with mock.patch.object(evaluation, "run_process", return_value=reply) as inspect:
+            legacy = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(evaluation, "run_process", side_effect=[reply, legacy]) as inspect:
                 command, directory = evaluation.driver_command("browser", "fixture-runtime", self.root)
-            assert inspect.call_args.args[0][-1] == "inspect-tools"
+            assert inspect.call_args_list[0].args[0][-1] == "inspect-tools"
+            assert command[command.index("--pull") + 1] == "never"
             assert command[-2:] == [expected, "/opt/dsh/apps/web/dsh-eval-browser.mjs"]
             assert directory == "/work/evidence"
+
+    def test_managed_runtime_requires_the_separate_browser_tools_image(self):
+        absent = subprocess.CompletedProcess([], 0, '{"id": null}', "")
+        managed = subprocess.CompletedProcess([], 0, "managed\n", "")
+        with mock.patch.object(evaluation, "run_process", side_effect=[absent, managed]):
+            with pytest.raises(evaluation.EvaluationError, match="hep-tools-browser"):
+                evaluation.driver_command("browser", "fixture-runtime", self.root)
 
     def test_child_failure_explains_cause_without_leaking_credentials_or_traceback(self):
         reply = subprocess.CompletedProcess([], 17, "", "Traceback: internal details\nDSH: listener failed token=example-secret secret-env-value")

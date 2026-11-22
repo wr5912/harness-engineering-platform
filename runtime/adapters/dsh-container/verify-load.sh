@@ -7,13 +7,14 @@ source "$task_repo_dir/platform/tool-env.sh"
 task_mode="verification"
 task_source_id="business:security-operations-expert"
 task_frozen_root=""
+task_runtime_role=""
 task_node="$HEP_NODE"
 task_python="$HEP_PYTHON"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
-      printf 'Usage: %s [verification] [--source business:agent-id[@tag-or-commit]] [--frozen FROZEN_SOURCES_DIR]\n' "$0"
+      printf 'Usage: %s [verification] [--source business:agent-id[@tag-or-commit]] [--runtime-role managed|standalone] [--frozen FROZEN_SOURCES_DIR]\n' "$0"
       printf 'Compare exact host/container mounts and DSH composed config; no business acceptance.\n'
       exit 0 ;;
     verification)
@@ -21,12 +22,16 @@ while [[ $# -gt 0 ]]; do
     --source)
       if [[ $# -lt 2 ]]; then exit 2; fi
       task_source_id="$2"; shift 2 ;;
+    --runtime-role)
+      if [[ $# -lt 2 || ( "$2" != managed && "$2" != standalone ) || -n "$task_runtime_role" ]]; then exit 2; fi
+      task_runtime_role="$2"; shift 2 ;;
     --frozen)
       if [[ $# -lt 2 || -n "$task_frozen_root" ]]; then exit 2; fi
       task_frozen_root="$2"; shift 2 ;;
     *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+task_runtime_role="${task_runtime_role:-standalone}"
 
 if [[ -n "$task_frozen_root" ]]; then
   task_frozen_root="$(realpath -e -- "$task_frozen_root")"
@@ -67,6 +72,11 @@ task_candidate_root="$("$task_python" "$task_adapter_dir/source_contract.py" --s
 task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.local_image_tag)"
 task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.build_fingerprint)"
 task_image_platform_expected="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.platform)"
+if [[ "$task_runtime_role" == managed ]]; then
+  task_identity="$("$task_python" "$task_adapter_dir/source_contract.py" --image-identity-for "$task_image_platform_expected" --runtime-role managed)"
+  task_image_tag="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$task_identity")"
+  task_image_build_fingerprint="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
+fi
 task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
 task_patch="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field patch)"
 if [[ -n "$task_frozen_root" ]]; then
@@ -131,15 +141,15 @@ fi
   "$DSH_WORKSPACE_HOST" "$DSH_PRESETS_HOST" "$DSH_MANAGED_HOST"
 
 if ! task_image_id="$(docker image inspect "$task_image_tag" --format '{{.Id}}')"; then
-  printf 'Locked image is missing; run dsh-dev image build --source %s first.\n' "$task_source_id" >&2
+  printf 'Locked image is missing; run hep image build --runtime-role %s --source %s first.\n' "$task_runtime_role" "$task_source_id" >&2
   exit 1
 fi
 if [[ ! "$task_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   printf 'Locked image returned an invalid Image ID: %s.\n' "$task_image_id" >&2
   exit 1
 fi
-task_image_platform="$(docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
-task_image_labels="$(docker image inspect "$task_image_tag" --format '{{json .Config.Labels}}')"
+task_image_platform="$(docker image inspect "$task_image_id" --format '{{.Os}}/{{.Architecture}}')"
+task_image_labels="$(docker image inspect "$task_image_id" --format '{{json .Config.Labels}}')"
 task_image_label="$("$task_python" -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
   "$task_image_labels" "$task_image_label_key")"
 if [[ "$task_image_label" != "$task_image_build_fingerprint" ]]; then
