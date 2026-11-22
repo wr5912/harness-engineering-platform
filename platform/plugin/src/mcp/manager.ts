@@ -20,6 +20,7 @@ import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-a
 import { workspaceConfigPath } from '../workspace.ts'
 import { mcpRegistryEnabled, type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 import type { McpConfiguration } from './store.ts'
+import type { ContractToolDefinition } from '../../../mcp/contracts.mts'
 
 export const { name, Config, validateConfiguration } = manager
 export const inject = manager.inject
@@ -103,6 +104,7 @@ export interface PlatformMcpServices {
   configurationChanged?(): void
   observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
   saveRegistry?(revision: string, value: McpConfiguration): Promise<McpCredentialProjection>
+  retainedTools?(server: unknown, error?: unknown): Promise<ContractToolDefinition[] | undefined>
 }
 
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
@@ -184,6 +186,8 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   const controlHandler = createBusinessControlHandler(assetRoot)
   mcpManager.apply(ctx, { ...config, platformClient, autoMountServers: Boolean(businessRuntime),
     platformExecute: execute,
+    platformRetainedTools: platform?.retainedTools,
+    platformAssertToolContract: platform?.assertContract,
     ...(businessRuntime ? {
       // 引用成员仅供组服务内部调用，不自动变成主/子角色的新底层MCP客户端。
       mountServers: (servers: any[]) => {

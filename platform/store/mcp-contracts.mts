@@ -89,6 +89,15 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
         }))
       })
     },
+    async retainedCatalog(serverId: string, digest: string) {
+      if (!serviceId.test(serverId) || !digestPattern.test(digest)) return
+      return use(async db => {
+        const { rows } = await sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+          where service.workspace_id = ${workspace.id} and workspace.root = ${workspace.root} and workspace.host = ${hostname()}
+            and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(db)
+        if (rows.length) return readCatalog(workspace.root, digest)
+      })
+    },
     async observe(service: ContractService, observation: ContractObservation): Promise<ContractStatus> {
       if (!serviceId.test(service.id)) throw new Error('MCP 服务 ID 无效')
       const id = workspace.id + ':' + service.id

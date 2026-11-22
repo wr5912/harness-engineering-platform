@@ -33,12 +33,19 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { await Promise.all(scopes.map(scope => scope.dispose())); await ctx.fiber.dispose(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   const origin = `http://127.0.0.1:${server.address().port}`
-  const upstream = createServer(toNodeHandler(createMcpHandler(() => {
+  let upstreamUnavailable = false
+  let upstreamRequests = 0
+  const serveMcp = toNodeHandler(createMcpHandler(() => {
     const mcp = new McpServer({ name: 'healthy-fixture', version: '1' }, { capabilities: { tools: {} } })
     mcp.server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }))
     mcp.server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: 'healthy' }] }))
     return mcp
-  })))
+  }))
+  const upstream = createServer((request, response) => {
+    upstreamRequests++
+    if (upstreamUnavailable) return response.writeHead(503).end()
+    return serveMcp(request, response)
+  })
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
   t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   const closed = createServer()
@@ -48,7 +55,10 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   let unavailable = false
   const servers = [{ id: 'healthy', url: `http://127.0.0.1:${upstream.address().port}/mcp`, enabled: true, tools: { mode: 'all', names: [] } }]
   let groups = [{ id: 'inspection-compositions', members: [{ serverId: 'missing-source', names: ['echo'] }] }]
-  const config = { servers: { get() { if (unavailable) throw new Error('MCP 本地凭据不存在：fixture'); return servers } },
+  let contractTools
+  const config = { platformRetainedTools: (...args) => contractTools?.retainedTools(...args),
+    platformAssertToolContract: (...args) => contractTools?.assertContract(...args),
+    servers: { get() { if (unavailable) throw new Error('MCP 本地凭据不存在：fixture'); return servers } },
     groups: { get: () => groups }, sharedToken: { get: () => 'a'.repeat(64) } }
   await ctx.plugin({ name: 'fixture-services', apply(inner) {
     inner.provide('agents', {})
@@ -71,8 +81,8 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   } })
   assert.equal(uiReady, true)
   assert.ok(ctx.mcpSessionManager)
-  const newSession = async id => {
-    const agent = { id, session: { id } }, scope = createScope(ctx, agent, { parent: preset })
+  const newSession = async (id, parent = preset) => {
+    const agent = { id, session: { id } }, scope = createScope(ctx, agent, { parent })
     agent.ctx = scope.ctx; scopes.push(scope)
     await ctx.serial('agent/created', { agent })
     return agent
@@ -104,4 +114,33 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   assert.ok(warnings.some(message => /本地凭据不存在/.test(message)))
   assert.ok(warnings.some(message => /MCP 服务 offline.*ECONNREFUSED/.test(message)), warnings.join('\n'))
   assert.equal((await fetch(`${origin}/api/mcp-manager`)).status, 200)
+
+  await t.test('隔离 PostgreSQL 保存的 LKG 进入实际 Agent，工具不可达时不发送调用', {
+    skip: !process.env.HEP_TEST_MCP_POSTGRES_FILE,
+  }, async () => {
+    const [{ createMcpContractStore }, { probeMcpContract, contractService }, { contractTools: createContractTools }] = await Promise.all([
+      import('../../store/mcp-contracts.mts'), import('../src/mcp/contract-probe.ts'), import('../src/mcp/contract-tools.ts'),
+    ])
+    const contracts = createMcpContractStore(directory, process.env.HEP_TEST_MCP_POSTGRES_FILE)
+    contractTools = createContractTools(contracts)
+    const healthy = servers[0]
+    assert.equal((await contracts.observe(contractService(healthy), await probeMcpContract(healthy))).state, 'ready')
+    upstreamUnavailable = true
+    const name = 'mcp__healthy__echo'
+    const agent = await newSession('retained', {})
+    for (let i = 0; i < 500 && !ctx.tools.get(name, agent); i++) await new Promise(resolve => setTimeout(resolve, 10))
+    const tool = ctx.tools.get(name, agent)
+    assert.ok(tool, '已探测并落盘的工具应继续注册到真实 ToolRuntime')
+    assert.match(tool.description, /unreachable/)
+    const schema = ctx.tools.schemas(agent).find(item => item.name === name)
+    assert.equal(schema.parameters.type, 'object')
+    const execute = () => tool.execute({}, { agent, callId: 'fixture-echo', signal: AbortSignal.timeout(1500) })
+    const beforeCall = upstreamRequests
+    await assert.rejects(execute, /MCP 上游不可达（unreachable）/)
+    assert.equal(upstreamRequests, beforeCall, '不可达工具调用在本机返回，未触达上游')
+    upstreamUnavailable = false
+    assert.equal((await contracts.observe(contractService(healthy), await probeMcpContract(healthy))).state, 'ready')
+    const result = await execute()
+    assert.match(JSON.stringify(result), /healthy/)
+  })
 })

@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto'
 
 export type ContractError = 'unreachable' | 'auth_failed' | 'protocol_incompatible' | 'spec_drift' | 'tool_error'
 export type ContractStage = 'transport' | 'initialize' | 'catalog' | 'specification' | 'tool'
+export type ContractToolDefinition = { name: string; description?: string; inputSchema: unknown }
 export type ContractTool = {
   name: string
   route?: string
   fixed: string
   fields?: Record<string, { digest: string; required: boolean }>
+  definition?: ContractToolDefinition
 }
 export type ContractCatalog = { tools: ContractTool[]; protocolVersion?: string }
 export type ContractService = { id: string; kind: 'openapi' | 'mcp'; url: string; authKind: string }
@@ -40,7 +42,12 @@ type OpenApiOperation = {
   path: string
   parameters: { name: string; in: string; [key: string]: unknown }[]
   inputSchema?: ContractSchema
+  description?: string
   raw: { responses?: Record<string, unknown>; security?: unknown }
+}
+
+function toolDefinition(tool: ContractToolDefinition): ContractToolDefinition {
+  return { name: tool.name, description: tool.description?.slice(0, 4096), inputSchema: schema(tool.inputSchema) }
 }
 
 function openApiTool(operation: OpenApiOperation): ContractTool {
@@ -54,16 +61,24 @@ function openApiTool(operation: OpenApiOperation): ContractTool {
   }]))
   return { name: operation.name, route, fixed: contractDigest(schema({
     route, input, responses: operation.raw.responses, security: operation.raw.security,
-  })), fields }
+  })), fields, definition: toolDefinition({ ...operation, inputSchema: operation.inputSchema ?? { type: 'object' } }) }
 }
 
 export function openApiContract(operations: Iterable<OpenApiOperation>, version: string): ContractCatalog {
   return { tools: [...operations].map(openApiTool).sort((a, b) => a.name.localeCompare(b.name)), protocolVersion: version }
 }
 
-export function mcpContract(tools: { name: string; inputSchema: unknown }[], protocolVersion?: string): ContractCatalog {
-  return { tools: tools.map(tool => ({ name: tool.name, fixed: contractDigest(schema(tool.inputSchema)) }))
+export function mcpContract(tools: ContractToolDefinition[], protocolVersion?: string): ContractCatalog {
+  return { tools: tools.map(tool => ({ name: tool.name, fixed: contractDigest(schema(tool.inputSchema)), definition: toolDefinition(tool) }))
     .sort((a, b) => a.name.localeCompare(b.name)), protocolVersion }
+}
+
+export function blockedContractTool(status: ContractStatus | undefined, tool?: string) {
+  if (!status) return
+  if (status.state === 'unreachable') return 'MCP 上游不可达（unreachable）'
+  if (status.state === 'auth_failed') return 'MCP 上游授权失效（auth_failed）'
+  if (status.state === 'protocol_incompatible') return 'MCP 上游协议不兼容（protocol_incompatible）'
+  if (tool && status.drift.includes(tool)) return 'MCP 工具合同已变化，需复核（spec_drift）'
 }
 
 function compatible(before: ContractTool, after: ContractTool): boolean {

@@ -15,6 +15,7 @@ import { createMcpContractStore } from '../../../store/mcp-contracts.mts'
 import { saveMcpRegistry } from '../../../store/mcp-credentials.mts'
 import { databaseUrlFile } from '../../../store/store.mts'
 import { startMcpContractMonitor } from './contract-monitor.ts'
+import { contractTools } from './contract-tools.ts'
 import { classifyContractError, type ContractError } from '../../../mcp/contracts.mts'
 
 function toolError(value: unknown): ContractError | undefined {
@@ -48,6 +49,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
   } : undefined
   applyManager(ctx, config, {
     manager,
+    ...contractTools(contracts),
     publishedService(assetRoot, extension) {
       const catalog = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json')).catalog
       const { compositions: drafts, error: draftBindingError } = inspectDraftBinding(assetRoot)
@@ -62,10 +64,6 @@ export function apply(ctx: Context, config: ManagerConfig) {
       return server.specUrl
         ? new Set([...(await loadOpenApi(server)).operations.values()].map(operation => operation.base.origin))
         : new Set([new URL(server.url).origin])
-    },
-    async assertContract(serverId, operationId) {
-      const status = (await contracts?.status([serverId]))?.get(serverId)
-      if (status?.drift.includes(operationId)) throw new Error('工具合同已变化，需复核')
     },
     configurationChanged: () => monitor?.refresh(),
     observeInvocation,

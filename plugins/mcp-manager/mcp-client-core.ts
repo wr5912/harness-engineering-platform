@@ -147,6 +147,7 @@ export function snapshot(config: any) {
     }
     return { ...server, ...(server.specUrl ? { platformOpenApi: config.openapi } : {}), ...(groupTransport ? { platformFetch: groupTransport.fetch, platformGroup: true } : {}),
       platformToolResources: true, platformAssertCurrent: assertCurrent,
+      platformRetainedTools: config.platformRetainedTools, platformAssertToolContract: config.platformAssertToolContract,
       platformRequestHeaders: config.platformExecute?.requestHeaders,
       platformExecute: config.platformExecute ? (operation: any, dispatch: (signal: AbortSignal) => Promise<any>, signal?: AbortSignal) =>
         config.platformExecute(operation, (controlledSignal: AbortSignal) => { assertCurrent(); return dispatch(controlledSignal) }, signal) : undefined }
@@ -175,6 +176,23 @@ function publicToolName(name: string, rawName: string): string {
 }
 
 async function serverTools(server: any): Promise<any[]> {
+  const retained = await retainedServerTools(server)
+  if (retained?.length) return retained
+  try { return await liveServerTools(server) }
+  catch (error) {
+    if (server.platformSignal?.aborted && server.platformSignal.reason?.name !== 'TimeoutError') throw error
+    const fallback = await retainedServerTools(server, server.platformSignal?.aborted ? server.platformSignal.reason : error)
+    if (fallback?.length) return fallback
+    throw error
+  }
+}
+
+async function retainedServerTools(server: any, error?: unknown) {
+  try { return await server.platformRetainedTools?.(server, error) }
+  catch { return undefined }
+}
+
+async function liveServerTools(server: any): Promise<any[]> {
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return server.platformToolResources ? source.businessTools : source.tools
@@ -204,6 +222,9 @@ export function sourceWireCatalog(target: Target, items: any[]): any[] {
 async function callManagedTool(server: any, name: string, args: any, meta?: Record<string, unknown>): Promise<any> {
   if (server.enabled === false) throw new Error('MCP 服务器已停用')
   if (server.tools?.mode === 'selected' && !server.tools.names.includes(name)) throw new Error('工具不属于当前 MCP 范围')
+  server.platformSignal?.throwIfAborted()
+  await server.platformAssertToolContract?.(server.id, name)
+  server.platformSignal?.throwIfAborted()
   if (server.specUrl) return server.platformOpenApi.callOpenApiTool(await server.platformOpenApi.loadOpenApi(server), name, args)
   return withClient(server, async client => {
     const tool = (await listCatalog(client, 'tools', server.platformSignal)).find((item: any) => item.name === name)
