@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { docRules } from './doc-rules.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
+import { pathsCheck } from './path-rules.mts'
+import { workspaceLocalPath } from '../paths.mts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
@@ -21,7 +23,7 @@ const tests = /(?:^|\/)(?:test|test[-_][^/]*)\.(?:[cm]?[tj]sx?|py)$|\.test\.[cm]
 const sources = /\.(?:[cm]?[tj]sx?|sh|py|ya?ml|json|toml|env)$|(?:^|\/)dsh-(?:dev|eval|deploy|platform)$/
 
 export function gitleaksCommand() {
-  const cache = join(here, '..', '..', '.local', 'check-tools', 'gitleaks')
+  const cache = workspaceLocalPath(resolve(here, '..', '..'), 'check-tools', 'gitleaks')
   return process.env.HEP_GITLEAKS || (existsSync(cache) ? cache : 'gitleaks')
 }
 
@@ -186,6 +188,7 @@ export const rules: Check[] = [
     .map(path => ({ path, message: '将超过 1 MB 的文件移入制品或证据存储，保留必要引用' })) },
   { id: 'C-SSOT-06', scope: 'files', points: ['H'], mode: 'block', run: outputs },
   { id: 'C-SSOT-01', scope: 'files', points: ['L'], mode: 'block', run: duplicatedRepositoryPins },
+  pathsCheck,
   legacyMechanismsCheck,
   { id: 'C-COMMIT-01', scope: 'commit', points: ['H'], mode: 'block', run: commitMessage },
   { id: 'C-SEC-01', scope: 'files', points: ['H', 'L'], mode: 'block', run: scanRecords },

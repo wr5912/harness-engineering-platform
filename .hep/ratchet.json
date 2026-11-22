@@ -3,6 +3,10 @@
     "root-size": 0,
     "unmapped-rule": 0
   },
+  "C-SSOT-02": {
+    "local-path": 146,
+    "home-root": 19
+  },
   "C-SSOT-05": {
     "experiment-path": 139,
     "mcp-credential-path": 40,

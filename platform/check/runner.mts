@@ -178,7 +178,7 @@ export async function checkRepository(root: string, options: {
     results.push({ id: check.id, mode: check.mode, status, findings, accepted, counts, durationMs: Date.now() - started })
   }
   const ok = !results.some(item => item.status === 'fail' || item.status === 'error')
-  const changedBaseline = ratchets && !options.changed && !results.some(item => item.mode === 'ratchet' && item.status !== 'pass')
+  const changedBaseline = point === 'L' && ratchets && !options.changed && !results.some(item => item.mode === 'ratchet' && item.status !== 'pass')
     && JSON.stringify(current) !== JSON.stringify(next)
   if (changedBaseline) updateBaseline(join(root, ratchetPath), original, next)
   return { root, point, ok, graceEnds, grace, changedBaseline, expiredExemptions, checks: results }

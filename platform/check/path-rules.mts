@@ -61,7 +61,8 @@ function pythonPaths(path: string, text: string): Finding[] {
     { input: text, encoding: 'utf8', timeout: 4000, maxBuffer: 4 * 1024 * 1024 })
   if (result.error || (result.status !== 0 && result.status !== 1)) throw new Error('无法解析 Python 路径引用：' + path)
   const items = JSON.parse(result.stdout.trim() || '[]') as { ruleId: string; range: { start: { line: number } } }[]
-  return items.map(item => finding(path, item.range.start.line + 1, item.ruleId))
+  return items.sort((a, b) => a.range.start.line - b.range.start.line || a.ruleId.localeCompare(b.ruleId))
+    .map(item => finding(path, item.range.start.line + 1, item.ruleId))
 }
 
 function shellPaths(path: string, text: string): Finding[] {
@@ -74,13 +75,24 @@ function shellPaths(path: string, text: string): Finding[] {
   })
 }
 
-export function pathReferences({ files, read }: Context): Finding[] {
+export function pathReferences({ files, read, point, git }: Context): Finding[] {
+  let stagedPaths: Set<string> | undefined
+  if (point === 'H') {
+    try {
+      stagedPaths = new Set(git(['grep', '--cached', '-Ilz', '-E', '\\.local|homedir|Path\\.home|~/|\\$HOME|\\$\\{HOME\\}',
+        '--', 'platform', 'runtime', 'plugins']).split('\0').filter(Boolean))
+    } catch (error) {
+      if ((error as { status?: number }).status !== 1) throw error
+      return []
+    }
+  }
   return files.flatMap(path => {
-    if (path === 'platform/paths.mts' || !source.test(path) || fixture.test(path)) return []
+    if ((stagedPaths && !stagedPaths.has(path)) || path === 'platform/paths.mts' || !source.test(path) || fixture.test(path)) return []
     const content = read(path)?.toString('utf8')
     if (!content) return []
     if (/(?:\.py|\/dsh-(?:dev|eval))$/.test(path)) return pythonPaths(path, content)
     if (path.endsWith('.sh')) return shellPaths(path, content)
+    if (!content.includes('.local') && !content.includes('homedir') && !content.includes('~/')) return []
     return typescriptPaths(path, content)
   })
 }
