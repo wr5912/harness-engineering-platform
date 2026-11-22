@@ -2,6 +2,9 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFil
 import { join } from 'node:path'
 import { runtimeComposeHealthcheck, runtimeComposeService } from '../../../../runtime/adapters/dsh-container/instance-compose.mts'
 import type { RuntimeBundleOptions } from './index.mts'
+import { DEFAULT_INSTANCE_START } from '../../../env/schema.mts'
+
+const standalonePort = '${AGENT_PORT:-' + DEFAULT_INSTANCE_START + '}'
 
 /** 通用适配器在标准镜像内；归档只带 Harness、入口和现场配置。 */
 export async function writeCompactRuntime(staging: string, options: RuntimeBundleOptions) {
@@ -24,7 +27,7 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
   const common = runtimeComposeService({ image: options.imageId || options.imageTag, working_dir: '/work/harness/workspace', volumes,
     environment: { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', STANDALONE_ROOT: '/opt/standalone',
       STANDALONE_RUNTIME: runtime, STANDALONE_UID: '${AGENT_UID:-1000}', STANDALONE_GID: '${AGENT_GID:-1000}',
-      STANDALONE_HOST: '${AGENT_HOST:-127.0.0.1}', ...(!sdk ? { STANDALONE_PORT: '${AGENT_PORT:-18500}' } : {}),
+      STANDALONE_HOST: '${AGENT_HOST:-127.0.0.1}', ...(!sdk ? { STANDALONE_PORT: standalonePort } : {}),
       DSH_TELEMETRY_DISABLED: '1', HARNESS_DSH_ENTRY: '/opt/dsh/apps/cli/lib/bin.js',
       ...(sdk ? { HARNESS_SDK_OPTIONS: '/var/lib/dsh/standalone/sdk-options.json' } : {}) } })
   const compose = { services: {
@@ -40,14 +43,14 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
       depends_on: { init: { condition: 'service_completed_successfully' } },
       entrypoint: ['node', `${runtime}/standalone-bootstrap.js`],
       command: sdk ? ['sdk-run', '/var/lib/dsh/standalone/input.json'] : ['start'],
-      ...(!sdk ? { restart: 'unless-stopped', ports: ['${AGENT_PORT:-18500}:3080'], healthcheck: runtimeComposeHealthcheck(3080, '/assistant/', { interval: '2s', timeout: '3s', start_period: '180s', retries: 30 }, { host: 'bridge-ipv4' }) } : {}),
+      ...(!sdk ? { restart: 'unless-stopped', ports: [standalonePort + ':3080'], healthcheck: runtimeComposeHealthcheck(3080, '/assistant/', { interval: '2s', timeout: '3s', start_period: '180s', retries: 30 }, { host: 'bridge-ipv4' }) } : {}),
       extra_hosts: ['host.docker.internal:host-gateway'] },
   }, secrets: {
     standalone_seed: { file: './config/seed/standalone.json' },
     standalone_environment: { file: './config/seed/environment.llm-api-key' },
   } }
   writeFileSync(join(staging, 'config/compose.yaml'), JSON.stringify(compose, null, 2) + '\n')
-  writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./standalone_agent_launcher restart；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint}\n# AGENT_PORT=18500\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
+  writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./standalone_agent_launcher restart；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint}\n# AGENT_PORT=${DEFAULT_INSTANCE_START}\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
   const environmentTemplate = join(options.harnessRoot ?? join(staging, 'harness'), 'dsh/workspace/deployment.env.example')
   if (existsSync(environmentTemplate)) appendFileSync(join(staging, 'config/deployment.env'), '\n# 业务 Harness 公开环境配置\n' + readFileSync(environmentTemplate, 'utf8').trimEnd() + '\n')
   if (Object.keys(options.runtimeEnvironment ?? {}).length) {

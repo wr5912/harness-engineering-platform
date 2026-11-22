@@ -1221,7 +1221,7 @@ def main():
     preparation.add_argument("--build-only", action="store_true", help="仅构建平台及已声明扩展的制品，不修改 Profile 或运行配置")
     preparation.add_argument("--use-prebuilt", action="store_true", help="使用已有编译产物，只准备运行依赖、Profile 与链接")
     start_parser = commands.add_parser("start", help="使用全局 DSH 前台启动平台")
-    start_parser.add_argument("--port", type=port_value, default=18120, help="监听端口，默认 18120")
+    start_parser.add_argument("--port", type=port_value, help="监听端口，默认读取平台安装配置")
     start_parser.add_argument("--host", type=host_value, help="监听 IPv4，默认选择本机局域网地址")
     start_parser.add_argument("--public-url", help="公开访问入口，与本机监听地址分开")
     start_parser.add_argument("--applied", action="store_true", help=argparse.SUPPRESS)
@@ -1232,7 +1232,14 @@ def main():
         if args.command == "prepare":
             prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only)
         else:
-            start(home, args.host, args.port, args.dry_run, args.public_url, args.applied)
+            port = args.port
+            if port is None:
+                result = subprocess.run([node_executable(), str(REPO / "platform/env/cli.mts"),
+                                         "defaults", "--program-root", str(REPO), "--json"], capture_output=True, text=True, timeout=10)
+                if result.returncode != 0:
+                    raise PlatformError("无法读取平台默认监听端口，请运行 hep config lint 校验。")
+                port = json.loads(result.stdout)["platformPort"]
+            start(home, args.host, port, args.dry_run, args.public_url, args.applied)
     except (PlatformError, OSError, ValueError) as exc:
         print(f"dsh-platform: {exc}", file=sys.stderr)
         return 78

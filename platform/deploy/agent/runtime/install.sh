@@ -54,7 +54,7 @@ if [ -n "$running_containers" ]; then
   done <<< "$docker_mappings"
 fi
 if [ -z "$port" ]; then
-  for ((candidate=18500; candidate<=28999; candidate++)); do
+  for ((candidate=AGENT_PORT_START; candidate<=AGENT_PORT_END; candidate++)); do
     if [ -z "${occupied_ports[$candidate]:-}" ]; then port=$candidate; break; fi
   done
 fi

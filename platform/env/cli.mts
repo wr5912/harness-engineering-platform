@@ -37,7 +37,8 @@ try {
       output(managed ? { default: managed.default, revision: managed.revision, migration_required: false } : {})
     } else if (command === 'defaults') {
       if (entries.length) throw Error('defaults 不接受额外参数')
-      output({ platformPort: DEFAULT_PLATFORM_PORT, instancePortRange: instancePortRange(input.root) })
+      const port = loadEnvironment(input).HEP_PLATFORM_PORT?.value ?? DEFAULT_PLATFORM_PORT
+      output({ platformPort: port, instancePortRange: instancePortRange(input.root) })
     } else if (command === 'set') {
       if (options.file || options.layer || options.set || options.save) throw Error('set 直接接受要保存的 KEY=value')
       const result = setEnvironment({ ...input, entries })

@@ -1,3 +1,4 @@
+import { DEFAULT_INSTANCE_START } from '../../../env/schema.mts'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -271,7 +272,7 @@ export async function startStandalone({ root = runtimeRoot(), home = process.env
   const environment = readEnvironment(join(home, 'standalone/environment.llm-api-key'))
   const host = Object.values(networkInterfaces()).flat().find(address => address && address.family === 'IPv4' && !address.internal)?.address
   if (!host) throw new Error('容器未取得可用于原生 DSH 的 IPv4 地址')
-  const port = process.env.STANDALONE_PORT || '18500'
+  const port = process.env.STANDALONE_PORT || String(DEFAULT_INSTANCE_START)
   const publicHost = process.env.STANDALONE_HOST || '127.0.0.1'
   const publicUrl = `http://${publicHost}:${port}/assistant/`
   const child = spawn(process.execPath, ['--expose-internals', '/opt/dsh/apps/cli/lib/bin.js', '--profile', 'standalone', '--patch', join(home, 'standalone/runtime.patch.yml'), '--host', host, '--port', '3080', '--public-url', publicUrl, '--trusted-host', `${publicHost}:${port}`, `127.0.0.1:${port}`, `localhost:${port}`, '--no-open'], { cwd: '/work/harness/workspace', env: { ...process.env, ...environment, HOME: home, DSH_HOME: home, ...(config.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) }, stdio: 'inherit' })

@@ -1150,7 +1150,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           {models && <ModelChoice catalog={models.catalog} allowed={createAllowed} value={createModel || null} label="新实例默认模型" onChange={selection => { setCreateModelDraft(selection); setPreviews([]); setPending(null) }} />}
           {modelLoading ? <LoadingIndicator label="读取业务模型目录" block={!models} /> : createModelIssue && !modelError && <p role="status" className="instance-model-warning">{createModelIssue}</p>}
         </div>
-        <details className="instance-create-advanced"><summary>高级设置 · 端口</summary><div className="instance-create-advanced-body"><label className="instance-field">内部 Runtime 端口（可选）<input aria-label="端口" placeholder="留空从 18500–28999 自动分配" value={form.port}
+        <details className="instance-create-advanced"><summary>高级设置 · 端口</summary><div className="instance-create-advanced-body"><label className="instance-field">内部 Runtime 端口（可选）<input aria-label="端口" placeholder="留空从实例端口范围自动分配" value={form.port}
           onChange={event => updateForm({ ...form, port: event.target.value })} className="instance-field-input" /></label></div></details>
         </>}
         <p className="instance-create-impact">将创建独立实例；现有业务实例不会因创建操作而停止或切换版本。</p>

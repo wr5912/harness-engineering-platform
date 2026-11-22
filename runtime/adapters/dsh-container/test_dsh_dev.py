@@ -2363,7 +2363,7 @@ class TestUpPortOwnership:
             assert (dev.first_available_port("new-probe")) == (18502)
 
     def test_auto_port_stays_within_business_instance_range(self):
-        with mock.patch.object(dev, "AUTO_PORT_START", 28998), mock.patch.object(dev, "AUTO_PORT_END", 28999), \
+        with mock.patch.object(dev, "instance_port_range", return_value=(28998, 28999)), \
              mock.patch.object(dev, "reserved_instance_ports", return_value={28998}), \
              mock.patch.object(dev, "port_in_use", return_value=True):
             with pytest.raises(SystemExit):
@@ -2833,8 +2833,7 @@ class TestPortProbe:
             port = listener.getsockname()[1]
             assert (dev.port_in_use(port))
             with mock.patch.object(dev, "reserved_instance_ports", return_value=set()), \
-                    mock.patch.object(dev, "AUTO_PORT_START", port), \
-                    mock.patch.object(dev, "AUTO_PORT_END", 65535):
+                    mock.patch.object(dev, "instance_port_range", return_value=(port, 65535)):
                 assert (dev.first_available_port("lan-probe")) > (port)
 
     def test_bind_errors_are_not_reported_as_an_available_port(self):
@@ -2858,7 +2857,7 @@ base = Path(directory); dev.REPO = base / name; dev.REPO.mkdir()
 dev.STATE_ROOT = dev.REPO / 'instances'
 (dev.REPO / 'config').mkdir()
 (dev.REPO / 'config/sites.json').write_text(json.dumps({'assistant':'/assistant/'}))
-dev.STARTUP_LOCK = base / 'startup.lock'; dev.AUTO_PORT_START = int(port); dev.AUTO_PORT_END = int(port) + 1
+dev.STARTUP_LOCK = base / 'startup.lock'; dev.instance_port_range = lambda: (int(port), int(port) + 1)
 contract = {'source_id':'business:fixture','source_kind':'business','agent_id':'fixture',
  'preset_id':'fixture','workspace':'/tmp/ws','presets':'/tmp/presets','managed':'/tmp/managed',
  'patch':'/opt/managed/fixture.patch.yml','required_env_names':[], 'image':{'local_image_tag':'fixture'}}
