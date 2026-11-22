@@ -6,6 +6,7 @@ import test from 'node:test'
 import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 
 const manager = 'mcp/manager.json'
+const legacyManager = 'config/mcp-manager.json'
 const current = 'mcp/.local/credentials/credentials.json'
 const old = '.local/credentials/mcp-manager/credentials.json'
 const alias = '.local/credentials/mcp-manager.json'
@@ -66,4 +67,21 @@ test('只保存了公开配置时可升级空授权，由管理员按需补齐',
   applyMcpSchemaMigration(planMcpSchemaMigration(root))
   assert.equal(JSON.parse(readFileSync(join(root, manager))).publicationAuth.bearerToken, '')
   assert.equal(existsSync(join(root, current)), false)
+})
+
+test('旧路径已经使用 v2 时原字节迁入正式路径，重复准备不再查旧位置', t => {
+  const { root, write } = fixture(t)
+  rmSync(join(root, manager))
+  write(legacyManager, { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'legacy-v2-fixture-token' } })
+  const original = readFileSync(join(root, legacyManager))
+  const plan = planMcpSchemaMigration(root)
+  assert.deepEqual(mcpSchemaMigrationPaths(plan), [manager, legacyManager, current, old, alias])
+  assert.equal(existsSync(join(root, manager)), false)
+  const recovery = applyMcpSchemaMigration(plan)
+  assert.deepEqual(readFileSync(join(root, manager)), original)
+  assert.deepEqual(readFileSync(join(recovery, legacyManager)), original)
+  assert.equal(existsSync(join(root, legacyManager)), false)
+  assert.equal(existsSync(join(root, `${legacyManager}.lock`)), false)
+  assert.equal(JSON.parse(readFileSync(join(root, 'mcp/.local/runtime/manager.json'))).publicationAuth.bearerToken, 'legacy-v2-fixture-token')
+  assert.equal(applyMcpSchemaMigration(planMcpSchemaMigration(root)), undefined)
 })

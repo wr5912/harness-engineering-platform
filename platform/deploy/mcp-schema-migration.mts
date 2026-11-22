@@ -1,10 +1,11 @@
 import { workspaceLocalPath } from '../paths.mts'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { convertLegacyMcpDocument, McpConfigStore, mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
 
 const configPath = 'mcp/manager.json'
+const legacyConfigPath = 'config/mcp-manager.json'
 const activeSecret = 'mcp/.local/credentials/credentials.json'
 const oldSecret = '.local/credentials/mcp-manager/credentials.json'
 const alias = '.local/credentials/mcp-manager.json'
@@ -15,7 +16,7 @@ const locks = [
   '.local/credentials/mcp-manager/credentials.lock', 'config/mcp-manager.json.lock',
 ]
 type Artifact = { path: string; bytes: Buffer } | { path: string; target: string }
-type Plan = { root: string; original: Buffer; canonical: unknown; retired: Artifact[]; rewrite: boolean }
+type Plan = { root: string; source: string; original: Buffer; canonical: unknown; retired: Artifact[]; rewrite: boolean }
 
 function lstat(path: string) {
   try { return lstatSync(path) } catch (error) {
@@ -54,21 +55,26 @@ function json(artifact: Artifact | undefined, label: string): any {
 export function planMcpSchemaMigration(dataRoot: string): Plan {
   const root = resolve(dataRoot)
   const manager = entry(root, configPath)
-  const document = json(manager, '配置')
+  const legacy = manager ? undefined : entry(root, legacyConfigPath)
+  const source = manager ?? legacy
+  if (!source || !('bytes' in source)) throw new Error('MCP 配置缺失或 JSON 无效')
+  const document = json(source, '配置')
   const retired = paths.flatMap(path => entry(root, path) ?? [])
   if (retired.some(item => item.path === oldLockAlias && 'bytes' in item) || locks.some(path => lstat(join(root, path)))) {
     throw new Error('MCP 数据正在保存，未迁移')
   }
   if (document?.schemaVersion === 2) {
     new McpConfigStore(root, () => {}).view()
-    return { root, original: (manager as { bytes: Buffer }).bytes, canonical: document, retired, rewrite: false }
+    if (legacy) retired.unshift(legacy)
+    return { root, source: source.path, original: source.bytes, canonical: document, retired, rewrite: Boolean(legacy) }
   }
+  if (legacy) throw new Error('旧路径的 MCP 配置须先通过平台准备迁移到 v2')
   if (document?.schemaVersion !== 1) throw new Error('MCP 配置版本不受迁移命令支持')
   const sidecar = retired.find(item => item.path === activeSecret)
   const credentials = !sidecar && !retired.length
     ? { schemaVersion: 1, sharedToken: '', servers: {} }
     : json(sidecar, '当前布局凭据')
-  return { root, original: (manager as { bytes: Buffer }).bytes, retired, rewrite: true,
+  return { root, source: configPath, original: source.bytes, retired, rewrite: true,
     canonical: convertLegacyMcpDocument(document, credentials) }
 }
 
@@ -78,13 +84,102 @@ function same(left: Artifact | undefined, right: Artifact) {
     : 'target' in left && 'target' in right && left.target === right.target
 }
 
-function replace(path: string, payload: string | Buffer, mode = 0o600) {
+function replace(path: string, payload: string | Buffer, mode = 0o600, create = false) {
   const temporary = path + '.' + randomUUID() + '.tmp'
   const fd = openSync(temporary, 'wx', mode)
   try {
     try { writeFileSync(fd, payload); fsyncSync(fd) } finally { closeSync(fd) }
-    renameSync(temporary, path)
+    if (create) linkSync(temporary, path)
+    else renameSync(temporary, path)
   } finally { rmSync(temporary, { force: true }) }
+}
+
+function publishManager(plan: Plan, manager: string, recovery: string) {
+  if (plan.source === configPath) {
+    const backup = join(recovery, configPath)
+    mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
+    writeFileSync(backup, plan.original, { flag: 'wx', mode: 0o600 })
+    replace(manager, JSON.stringify(plan.canonical, null, 2) + '\n')
+  } else {
+    mkdirSync(dirname(manager), { recursive: true, mode: 0o700 })
+    replace(manager, plan.original, 0o600, true)
+  }
+}
+
+function lockLegacyManager(plan: Plan) {
+  if (plan.source !== legacyConfigPath) return
+  const path = join(plan.root, legacyConfigPath + '.lock')
+  const fd = openSync(path, 'wx', 0o600)
+  const release = () => { closeSync(fd); rmSync(path) }
+  try {
+    if (!readFileSync(join(plan.root, plan.source)).equals(plan.original)) throw new Error('MCP 迁移来源已变化，未覆盖并行修改')
+    return release
+  } catch (error) { release(); throw error }
+}
+
+function restoreManager(plan: Plan, manager: string, managerMode: number) {
+  if (plan.source === configPath) replace(manager, plan.original, managerMode)
+  else {
+    if (!readFileSync(manager).equals(plan.original)) throw new Error('新配置已被并行更新，未覆盖')
+    rmSync(manager)
+  }
+}
+
+function archiveRetired(plan: Plan, recovery: string, moved: string[]) {
+  for (const { path } of plan.retired) {
+    const target = join(recovery, path)
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
+    renameSync(join(plan.root, path), target)
+    moved.push(path)
+    if (lstatSync(target).isFile()) chmodSync(target, 0o600)
+  }
+}
+
+function restoreArchived(root: string, recovery: string, moved: string[], restoreConfig?: () => void, restoreCatalog?: () => void) {
+  const failures: unknown[] = []
+  const restore = (run: () => void) => { try { run() } catch (failure) { failures.push(failure) } }
+  if (restoreConfig) restore(restoreConfig)
+  const retainCanonical = failures.length > 0
+  for (const path of moved.reverse()) {
+    if (path === legacyConfigPath && retainCanonical) continue
+    restore(() => renameSync(join(recovery, path), join(root, path)))
+  }
+  if (restoreCatalog) restore(restoreCatalog)
+  return failures
+}
+
+function archivePlan(plan: Plan) {
+  const recovery = workspaceLocalPath(plan.root, 'mcp-migrations', randomUUID())
+  mkdirSync(recovery, { recursive: true, mode: 0o700 })
+  const manager = join(plan.root, configPath)
+  const managerMode = lstatSync(join(plan.root, plan.source)).mode & 0o777
+  const runtime = mcpRuntimeCatalogPath(plan.root)
+  const runtimeState = entry(plan.root, relative(plan.root, runtime))
+  const runtimeBytes = runtimeState && 'bytes' in runtimeState ? runtimeState.bytes : undefined
+  const moved: string[] = []
+  let published = false
+  let runtimeWritten = false
+  try {
+    if (plan.rewrite) {
+      publishManager(plan, manager, recovery)
+      published = true
+    }
+    archiveRetired(plan, recovery, moved)
+    new McpConfigStore(plan.root, () => {}).prepareRuntimeCatalog()
+    runtimeWritten = true
+    writeFileSync(join(recovery, 'receipt.json'), JSON.stringify({ status: 'applied',
+      paths: [...(published ? [configPath] : []), ...moved] }, null, 2) + '\n', { mode: 0o600 })
+    return recovery
+  } catch (error) {
+    const config = published ? () => restoreManager(plan, manager, managerMode) : undefined
+    const catalog = runtimeWritten ? () => {
+      if (runtimeBytes) replace(runtime, runtimeBytes)
+      else rmSync(runtime, { force: true })
+    } : undefined
+    const failures = restoreArchived(plan.root, recovery, moved, config, catalog)
+    if (failures.length) throw new AggregateError(failures, `MCP 迁移回滚未完成，请核对恢复目录：${recovery}`, { cause: error })
+    throw error
+  }
 }
 
 export function applyMcpSchemaMigration(plan: Plan) {
@@ -92,55 +187,18 @@ export function applyMcpSchemaMigration(plan: Plan) {
   const lock = workspaceLocalPath(plan.root, 'mcp-migration.lock')
   mkdirSync(dirname(lock), { recursive: true, mode: 0o700 })
   mkdirSync(lock, { mode: 0o700 })
+  let releaseLegacy: (() => void) | undefined
   try {
     const current = planMcpSchemaMigration(plan.root)
-    if (!current.original.equals(plan.original) || current.retired.length !== plan.retired.length
+    if (current.source !== plan.source || !current.original.equals(plan.original) || current.retired.length !== plan.retired.length
         || plan.retired.some(item => !same(current.retired.find(candidate => candidate.path === item.path), item))) {
       throw new Error('MCP 迁移来源已变化，未覆盖并行修改')
     }
-    const recovery = workspaceLocalPath(plan.root, 'mcp-migrations', randomUUID())
-    mkdirSync(recovery, { recursive: true, mode: 0o700 })
-    const manager = join(plan.root, configPath)
-    const backup = join(recovery, configPath)
-    const managerMode = lstatSync(manager).mode & 0o777
-    const runtime = mcpRuntimeCatalogPath(plan.root)
-    const runtimeState = entry(plan.root, relative(plan.root, runtime))
-    const runtimeBytes = runtimeState && 'bytes' in runtimeState ? runtimeState.bytes : undefined
-    const moved: string[] = []
-    let published = false
-    let runtimeWritten = false
-    try {
-      if (plan.rewrite) {
-        mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
-        writeFileSync(backup, plan.original, { flag: 'wx', mode: 0o600 })
-        replace(manager, JSON.stringify(plan.canonical, null, 2) + '\n')
-        published = true
-      }
-      for (const { path } of plan.retired) {
-        const target = join(recovery, path)
-        mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-        renameSync(join(plan.root, path), target)
-        moved.push(path)
-        if (lstatSync(target).isFile()) chmodSync(target, 0o600)
-      }
-      new McpConfigStore(plan.root, () => {}).prepareRuntimeCatalog()
-      runtimeWritten = true
-      writeFileSync(join(recovery, 'receipt.json'), JSON.stringify({ status: 'applied',
-        paths: [...(published ? [configPath] : []), ...moved] }, null, 2) + '\n', { mode: 0o600 })
-      return recovery
-    } catch (error) {
-      const failures: unknown[] = []
-      const restore = (run: () => void) => { try { run() } catch (failure) { failures.push(failure) } }
-      if (published) restore(() => replace(manager, plan.original, managerMode))
-      for (const path of moved.reverse()) restore(() => renameSync(join(recovery, path), join(plan.root, path)))
-      if (runtimeWritten) restore(() => {
-        if (runtimeBytes) replace(runtime, runtimeBytes)
-        else rmSync(runtime, { force: true })
-      })
-      if (failures.length) throw new AggregateError(failures, `MCP 迁移回滚未完成，请核对恢复目录：${recovery}`, { cause: error })
-      throw error
-    }
-  } finally { rmSync(lock, { recursive: true, force: true }) }
+    releaseLegacy = lockLegacyManager(plan)
+    return archivePlan(plan)
+  } finally {
+    try { releaseLegacy?.() } finally { rmSync(lock, { recursive: true, force: true }) }
+  }
 }
 
 export function mcpSchemaMigrationPaths(plan: Plan) {
