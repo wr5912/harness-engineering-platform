@@ -2,6 +2,7 @@
   "checks": [
     "C-DATA-01",
     "C-SSOT-01",
+    "C-SSOT-05",
     "C-SSOT-06",
     "C-COMMIT-01",
     "C-SEC-01",

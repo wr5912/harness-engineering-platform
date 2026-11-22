@@ -9,6 +9,7 @@ import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
 import { externalChecks } from './external-checks.mts'
 import { configRules, managedEnvName } from './config-rules.mts'
+import { legacyMechanismsCheck } from './legacy-mechanisms.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
@@ -182,6 +183,7 @@ export const rules: Check[] = [
     .map(path => ({ path, message: '将超过 1 MB 的文件移入制品或证据存储，保留必要引用' })) },
   { id: 'C-SSOT-06', scope: 'files', points: ['H'], mode: 'block', run: outputs },
   { id: 'C-SSOT-01', scope: 'files', points: ['L'], mode: 'block', run: duplicatedRepositoryPins },
+  legacyMechanismsCheck,
   { id: 'C-COMMIT-01', scope: 'commit', points: ['H'], mode: 'block', run: commitMessage },
   { id: 'C-SEC-01', scope: 'files', points: ['H', 'L'], mode: 'block', run: scanRecords },
   { id: 'C-TS-01', scope: 'files', points: ['H'], mode: 'block', run: ({ files, added }) => files
