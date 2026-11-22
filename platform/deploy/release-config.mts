@@ -5,6 +5,7 @@ import { join, relative, resolve } from 'node:path'
 import { expectedImage, findAvailableImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File } from './manifest.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
+import { readRuntimeRole, runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
 export function releasePlan(programRoot: string, dataRoot: string, environment: string) {
@@ -29,18 +30,22 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive), ...(selected.platform.python ? { python: selected.platform.python as string } : {}) }
   const agent = { resourcesDir: locate(selected.agent.resourcesDir), mode: selected.agent.mode ?? 'online' }
   if (!['online', 'offline'].includes(agent.mode)) throw Error('独立包模式须为 online 或 offline')
+  const configured = selectedRuntimeImage(dataRoot, environment)
+  const configuredRole = configured?.arch === selected.arch ? configured.role : undefined
   let expected: { tag?: string; fingerprint?: string } = {}
-  try { expected = expectedImage(programRoot, selected.arch) }
+  try { expected = expectedImage(programRoot, selected.arch, process.env, readRuntimeRole(configuredRole)) }
   catch (error) { warnings.push(`镜像来源信息无法读取：${error instanceof Error ? error.message : error}`) }
   let image: ImageInfo | undefined
   if (existsSync(platform.imageArchive)) {
     try {
-      image = inspectImageArchive(platform.imageArchive, expected.tag)
+      image = inspectImageArchive(platform.imageArchive, expected.tag, selected.arch)
     } catch (error) { warnings.push(`镜像归档信息无法读取：${error instanceof Error ? error.message : error}`) }
   }
-  if (!image) {
-    const configured = selectedRuntimeImage(dataRoot, environment)
-    image = configured ? findAvailableImage({ ...configured, arch: selected.arch }) : undefined
+  if (!image && configured) image = findAvailableImage({ ...configured, arch: selected.arch })
+  const observedRole = image ? image.labels?.[runtimeRoleLabel] : configuredRole
+  if (observedRole !== configuredRole) {
+    try { expected = expectedImage(programRoot, selected.arch, process.env, readRuntimeRole(observedRole)) }
+    catch (error) { warnings.push(`归档镜像来源信息无法读取：${error instanceof Error ? error.message : error}`) }
   }
   if (image) warnings.push(...verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }))
   let runtimeSha256: string | undefined
@@ -48,7 +53,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }
   return {
     environment, arch: selected.arch, platform, agent, warnings,
-    image: image ? { id: image.id, tag: image.repoTags?.find(tag => !tag.startsWith('hep-runtime-')), fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: image.arch ?? selected.arch }
+    image: image ? { id: image.id, tag: image.repoTags?.find(tag => !tag.startsWith('hep-runtime-')), fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: image.arch ?? selected.arch, ...(observedRole ? { role: observedRole } : {}) }
       : { ...expected, arch: selected.arch },
     runtime: { ref: 'program:runtime/adapters/dsh-container/source.lock.json', sha256: runtimeSha256 },
     config: { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references },

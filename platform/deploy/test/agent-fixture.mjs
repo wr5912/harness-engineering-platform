@@ -17,7 +17,7 @@ export function writeRuntimeProjection(program, artifacts = { 'mcp-manager.js': 
 }
 export function command(name, args, cwd) { const result = spawnSync(name, args, { cwd, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
-export function fixture(t, arch = 'amd64', id = 'business:alpha') {
+export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
   t.after(() => {
     rmSync(root, { recursive: true, force: true })
@@ -47,7 +47,8 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(program, 'platform/deploy/bootstrap-docker.sh'))
   mkdirSync(join(program, 'platform/deploy/agent/runtime'), { recursive: true })
   for (const name of ['standalone_agent_launcher', 'install.sh', 'README.md', 'config.README.md']) copyFileSync(new URL(`../agent/runtime/${name}`, import.meta.url), join(program, 'platform/deploy/agent/runtime', name))
-  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
+  const labels = { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint, ...(role ? { 'io.hep.runtime-role': role } : {}) }
+  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: labels } })
   const imageId = hash(config)
   write(join(image, imageId + '.json'), config)
   write(join(image, 'manifest.json'), JSON.stringify([{ Config: imageId + '.json', RepoTags: [tag], Layers: [] }]))
@@ -77,7 +78,7 @@ const args = process.argv.slice(2)
 fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n')
 if (args[0] === 'image' && args[1] === 'inspect') {
   console.log(JSON.stringify([{ Id: ${JSON.stringify('sha256:' + imageId)}, Architecture: ${JSON.stringify(arch)},
-    Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': ${JSON.stringify(fingerprint)} } },
+    Os: 'linux', Config: { Labels: ${JSON.stringify(labels)} },
     RepoTags: [${JSON.stringify(tag)}] }]))
 } else if (args[0] === 'run') {
   const mount = args[args.indexOf('--mount') + 1]

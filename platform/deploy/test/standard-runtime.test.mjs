@@ -6,6 +6,7 @@ import test from 'node:test'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
+import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../check/dependency-rules.mts'
 import { assertStandaloneRuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
@@ -167,13 +168,25 @@ test('直接构建入口使用不可变镜像 ID，收紧 umask 后非 root 仍�
 })
 
 test('按实际镜像用途运行离线审计，独立包拒绝托管镜像', t => {
-  const f = fixture(t), docker = join(f.root, 'audit-bin/docker')
+  const f = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
   catalog(f, { '@modelcontextprotocol/server': '2.0.0' })
-  write(docker, readFileSync(docker, 'utf8').replace('Labels: {', "Labels: { 'io.hep.runtime-role': 'managed',"), 0o755)
   const tag = 'dsh:fixture-amd64'
   assert.equal(assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag }).role, 'managed')
   assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag, role: 'standalone' }), /实际为 managed/)
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).filter(args => args[0] === 'run')
   assert.equal(calls.length, 1)
   assert.ok(calls[0].includes('--read-only'))
+})
+
+test('离线平台准备和计划识别托管归档，独立业务准备保留 standalone 合同', async t => {
+  const f = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
+  const archive = join(f.resources, 'images/dsh-runtime.tar')
+  write(join(f.data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'amd64',
+    platform: { assetsDir: 'program:.local/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
+    agent: { resourcesDir: 'program:.local/agent', mode: 'offline' },
+  } } }))
+  const prepared = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
+  assert.equal(prepared.labels['io.hep.runtime-role'], 'managed')
+  assert.equal(releasePlan(f.program, f.data, 'lab').image.role, 'managed')
+  await assert.rejects(prepareRuntimeImage(f.program, 'amd64', archive, 'business:alpha', {}, f.data), /需要|要求包含浏览器/)
 })
