@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { defaultAssetRoot } from '../paths.mts'
+import { DEFAULT_PLATFORM_PORT } from '../env/schema.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 
@@ -213,7 +214,7 @@ function usage(): string {
     --data-root <目录>           数据根，默认程序同级 manager-workspace/harness-engineering-platform-data
     --host <IPv4>                平台与业务网关监听地址；跨主机恢复数据根时指定
     --public-url <URL>           NAT 或反代后的平台公开入口；默认与监听地址相同
-    --port <端口>                平台端口，默认 18120
+    --port <端口>                平台端口，默认 ${DEFAULT_PLATFORM_PORT}
     --gateway-port <端口>        业务网关端口；并行部署时指定空闲端口
     --dry-run                    只校验和展示计划，不写入
     --skip-image                 不导入镜像
@@ -529,7 +530,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         prefix,
         dataRoot: resolve(text(options, 'data-root', join(dirname(prefix), bundlePaths.data))!),
         host,
-        port: installPort(text(options, 'port'), 'port', 18120),
+        port: installPort(text(options, 'port'), 'port', DEFAULT_PLATFORM_PORT),
         gatewayPort: text(options, 'gateway-port') ? installPort(text(options, 'gateway-port'), 'gateway-port', 0) : undefined,
         publicUrl: text(options, 'public-url'),
         skipImage: flag(options, 'skip-image'),

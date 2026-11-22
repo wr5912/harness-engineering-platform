@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -59,6 +59,7 @@ test('自启动单元固定程序根、数据根和用户服务入口', () => {
   const unit = renderAutostartUnit('/opt/hep root', '/srv/hep data', '/opt/node/bin:/usr/bin')
   assert.match(unit, /WorkingDirectory=\/opt\/hep\\x20root/)
   assert.match(unit, /HARNESS_ASSET_ROOT=\/srv\/hep data/)
+  assert.match(unit, /EnvironmentFile=-\/opt\/hep\\x20root\/config\/hep-platform\.env/)
   assert.match(unit, /ExecStart="\/opt\/hep root\/platform\/dsh-platform" start --foreground/)
   assert.match(unit, /WantedBy=default\.target/)
   assert.match(unit, /TimeoutStartSec=10min/)
@@ -82,7 +83,7 @@ test('自启动先启用用户驻留，再从无会话环境连接用户总线',
     writeFileSync(join(dataRoot, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-test-autostart"}')
     writeFileSync(join(bin, 'loginctl'), `#!/bin/sh\nif [ "$1" = show-user ]; then test -f '${state}' && echo Linger=yes; else touch '${state}'; fi\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'systemctl'), `#!/bin/sh\ntest -f '${state}' || exit 8\ntest "$XDG_RUNTIME_DIR" = /run/user/$(id -u) || exit 9\ntest "$DBUS_SESSION_BUS_ADDRESS" = unix:path=$XDG_RUNTIME_DIR/bus || exit 10\necho "$*" >> '${calls}'\n`, { mode: 0o755 })
-    const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, HARNESS_ASSET_ROOT: dataRoot }
+    const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, HEP_ROOT: join(root, 'program'), HEP_DATA_ROOT: dataRoot, HARNESS_ASSET_ROOT: dataRoot }
     delete env.XDG_RUNTIME_DIR; delete env.DBUS_SESSION_BUS_ADDRESS
     const result = spawnSync(process.execPath, [join(import.meta.dirname, 'lifecycle.mts'), 'autostart', 'enable'], { env, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
@@ -177,11 +178,13 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
 test('统一入口后台启停、重复启动、重启、只读预检与端口冲突', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
+  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
     const target = join(repo, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL('../' + file, import.meta.url), target)
   }
+  mkdirSync(join(repo, 'platform/plugin/node_modules'), { recursive: true })
+  symlinkSync(join(import.meta.dirname, 'plugin/node_modules/zod'), join(repo, 'platform/plugin/node_modules/zod'), 'dir')
   mkdirSync(join(data, 'config'), { recursive: true })
   writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-lifecycle-probe"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
@@ -216,7 +219,7 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: { managementUrl: `http://127.0.0.1:${port}/hep/` } }))
   const manager = join(root, 'manager-home'), toolHome = join(root, 'tool-home')
   mkdirSync(manager); mkdirSync(toolHome)
-  const env = { ...process.env, HOME: toolHome, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
+  const env = { ...process.env, HOME: toolHome, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
   env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.local/instances')
   const cli = (...args) => spawnSync(join(repo, 'platform/dsh-platform'), args, { env, encoding: 'utf8', timeout: 15_000 })
   const cliWithEnv = (overrides, ...args) => spawnSync(join(repo, 'platform/dsh-platform'), args, { env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15_000 })
@@ -395,5 +398,25 @@ if (process.argv[3] === 'start') {
       assert.equal(readFileSync(file, 'utf8'), before)
       assert.ok(processBirth(occupied.pid))
     } finally { occupied.kill(); await new Promise(resolve => occupied.once('exit', resolve)) }
+    assert.equal(cli('start').status, 0)
+    const priorPid = state().pid
+    const nextSocket = createServer()
+    await new Promise(resolve => nextSocket.listen(0, '127.0.0.1', resolve))
+    const configuredPort = nextSocket.address().port
+    await new Promise(resolve => nextSocket.close(resolve))
+    const platformEnv = join(repo, 'config/hep-platform.env')
+    mkdirSync(dirname(platformEnv), { recursive: true })
+    writeFileSync(platformEnv, `HEP_PLATFORM_PORT=${configuredPort}\n`)
+    const restarted = cli('restart')
+    assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout)
+    assert.notEqual(state().pid, priorPid)
+    assert.equal(state().port, configuredPort)
+    assert.ok(ownsPort(state().pid, '127.0.0.1', configuredPort))
+    assert.equal(cli('restart', '--set', `HEP_PLATFORM_PORT=${port}`).status, 0)
+    assert.equal(state().port, port)
+    assert.equal(readFileSync(platformEnv, 'utf8'), `HEP_PLATFORM_PORT=${configuredPort}\n`)
+    assert.equal(cli('restart').status, 0)
+    assert.equal(state().port, configuredPort)
+    assert.ok(ownsPort(state().pid, '127.0.0.1', configuredPort))
   } finally { cli('stop'); rmSync(root, { recursive: true, force: true }) }
 })

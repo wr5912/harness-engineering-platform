@@ -12,11 +12,14 @@ import { addressRequiresMigration, automaticAddress, platformAddressArgs, proces
 import { prepareBusinessRuntimeFile } from './plugin/src/business-control/secret-file.ts'
 import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business-readiness.mts'
 import { managerHome } from './manager-home.mts'
+import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
+import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
+import { defaultProgramRoot } from './paths.mts'
 
-const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const programRoot = defaultProgramRoot()
 const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
-type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
+type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 function rewritePlatformOwnedUrls(path: string, previousEntry: string | undefined, currentEntry: string) {
   if (!existsSync(path) || !previousEntry) return
@@ -26,7 +29,7 @@ function rewritePlatformOwnedUrls(path: string, previousEntry: string | undefine
     if (typeof item === 'string') {
       try {
         const url = new URL(item)
-        if (url.hostname === oldUrl.hostname && (url.port === oldUrl.port || ['18120', '18121'].includes(url.port)) && url.pathname.startsWith('/hep')) {
+        if (url.hostname === oldUrl.hostname && (url.port === oldUrl.port || [String(DEFAULT_PLATFORM_PORT), '18121'].includes(url.port)) && url.pathname.startsWith('/hep')) {
           url.protocol = nextUrl.protocol; url.hostname = nextUrl.hostname; url.port = nextUrl.port
           return url.href
         }
@@ -40,7 +43,7 @@ function rewritePlatformOwnedUrls(path: string, previousEntry: string | undefine
   const saved = `${JSON.stringify(visit(value), null, 2)}\n`, before = readFileSync(path, 'utf8')
   if (saved !== before) writeFileSync(path, saved, { mode: 0o600 })
 }
-export function platformNodeOptions(options = '', heapMb = 8192): string {
+export function platformNodeOptions(options = '', heapMb = DEFAULT_HEAP_MB): string {
   const heap = `--max-old-space-size=${heapMb}`
   return options.trimEnd().endsWith(heap) ? options : `${options} ${heap}`.trim()
 }
@@ -133,8 +136,8 @@ export function launchAddress(dataRoot: string, host?: string, port?: string, pu
   host ??= configured!.hostname
   if (isIP(host) !== 4 || host === '255.255.255.255' || Number(host.split('.')[0]) >= 224) throw new Error('--host 必须是 IPv4 地址')
   if (host !== '0.0.0.0' && !local(host)) throw new Error(`监听地址 ${host} 不属于本机；请用 --host 指定本机地址`)
-  const configuredPort = configured?.port || (configured ? 80 : 18120)
-  const number = port === undefined ? Number(separate ? previous?.port ?? (autoConfigured ? configuredPort : 18120) : configuredPort) : Number(port)
+  const configuredPort = configured?.port || (configured ? 80 : DEFAULT_PLATFORM_PORT)
+  const number = port === undefined ? Number(separate ? previous?.port ?? (autoConfigured ? configuredPort : DEFAULT_PLATFORM_PORT) : configuredPort) : Number(port)
   if (!Number.isInteger(number) || number < 1 || number > 65535) throw new Error('--port 必须是 1 至 65535 的整数')
   const sites = join(dataRoot, 'config/sites.json')
   const base = existsSync(sites) ? json(sites).platform : '/hep/'
@@ -164,6 +167,7 @@ export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetR
     `WorkingDirectory=${systemdPath(root)}`, `Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`,
     `Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${dataRoot}`)}`, `Environment=${systemdQuote(`PATH=${runtimePath}`)}`,
     `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
+    `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
     `ExecStart=${systemdQuote(join(root, 'platform/dsh-platform'))} start --foreground --recover`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=1s',
     'TimeoutStartSec=10min', 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
 }
@@ -289,6 +293,7 @@ function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) 
     systemctl(['disable', autostartService])
     console.log('平台自启动已停用（未停止当前平台进程）'); return 0
   }
+  ensurePlatformEnvironment(programRoot)
   ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
   const temporary = `${unitPath}.${process.pid}.tmp`
   writeFileSync(temporary, renderAutostartUnit(programRoot, dataRoot), { mode: 0o600 })
@@ -407,11 +412,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
 
 启动选项：
   --host IPv4                  本机监听地址，默认沿用当前配置或自动确定
-  --port 端口                  监听端口，默认 18120；已有配置时沿用
+  --port 端口                  监听端口，默认 ${DEFAULT_PLATFORM_PORT}；已有配置时沿用
   --public-url URL             对外访问地址，默认沿用当前配置
   --foreground                 前台运行，供 systemd 等进程管理器使用
   --max-old-space-size MiB      Node.js 老生代堆上限，首次默认 8192 MiB（8 GiB）
                                重启、再次启动和更新沿用上次设置；需改值时使用 restart
+  --set KEY=value              临时覆盖已登记的配置键，可重复使用
+  --save                       将本次显式覆盖存入 hep-platform.env
   --dry-run                    仅 start：检查启动条件，不启动或停止服务
   -h, --help                   显示帮助，也支持放在子命令后
 
@@ -424,26 +431,49 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
 这是老生代堆上限，进程总内存还包括新生代、Buffer 和原生内存，可能高于此值。`)
     return 0
   }
-  const dataRoot = defaultAssetRoot()
+  const flags = new Set<string>()
+  const aliases: Record<string, string> = { '--host': 'HEP_PLATFORM_HOST', '--port': 'HEP_PLATFORM_PORT', '--public-url': 'HEP_PLATFORM_PUBLIC_URL', '--max-old-space-size': 'HEP_PLATFORM_HEAP_MB' }
+  const launchFlags = ['--foreground', '--set', '--save', ...Object.keys(aliases)]
+  const overrides: string[] = []
+  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--use-prebuilt'], start: ['--recover', '--dry-run', ...launchFlags], restart: launchFlags, stop: [], status: ['--json'] }
+  if (!allowed[command] && command !== 'autostart') throw new Error(`未知命令：${command}`)
+  for (let n = 0; command !== 'autostart' && n < rest.length; n++) {
+    const key = rest[n]
+    if (!allowed[command].includes(key) || (key !== '--set' && flags.has(key))) throw new Error(`不支持或重复的选项：${key}`)
+    flags.add(key)
+    if (key === '--set' || aliases[key]) {
+      if (!rest[n + 1] || rest[n + 1].startsWith('--')) throw new Error(`${key} 需要值`)
+      const value = rest[++n]
+      overrides.push(key === '--set' ? value : `${aliases[key]}=${value}`)
+    }
+  }
+  if (flags.has('--save') && (!overrides.length || flags.has('--dry-run'))) throw new ConfigurationError('--save 需要显式启动覆盖，并且不能与 --dry-run 一起使用')
+  let configuration: ReturnType<typeof loadEnvironment> = {}
+  try { configuration = loadEnvironment({ root: programRoot, overrides }) }
+  catch (error) {
+    if (!['stop', 'status'].includes(command) || !(error instanceof EnvironmentError)) throw new ConfigurationError((error as Error).message)
+  }
+  const dataRoot = String(configuration.HEP_DATA_ROOT?.value ?? defaultAssetRoot())
   process.env.HARNESS_PROGRAM_ROOT = programRoot
   process.env.HARNESS_ASSET_ROOT = dataRoot
+  process.env.HEP_DATA_ROOT = dataRoot
   const autostartService = selectedAutostartService(dataRoot)
+  const service = join(dataRoot, '.local/platform-service')
+  const requestPath = join(service, 'next-start-env.json')
+  if (flags.has('--recover')) {
+    if (!insideService(autostartService) || !flags.has('--foreground')) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
+    if (existsSync(requestPath)) {
+      const submitted: unknown = json(requestPath)
+      rmSync(requestPath)
+      if (!Array.isArray(submitted) || submitted.some(value => typeof value !== 'string')) throw new ConfigurationError('systemd 启动的临时配置格式无效')
+      try { configuration = loadEnvironment({ root: programRoot, overrides: submitted }) }
+      catch (error) { throw new ConfigurationError((error as Error).message) }
+    }
+  }
   if (command === 'autostart') {
     const [subcommand = 'status', ...autostartArgs] = rest
     if (autostartArgs.some(arg => arg !== '--json') || autostartArgs.filter(arg => arg === '--json').length > 1) throw new Error('自启动仅支持一次 --json')
     return manageAutostart(subcommand, dataRoot, autostartArgs.includes('--json'))
-  }
-  const flags = new Set<string>(), values: Record<string, string> = {}
-  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--use-prebuilt'], start: ['--recover', '--foreground', '--dry-run', '--host', '--port', '--public-url', '--max-old-space-size'], restart: ['--foreground', '--host', '--port', '--public-url', '--max-old-space-size'], stop: [], status: ['--json'] }
-  if (!allowed[command]) throw new Error(`未知命令：${command}`)
-  for (let n = 0; n < rest.length; n++) {
-    const key = rest[n]
-    if (!allowed[command].includes(key) || flags.has(key)) throw new Error(`不支持或重复的选项：${key}`)
-    flags.add(key)
-    if (['--host', '--port', '--public-url', '--max-old-space-size'].includes(key)) {
-      if (!rest[n + 1] || rest[n + 1].startsWith('--')) throw new Error(`${key} 需要值`)
-      values[key] = rest[++n]
-    }
   }
   if (command === 'prepare') {
     const result = spawnSync(python(), privateArgs(['prepare', ...(flags.has('--offline') || process.env.HEP_OFFLINE === '1' ? ['--offline'] : []),
@@ -461,16 +491,23 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     console.log(flags.has('--json') ? JSON.stringify({ status, ...state, runtimeNodeHeapMb, owner, logSource, lastExit: existsSync(join(dataRoot, '.local/platform-service/last-exit.json')) ? json(join(dataRoot, '.local/platform-service/last-exit.json')) : undefined }, null, 2) : `${status}${state ? ` ${state.publicUrl ?? state.url}\nPID：${state.pid}\n堆启动配置：${state.nodeHeapMb === undefined ? '未知（旧启动记录）' : `${state.nodeHeapMb} MiB`}\n运行进程堆参数：${runtimeNodeHeapMb === undefined ? '未知（未读取到显式参数）' : `${runtimeNodeHeapMb} MiB`}\n日志：${logSource}` : ''}`)
     return 0
   }
-  const address = command === 'stop' ? undefined : launchAddress(dataRoot, values['--host'], values['--port'], values['--public-url'])
-  const nodeHeapMb = command === 'stop' ? 8192 : Number(values['--max-old-space-size'] ?? previousState(dataRoot)?.nodeHeapMb ?? 8192)
+  const defined = (key: string) => configuration[key]?.source?.layer !== 'schema' ? configuration[key]?.value : undefined
+  const previous = previousState(dataRoot)
+  const requested = flags.has('--recover') && previous?.phase === 'stopped' ? previous : undefined
+  const host = requested?.host ?? defined('HEP_PLATFORM_HOST')
+  const port = requested?.port ?? defined('HEP_PLATFORM_PORT')
+  const publicUrl = requested?.publicUrl ?? defined('HEP_PLATFORM_PUBLIC_URL')
+  const address = command === 'stop' ? undefined : launchAddress(dataRoot, host === undefined ? undefined : String(host), port === undefined ? undefined : String(port), publicUrl === undefined ? undefined : String(publicUrl))
+  const nodeHeapMb = Number(requested?.nodeHeapMb ?? defined('HEP_PLATFORM_HEAP_MB') ?? previous?.nodeHeapMb ?? DEFAULT_HEAP_MB)
   if (!Number.isSafeInteger(nodeHeapMb) || nodeHeapMb <= 0) throw new Error('--max-old-space-size 必须是正整数，单位 MiB（8 GiB = 8192 MiB）')
-  if (flags.has('--recover') && (!insideService(autostartService) || !flags.has('--foreground'))) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
-  const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address, flags.has('--public-url'))] : []
+  const explicitPublicUrl = requested ? (requested.publicUrlExplicit ?? requested.publicUrl !== requested.url) : publicUrl !== undefined
+  const explicitHeap = defined('HEP_PLATFORM_HEAP_MB') !== undefined
+  const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address, explicitPublicUrl)] : []
   if (flags.has('--dry-run')) {
     console.log(JSON.stringify({ ...JSON.parse(runStartPreflight(startArgs)), node_heap_mb: nodeHeapMb }, null, 2))
     return 0
   }
-  const service = join(dataRoot, '.local/platform-service')
+  if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
   if (serviceOwner(dataRoot) && !insideService(autostartService)) {
     if (command === 'restart' || command === 'start' && !managedState(dataRoot)) runStartPreflight(startArgs)
     if (command === 'stop') {
@@ -481,7 +518,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     const existing = managedState(dataRoot)
     if (command === 'start' && existing && (existing.url !== address!.url || (existing.publicUrl ?? existing.url) !== address!.publicUrl
-      || flags.has('--max-old-space-size') && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
+      || explicitHeap && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
     if (command === 'start' && existing) {
       if (!ownsPort(existing.pid, existing.host, existing.port) || await httpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       await reportBusinessRuntimeImages(programRoot, dataRoot)
@@ -491,9 +528,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (command === 'restart') { systemctl(['stop', autostartService]); await stop(dataRoot) }
     const previous = previousState(dataRoot)
     mkdirSync(service, { recursive: true })
-    atomic(join(service, 'state.json'), { pid: 0, birth: '', phase: 'stopped', detached: true, programRoot, dataRoot, log: join(service, 'platform.log'), ...previous, ...address!, nodeHeapMb })
+    atomic(join(service, 'state.json'), { detached: true, programRoot, dataRoot, log: join(service, 'platform.log'), ...previous, ...address!,
+      pid: 0, birth: '', phase: 'stopped', nodeHeapMb, publicUrlExplicit: explicitPublicUrl })
+    if (overrides.length && !flags.has('--save')) atomic(requestPath, overrides)
+    else rmSync(requestPath, { force: true })
     rmSync(join(service, 'explicit-stop'), { force: true })
-    systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
+    try { systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService]) }
+    catch (error) { rmSync(requestPath, { force: true }); throw error }
     const state = await waitForService(dataRoot)
     console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：journalctl --user -u ${autostartService}`)
     return 0
@@ -514,7 +555,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (existing) {
       if (existing.url !== address!.url) throw new Error(`平台已使用 ${existing.url} 启动；请用 restart 修改地址`)
       if ((existing.publicUrl ?? existing.url) !== address!.publicUrl) throw new Error('平台公开入口已变化；请用 restart 应用地址')
-      if (flags.has('--max-old-space-size') && existing.nodeHeapMb !== nodeHeapMb) throw new Error('Node.js 堆上限需要重启生效；请用 restart --max-old-space-size 修改，原平台进程已保留')
+      if (explicitHeap && existing.nodeHeapMb !== nodeHeapMb) throw new Error('Node.js 堆上限需要重启生效；请用 restart --max-old-space-size 修改，原平台进程已保留')
       if (!ownsPort(existing.pid, existing.host, existing.port)) throw new Error(`平台进程仍在启动但尚未监听；请检查日志 ${existing.log}`)
       const phase = await httpPhase(existing.url)
       if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
@@ -534,7 +575,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     let saved: string | undefined
     // 数据尚未初始化时由浏览器引导建立配置，不能预先制造不完整数据根。
     if (existsSync(join(dataRoot, 'workspace.json'))) {
-      const managementMode = flags.has('--public-url') || address!.publicUrl !== address!.url ? 'explicit' : 'auto'
+      const managementMode = explicitPublicUrl || address!.publicUrl !== address!.url ? 'explicit' : 'auto'
       initializeBusinessGateway(dataRoot, address!.publicUrl, address!.host, undefined, managementMode)
       rewritePlatformOwnedUrls(accessPath, before ? JSON.parse(before).gateway?.managementUrl : undefined, address!.publicUrl)
       rewritePlatformOwnedUrls(join(dataRoot, 'mcp/manager.json'), before ? JSON.parse(before).gateway?.managementUrl : undefined, address!.publicUrl)
@@ -544,7 +585,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const logOffset = existsSync(log) ? statSync(log).size : 0
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
-    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...platformRuntimeEnvironment(), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
+    const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
+    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...platformRuntimeEnvironment(), ...platformValues, NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
     if (fd !== undefined) closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })
@@ -560,7 +602,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       }
       throw new Error('无法执行 Python 3.10+；平台未启动')
     }
-    const state: State = { pid: child.pid, birth: processBirth(child.pid)!, programRoot, dataRoot, ...address!, log, phase: 'starting', detached: true, nodeHeapMb }
+    const state: State = { pid: child.pid, birth: processBirth(child.pid)!, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log, phase: 'starting', detached: true, nodeHeapMb }
     atomic(join(service, 'state.json'), state)
     const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
     const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM')

@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 const PLATFORM_ROOT = resolve(dirname(fileURLToPath(import.meta.url)))
 const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 
-type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'test' | 'check' | 'dsh' | 'paths'
+type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'test' | 'check' | 'dsh' | 'paths' | 'config'
 const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
 const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
@@ -22,6 +22,7 @@ const domains: Record<Domain, { description: string; command: string[] }> = {
   test: { description: '统一加载运行环境并执行平台回归测试', command: [join(PLATFORM_ROOT, 'test.sh')] },
   check: { description: '执行源码仓库的阻断检查、棘轮和告警', command: [effectiveNode, join(PLATFORM_ROOT, 'check/runner.mts')] },
   dsh: { description: '检查锁定版 DSH API，预演升级与回滚来源锁', command: [effectiveNode, join(PLATFORM_ROOT, 'dsh/upgrade.mts')] },
+  config: { description: '校验、解释和修改平台或实例环境文件', command: [effectiveNode, join(PLATFORM_ROOT, 'env/cli.mts')] },
 }
 
 function json(value: unknown) { process.stdout.write(JSON.stringify(value, null, 2) + '\n') }
@@ -30,7 +31,7 @@ function usage(jsonOutput = false) {
     schema_version: 1,
     name: 'hep',
     status: 'succeeded',
-    usage: 'platform/hep <platform|deploy|agent|eval|instance|mcp|test|check|dsh|paths> [参数]',
+    usage: 'platform/hep <platform|deploy|agent|eval|instance|mcp|test|check|dsh|paths|config> [参数]',
     domains: Object.entries(domains).map(([id, item]) => ({ id, description: item.description })),
     contract: { json: '--json', request_id: '--request-id <id>', preview: '--dry-run/--plan-only', receipt: '下游命令的 JSON 回执原样保留' },
   }

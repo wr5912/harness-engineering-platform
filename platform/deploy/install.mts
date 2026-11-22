@@ -17,6 +17,7 @@ import { prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
+import { ensurePlatformEnvironment, platformEnvPath } from '../env/config.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 
@@ -200,6 +201,14 @@ export function install(options: InstallOptions): InstallReport {
     warnings.push(...runtime.warnings)
 
     env = runtime.env
+    if (options.preserveFrom) {
+      const previousEnvironment = platformEnvPath(options.preserveFrom.prefix)
+      if (existsSync(previousEnvironment) && !existsSync(platformEnvPath(prefix))) copyTree(previousEnvironment, platformEnvPath(prefix))
+    }
+    ensurePlatformEnvironment(prefix, {
+      ...(options.host ? { HEP_PLATFORM_HOST: options.host, ...(options.port ? { HEP_PLATFORM_PORT: options.port } : {}) } : {}),
+      ...(options.publicUrl ? { HEP_PLATFORM_PUBLIC_URL: options.publicUrl } : {}),
+    })
 
     if (manifest.image && !options.skipImage) {
       console.error('install: 正在导入或复用随包标准 Runtime 镜像')

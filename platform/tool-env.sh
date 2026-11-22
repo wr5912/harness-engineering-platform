@@ -37,7 +37,12 @@ if [ -n "${HEP_NODE:-}" ] && { [ ! -f "$HEP_NODE" ] || [ ! -x "$HEP_NODE" ]; }; 
   return 2 2>/dev/null || exit 2
 fi
 . "$HEP_ROOT/platform/interpreters.sh"
-if [ -z "${HEP_NODE:-}" ]; then HEP_NODE=$(hep_find_interpreter node || true); fi
+if [ -z "${HEP_NODE:-}" ]; then
+  HEP_NODE=$(hep_find_interpreter node || true)
+  if [ -z "$HEP_NODE" ] && command -v hep_bootstrap_runtime >/dev/null 2>&1; then
+    HEP_NODE=$(hep_bootstrap_runtime node) || { return 2 2>/dev/null || exit 2; }
+  fi
+fi
 HEP_NODE=$(hep_env_absolute "$HEP_NODE")
 if [ -z "$HEP_NODE" ] || ! "$HEP_NODE" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)'; then
   echo "hep: 需要可执行的 Node.js 24.9 或更新版本" >&2
@@ -50,8 +55,17 @@ if [ -n "${HEP_PYTHON:-}" ] && { [ ! -f "$HEP_PYTHON" ] || [ ! -x "$HEP_PYTHON" 
 fi
 if [ -z "${HEP_PYTHON:-}" ]; then
   HEP_PYTHON=$(hep_find_interpreter python3 || true)
+  if [ -z "$HEP_PYTHON" ] && command -v hep_bootstrap_runtime >/dev/null 2>&1; then
+    HEP_PYTHON=$(hep_bootstrap_runtime python) || { return 2 2>/dev/null || exit 2; }
+  fi
 fi
 HEP_PYTHON=$(hep_env_absolute "$HEP_PYTHON")
+if [ -n "$HEP_PYTHON" ]; then
+  if [ -f "$(dirname -- "$HEP_PYTHON")/../pyvenv.cfg" ]; then unset PYTHONHOME PYTHONPATH; fi
+  case "$HEP_PYTHON" in
+    "${HEP_LAB_ROOT:-$HEP_ROOT}"/.local/toolchain/python/*) unset PYTHONHOME PYTHONPATH ;;
+  esac
+fi
 if [ -z "$HEP_PYTHON" ] || ! "$HEP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
   echo "hep: 需要可执行的 Python 3.10 或更新版本" >&2
   return 2 2>/dev/null || exit 2

@@ -32,6 +32,9 @@ node_modules
 # 离线安装包输出
 dist/
 
+# 平台启动参数由当前安装生成。
+/config/hep-platform.env
+
 # 准生产生成产物和本地证据
 lib/
 artifacts/

@@ -15,7 +15,9 @@
     "C-DOC-01",
     "C-DOC-03",
     "C-EXT-01",
-    "C-EXT-02"
+    "C-EXT-02",
+    "C-CFG-01",
+    "C-CFG-05"
   ],
   "test_suites": {
     "test-python": [

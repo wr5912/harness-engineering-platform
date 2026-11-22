@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { docRules } from './doc-rules.mts'
@@ -8,6 +8,7 @@ import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
 import { externalChecks } from './external-checks.mts'
+import { configRules, managedEnvName } from './config-rules.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
@@ -58,7 +59,7 @@ function scanRecords({ point, files, read }: Context): Finding[] {
 function portConstants({ files, read }: Context): Finding[] {
   const findings: Finding[] = []
   for (const path of files) {
-    if (!sources.test(path) || path === 'platform/check/rules.mts' || /(?:^|\/)(?:env\/schema\.(?:[cm]?ts|json)|\.?credentials(?:\.[^/]+)*)$/.test(path)
+    if (!sources.test(path) || path === 'platform/check/rules.mts' || managedEnvName.test(basename(path)) || /(?:^|\/)(?:env\/schema\.(?:[cm]?ts|json)|\.?credentials(?:\.[^/]+)*)$/.test(path)
       || tests.test(path) || generated.test(path)
       || /(?:^|\/)(?:test|tests|fixtures)(?:\/|$)|(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json)$/.test(path)) continue
     for (const [index, line] of (read(path)?.toString('utf8') ?? '').split('\n').entries()) {
@@ -194,6 +195,7 @@ export const rules: Check[] = [
   { id: 'C-REV-01', scope: 'files', points: ['L'], mode: 'ratchet', metrics, run: async context => (await import('./quality.mts')).quality(context) },
   ...isolationChecks,
   ...externalChecks,
+  ...configRules,
 ]
 
 export function registryIds(contents: Buffer | undefined): string[] {
