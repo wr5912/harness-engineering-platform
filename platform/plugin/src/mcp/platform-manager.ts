@@ -11,6 +11,7 @@ import { createManagedMcpHandler } from './native.ts'
 import { applyManager, type ManagerConfig } from './manager.ts'
 import { registerMcpRoutes } from '../modules/mcp-routes.ts'
 import { createMcpContractStore } from '../../../store/mcp-contracts.mts'
+import { startMcpContractMonitor } from './contract-monitor.ts'
 
 export const { name, inject, validateConfiguration } = manager
 export { registerMcpRoutes } from '../modules/mcp-routes.ts'
@@ -18,6 +19,7 @@ export { registerMcpRoutes } from '../modules/mcp-routes.ts'
 export function apply(ctx: Context, config: ManagerConfig) {
   const dataRoot = process.env.HARNESS_ASSET_ROOT
   const contracts = dataRoot ? createMcpContractStore(dataRoot) : undefined
+  let monitor: ReturnType<typeof startMcpContractMonitor> | undefined
   applyManager(ctx, config, {
     manager,
     publishedService(assetRoot, extension) {
@@ -35,9 +37,21 @@ export function apply(ctx: Context, config: ManagerConfig) {
         ? new Set([...(await loadOpenApi(server)).operations.values()].map(operation => operation.base.origin))
         : new Set([new URL(server.url).origin])
     },
+    async assertContract(serverId, operationId) {
+      const status = (await contracts?.status([serverId]))?.get(serverId)
+      if (status?.drift.includes(operationId)) throw new Error('工具合同已变化，需复核')
+    },
+    configurationChanged: () => monitor?.refresh(),
   })
   ctx.inject?.(['hepModules', 'platformMcp'], child => {
-    try { registerMcpRoutes(child) }
+    try {
+      registerMcpRoutes(child)
+      if (dataRoot && contracts) child.effect(() => {
+        monitor = startMcpContractMonitor(dataRoot, contracts, () => child.hepModules.notify(['mcp']),
+          () => child.logger('harness-platform').warn('MCP 合同探测未能写入数据服务'))
+        return () => { monitor?.stop(); monitor = undefined }
+      })
+    }
     catch {
       child.hepModules.degraded('mcp', 'MCP 管理接口注册失败，请查看平台日志')
       child.logger('harness-platform').warn('MCP 管理接口注册失败')

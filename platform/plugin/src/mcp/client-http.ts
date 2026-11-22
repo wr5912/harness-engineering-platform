@@ -1,4 +1,4 @@
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { Client, StreamableHTTPClientTransport, type ClientOptions } from '@modelcontextprotocol/client'
 import { assertConnectionReady } from '../../../../plugins/mcp-manager/connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from '../../../../plugins/mcp-manager/limits.ts'
 
@@ -31,11 +31,11 @@ export async function listCatalog(client: any, kind: 'tools' | 'resources' | 're
   return items
 }
 
-export async function withClient<T>(server: any, run: (client: Client, transport: StreamableHTTPClientTransport) => Promise<T>): Promise<T> {
+export async function withClient<T>(server: any, run: (client: Client, transport: StreamableHTTPClientTransport) => Promise<T>, options?: ClientOptions): Promise<T> {
   assertConnectionReady(server)
   const url = server.url ? validateUrl(server.url) : undefined
   if (!url) throw new Error(`${server.id}: MCP URL 未配置`)
-  const client = new Client({ name: 'dsh-web-mcp-manager', version: '0.1.0' })
+  const client = new Client({ name: 'dsh-web-mcp-manager', version: '0.1.0' }, options)
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     ...(server.platformFetch ? { fetch: server.platformFetch } : {}),
     requestInit: { signal: server.platformSignal, headers: { ...Object.fromEntries((server.headers ?? []).map(({ name, value }: any) => [name, value])),

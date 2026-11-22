@@ -54,6 +54,7 @@ async function listState(registry: McpRegistry, assetRoot: string, compositionsF
       })),
     ],
     compositions: await Promise.all(catalog.compositions.map(async entry => ({ ...entry,
+      ...(entry.draft && contracts ? { reviewTools: await compositionContractDrift(registry, entry.draft, catalog, contracts).catch(() => []) } : {}),
       inputSchema: entry.published?.workflow && registry.extension?.workflows?.[entry.published.workflow] ? compositionInputSchema(entry.published, registry.extension) : undefined,
       ...(entry.published ? { binding: { compositionId: entry.id, versionId: entry.publishedVersionId,
         expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry) } } : {}),

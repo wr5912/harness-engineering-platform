@@ -607,6 +607,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       const currentServerIndex = selectedServerId ? visibleServers.findIndex(server => server.id === selectedServerId) : activeServer
       const editingServer = visibleServers[currentServerIndex]
       const currentCheck = checkOf(editingServer)
+      const contractLabels = { unreachable: '上游不可达', auth_failed: '授权失效', protocol_incompatible: '协议不兼容', spec_drift: '规范漂移', tool_error: '工具调用失败' }
+      const contractOf = server => server && !serverDraftChanged(server) ? state.contractStatuses?.[server.id] : undefined
+      const currentContract = contractOf(editingServer)
       const currentTools = currentCheck && !currentCheck.pending && !currentCheck.failed ? discovered[editingServer?.id] ?? [] : []
       // 工具范围草稿不改变连接目录；连接资料变化后仍需保存并重新发现。
       const savedEditingServer = (state.value.servers ?? []).find(server => server.id === editingServer?.id)
@@ -691,6 +694,7 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                       : server.enabled === false ? ['已停用', 'neutral']
                       : check?.pending ? ['检查中', 'neutral']
                       : connectionIssue(server) ? [connectionIssue(server), 'changed']
+                      : contractLabels[contractOf(server)?.state] ? [contractLabels[contractOf(server).state], 'failed']
                       : check?.failed ? ['检查失败', 'failed']
                       : check?.empty ? ['无可用接口', 'changed']
                       : check?.partial ? ['部分可用', 'changed']
@@ -726,6 +730,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                   </div>
                   <p className="mcp-service-scope">{checks[editingServer.id]?.at ? `最近检查 ${checks[editingServer.id].at}。${!currentCheck ? '配置已变化，旧结果已过期，请重新检查。' : ''}` : ''}{serverDraftChanged(editingServer) ? '当前配置未保存，连接测试使用已保存配置；保存后可检查新配置。' : '连接检查只确认接口读取与工具枚举；实际调用和业务结果待验证。'}{currentCheck?.reason && <span role="alert">{currentCheck.reason}</span>}</p>
                   {openApiDiagnostics(currentCheck?.openapiDiscovery)}
+                  {currentContract && contractLabels[currentContract.state] && <p role="status">{contractLabels[currentContract.state]}
+                    {currentContract.drift?.length > 0 && <> · 待复核工具 {currentContract.drift.join('、')}</>}
+                    {currentContract.state === 'auth_failed' && servicePane !== 'connection' && <> <button type="button" onClick={() => setServicePane('connection')}>更新凭据</button></>}</p>}
                   <nav className="mcp-service-tabs" aria-label="服务详情"><button type="button" aria-current={servicePane === 'tools' ? 'page' : undefined} onClick={() => setServicePane('tools')}>工具与调试</button><button type="button" aria-current={servicePane === 'connection' ? 'page' : undefined} onClick={() => setServicePane('connection')}>连接配置</button></nav>
                   {servicePane === 'tools' && <section className="mcp-section"><h3>已发现的工具</h3>{currentTools.length ? <ul className="mcp-discovered-list">{currentTools.map(tool => <li key={tool.name}><div><strong>{tool.name}</strong>{tool.description && <p className="mcp-muted">{tool.description}</p>}</div><button type="button" onClick={() => openDiagnostic(editingServer.id, tool.name)}>调试</button></li>)}</ul> : <p className="mcp-muted">{currentCheck?.failed ? '最近一次检查失败，暂不能列出当前配置的工具。' : '当前配置尚无已验证的工具目录。保存配置后运行连接测试，才能显示实际发现的工具。'}</p>}</section>}
                   {servicePane === 'connection' && <>

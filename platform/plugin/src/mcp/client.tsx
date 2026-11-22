@@ -13,6 +13,7 @@ import { CompositionPanel, useCompositionFullscreen, useCompositionNarrow } from
 import { PasswordInput } from './components.tsx'
 import { CHANNEL, type PlatformNavigation, type PlatformPageProps } from '../protocol.ts'
 import type { CompositionConfig, CompositionEntry } from './compositions.ts'
+import type { ContractStatus } from '../../../mcp/contracts.mts'
 import type { PlatformUpdates } from '../realtime/client.ts'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
 import { compositionTestInput, isThreatComposition, ThreatConfigurationFields, ThreatRunResult, threatEditorStyle } from './threat-editor.tsx'
@@ -41,6 +42,12 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null)
   const [connectionTestTarget, setConnectionTestTarget] = useState<HTMLDivElement | null>(null)
   const [publishedService, setPublishedService] = useState<any>(null)
+  const [contractStatuses, setContractStatuses] = useState<Record<string, ContractStatus>>({})
+  const updateCatalog = (value: { publishedService?: unknown; connections?: { id: string; contract?: ContractStatus }[] }) => {
+    setPublishedService(value.publishedService ?? null)
+    setContractStatuses(Object.fromEntries((value.connections ?? []).flatMap(({ id, contract }) => contract ? [[id, contract]] : [])))
+    setServiceError('')
+  }
   const [serviceError, setServiceError] = useState('')
   const managerRoot = useRef<HTMLDivElement>(null)
   const lastServer = useRef<string | undefined>(target?.server_id)
@@ -69,7 +76,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
         ? { ...previous, error: `读取 MCP 数据配置失败：${transportDetail(error)}` }
         : { status: 'unavailable', error: `读取 MCP 数据配置失败：${transportDetail(error)}` })),
       page === 'composition' ? Promise.resolve() : rpc.call(CHANNEL, 'mcp/list', {}).then(response => {
-        if (response.ok) { setPublishedService((response.value as any).publishedService ?? null); setServiceError('') }
+        if (response.ok) updateCatalog(response.value as Parameters<typeof updateCatalog>[0])
         else setServiceError(response.error.message)
       }).catch(error => setServiceError(`读取已发布组合服务失败：${transportDetail(error)}`)).finally(() => setServiceLoaded(true)),
     ])
@@ -146,7 +153,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
         const detail = managerRoot.current?.querySelector<HTMLElement>('.mcp-layout > .mcp-card:not(.mcp-sidebar)')
         if (detail) { detail.tabIndex = -1; detail.scrollIntoView({ block: 'start' }); detail.focus() }
       })
-    }} toolbarTarget={page === 'composition' ? null : toolbarTarget} form={{ state }} write={async (ops, revision) => {
+    }} toolbarTarget={page === 'composition' ? null : toolbarTarget} form={{ state: { ...state, contractStatuses } }} write={async (ops, revision) => {
       try {
         const response = await rpc.call(CHANNEL, 'mcp/saveConfiguration', { ops, revision })
         if (response.ok) {
@@ -156,7 +163,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
         return response
       } catch { return { ok: false, error: { message: 'MCP 数据配置保存失败，请检查连接后重试。' } } }
     }} />}</div>
-    <div hidden={page !== 'composition'}><CompositionPage rpc={rpc} configuration={state} updates={updates} active={active && page === 'composition'} target={target} onNavigate={onNavigate} onContext={compositionContext} onCatalogChange={value => { setPublishedService(value.publishedService ?? null); setServiceError(''); setServiceLoaded(true) }} /></div>
+    <div hidden={page !== 'composition'}><CompositionPage rpc={rpc} configuration={state} updates={updates} active={active && page === 'composition'} target={target} onNavigate={onNavigate} onContext={compositionContext} onCatalogChange={value => { updateCatalog(value); setServiceLoaded(true) }} /></div>
   </main>
 }
 
@@ -228,8 +235,9 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     if (active && selection && !target?.composition_id) onNavigate?.({ page: 'mcp', tab: 'composition', composition_id: selection.id,
       version: selection.version, ...(selection.versionId ? { version_id: selection.versionId } : {}), replace: true })
   }, [active, selection, target?.composition_id, onNavigate])
-  const entries: CompositionEntry[] = data?.compositions ?? []
+  const entries: (CompositionEntry & { reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
   const entry = entries.find(item => item.id === selection?.id)
+  const reviewTools = selection?.version === 'draft' ? entry?.reviewTools ?? [] : []
   const frozenVersion = selection?.versionId && selection.version === 'published' ? entry?.versions?.find(item => item.versionId === selection.versionId) : undefined
   const config = selection && (selection.version === 'draft' ? entry?.draft : selection.versionId ? frozenVersion?.config : entry?.published)
   useEffect(() => {
@@ -544,8 +552,9 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
             {!asset && <p>从上一阶段的实际结果选择“继续”，即可自动带入同一运行；也可按已知运行恢复。</p>}
           </> : <label>{threat ? '事件 ID' : '查询资产'}<input aria-label={threat ? '组合事件 ID' : '组合查询资产'} disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={threat ? 'INC-20261015-000001' : config?.flow ? '资产 ID，如 9106' : '资产 ID、主机名或 IP'} /></label>}
           <div className="harness-mcp-actions"><button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('dryRunComposition', selectedPayload)) }}>测试（dry）</button>
-            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('publishComposition', selectedPayload)) }}>发布工具</button>}
+            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError) || reviewTools.length > 0} onClick={() => { background('mcp/client/action', () => action('publishComposition', selectedPayload)) }}>发布工具</button>}
             <button type="button" disabled={busy || Boolean(unresolved) || !asset.trim() || Boolean(inputError) || !upstream || !entry?.published && selection?.version === 'published'} onClick={() => { background('mcp/client/execute', execute) }}>实际执行组合工具</button></div>
+          {reviewTools.length > 0 && <p role="status">上游工具合同需复核 · {reviewTools.map(item => item.service + '/' + item.tool).join('、')}</p>}
           {attempt?.selection_key === selectionKey && <section className="harness-composition-recovery" aria-label="组合执行回执"><p role="status">{attempt.state === 'responded' ? '已收到原执行回执' : attempt.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'}</p>{attempt.message && <p>{attempt.message}</p>}<p>执行标识：<code>{attempt.execution_id}</code></p>{attempt.asset !== asset && <p>当前输入已变化，下面核对的仍是原请求：<code>{attempt.asset}</code>。</p>}<button type="button" disabled={busy} onClick={() => { background('mcp/client/recover', recover) }}>核对原请求</button>{attempt.run_ids?.map(runId => <button key={runId} type="button" disabled={busy} onClick={() => { background('mcp/client/readOriginalRun', () => readOriginalRun(runId)) }}>读取原运行 {runId}</button>)}{recoveredRuns.map(run => <ThreatRunResult key={run.run_id} rpc={rpc} execution={{ result: run }} />)}</section>}
           <p>测试及发布前校验均使用 dry，不请求上游。{workflow ? '运行接受后可刷新进度、读取明细和下载报告。' : threat ? '阶段测试不自动补跑其他阶段；完整流程请执行总组合。' : '实际执行会调用两个只读工具。'}</p>
           {result?.mode === 'dry' && <div role="status"><p>dry 校验通过 · 上游请求 {result.upstreamRequests} 次</p><p>{result.checks.join('、')}。未验证：{result.unverified.join('、')}。</p></div>}

@@ -112,7 +112,7 @@ execFileSync(process.execPath, [fileURLToPath(new URL('../../runtime/adapters/ds
 
 const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
 // 固定已打包执行代码的身份，不能用运行时工作树替代实际装载制品。
-const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts', 'client-http.ts', 'contract-probe.ts']
+const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts', 'client-http.ts', 'contract-probe.ts', 'contract-monitor.ts']
   .map(file => `platform/plugin/src/mcp/${file}`)
   .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/business-boundary.mts', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
     'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/business-identity.ts', 'platform/plugin/src/platform-rpc.ts', 'platform/plugin/src/rpc-failure.ts', 'platform/plugin/src/modules/mcp-routes.ts', 'platform/plugin/src/modules/rpc.ts',

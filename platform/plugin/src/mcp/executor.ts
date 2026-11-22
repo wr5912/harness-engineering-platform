@@ -18,6 +18,7 @@ import { lfxDependencies } from './lfx-assets.ts'
 import { compositionExecutionDigest } from './execution-receipts.ts'
 import { currentBusinessContext } from '../business-control/core.ts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
+import type { ContractStatus } from '../../../mcp/contracts.mts'
 
 export type ConnectionStatus = {
   registered: boolean
@@ -152,8 +153,8 @@ function connectionIdentities(definition: any, registry?: McpRegistry): any[] {
   })
 }
 
-export async function compositionContractDrift(registry: McpRegistry, config: CompositionConfig, catalog: Catalog) {
-  if (!registry.contracts) return []
+export async function compositionContractDrift(registry: McpRegistry, config: CompositionConfig, catalog: Catalog, known?: Map<string, ContractStatus>) {
+  if (!registry.contracts && !known) return []
   const references = new Map<string, Set<string> | undefined>()
   function visit(entry: any) {
     if (entry.workflow) for (const id of registry.extension?.workflows?.[entry.workflow]?.connections(entry) ?? []) references.set(id, undefined)
@@ -171,8 +172,8 @@ export async function compositionContractDrift(registry: McpRegistry, config: Co
   }
   visit(dependencyDefinitions(config, catalog))
   if (!references.size) return []
-  const statuses = await registry.contracts.status([...references.keys()])
-  return [...references].flatMap(([service, names]) => (statuses.get(service)?.drift ?? [])
+  const statuses = known ?? await registry.contracts?.status([...references.keys()])
+  return [...references].flatMap(([service, names]) => (statuses?.get(service)?.drift ?? [])
     .filter(name => !names || names.has(name)).map(tool => ({ service, tool })))
 }
 function compositionImplementation(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry) {

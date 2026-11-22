@@ -5,17 +5,22 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
 import { build } from 'esbuild'
 import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { probeMcpContract, contractService } from '../src/mcp/contract-probe.ts'
+import { watchMcpContract } from '../src/mcp/contract-monitor.ts'
 import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
 
 async function fixture(t) {
-  const replies = { specStatus: 200, required: false, renamed: false, version: '2025-06-18', token: undefined }
+  const replies = { specStatus: 200, required: false, renamed: false, version: '2025-06-18', token: undefined, listChanged: false, nativeRequired: false }
+  let nativeStream
+  let connected
+  const stream = new Promise(resolve => { connected = resolve })
   let base
   const get = operationId => ({ operationId, parameters: [{ name: 'city', in: 'query', required: false, schema: { type: 'string' } }],
     responses: { 200: { description: '预测结果', content: { 'application/json': { schema: { type: 'object' } } } } } })
@@ -35,20 +40,33 @@ async function fixture(t) {
       response.setHeader('Content-Type', ['application/json', 'application/json'])
       return response.end('{"summary":"sunny"}')
     }
+    if (request.url === '/mcp' && request.method === 'GET' && replies.listChanged) {
+      nativeStream = response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.flushHeaders()
+      connected()
+      return
+    }
     if (request.url !== '/mcp' || request.method !== 'POST') return response.writeHead(405).end()
     let body = ''
     for await (const part of request) body += part
     const message = JSON.parse(body)
     if (message.id === undefined) return response.writeHead(202).end()
-    const result = message.method === 'initialize' ? { protocolVersion: replies.version, capabilities: { tools: {} },
-      serverInfo: { name: 'weather-test', version: '1' } } : { tools: [{ name: 'forecast', inputSchema: { type: 'object' } }] }
-    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+    const result = message.method === 'initialize' ? { protocolVersion: replies.version, capabilities: { tools: { listChanged: replies.listChanged } },
+      serverInfo: { name: 'weather-test', version: '1' } } : { tools: [{ name: 'forecast', inputSchema: {
+        type: 'object', properties: { city: { type: 'string' } }, ...(replies.nativeRequired ? { required: ['city'] } : {}),
+      } }] }
+    response.writeHead(200, { 'Content-Type': 'application/json', ...(replies.listChanged ? { 'Mcp-Session-Id': 'weather-fixture' } : {}) })
+      .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   base = 'http://127.0.0.1:' + server.address().port
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }))
   return { replies, openapi: { id: 'weather', specUrl: base + '/spec', insecureSkipVerify: false },
-    mcp: { id: 'native-weather', url: base + '/mcp' } }
+    mcp: { id: 'native-weather', url: base + '/mcp' },
+    async notifyListChanged() {
+      await stream
+      nativeStream.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n')
+    } }
 }
 
 test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目录可恢复', async t => {
@@ -88,6 +106,33 @@ test('合同探测区分授权、超时、HTTP 500 和 MCP 协议错误，健康
   assert.deepEqual(compareCatalog(previous, current).drift, ['forecast'])
 })
 
+test('C-EXT-03 MCP 工具变更通知触发真实目录拉取并发现 schema 漂移', async t => {
+  const { replies, mcp, notifyListChanged } = await fixture(t)
+  const previous = (await probeMcpContract(mcp)).catalog
+  replies.listChanged = true
+  const controller = new AbortController()
+  let status
+  const observed = new Promise(resolve => { status = resolve })
+  const store = { async observe(service, value) {
+    assert.equal(service.id, mcp.id)
+    return compareCatalog(previous, value.catalog)
+  } }
+  const watcher = watchMcpContract(mcp, store, controller.signal, status)
+  t.after(() => controller.abort())
+  const changed = async () => {
+    replies.nativeRequired = true
+    await notifyListChanged()
+    return observed
+  }
+  try {
+    const result = await Promise.race([changed(), wait(4500, undefined, { signal: controller.signal }).then(() => assert.fail('未收到 MCP 工具目录变更通知'))])
+    assert.deepEqual(result.drift, ['forecast'])
+  } finally {
+    controller.abort()
+    await watcher
+  }
+})
+
 test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍可发布', async t => {
   const { data, root } = isolatedWorkspace(t, 'hep-mcp-publish-')
   const { openapi } = await fixture(t)
@@ -108,6 +153,8 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
   const rejected = await publish('forecast')
   assert.equal(rejected.error.code, 'spec_drift', JSON.stringify(rejected))
   assert.deepEqual(rejected.error.details.tools, [{ service: 'weather', tool: 'get_asset' }])
+  const listed = await managementDispatch(data, () => handler('list', {}))
+  assert.deepEqual(listed.value.compositions.find(item => item.id === 'forecast').reviewTools, rejected.error.details.tools)
   const accepted = await publish('calendar')
   assert.equal(accepted.ok, true, JSON.stringify(accepted.error))
 })

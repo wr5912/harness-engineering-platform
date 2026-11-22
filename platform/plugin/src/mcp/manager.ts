@@ -96,6 +96,8 @@ export interface PlatformMcpServices {
     compositionHandler: ConnectionRpcHandler; platformClient: any
   }
   connectionOrigins(server: any): Promise<Set<string>>
+  assertContract?(serverId: string, operationId: string): Promise<void>
+  configurationChanged?(): void
 }
 
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
@@ -147,7 +149,13 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   let dispatch: ManagerConfig['dispatch']
   const { compositionHandler, platformClient } = platform?.compositionClient(assetRoot, () => config.servers.get(), compositionExtension) ?? {}
   const control = getBusinessControl(assetRoot)
-  const execute = managedDispatch(assetRoot)
+  const dispatchOperation = managedDispatch(assetRoot)
+  const execute: typeof dispatchOperation = async (operation, dispatch, signal) => {
+    await platform?.assertContract?.(operation.serverId, operation.operationId)
+    signal?.throwIfAborted()
+    return dispatchOperation(operation, dispatch, signal)
+  }
+  execute.requestHeaders = dispatchOperation.requestHeaders
   const businessGroupRequests = new WeakMap<object, RuntimeAssertion>()
   const groupNonces = new Map<string, number>()
   ctx.effect(() => setBusinessReportHeaderResolver(assetRoot, async (serverId, expectedOrigin) => {
@@ -303,7 +311,9 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     ...(!businessRuntime ? { configuration: () => ({ ...store.view(), publicUrl: platformEntryUrl(assetRoot) }),
       saveConfiguration: (ops: any[], revision: string) => {
         const publicUrl = platformEntryUrl(assetRoot)
-        return { ...store.mutate(ops, revision), publicUrl }
+        const saved = store.mutate(ops, revision)
+        if (ops.some(operation => operation.path?.[0] === 'servers')) platform?.configurationChanged?.()
+        return { ...saved, publicUrl }
       } } : {}),
     control: (endpoint, payload, signal) => controlHandler(endpoint, payload, signal, ctx.connection.browserPeer),
     currentGroup: (id, version) => (ctx as any).mcpSessionManager.currentGroup(id, version), dispatch: (request, signal) => {

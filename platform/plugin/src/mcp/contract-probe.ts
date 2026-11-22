@@ -43,6 +43,7 @@ export async function probeConfiguredMcp(dataRoot: string, store: McpContractSto
     const group = selected.slice(start, start + 4)
     const values = await Promise.all(group.map(async server => {
       const result = await probeMcpContract(server, signal)
+      signal?.throwIfAborted()
       return { id: server.id, ...await store.observe(contractService(server), result) }
     }))
     results.push(...values)
