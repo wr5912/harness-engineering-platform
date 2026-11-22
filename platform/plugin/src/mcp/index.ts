@@ -11,7 +11,7 @@ import { programRoot, workspaceConfigPath, workspaceIdentity, workspaceOwnsInsta
 import { readInstanceRegistration } from '../../../store/registration.mts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from './execution-receipts.ts'
 import { executableCatalog, type CompositionExecutionContext } from './extension.ts'
-import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, saveRegistry, type McpRegistry } from './executor.ts'
+import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, compositionContractDrift, saveRegistry, type McpRegistry } from './executor.ts'
 import { callOpenApiOperation, limitedText, loadOpenApi, normalizeConnection, publicConnection, validateSpecUrl, type CredentialRef } from './openapi.ts'
 import { managedDispatch, managementDispatch, type ManagedDispatch } from './control.ts'
 import { currentBusinessContext, getBusinessControl } from '../business-control/core.ts'
@@ -34,11 +34,13 @@ function success<T>(value: T): ConnectionRpcResult<T> {
 async function listState(registry: McpRegistry, assetRoot: string, compositionsFile: string) {
   const { catalog, revision } = readCompositions(compositionsFile)
   const drafts = inspectDraftBinding(assetRoot)
+  const contracts = await registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()]).catch(() => undefined)
   return {
     workspace_id: workspaceIdentity(assetRoot).id,
     connections: [
       ...[...registry.openapi.values()].map(connection => ({
         ...publicConnection(connection),
+        contract: contracts?.get(connection.id),
         status: registry.status.get(connection.id) ?? { registered: true, specLoaded: false, toolCallSucceeded: false },
       })),
       ...[...registry.mcp.values()].map(connection => ({
@@ -47,6 +49,7 @@ async function listState(registry: McpRegistry, assetRoot: string, compositionsF
         name: connection.name ?? connection.id,
         endpointUrl: connection.endpointUrl,
         credential_configured: Boolean(connection.credentialRef),
+        contract: contracts?.get(connection.id),
         status: registry.status.get(connection.id) ?? { registered: true, specLoaded: 'unknown', toolCallSucceeded: 'unknown' },
       })),
     ],
@@ -204,12 +207,13 @@ async function callMcpTool(connection: any, name: string, args: any, signal?: Ab
   return await mcpJsonRpc(connection, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args ?? {} } }, session, runSignal, control)
 }
 
-export function createMcpHandler(assetRoot: string, options: { stateFile?: string; compositionsFile?: string; servers?: () => any[]; native?: McpRegistry['native']; threat?: McpRegistry['threat']; extension?: McpRegistry['extension'] } = {}): ConnectionRpcHandler {
+export function createMcpHandler(assetRoot: string, options: { stateFile?: string; compositionsFile?: string; servers?: () => any[]; native?: McpRegistry['native']; threat?: McpRegistry['threat']; extension?: McpRegistry['extension']; contracts?: McpRegistry['contracts'] } = {}): ConnectionRpcHandler {
   const registry = options.servers ? createRegistry() : createRegistry(assetRoot, options.stateFile)
   const compositionsFile = options.compositionsFile ?? workspaceConfigPath(assetRoot, 'mcp-compositions.json')
   registry.native = options.native
   registry.threat = options.threat
   registry.control = managedDispatch(assetRoot)
+  registry.contracts = options.contracts
   registry.access = {
     context: currentBusinessContext,
     assertRunRead(context, runId) { const control = getBusinessControl(assetRoot); if (control.enabled()) control.assert(context as any, 'read', [{ kind: 'run', id: runId }]) },
@@ -396,6 +400,8 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         assertPublishedDependencies(catalog, config, new Set(), config => lfxDependencies(assetRoot, config))
         if (endpoint === 'publishComposition') {
           if (request.version !== 'draft') throw new Error('只能发布已保存的草稿')
+          const drift = await compositionContractDrift(registry, config, catalog)
+          if (drift.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools: drift })
           const dry = await dryRunComposition(registry, config, request.input ?? {}, catalog)
           const entry = catalog.compositions.find(item => item.id === request.compositionId)!
           const frozen = config.engine === 'lfx' ? { ...config, flowDigest: registry.extension?.workflows?.[config.workflow!]?.native?.freeze(config) } : config

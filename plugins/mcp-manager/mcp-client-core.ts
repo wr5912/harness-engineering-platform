@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
+import { UriTemplate } from '@modelcontextprotocol/client'
 import { runtimeModule, runtimePackageManifest } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
-import { DiscoveryBudget, MAX_CATALOG_ITEMS } from './limits.ts'
+import { DiscoveryBudget } from './limits.ts'
+import { listCatalog, validateUrl, withClient } from '../../platform/plugin/src/mcp/client-http.ts'
 import { discover } from './discovery.ts'
 import { matchResourceAddress, resourceAddressIdentity } from './resource-address.ts'
 export { assertConnectionReady } from './connection.ts'
@@ -78,14 +79,6 @@ function serverFingerprint(server: any): string {
     if (connection.platformSource) connection.platformSource = { kind: connection.platformSource.kind }
   }
   return createHash('sha256').update(JSON.stringify(connection)).digest('hex')
-}
-
-function validateUrl(value: string): string {
-  const url = new URL(value)
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('MCP 地址须为不含凭据、查询参数和片段的 HTTP(S) URL')
-  }
-  return url.href
 }
 
 export function snapshot(config: any) {
@@ -206,45 +199,6 @@ export function sourceWireCatalog(target: Target, items: any[]): any[] {
     ...(item.inputSchema ? { inputSchema: item.inputSchema } : {}),
     ...(item.httpOperation ? { httpOperation: item.httpOperation } : {}),
   } } }))
-}
-
-async function listCatalog(client: any, kind: 'tools' | 'resources' | 'resourceTemplates', signal?: AbortSignal): Promise<any[]> {
-  const capability = kind === 'tools' ? 'tools' : 'resources'
-  if (typeof client.getServerCapabilities === 'function' && !client.getServerCapabilities()?.[capability]) return []
-  const method = kind === 'tools' ? 'listTools' : kind === 'resources' ? 'listResources' : 'listResourceTemplates'
-  const items: any[] = [], cursors = new Set<string>()
-  const budget = new DiscoveryBudget(`MCP ${kind}`)
-  let cursor: string | undefined
-  do {
-    if (cursors.size >= MAX_CATALOG_ITEMS) budget.fail('分页次数', MAX_CATALOG_ITEMS, kind)
-    const page = await client[method](cursor ? { cursor } : undefined, { signal })
-    for (const item of page[kind]) {
-      if (items.length >= MAX_CATALOG_ITEMS) budget.fail('目录条目', MAX_CATALOG_ITEMS, kind)
-      budget.value(item, String(item.name ?? item.uri ?? item.uriTemplate ?? kind)); items.push(item)
-    }
-    cursor = page.nextCursor
-    if (cursor && cursors.has(cursor)) throw new Error('MCP 发现分页游标重复')
-    if (cursor) cursors.add(cursor)
-  } while (cursor)
-  return items
-}
-
-async function withClient<T>(server: any, run: (client: any) => Promise<T>): Promise<T> {
-  assertConnectionReady(server)
-  const url = resolvedUrl(server)
-  if (!url) throw new Error(`${server.id}: MCP URL 未配置`)
-  const client = new Client({ name: 'dsh-web-mcp-manager', version: '0.1.0' })
-  const transport = new StreamableHTTPClientTransport(new URL(url), {
-    ...(server.platformFetch ? { fetch: server.platformFetch } : {}),
-    requestInit: { signal: server.platformSignal, headers: { ...Object.fromEntries((server.headers ?? []).map(({ name, value }: any) => [name, value])),
-      ...server.platformRequestHeaders?.(url) } },
-  })
-  try {
-    await client.connect(transport, { signal: server.platformSignal })
-    return await run(client)
-  } finally {
-    await client.close()
-  }
 }
 
 async function callManagedTool(server: any, name: string, args: any, meta?: Record<string, unknown>): Promise<any> {

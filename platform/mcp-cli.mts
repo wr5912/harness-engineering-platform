@@ -15,6 +15,7 @@ function parse(argv: string[]): { command: string; options: Options } {
     if (value === '--dry-run') { options.dryRun = true; continue }
     if (value === '--json') { options.json = true; continue }
     if (value === '--help' || value === '-h') { options.json = argv.includes('--json'); return { command: 'help', options } }
+    if (command === 'probe' && !options.id && !value.startsWith('-')) { options.id = value; continue }
     if (!value.startsWith('--')) throw Object.assign(new Error(`无法识别的参数：${value}`), { code: 'invalid_argument' })
     const key = value.slice(2)
     const next = argv[++index]
@@ -58,18 +59,26 @@ function usage(jsonOutput = false, dataDoctor = false) {
     schema_version: 1,
     name: 'hep-mcp',
     status: 'succeeded',
-    usage: 'platform/hep mcp <catalog|validate|show|migrate> [选项]',
-    options: ['--data-root <数据根>', '--id <组合 ID>', '--request-id <id>', '--json', '--dry-run（migrate）'],
+    usage: 'platform/hep mcp <catalog|validate|show|migrate|probe [服务 ID]> [选项]',
+    options: ['--data-root <数据根>', '--id <组合或服务 ID>', '--request-id <id>', '--json', '--dry-run（migrate）'],
     notes: ['catalog/validate/show 只读当前 MCP 清单和 server/group ID。', '配置保存、发布、下架和实际执行继续通过平台 GUI/RPC。', 'migrate 转发到 dsh-deploy mcp-migrate。'],
   }
   if (jsonOutput) process.stdout.write(JSON.stringify(value, null, 2) + '\n')
-  else process.stdout.write(`用法：${value.usage}\n  catalog   读取当前组合清单\n  validate  重新校验组合源并输出清单\n  show      显示指定组合和平台 server/group ID\n  migrate   迁移 MCP 配置（转发 dsh-deploy）\n\n配置写入和组合执行使用平台 GUI/RPC。\n`)
+  else process.stdout.write(`用法：${value.usage}\n  catalog   读取当前组合清单\n  validate  重新校验组合源并输出清单\n  show      显示指定组合和平台 server/group ID\n  migrate   迁移 MCP 配置（转发 dsh-deploy）\n  probe     获取上游规范或工具目录，记录合同状态\n\n配置写入和组合执行使用平台 GUI/RPC。\n`)
 }
 
 async function main(argv = process.argv.slice(2)): Promise<number> {
   const { command, options } = parse(argv)
   if (command === 'help') { usage(options.json, argv[0] === 'doctor'); return 0 }
   const root = resolve(options.dataRoot ?? defaultAssetRoot())
+  if (command === 'probe') {
+    const { createMcpContractStore } = await import('./store/mcp-contracts.mts')
+    const store = createMcpContractStore(root)
+    if (!store) throw Object.assign(new Error('MCP 合同探测需要已初始化的 PostgreSQL'), { code: 'postgres_unconfigured' })
+    const { probeConfiguredMcp } = await import('./plugin/src/mcp/contract-probe.ts')
+    const results = await probeConfiguredMcp(root, store, options.id)
+    return emit(receipt('succeeded', options, results), options)
+  }
   if (command === 'migrate') {
     const cli = fileURLToPath(new URL('./deploy/cli.mts', import.meta.url))
     const result = spawnSync(process.execPath, [cli, 'mcp-migrate', '--data-root', root,

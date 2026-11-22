@@ -1,0 +1,110 @@
+import { createHash } from 'node:crypto'
+
+export type ContractError = 'unreachable' | 'auth_failed' | 'protocol_incompatible' | 'spec_drift' | 'tool_error'
+export type ContractStage = 'transport' | 'initialize' | 'catalog' | 'specification' | 'tool'
+export type ContractTool = {
+  name: string
+  route?: string
+  fixed: string
+  fields?: Record<string, { digest: string; required: boolean }>
+}
+export type ContractCatalog = { tools: ContractTool[]; protocolVersion?: string }
+export type ContractService = { id: string; kind: 'openapi' | 'mcp'; url: string; authKind: string }
+export type ContractObservation =
+  { at: string; latencyMs: number } & ({ catalog: ContractCatalog } | { error: ContractError; stage: ContractStage })
+export type ContractStatus = { at: string; state: 'ready' | ContractError; drift: string[]; lkgDigest?: string; protocolVersion?: string }
+
+const annotations = new Set(['description', 'title', 'examples', 'example', '$comment', 'externalDocs'])
+const unordered = new Set(['required', 'enum', 'type'])
+
+function schema(value: unknown, field = '', propertyNames = false, literal = false): unknown {
+  literal ||= ['const', 'default', 'enum'].includes(field)
+  if (Array.isArray(value)) {
+    const items = value.map(item => schema(item, '', false, literal))
+    return unordered.has(field) ? items.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : items
+  }
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.keys(value).sort().filter(key => literal || propertyNames || !annotations.has(key))
+    .map(key => [key, schema((value as Record<string, unknown>)[key], propertyNames ? '' : key,
+      !propertyNames && ['properties', 'patternProperties', '$defs', 'definitions'].includes(key), literal)]))
+}
+
+export function contractDigest(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+type ContractSchema = Record<string, unknown> & { properties?: Record<string, unknown>; required?: string[] }
+type OpenApiOperation = {
+  name: string
+  method: string
+  path: string
+  parameters: { name: string; in: string; [key: string]: unknown }[]
+  inputSchema?: ContractSchema
+  raw: { responses?: Record<string, unknown>; security?: unknown }
+}
+
+function openApiTool(operation: OpenApiOperation): ContractTool {
+  const { properties = {}, required = [], ...input } = operation.inputSchema ?? {}
+  const route = operation.method.toUpperCase() + ' ' + operation.path
+  const fields = Object.fromEntries(Object.keys(properties).sort().map(name => [name, {
+    digest: contractDigest(schema([properties[name], operation.parameters
+      .filter(parameter => parameter.name === name)
+      .map(({ required: _, ...parameter }) => parameter)])),
+    required: required.includes(name),
+  }]))
+  return { name: operation.name, route, fixed: contractDigest(schema({
+    route, input, responses: operation.raw.responses, security: operation.raw.security,
+  })), fields }
+}
+
+export function openApiContract(operations: Iterable<OpenApiOperation>, version: string): ContractCatalog {
+  return { tools: [...operations].map(openApiTool).sort((a, b) => a.name.localeCompare(b.name)), protocolVersion: version }
+}
+
+export function mcpContract(tools: { name: string; inputSchema: unknown }[], protocolVersion?: string): ContractCatalog {
+  return { tools: tools.map(tool => ({ name: tool.name, fixed: contractDigest(schema(tool.inputSchema)) }))
+    .sort((a, b) => a.name.localeCompare(b.name)), protocolVersion }
+}
+
+function compatible(before: ContractTool, after: ContractTool): boolean {
+  if (before.fixed !== after.fixed) return false
+  const previous = before.fields ?? {}
+  const current = after.fields ?? {}
+  return Object.entries(previous).every(([name, field]) => current[name]?.digest === field.digest && (field.required || !current[name]?.required))
+    && Object.entries(current).every(([name, field]) => Object.hasOwn(previous, name) || !field.required)
+}
+
+export function compareCatalog(previous: ContractCatalog | undefined, candidate: ContractCatalog) {
+  if (!previous) return { lkg: candidate, drift: [] as string[] }
+  const current = new Map(candidate.tools.map(tool => [tool.name, tool]))
+  const renamedRoutes = new Map(previous.tools.filter(tool => tool.route && !current.has(tool.name)).map(tool => [tool.route, tool.name]))
+  const drift = new Set<string>()
+  const lkg = new Map(previous.tools.map(tool => [tool.name, tool]))
+  for (const old of previous.tools) {
+    const next = current.get(old.name)
+    if (!next || !compatible(old, next)) drift.add(old.name)
+  }
+  for (const tool of candidate.tools) {
+    if (tool.route && renamedRoutes.has(tool.route)) drift.add(tool.name)
+    if (!drift.has(tool.name)) lkg.set(tool.name, tool)
+  }
+  return { lkg: { ...candidate, tools: [...lkg.values()].sort((a, b) => a.name.localeCompare(b.name)) }, drift: [...drift].sort() }
+}
+
+export function classifyContractError(error: unknown, fallback: ContractError): { error: ContractError; stage: ContractStage } {
+  const failure = error as { cause?: unknown; code?: unknown; name?: string; status?: number;
+    details?: { httpStatus?: number; code?: string; stage?: string } }
+  const status = failure?.details?.httpStatus ?? failure?.status ?? failure?.code
+  if (status === 401 || status === 403 || failure?.details?.stage === 'authentication') return { error: 'auth_failed', stage: 'transport' }
+  if (typeof status === 'number' && status >= 500 && status < 600 && fallback !== 'tool_error') return { error: 'unreachable', stage: 'transport' }
+  const code = String(failure?.details?.code ?? failure?.code ?? '')
+  if (/^(?:ERR_TLS|CERT_|DEPTH_|UNABLE_TO_VERIFY|SELF_SIGNED|UNABLE_TO_GET_ISSUER)/.test(code)) return { error: 'auth_failed', stage: 'transport' }
+  if (/^(?:ECONN|ENET|EHOST|ENOTFOUND|ETIMEDOUT|EAI_|UND_ERR_(?:CONNECT|SOCKET))/.test(code) || failure?.name === 'TimeoutError') {
+    return { error: 'unreachable', stage: 'transport' }
+  }
+  if (failure?.cause && failure.cause !== error) {
+    const cause = classifyContractError(failure.cause, fallback)
+    if (cause.stage === 'transport') return cause
+  }
+  return { error: fallback, stage: fallback === 'protocol_incompatible' ? 'initialize' : fallback === 'tool_error' ? 'tool' : 'specification' }
+}

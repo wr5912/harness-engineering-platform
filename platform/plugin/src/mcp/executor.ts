@@ -17,6 +17,7 @@ import { workflowRuns } from './workflow-runs.ts'
 import { lfxDependencies } from './lfx-assets.ts'
 import { compositionExecutionDigest } from './execution-receipts.ts'
 import { currentBusinessContext } from '../business-control/core.ts'
+import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 
 export type ConnectionStatus = {
   registered: boolean
@@ -34,6 +35,7 @@ export type McpRegistry = {
   threat?: ThreatRuntime
   extension?: CompositionExtension
   control?: ManagedDispatch
+  contracts?: Pick<McpContractStore, 'status'>
   access?: { context(): unknown; assertRunRead(context: unknown, runId: string): void; bindRun(context: unknown, runId: string): void }
   native?: {
     load(connection: OpenApiConnection, signal?: AbortSignal): Promise<any>
@@ -148,6 +150,30 @@ function connectionIdentities(definition: any, registry?: McpRegistry): any[] {
     url.searchParams.sort()
     return { id, kind: connection.specUrl ? 'openapi' : 'mcp', targetDigest: createHash('sha256').update(url.href).digest('hex') }
   })
+}
+
+export async function compositionContractDrift(registry: McpRegistry, config: CompositionConfig, catalog: Catalog) {
+  if (!registry.contracts) return []
+  const references = new Map<string, Set<string> | undefined>()
+  function visit(entry: any) {
+    if (entry.workflow) for (const id of registry.extension?.workflows?.[entry.workflow]?.connections(entry) ?? []) references.set(id, undefined)
+    if (entry.kind === 'composite') {
+      for (const child of entry.dependencies) visit(child.definition)
+    } else if (entry.kind === 'threat-stage') {
+      for (const id of [entry.bindings.socConnectionId, entry.bindings.reportConnectionId]) references.set(id, undefined)
+    } else if (entry.kind !== 'workflow') {
+      for (const step of compositionSteps(entry, registry.extension)) {
+        if (!step.connectionId) continue
+        if (!references.has(step.connectionId)) references.set(step.connectionId, new Set())
+        references.get(step.connectionId)?.add(step.operationId)
+      }
+    }
+  }
+  visit(dependencyDefinitions(config, catalog))
+  if (!references.size) return []
+  const statuses = await registry.contracts.status([...references.keys()])
+  return [...references].flatMap(([service, names]) => (statuses.get(service)?.drift ?? [])
+    .filter(name => !names || names.has(name)).map(tool => ({ service, tool })))
 }
 function compositionImplementation(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry) {
   const sourceDigest = sourceDigestOf()

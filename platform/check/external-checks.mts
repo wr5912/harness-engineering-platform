@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { checkDshApi } from '../dsh/api.mts'
 import { inspectDshInternals } from '../dsh/boundary.mts'
@@ -20,5 +21,11 @@ export const externalChecks: Check[] = [
     const business = process.env.HARNESS_BUSINESS_AGENTS_ROOT || (data ? businessAgentsRoot(data) : undefined)
     if (!business) throw Error('构建前请用五仓环境或 HARNESS_BUSINESS_AGENTS_ROOT 明确业务仓')
     return checkDshApi(context.root, resolve(business)).findings
+  } },
+  { id: 'C-EXT-03', mode: 'block', scope: 'files', points: ['L'], run(context) {
+    const path = 'platform/plugin/test/mcp-contracts.test.mjs'
+    const result = spawnSync(process.execPath, ['--test', '--test-name-pattern', 'C-EXT-03', path],
+      { cwd: context.root, encoding: 'utf8', timeout: 45_000 })
+    return result.status === 0 ? [] : [{ path, message: `OpenAPI 逐操作合同回归失败：${result.error?.message ?? result.stdout.trim()}` }]
   } },
 ]

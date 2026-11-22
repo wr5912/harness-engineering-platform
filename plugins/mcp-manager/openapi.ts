@@ -101,7 +101,7 @@ async function authorizedFetch(server: any, url: URL, init: RequestInit, spec?: 
   }
   let result = await request()
   // 已派发的业务写请求不因 401 自动重放；规格发现仍可刷新凭据重试。
-  if (result.response.status === 401 && server.authType === 'login' && !controlled) {
+  if (result.response.status === 401 && server.authType === 'login' && !controlled && !server.platformContractProbe) {
     await result.response.body?.cancel()
     const state = loginState(server)
     if (state.token === result.credential) state.token = undefined
@@ -136,7 +136,8 @@ async function loadOpenApiDocument(server: any): Promise<any> {
   const resourceTemplates: any[] = []
   const readable: any[] = []
   for (const item of operations.values()) {
-    const { name, method, path, parameters, body, raw, uri, description, inputSchema, httpOperation } = item
+    const { name, method, path, body, raw, uri, description, inputSchema, httpOperation } = item
+    const parameters: { name: string; in: string }[] = item.parameters
     const queryReadable = method === 'get' && parameters.some(parameter => parameter.in === 'query')
     if (method === 'get' && !body && parameters.every(parameter => ['path', 'query'].includes(parameter.in)
       && !structuredSchema(inputSchema.properties[parameter.name])

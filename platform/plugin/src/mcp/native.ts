@@ -3,12 +3,14 @@ import { digestOf, redacted } from './openapi.ts'
 import { loadOpenApi, execute } from 'harness-mcp-manager-openapi'
 import type { ThreatRuntime, CompositionExtension } from './extension.ts'
 import { managedServer } from './control.ts'
+import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 
-export function createManagedMcpHandler(assetRoot: string, servers: () => any[], options: { threat?: ThreatRuntime; extension?: CompositionExtension } = {}) {
+export function createManagedMcpHandler(assetRoot: string, servers: () => any[], options: { threat?: ThreatRuntime; extension?: CompositionExtension; contracts?: Pick<McpContractStore, 'status'> } = {}) {
   return createMcpHandler(assetRoot, {
     servers,
     threat: options.threat,
     extension: options.extension,
+    contracts: options.contracts,
     native: {
       async load(connection, signal) {
         const server = servers().find(item => item.id === connection.id && item.enabled !== false)
@@ -17,6 +19,8 @@ export function createManagedMcpHandler(assetRoot: string, servers: () => any[],
       },
       async call(source, operationId, args, signal) {
         signal?.throwIfAborted()
+        const status = (await options.contracts?.status([source.connection.id]))?.get(source.connection.id)
+        if (status?.drift.includes(operationId)) throw new Error('工具合同已变化，需复核')
         const operation = source.operations.get(operationId)
         if (!operation) throw new Error(`OpenAPI 操作不存在：${operationId}`)
         const { response, text } = await execute(source, operation, args)

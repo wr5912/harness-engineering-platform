@@ -10,11 +10,14 @@ import { createPublishedCompositionClient } from './index.ts'
 import { createManagedMcpHandler } from './native.ts'
 import { applyManager, type ManagerConfig } from './manager.ts'
 import { registerMcpRoutes } from '../modules/mcp-routes.ts'
+import { createMcpContractStore } from '../../../store/mcp-contracts.mts'
 
 export const { name, inject, validateConfiguration } = manager
 export { registerMcpRoutes } from '../modules/mcp-routes.ts'
 // 数据工作区维护可写配置，不向原生 Settings 暴露 Config。
 export function apply(ctx: Context, config: ManagerConfig) {
+  const dataRoot = process.env.HARNESS_ASSET_ROOT
+  const contracts = dataRoot ? createMcpContractStore(dataRoot) : undefined
   applyManager(ctx, config, {
     manager,
     publishedService(assetRoot, extension) {
@@ -24,7 +27,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
       return { ...publishedCompositionService({ ...available, compositions: [...available.compositions.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }), draftBindingError }
     },
     compositionClient(assetRoot, servers, extension) {
-      const compositionHandler = createManagedMcpHandler(assetRoot, servers, { extension })
+      const compositionHandler = createManagedMcpHandler(assetRoot, servers, { extension, contracts })
       return { compositionHandler, platformClient: createPublishedCompositionClient(assetRoot, compositionHandler) }
     },
     async connectionOrigins(server) {

@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { build } from 'esbuild'
+import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
+import { createMcpContractStore } from '../../store/mcp-contracts.mts'
+import { setEnvironment } from '../../env/config.mts'
+import { isolatedWorkspace } from '../../testkit/index.mts'
+import { probeMcpContract, contractService } from '../src/mcp/contract-probe.ts'
+import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
+import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
+
+async function fixture(t) {
+  const replies = { specStatus: 200, required: false, renamed: false, version: '2025-06-18', token: undefined }
+  let base
+  const get = operationId => ({ operationId, parameters: [{ name: 'city', in: 'query', required: false, schema: { type: 'string' } }],
+    responses: { 200: { description: '预测结果', content: { 'application/json': { schema: { type: 'object' } } } } } })
+  const server = createServer(async (request, response) => {
+    if (request.url === '/spec') {
+      if (replies.specStatus === 0) return
+      if (replies.specStatus !== 200) return response.writeHead(replies.specStatus).end()
+      if (replies.token && request.headers.authorization !== 'Bearer ' + replies.token) return response.writeHead(401).end()
+      const forecast = get(replies.renamed ? 'forecast_v2' : 'forecast')
+      if (replies.required) forecast.parameters.push({ name: 'units', in: 'query', required: true, schema: { type: 'string' } })
+      return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        openapi: '3.0.3', info: { title: '天气与日历', version: '1.0' }, servers: [{ url: base }],
+        paths: { '/forecast': { get: forecast }, '/calendar': { get: get('calendar') } },
+      }))
+    }
+    if (request.url === '/forecast' || request.url.startsWith('/forecast?')) {
+      response.setHeader('Content-Type', ['application/json', 'application/json'])
+      return response.end('{"summary":"sunny"}')
+    }
+    if (request.url !== '/mcp' || request.method !== 'POST') return response.writeHead(405).end()
+    let body = ''
+    for await (const part of request) body += part
+    const message = JSON.parse(body)
+    if (message.id === undefined) return response.writeHead(202).end()
+    const result = message.method === 'initialize' ? { protocolVersion: replies.version, capabilities: { tools: {} },
+      serverInfo: { name: 'weather-test', version: '1' } } : { tools: [{ name: 'forecast', inputSchema: { type: 'object' } }] }
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  base = 'http://127.0.0.1:' + server.address().port
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }))
+  return { replies, openapi: { id: 'weather', specUrl: base + '/spec', insecureSkipVerify: false },
+    mcp: { id: 'native-weather', url: base + '/mcp' } }
+}
+
+test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目录可恢复', async t => {
+  const { replies, openapi } = await fixture(t)
+  const baseline = (await probeMcpContract(openapi)).catalog
+  assert.deepEqual(baseline.tools.map(tool => tool.name), ['calendar', 'forecast'])
+  replies.required = true
+  const changed = compareCatalog(baseline, (await probeMcpContract(openapi)).catalog)
+  assert.deepEqual(changed.drift, ['forecast'])
+  assert.deepEqual(changed.lkg, baseline)
+  replies.required = false
+  replies.renamed = true
+  assert.deepEqual(compareCatalog(baseline, (await probeMcpContract(openapi)).catalog).drift, ['forecast', 'forecast_v2'])
+  replies.renamed = false
+  assert.deepEqual(compareCatalog(baseline, (await probeMcpContract(openapi)).catalog).drift, [])
+  const source = await loadOpenApi(openapi)
+  const result = await callOpenApiTool(source, 'forecast', { city: 'Demo' })
+  assert.equal(result.isError, false)
+  assert.deepEqual(JSON.parse(result.content[0].text), { summary: 'sunny' })
+})
+
+test('合同探测区分授权、超时、HTTP 500 和 MCP 协议错误，健康服务仍可探测', async t => {
+  const { replies, openapi, mcp } = await fixture(t)
+  assert.equal((await probeMcpContract(mcp)).catalog.protocolVersion, '2025-06-18')
+  replies.token = 'fixture-weather-key'
+  assert.equal((await probeMcpContract(openapi)).error, 'auth_failed')
+  assert.ok((await probeMcpContract({ ...openapi, apiKey: replies.token })).catalog)
+  replies.specStatus = 0
+  assert.equal((await probeMcpContract({ ...openapi, platformTimeoutMs: 100 })).error, 'unreachable')
+  replies.specStatus = 500
+  assert.equal((await probeMcpContract(openapi)).error, 'unreachable')
+  assert.ok((await probeMcpContract(mcp)).catalog)
+  replies.version = '1900-01-01'
+  assert.equal((await probeMcpContract(mcp)).error, 'protocol_incompatible')
+  const previous = mcpContract([{ name: 'forecast', inputSchema: { type: 'object', properties: { city: { type: 'string' } } } }])
+  const current = mcpContract([{ name: 'forecast', inputSchema: { type: 'object', required: ['city'], properties: { city: { type: 'string' } } } }])
+  assert.deepEqual(compareCatalog(previous, current).drift, ['forecast'])
+})
+
+test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍可发布', async t => {
+  const { data, root } = isolatedWorkspace(t, 'hep-mcp-publish-')
+  const { openapi } = await fixture(t)
+  const plugin = fileURLToPath(new URL('../', import.meta.url))
+  const outfile = join(root, 'mcp.mjs')
+  await symlink(join(plugin, 'node_modules'), join(root, 'node_modules'))
+  await build({ stdin: { contents: "export { createMcpHandler } from './src/mcp/index.ts'; export { managementDispatch } from './src/mcp/control.ts'",
+    resolveDir: plugin }, outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external' })
+  const { createMcpHandler, managementDispatch } = await import(outfile)
+  const compositionsFile = join(data, 'compositions.json')
+  const make = (tool, connectionId) => ({ id: tool, draft: compositionConfig({ toolName: tool, title: tool, description: '', connectionId }) })
+  writeCompositions(compositionsFile, { schema_version: '1.0', compositions: [make('forecast', 'weather'), make('calendar', 'calendar')] }, readCompositions(compositionsFile).revision)
+  const contracts = { status: async () => new Map([['weather', { state: 'spec_drift', drift: ['get_asset'] }]]) }
+  const handler = createMcpHandler(data, { compositionsFile, servers: () => [openapi, { ...openapi, id: 'calendar' }], contracts })
+  const publish = compositionId => managementDispatch(data, () => handler('publishComposition', {
+    compositionId, version: 'draft', revision: readCompositions(compositionsFile).revision, input: { asset: 'Demo' },
+  }))
+  const rejected = await publish('forecast')
+  assert.equal(rejected.error.code, 'spec_drift', JSON.stringify(rejected))
+  assert.deepEqual(rejected.error.details.tools, [{ service: 'weather', tool: 'get_asset' }])
+  const accepted = await publish('calendar')
+  assert.equal(accepted.ok, true, JSON.stringify(accepted.error))
+})
+
+const postgresFile = process.env.HEP_TEST_MCP_POSTGRES_FILE
+test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不覆盖新状态', { skip: !postgresFile }, async t => {
+  const { data, program, env } = isolatedWorkspace(t, 'hep-mcp-pg-')
+  const { openapi, replies } = await fixture(t)
+  const store = createMcpContractStore(data, postgresFile)
+  await mkdir(join(program, 'platform', 'plugin'), { recursive: true })
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(program, 'platform', 'plugin', 'node_modules'))
+  setEnvironment({ root: program, entries: ['HEP_DATABASE_URL_FILE=' + postgresFile] })
+  await mkdir(join(data, 'mcp'))
+  await writeFile(join(data, 'mcp', 'manager.json'), JSON.stringify({ schemaVersion: 2, publicationAuth: { bearerToken: 'a'.repeat(64) },
+    servers: [{ ...openapi, auth: { type: 'none' }, tools: { mode: 'all', names: [] } }], groups: [] }))
+  const command = new URL('../../mcp-cli.mts', import.meta.url).pathname
+  const cli = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [command, 'probe', 'weather', '--data-root', data, '--json'], {
+      env: { ...process.env, ...env }, cwd: program,
+    })
+    let output = ''
+    child.stdout.on('data', chunk => { output += chunk })
+    child.once('error', reject)
+    child.once('close', code => { if (code) reject(new Error(output)); else resolve(JSON.parse(output).value[0]) })
+  })
+  const baseline = await cli()
+  assert.equal(baseline.state, 'ready')
+  const file = join(data, '.local', 'artifacts', 'mcp-contracts', baseline.lkgDigest + '.json')
+  const previous = await readFile(file, 'utf8')
+  replies.required = true
+  const next = await cli()
+  assert.equal(next.state, 'spec_drift')
+  assert.equal(next.lkgDigest, baseline.lkgDigest)
+  assert.deepEqual(next.drift, ['forecast'])
+  assert.equal(await readFile(file, 'utf8'), previous)
+  const old = { at: '2000-01-01T00:00:00.000Z', latencyMs: 1, error: 'unreachable', stage: 'transport' }
+  assert.equal((await store.observe(contractService(openapi), old)).state, 'spec_drift')
+  assert.equal((await store.status(['weather'])).get('weather').state, 'spec_drift')
+})
