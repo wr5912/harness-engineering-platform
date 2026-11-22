@@ -56,7 +56,8 @@
     ],
     "resilience": [
       "platform/test/resilience-supervisor.test.mts",
-      "platform/test/resilience-plugins.test.mts"
+      "platform/test/resilience-plugins.test.mts",
+      "platform/test/resilience-postgres.test.mts"
     ],
     "test-research": [
       "runtime/research/test_*.mjs"

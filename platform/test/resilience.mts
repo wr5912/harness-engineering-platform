@@ -25,7 +25,7 @@ const cases = {
       'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; export HEP_RESILIENCE_EVIDENCE_ROOT="$1"; shift; exec "$@"',
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
-  'postgres-offline': { pending: '等待运行事实入库后停止 PG 的核心路径测试（T21）' },
+  'postgres-offline': { command: () => testCommand('platform/test/resilience-postgres.test.mts'), timeout: 220_000 },
 } as const
 
 type Scenario = keyof typeof cases
