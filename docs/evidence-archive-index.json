@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "description": "已迁出 Git 工作树的历史 UI 验收媒体，按 SHA-256 保存在工作区证据存储。",
+  "media": [
+    {
+      "formerPath": "platform/plugin/test/evidence/business-control-20261019/gateway-subject-a.png",
+      "object": ".hep-lab/evidence/artifacts/sha256/fc1b2ae2e71565a598dfd3e371d62d3220820888a7825e5fe1b28b2e800ba203",
+      "bytes": 1021644,
+      "sha256": "fc1b2ae2e71565a598dfd3e371d62d3220820888a7825e5fe1b28b2e800ba203"
+    },
+    {
+      "formerPath": "platform/plugin/test/evidence/business-control-20261019/gateway-subject-b.png",
+      "object": ".hep-lab/evidence/artifacts/sha256/8789e7f4fc595277aaeb250b9cc85cb0773aa3c30388b71844ba018397ba6330",
+      "bytes": 1021574,
+      "sha256": "8789e7f4fc595277aaeb250b9cc85cb0773aa3c30388b71844ba018397ba6330"
+    },
+    {
+      "formerPath": "platform/plugin/test/evidence/dark-theme-20261103/reference.png",
+      "object": ".hep-lab/evidence/artifacts/sha256/709cf6305816464b1683761bd9b427aea6183ab4edff0f7b1e8e478309ef24ee",
+      "bytes": 1535415,
+      "sha256": "709cf6305816464b1683761bd9b427aea6183ab4edff0f7b1e8e478309ef24ee"
+    },
+    {
+      "formerPath": "platform/plugin/test/evidence/ui-workbench-20261016/ui-motion.webm",
+      "object": ".hep-lab/evidence/artifacts/sha256/963cf65b0f2b729263c52d16102ebb6bc3cc7142bda62edcdc77a86b7b29fba8",
+      "bytes": 2659986,
+      "sha256": "963cf65b0f2b729263c52d16102ebb6bc3cc7142bda62edcdc77a86b7b29fba8"
+    }
+  ]
+}
