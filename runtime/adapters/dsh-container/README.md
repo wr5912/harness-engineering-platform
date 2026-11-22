@@ -44,9 +44,11 @@ MCP 平台功能与业务 Runtime 的职责、源码入口和依赖方向遵循[
 `source.lock.json` 锁定官方仓库提交、Git tree、`pnpm-lock.yaml` 摘要、包管理器版本和 Node 基础镜像 OCI index digest；当前锁定 `v0.2.2-rc.2`，Web 组合原生包含 Schedule 服务和任务界面。所有 Experiment 共用这份锁。宿主来源解析将 Linux `x86_64`/`amd64` 映射为 `linux/amd64`，将 Linux `aarch64`/`arm64` 映射为 `linux/arm64`，其他系统或架构明确拒绝。构建指纹和本地镜像标签包含解析出的平台，因此同一锁定源码在两种架构上的镜像身份不同，不能混用。宿主来源解析脚本不进入 Runtime 镜像，因此不参与镜像构建指纹。`build-image.sh` 新建临时源码工作树，在宿主侧核对提交、tree 和锁摘要后用 BuildKit named context 构建。官方构建脚本支持显式 `DSH_CLIENT_COMMIT_HASH`；构建器不依赖 named context 是否携带 `.git`，只安装本地 C 编译及 musl 工具，最终镜像不保留这些构建工具或 `.git`。本仓库没有 DSH 源码副本。
 
 ```bash
-bash runtime/adapters/dsh-container/build-image.sh
-# 多来源时显式选择：build-image.sh --source <experiment-id>
+platform/hep image build --arch amd64 --runtime-role managed
+platform/hep image build --arch amd64 --runtime-role standalone
 ```
+
+托管目标使用镜像用途标签 `io.hep.runtime-role=managed`，由 `hep-tools-browser` 提供评测浏览器。其平台附加依赖锁从共用锁离线投影，原生 DSH 安装树和中文字体沿用同一构建输入。独立目标保留 Chromium 和内置 MCP 分组服务，可用于独立智能体导出。省略用途时沿用独立目标，已有镜像标签和实例绑定仍可使用。构建可通过 `--source business:<agent-id>` 校验指定来源，平台打包可用 `--image-id` 选择构建回执中的托管镜像。
 
 APT 索引使用 `Error-Mode=any`、单次重试、30 秒 HTTP 连接超时和 IPv4；失败必须中止，而非沿用不完整索引。默认主源使用 `http://mirrors.tuna.tsinghua.edu.cn/debian`，security 保持 `http://deb.debian.org/debian-security`；TUNA 不可达时可显式加 `--apt-mirror http://deb.debian.org/debian` 回退到官方主源。构建前先用同一锁定 Node 底座执行 Debian archive keyring 签名的 APT 更新预检，main、updates、security 任一签名或索引失败即停；Dockerfile 中再次校验，构建证据记录两条实际镜像 URI。回退源改变了构建期软件包的分发路径、可用性和更新时间边界，虽未降低 Debian 签名校验，也不能把它说成与默认源的网络来源完全相同。
 

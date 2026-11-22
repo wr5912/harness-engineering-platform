@@ -8,6 +8,7 @@ task_source_dir=""
 task_standalone_dir=""
 task_source_id=""
 task_arch=""
+task_runtime_role=""
 task_base_image_archive=""
 task_evidence_file=""
 task_build_network=""
@@ -23,7 +24,7 @@ task_pip_index_url="$HEP_PIP_INDEX_URL"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
-      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--apt-mirror http://mirrors.aliyun.com/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian]\n' "$0"
+      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--runtime-role managed|standalone] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--apt-mirror http://mirrors.aliyun.com/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|http://deb.debian.org/debian]\n' "$0"
       printf 'Build locked official DSH source. APT defaults to Aliyun with one Debian official fallback; --apt-mirror keeps the explicit selection.\n'
       printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
@@ -47,6 +48,11 @@ while [[ $# -gt 0 ]]; do
     --arch)
       [[ $# -ge 2 && ( "$2" == amd64 || "$2" == arm64 ) && -z "$task_arch" ]] || { printf 'Expected --arch amd64|arm64\n' >&2; exit 2; }
       task_arch="$2"
+      shift 2
+      ;;
+    --runtime-role)
+      [[ $# -ge 2 && ( "$2" == managed || "$2" == standalone ) && -z "$task_runtime_role" ]] || { printf 'Expected --runtime-role managed|standalone\n' >&2; exit 2; }
+      task_runtime_role="$2"
       shift 2
       ;;
     --base-image-archive)
@@ -77,6 +83,7 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+task_runtime_role="${task_runtime_role:-standalone}"
 # 构建容器中的回环地址不指向宿主代理；只调整构建网络，不改变业务实例网络。
 if [[ -z "$task_build_network" ]]; then
   task_build_network="$("$task_node" -e '
@@ -104,9 +111,9 @@ if ! task_buildx_version="$(docker buildx version 2>&1)"; then
 fi
 printf 'hep: 正在构建平台插件与 Web 制品\n' >&2
 (cd "$task_repo_dir/platform/plugin" && "$task_pnpm" run build) >&2
-task_dependency_scope=()
+task_dependency_scope=(--runtime-role "$task_runtime_role")
 if [[ "$task_source_id" == business:* ]]; then
-  task_dependency_scope=(--agent "$task_source_id")
+  task_dependency_scope+=(--agent "$task_source_id")
 fi
 "$task_node" "$task_repo_dir/platform/deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_dependency_scope[@]}" >&2
 task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
@@ -120,13 +127,13 @@ task_platform="$("$task_python" "$task_adapter_dir/source_contract.py" --source 
 task_cli_version="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.cli_version)"
 task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.local_image_tag)"
 task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.build_fingerprint)"
-if [[ -n "$task_arch" ]]; then
-  task_platform="linux/$task_arch"
-  task_identity="$("$task_python" "$task_adapter_dir/source_contract.py" --image-identity-for "$task_platform")"
+if [[ -n "$task_arch" || "$task_runtime_role" == managed ]]; then
+  if [[ -n "$task_arch" ]]; then task_platform="linux/$task_arch"; fi
+  task_identity="$("$task_python" "$task_adapter_dir/source_contract.py" --image-identity-for "$task_platform" --runtime-role "$task_runtime_role")"
   task_image_tag="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$task_identity")"
   task_image_build_fingerprint="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
 fi
-task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --image-input-digests)"
+task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --image-input-digests --runtime-role "$task_runtime_role")"
 task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
 task_source_repository="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.repository)"
 if [[ -z "$task_evidence_file" ]]; then
@@ -150,7 +157,7 @@ task_cleanup() {
 trap task_cleanup EXIT
 
 task_standalone_dir="$(mktemp -d /tmp/dsh-standard-runtime.XXXXXXXX)"
-"$task_node" "$task_adapter_dir/stage-standalone.mts" "$task_standalone_dir"
+"$task_node" "$task_adapter_dir/stage-standalone.mts" "$task_standalone_dir" "$task_runtime_role"
 task_source_dir="$(mktemp -d /tmp/dsh-adapter-source.XXXXXXXX)"
 git -C "$task_source_dir" init -q
 git -C "$task_source_dir" remote add origin "$task_source_repository"
@@ -268,10 +275,11 @@ else
   exit 1
 fi
 
-printf 'hep: 正在构建 %s 标准 Runtime 镜像\n' "$task_platform" >&2
+printf 'hep: 正在构建 %s %s 标准 Runtime 镜像\n' "$task_platform" "$task_runtime_role" >&2
 docker buildx build \
   --progress plain \
   --platform "$task_platform" \
+  --target "$task_runtime_role" \
   --network "$task_build_network" \
   --build-context "dsh_source=$task_source_dir" \
   --build-context "standalone_runtime=$task_standalone_dir" \
@@ -315,11 +323,14 @@ task_runtime_version="$(task_diagnostic_probe 'DSH CLI 版本' docker run --pull
 task_dsh_command_version="$(task_diagnostic_probe 'DSH 命令版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" --version)"
 task_dsh_web_help="$(task_diagnostic_probe 'DSH Web 帮助' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint dsh "$task_image_ref" web --help)"
 task_pnpm_runtime_version="$(task_diagnostic_probe 'pnpm 版本' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint pnpm "$task_image_ref" --version)"
-task_chromium_diagnostic="$(task_diagnostic_probe 'Chromium' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium && printf available')"
+task_chromium_diagnostic="tools-separate"
+if [[ "$task_runtime_role" == standalone ]]; then
+  task_chromium_diagnostic="$(task_diagnostic_probe 'Chromium' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint sh "$task_image_ref" -c 'test -x /usr/bin/chromium && printf available')"
+fi
 # 使用镜像自身的 fontconfig 和字体核对中文匹配，不借用宿主字体目录。
 task_zh_font_family="$(task_diagnostic_probe '中文字体' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
 
-"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic" <<'PY'
+"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic" "$task_runtime_role" <<'PY'
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -354,7 +365,8 @@ evidence = {
     "image_label_key": sys.argv[19],
     "image_label_fingerprint": sys.argv[25],
     "image_input_digests": json.loads(sys.argv[20]),
-    "chromium_executable": "/usr/bin/chromium",
+    "runtime_role": sys.argv[31],
+    "chromium_executable": "/usr/bin/chromium" if sys.argv[31] == "standalone" else None,
     "chinese_font_family": sys.argv[21],
     "apt_signed_metadata_preflight": "pass",
     "registry_digest_verified": False,
@@ -370,7 +382,7 @@ if not re.fullmatch(r"sha256:[0-9a-f]{64}", evidence["local_image_id"]):
     warnings.append(f"Image ID 探测结果：{evidence['local_image_id']}")
 if "Usage: dsh --profile web" not in sys.argv[29]:
     warnings.append(f"DSH Web 帮助探测结果：{sys.argv[29]}")
-if sys.argv[30] != "available":
+if sys.argv[31] == "standalone" and sys.argv[30] != "available":
     warnings.append(f"Chromium 探测结果：{sys.argv[30]}")
 if not re.search(r"Noto.*CJK", evidence["chinese_font_family"]):
     warnings.append(f"中文字体探测结果：{evidence['chinese_font_family']}")

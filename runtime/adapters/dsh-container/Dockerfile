@@ -46,14 +46,14 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && rm -rf /opt/dsh/.git /opt/dsh/.npmrc
 
 ARG DSH_NODE_BASE
-FROM ${DSH_NODE_BASE}
+FROM ${DSH_NODE_BASE} AS runtime-common
 
 ENV COREPACK_HOME=/opt/corepack
 COPY --from=build --chown=node:node /opt/corepack /opt/corepack
 COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh
 
-# 评测复用 Playwright、镜像内中文字体；固定流程使用 Python 标准库和时区数据。
+# 两种 Runtime 均支持中文报告、Python 和时区数据。
 ARG DSH_APT_MIRROR
 ARG DSH_NPM_REGISTRY
 ARG DSH_PIP_INDEX_URL
@@ -61,11 +61,10 @@ ARG PIP_NO_INDEX
 COPY apt-mirror.sh /opt/dsh-adapter/apt-mirror.sh
 RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
     && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
-      install -y --no-install-recommends chromium fontconfig fonts-noto-cjk python3 python3-venv tzdata \
+      install -y --no-install-recommends fontconfig fonts-noto-cjk python3 python3-venv tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && cd /opt/dsh/apps/web \
-    && node --input-type=module -e "await import('playwright'); await import('fflate')" \
-    && chromium --version >/dev/null \
+    && node --input-type=module -e "await import('fflate')" \
     && fc-cache -f \
     && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK'
 
@@ -102,3 +101,19 @@ ENV HOME=/var/lib/dsh DSH_HOME=/var/lib/dsh XDG_CACHE_HOME=/var/lib/dsh/.cache
 WORKDIR /work/harness/workspace
 USER node
 ENTRYPOINT ["node", "/opt/dsh/apps/cli/lib/bin.js"]
+
+FROM runtime-common AS managed
+LABEL io.hep.runtime-role=managed
+
+FROM runtime-common AS standalone
+LABEL io.hep.runtime-role=standalone
+USER root
+COPY apt-mirror.sh /tmp/hep-apt-mirror.sh
+RUN sh /tmp/hep-apt-mirror.sh "$DSH_APT_MIRROR" \
+    && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
+      install -y --no-install-recommends chromium \
+    && rm -rf /var/lib/apt/lists/* /tmp/hep-apt-mirror.sh \
+    && cd /opt/dsh/apps/web \
+    && node --input-type=module -e "await import('playwright')" \
+    && chromium --version >/dev/null
+USER node

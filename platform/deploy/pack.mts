@@ -154,37 +154,27 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
 
 function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   if (!options.includeImage) return undefined
-  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, options.imageArchive ? { archive: resolve(options.imageArchive), id: options.imageId } : { id: options.imageId, tag: options.imageTag })
+  const archive = options.imageArchive ? resolve(options.imageArchive) : undefined
+  if (archive && !existsSync(archive)) throw new Error(`镜像归档不存在：${archive}`)
+  const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, {
+    archive, id: options.imageId, tag: options.imageTag,
+  })
   writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
   const target = join(staging, bundlePaths.images)
   mkdirSync(target, { recursive: true })
-  if (options.imageArchive) {
-    const archive = resolve(options.imageArchive)
-    if (!existsSync(archive)) throw new Error(`镜像归档不存在：${archive}`)
-    const info = inspectImageArchive(archive, options.imageTag ?? options.imageId ?? '')
-    const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
-    if (problems.length) throw new Error(problems.join('；'))
-    const fileName = basename(archive)
-    copyAsset(archive, join(target, fileName))
-    return {
-      tag: info.repoTags?.find(tag => tag === options.imageTag) ?? info.repoTags?.[0] ?? info.id,
-      id: info.id,
-      fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
-      arch: info.arch as Arch | undefined,
-      archive: `${bundlePaths.images}/${fileName}`,
-    }
-  }
-  const tag = options.imageId ?? options.imageTag ?? expectedImage(join(staging, bundlePaths.program), options.arch).tag
-  const info = inspectImage(tag)
+  const reference = options.imageId ?? options.imageTag ?? (archive ? '' : expectedImage(join(staging, bundlePaths.program), options.arch).tag)
+  const info = archive ? inspectImageArchive(archive, options.imageTag ?? reference, options.arch) : inspectImage(reference)
   const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
   if (problems.length) throw new Error(problems.join('；'))
-  const archiveName = `${tag.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
-  saveImage(tag, join(target, archiveName))
+  const archiveName = archive ? basename(archive) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
+  if (archive) copyAsset(archive, join(target, archiveName))
+  else saveImage(reference, join(target, archiveName))
   return {
     tag: info.repoTags?.find(name => name === options.imageTag) ?? info.repoTags?.[0] ?? info.id,
     id: info.id,
     fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
     arch: info.arch as Arch | undefined,
+    role: audit.role,
     archive: `${bundlePaths.images}/${archiveName}`,
   }
 }

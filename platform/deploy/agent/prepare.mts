@@ -7,6 +7,7 @@ import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { runtimeDependencies } from './dependencies.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
+import { assertStandaloneRuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export function defaultAgentResourcesDir(input: Pick<AgentPackageInput, 'programRoot' | 'arch'>): string {
   return workspaceLocalPath(resolve(input.programRoot), 'deploy-assets', input.arch)
@@ -63,11 +64,13 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     const existingArchive = input.imageArchive ?? (existsSync(join(target, imageArchive)) ? join(target, imageArchive) : undefined)
     if (existingArchive) {
       info = inspectImageArchive(existingArchive, expected?.tag, input.arch)
+      assertStandaloneRuntimeRole(info.labels)
       await agentCommand('/bin/cp', ['--', existingArchive, join(staging, imageArchive)], { signal: hooks.signal })
     } else {
       if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) console.error('提醒：准备资源的目标架构与宿主记录不同；继续使用所选镜像')
       info = (previous?.image ? findAvailableImage(previous.image) : undefined) ?? (expected ? findAvailableImage(expected) : undefined)
         ?? inspectImage(expected?.tag ?? previous?.image.id ?? previous?.image.tag ?? '')
+      assertStandaloneRuntimeRole(info.labels)
       const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
       if (problems.length) throw new Error(problems.join('；'))
       const reference = info.repoTags?.find(tag => tag === expected.tag) ?? info.repoTags?.[0] ?? info.id
@@ -76,7 +79,7 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
     if (info.os !== 'linux') problems.push('标准镜像不是 Linux 镜像')
     if (problems.length) throw new Error(problems.join('；'))
-    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id }, input.experimentId)
+    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id, role: 'standalone' }, input.experimentId)
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
       image: { tag: info.repoTags?.find(tag => tag === expected?.tag) ?? info.repoTags?.[0] ?? info.id, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: (info.arch ?? input.arch) as AgentResourceManifest['arch'], archive: imageArchive },

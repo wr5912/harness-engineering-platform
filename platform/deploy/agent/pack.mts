@@ -72,7 +72,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const image = inspectImageArchive(imagePath, resourceManifest.image.tag!)
   const imageProblems = verifyImageInfo(image, { id: resourceManifest.image.id, arch: input.arch, fingerprint: resourceManifest.image.fingerprint })
   if (imageProblems.length) throw new Error(imageProblems.join('；'))
-  const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id }, input.experimentId)
+  const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id, role: 'standalone' }, input.experimentId)
   const actualImage = { ...resourceManifest.image, id: image.id,
     tag: image.repoTags?.find(tag => tag === resourceManifest.image.tag) ?? image.repoTags?.[0] ?? image.id,
     fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],

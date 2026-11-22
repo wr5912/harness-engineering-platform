@@ -15,6 +15,7 @@ import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/co
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
+import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -204,11 +205,8 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   // 可选来源种子只按数据读取；无 MCP manager 时保留 DSH 原生装载。
   const entries = existsSync(seed) ? yaml.load(readFileSync(seed, 'utf8')) ?? [] : []
   if (!Array.isArray(entries) || entries.some(item => item?.insert !== undefined && !Array.isArray(item.insert))) throw new Error('业务来源 MCP 配置种子无效')
-  const managers = entries.flatMap(item => [item, ...(item?.insert ?? [])])
-    .filter(item => item?.id === 'mcp-session-manager' || typeof item?.name === 'string' && /(?:^|\/)mcp-manager\/(?:index\.(?:mjs|js|ts))$/.test(item.name))
-  if (managers.length > 1 || managers.length === 1 && (typeof managers[0]?.id !== 'string' || !managers[0].id
-    || typeof managers[0]?.name !== 'string' || !/(?:^|\/)mcp-manager\/(?:index\.(?:mjs|js|ts))$/.test(managers[0].name)
-    || !managers[0].config || typeof managers[0].config !== 'object' || Array.isArray(managers[0].config))) {
+  const managers: any[] = managedMcpDeclarations(entries)
+  if (managers.length > 1 || managers.length === 1 && !isReplaceableMcpDeclaration(managers[0])) {
     throw new Error('业务来源 MCP manager 声明冲突或配置无效')
   }
   const manager = managers[0]

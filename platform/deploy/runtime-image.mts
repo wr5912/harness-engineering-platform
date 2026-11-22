@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import type { Arch } from './manifest.mts'
 import { instanceStateRoot } from '../plugin/src/workspace.ts'
 import { listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration } from '../store/registration.mts'
+import { runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -19,6 +21,7 @@ export interface RuntimeImageRecord {
   source?: { kind: string; commit: string; tree: string; repository?: string; version?: string; scope?: string; evidence_sha256?: string }
   os?: string
   fingerprint?: string
+  role?: RuntimeRole
   selectedAt?: string
   warnings?: string[]
 }
@@ -104,12 +107,14 @@ function instanceNameOf(value: string): string {
   return value
 }
 function record(info: ImageInfo, arch: Arch, fingerprint?: string, tag = visibleTags(info)[0]): RuntimeImageRecord {
-  return { id: info.id, tag, arch: info.arch ?? 'unknown', os: info.os, fingerprint, size: info.size, created: info.created }
+  const role = info.labels?.[runtimeRoleLabel]
+  return { id: info.id, tag, arch: info.arch ?? 'unknown', os: info.os, fingerprint, size: info.size, created: info.created,
+    ...(role === 'managed' || role === 'standalone' ? { role } : {}) }
 }
-function expected(programRoot: string, arch: Arch) {
+function expected(programRoot: string, arch: Arch, role?: RuntimeRole) {
   try {
     const lock = readDshSourceLock(programRoot)
-    return { ...expectedImage(resolve(programRoot), arch), source: { kind: 'current-build', commit: lock.commit, tree: lock.tree, repository: lock.repository, version: lock.cli_version }, warnings: [] as string[] }
+    return { ...expectedImage(resolve(programRoot), arch, process.env, role), source: { kind: 'current-build', commit: lock.commit, tree: lock.tree, repository: lock.repository, version: lock.cli_version }, warnings: [] as string[] }
   } catch (error) {
     return { tag: '', fingerprint: '', source: undefined, warnings: [`Runtime 来源信息无法读取：${error instanceof Error ? error.message : error}`] }
   }
@@ -128,6 +133,7 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
   const state = readState(dataRoot, environment)
   const output = run('docker', ['image', 'ls', '--format', '{{json .}}'])
   const identity = expected(programRoot, arch)
+  let managedIdentity: ReturnType<typeof expected> | undefined
   const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, warnings: string[] }> = []
   for (const line of output.split('\n').filter(Boolean)) {
     const row = JSON.parse(line) as { Repository?: string, Tag?: string, ID?: string }
@@ -139,9 +145,9 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
     if (seen.has(info.id)) continue
     seen.add(info.id)
     const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
-    const warnings = verification(info, identity, arch, state).warnings
-    const displayTag = info.repoTags?.includes(identity.tag) ? identity.tag : visibleTags(info)[0]
-    const source = verification(info, identity, arch, state).source
+    const selectedIdentity = info.labels?.[runtimeRoleLabel] === 'managed' ? (managedIdentity ??= expected(programRoot, arch, 'managed')) : identity
+    const { warnings, source } = verification(info, selectedIdentity, arch, state)
+    const displayTag = info.repoTags?.includes(selectedIdentity.tag) ? selectedIdentity.tag : visibleTags(info)[0]
     items.push({ ...record(info, arch, fingerprint, displayTag), source, tags: visibleTags(info), standard: warnings.length === 0, warnings })
   }
   return { schemaVersion: 1, environment, registry_environment: state.environment, expected: identity, selected: state.selected ?? null, items }
@@ -149,7 +155,7 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
 export function inspectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {
   const info = inspectImage(target)
   const retained = evidenceFile ? retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile) : undefined
-  const expectedIdentity = expected(programRoot, arch)
+  const expectedIdentity = expected(programRoot, arch, info.labels?.[runtimeRoleLabel] === 'managed' ? 'managed' : undefined)
   const state = readState(dataRoot, environment)
   const checked = verification(info, expectedIdentity, arch, state)
   const warnings = [...checked.warnings, ...(retained?.warnings ?? [])]
@@ -167,7 +173,8 @@ function verification(info: ImageInfo, identity: { tag: string; fingerprint: str
   return { warnings, source: warnings.length ? undefined : identity.source }
 }
 function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arch: Arch, environment: string, evidenceFile?: string): RuntimeImageRecord {
-  const state = readState(dataRoot, environment), identity = expected(programRoot, arch)
+  const state = readState(dataRoot, environment)
+  const identity = expected(programRoot, arch, info.labels?.[runtimeRoleLabel] === 'managed' ? 'managed' : undefined)
   let source: RuntimeImageRecord['source']
   const warnings: string[] = []
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
@@ -175,6 +182,7 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
     try {
       const bytes = readFileSync(resolve(evidenceFile)), evidence = JSON.parse(bytes.toString('utf8'))
       if (evidence.build_status !== 'pass' || evidence.local_image_id !== info.id || evidence.image_build_fingerprint !== fingerprint
+        || evidence.runtime_role && evidence.runtime_role !== info.labels?.[runtimeRoleLabel]
         || evidence.platform !== `linux/${info.arch}` || !/^[a-f0-9]{40}$/.test(evidence.source_commit ?? '')
         || !/^[a-f0-9]{40}$/.test(evidence.source_tree ?? '') || !Object.keys(evidence.image_input_digests ?? {}).length
         || Object.values(evidence.image_input_digests ?? {}).some(value => typeof value !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value))) {

@@ -61,3 +61,18 @@ class TestImageInputs:
         assert "web/container-webserver.mjs" in inputs
         assert "web/build.outputs.json" not in inputs
         assert str(path) in capsys.readouterr().err
+
+    @pytest.mark.parametrize("platform", ["linux/amd64", "linux/arm64"])
+    def test_identity_distinguishes_roles_and_ignores_standalone_artifacts_in_managed(self, platform):
+        lock_path = self.adapter / "source.lock.json"
+        lock = json.loads(lock_path.read_text())
+        def fingerprint(role):
+            return source_contract.image_build_fingerprint(
+                lock, image_platform_name=platform, lock_path=lock_path, adapter=self.adapter, runtime_role=role
+            )
+        managed = fingerprint("managed")
+        standalone = fingerprint("standalone")
+        assert managed != standalone
+        (self.program / "platform/plugin/lib/standalone-plugin.js").write_text("standalone-specific change")
+        assert fingerprint("managed") == managed
+        assert fingerprint("standalone") != standalone

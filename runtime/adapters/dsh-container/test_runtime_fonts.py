@@ -10,8 +10,14 @@ ADAPTER = Path(__file__).resolve().parent
 
 def test_runtime_installs_chinese_fonts_and_fontconfig_in_final_image():
     dockerfile = (ADAPTER / "Dockerfile").read_text()
-    runtime = dockerfile.split("FROM ${DSH_NODE_BASE}")[-1]
-    assert "chromium fontconfig fonts-noto-cjk" in runtime
+    runtime, targets = dockerfile.split("FROM runtime-common AS managed", maxsplit=1)
+    runtime = runtime.split("FROM ${DSH_NODE_BASE} AS runtime-common", maxsplit=1)[1]
+    managed, standalone = targets.split("FROM runtime-common AS standalone", maxsplit=1)
+    assert "install -y --no-install-recommends fontconfig fonts-noto-cjk" in runtime
+    assert "chromium" not in runtime + managed
+    assert "install -y --no-install-recommends chromium" in standalone
+    assert "chromium --version" in standalone
+    assert "USER node" in standalone
     assert "fc-cache -f" in runtime
     assert "fc-match -f '%{family}\\n' 'sans-serif:lang=zh-cn'" in runtime
     assert "grep -Eq 'Noto.*CJK'" in runtime

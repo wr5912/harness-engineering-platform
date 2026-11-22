@@ -7,6 +7,7 @@ import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from 
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { pnpmLockCheck } from '../../check/dependency-rules.mts'
+import { assertStandaloneRuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
@@ -54,6 +55,25 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/alternate-runtime.js.*server/s)
   write(source, 'export {}\n')
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /平台业务依赖投影与产物不一致/)
+})
+
+test('托管锁仅略过实际替换的原生 MCP manager 入口，独立包继续校验其依赖', t => {
+  const f = fixture(t)
+  const managed = join(f.candidate, 'dsh/managed')
+  const harness = join(f.candidate, 'harness.yaml')
+  write(harness, readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile_manifest: dsh/managed/web-profile.package.json\n'))
+  const entry = "import '@modelcontextprotocol/server'\n"
+  write(join(managed, 'mcp-manager/index.mjs'), entry)
+  catalog(f, { '@modelcontextprotocol/server': '2.0.0', zod: '4.6.6' })
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { role: 'managed' }), /index\.mjs.*server/)
+  const seed = join(managed, 'web-profile.seed.patch.yml')
+  write(seed, '- id: mcp-session-manager\n  name: file:///opt/dsh-managed/mcp-manager/index.mjs\n  config: {}\n')
+  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data, { role: 'managed' }).node, { zod: '4.6.6' })
+  assert.ok(assertStandardRuntimeDependencies(f.program, f.data).node['@modelcontextprotocol/server'])
+  write(join(managed, 'other.mjs'), entry)
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { role: 'managed' }), /other\.mjs.*server/)
+  assert.throws(() => assertStandaloneRuntimeRole({ 'io.hep.runtime-role': 'managed' }), /包含浏览器/)
+  assert.doesNotThrow(() => assertStandaloneRuntimeRole())
 })
 
 test('标准依赖版本或完整性摘要未锁定即失败', t => {
@@ -144,4 +164,16 @@ test('直接构建入口使用不可变镜像 ID，收紧 umask 后非 root 仍�
   } finally { process.umask(previousMask) }
   const run = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).find(args => args[0] === 'run')
   assert.match(run[run.length - 2], /^sha256:[0-9a-f]{64}$/)
+})
+
+test('按实际镜像用途运行离线审计，独立包拒绝托管镜像', t => {
+  const f = fixture(t), docker = join(f.root, 'audit-bin/docker')
+  catalog(f, { '@modelcontextprotocol/server': '2.0.0' })
+  write(docker, readFileSync(docker, 'utf8').replace('Labels: {', "Labels: { 'io.hep.runtime-role': 'managed',"), 0o755)
+  const tag = 'dsh:fixture-amd64'
+  assert.equal(assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag }).role, 'managed')
+  assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag, role: 'standalone' }), /实际为 managed/)
+  const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).filter(args => args[0] === 'run')
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].includes('--read-only'))
 })

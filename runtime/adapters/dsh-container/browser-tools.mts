@@ -103,7 +103,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       if (json) console.log(JSON.stringify({ status: 'succeeded', role: 'runtime' }))
       process.exit(0)
     }
-    const usage = '使用 hep image <build|build-tools|verify-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [--build-network host] [--json]'
+    const usage = '使用 hep image <build|build-tools|verify-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [build: --runtime-role managed|standalone] [--build-network host] [--json]'
     if (!command || command === '--help' || args.includes('--help')) {
       console.log(json ? JSON.stringify({ usage }) : usage)
       process.exit(0)

@@ -64,7 +64,7 @@ CONTAINER_EVAL_INPUT = "/work/eval-input"
 IMAGE_FINGERPRINT_VERSION = "3"
 IMAGE_LABEL_KEY = "org.harness-engineering-platform.dsh.image-build-fingerprint"
 # source_contract.py 只在宿主读取来源，不进入镜像；路径/目录调整不能改变 Runtime 镜像身份。
-IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "stage-standalone.mts")
+IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "runtime-role.mts", "stage-standalone.mts")
 IMAGE_ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
 
@@ -78,7 +78,7 @@ def image_platform() -> str:
     return f"linux/{architecture}"
 
 
-def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER) -> dict[str, str]:
+def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER, runtime_role: str = "standalone") -> dict[str, str]:
     """返回会改变本地镜像内容或构建方式的输入摘要。"""
     paths = {lock_path.name: lock_path}
     paths.update({name: adapter / name for name in IMAGE_BUILD_FILES})
@@ -90,7 +90,10 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
     for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts", "prepare-verification-home.mjs", "runtime-packages.mjs"):
         paths[name] = adapter / name
     program = adapter.parent.parent.parent
-    for name in ("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js", "model-binding-runtime.js"):
+    runtime_files = ["model-binding-runtime.js"]
+    if runtime_role == "standalone":
+        runtime_files.extend(("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js"))
+    for name in runtime_files:
         paths[f"standalone/{name}"] = program / "platform/plugin/lib" / name
     web = program / "runtime/adapters/dsh-web/lib"
     manifest_path = web / "build.outputs.json"
@@ -118,17 +121,22 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
 
 
 def image_build_fingerprint(lock: dict, *, image_platform_name: str | None = None,
-                            lock_path: Path = LOCK, adapter: Path = ADAPTER) -> str:
+                            lock_path: Path = LOCK, adapter: Path = ADAPTER,
+                            runtime_role: str = "standalone") -> str:
     """由锁定来源和镜像构建输入生成稳定的本地镜像身份。"""
     selected_platform = image_platform() if image_platform_name is None else image_platform_name
     if selected_platform not in ("linux/amd64", "linux/arm64"):
         raise ValueError(f"unsupported DSH image platform: {selected_platform}")
+    if runtime_role not in ("managed", "standalone"):
+        raise ValueError(f"unsupported DSH Runtime role: {runtime_role}")
     payload = {
         "version": IMAGE_FINGERPRINT_VERSION,
         "platform": selected_platform,
         "source_lock": lock,
-        "input_digests": image_build_input_digests(lock_path=lock_path, adapter=adapter),
+        "input_digests": image_build_input_digests(lock_path=lock_path, adapter=adapter, runtime_role=runtime_role),
     }
+    if runtime_role == "managed":
+        payload["runtime_role"] = runtime_role
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
@@ -451,6 +459,7 @@ def main() -> None:
     parser.add_argument("--repo", type=Path, default=REPO, help="用户数据工作区根目录")
     parser.add_argument("--image-identity-for", choices=("linux/amd64", "linux/arm64"),
                         help="print the locked standard image identity for a target platform")
+    parser.add_argument("--runtime-role", choices=("managed", "standalone"), default="standalone")
     parser.add_argument("--field", help="print one top-level scalar field")
     parser.add_argument("--image-input-digests", action="store_true",
                         help="print image build input SHA-256 digests")
@@ -464,9 +473,10 @@ def main() -> None:
     try:
         if args.image_identity_for:
             lock = _read_source_lock(LOCK)
-            fingerprint = image_build_fingerprint(lock, image_platform_name=args.image_identity_for)
+            fingerprint = image_build_fingerprint(lock, image_platform_name=args.image_identity_for, runtime_role=args.runtime_role)
+            role_suffix = "-managed" if args.runtime_role == "managed" else ""
             print(json.dumps({
-                "tag": f"{lock.get('local_image_tag') or 'hep_runtime:local'}-{args.image_identity_for.split('/')[1]}-{fingerprint[7:19]}",
+                "tag": f"{lock.get('local_image_tag') or 'hep_runtime:local'}{role_suffix}-{args.image_identity_for.split('/')[1]}-{fingerprint[7:19]}",
                 "fingerprint": fingerprint,
             }, separators=(",", ":")))
             return
@@ -485,7 +495,7 @@ def main() -> None:
             )
             print(json.dumps(plan, ensure_ascii=False, separators=(",", ":")))
         elif args.image_input_digests:
-            print(json.dumps(image_build_input_digests(lock_path=Path(contract["runtime_lock"])),
+            print(json.dumps(image_build_input_digests(lock_path=Path(contract["runtime_lock"]), runtime_role=args.runtime_role),
                              ensure_ascii=False, sort_keys=True, separators=(",", ":")))
         elif args.env_names:
             if contract["required_env_names"]:

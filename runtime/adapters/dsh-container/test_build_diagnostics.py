@@ -23,7 +23,8 @@ def git(path, *args):
 
 
 @pytest.mark.parametrize("mode", ["match", "stderr", "mismatch", "run-failure", "inspect-failure"])
-def test_build_records_actual_source_and_probe_differences_only_warn(tmp_path, mode):
+@pytest.mark.parametrize("role", ["managed", "standalone"])
+def test_build_records_actual_source_and_probe_differences_only_warn(tmp_path, mode, role):
     repository = tmp_path / "source with spaces"
     repository.mkdir()
     git(repository, "init", "-q")
@@ -59,6 +60,7 @@ else:
         "task_package_manager": "pnpm@10", "task_node_base": "node@sha256:fixture", "task_image_tag": "runtime:fixture", "task_platform": "linux/amd64",
         "task_cli_version": "1.0", "task_pnpm_version": "10", "task_build_network": "default", "task_apt_mirror": "http://mirrors.aliyun.com/debian",
         "task_npm_registry": "https://npm.example/", "task_image_build_fingerprint": "expected-fp", "task_image_label_key": "fingerprint", "task_image_input_digests": "{}",
+        "task_runtime_role": role,
     }
     source = SCRIPT.read_text()
     body = "\n".join(f"{key}={shlex.quote(value)}" for key, value in setup.items()) + "\n" + source_recording(source) + "\n" + source[source.index("task_diagnostic_probe() {"):]
@@ -70,6 +72,8 @@ else:
     assert report["source_tree"] == actual["tree"]
     assert report["pnpm_lock_sha256"] == actual["pnpm_lock_sha256"]
     assert report["declared_source"] == declared
+    assert report["runtime_role"] == role
+    assert report["chromium_executable"] == ("/usr/bin/chromium" if role == "standalone" else None)
     assert report["diagnostic_status"] == ("pass" if matches else "warning")
     assert bool(report["warnings"]) == (not matches)
     if mode == "inspect-failure":
@@ -82,7 +86,9 @@ else:
         assert "successful native probe warning" in result.stderr
         assert report["image_label_fingerprint"] == "expected-fp"
         assert report["dsh_cli_version"] == "1.0"
-    for args in map(json.loads, calls.read_text().splitlines()):
+    runs = list(map(json.loads, calls.read_text().splitlines()))
+    assert any("/usr/bin/chromium" in args[-1] for args in runs) == (role == "standalone")
+    for args in runs:
         if args[0] == "run":
             assert "--pull" in args and args[args.index("--pull") + 1] == "never"
             assert args[args.index("--network") + 1] == "none"

@@ -5,16 +5,28 @@ import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import type { Arch } from './manifest.mts'
+import { managedExcludedDependencies, readRuntimeRole, runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export type RuntimeDependencyContract = ReturnType<typeof assertStandardRuntimeDependencies>
 
 /** 在镜像自己的 Node/Python 中执行，禁止用宿主依赖或联网安装掩盖缺失。 */
 export function runtimeDependencyProbe(contract: RuntimeDependencyContract) {
-  return `import { readFileSync } from 'node:fs';
+  return `import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const contract = ${JSON.stringify(contract)};
+const runtime = '/opt/dsh-standalone';
+const nodeModules = runtime + '/dependencies/node_modules/';
+if (contract.role === 'managed') {
+  for (const name of ${JSON.stringify([...managedExcludedDependencies, 'hono', 'playwright'])}) {
+    if (existsSync(nodeModules + name + '/package.json')) throw new Error(name + ': unexpected platform dependency in managed Runtime');
+  }
+  if (existsSync('/usr/bin/chromium') || existsSync(runtime + '/standalone-plugin.js')) {
+    throw new Error('standalone browser or group server found in managed Runtime');
+  }
+}
 for (const [name, expected] of Object.entries(contract.node)) {
-  const actual = JSON.parse(readFileSync('/opt/dsh-standalone/dependencies/node_modules/' + name + '/package.json', 'utf8')).version;
+  const actual = JSON.parse(readFileSync(nodeModules + name + '/package.json', 'utf8')).version;
   if (actual !== expected) throw new Error(name + ': expected ' + expected + ', got ' + actual);
 }
 for (const specifier of contract.imports) await import(specifier);
@@ -45,11 +57,14 @@ console.log(JSON.stringify({ status: 'passed', agents: contract.agents, node: co
 }
 
 /** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
-export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string }, source?: string) {
+export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch, image: { id?: string; tag?: string; archive?: string; role?: RuntimeRole }, source?: string) {
   if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位业务仓')
-  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch })
-  const expected = expectedImage(programRoot, arch)
-  let info = image.archive ? inspectImageArchive(image.archive, expected.tag, arch) : inspectImage(image.id || image.tag || expected.tag)
+  const reference = image.tag || (image.id || image.archive ? '' : expectedImage(programRoot, arch, process.env, image.role).tag)
+  let info = image.archive ? inspectImageArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
+  const role = readRuntimeRole(info.labels?.[runtimeRoleLabel])
+  if (image.role && role !== image.role) throw new Error(`标准 Runtime 用途应为 ${image.role}，实际为 ${role}`)
+  const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch, role })
+  const expected = expectedImage(programRoot, arch, process.env, role)
   const problems = verifyImageInfo(info, { arch, fingerprint: expected.fingerprint, id: image.id })
   if (problems.length) throw new Error(`标准 Runtime 严格校验失败：${problems.join('；')}`)
   if (image.archive) {
@@ -74,6 +89,6 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
       '/opt/dsh-standalone/audit.mjs'], { timeout: 0 }).trim().split('\n').at(-1)!)
     if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
     console.error(`标准 Runtime 本次业务依赖校验通过：${contract.agents.join('、')}`)
-    return { image: info.id, fingerprint: expected.fingerprint, ...receipt, agentReports: contract.agentReports }
+    return { image: info.id, fingerprint: expected.fingerprint, ...receipt, role, agentReports: contract.agentReports }
   } finally { rmSync(directory, { recursive: true, force: true }) }
 }

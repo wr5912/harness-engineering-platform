@@ -63,6 +63,8 @@ def test_build_preflight_falls_back_only_for_default_and_forwards_sources(tmp_pa
     setup = f'''task_platform=linux/arm64
 task_build_network=default
 task_node_base=node@sha256:fixture
+task_build_base=$task_node_base
+task_runtime_role=standalone
 task_adapter_dir="$1"
 task_apt_mirror={ALIYUN}
 task_apt_mirror_selected="$2"
@@ -86,6 +88,7 @@ task_image_tag=runtime:fixture
         assert not args_file.exists()
     else:
         args = args_file.read_text().splitlines()
+        assert args[args.index("--target") + 1] == "standalone"
         assert f"DSH_APT_MIRROR={attempts[-1]}" in args
         assert "DSH_NPM_REGISTRY=https://npm.example/" in args
         assert "DSH_PIP_INDEX_URL=https://pip.example/simple" in args

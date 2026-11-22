@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export type Arch = 'amd64' | 'arm64'
 export type EntryType = 'file' | 'symlink'
@@ -25,6 +26,7 @@ export interface ImageEntry {
   id?: string
   fingerprint?: string
   arch?: Arch
+  role?: RuntimeRole
   archive: string
 }
 
