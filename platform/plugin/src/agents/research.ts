@@ -34,10 +34,10 @@ export function readResearchReference(root: string, topic: unknown) {
   return { topic, path, content: redactRunText(content), sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 
-async function researchCommand(root: string, script: string, path: string, signal?: AbortSignal) {
+async function inspectionReport(root: string, path: string, signal?: AbortSignal) {
   let stdout = '', exitCode = 0
   try {
-    ({ stdout } = await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot(), 'runtime/research', script), path], {
+    ({ stdout } = await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot(), 'runtime/research/inspect_source.py'), path], {
       cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: root, HARNESS_PROGRAM_ROOT: programRoot() },
       encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024, signal,
     }))
@@ -54,18 +54,11 @@ async function researchCommand(root: string, script: string, path: string, signa
   try { report = JSON.parse(redactRunText(stdout)) }
   catch { throw new RunFileError('command_failed', '研究检查未返回有效结果') }
   if (!report || typeof report !== 'object' || Array.isArray(report)
-    || (script === 'validate_experiment.py' ? typeof report.valid !== 'boolean' || exitCode !== (report.valid ? 0 : 1)
-      : !['pass', 'review_required', 'fail', 'error'].includes(String(report.status))
-        || exitCode !== (report.status === 'pass' ? 0 : report.status === 'error' ? 2 : 1))) {
+    || !['pass', 'review_required', 'fail', 'error'].includes(String(report.status))
+    || exitCode !== (report.status === 'pass' ? 0 : report.status === 'error' ? 2 : 1)) {
     throw new RunFileError('command_failed', '研究检查结果格式无效')
   }
   return { ...report, exit_code: exitCode }
-}
-
-export async function validateResearch(root: string, experimentId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const path = `evolution/experiments/${experimentId}`
-  if (!lstatSync(containedPath(root, path)).isDirectory()) throw new RunFileError('path_rejected', 'Experiment 必须是当前工作区中的实体目录')
-  return { path, ...await researchCommand(root, 'validate_experiment.py', path, signal) }
 }
 
 export async function inspectLegacy(root: string, path: unknown, signal?: AbortSignal) {
@@ -74,5 +67,5 @@ export async function inspectLegacy(root: string, path: unknown, signal?: AbortS
   const rel = relative(join(root, 'evolution/history/imports'), target)
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`)) throw new RunFileError('path_rejected', '请选择 evolution/history/imports 内的一项来源')
   const source = relative(root, target).split(sep).join('/')
-  return { path: source, ...await researchCommand(root, 'inspect_source.py', source, signal) }
+  return { path: source, ...await inspectionReport(root, source, signal) }
 }

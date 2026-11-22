@@ -307,7 +307,7 @@ test('智能体描述来自所选业务工作树或 tag，Skill 发现不冒充�
 })
 
 test("停用研究入口：m/f 治理允许最新代两种角色编辑、历史只读派生，同号复制且仅明确处置后升代", async () => {
-  await assertRetired(["create"], { parent_experiment_id: 'business:test-agent', agent_id: 'test-agent', scenario: "m/f 治理允许最新代两种角色编辑、历史只读派生，同号复制且仅明确处置后升代" })
+  await assertRetired(["create", "new"], { parent_experiment_id: 'business:test-agent', agent_id: 'test-agent', scenario: "m/f 治理允许最新代两种角色编辑、历史只读派生，同号复制且仅明确处置后升代" })
 })
 
 test("停用研究入口：当前代及历史代的重复 m 均明确报冲突，阻止创建、编辑和融合；其他 Agent 的同号 m 不冲突", async () => {
@@ -1443,6 +1443,10 @@ test('研究检查返回真实校验失败，旧来源清点只读且保留 revi
 
 test('业务仓研究说明作为普通资产编辑，旧研究写入选择器明确拒绝', async () => {
   const { createAgentsHandler } = await loadServer(), fx = fixture(), handler = createAgentsHandler(fx.root)
+  const experiment = join(fx.root, 'evolution/experiments/EXP-test-agent-001')
+  const historical = '# 历史观察\n'
+  write(join(experiment, 'hypothesis.md'), historical)
+  const before = snapshot(experiment)
   for (const path of ['hypothesis.md', 'evaluation/observations.md']) {
     const missing = await rpc(handler, 'edit/read', {source_id: 'business:test-agent', path})
     const content = '# 说明\n\n追加可核对的观察。\n'
@@ -1452,7 +1456,14 @@ test('业务仓研究说明作为普通资产编辑，旧研究写入选择器�
     assert.equal((await rpc(handler, 'edit/read', {source_id: 'business:test-agent', path})).content, content)
     await assert.rejects(() => rpc(handler, 'edit/apply', {source_id: 'business:test-agent', edits}), /conflict:/)
   }
-  await assert.rejects(() => rpc(handler, 'edit/read', {experiment_id: 'EXP-test-agent-001', path: 'hypothesis.md'}), /retired:/)
+  const request = {
+    experiment_id: 'EXP-test-agent-001', path: 'hypothesis.md',
+    edits: [{ path: 'hypothesis.md', content: '# 拒绝写入\n', expected_sha256: createHash('sha256').update(historical).digest('hex') }],
+  }
+  for (const endpoint of ['edit/read', 'edit/preview', 'edit/apply']) {
+    await assert.rejects(() => rpc(handler, endpoint, request), /retired:/)
+  }
+  assert.deepEqual(snapshot(experiment), before)
 })
 
 test("停用研究入口：结构化 Decision 校验双摘要、保留元数据，失败恢复两文件且并发确认只成功一次", async () => {
