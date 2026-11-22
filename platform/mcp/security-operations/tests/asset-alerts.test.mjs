@@ -1,25 +1,28 @@
 import { assetAlertsFlow } from '../src/asset-alerts.ts'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 
-async function loadMcpModule(native = false) {
+async function loadMcpModule(t, native) {
+  const plugin = new URL('../../../plugin/', import.meta.url)
   const outdir = await mkdtemp(join(tmpdir(), 'mcp-module-'))
+  t.after(() => rm(outdir, { recursive: true, force: true }))
   const outfile = join(outdir, 'index.mjs')
-  await symlink(join(process.cwd(), 'node_modules'), join(outdir, 'node_modules'), 'dir')
+  await symlink(new URL('node_modules', plugin), join(outdir, 'node_modules'), 'dir')
   await build({
-    entryPoints: [native ? 'src/mcp/native.ts' : 'src/mcp/index.ts'],
+    entryPoints: [fileURLToPath(new URL(native ? 'src/mcp/native.ts' : 'src/mcp/index.ts', plugin))],
     outfile,
     bundle: true,
     platform: 'node',
     format: 'esm',
     packages: 'external',
-    plugins: native ? [(await import(new URL('file://' + process.cwd() + '/build.mjs'))).managerSources] : [],
+    plugins: native ? [(await import(new URL('build.mjs', plugin))).managerSources] : [],
   })
   return import(outfile)
 }
@@ -28,10 +31,11 @@ function listen(server) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
 }
 
-test('SOC 双服务编排在独立与原生适配器中正确编码、校验业务结果并保留已发布版本', async () => {
+test('SOC 双服务编排在独立与原生适配器中正确编码、校验业务结果并保留已发布版本', async t => {
   for (const native of [false, true]) {
-    const module = await loadMcpModule(native)
+    const module = await loadMcpModule(t, native)
     const temp = await mkdtemp(join(tmpdir(), 'soc-composition-'))
+    t.after(() => rm(temp, { recursive: true, force: true }))
     const calls = []
     let baseUrl, alertsMethod = 'get'
     const spec = kind => ({ openapi: '3.0.0', info: { title: kind, version: '1' }, servers: [{ url: baseUrl }], paths: kind === 'master' ? {

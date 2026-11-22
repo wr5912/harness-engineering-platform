@@ -31,7 +31,16 @@ export async function listCatalog(client: any, kind: 'tools' | 'resources' | 're
   return items
 }
 
-export async function withClient<T>(server: any, run: (client: Client, transport: StreamableHTTPClientTransport) => Promise<T>, options?: ClientOptions): Promise<T> {
+export async function withClient<T>(server: any, run: (client: Pick<Client, 'listTools' | 'callTool' | 'listResources' | 'listResourceTemplates' | 'readResource'>) => Promise<T>): Promise<T> {
+  if (server.platformComposition === true) {
+    server.platformSignal?.throwIfAborted()
+    if (!server.platformClient) throw new Error('已发布编排服务未装载')
+    return run(server.platformClient)
+  }
+  return withHttpClient(server, run)
+}
+
+export async function withHttpClient<T>(server: any, run: (client: Client, transport: StreamableHTTPClientTransport) => Promise<T>, options?: ClientOptions): Promise<T> {
   assertConnectionReady(server)
   const url = server.url ? validateUrl(server.url) : undefined
   if (!url) throw new Error(`${server.id}: MCP URL 未配置`)

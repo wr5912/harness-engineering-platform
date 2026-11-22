@@ -5,9 +5,10 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { apply, runTrainingProcess } from '../src/runtime.ts'
+import { businessAgentPath, defaultAssetRoot } from '../../../plugin/src/workspace.ts'
 
 function write(root, file, text) { const path = join(root, file); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); return path }
 function temporary(t) { const root = mkdtempSync(join(tmpdir(), 'task-example-runtime-')); t.after(() => rmSync(root, { recursive: true, force: true })); return root }
@@ -19,7 +20,8 @@ function environment(t, values) {
 function toolContext(config, install = apply, advertisedUrl = 'http://localhost/assistant/') {
   let tool, fetchHandler, guard, preStep
   install({ tools: { register(value) { tool = value }, guard(value) { guard = value } }, on(event, handler) { if (event === 'agent/pre-step') preStep = handler },
-    connection: { fetch: { register(value) { fetchHandler = value.fetch } } }, webApp: { getAdvertisedUrl: () => advertisedUrl } }, config)
+    connection: { fetch: { register(value) { fetchHandler = value.fetch } } }, webApp: { getAdvertisedUrl: () => advertisedUrl },
+    get(name) { if (name === 'webServer') return { publicPath: path => new URL(path.slice(1), advertisedUrl).pathname } } }, config)
   const execute = (args, session = 'session-1', signal = new AbortController().signal) => tool.execute(args, { agent: { session: { header: { id: session, agentPreset: config.kind === 'training' ? 'autonomous-training-researcher' : config.kind === 'inspection' ? 'daily-inspection-assistant' : 'multi-step-research-analyst' } } }, signal })
   return { get tool() { return tool }, execute, download: url => fetchHandler(new Request(new URL(url, 'http://localhost'))), guard, preStep }
 }
@@ -71,18 +73,19 @@ test('装配到新智能体时，限制绑定新Preset而不沿用来源身份',
   assert.equal(ctx.guard({ name: 'task_inspection', agent }), undefined)
 })
 
-test('源码及巡检Candidate使用原生公开地址生成产物链接，保留代理前缀并可回读真实文件', async t => {
+test('平台源码及当前巡检 Harness 保留原生公开地址的代理前缀并可回读真实文件', async t => {
   environment(t, { DSH_HOME: temporary(t) })
   const rows = Array.from({ length: 5 }, (_, index) => ({ asset_id: `asset-000${index + 1}`, hostname: `设备${index + 1}`, asset_type: '基本台账', risk_score: index }))
   const source = await http(t, (_req, res) => res.end(JSON.stringify(rows)))
-  const generated = await import('../../../evolution/experiments/EXP-inspection-delivery-demo-003-r1c42f11c4f9a/candidate/dsh/managed/task-example-tools.mjs')
+  const harness = businessAgentPath(defaultAssetRoot(), 'inspection-delivery-demo', 'dsh/managed/task-runtime.mjs')
+  const generated = await import(pathToFileURL(harness).href)
   for (const install of [apply, generated.apply]) for (const advertisedUrl of ['https://public.example/', 'https://public.example/assistant/', 'https://public.example/hep/business/inspection-delivery-demo/']) {
     const ctx = toolContext({ kind: 'inspection', assetUrl: source }, install, advertisedUrl)
     const started = await ctx.execute({ action: 'start' })
     for (const cursor of [0, 2, 4]) await ctx.execute({ action: 'page', run_id: started.run_id, cursor })
     const report = await ctx.execute({ action: 'report', run_id: started.run_id })
     for (const [field, file, content] of [['download_url', 'report.md', report.markdown], ['csv_url', 'devices.csv', report.csv]]) {
-      const url = new URL(report[field])
+      const url = new URL(report[field], advertisedUrl)
       assert.equal(url.origin + url.pathname, advertisedUrl + 'api/task-examples/artifact')
       assert.equal(url.searchParams.get('run_id'), started.run_id)
       assert.equal(url.searchParams.get('file'), file)
@@ -269,10 +272,10 @@ test('资料来源配置不得混用在线与快照，也不允许越出referenc
   await assert.rejects(toolContext({ kind: 'research', sourceDocuments: [{ ...document, path: '../outside.md' }] }).execute({ action: 'start' }), /配置无效/)
 })
 
-test('研究Candidate实际生成制品要求比较结论，保存产物仍保留两份真实固定资料依据', async t => {
-  const candidate = new URL('../../../evolution/experiments/EXP-multi-step-research-analyst-001-r97fa04b7c613/candidate/dsh/', import.meta.url)
-  const generated = await import(new URL('managed/task-example-tools.mjs', candidate))
-  const previousCwd = process.cwd(); process.chdir(fileURLToPath(new URL('workspace/', candidate))); t.after(() => process.chdir(previousCwd))
+test('当前资料调研 Harness 要求比较结论，保存产物保留两份真实固定资料依据', async t => {
+  const harness = businessAgentPath(defaultAssetRoot(), 'multi-step-research-analyst', 'dsh')
+  const generated = await import(pathToFileURL(join(harness, 'managed/task-runtime.mjs')).href)
+  const previousCwd = process.cwd(); process.chdir(join(harness, 'workspace')); t.after(() => process.chdir(previousCwd))
   environment(t, { DSH_HOME: temporary(t) })
   const documents = [
     { url: 'https://raw.githubusercontent.com/karpathy/autoresearch/228791fb499afffb54b46200aca536f79142f117/README.md', path: 'references/autoresearch-readme.md', sha256: '3958fd4195ac2f98ed35c4eaa4f3028a335165ee24945e96426c408d25793a41' },

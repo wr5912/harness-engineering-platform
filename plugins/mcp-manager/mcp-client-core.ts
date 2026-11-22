@@ -94,6 +94,11 @@ export function snapshot(config: any) {
       || ids.has(server.id) || names.has(serverName)) throw new Error('MCP 服务器 ID 或名称重复/无效')
     ids.add(server.id)
     names.add(serverName)
+    if (server.platformComposition === true) {
+      if (!config.platformClient) throw new Error('已发布编排服务未装载')
+      server.platformClient = config.platformClient
+      continue
+    }
     if (server.specUrl) {
       if (!config.openapi) throw new Error(`${server.id}: 业务 Runtime 仅接受 MCP 服务链接；请先在平台 MCP 管理中接入 OpenAPI，再配置发布后的 MCP URL`)
       config.openapi.validateSpecUrl(server.specUrl)

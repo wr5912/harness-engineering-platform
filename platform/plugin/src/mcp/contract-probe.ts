@@ -3,7 +3,7 @@ import { loadOpenApi } from '../../../../plugins/mcp-manager/openapi.ts'
 import { discover } from '../../../../plugins/mcp-manager/discovery.ts'
 import { classifyContractError, mcpContract, openApiContract, type ContractObservation, type ContractService } from '../../../mcp/contracts.mts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
-import { listCatalog, withClient } from './client-http.ts'
+import { listCatalog, withHttpClient } from './client-http.ts'
 import { McpConfigStore } from './store.ts'
 
 export function contractService(server: any): ContractService {
@@ -19,7 +19,7 @@ export async function probeMcpContract(server: any, signal?: AbortSignal): Promi
   try {
     const catalog = server.specUrl
       ? await loadOpenApi({ ...server, platformSignal: signal, platformContractProbe: true }).then(source => openApiContract(source.operations.values(), source.version))
-      : await discover({ ...server, platformSignal: signal }, 'native:contract', active => withClient(active, async (client, transport) => {
+      : await discover({ ...server, platformSignal: signal }, 'native:contract', active => withHttpClient(active, async (client, transport) => {
         stage = 'catalog'
         const tools = await listCatalog(client, 'tools', active.platformSignal)
         return mcpContract(tools, transport.protocolVersion)

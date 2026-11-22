@@ -550,7 +550,7 @@ export function createPublishedCompositionClient(assetRoot: string, handler: Con
     return reply.result
   }
   return {
-    listTools: (options?: { signal?: AbortSignal }) => request('tools/list', undefined, options?.signal),
+    listTools: (_params?: { cursor?: string }, options?: { signal?: AbortSignal }) => request('tools/list', undefined, options?.signal),
     callTool: (params: unknown, options?: { signal?: AbortSignal }) => request('tools/call', params, options?.signal),
     listResources: async () => ({ resources: [] }),
     listResourceTemplates: async () => ({ resourceTemplates: [] }),

@@ -1,14 +1,14 @@
 import { mcpContract, type ContractStatus } from '../../../mcp/contracts.mts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from '../../../../plugins/mcp-manager/limits.ts'
-import { withClient } from './client-http.ts'
+import { withHttpClient } from './client-http.ts'
 import { contractService, probeConfiguredMcp } from './contract-probe.ts'
 import { McpConfigStore } from './store.ts'
 
 export async function watchMcpContract(server: any, store: Pick<McpContractStore, 'observe'>,
   signal: AbortSignal, changed: (status: ContractStatus) => void) {
   let version: string | undefined
-  return withClient({ ...server, platformSignal: signal }, async (client, transport) => {
+  return withHttpClient({ ...server, platformSignal: signal }, async (client, transport) => {
     version = transport.protocolVersion
     if (!client.getServerCapabilities()?.tools?.listChanged || signal.aborted) return false
     await new Promise<void>(resolve => {
