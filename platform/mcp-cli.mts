@@ -13,7 +13,7 @@ function parse(argv: string[]): { command: string; options: Options } {
     const value = argv[index]!
     if (value === '--dry-run') { options.dryRun = true; continue }
     if (value === '--json') { options.json = true; continue }
-    if (value === '--help' || value === '-h') { options.json = false; return { command: 'help', options } }
+    if (value === '--help' || value === '-h') { options.json = argv.includes('--json'); return { command: 'help', options } }
     if (!value.startsWith('--')) throw Object.assign(new Error(`无法识别的参数：${value}`), { code: 'invalid_argument' })
     const key = value.slice(2)
     const next = argv[++index]
@@ -42,11 +42,17 @@ function managerSummary(root: string) {
   }
 }
 
-function receipt(status: string, options: Options, value?: unknown, error?: { code: string; message: string }) {
+function receipt(status: string, options: Options, value?: unknown, error?: { code: string; message: string; orphans?: string[] }) {
   return { schema_version: 1, status, request_id: options.requestId ?? null, ...(status === 'succeeded' ? { value } : { error }), next_action: status === 'succeeded' ? null : 'inspect_error' }
 }
 
-function usage(jsonOutput = false) {
+function usage(jsonOutput = false, dataDoctor = false) {
+  if (dataDoctor) {
+    const usage = 'platform/hep data doctor [--data-root <数据根>] [--request-id <id>] [--json]'
+    if (jsonOutput) return emit({ schema_version: 1, name: 'hep-data', status: 'succeeded', usage }, { json: true })
+    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录，报告未登记的组合。\n`)
+    return
+  }
   const value = {
     schema_version: 1,
     name: 'hep-mcp',
@@ -61,7 +67,7 @@ function usage(jsonOutput = false) {
 
 async function main(argv = process.argv.slice(2)): Promise<number> {
   const { command, options } = parse(argv)
-  if (command === 'help') { usage(options.json); return 0 }
+  if (command === 'help') { usage(options.json, argv[0] === 'doctor'); return 0 }
   const root = resolve(options.dataRoot ?? defaultAssetRoot())
   if (command === 'migrate') {
     const cli = fileURLToPath(new URL('./deploy/cli.mts', import.meta.url))
@@ -71,7 +77,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     process.stderr.write(result.stderr ?? '')
     return result.status ?? 1
   }
-  if (!['catalog', 'validate', 'show'].includes(command)) throw Object.assign(new Error(`未知 MCP 命令：${command}`), { code: 'unknown_command' })
+  if (!['catalog', 'validate', 'show', 'doctor'].includes(command)) throw Object.assign(new Error(`未知 MCP 命令：${command}`), { code: 'unknown_command' })
   const script = join(root, 'mcp/validate_catalog.py')
   if (!existsSync(script) || !existsSync(join(root, 'mcp/manager.json'))) {
     throw Object.assign(new Error('MCP 清单校验器或 manager.json 不存在，请先准备数据根'), { code: 'mcp_catalog_missing' })
@@ -85,6 +91,16 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     emit(receipt('failed', options, undefined, { code: 'mcp_catalog_invalid',
       message: manifest?.errors?.join('; ') || 'MCP 当前清单校验失败' }), options)
     return 1
+  }
+  if (command === 'doctor') {
+    const orphans: string[] = manifest.compositions.filter((item: any) => item.status === 'unregistered').map((item: any) => item.id)
+    if (orphans.length) {
+      emit(receipt('failed', options, undefined, { code: 'mcp_catalog_orphans',
+        message: 'MCP 组合目录存在未登记的项目', orphans }), options)
+      return 1
+    }
+    const { registered_count, published_count, draft_count, unregistered_count } = manifest
+    return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans }), options)
   }
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []

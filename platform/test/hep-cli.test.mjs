@@ -65,6 +65,29 @@ test('unknown hep command has a machine-readable error', () => {
   assert.equal(value.error.code, 'unknown_command')
 })
 
+test('数据 doctor 报告未登记的 MCP 组合并传播请求标识', t => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'hep-cli-doctor-'))
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
+  mkdirSync(join(dataRoot, 'mcp'))
+  writeFileSync(join(dataRoot, 'mcp/manager.json'), '{"schemaVersion":2}')
+  const script = join(dataRoot, 'mcp/validate_catalog.py')
+  const write = (compositions) => writeFileSync(script, `print(${JSON.stringify(JSON.stringify({
+    compositions, registered_count: 1, published_count: 1, draft_count: 0,
+    unregistered_count: compositions.length, valid: true,
+  }))})\n`)
+  const args = ['data', 'doctor', '--data-root', dataRoot, '--request-id', 'doctor-check', '--json']
+  write([])
+  const pass = run(hep, args)
+  assert.equal(pass.status, 0, pass.stderr)
+  assert.deepEqual(JSON.parse(pass.stdout).value.orphans, [])
+  write([{ id: 'fixture-unregistered', status: 'unregistered' }])
+  const fail = run(hep, args)
+  assert.equal(fail.status, 1, fail.stderr)
+  const report = JSON.parse(fail.stdout)
+  assert.equal(report.request_id, 'doctor-check')
+  assert.deepEqual(report.error.orphans, ['fixture-unregistered'])
+})
+
 test('hep mcp exposes read-only catalog and composition receipts', t => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'hep-cli-mcp-'))
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
