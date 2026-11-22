@@ -7,20 +7,24 @@ function expand(value: string, home: string) {
   return value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value
 }
 
+export function userHome(environment = process.env): string {
+  return environment.HOME || homedir()
+}
+
 export function defaultProgramRoot(environment = process.env): string {
   const selected = environment.HEP_ROOT || environment.HARNESS_PROGRAM_ROOT
-  if (selected) return resolve(expand(selected, environment.HOME || homedir()))
+  if (selected) return resolve(expand(selected, userHome(environment)))
   if (typeof import.meta.url === 'string') return resolve(fileURLToPath(new URL('../', import.meta.url)))
   throw new Error('缺少程序根，请设置 HEP_ROOT')
 }
 
 export function workspaceLocator(environment = process.env): string {
-  return join(environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), '.config'),
+  return join(environment.XDG_CONFIG_HOME || join(userHome(environment), '.config'),
     'harness-engineering-platform/workspace.json')
 }
 
 export function defaultAssetRoot(environment = process.env): string {
-  const home = environment.HOME || homedir()
+  const home = userHome(environment)
   const selected = environment.HEP_DATA_ROOT || environment.HARNESS_ASSET_ROOT
   if (selected) return resolve(expand(selected, home))
   const locator = workspaceLocator(environment)
@@ -32,8 +36,12 @@ export function defaultAssetRoot(environment = process.env): string {
   return resolve(value.assetRoot)
 }
 
+export function workspaceLocalRelativePath(...parts: string[]): string {
+  return join('.local', ...parts)
+}
+
 export function workspaceLocalPath(dataRoot: string, ...parts: string[]): string {
-  return join(resolve(dataRoot), '.local', ...parts)
+  return join(resolve(dataRoot), workspaceLocalRelativePath(...parts))
 }
 
 export function instanceStateRoot(dataRoot: string, override?: string, environment = process.env): string {
@@ -42,7 +50,7 @@ export function instanceStateRoot(dataRoot: string, override?: string, environme
   if (selected.startsWith('~') && selected !== '~' && !selected.startsWith('~/')) {
     throw new Error('实例状态目录仅支持当前用户的 ~ 或 ~/ 路径')
   }
-  return resolve(dataRoot, expand(selected, environment.HOME || homedir()))
+  return resolve(dataRoot, expand(selected, userHome(environment)))
 }
 
 export function paths(environment = process.env) {
