@@ -25,6 +25,7 @@ const roleInputs = {
     'platform/env/config.mts',
     'platform/env/file-lock.mts',
     'platform/store/registration.mts',
+    'platform/store/mcp-credentials-projection.mts',
     'platform/plugin/assets/mcp-credential-layout.json',
     'platform/plugin/src/background.ts',
     'platform/plugin/src/platform-entry.ts',

@@ -5,6 +5,7 @@ import { prepareBusinessRuntimeFile } from '../business-control/secret-file.ts'
 import { mcpCredentialFile, mcpCredentialPaths } from './credential-path.ts'
 import { workspaceConfigPath } from '../workspace.ts'
 import { migrateServiceOrigins } from '../../../../plugins/mcp-manager/resource-address.ts'
+import { mcpRegistryEnabled, readMcpAuthorityProjection } from '../../../store/mcp-credentials-projection.mts'
 
 type Document = { schemaVersion: 1; servers: any[]; groups: any[] }
 type Secrets = { schemaVersion: 1; sharedToken: string; servers: Record<string, {
@@ -15,6 +16,11 @@ export type McpConfigurationView = { revision: string; value: McpConfiguration; 
 
 /** Runtime 只读取平台已有分组凭据，不把它投影进 Candidate。 */
 export function readMcpSharedToken(assetRoot: string): string {
+  if (mcpRegistryEnabled()) {
+    const token = readMcpAuthorityProjection(assetRoot).sharedToken
+    if (!token) throw new Error('MCP 分组凭据不可用')
+    return token
+  }
   const file = workspaceConfigPath(assetRoot, 'mcp-manager.json')
   const document = existsSync(file) ? readJson(file).value : undefined
   const token = document?.schemaVersion === 2 ? document.publicationAuth?.bearerToken
@@ -36,6 +42,7 @@ function readJson(path: string): { raw: string; value: any } {
 }
 
 export function mcpConfigurationSchemaVersion(assetRoot: string): unknown {
+  if (mcpRegistryEnabled()) return 2
   return readJson(workspaceConfigPath(assetRoot, 'mcp-manager.json')).value?.schemaVersion
 }
 
@@ -108,7 +115,7 @@ const canonicalServerFields = new Set([...serverFields].filter(field => !authFie
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const tokenPathPattern = /^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*$/
 
-function encode(value: McpConfiguration) {
+export function encode(value: McpConfiguration) {
   const servers = value.servers.map(server => {
     const { authType, authHeader, apiKey, loginUrl, loginUsername, loginPassword, loginTokenPath, ...configuration } = server
     if (authFields.some(key => server[key] !== undefined && typeof server[key] !== 'string')) {
@@ -155,7 +162,7 @@ function decodeAuth(auth: any): Record<string, string> {
   throw new Error('MCP 授权配置无效')
 }
 
-function decode(document: any): McpConfiguration {
+export function decode(document: any): McpConfiguration {
   if (!isRecord(document) || !onlyFields(document, new Set(['schemaVersion', 'servers', 'groups', 'publicationAuth']))
     || document.schemaVersion !== 2 || !Array.isArray(document.servers) || !Array.isArray(document.groups)
     || !isRecord(document.publicationAuth) || !onlyFields(document.publicationAuth, new Set(['bearerToken']))
@@ -227,10 +234,12 @@ function atomicReplace(path: string, content: string, mode: number, business = f
 export class McpConfigStore {
   private readonly assetRoot: string
   private readonly validate: (value: McpConfiguration) => void
-  constructor(assetRoot: string, validate: (value: McpConfiguration) => void) {
+  constructor(assetRoot: string, validate: (value: McpConfiguration) => void, privateMode: 'legacy' | 'active' = 'active') {
     this.assetRoot = assetRoot
     this.validate = validate
+    this.authority = privateMode === 'active' && mcpRegistryEnabled()
   }
+  private readonly authority: boolean
   private get configFile(): string { return workspaceConfigPath(this.assetRoot, 'mcp-manager.json') }
   private get secretFile(): string { return mcpCredentialFile(this.assetRoot) }
   private get lockFile(): string { return this.configFile + '.lock' }
@@ -253,6 +262,14 @@ export class McpConfigStore {
     return { revision: revision.digest('hex'), value }
   }
   view(): McpConfigurationView {
+    if (this.authority) {
+      const projected = readMcpAuthorityProjection(this.assetRoot)
+      const groups = readJson(this.configFile).value.groups
+      if (!Array.isArray(groups)) throw new Error('MCP 分组定义必须是数组')
+      const value = { servers: projected.servers, sharedToken: projected.sharedToken, groups }
+      this.validate(value)
+      return { value, revision: createHash('sha256').update(projected.revision).update(JSON.stringify(groups)).digest('hex') }
+    }
     const pause = new Int32Array(new SharedArrayBuffer(4))
     for (let attempt = 0; attempt < 5; attempt++) {
       const document = readJson(this.configFile)
@@ -268,19 +285,20 @@ export class McpConfigStore {
     throw new Error('MCP 配置正在保存或保存锁未释放，请稍后重试')
   }
   prepareRuntimeCatalog(): void {
-    this.withLock(() => this.writeRuntimeCatalog(this.readView().value))
+    this.withLock(() => this.writeRuntimeCatalog(this.authority ? this.view().value : this.readView().value))
   }
   private writeRuntimeCatalog(value: McpConfiguration, commit?: () => void): void {
     const path = mcpRuntimeCatalogPath(this.assetRoot)
     const servers = value.servers.map(({ id, enabled, tools, specUrl, url }) => ({ id, enabled, tools, specUrl, url }))
     const content = JSON.stringify({ schemaVersion: 'runtime', servers, groups: value.groups,
+      ...(this.authority ? { authority: 'postgres' } : {}),
       publicationAuth: { bearerToken: value.sharedToken } }) + '\n'
     if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(path, content, 0o600, true, commit)
     else commit?.()
   }
   migrate(): McpConfigurationView {
     const current = this.view()
-    if (readJson(this.configFile).value.schemaVersion === 2) return current
+    if (this.authority || readJson(this.configFile).value.schemaVersion === 2) return current
     return this.mutate([], current.revision)
   }
   /** 平台拥有的分组接入凭据在首次使用时准备；业务 Runtime 只读，不承担初始化。 */
@@ -291,6 +309,7 @@ export class McpConfigStore {
   }
   mutate(ops: any[], revision: string): McpConfigurationView {
     if (!Array.isArray(ops) || typeof revision !== 'string') throw new Error('MCP 保存需要原始版本和修改操作')
+    if (this.authority) throw new Error('PostgreSQL MCP 配置须通过管理服务提交')
     return this.withLock(() => this.mutateLocked(ops, revision))
   }
   private withLock<T>(run: () => T): T {

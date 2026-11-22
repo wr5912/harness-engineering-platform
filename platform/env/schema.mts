@@ -29,6 +29,7 @@ export const environmentSchema: Readonly<Record<string, Setting>> = {
   HEP_INSTANCE_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 实例登记' },
   HEP_EVALUATION_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 评测登记' },
   HEP_BUSINESS_CONTROL_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 业务会话索引与访问限制' },
+  HEP_MCP_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL MCP 服务和凭据' },
   HEP_GATEWAY_SHARED_TOKEN_FILE: { kind: 'file', scope: 'platform', reset: 'reload-module', secret: true, description: '网关共享凭据文件' },
   HEP_GATEWAY_TIMEOUT_MS: { kind: 'positive', scope: 'platform', reset: 'reload-module', description: '业务网关请求超时毫秒' },
   HEP_GATEWAY_MAX_BODY_BYTES: { kind: 'positive', scope: 'platform', reset: 'reload-module', description: '业务网关请求体上限' },
