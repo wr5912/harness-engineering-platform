@@ -5,7 +5,7 @@ import test from 'node:test'
 import { assertStandardRuntimeDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
-import { fixture, write, catalog, command } from './agent-fixture.mjs'
+import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
   const f = fixture(t), other = join(f.business, 'agents/beta')
@@ -45,8 +45,13 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /alpha.*@modelcontextprotocol\/server/s)
   catalog(f, { '@modelcontextprotocol/server': '2.0.0' })
   write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: { '@modelcontextprotocol/server': '^3.0.0' } }))
-  write(join(f.program, 'platform/plugin/lib/mcp-manager.js'), "import '@modelcontextprotocol/server'\n")
-  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/mcp-manager.js.*server/s)
+  const artifact = 'alternate-runtime.js'
+  const source = join(f.program, 'platform/plugin/lib', artifact)
+  write(source, "import '@modelcontextprotocol/server'\n")
+  writeRuntimeProjection(f.program, { [artifact]: ['@modelcontextprotocol/server'] })
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/alternate-runtime.js.*server/s)
+  write(source, 'export {}\n')
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /平台业务依赖投影与产物不一致/)
 })
 
 test('标准依赖版本或完整性摘要未锁定即失败', t => {

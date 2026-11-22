@@ -25,11 +25,11 @@ const standalone = await import(pathToFileURL(outfile).href)
 test('业务构建边界拒绝真实平台 OpenAPI 入口，不能靠外置依赖绕过', async () => {
   const platform = await build({ stdin: { contents: "export * from 'harness-mcp-manager-server'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' },
     outfile: join(directory, 'server.mjs'), write: false, bundle: true, metafile: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
-  assert.throws(() => assertBusinessMcpBoundary(platform), /业务 MCP 制品错误引入平台 OpenAPI\/编排依赖/)
+  assert.throws(() => assertBusinessMcpBoundary(platform), /C-DEP-01.*mcp-platform-gateway\.ts/)
   for (const packages of ['external', 'bundle']) {
     const library = await build({ stdin: { contents: "export { Agent } from 'undici'", resolveDir: new URL('../', import.meta.url).pathname, loader: 'ts' },
       outfile: join(directory, 'library.mjs'), write: false, bundle: true, metafile: true, platform: 'node', format: 'esm', packages })
-    assert.throws(() => assertBusinessMcpBoundary(library), /业务 MCP 制品错误引入平台 OpenAPI\/编排依赖/)
+    assert.throws(() => assertBusinessMcpBoundary(library), /C-DEP-01.*undici/)
   }
   assert.throws(() => standalone.validateConfiguration({ servers: [{ id: 'old', specUrl: 'https://upstream.test/swagger.json' }], groups: [] }), /业务 Runtime 仅接受 MCP 服务链接/)
 })

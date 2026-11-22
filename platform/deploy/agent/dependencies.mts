@@ -6,6 +6,8 @@ import { dependencyPackages, pythonPackages } from './snapshot.mts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { standardDependencies } from '../../../runtime/adapters/dsh-container/standard-dependencies.mts'
+import { sha256File } from '../manifest.mts'
+import { modulePackage } from '../../plugin/business-boundary.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
 import type { Arch } from '../manifest.mts'
 
@@ -25,6 +27,22 @@ export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSou
     }
     return { ...dependency, ready: missing.length === 0, reason: missing.length ? `标准镜像尚未包含兼容依赖：${missing.join('、')}；请更新平台 Runtime 依赖锁并重建共享标准镜像` : undefined }
   })
+}
+
+function runtimeArtifacts(programRoot: string): Array<{ artifact: string; imports: string[] }> {
+  const library = join(programRoot, 'platform/plugin/lib')
+  const projection = JSON.parse(readFileSync(join(library, 'business-runtime-dependencies.json'), 'utf8'))
+  if (projection.schemaVersion !== 1 || !Array.isArray(projection.artifacts) || !projection.artifacts.length) {
+    throw new Error('平台业务依赖投影无效；请重新构建平台插件')
+  }
+  for (const entry of projection.artifacts) {
+    if (!/^[a-z][a-z0-9-]*\.js$/.test(entry?.artifact) || !Array.isArray(entry.imports)
+      || entry.imports.some((name: unknown) => typeof name !== 'string' || !name.length)
+      || sha256File(join(library, entry.artifact)) !== entry.sha256) {
+      throw new Error(`平台业务依赖投影与产物不一致：${entry?.artifact ?? '未知'}；请重新构建平台插件`)
+    }
+  }
+  return projection.artifacts
 }
 
 /** 单智能体包检查其实际 Git 来源；平台包检查 active 清单。两者均检查共享入口。 */
@@ -51,8 +69,8 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
   if (!agents.length) throw new Error(selected ? `业务仓未登记智能体 ${selected.id}` : '未发现 active 业务 Harness，不能跳过标准 Runtime 依赖校验')
   const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
   const { buildSync } = require('esbuild')
-  const specifiers = (path: string, bundle = false): string[] => {
-    const result = buildSync({ entryPoints: [path], bundle, ...(bundle ? { packages: 'external' } : {}), platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
+  const specifiers = (path: string): string[] => {
+    const result = buildSync({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
     return [...new Set(Object.values(result.metafile.outputs).flatMap((output: any) => output.imports.map((item: any) => item.path)) as string[])]
       // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
       .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
@@ -86,7 +104,7 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
       if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue
       for (const specifier of specifiers(join(candidate, file))) {
         agentImports.add(specifier)
-        const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]
+        const name = modulePackage(specifier)
         if (!Object.hasOwn(lockedNode, name)) agentProblems.push(`${id}/${file}: 未锁定第三方导入 ${specifier}`)
       }
     }
@@ -99,12 +117,10 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
     problems.push(...agentProblems)
   }
   const pluginManifest = JSON.parse(readFileSync(join(programRoot, 'platform/plugin/package.json'), 'utf8'))
-  for (const name of ['mcp-manager.js', 'business-runtime.js']) {
-    const path = join(programRoot, 'platform/plugin/lib', name)
-    const imported = specifiers(path, true)
-    for (const specifier of imported) imports.add(specifier)
-    const names = imported.map(name => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0])
-    for (const missing of catalog.node({ dependencies: { ...pluginManifest.devDependencies, ...pluginManifest.dependencies } }, names)) problems.push(`platform/${name}: ${missing}`)
+  for (const { artifact, imports: required } of runtimeArtifacts(programRoot)) {
+    const specifiers = required.filter(name => !name.startsWith('@deepseek-ai/'))
+    for (const specifier of specifiers) imports.add(specifier)
+    for (const missing of catalog.node(pluginManifest, specifiers.map(modulePackage))) problems.push(`platform/${artifact}: ${missing}`)
   }
   if (problems.length) throw new Error(`共享标准 Runtime 依赖不完整，请更新依赖锁并重建镜像：\n${problems.join('\n')}`)
   const node = lockedNode

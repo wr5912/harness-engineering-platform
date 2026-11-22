@@ -5,16 +5,31 @@ import { resolve, join, relative } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { assertBusinessMcpBoundary, runtimeImports } from './business-boundary.mts'
+
+export { assertBusinessMcpBoundary } from './business-boundary.mts'
 
 export const managerSource = fileURLToPath(new URL('../../plugins/mcp-manager', import.meta.url))
+const managerEntries = new Map([
+  ['harness-mcp-client-core', 'mcp-client-core.ts'],
+  ['harness-mcp-group-server', 'mcp-group-server.ts'],
+  ['harness-mcp-platform-gateway', 'mcp-platform-gateway.ts'],
+  ['harness-mcp-manager-core', 'mcp-client-core.ts'],
+  ['harness-mcp-manager-server', 'mcp-platform-gateway.ts'],
+  ['harness-mcp-manager-openapi', 'openapi.ts'],
+  ['harness-mcp-manager-client', 'client.tsx'],
+])
 export const managerSources = {
-  name: 'existing-mcp-manager',
+  name: 'mcp-manager-sources',
   setup(build) {
-    build.onResolve({ filter: /^harness-mcp-manager-/ }, args => ({ path: args.path, namespace: 'manager-source' }))
+    build.onResolve({ filter: /^harness-mcp-/ }, args => {
+      const path = managerEntries.get(args.path)
+      if (path) return { path, namespace: 'manager-source' }
+    })
     build.onLoad({ filter: /.*/, namespace: 'manager-source' }, async ({ path }) => {
-      let contents
-      if (path.endsWith('client')) {
-        const original = await readFile(resolve(managerSource, 'client.tsx'), 'utf8')
+      let contents = await readFile(resolve(managerSource, path), 'utf8')
+      if (path === 'client.tsx') {
+        const original = contents
         const start = original.indexOf('    const formName =')
         const end = original.indexOf('    function apply(ctx)')
         if (start < 0 || end <= start) throw new Error('MCP 管理客户端装载合同已变化')
@@ -27,28 +42,14 @@ import { createParameterEditor, initialArguments, parameterErrors, templateParam
 const ParameterEditor = createParameterEditor(React);
 ${client}
 export { Manager };`
-      } else if (path.endsWith('openapi')) {
-        const original = await readFile(resolve(managerSource, 'openapi.ts'), 'utf8')
-        contents = original
-      } else if (path.endsWith('server')) {
-        contents = (await readFile(resolve(managerSource, 'index.ts'), 'utf8'))
-          .replaceAll("from './core.ts'", "from 'harness-mcp-manager-core'")
-          .replace("from './openapi.ts'", "from 'harness-mcp-manager-openapi'")
-      } else if (path.endsWith('core')) {
-        contents = (await readFile(resolve(managerSource, 'core.ts'), 'utf8'))
+      } else if (path === 'mcp-client-core.ts') {
+        contents = contents
           .replace('if (server.specUrl) {', 'if (server.platformComposition) {\n      if (!config.platformClient) throw new Error("已发布编排服务未装载")\n      server.platformClient = config.platformClient\n      continue\n    }\n    if (server.specUrl) {')
           .replace('const url = resolvedUrl(server)\n', 'if (server.platformComposition) return run(server.platformClient)\n  const url = resolvedUrl(server)\n')
           .replace("transport: 'streamable-http',\n              serverName:", "transport: 'streamable-http',\n              ...(server.platformComposition ? { toolCallTimeoutMs: 36 * 60_000 } : {}),\n              serverName:")
           .replace('Boolean(server.specUrl || resolvedUrl(server))', 'Boolean(server.platformComposition || server.specUrl || resolvedUrl(server))')
           .replace('!(server.specUrl || resolvedUrl(server))', '!(server.platformComposition || server.specUrl || resolvedUrl(server))')
           .replace('source.tools.map(({ name, description }: any) => ({ name, description }))', 'source.tools.map(({ name, description, inputSchema }: any) => ({ name, description, inputSchema }))')
-        if (!["async (request: any, extra: any) => runRequest('tools/call'",
-          "async (request: any, extra: any) => runRequest('resources/read'",
-          'readGroupResource(target, request.params.uri, extra?.mcpReq?.signal ?? extra?.signal, () => assertTarget(request))',
-          'readManagedResource({ ...server, platformSignal: signal ?? server.platformSignal }, upstreamUri, args)'
-        ].every(anchor => contents.includes(anchor))) throw new Error('MCP 分组请求取消信号装载合同已变化')
-      }
-      if (path.endsWith('core')) {
         // 从同一个原生 HTTP 处理函数提取业务 dispatch，供 AI 工具复用。
         const adminStart = contents.indexOf("  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager'")
         const dispatchStart = contents.indexOf('      const server = current.servers.find', adminStart)
@@ -72,23 +73,30 @@ export { Manager };`
 ` + contents.slice(dispatchEnd)
         contents = contents.slice(0, adminStart) + dispatcher + contents.slice(adminStart)
       }
-      return { contents, loader: path.endsWith('client') ? 'tsx' : 'ts', resolveDir: managerSource }
+      return { contents, loader: path === 'client.tsx' ? 'tsx' : 'ts', resolveDir: managerSource }
     })
   },
 }
 
-/** 核对实际构建依赖，防止平台接入和执行代码再次进入业务 Runtime。 */
-export function assertBusinessMcpBoundary(result) {
-  const source = /(?:^|\/)(?:plugins\/mcp-manager\/(?:index|openapi)\.ts|src\/mcp\/(?:platform-manager|openapi(?:-client|-http)?|index|native|executor)\.ts)$/
-  const dependency = /^(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici)(?:\/|$)/
-  const invalid = Object.keys(result.metafile.inputs).filter(path => source.test(path)
-    || /(?:^|\/)node_modules\/(?:swagger-client|swagger-converter|@apidevtools\/json-schema-ref-parser|undici)\//.test(path)
-    || /manager-source:harness-mcp-manager-(?:server|openapi)$/.test(path))
-  for (const output of Object.values(result.metafile.outputs)) {
-    invalid.push(...output.imports.filter(item => dependency.test(item.path)).map(item => item.path))
-  }
-  if (invalid.length) throw new Error(`业务 MCP 制品错误引入平台 OpenAPI/编排依赖：${[...new Set(invalid)].join(', ')}`)
-  return result
+const pluginDirectory = fileURLToPath(new URL('./', import.meta.url))
+const managedEntries = [['mcp-manager.js', 'src/mcp/manager.ts'], ['business-runtime.js', 'src/business-control/runtime.ts']]
+const boundaryOptions = { bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm',
+  legalComments: 'none', plugins: [managerSources] }
+const standaloneOptions = { ...boundaryOptions, entryPoints: {
+  'standalone-bootstrap': 'src/standalone/bootstrap.ts', 'standalone-plugin': 'src/standalone/plugin.ts',
+  'standalone-connection': 'src/standalone/connection.ts',
+  'standalone-bridge': 'src/standalone/bridge.ts', 'standalone-knowledge': 'src/standalone-knowledge/index.ts',
+}, outdir: 'lib', packages: 'bundle',
+  external: ['@deepseek-ai/*'],
+  banner: { js: "import { createRequire as __standaloneCreateRequire } from 'node:module'; const require = __standaloneCreateRequire(import.meta.url);" } }
+const managedOptions = ([artifact, source]) => ({ ...boundaryOptions, entryPoints: [source], outfile: `lib/${artifact}`, packages: 'external' })
+
+/** 构建前校验复用实际入口，纯内存读取 esbuild 依赖图。 */
+export async function checkBusinessMcpDependencies() {
+  const build = options => esbuild({ ...options, absWorkingDir: pluginDirectory, nodePaths: [join(pluginDirectory, 'node_modules')],
+    write: false, logLevel: 'silent' })
+  for (const entry of managedEntries) assertBusinessMcpBoundary(await build(managedOptions(entry)), { role: 'managed', cwd: pluginDirectory })
+  assertBusinessMcpBoundary(await build(standaloneOptions), { role: 'standalone', cwd: pluginDirectory })
 }
 
 async function main() {
@@ -104,11 +112,11 @@ const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta
 // 固定已打包执行代码的身份，不能用运行时工作树替代实际装载制品。
 const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
   .map(file => `platform/plugin/src/mcp/${file}`)
-  .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
+  .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/business-boundary.mts', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
     'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/business-identity.ts', 'platform/plugin/src/platform-rpc.ts', 'platform/plugin/src/rpc-failure.ts', 'platform/plugin/src/modules/mcp-routes.ts', 'platform/plugin/src/modules/rpc.ts',
     'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',
     ...['contracts.ts', 'core.ts', 'gateway.ts', 'group-link.ts', 'providers.ts', 'replica.ts', 'reports.ts', 'runtime.ts'].map(file => `platform/plugin/src/business-control/${file}`),
-    ...['index.ts', 'core.ts', 'openapi.ts', 'connection.ts', 'resource-address.ts', 'limits.ts', 'discovery.ts'].map(file => `plugins/mcp-manager/${file}`),
+    ...['mcp-platform-gateway.ts', 'mcp-client-core.ts', 'mcp-group-server.ts', 'openapi.ts', 'connection.ts', 'resource-address.ts', 'limits.ts', 'discovery.ts'].map(file => `plugins/mcp-manager/${file}`),
     'platform/plugin/src/mcp/store.ts', 'platform/plugin/src/mcp/credential-path.ts',
     'platform/plugin/assets/mcp-credential-layout.json'])
 for (const directory of ['agent-access', 'instances/external']) {
@@ -155,11 +163,15 @@ await writeFile(outputPath('lib/composition-source-index.json'), JSON.stringify(
   }))) }, null, 2) + '\n')
 await build({ entryPoints: ['src/branding-config.ts'], outfile: 'lib/branding-config.js', bundle: true,
   platform: 'node', target: 'node20', format: 'esm', packages: 'external', legalComments: 'none' })
-assertBusinessMcpBoundary(await build({ entryPoints: ['src/mcp/manager.ts'], outfile: 'lib/mcp-manager.js', bundle: true, metafile: true,
-  platform: 'node', target: 'node24', format: 'esm', packages: 'external', plugins: [managerSources], legalComments: 'none', define: implementationDefine }))
+// 标准运行镜像的输入由受管业务产物的构建图生成。独立包的分组服务有自己的闭包。
+const managedArtifacts = await Promise.all(managedEntries.map(async entry => {
+  const [artifact] = entry
+  const result = assertBusinessMcpBoundary(await build({ ...managedOptions(entry), define: implementationDefine }), { role: 'managed' })
+  const bytes = await readFile(outputPath(`lib/${artifact}`))
+  return { artifact, sha256: createHash('sha256').update(bytes).digest('hex'), imports: runtimeImports(result) }
+}))
+await writeFile(outputPath('lib/business-runtime-dependencies.json'), JSON.stringify({ schemaVersion: 1, artifacts: managedArtifacts }, null, 2) + '\n')
 await build({ entryPoints: ['src/agent-access/connector.ts'], outfile: 'lib/agent-access-connector.js', bundle: true,
-  platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
-await build({ entryPoints: ['src/business-control/runtime.ts'], outfile: 'lib/business-runtime.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 await build({ entryPoints: ['src/business-control/index.ts'], outfile: 'lib/business-gateway.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
@@ -182,13 +194,7 @@ await build({ entryPoints: ['src/deployment/worker.ts'], outfile: 'lib/agent-dep
 await build({ entryPoints: ['src/sdk/worker.ts'], outfile: 'lib/sdk-worker.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 // 独立包复用镜像锁定的 DSH SDK；其余运行依赖随薄入口打入制品。
-assertBusinessMcpBoundary(await build({ entryPoints: {
-  'standalone-bootstrap': 'src/standalone/bootstrap.ts', 'standalone-plugin': 'src/standalone/plugin.ts',
-  'standalone-connection': 'src/standalone/connection.ts',
-  'standalone-bridge': 'src/standalone/bridge.ts', 'standalone-knowledge': 'src/standalone-knowledge/index.ts',
-}, outdir: 'lib', bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm', packages: 'bundle',
-  external: ['@deepseek-ai/*'], legalComments: 'none', define: implementationDefine, plugins: [managerSources],
-  banner: { js: "import { createRequire as __standaloneCreateRequire } from 'node:module'; const require = __standaloneCreateRequire(import.meta.url);" } }))
+assertBusinessMcpBoundary(await build({ ...standaloneOptions, define: implementationDefine }))
 // 独立业务 Host 包不声明管理客户端；薄入口继续复用同一份已构建实现。
 await build({ entryPoints: ['business/runtime.ts', 'business/mcp-manager.ts'], outdir: 'business', bundle: false,
   platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })

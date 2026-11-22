@@ -1,7 +1,6 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
-import { toNodeHandler } from '@modelcontextprotocol/node'
+import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
 import { runtimeModule, runtimePackageManifest } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from './limits.ts'
@@ -11,14 +10,13 @@ export { assertConnectionReady } from './connection.ts'
 
 const containerRuntime = '/opt/dsh/apps/cli/package.json'
 const clientManifest = runtimePackageManifest('@deepseek-ai/dsh-mcp-client', existsSync(containerRuntime) ? containerRuntime : undefined)
-const [schema, { Client, StreamableHTTPClientTransport, UriTemplate }, { createScope, scopeParentOf }, McpClient, { validateJsonSchemaValue }] = await Promise.all([
-  runtimeModule<typeof import('@deepseek-ai/schemastery')>('@deepseek-ai/schemastery', clientManifest),
-  runtimeModule('@modelcontextprotocol/client', clientManifest),
+// 原生 Schema 的 CommonJS 入口会同步装载 cosmokit，先完成这一组再并行装载 DSH 插件。
+const { default: z } = await runtimeModule<typeof import('@deepseek-ai/schemastery')>('@deepseek-ai/schemastery', clientManifest)
+const [{ createScope, scopeParentOf }, McpClient, { validateJsonSchemaValue }] = await Promise.all([
   runtimeModule<typeof import('@deepseek-ai/dsh-scope')>('@deepseek-ai/dsh-scope', clientManifest),
   runtimeModule<typeof import('@deepseek-ai/dsh-mcp-client')>('@deepseek-ai/dsh-mcp-client', clientManifest),
   runtimeModule<typeof import('@deepseek-ai/dsh-tools')>('@deepseek-ai/dsh-tools', clientManifest),
 ])
-const z = schema.default
 
 export const name = 'mcp-session-manager'
 export const inject = ['agents', 'webServer', 'connection', 'tools']
@@ -90,7 +88,7 @@ function validateUrl(value: string): string {
   return url.href
 }
 
-function snapshot(config: any) {
+export function snapshot(config: any) {
   const servers = structuredClone(config.servers.get()) as any[]
   const groups = structuredClone(config.groups.get()) as any[]
   const sharedToken = config.sharedToken.get() as string
@@ -172,7 +170,7 @@ function resolvedUrl(server: any): string | undefined {
   return server.url ? validateUrl(server.url) : undefined
 }
 
-function serverName(server: any): string { return server.serverName || server.id }
+export function serverName(server: any): string { return server.serverName || server.id }
 
 // 与锁定 DSH mcp-client 的 publicToolName 合同一致；真实可见性另由注册表确认。
 function publicToolName(name: string, rawName: string): string {
@@ -201,7 +199,7 @@ function sourceCatalog(server: any, items: any[]): any[] {
       ...(metadata.httpOperation ? { httpOperation: metadata.httpOperation } : {}) } : item
   })
 }
-function sourceWireCatalog(target: Target, items: any[]): any[] {
+export function sourceWireCatalog(target: Target, items: any[]): any[] {
   if (target.kind !== 'agent' || !target.server.specUrl) return items
   // MCP 标准字段之外的 OpenAPI 类型信息通过 _meta 传递，避免 SDK 解析时丢失。
   return items.map(item => ({ ...item, _meta: { ...item._meta, [OPENAPI_SOURCE_META_KEY]: {
@@ -276,7 +274,7 @@ async function callManagedTool(server: any, name: string, args: any, meta?: Reco
   })
 }
 
-async function readManagedResource(server: any, uri: string, args?: Record<string, unknown>): Promise<any> {
+export async function readManagedResource(server: any, uri: string, args?: Record<string, unknown>): Promise<any> {
   if (server.enabled === false) throw new Error('MCP 服务器已停用')
   if (server.specUrl) return server.platformOpenApi.readOpenApiResource(await server.platformOpenApi.loadOpenApi(server), uri, args)
   return withClient(server, client => {
@@ -291,7 +289,7 @@ async function readManagedResource(server: any, uri: string, args?: Record<strin
   })
 }
 
-function send(res: any, status: number, body: unknown): void {
+export function send(res: any, status: number, body: unknown): void {
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.setHeader('cache-control', 'no-store')
@@ -309,18 +307,9 @@ async function bodyOf(req: any): Promise<any> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-function bearerAccepted(req: any, sharedToken: string): boolean {
-  if (!sharedToken) return false
-  const header = req.headers.authorization
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
-  const actual = Buffer.from(header.slice(7))
-  const expected = Buffer.from(sharedToken)
-  return actual.length === expected.length && timingSafeEqual(actual, expected)
-}
-
-type Target = { kind: 'agent'; server: any } | { kind: 'group'; group: any; servers: any[] }
-type GroupTarget = Extract<Target, { kind: 'group' }>
-type GroupVersion = 1 | 2
+export type Target = { kind: 'agent'; server: any } | { kind: 'group'; group: any; servers: any[] }
+export type GroupTarget = Extract<Target, { kind: 'group' }>
+export type GroupVersion = 1 | 2
 
 export const GROUP_TARGET_META_KEY = 'io.deepseek.dsh/mcp-group-target'
 export const GROUP_DISCOVERY_META_KEY = 'io.deepseek.dsh/mcp-group-discovery'
@@ -440,7 +429,7 @@ async function groupToolBindings(target: GroupTarget, signal?: AbortSignal, unav
   return bindings
 }
 
-async function toolsFor(target: Target, version: GroupVersion = 1, signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
+export async function toolsFor(target: Target, version: GroupVersion = 1, signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
   if (target.kind === 'agent') {
     const tools = await serverTools({ ...target.server, platformSignal: signal ?? target.server.platformSignal })
     return tools.filter((tool: any) => !target.server.tools || target.server.tools.mode === 'all'
@@ -499,7 +488,7 @@ function sourceTemplate(value: string): { template: any; variableNames: string[]
   return { template, variableNames, requiredNames }
 }
 
-async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
+export async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return kind === 'r' ? source.resources : source.resourceTemplates
@@ -573,7 +562,7 @@ async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: 
   return result
 }
 
-async function resourcesFor(target: GroupTarget, kind: 'r' | 't', signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
+export async function resourcesFor(target: GroupTarget, kind: 'r' | 't', signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
   return (await selectedResources(target, kind, signal, unavailable)).map(({ item, uri, parsed }) => kind === 'r'
     ? { ...item, uri } : { ...item, uriTemplate: `${uri}{?${parsed.variableNames.join(',')}}` })
 }
@@ -593,7 +582,7 @@ async function resourceToolsFor(target: GroupTarget, signal?: AbortSignal, unava
   })
 }
 
-async function callSelectedTool(target: Target, version: GroupVersion, name: string, args: any, meta?: Record<string, unknown>, signal?: AbortSignal,
+export async function callSelectedTool(target: Target, version: GroupVersion, name: string, args: any, meta?: Record<string, unknown>, signal?: AbortSignal,
   assertCurrent?: () => void): Promise<any> {
   let owner = target.kind === 'group' && version === 2 ? undefined : toolOwner(target, name, version)
   if (target.kind === 'group' && version === 2) {
@@ -647,7 +636,7 @@ function templateValues(query: string | undefined, variableNames: string[]): Rec
   return result
 }
 
-async function readGroupResource(target: GroupTarget, uri: string, signal?: AbortSignal, assertCurrent?: () => void,
+export async function readGroupResource(target: GroupTarget, uri: string, signal?: AbortSignal, assertCurrent?: () => void,
   args?: Record<string, unknown>): Promise<any> {
   const proxy = parseProxyResourceUri(uri)
   const member = target.group.members.find((item: any) => item.serverId === proxy.serverId)
@@ -673,82 +662,13 @@ async function readGroupResource(target: GroupTarget, uri: string, signal?: Abor
   return { ...response, contents: response.contents?.map((item: any) => ({ ...item, uri })) ?? [] }
 }
 
-function assertGroupTarget(target: GroupTarget, currentTarget: (() => Target | undefined) | undefined,
+export function assertGroupTarget(target: GroupTarget, currentTarget: (() => Target | undefined) | undefined,
   version: GroupVersion, request?: any): void {
   const digest = groupTargetDigest(target, version)
   const expected = request?.params?._meta?.[GROUP_TARGET_META_KEY]?.digest
   const current = currentTarget?.()
   if (expected !== undefined && expected !== digest || currentTarget && (!current || current.kind !== 'group'
     || groupTargetDigest(current, version) !== digest)) throw new Error('MCP 分组目标已变化')
-}
-
-async function serveMcp(req: any, res: any, target: Target, currentTarget?: () => Target | undefined,
-  version: GroupVersion = 1, withGroupRequest?: (req: any, rpcMethod: string, run: () => Promise<any>, rpcRequest: any) => Promise<any>): Promise<void> {
-  const digest = target.kind === 'group' ? groupTargetDigest(target, version) : undefined
-  let wireRequest: any
-  const runRequest = (method: string, rpcRequest: any, run: () => Promise<any>) => withGroupRequest
-    ? withGroupRequest(req, method, run, wireRequest ?? rpcRequest) : run()
-  const agentDigest = (value: any) => JSON.stringify([value?.id, value?.enabled, value?.specUrl, value?.url, value?.tools])
-  const assertTarget = (request?: any) => {
-    const current = currentTarget?.()
-    if (target.kind === 'group') assertGroupTarget(target, currentTarget, version, request)
-    if (target.kind === 'agent' && currentTarget && (!current || current.kind !== 'agent' || current.server.enabled === false
-      || agentDigest(current.server) !== agentDigest(target.server))) throw new Error('MCP 服务器目标已变化或已停用')
-  }
-  const handler = createMcpHandler(() => {
-    const mcp = new McpServer({ name: target.kind === 'group' ? target.group.id : serverName(target.server),
-      version: '0.1.0' }, { capabilities: target.kind === 'agent' || target.kind === 'group' && version === 2
-        ? { tools: {}, resources: {} } : { tools: {} } })
-    mcp.server.setRequestHandler('tools/list', async (request: any, extra: any) => runRequest('tools/list', request, async () => {
-      const unavailable: string[] = []
-      const tools = await toolsFor(target, version, extra?.mcpReq?.signal ?? extra?.signal, unavailable); assertTarget()
-      return { tools: sourceWireCatalog(target, tools), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: version === 1 ? { digest } : { digest, version },
-        ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
-    }))
-    mcp.server.setRequestHandler('tools/call', async (request: any, extra: any) => runRequest('tools/call', request, async () => {
-      assertTarget(request)
-      const response = await callSelectedTool(target, version, request.params.name, request.params.arguments ?? {}, request.params._meta,
-        extra?.mcpReq?.signal ?? extra?.signal, () => assertTarget(request))
-      assertTarget(request)
-      return response
-    }))
-    if (target.kind === 'agent' || target.kind === 'group' && version === 2) {
-      mcp.server.setRequestHandler('resources/list', async (request: any, extra: any) => runRequest('resources/list', request, async () => {
-        const signal = extra?.mcpReq?.signal ?? extra?.signal
-        const unavailable: string[] = []
-        const resources = target.kind === 'group' ? await resourcesFor(target, 'r', signal, unavailable)
-          : (await resourceCatalog({ ...target.server, platformSignal: signal }, 'r'))
-        assertTarget(); return { resources: sourceWireCatalog(target, resources), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
-          ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
-      }))
-      mcp.server.setRequestHandler('resources/templates/list', async (request: any, extra: any) => runRequest('resources/templates/list', request, async () => {
-        const signal = extra?.mcpReq?.signal ?? extra?.signal
-        const unavailable: string[] = []
-        const resourceTemplates = target.kind === 'group' ? await resourcesFor(target, 't', signal, unavailable)
-          : (await resourceCatalog({ ...target.server, platformSignal: signal }, 't'))
-        assertTarget(); return { resourceTemplates: sourceWireCatalog(target, resourceTemplates), ...(digest ? { _meta: { [GROUP_TARGET_META_KEY]: { digest, version },
-          ...(unavailable.length ? { [GROUP_DISCOVERY_META_KEY]: { unavailable } } : {}) } } : {}) }
-      }))
-      mcp.server.setRequestHandler('resources/read', async (request: any, extra: any) => runRequest('resources/read', request, async () => {
-        assertTarget(request)
-        const response = target.kind === 'group' ? await readGroupResource(target, request.params.uri, extra?.mcpReq?.signal ?? extra?.signal, () => assertTarget(request))
-          : await readManagedResource({ ...target.server, platformSignal: extra?.mcpReq?.signal ?? extra?.signal }, request.params.uri)
-        assertTarget(request); return response
-      }))
-    }
-    return mcp
-  })
-  try {
-    await toNodeHandler({ fetch: async (request, options) => {
-      // SDK 会提取现代协议的信封字段；签名必须核对传输原文。
-      if (withGroupRequest && request.method === 'POST') {
-        try { wireRequest = await request.clone().json() } catch { /* 由 SDK 返回协议解析错误。 */ }
-      }
-      return handler.fetch(request, wireRequest === undefined ? options : { ...options, parsedBody: wireRequest })
-    } })(req, res)
-  } finally {
-    await handler.close()
-  }
 }
 
 async function upstream(server: any, method: string, path: string, data?: unknown): Promise<any> {
@@ -798,7 +718,10 @@ async function manage(server: any, request: any): Promise<any> {
   throw new Error('不支持的 OpenAPI 管理操作')
 }
 
-export function apply(ctx: any, config: any): void {
+export type GroupTransportRegistration = (ctx: any, config: any,
+  currentGroup: (id: string) => GroupTarget | undefined) => void
+
+export function apply(ctx: any, config: any, registerTransport?: GroupTransportRegistration): void {
   const errorResponse = config.errorResponse ?? ((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
   const publicPath = (path: string) => ctx.webServer.publicPath?.(path) ?? path
   const withToolContext = (execution: any, task: () => Promise<any>) => config.withToolContext ? config.withToolContext(execution, task) : task()
@@ -880,51 +803,7 @@ export function apply(ctx: any, config: any): void {
     return withToolContext(exec, dispatch)
   } })
 
-  const serveTransport = async (req: any, res: any, version: GroupVersion, run: () => Promise<any>) => {
-    const business = version === 2 && (req.headers['x-harness-business-context'] !== undefined
-      || req.headers['x-harness-business-signature'] !== undefined)
-    if (business) {
-      // 业务上下文存在时必须核验业务接入，不能降级成管理身份。
-      try {
-        if (!config.acceptGroupTransport || !await config.acceptGroupTransport(req)) return send(res, 401, { error: 'business_registration_invalid', stage: 'registration' })
-      } catch (error) {
-        const stage = ['token', 'registration', 'binding', 'signature', 'context'].includes((error as any)?.stage) ? (error as any).stage : 'registration'
-        return send(res, 401, { error: `business_${stage}_invalid`, stage })
-      }
-    } else if (!bearerAccepted(req, config.sharedToken.get())) return send(res, 401, { error: 'Bearer token required' })
-    try {
-      if (config.withGroupTransport) await config.withGroupTransport(req, run)
-      else await run()
-    } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
-  }
-
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {
-    const route = /^\/mcp\/groups\/([A-Za-z0-9_-]{1,32})(?:\/(v2))?$/.exec(new URL(req.url, 'http://localhost').pathname)
-    if (!route) return send(res, 404, { error: 'group endpoint not found' })
-    const id = route[1], version: GroupVersion = route[2] === 'v2' ? 2 : 1
-    return serveTransport(req, res, version, async () => {
-      const current = snapshot(config)
-      const group = current.groups.find(item => item.id === id)
-      if (!group) return send(res, 404, { error: 'group not found' })
-      await serveMcp(req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id), version,
-        config.withGroupRequest)
-    })
-  } }), 'mcp-manager.groups')
-
-  // 与已有单 Agent 出口共用协议实现；真实上游连接只在平台宿主执行。
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/servers', handler: async (req: any, res: any) => {
-    const route = /^\/mcp\/servers\/([A-Za-z0-9_-]{1,32})\/v2$/.exec(new URL(req.url, 'http://localhost').pathname)
-    if (!route) return send(res, 404, { error: 'server endpoint not found' })
-    return serveTransport(req, res, 2, async () => {
-      const selected = () => snapshot(config).servers.find(server => server.id === route[1] && server.enabled !== false && !server.platformComposition)
-      const server = selected()
-      if (!server) return send(res, 404, { error: 'server not found' })
-      await serveMcp(req, res, { kind: 'agent', server }, () => {
-        const current = selected()
-        return current ? { kind: 'agent', server: current } : undefined
-      }, 2, config.withGroupRequest)
-    })
-  } }), 'mcp-manager.servers')
+  registerTransport?.(ctx, config, currentGroup)
 
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
     const rejected = ctx.connection.requestRejection(req)

@@ -16,6 +16,7 @@ import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
 import { copyDataState } from '../state.mts'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
+import { writeRuntimeProjection } from './agent-fixture.mjs'
 
 test('链接发布目录中的扩展编译使用一致的真实程序和数据根', () => {
   const { root, close } = workspace()
@@ -388,6 +389,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         for (const name of ['mcp-manager.js', 'business-runtime.js']) {
           write(join(program, 'platform/plugin/lib', name), 'export default true\n')
         }
+        writeRuntimeProjection(program)
         write(join(program, 'runtime-identity.json'), JSON.stringify(identityA))
         write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), 'from pathlib import Path\nprint((Path(__file__).parents[3] / "runtime-identity.json").read_text())\n')
         write(join(program, 'platform/plugin/build.mjs'), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';

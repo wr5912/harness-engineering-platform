@@ -9,7 +9,7 @@ import { baseImageSource, cachedBaseImage, prepareBaseImageResources } from '../
 import { inspectImageArchive } from '../image.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { baseArchiveFixture } from './base-image-fixture.mjs'
-import { catalog } from './agent-fixture.mjs'
+import { catalog, writeRuntimeProjection } from './agent-fixture.mjs'
 
 const write = (path, value, mode) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value, mode ? { mode } : {}) }
 function fixture(t) {
@@ -105,6 +105,7 @@ test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导
   write(join(f.program, 'platform/plugin/package.json'), '{}')
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(f.program, 'platform/plugin/node_modules'), 'dir')
   for (const name of ['mcp-manager.js', 'business-runtime.js']) write(join(f.program, 'platform/plugin/lib', name), 'export {}\n')
+  writeRuntimeProjection(f.program)
   catalog(f)
   const fingerprint = 'sha256:' + 'a'.repeat(64), tag = 'fixture/runtime:fixed'
   const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })

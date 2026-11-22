@@ -9,6 +9,12 @@ import { dockerResourceVersions } from '../docker-resources.mts'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 export function write(path, text, mode) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, mode ? { mode } : {}) }
+export function writeRuntimeProjection(program, artifacts = { 'mcp-manager.js': [], 'business-runtime.js': [] }) {
+  const library = join(program, 'platform/plugin/lib')
+  write(join(library, 'business-runtime-dependencies.json'), JSON.stringify({ schemaVersion: 1,
+    artifacts: Object.entries(artifacts).map(([artifact, imports]) => ({ artifact, imports, sha256: hash(readFileSync(join(library, artifact))) })),
+  }))
+}
 export function command(name, args, cwd) { const result = spawnSync(name, args, { cwd, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
 export function fixture(t, arch = 'amd64', id = 'business:alpha') {
@@ -33,6 +39,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha') {
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
   write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps({"tag":${JSON.stringify(tag)},"fingerprint":${JSON.stringify(fingerprint)}}))\n`)
   for (const name of ['mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
+  writeRuntimeProjection(program)
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
   write(join(program, 'runtime/adapters/dsh-container/runtime-compat/index.mjs'), 'export {}\n')

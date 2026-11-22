@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import * as manager from 'harness-mcp-manager-core'
+import * as manager from 'harness-mcp-client-core'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { getBusinessControl, currentBusinessContext, withBusinessContext, withSignedRuntimeSession } from '../business-control/core.ts'
 import { BusinessTransportError, businessRpcDigest, readBusinessSecret, requireBusinessToken, resolveBusinessInstance, verifyBusinessAssertion, type BusinessGatewayConfig, type RuntimeAssertion } from '../business-control/gateway.ts'

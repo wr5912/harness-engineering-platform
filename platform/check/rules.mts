@@ -12,6 +12,7 @@ import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
 import { externalChecks } from './external-checks.mts'
+import { mcpDependencyCheck } from './dependency-rules.mts'
 import { configRules, managedEnvName } from './config-rules.mts'
 import { composeRules } from './compose-rules.mts'
 import { sqlMigrationsCheck } from './sql-migrations.mts'
@@ -206,6 +207,7 @@ export const rules: Check[] = [
   { id: 'C-REV-01', scope: 'files', points: ['L'], mode: 'ratchet', metrics, run: async context => (await import('./quality.mts')).quality(context) },
   ...isolationChecks,
   ...externalChecks,
+  mcpDependencyCheck,
   ...configRules,
   ...composeRules,
   sqlMigrationsCheck,

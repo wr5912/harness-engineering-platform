@@ -1,4 +1,5 @@
-import * as manager from 'harness-mcp-manager-core'
+import * as manager from 'harness-mcp-client-core'
+import { registerGroupServer } from 'harness-mcp-group-server'
 import { readStandaloneConfig } from './config.ts'
 import { mountMcpServers } from '../mcp/connections.ts'
 
@@ -24,6 +25,6 @@ export async function apply(ctx: any, options: { home?: string; root?: string } 
     sharedToken: { get: () => config().mcp.sharedToken },
     mountServers,
     groupUrl,
-  })
+  }, registerGroupServer)
   await ctx.workspaceRegistry.create('/work/harness/workspace', config().agentId)
 }

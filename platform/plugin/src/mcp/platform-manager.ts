@@ -1,6 +1,6 @@
 // 平台 MCP 管理独占 OpenAPI 接入、上游 HTTPS 调用和组合编排执行器。
 import type { Context } from '@deepseek-ai/cordis'
-import * as manager from 'harness-mcp-manager-server'
+import * as manager from 'harness-mcp-platform-gateway'
 import { loadOpenApi } from 'harness-mcp-manager-openapi'
 import { workspaceConfigPath } from '../workspace.ts'
 import { publishedCompositionService, readCompositions } from './compositions.ts'
