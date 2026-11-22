@@ -20,9 +20,10 @@ function fixture(t) {
   writeFileSync(join(pluginRoot, 'lib/business-runtime.js'), ''); writeFileSync(join(pluginRoot, 'lib/mcp-manager.js'), '')
   for (const name of ['package.json', 'runtime.js', 'mcp-manager.js']) writeFileSync(join(pluginRoot, 'business', name), name === 'package.json' ? '{}' : '')
   writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true }))
-  const mcp = mcpCredentialPaths(assetRoot)
-  mkdirSync(mcp.directory, { recursive: true })
-  writeFileSync(mcp.file, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-token', servers: {} }))
+  const projection = mcpRuntimeCatalogPath(assetRoot)
+  mkdirSync(dirname(projection), { recursive: true })
+  writeFileSync(projection, JSON.stringify({ schemaVersion: 'runtime', publicationAuth: { bearerToken: 'fixture-token' },
+    servers: [{ id: 'soc', enabled: true, url: 'http://host.docker.internal:53101/mcp', tools: { mode: 'all', names: [] } }], groups: [] }))
   const secret = join(root, 'business-secret'); writeFileSync(secret, 'a'.repeat(32))
   const file = join(root, 'launch.json'), config = { assetRoot, pluginRoot, sharedSecretFile: secret, coordinatorOrigin: 'http://host.docker.internal:53190' }
   writeFileSync(file, JSON.stringify(config))
@@ -41,9 +42,12 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   writeFileSync(sites, '{"中文":"保留"}', { mode: 0o600 })
   writeFileSync(join(root, 'config/unrelated.json'), '{}', { mode: 0o640 })
   chmodSync(join(root, 'config'), 0o700)
+  const projection = mcpRuntimeCatalogPath(root)
+  chmodSync(dirname(projection), 0o700)
   const credentials = mcpCredentialPaths(root)
-  chmodSync(credentials.directory, 0o700)
-  const before = readFileSync(credentials.file), uid = process.geteuid() || 1000, gid = process.geteuid() === 0 ? 1000 : process.getegid()
+  mkdirSync(credentials.directory, { recursive: true })
+  writeFileSync(credentials.file, '{}', { mode: 0o640 })
+  const before = readFileSync(projection), uid = process.geteuid() || 1000, gid = process.geteuid() === 0 ? 1000 : process.getegid()
   const result = prepareRuntimeConfiguration(root, sites, uid, gid, true)
   for (const path of [...result.directories, ...result.files]) {
     assert.equal(statSync(path).uid, uid)
@@ -51,7 +55,9 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
     assert.equal(statSync(path).mode & 0o777, result.directories.includes(path) ? 0o700 : 0o600)
   }
   assert.equal(readFileSync(sites, 'utf8'), '{"中文":"保留"}')
-  assert.deepEqual(readFileSync(credentials.file), before)
+  assert.deepEqual(readFileSync(projection), before)
+  assert.equal(statSync(credentials.file).mode & 0o777, 0o640)
+  assert.ok(!result.files.includes(credentials.file) && !result.directories.includes(credentials.directory))
   assert.equal(statSync(join(root, 'config/unrelated.json')).mode & 0o777, 0o640)
   assert.throws(() => prepareRuntimeConfiguration(root, join(root, 'missing.json'), uid, gid, false), /missing.json.*目标用户.*ENOENT/)
 })
@@ -272,7 +278,7 @@ test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保�
   assert.ok(!patch.some(item => item.id === 'schedule' && item.disabled), '自动化任务按当前需求开放')
   assert.ok(!patch.some(item => item.id?.startsWith('tool-')), '启动器不得额外停用来源中的原生工具')
   const manager = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-mcp-manager')
-  assert.equal(manager.config.servers[0].url, 'http://host.docker.internal:53101/mcp')
+  assert.deepEqual(manager.config.servers[0], { id: 'soc', tools: { mode: 'all', names: [] } })
   assert.deepEqual(manager.inject, ['businessRuntime'])
   const runtime = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-runtime')
   assert.equal(runtime.name, '/opt/harness-platform/business/runtime.js')
@@ -286,14 +292,26 @@ test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保�
   assert.ok(!result.patch.includes('a'.repeat(32)))
   assert.ok(!compose.services.dsh.volumes.some(item => item.source === f.config.assetRoot || item.target === '/opt/harness-business-assets'))
   assert.ok(compose.services.dsh.volumes.some(item => item.source === join(f.config.assetRoot, 'config') && item.target === '/opt/harness-business-assets/config' && item.read_only))
-  assert.ok(compose.services.dsh.volumes.some(item => item.source === mcpCredentialPaths(f.config.assetRoot).directory && item.target === mcpCredentialPaths('/opt/harness-business-assets').directory && item.read_only))
+  assert.ok(compose.services.dsh.volumes.some(item => item.source === dirname(mcpRuntimeCatalogPath(f.config.assetRoot))
+    && item.target === dirname(mcpRuntimeCatalogPath('/opt/harness-business-assets')) && item.read_only))
   assert.ok(!compose.services.dsh.volumes.some(item => /\/(?:agents|evolution|credentials)$/.test(item.source)))
 })
 
-test('未迁移的凭据拒绝生成研究挂载，不回退到整个数据根', t => {
-  const f = fixture(t)
-  rmSync(mcpCredentialPaths(f.config.assetRoot).directory, { recursive: true })
-  assert.throws(() => renderBusinessInstance(f.config, f.input), /平台 prepare/)
+test('MCP 来源只有旧平台配置和凭据时提示先生成运行投影', t => {
+  const f = fixture(t), root = f.config.assetRoot
+  const projection = mcpRuntimeCatalogPath(root)
+  const prepared = readFileSync(projection)
+  rmSync(projection)
+  const credentials = mcpCredentialPaths(root)
+  mkdirSync(credentials.directory, { recursive: true })
+  writeFileSync(credentials.file, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-token', servers: {} }))
+  writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+  assert.throws(() => renderBusinessInstance(f.config, f.input), /MCP 运行投影.*平台 prepare/)
+  writeFileSync(projection, prepared)
+  writeFileSync(join(root, 'config/mcp-manager.json'), 'retired config')
+  const mounted = yaml.load(renderBusinessInstance(f.config, f.input).compose).services.dsh.volumes.map(item => item.source)
+  assert.ok(mounted.includes(dirname(projection)))
+  assert.ok(!mounted.includes(join(root, 'config')) && !mounted.includes(credentials.directory))
 })
 
 test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选择和组身份', t => {
@@ -358,7 +376,7 @@ test('业务bridge保留宿主别名及既有映射，不重复通用启动器�
 test('开发来源无 MCP seed 或 manager 时沿用 DSH 原生来源装载', t => {
   const f = fixture(t), seed = join(f.managed, 'web-profile.seed.patch.yml')
   rmSync(seed)
-  rmSync(mcpCredentialPaths(f.config.assetRoot).directory, { recursive: true })
+  rmSync(mcpRuntimeCatalogPath(f.config.assetRoot))
   for (const source of ['absent', 'native-only']) {
     if (source === 'native-only') writeFileSync(seed, yaml.dump([{ insert: [{ id: 'native-example', name: '/opt/dsh-managed/native-example.mjs' }] }]))
     const result = renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input)
@@ -367,7 +385,7 @@ test('开发来源无 MCP seed 或 manager 时沿用 DSH 原生来源装载', t 
     assert.ok(patch.flatMap(item => item.insert ?? []).some(item => item.id === 'business-runtime'))
     assert.ok(!patch.some(item => item.id === 'mcp-session-manager' || item.id === 'mcp-manager'))
     assert.ok(!patch.flatMap(item => item.insert ?? []).some(item => item.id === 'business-mcp-manager'))
-    assert.ok(!compose.services.dsh.volumes.some(item => item.source === mcpCredentialPaths(f.config.assetRoot).directory))
+    assert.ok(!compose.services.dsh.volumes.some(item => item.source === dirname(mcpRuntimeCatalogPath(f.config.assetRoot))))
   }
 })
 
@@ -489,7 +507,7 @@ test('旧运行设置保留其它组，来源新增的显式组引用仍传给�
   const rendered = renderBusinessInstance(f.config, { ...f.input, runtimeSettings: settings })
   const manager = yaml.load(rendered.patch).flatMap(item => item.insert ?? []).find(item => item.id === 'business-mcp-manager')
   assert.deepEqual(manager.config.groups, [retained, dependency])
-  assert.deepEqual(manager.config.servers, rows[0].insert[0].config.servers, '成员引用不被转为所有角色的底层客户端')
+  assert.deepEqual(manager.config.servers, [{ id: 'soc', tools: { mode: 'all', names: [] } }], '成员引用不被转为所有角色的底层客户端')
   assert.deepEqual(readFileSync(source), sourceBefore)
   assert.deepEqual(readFileSync(settings), settingsBefore)
   assert.equal(JSON.stringify(manager.config).includes('fixture-token'), false)

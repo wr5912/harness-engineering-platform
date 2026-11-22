@@ -13,7 +13,6 @@ import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegi
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../platform/store/registration.mts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
-import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
@@ -33,12 +32,10 @@ const containerPatch = '/opt/harness-business/business.patch.yml'
 
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
 export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string, uid: number, gid: number, business: boolean) {
-  const credentials = mcpCredentialPaths(assetRoot)
   const projection = mcpRuntimeCatalogPath(assetRoot)
   const projected = existsSync(projection)
-  const directories = business ? [join(assetRoot, 'config'), projected ? dirname(projection) : credentials.directory].filter(existsSync) : []
-  const mcpFiles = projected ? [projection] : [join(assetRoot, 'mcp/manager.json'), credentials.file]
-  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), ...mcpFiles].filter(existsSync) : [])]
+  const directories = business ? [join(assetRoot, 'config'), ...(projected ? [dirname(projection)] : [])].filter(existsSync) : []
+  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), ...(projected ? [projection] : [])].filter(existsSync) : [])]
   for (const path of [...directories, ...new Set(files)]) {
     try {
       if (process.geteuid?.() === 0) chownSync(path, uid, gid)
@@ -221,14 +218,14 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const projection = mcpRuntimeCatalogPath(config.assetRoot)
   const projected = existsSync(projection)
   const groups = [...retainedGroups, ...declaredGroups.filter((group: any) => !retainedGroups.some((current: any) => current.id === group.id))]
-  const managerConfig = manager && (projected ? {
+  const managerConfig = manager && {
     servers: (manager.config.servers ?? []).map((server: any) => {
       const group = bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
       return { id: server.id, enabled: server.enabled, tools: server.tools ?? { mode: 'all', names: [] },
         ...(group ? { url: group.url } : {}) }
     }),
     groups,
-  } : { ...manager.config, groups })
+  }
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
   if (manager) for (const file of ['lib/mcp-manager.js', 'business/mcp-manager.js']) {
     if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 MCP manager 插件尚未构建')
@@ -288,35 +285,24 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   service.environment.push(`HARNESS_ASSET_ROOT=${containerAssets}`)
   service.environment.push(`HARNESS_BUSINESS_AGENT_ID=${input.agentId}`)
   service.environment.push(`HARNESS_BUSINESS_INSTANCE_ID=${input.name}`)
-  const configDirectory = join(config.assetRoot, 'config'), credentials = mcpCredentialPaths(config.assetRoot)
-  const canonical = join(config.assetRoot, 'mcp/manager.json')
-  const legacyManager = join(configDirectory, 'mcp-manager.json')
+  const configDirectory = join(config.assetRoot, 'config')
+  const managementMcpFile = join(configDirectory, 'mcp-manager.json')
   const usesMcp = unrestricted || Boolean(manager)
-  const hasLegacyCredentials = existsSync(credentials.file)
-  const inlineLegacyAuth = existsSync(legacyManager) && JSON.parse(readFileSync(legacyManager, 'utf8')).schemaVersion === 2
-  // 旧位置中的单文件凭据须留在平台侧。
-  const configMounts = (projected && existsSync(legacyManager)) || inlineLegacyAuth
+  // 管理面完整配置留在宿主，容器只读取已准备的运行投影。
+  const configMounts = existsSync(managementMcpFile)
     ? ['business-access.json', 'sites.json'].filter(name => existsSync(join(configDirectory, name))).map(name => ({
       type: 'bind', source: join(configDirectory, name), target: `${containerAssets}/config/${name}`, read_only: true,
     }))
     : [{ type: 'bind', source: configDirectory, target: `${containerAssets}/config`, read_only: true }]
-  const invalidLegacy = () => inlineLegacyAuth || (existsSync(canonical) && JSON.parse(readFileSync(canonical, 'utf8')).schemaVersion === 2)
-    || (hasLegacyCredentials
-      ? !lstatSync(credentials.directory).isDirectory() || !lstatSync(credentials.file).isFile()
-      : Boolean(manager) || existsSync(credentials.legacyFile))
-  if (!lstatSync(configDirectory).isDirectory() || usesMcp && (projected
-    ? !lstatSync(dirname(projection)).isDirectory() || !lstatSync(projection).isFile()
-    : invalidLegacy())) {
-    throw new Error('业务 Runtime 配置或 MCP 专用凭据目录尚未准备；请运行平台 prepare')
+  if (!lstatSync(configDirectory).isDirectory() || (manager && !projected)
+    || (usesMcp && projected && (!lstatSync(dirname(projection)).isDirectory() || !lstatSync(projection).isFile()))) {
+    throw new Error('业务 Runtime 配置或 MCP 运行投影尚未准备；请运行平台 prepare')
   }
   service.volumes.push(
     { type: 'bind', source: pluginRoot, target: containerPlugin, read_only: true },
     ...configMounts,
     ...(usesMcp && projected ? [{ type: 'bind', source: dirname(projection),
       target: dirname(mcpRuntimeCatalogPath(containerAssets)), read_only: true }] : []),
-    ...(usesMcp && !projected && hasLegacyCredentials ? [{ type: 'bind', source: credentials.directory,
-      target: mcpCredentialPaths(containerAssets, existsSync(canonical)).directory, read_only: true }] : []),
-    ...(usesMcp && !projected && existsSync(canonical) ? [{ type: 'bind', source: canonical, target: `${containerAssets}/mcp/manager.json`, read_only: true }] : []),
     ...(!unrestricted ? [{ type: 'bind', source: config.sharedSecretFile!, target: containerSecret, read_only: true }] : []),
     { type: 'bind', source: '${DSH_BUSINESS_PATCH_HOST:?业务控制 Patch 由启动器注入}', target: containerPatch, read_only: true },
   )
