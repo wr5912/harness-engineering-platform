@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
+
+const manager = 'mcp/manager.json'
+const current = 'mcp/.local/credentials/credentials.json'
+const old = '.local/credentials/mcp-manager/credentials.json'
+const alias = '.local/credentials/mcp-manager.json'
+const credentials = marker => ({ schemaVersion: 1, servers: {}, sharedToken: marker })
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-mcp-v1-migrate-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const write = (path, value) => {
+    const file = join(root, path)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(value) + '\n', { mode: 0o600 })
+  }
+  write(manager, { schemaVersion: 1, servers: [], groups: [] })
+  write(current, credentials('present-fixture-token'))
+  write(old, credentials('different-old-fixture-token'))
+  symlinkSync('mcp-manager/credentials.json', join(root, alias))
+  return { root, write }
+}
+
+test('显式迁移使用实际 v1 布局的凭据，旧副本和链接移至私有恢复目录', t => {
+  const { root } = fixture(t)
+  const plan = planMcpSchemaMigration(root)
+  assert.deepEqual(mcpSchemaMigrationPaths(plan), [manager, current, old, alias])
+  assert.ok(existsSync(join(root, current)), '只读计划不改变配置')
+  const recovery = applyMcpSchemaMigration(plan)
+  const canonical = JSON.parse(readFileSync(join(root, manager)))
+  assert.deepEqual(canonical, { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'present-fixture-token' } })
+  assert.equal(JSON.parse(readFileSync(join(recovery, old))).sharedToken, 'different-old-fixture-token')
+  assert.equal(readlinkSync(join(recovery, alias)), 'mcp-manager/credentials.json')
+  for (const path of [current, old, alias]) assert.equal(existsSync(join(root, path)), false)
+  const projected = JSON.parse(readFileSync(join(root, 'mcp/.local/runtime/manager.json')))
+  assert.equal(projected.publicationAuth.bearerToken, 'present-fixture-token')
+  assert.deepEqual(mcpSchemaMigrationPaths(planMcpSchemaMigration(root)), [])
+})
+
+test('并行修改和挂锁拒绝覆盖，保持原凭据', t => {
+  const { root, write } = fixture(t)
+  const plan = planMcpSchemaMigration(root)
+  write(current, credentials('changed-fixture-token'))
+  assert.throws(() => applyMcpSchemaMigration(plan), /来源已变化/)
+  assert.equal(JSON.parse(readFileSync(join(root, manager))).schemaVersion, 1)
+  assert.equal(JSON.parse(readFileSync(join(root, current))).sharedToken, 'changed-fixture-token')
+  write('mcp/manager.json.lock', {})
+  assert.throws(() => planMcpSchemaMigration(root), /正在保存/)
+})
+
+test('未发现现行凭据时保持配置，避免回退到与该布局无关的凭据', t => {
+  const { root } = fixture(t)
+  rmSync(join(root, current))
+  assert.throws(() => planMcpSchemaMigration(root), /当前布局凭据缺失/)
+  assert.ok(existsSync(join(root, old)))
+})

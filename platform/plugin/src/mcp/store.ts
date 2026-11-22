@@ -182,6 +182,14 @@ function decode(document: any): McpConfiguration {
   return { servers, groups: document.groups, sharedToken }
 }
 
+/** 仅供离线迁移读取旧的公开配置与其所属凭据。 */
+export function convertLegacyMcpDocument(document: unknown, credentials: unknown) {
+  checkDocument(document, credentials)
+  const canonical = encode(merge(document, credentials as Secrets))
+  decode(canonical)
+  return canonical
+}
+
 export function mcpRuntimeCatalogPath(assetRoot: string): string {
   return join(assetRoot, 'mcp/.local/runtime/manager.json')
 }

@@ -4,8 +4,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from '../lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
-import { readCompositions, compositionConfig } from '../plugin/src/mcp/compositions.ts'
-import { McpConfigStore } from '../plugin/src/mcp/store.ts'
+import { readCompositions } from '../plugin/src/mcp/compositions.ts'
+import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
@@ -32,17 +32,6 @@ export function planMcpMigration(dataRoot: string) {
   if (!existsSync(join(root, 'config/mcp-manager.json'))) throw new Error('缺少原 MCP 配置，未迁移')
   move('config/mcp-manager.json', 'mcp/manager.json')
   const { catalog } = readCompositions(join(root, 'config/mcp-compositions.json'))
-  const manager = json(join(root, 'config/mcp-manager.json'))
-  for (const [suffix, title, connections] of [
-    ['status', '状态检查', { master: 'ai-soc-master' }], ['baseline', '基线检查', { master: 'ai-soc-master', ingest: 'ai-soc-ingest' }],
-    ['vulnerabilities', '漏洞检查', { master: 'ai-soc-master' }], ['reachability', '可达性检查', { master: 'ai-soc-master', graph: 'ai-soc-graph' }],
-  ] as const) {
-    if (Object.values(connections).some(id => !manager.servers.some((server: any) => server.id === id))) throw new Error('巡检所需 SOC 连接尚未登记，未迁移')
-    const id = `inspection-${suffix}`
-    if (catalog.compositions.some(entry => entry.id === id)) throw new Error(`组合 ID 冲突：${id}`)
-    catalog.compositions.push({ id, draft: compositionConfig({ kind: 'workflow', workflow: id, toolName: `inspection_${suffix}`, title,
-      description: `${title}：按明确资产范围读取 SOC 事实并生成报告；未知和缺失不代表正常。`, connections }) })
-  }
   for (const entry of catalog.compositions) write(`mcp/compositions/${entry.id}/composition.json`, entry)
   write('mcp/compositions.json', { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) })
   // 旧总文件保留在本次恢复目录，不再充当可编辑来源。
@@ -129,20 +118,15 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
 export async function migrateMcp(input: Options) {
   const options = { ...input, programRoot: resolve(input.programRoot), dataRoot: resolve(input.dataRoot) }, plan = planMcpMigration(options.dataRoot)
   if (plan.complete) {
-    const manager = join(options.dataRoot, 'mcp/manager.json')
-    const store = new McpConfigStore(options.dataRoot, () => {})
-    if (json(manager).schemaVersion === 2) {
-      if (!options.dryRun) store.prepareRuntimeCatalog()
-      return { status: 'unchanged', paths: [] }
+    const schema = planMcpSchemaMigration(options.dataRoot)
+    const paths = mcpSchemaMigrationPaths(schema)
+    if (!paths.length) return { status: 'unchanged', paths }
+    if (options.dryRun) return { status: 'planned', paths }
+    if (managedState(options.dataRoot, options.programRoot)) {
+      throw new Error('平台正在使用 MCP 配置。请在停机升级期间运行 hep mcp migrate，再启动平台及托管实例。')
     }
-    store.view()
-    if (!options.dryRun) {
-      if (managedState(options.dataRoot, options.programRoot)) {
-        throw new Error('平台正在使用 v1 MCP 配置。请停止当前平台并使用新版 prepare，再启动平台及托管实例。')
-      }
-      store.migrate()
-    }
-    return { status: options.dryRun ? 'planned' : 'applied', paths: ['mcp/manager.json'] }
+    const receipt = applyMcpSchemaMigration(schema)
+    return { status: 'applied', paths, receipt }
   }
   const state = managedState(options.dataRoot, options.programRoot)
   if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程与监听不符，未迁移')
