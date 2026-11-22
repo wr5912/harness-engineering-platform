@@ -5,7 +5,10 @@ import type { ThreatRuntime, CompositionExtension } from './extension.ts'
 import { managedServer } from './control.ts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 
-export function createManagedMcpHandler(assetRoot: string, servers: () => any[], options: { threat?: ThreatRuntime; extension?: CompositionExtension; contracts?: Pick<McpContractStore, 'status'> } = {}) {
+export function createManagedMcpHandler(assetRoot: string, servers: () => any[], options: {
+  threat?: ThreatRuntime; extension?: CompositionExtension; contracts?: Pick<McpContractStore, 'status'>
+  observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
+} = {}) {
   return createMcpHandler(assetRoot, {
     servers,
     threat: options.threat,
@@ -23,12 +26,15 @@ export function createManagedMcpHandler(assetRoot: string, servers: () => any[],
         if (status?.drift.includes(operationId)) throw new Error('工具合同已变化，需复核')
         const operation = source.operations.get(operationId)
         if (!operation) throw new Error(`OpenAPI 操作不存在：${operationId}`)
-        const { response, text } = await execute(source, operation, args)
-        let json
-        try { json = redacted(JSON.parse(text)) } catch { json = text }
-        return { ok: response.ok, status: response.status, json,
-          receipt: { connectionId: source.connection.id, specDigest: digestOf(source.spec), operationId,
-            method: operation.method.toUpperCase(), path: operation.path, schemaDigest: digestOf(operation.raw) } }
+        const dispatch = async () => {
+          const { response, text } = await execute(source, operation, args)
+          let json
+          try { json = redacted(JSON.parse(text)) } catch { json = text }
+          return { ok: response.ok, status: response.status, json,
+            receipt: { connectionId: source.connection.id, specDigest: digestOf(source.spec), operationId,
+              method: operation.method.toUpperCase(), path: operation.path, schemaDigest: digestOf(operation.raw) } }
+        }
+        return options.observeInvocation?.(source.connection.id, operationId, dispatch) ?? dispatch()
       },
     },
   })

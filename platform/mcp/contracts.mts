@@ -91,20 +91,26 @@ export function compareCatalog(previous: ContractCatalog | undefined, candidate:
   return { lkg: { ...candidate, tools: [...lkg.values()].sort((a, b) => a.name.localeCompare(b.name)) }, drift: [...drift].sort() }
 }
 
+type ErrorInfo = { cause?: unknown; code?: unknown; name?: string; status?: number;
+  details?: { httpStatus?: number; code?: string; stage?: string } }
+
+function transportError(failure: ErrorInfo, metadata: boolean): ContractError | undefined {
+  const status = failure.details?.httpStatus ?? failure.status ?? failure.code
+  if (status === 401 || status === 403 || failure.name === 'UnauthorizedError' || failure.details?.stage === 'authentication') return 'auth_failed'
+  if (metadata && (status === 404 || typeof status === 'number' && status >= 500 && status < 600)) return 'unreachable'
+  const code = String(failure.details?.code ?? failure.code ?? '')
+  if (/^(?:ERR_TLS|CERT_|DEPTH_|UNABLE_TO_VERIFY|SELF_SIGNED|UNABLE_TO_GET_ISSUER)/.test(code)) return 'auth_failed'
+  if (/^(?:ECONN|ENET|EHOST|ENOTFOUND|ETIMEDOUT|EAI_|UND_ERR_(?:CONNECT|SOCKET))/.test(code) || failure.name === 'TimeoutError') return 'unreachable'
+}
+
 export function classifyContractError(error: unknown, fallback: ContractError): { error: ContractError; stage: ContractStage } {
-  const failure = error as { cause?: unknown; code?: unknown; name?: string; status?: number;
-    details?: { httpStatus?: number; code?: string; stage?: string } }
-  const status = failure?.details?.httpStatus ?? failure?.status ?? failure?.code
-  if (status === 401 || status === 403 || failure?.details?.stage === 'authentication') return { error: 'auth_failed', stage: 'transport' }
-  if (typeof status === 'number' && status >= 500 && status < 600 && fallback !== 'tool_error') return { error: 'unreachable', stage: 'transport' }
-  const code = String(failure?.details?.code ?? failure?.code ?? '')
-  if (/^(?:ERR_TLS|CERT_|DEPTH_|UNABLE_TO_VERIFY|SELF_SIGNED|UNABLE_TO_GET_ISSUER)/.test(code)) return { error: 'auth_failed', stage: 'transport' }
-  if (/^(?:ECONN|ENET|EHOST|ENOTFOUND|ETIMEDOUT|EAI_|UND_ERR_(?:CONNECT|SOCKET))/.test(code) || failure?.name === 'TimeoutError') {
-    return { error: 'unreachable', stage: 'transport' }
-  }
-  if (failure?.cause && failure.cause !== error) {
-    const cause = classifyContractError(failure.cause, fallback)
-    if (cause.stage === 'transport') return cause
+  const seen = new Set<object>()
+  while (error && typeof error === 'object' && !seen.has(error)) {
+    seen.add(error)
+    const failure = error as ErrorInfo
+    const transport = transportError(failure, fallback !== 'tool_error')
+    if (transport) return { error: transport, stage: 'transport' }
+    error = failure.cause
   }
   return { error: fallback, stage: fallback === 'protocol_incompatible' ? 'initialize' : fallback === 'tool_error' ? 'tool' : 'specification' }
 }

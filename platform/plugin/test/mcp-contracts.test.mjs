@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -9,15 +10,17 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { build } from 'esbuild'
 import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
+import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { probeMcpContract, contractService } from '../src/mcp/contract-probe.ts'
-import { watchMcpContract } from '../src/mcp/contract-monitor.ts'
+import { startMcpContractMonitor, watchMcpContract } from '../src/mcp/contract-monitor.ts'
 import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
 
 async function fixture(t) {
-  const replies = { specStatus: 200, required: false, renamed: false, version: '2025-06-18', token: undefined, listChanged: false, nativeRequired: false }
+  const replies = { specStatus: 200, units: undefined, renamed: false, version: '2025-06-18', token: undefined,
+    listChanged: false, nativeRequired: false, nativeStatus: 200 }
   let nativeStream
   let connected
   const stream = new Promise(resolve => { connected = resolve })
@@ -30,7 +33,7 @@ async function fixture(t) {
       if (replies.specStatus !== 200) return response.writeHead(replies.specStatus).end()
       if (replies.token && request.headers.authorization !== 'Bearer ' + replies.token) return response.writeHead(401).end()
       const forecast = get(replies.renamed ? 'forecast_v2' : 'forecast')
-      if (replies.required) forecast.parameters.push({ name: 'units', in: 'query', required: true, schema: { type: 'string' } })
+      if (replies.units !== undefined) forecast.parameters.push({ name: 'units', in: 'query', required: replies.units, schema: { type: 'string' } })
       return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         openapi: '3.0.3', info: { title: '天气与日历', version: '1.0' }, servers: [{ url: base }],
         paths: { '/forecast': { get: forecast }, '/calendar': { get: get('calendar') } },
@@ -47,6 +50,7 @@ async function fixture(t) {
       return
     }
     if (request.url !== '/mcp' || request.method !== 'POST') return response.writeHead(405).end()
+    if (replies.nativeStatus !== 200) return response.writeHead(replies.nativeStatus).end()
     let body = ''
     for await (const part of request) body += part
     const message = JSON.parse(body)
@@ -73,15 +77,19 @@ test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目�
   const { replies, openapi } = await fixture(t)
   const baseline = (await probeMcpContract(openapi)).catalog
   assert.deepEqual(baseline.tools.map(tool => tool.name), ['calendar', 'forecast'])
-  replies.required = true
+  replies.units = true
   const changed = compareCatalog(baseline, (await probeMcpContract(openapi)).catalog)
   assert.deepEqual(changed.drift, ['forecast'])
   assert.deepEqual(changed.lkg, baseline)
-  replies.required = false
+  replies.units = undefined
   replies.renamed = true
   assert.deepEqual(compareCatalog(baseline, (await probeMcpContract(openapi)).catalog).drift, ['forecast', 'forecast_v2'])
   replies.renamed = false
   assert.deepEqual(compareCatalog(baseline, (await probeMcpContract(openapi)).catalog).drift, [])
+  replies.units = false
+  const compatible = compareCatalog(baseline, (await probeMcpContract(openapi)).catalog)
+  assert.equal(compatible.drift.length, 0)
+  assert.notDeepEqual(compatible.lkg, baseline)
   const source = await loadOpenApi(openapi)
   const result = await callOpenApiTool(source, 'forecast', { city: 'Demo' })
   assert.equal(result.isError, false)
@@ -91,6 +99,9 @@ test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目�
 test('合同探测区分授权、超时、HTTP 500 和 MCP 协议错误，健康服务仍可探测', async t => {
   const { replies, openapi, mcp } = await fixture(t)
   assert.equal((await probeMcpContract(mcp)).catalog.protocolVersion, '2025-06-18')
+  replies.nativeStatus = 401
+  assert.equal((await probeMcpContract(mcp)).error, 'auth_failed')
+  replies.nativeStatus = 200
   replies.token = 'fixture-weather-key'
   assert.equal((await probeMcpContract(openapi)).error, 'auth_failed')
   assert.ok((await probeMcpContract({ ...openapi, apiKey: replies.token })).catalog)
@@ -168,8 +179,9 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(program, 'platform', 'plugin', 'node_modules'))
   setEnvironment({ root: program, entries: ['HEP_DATABASE_URL_FILE=' + postgresFile] })
   await mkdir(join(data, 'mcp'))
-  await writeFile(join(data, 'mcp', 'manager.json'), JSON.stringify({ schemaVersion: 2, publicationAuth: { bearerToken: 'a'.repeat(64) },
-    servers: [{ ...openapi, auth: { type: 'none' }, tools: { mode: 'all', names: [] } }], groups: [] }))
+  const configure = auth => writeFile(join(data, 'mcp', 'manager.json'), JSON.stringify({ schemaVersion: 2,
+    publicationAuth: { bearerToken: 'a'.repeat(64) }, servers: [{ ...openapi, auth, tools: { mode: 'all', names: [] } }], groups: [] }))
+  await configure({ type: 'none' })
   const command = new URL('../../mcp-cli.mts', import.meta.url).pathname
   const cli = () => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [command, 'probe', 'weather', '--data-root', data, '--json'], {
@@ -184,7 +196,7 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   assert.equal(baseline.state, 'ready')
   const file = join(data, '.local', 'artifacts', 'mcp-contracts', baseline.lkgDigest + '.json')
   const previous = await readFile(file, 'utf8')
-  replies.required = true
+  replies.units = true
   const next = await cli()
   assert.equal(next.state, 'spec_drift')
   assert.equal(next.lkgDigest, baseline.lkgDigest)
@@ -193,4 +205,38 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   const old = { at: '2000-01-01T00:00:00.000Z', latencyMs: 1, error: 'unreachable', stage: 'transport' }
   assert.equal((await store.observe(contractService(openapi), old)).state, 'spec_drift')
   assert.equal((await store.status(['weather'])).get('weather').state, 'spec_drift')
+  await store.recordToolCall('weather', 18, 'tool_error')
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const db = createStore(readDatabaseUrl(postgresFile))
+  try {
+    const logs = await sql`select latency_ms, error_class from hep.contract_probes where stage = 'tool'`.execute(db)
+    assert.deepEqual(logs.rows, [{ latency_ms: 18, error_class: 'tool_error' }])
+    await sql`update hep.contract_probes set at = now() - interval '31 days' where stage = 'tool'`.execute(db)
+    await store.pruneProbes()
+    assert.equal((await sql`select id from hep.contract_probes where stage = 'tool'`.execute(db)).rows.length, 0)
+    assert.equal(await readFile(file, 'utf8'), previous)
+    replies.units = false
+    const compatible = await cli()
+    assert.equal(compatible.state, 'ready')
+    assert.notEqual(compatible.lkgDigest, baseline.lkgDigest)
+    const changes = await sql`select detail from hep.audit_events where action = 'compatible_catalog_update'`.execute(db)
+    assert.deepEqual(changes.rows, [{ detail: { previous: baseline.lkgDigest, current: compatible.lkgDigest } }])
+  } finally { await db.destroy() }
+  replies.units = false
+  replies.token = 'fixture-weather-key'
+  let update
+  const onNext = () => new Promise((resolve, reject) => {
+    update = resolve
+    wait(10000, undefined, { signal: t.signal }).then(() => reject(new Error('定时探测未更新'))).catch(() => {})
+  })
+  const first = onNext()
+  const monitor = startMcpContractMonitor(data, store, () => update(), () => assert.fail('定时探测失败'))
+  t.after(() => monitor.stop())
+  await first
+  assert.equal((await store.status(['weather'])).get('weather').state, 'auth_failed')
+  await configure({ type: 'openapiSecurity', credential: replies.token })
+  const refreshed = onNext()
+  monitor.refresh()
+  await refreshed
+  assert.equal((await store.status(['weather'])).get('weather').state, 'ready')
 })

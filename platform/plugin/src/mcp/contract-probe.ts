@@ -8,7 +8,7 @@ import { McpConfigStore } from './store.ts'
 
 export function contractService(server: any): ContractService {
   return { id: server.id, kind: server.specUrl ? 'openapi' : 'mcp', url: server.specUrl ?? server.url,
-    authKind: server.authType ?? (server.headers?.length ? 'header' : 'anonymous') }
+    authKind: server.authType ?? (server.headers?.length ? 'header' : server.apiKey ? 'openapi_security' : 'anonymous') }
 }
 
 export async function probeMcpContract(server: any, signal?: AbortSignal): Promise<ContractObservation> {

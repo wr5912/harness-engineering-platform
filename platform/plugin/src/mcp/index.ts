@@ -401,14 +401,14 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         assertPublishedDependencies(catalog, config, new Set(), config => lfxDependencies(assetRoot, config))
         if (endpoint === 'publishComposition') {
           if (request.version !== 'draft') throw new Error('只能发布已保存的草稿')
-          const drift = await compositionContractDrift(registry, config, catalog)
-          if (drift.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools: drift })
           const dry = await dryRunComposition(registry, config, request.input ?? {}, catalog)
           const entry = catalog.compositions.find(item => item.id === request.compositionId)!
           const frozen = config.engine === 'lfx' ? { ...config, flowDigest: registry.extension?.workflows?.[config.workflow!]?.native?.freeze(config) } : config
           if (config.engine === 'lfx' && !frozen.flowDigest) throw new Error('LFX 冻结能力尚未装载')
           const actual = await compositionVersion(assetRoot, frozen, registry.extension, catalog, registry)
           const published = config.workflow ? { ...frozen, implementation: actual.implementationDigest } : frozen
+          const drift = await compositionContractDrift(registry, config, catalog)
+          if (drift.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools: drift })
           publishCompositionVersion(entry, published, config.workflow ? actual.implementationDigest : undefined)
           writeCompositions(compositionsFile, catalog, revision)
           return success({ ...await listState(registry, assetRoot, compositionsFile), dry })

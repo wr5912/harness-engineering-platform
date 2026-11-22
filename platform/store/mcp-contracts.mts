@@ -3,7 +3,7 @@ import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
-import { compareCatalog, contractDigest, type ContractCatalog, type ContractObservation, type ContractService, type ContractStatus } from '../mcp/contracts.mts'
+import { compareCatalog, contractDigest, type ContractCatalog, type ContractError, type ContractObservation, type ContractService, type ContractStatus } from '../mcp/contracts.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { createStore, databaseUrlFile, readDatabaseUrl } from './store.mts'
@@ -66,7 +66,19 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
     try { return await run(db) } finally { await db.destroy() }
   }
   return {
+    async recordToolCall(serverId: string, latencyMs: number, error?: ContractError) {
+      if (!serviceId.test(serverId)) return
+      await use(db => sql`insert into hep.contract_probes (id, service_id, stage, outcome, latency_ms, error_class)
+        select ${randomUUID()}, id, 'tool', ${error ?? 'ready'}, ${latencyMs}, ${error ?? null}::hep.probe_error_class
+        from hep.mcp_services where workspace_id = ${workspace.id} and service_key = ${serverId}`.execute(db))
+    },
+    async pruneProbes() {
+      await use(db => sql`delete from hep.contract_probes as probe using hep.mcp_services as service
+        where probe.service_id = service.id and service.workspace_id = ${workspace.id}
+          and probe.at < now() - interval '30 days'`.execute(db))
+    },
     async status(ids: string[]) {
+      if (!ids.length) return new Map<string, ContractStatus>()
       return use(async db => {
         const { rows } = await sql<(ContractRow & { service_key: string })>`
           select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version
@@ -91,7 +103,7 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           on conflict (id) do nothing`.execute(transaction)
         const row = (await sql<ContractRow>`select observed_at, status, lkg_tools_digest, drifted_tools, protocol_version
           from hep.mcp_services where id = ${id} for update`.execute(transaction)).rows[0]!
-        if (row.observed_at && row.observed_at.toISOString() > observation.at) return statusOf(row)!
+        if (row.observed_at && row.observed_at.toISOString() >= observation.at) return statusOf(row)!
         const candidate = 'catalog' in observation ? observation.catalog : undefined
         const previous = candidate && row.lkg_tools_digest ? await readCatalog(workspace.root, row.lkg_tools_digest) : undefined
         const comparison = candidate ? compareCatalog(previous, candidate) : undefined
@@ -106,6 +118,11 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           await sql`insert into hep.artifacts (id, sha256, rel_path, bytes, retention_class, owner_kind, owner_id)
             values (${artifactId}, ${lkgDigest}, ${relative}, ${bytes}, 'permanent', 'mcp_contract', ${id})
             on conflict (id) do nothing`.execute(transaction)
+          if (row.lkg_tools_digest) {
+            const detail = JSON.stringify({ previous: row.lkg_tools_digest, current: lkgDigest })
+            await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
+              values (${randomUUID()}, 'mcp-contract-probe', 'compatible_catalog_update', 'mcp_service', ${id}, 'applied', ${detail}::jsonb)`.execute(transaction)
+          }
         }
         const stage = 'stage' in observation ? observation.stage : service.kind === 'openapi' ? 'specification' : 'catalog'
         const candidateDigest = candidate ? contractDigest(candidate) : null

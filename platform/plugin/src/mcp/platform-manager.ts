@@ -1,5 +1,6 @@
 // 平台 MCP 管理独占 OpenAPI 接入、上游 HTTPS 调用和组合编排执行器。
 import type { Context } from '@deepseek-ai/cordis'
+import { performance } from 'node:perf_hooks'
 import * as manager from 'harness-mcp-platform-gateway'
 import { loadOpenApi } from 'harness-mcp-manager-openapi'
 import { workspaceConfigPath } from '../workspace.ts'
@@ -12,6 +13,13 @@ import { applyManager, type ManagerConfig } from './manager.ts'
 import { registerMcpRoutes } from '../modules/mcp-routes.ts'
 import { createMcpContractStore } from '../../../store/mcp-contracts.mts'
 import { startMcpContractMonitor } from './contract-monitor.ts'
+import { classifyContractError, type ContractError } from '../../../mcp/contracts.mts'
+
+function toolError(value: unknown): ContractError | undefined {
+  if (!value || typeof value !== 'object') return
+  const result = value as { status?: number; isError?: boolean }
+  if (result.isError || typeof result.status === 'number' && result.status >= 400) return classifyContractError(result, 'tool_error').error
+}
 
 export const { name, inject, validateConfiguration } = manager
 export { registerMcpRoutes } from '../modules/mcp-routes.ts'
@@ -20,6 +28,22 @@ export function apply(ctx: Context, config: ManagerConfig) {
   const dataRoot = process.env.HARNESS_ASSET_ROOT
   const contracts = dataRoot ? createMcpContractStore(dataRoot) : undefined
   let monitor: ReturnType<typeof startMcpContractMonitor> | undefined
+  const observeInvocation = contracts ? async <T>(serverId: string, operationId: string, dispatch: () => Promise<T>) => {
+    const started = performance.now()
+    let failure: ContractError | undefined
+    try {
+      const result = await dispatch()
+      failure = toolError(result)
+      return result
+    } catch (error) {
+      failure = classifyContractError(error, 'tool_error').error
+      throw error
+    } finally {
+      const latencyMs = Math.round(performance.now() - started)
+      ctx.logger('harness-platform').debug('MCP %s/%s %dms %s', serverId, JSON.stringify(operationId), latencyMs, failure ?? 'ready')
+      void contracts.recordToolCall(serverId, latencyMs, failure).catch(() => { /* 调用结果已记录在平台日志。 */ })
+    }
+  } : undefined
   applyManager(ctx, config, {
     manager,
     publishedService(assetRoot, extension) {
@@ -29,7 +53,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
       return { ...publishedCompositionService({ ...available, compositions: [...available.compositions.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }), draftBindingError }
     },
     compositionClient(assetRoot, servers, extension) {
-      const compositionHandler = createManagedMcpHandler(assetRoot, servers, { extension, contracts })
+      const compositionHandler = createManagedMcpHandler(assetRoot, servers, { extension, contracts, observeInvocation })
       return { compositionHandler, platformClient: createPublishedCompositionClient(assetRoot, compositionHandler) }
     },
     async connectionOrigins(server) {
@@ -42,6 +66,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
       if (status?.drift.includes(operationId)) throw new Error('工具合同已变化，需复核')
     },
     configurationChanged: () => monitor?.refresh(),
+    observeInvocation,
   })
   ctx.inject?.(['hepModules', 'platformMcp'], child => {
     try {

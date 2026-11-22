@@ -6,7 +6,7 @@ import test from 'node:test'
 import { compositionQueries } from '../src/mcp/definition.ts'
 
 // 运行实际客户端产物，只替换 React 的状态调度和 Portal 容器。
-function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理请求') }, clipboardFailure = false, SearchSelect, writeResult, timers = { setTimeout, clearTimeout } } = {}) {
+function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理请求') }, clipboardFailure = false, SearchSelect, writeResult, contractStatuses, timers = { setTimeout, clearTimeout } } = {}) {
   const require = createRequire(import.meta.url)
   const states = [], dependencies = [], cleanups = []
   const clipboard = []
@@ -34,7 +34,7 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
       }
     },
   }
-  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const source = readFileSync(process.env.HEP_TEST_MCP_CLIENT_ARTIFACT || new URL('../lib/client.js', import.meta.url), 'utf8')
     .replace('return module.exports;}});', 'return { ...module.exports, Manager };}});')
   vm.runInNewContext(source, {
     window: { __ModuleLoader__: { load: value => { registration = value } }, addEventListener() {}, removeEventListener() {}, confirm: () => true },
@@ -55,7 +55,7 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
     onSelectServerId: id => { selections.push(id); props.selectedServerId = id },
     onSelectGroupId: id => { props.selectedServerId = undefined; props.selectedGroupId = id },
     SearchSelect,
-    form: { state: { status: 'ready', writable: true, revision: 'r1', value: { servers: [server], groups, sharedToken: '' } } },
+    form: { state: { status: 'ready', writable: true, revision: 'r1', contractStatuses, value: { servers: [server], groups, sharedToken: '' } } },
     publishedService: { id: 'platform-compositions', platformComposition: true, enabled: true,
       description: '工具组合编排', publishedTools: [{ name: 'query_asset_related_alerts' }],
       tools: { mode: 'all', names: ['query_asset_related_alerts'] } },
@@ -128,6 +128,16 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
 
 const discoveryReply = (tools = []) => ({ ok: true, json: async () => ({ tools, resources: { resources: [] }, resourceTemplates: { resourceTemplates: [] } }) })
 const flushBatch = async ui => { await new Promise(setImmediate); ui.render() }
+
+test('服务合同区分授权失败并打开现有凭据字段，正常服务无失败标记', () => {
+  const ui = editor({ contractStatuses: { 'biz-soc-framework': { state: 'auth_failed', drift: [] } } })
+  ui.setServerId(ui.server.id)
+  assert.match(ui.text(ui.serviceButton(ui.server.id)), /授权失效/)
+  ui.button('更新凭据').props.onClick()
+  ui.render()
+  assert.ok(ui.nodes().some(node => node.type === 'input' && node.props.type === 'password'))
+  assert.doesNotMatch(ui.text(ui.serviceButton('工具组合编排')), /授权失效/)
+})
 
 test('OpenAPI 部分可用与全部跳过保留诊断，调试和配置修改不显示过期结果', async () => {
   const discovery = { totalOperations: 2, availableOperations: 1, skippedOperations: [{ method: 'POST', path: '/upload', operationId: 'upload',

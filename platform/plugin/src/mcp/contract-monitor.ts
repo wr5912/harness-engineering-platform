@@ -1,5 +1,6 @@
 import { mcpContract, type ContractStatus } from '../../../mcp/contracts.mts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
+import { DiscoveryBudget, MAX_CATALOG_ITEMS } from '../../../../plugins/mcp-manager/limits.ts'
 import { withClient } from './client-http.ts'
 import { contractService, probeConfiguredMcp } from './contract-probe.ts'
 import { McpConfigStore } from './store.ts'
@@ -20,7 +21,11 @@ export async function watchMcpContract(server: any, store: Pick<McpContractStore
     })
     return true
   }, { listChanged: { tools: { onChanged(error, tools) {
-    if (error || !tools || signal.aborted) return
+    if (error || !tools || tools.length > MAX_CATALOG_ITEMS || signal.aborted) return
+    try {
+      const budget = new DiscoveryBudget('MCP 合同工具目录')
+      for (const tool of tools) budget.value(tool, tool.name)
+    } catch { return }
     const observation = { at: new Date().toISOString(), latencyMs: 0, catalog: mcpContract(tools, version) }
     void store.observe(contractService(server), observation).then(result => {
       if (!signal.aborted) changed(result)
@@ -69,6 +74,7 @@ export function startMcpContractMonitor(dataRoot: string, store: McpContractStor
       synchronizeWatchers()
       const results = await probeConfiguredMcp(dataRoot, store, undefined, controller.signal)
       if (results.length && !controller.signal.aborted) changed()
+      if (!controller.signal.aborted) await store.pruneProbes()
     }).catch(() => {
       if (!controller.signal.aborted) failed()
     }).finally(() => {
