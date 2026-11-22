@@ -51,7 +51,10 @@ function validateOptions(command: string, options: Options): void {
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id'],
     'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory', 'base-image-out', 'base-image-source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
-    install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url'],
+    install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete'],
+    backup: ['prefix', 'data-root', 'backup-dir', 'keep-backups'],
+    restore: ['from'],
+    uninstall: ['prefix', 'data-root', 'backup-dir', 'keep-backups', 'confirm-delete'],
     verify: ['prefix', 'data-root', 'url'],
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
     update: ['prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare'],
@@ -76,7 +79,10 @@ function validateOptions(command: string, options: Options): void {
     'release-plan': [],
     'docker-resources-prepare': ['offline'],
     'lfx-prepare': ['offline'],
-    install: ['dry-run', 'skip-image', 'skip-prepare', 'start', 'update'],
+    install: ['dry-run', 'skip-image', 'skip-prepare', 'start', 'update', 'yes', 'no-rollback', 'resume'],
+    backup: ['dry-run', 'resume'],
+    restore: ['dry-run'],
+    uninstall: ['dry-run', 'backup', 'yes', 'resume'],
     verify: [],
     relocate: ['dry-run', 'resume'],
     update: ['dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only'],
@@ -98,6 +104,12 @@ function archOf(value: string | undefined): Arch {
   const arch = value || (process.arch === 'arm64' ? 'arm64' : 'amd64')
   if (arch !== 'amd64' && arch !== 'arm64') throw new Error('--arch 只能是 amd64 或 arm64')
   return arch
+}
+
+function backupCount(options: Options): number {
+  const value = Number(text(options, 'keep-backups', '2'))
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error('--keep-backups 必须为正整数')
+  return value
 }
 
 function installPort(value: string | undefined, name: string, fallback: number): number {
@@ -209,6 +221,13 @@ function usage(): string {
 
   dsh-deploy install [选项]
     --update                     备份原安装后全量更新，保留现场配置、凭据和运行状态
+    --overwrite ask|backup|purge 已有安装的处理方式，默认交互询问
+    --yes                        非交互确认指定的覆盖方式
+    --confirm-delete DELETE      存在未推送提交时确认直接清除
+    --backup-dir <目录>          备份保存在安装外的目录，默认用户目录下的 hep-lab-backups
+    --keep-backups <数量>        每个工作区保留的备份数，默认 2
+    --resume                     从未完成的覆盖安装事务继续
+    --no-rollback                备份覆盖失败后保留事务，供人工恢复
     --bundle-root <目录>         解包后的安装包根目录（install.sh 会传入）
     --prefix <目录>              程序安装目录，默认 ~/hep-lab/harness-engineering-platform
     --data-root <目录>           数据根，默认程序同级 manager-workspace/harness-engineering-platform-data
@@ -220,6 +239,10 @@ function usage(): string {
     --skip-image                 不导入镜像
     --skip-prepare               不执行 prepare（仅用于诊断/分步安装）
     --start                      安装后启动并启用自启动（新安装默认执行）
+
+  dsh-deploy backup [--prefix <程序根>] [--data-root <数据根>] [--backup-dir <目录>] [--dry-run]
+  dsh-deploy restore --from <备份目录> [--dry-run]
+  dsh-deploy uninstall [--prefix <程序根>] [--data-root <数据根>] [--backup] [--yes] [--dry-run]
 
 可导入已准备的目标架构资源生成安装包；安装和运行须使用匹配架构的主机，AMD64 与 ARM64 不混用。`
 }
@@ -512,8 +535,24 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (!flag(options, 'json') && !report.onlineVerified) console.log('未完成在线工作区核验；请指定实际平台 --url')
       return 0
     }
+    if (command === 'backup' || command === 'restore' || command === 'uninstall') {
+      const { backupInstallation, restoreInstallation, uninstallInstallation } = await import('./installation-engine.mts')
+      if (command === 'restore') {
+        const source = text(options, 'from')
+        if (!source) throw new Error('restore 需要 --from <备份目录>')
+        console.log(JSON.stringify(await restoreInstallation(source, flag(options, 'dry-run')), null, 2))
+        return 0
+      }
+      const input = {
+        prefix: resolve(text(options, 'prefix', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
+        dryRun: flag(options, 'dry-run'), backupDir: text(options, 'backup-dir'), keepBackups: backupCount(options),
+        yes: flag(options, 'yes'), confirmDelete: text(options, 'confirm-delete'), resume: flag(options, 'resume'),
+      }
+      console.log(JSON.stringify(await (command === 'backup' ? backupInstallation(input) : uninstallInstallation({ ...input, backup: flag(options, 'backup') })), null, 2))
+      return 0
+    }
     if (command === 'install') {
-      const { install } = await import('./install.mts')
+      const { installDeployment } = await import('./installation-engine.mts')
       const bundleRoot = text(options, 'bundle-root')
       if (!bundleRoot) throw new Error('install 需要 --bundle-root（install.sh 会自动传入）')
       const host = text(options, 'host')
@@ -523,9 +562,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (text(options, 'port') && !host) throw new Error('--port 需要同时指定 --host')
       if (text(options, 'gateway-port') && !host) throw new Error('--gateway-port 需要同时指定 --host')
       if (text(options, 'public-url') && !host) throw new Error('--public-url 需要同时指定 --host')
-      const execute = flag(options, 'update') ? (await import('./bundle-update.mts')).updateBundle : install
       const prefix = resolve(text(options, 'prefix', join(homedir(), 'hep-lab', bundlePaths.program))!)
-      const report = await execute({
+      const overwrite = text(options, 'overwrite')
+      if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
+      const report = await installDeployment({
         bundleRoot: resolve(bundleRoot),
         prefix,
         dataRoot: resolve(text(options, 'data-root', join(dirname(prefix), bundlePaths.data))!),
@@ -538,6 +578,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         start: flag(options, 'start'),
         dryRun: flag(options, 'dry-run'),
         json: flag(options, 'json'),
+        update: flag(options, 'update'), overwrite, yes: flag(options, 'yes'),
+        backupDir: text(options, 'backup-dir'), keepBackups: backupCount(options), confirmDelete: text(options, 'confirm-delete'),
+        noRollback: flag(options, 'no-rollback'), resume: flag(options, 'resume'),
       })
       if (flag(options, 'json')) console.log(JSON.stringify(report, null, 2))
       else {
@@ -546,6 +589,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         console.log(`数据根：${report.dataRoot}`)
         console.log(`架构：${report.arch}`)
         if (report.backups) console.log(`原安装备份：${JSON.stringify(report.backups)}`)
+        if ('backup' in report && report.backup) console.log(`安装备份：${report.backup}`)
+        if ('plan' in report && report.plan) console.log(JSON.stringify(report.plan, null, 2))
         if (Object.keys(report.runtime).length) console.log(`运行时：${JSON.stringify(report.runtime)}`)
         console.log(`自启动：${report.autostart}`)
         if (report.image) console.log(`镜像：${report.image.tag ?? report.image.id ?? ''} loaded=${report.image.loaded}`)
@@ -560,7 +605,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     throw new Error(`未知命令：${command}`)
   } catch (error) {
     console.error(`dsh-deploy: ${error instanceof Error ? error.message : String(error)}`)
-    return 1
+    return typeof error === 'object' && error && 'exitCode' in error && error.exitCode === 2 ? 2 : 1
   }
 }
 

@@ -13,7 +13,7 @@ import { installRuntime } from './runtime.mts'
 import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
 import { inspectDataRoot } from './data.mts'
 import { restoreRepository } from './repository.mts'
-import { prepareDeploymentFirewall } from './firewall.mts'
+import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
@@ -301,9 +301,11 @@ export function install(options: InstallOptions): InstallReport {
       })
       if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
       report.prepare = 'ok'
-      if (dataCheck?.workspaceId && !options.deferLocator) {
-        writeDeploymentLocator(dataRoot, workspace?.managerHome ?? env.HARNESS_MANAGER_DSH_HOME!)
-      }
+    }
+    if (dataCheck?.workspaceId && !options.deferLocator) {
+      const home = workspace?.managerHome ?? env.HARNESS_MANAGER_DSH_HOME!
+      mkdirSync(home, { recursive: true, mode: 0o700 })
+      writeDeploymentLocator(dataRoot, home)
     }
   } catch (error) {
     for (const target of targets) {
@@ -332,7 +334,7 @@ export function install(options: InstallOptions): InstallReport {
       const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined
       try {
         warnings.push(prepareDeploymentFirewall(options.host, [options.port,
-          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])]))
+          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])], dataRoot))
       } catch (error) {
         throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
       }
@@ -343,6 +345,17 @@ export function install(options: InstallOptions): InstallReport {
     const autostart = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
     if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform autostart enable`)
     report.autostart = 'enabled'
+  }
+  if (manifest.data) {
+    const installed = inspectDataRoot(dataRoot)
+    if (installed.workspaceId) {
+      atomicWrite(workspaceLocalPath(prefix, 'installation-resources.json'), JSON.stringify({
+        schemaVersion: 1, observedAt: new Date().toISOString(), workspaceId: installed.workspaceId,
+        installation: [prefix, dataRoot], dockerLabel: `io.hep.workspace=${installed.workspaceId}`,
+        autostart: report.autostart, locator: options.deferLocator ? undefined : workspaceLocator(),
+        firewallLedger: deploymentFirewallPath(dataRoot), imageId: report.image?.id,
+      }, null, 2) + '\n', 0o600)
+    }
   }
   return report
 }

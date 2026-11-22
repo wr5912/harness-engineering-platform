@@ -7,7 +7,7 @@ import { inspectBundle, install, writeDeploymentLocator, type InstallOptions, ty
 import { managerHome } from '../manager-home.mts'
 import { activationSnapshot } from './remote-update.mts'
 import { readUpdateActivity } from './update.mts'
-import { prepareDeploymentFirewall } from './firewall.mts'
+import { deploymentFirewall, firewallRuleIdentity, prepareDeploymentFirewall, reconcileDeploymentFirewall } from './firewall.mts'
 import { workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
@@ -40,6 +40,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
     managerHome: join(targets.root + suffix, relative(targets.root, targets.managerHome)),
   } : { prefix: prefix + suffix, dataRoot: dataRoot + suffix }
   if (options.dryRun) return report
+  const previousRules = new Set(deploymentFirewall(dataRoot).filter(rule => rule.added).map(firewallRuleIdentity))
   const lock = (targets?.root ?? prefix) + '.update-lock'
   mkdirSync(lock, { mode: 0o700 })
   const moved: Array<{ path: string; backup: string; mode: number }> = []
@@ -70,7 +71,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
         const accessPath = join(dataRoot, 'config/business-access.json')
         const access = existsSync(accessPath) ? JSON.parse(readFileSync(accessPath, 'utf8')) : undefined
         installed.warnings.push(prepareDeploymentFirewall(options.host, [options.port,
-          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])]))
+          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])], dataRoot))
       }
       command(['start', ...address])
       const current = managedState(dataRoot, prefix)
@@ -85,6 +86,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
     try {
       if (installing) {
         if (managedState(dataRoot, prefix)) command(['stop'])
+        reconcileDeploymentFirewall(deploymentFirewall(dataRoot).filter(rule => !previousRules.has(firewallRuleIdentity(rule))), false)
         for (const entry of moved) rmSync(entry.path, { recursive: true, force: true })
       }
       for (const entry of moved.reverse()) { renameSync(entry.backup, entry.path); chmodSync(entry.path, entry.mode) }

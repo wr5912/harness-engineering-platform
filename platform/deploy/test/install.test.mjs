@@ -8,6 +8,7 @@ import test from 'node:test'
 import { installRuntime } from '../runtime.mts'
 import { install } from '../install.mts'
 import { updateBundle } from '../bundle-update.mts'
+import { backupInstallation, installDeployment, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
 import { copyTree, run, writeZipInstaller, zipCreate } from '../fsutil.mts'
 import { snapshotRepository } from '../repository.mts'
 import { collectEntries } from '../manifest.mts'
@@ -67,6 +68,80 @@ function imageContract(path, code) {
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+
+test('已有安装非交互默认退出 2 并保持现场字节及锁状态', () => {
+  const path = bundle('require-overwrite-choice'), prefix = join(root, 'require-choice-program'), dataRoot = prefix + '-data'
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-source"}')
+  manifest(path)
+  const media = join(path, 'install/manifest.json'), metadata = JSON.parse(readFileSync(media, 'utf8'))
+  write(media, JSON.stringify({ ...metadata, data: { sensitive: false } }))
+  install(options(path, prefix))
+  const session = join(dataRoot, '.local/platform-home/sessions/saved')
+  write(session, '旧会话夹具')
+  const cmd = new URL('../cli.mts', import.meta.url)
+  const result = spawnSync(process.execPath, [cmd.pathname, 'install', '--bundle-root', path, '--prefix', prefix, '--data-root', dataRoot],
+    { encoding: 'utf8', env: process.env })
+  assert.equal(result.status, 2, result.stderr)
+  assert.match(result.stderr, /--overwrite backup\|purge --yes/)
+  assert.equal(readFileSync(session, 'utf8'), '旧会话夹具')
+  for (const suffix of ['.update-lock', '.installation-guard', '.installation-operation.json']) assert.equal(existsSync(prefix + suffix), false)
+})
+
+test('覆盖安装备份支持校验、还原和安装失败自动回退', async () => {
+  const fixture = bundle('overwrite-engine'), prefix = join(root, 'overwrite-program'), dataRoot = prefix + '-data'
+  const data = join(fixture, 'manager-workspace/harness-engineering-platform-data')
+  write(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-source"}')
+  write(join(data, 'config/site.json'), '新发行夹具')
+  manifest(fixture)
+  const media = join(fixture, 'install/manifest.json'), metadata = JSON.parse(readFileSync(media, 'utf8'))
+  write(media, JSON.stringify({ ...metadata, data: { sensitive: false } }))
+  const opts = { ...options(fixture, prefix), overwrite: 'backup', yes: true, backupDir: join(root, 'overwrite-backups') }
+  install(opts)
+  const oldWorkspace = readFileSync(join(dataRoot, 'workspace.json'), 'utf8')
+  write(join(dataRoot, 'config/site.json'), '原现场夹具')
+  const oldSession = join(dataRoot, '.local/platform-home/sessions/saved')
+  write(oldSession, '原生会话夹具')
+  const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
+  const originalLocator = readFileSync(locator, 'utf8')
+  const docker = join(root, 'overwrite-docker-bin')
+  write(join(docker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "compose version") echo 2.30.0;; "ps -aq"|"network ls"|"volume ls") exit 0;; *) exit 9;; esac\n', true)
+  const previousPath = process.env.PATH
+  process.env.PATH = docker + ':' + previousPath
+  try {
+    assert.equal((await installDeployment({ ...opts, dryRun: true })).status, 'planned')
+    assert.equal(existsSync(opts.backupDir), false)
+    const standalone = await backupInstallation(opts)
+    assert.equal(standalone.status, 'backed-up')
+    assert.ok(existsSync(join(standalone.backup, 'backup-manifest.json')))
+    process.env.HEP_TEST_PREPARE_FAILURE = '3'
+    try { await assert.rejects(installDeployment(opts), /已恢复原安装.*prepare 失败/) }
+    finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
+    assert.equal(readFileSync(oldSession, 'utf8'), '原生会话夹具')
+    assert.equal(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'), oldWorkspace)
+    assert.equal(readFileSync(locator, 'utf8'), originalLocator)
+    const replacement = await installDeployment(opts)
+    assert.equal(replacement.status, 'installed')
+    assert.ok(replacement.backup)
+    assert.equal((await restoreInstallation(replacement.backup, true)).status, 'planned')
+    assert.equal(existsSync(oldSession), false)
+    assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), '新发行夹具')
+    assert.equal((await uninstallInstallation(opts)).status, 'uninstalled')
+    assert.equal(existsSync(prefix), false)
+    assert.equal(existsSync(locator), false)
+    assert.equal((await restoreInstallation(replacement.backup)).status, 'restored')
+    assert.equal(readFileSync(oldSession, 'utf8'), '原生会话夹具')
+    assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), '原现场夹具')
+    assert.equal(readFileSync(locator, 'utf8'), originalLocator)
+    process.env.HEP_TEST_PREPARE_FAILURE = '3'
+    try { await assert.rejects(installDeployment({ ...opts, noRollback: true }), /操作在 installing 中止/) }
+    finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
+    assert.equal((await installDeployment({ ...opts, resume: true, dryRun: true })).stage, 'installing')
+    const resumed = await installDeployment({ ...opts, resume: true })
+    assert.equal(resumed.status, 'installed')
+    assert.ok(resumed.backup)
+    assert.equal(existsSync(prefix + '.installation-operation.json'), false)
+  } finally { process.env.PATH = previousPath }
+})
 
 test('全新离线安装在 prepare 前创建首次账号，更新保留现场账号', () => {
   const path = bundle('first-local-account'), prefix = join(root, 'first-local-account-program')

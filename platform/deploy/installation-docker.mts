@@ -1,0 +1,197 @@
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { instanceStateRoot, workspaceLocalPath } from '../paths.mts'
+import { containedBy, verifiedArchive, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
+import { installationEnvironment } from './installation-host.mts'
+import { readManifest, sha256File, sha256Text } from './manifest.mts'
+import { run } from './fsutil.mts'
+
+const owner = 'io.hep.workspace'
+const component = 'io.hep.component'
+const instanceLabel = 'io.hep.instance'
+const projectLabel = 'com.docker.compose.project'
+const docker = (args: string[]) => run('docker', args).trim()
+const lines = (text: string) => text.split('\n').filter(Boolean)
+type Labels = Record<string, string>
+interface Container {
+  id: string
+  image: string
+  name: string
+  labels?: Labels | null
+  running: boolean
+  binds?: { Type: string; Source: string; Name?: string }[] | null
+}
+interface Volume { name: string; driver: string; labels?: Labels | null; options?: Record<string, string> | null; archive?: ArchiveFile }
+interface Network { id: string; name: string; driver: string; labels?: Labels | null; endpoints?: Record<string, unknown> | null }
+interface Registration { name: string; profile: string; path: string }
+export interface DockerState {
+  image?: string
+  containers: Container[]
+  volumes: Volume[]
+  networks: Network[]
+  instances: { name: string; profile: string; running: boolean }[]
+}
+
+function inspect<T>(kind: string, names: string[], format: string): T[] {
+  return names.length ? lines(docker([kind, 'inspect', '--format', format, ...names])).map(line => JSON.parse(line) as T) : []
+}
+
+function registrations(location: InstallationLocation) {
+  const stateRoot = instanceStateRoot(location.dataRoot)
+  const installations = new Map<string, Registration>()
+  if (!existsSync(stateRoot)) return installations
+  for (const entry of readdirSync(stateRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)) continue
+    const path = join(stateRoot, entry.name), file = join(path, 'instance.json')
+    if (!existsSync(file)) continue
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    if (manifest.asset_root !== location.dataRoot || (manifest.workspace_id && manifest.workspace_id !== location.workspaceId)) continue
+    installations.set(manifest.project ?? `dsh-dev-${entry.name}`, { name: entry.name, profile: manifest.profile ?? 'web', path })
+  }
+  return installations
+}
+
+function scopedIds(kind: string, workspaceId: string, legacyProjects: string[]) {
+  const identifiers = (kind: string, label: string) => lines(docker(kind === 'container'
+    ? ['ps', '-aq', '--no-trunc', '--filter', `label=${label}`] : [kind, 'ls', '-q', '--filter', `label=${label}`]))
+  return [...new Set([...
+    identifiers(kind, `${owner}=${workspaceId}`), ...legacyProjects.flatMap(project => identifiers(kind, `${projectLabel}=${project}`)),
+  ])]
+}
+
+function ownsContainer(location: InstallationLocation, installations: Map<string, Registration>, container: Container) {
+  const labels = container.labels ?? {}
+  if (labels[component] === 'postgres') return false
+  if (labels[owner]) return labels[owner] === location.workspaceId
+  const installation = installations.get(labels[projectLabel])
+  if (!installation || labels[projectLabel] !== `dsh-dev-${installation.name}`) return false
+  const configMatches = labels['com.docker.compose.project.config_files'] === join(installation.path, 'compose.yaml')
+  return container.binds?.some(mount => mount.Type === 'bind' && (containedBy(installation.path, mount.Source)
+    || configMatches && location.roots.some(root => containedBy(root.path, mount.Source)))) ?? false
+}
+
+function assertExclusiveDockerResources(owned: Container[], volumes: Volume[], networks: Network[]) {
+  const ids = new Set(owned.map(item => item.id))
+  for (const volume of volumes) {
+    if (lines(docker(['ps', '-aq', '--no-trunc', '--filter', `volume=${volume.name}`])).some(id => !ids.has(id))) {
+      throw new Error(`卷 ${volume.name} 同时挂载到其它工作区；保持原状`)
+    }
+  }
+  for (const network of networks) if (Object.keys(network.endpoints ?? {}).some(id => !ids.has(id))) throw new Error(`网络 ${network.name} 包含其它工作区容器`)
+}
+
+function runningInstances(owned: Container[], installations: Map<string, Registration>): DockerState['instances'] {
+  const instances = []
+  for (const [project, installation] of installations) {
+    const members = owned.filter(item => item.labels?.[projectLabel] === project)
+    if (!members.length) continue
+    const running = members.some(item => item.running)
+    if (running && installation.profile === 'sdk') throw new Error(`SDK 实例 ${installation.name} 仍有执行在途`)
+    instances.push({ name: installation.name, profile: installation.profile, running })
+  }
+  for (const container of owned) {
+    const instance = container.labels?.[instanceLabel] ?? installations.get(container.labels?.[projectLabel] ?? '')?.name
+    if (!instances.some(item => item.name === instance)) throw new Error(`资源 ${container.name} 缺少该数据根的实例登记，无法安全还原`)
+  }
+  return instances
+}
+
+export function discoverDocker(location: InstallationLocation): DockerState {
+  const installations = registrations(location)
+  const legacy = [...installations.keys()].filter(project => project.startsWith('dsh-dev-'))
+  const containers = inspect<Container>('container', scopedIds('container', location.workspaceId, legacy),
+    '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}}}')
+  const owned = containers.filter(container => ownsContainer(location, installations, container))
+  const legacyProjects = new Set(owned.flatMap(container => !container.labels?.[owner] && container.labels?.[projectLabel] ? [container.labels[projectLabel]] : []))
+  const belongs = (labels: Labels | null | undefined) => labels?.[component] !== 'postgres'
+    && (labels?.[owner] ? labels[owner] === location.workspaceId : legacyProjects.has(labels?.[projectLabel] ?? ''))
+  const volumes = inspect<Volume>('volume', scopedIds('volume', location.workspaceId, [...legacyProjects]),
+    '{"name":{{json .Name}},"driver":{{json .Driver}},"labels":{{json .Labels}},"options":{{json .Options}}}').filter(resource => belongs(resource.labels))
+  const networks = inspect<Network>('network', scopedIds('network', location.workspaceId, [...legacyProjects]),
+    '{"id":{{json .Id}},"name":{{json .Name}},"driver":{{json .Driver}},"labels":{{json .Labels}},"endpoints":{{json .Containers}}}').filter(resource => belongs(resource.labels))
+  assertExclusiveDockerResources(owned, volumes, networks)
+  const image = owned[0]?.image ?? readManifest(workspaceLocalPath(location.prefix, 'installation.json')).image?.id
+  return { image, containers: owned, volumes, networks, instances: runningInstances(owned, installations) }
+}
+
+export function stopDocker(state: DockerState) {
+  for (const { id } of state.containers.filter(item => item.running)) docker(['stop', id])
+}
+
+export function restartDocker(state: DockerState) {
+  for (const { id } of state.containers.filter(item => item.running)) docker(['start', id])
+}
+
+export function backupVolumes(state: DockerState, directory: string) {
+  if (!state.volumes.length) return
+  if (!state.image) throw new Error('没有可用于备份命名卷的本地标准 Runtime 镜像')
+  docker(['image', 'inspect', '--format', '{{.Id}}', state.image])
+  for (const volume of state.volumes) {
+    if (volume.driver !== 'local' || Object.keys(volume.options ?? {}).length) throw new Error(`命名卷 ${volume.name} 使用外部存储，需要由对应存储提供者备份`)
+    const id = `volume-${sha256Text(volume.name).slice(0, 24)}`, file = `${id}.tar.gz`, path = join(directory, file)
+    const fd = openSync(path, 'wx', 0o600)
+    try {
+      const archived = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+        '--mount', `type=volume,source=${volume.name},target=/backup,readonly,volume-nocopy`, '--entrypoint', 'tar', state.image,
+        '--directory', '/backup', '--create', '--gzip', '--numeric-owner', '--acls', '--xattrs', '--file', '-', '--', '.'],
+      { encoding: 'utf8', stdio: ['ignore', fd, 'pipe'] })
+      if (archived.status !== 0) throw new Error(`备份卷 ${volume.name} 失败：${archived.error?.message ?? archived.stderr.trim()}`)
+    } finally { closeSync(fd) }
+    volume.archive = { id, file, bytes: lstatSync(path).size, sha256: sha256File(path) }
+    verifiedArchive(directory, volume.archive)
+  }
+}
+
+export function purgeDocker(state: DockerState) {
+  for (const container of state.containers) {
+    const present = lines(docker(['ps', '-aq', '--no-trunc', '--filter', `id=${container.id}`])).includes(container.id)
+    if (present) docker(['rm', container.id])
+  }
+  for (const network of state.networks) {
+    if (lines(docker(['network', 'ls', '-q', '--no-trunc', '--filter', `id=${network.id}`])).includes(network.id)) docker(['network', 'rm', network.id])
+  }
+  for (const volume of state.volumes) {
+    if (lines(docker(['volume', 'ls', '-q'])).includes(volume.name)) {
+      const [labels] = inspect<Labels>('volume', [volume.name], '{{json .Labels}}')
+      if (labels?.[owner] !== volume.labels?.[owner] || labels?.[projectLabel] !== volume.labels?.[projectLabel]) throw new Error(`卷 ${volume.name} 的所有者已经变化`)
+      docker(['volume', 'rm', volume.name])
+    }
+  }
+}
+
+export function verifyDockerArchives(state: DockerState, directory: string) {
+  const existing = state.volumes.length ? new Set(lines(docker(['volume', 'ls', '-q']))) : new Set<string>()
+  if (state.volumes.length && state.image) docker(['image', 'inspect', '--format', '{{.Id}}', state.image])
+  return state.volumes.map(volume => {
+    if (!volume.archive || !state.image) throw new Error(`缺少卷 ${volume.name} 的有效归档或标准 Runtime`)
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(volume.name) || volume.driver !== 'local' || Object.keys(volume.options ?? {}).length) {
+      throw new Error('命名卷归档的名称或存储类型无效')
+    }
+    const archive = verifiedArchive(directory, volume.archive)
+    if (existing.has(volume.name)) throw new Error(`卷 ${volume.name} 已被占用，恢复未覆盖`)
+    return { volume, archive }
+  })
+}
+
+export function restoreDocker(location: InstallationLocation, state: DockerState, directory: string, verified = verifyDockerArchives(state, directory)) {
+  for (const { volume, archive } of verified) {
+    if (lines(docker(['volume', 'ls', '-q'])).includes(volume.name)) throw new Error(`卷 ${volume.name} 在恢复期间被占用`)
+    docker(['volume', 'create', ...Object.entries(volume.labels ?? {}).flatMap(([key, value]) => ['--label', `${key}=${value}`]), volume.name])
+    const fd = openSync(archive, 'r')
+    try {
+      const extracted = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0', '-i',
+        '--mount', `type=volume,source=${volume.name},target=/backup,volume-nocopy`, '--entrypoint', 'tar', state.image!,
+        '--directory', '/backup', '--extract', '--gzip', '--numeric-owner', '--acls', '--xattrs', '--file', '-'],
+      { encoding: 'utf8', stdio: [fd, 'ignore', 'pipe'] })
+      if (extracted.status !== 0) throw new Error(`恢复卷 ${volume.name} 失败：${extracted.error?.message ?? extracted.stderr.trim()}`)
+    } finally { closeSync(fd) }
+  }
+  for (const instance of state.instances) {
+    if (instance.profile === 'sdk') continue
+    const compose = instance.running ? ['up', '-d', '--no-build', '--wait', '--wait-timeout', '90'] : ['create', '--no-build']
+    run(fileURLToPath(new URL('../hep', import.meta.url)), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
+      { cwd: location.prefix, env: installationEnvironment(location), timeout: 180_000 })
+  }
+}

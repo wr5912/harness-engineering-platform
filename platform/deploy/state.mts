@@ -9,7 +9,7 @@ export const isDataState = (path: string) => path === 'workspace.json'
 
 const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime', 'mcp/.local/build-cache', 'mcp/.local/cache', 'mcp/.local/runtime', 'mcp/manager.json.lock']
 const homeTransient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs'])
-export const deploymentInstanceStatePaths = ['.local/instances'] as const
+export const deploymentInstanceStatePaths = ['.local/instances', '.local/deployment-firewall.json'] as const
 
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
 export function initializeDeploymentInstanceState(target: string): void {
