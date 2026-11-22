@@ -16,6 +16,7 @@ import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, 
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
+import { importAudit, listWorkspaceAudit, planAuditImport } from '../audit.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -102,7 +103,9 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
     const businessPath = join(data, '.local/business-control/state.json')
     mkdirSync(join(businessPath, '..'), { recursive: true })
-    const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15, sessions: {
+    const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15,
+      events: [{ id: 'legacy-read', at: '2026-01-01T00:00:00Z', subjectId: 'sample-owner', action: 'read', outcome: 'completed' }],
+      sessions: {
       'fixture-session': { sessionId: 'fixture-session', workspaceId: workspace, instanceId: 'saved-instance',
         runtimeGeneration: 'legacy-1', agentId: 'demo-agent', sourceDigest: 'sha256:' + 'b'.repeat(64), subjectId: 'sample-owner',
         createdAt: '2026-01-01T00:00:00Z', subject: { id: 'sample-owner' } },
@@ -149,6 +152,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.deepEqual(activeBusiness.sessions.map(row => row.sessionId), ['fixture-session', 'recorded-session'])
     assert.equal(activeBusiness.restrictions[0].active, false)
     assert.equal(readFileSync(businessPath, 'utf8'), before)
+    const auditPreview = planAuditImport(data)
+    assert.equal(auditPreview.count, 1)
+    await assert.rejects(importAudit(data, appFile, '0'.repeat(64)), /摘要已变化/)
+    assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'imported')
+    assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'unchanged')
     const raw = readFileSync(savedFile, 'utf8')
     await saveInstance(data, appFile, { ...JSON.parse(raw), status: 'running' })
     assert.equal(readFileSync(savedFile, 'utf8'), raw)
@@ -217,6 +225,15 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const reconciled = await reconcileInstanceRegistrations(data, appFile)
     assert.equal(reconciled.authority, 'postgres')
     assert.deepEqual(reconciled.issues, [])
+    const scopedAudit = await listWorkspaceAudit(data, appFile)
+    for (const event of [['read', 'legacy-read'], ['migrate', preview.source_digest],
+      ['migrate', business.source_digest], ['release', 'fixture-restriction']]) {
+      assert.ok(scopedAudit.some(row => row.action === event[0] && row.object_id === event[1]))
+    }
+    for (const action of ['create', 'start', 'stop', 'delete']) {
+      assert.ok(scopedAudit.some(row => row.action === action && row.object_kind === 'instance'))
+    }
+    assert.ok(scopedAudit.every(row => row.id !== 'audit-1' && !Object.hasOwn(row, 'detail')))
     const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
     assert.match(backup.sha256, /^[a-f0-9]{64}$/)
@@ -224,7 +241,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await inspectStore(urlFile)).state, 'schema_mismatch')
     assert.deepEqual(restoreDatabase(urlFile, backup.archive, image), backup)
     assert.equal((await inspectStore(appFile)).state, 'ready')
-    assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, 2)
+    assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, scopedAudit.length + 1)
     appendFileSync(backup.archive, 'changed fixture')
     assert.throws(() => restoreDatabase(urlFile, backup.archive, image), /校验和不一致/)
     await app.destroy()

@@ -9,6 +9,7 @@ import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { createStore, readDatabaseUrl } from './store.mts'
 import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './gateway-projection.mts'
 import { gatewayProjectionPath, readGatewayProjection } from '../plugin/src/business-control/route-projection.ts'
+import { appendAuditEvent } from './audit.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -129,6 +130,8 @@ export async function importInstances(dataRoot: string, urlFile: string, expecte
       if (legacyInstances(dataRoot).digest !== digest) throw new Error('导入期间实例登记发生变化，事务已取消')
       await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count)
         values (${workspace.id}, 'instances', ${digest}, ${records.length})`.execute(transaction)
+      await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
+        objectKind: 'instance-domain', objectId: digest, outcome: 'imported', detail: { count: records.length } })
       return { status: 'imported', workspace_id: workspace.id, source_digest: digest, imported: records.length }
     })
   } finally {
@@ -288,6 +291,8 @@ export async function saveInstance(dataRoot: string, urlFile: string, payload: I
     const id = updated.rows[0].id
     await sql`insert into hep.instance_events (id, instance_id, kind, payload)
       values (${randomUUID()}, ${id}, 'registration_saved', jsonb_build_object('status', ${row.status}::text))`.execute(transaction)
+    if (!previous) await appendAuditEvent(transaction, workspace.id, { actor: 'instance-registry', action: 'create',
+      objectKind: 'instance', objectId: id, outcome: 'registered', detail: { name: row.name } })
     if (routeChanged) invalidateGatewayProjection(dataRoot)
     return { id, routeChanged }
   }))
@@ -312,6 +317,8 @@ export async function confirmInstanceLifecycle(dataRoot: string, urlFile: string
       payload = payload || ${JSON.stringify(lifecycle)}::jsonb where id = ${previous.id}`.execute(transaction)
     await sql`insert into hep.instance_events (id, instance_id, kind, payload)
       values (${randomUUID()}, ${previous.id}, 'lifecycle_confirmed', ${JSON.stringify({ status })}::jsonb)`.execute(transaction)
+    await appendAuditEvent(transaction, workspace.id, { actor: 'instance-registry', action: status === 'running' ? 'start' : 'stop',
+      objectKind: 'instance', objectId: previous.id, outcome: 'confirmed', detail: { name, status } })
     if (changed) invalidateGatewayProjection(dataRoot)
     return changed
   }))
@@ -332,6 +339,8 @@ export async function deleteInstanceRegistration(dataRoot: string, urlFile: stri
     for (const { id } of removed.rows) {
       await sql`insert into hep.instance_events (id, instance_id, kind)
         values (${randomUUID()}, ${id}, 'registration_deleted')`.execute(transaction)
+      await appendAuditEvent(transaction, workspace.id, { actor: 'instance-registry', action: 'delete',
+        objectKind: 'instance', objectId: id, outcome: 'removed', detail: { name } })
     }
     const routeChanged = removed.rows.some(row => projectedRegistration(row.payload) !== null)
     if (routeChanged) invalidateGatewayProjection(dataRoot)

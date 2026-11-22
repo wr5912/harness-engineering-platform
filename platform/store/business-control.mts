@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
@@ -7,6 +7,7 @@ import { workspaceIdentity, workspaceLocalPath } from '../plugin/src/workspace.t
 import type { InstanceBinding, Restriction, SessionBinding } from '../plugin/src/business-control/contracts.ts'
 import { legacyBusinessInstanceBindings } from './instances.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
+import { appendAuditEvent } from './audit.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 type Issue = { kind: 'session' | 'restriction'; id: string; reason: string }
@@ -134,6 +135,8 @@ export async function importBusinessControl(dataRoot: string, urlFile: string, e
       if (readLegacyBusinessControl(dataRoot).digest !== expectedDigest) throw new Error('导入期间业务控制状态发生变化，事务已取消')
       await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count)
         values (${workspace.id}, 'business-control', ${expectedDigest}, ${input.sessions.length + input.restrictions.length + input.historical.length})`.execute(transaction)
+      await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
+        objectKind: 'business-control-domain', objectId: expectedDigest, outcome: 'imported' })
       return { status: 'imported', ...summarizeBusinessControl(input) }
     })
   } finally { await db.destroy() }
@@ -237,9 +240,8 @@ export function persistBusinessRestriction(dataRoot: string, urlFile: string, va
     }
     const updated = await sql<{ version: string }>`update hep.business_control_epochs set restriction_version = restriction_version + 1
       where workspace_id = ${workspace.id} returning restriction_version as version`.execute(transaction)
-    await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
-      values (${randomUUID()}, 'platform-management', ${active ? 'restrict' : 'release'}, 'business-restriction', ${value.id},
-        'succeeded', jsonb_build_object('workspaceId', ${workspace.id}::text))`.execute(transaction)
+    await appendAuditEvent(transaction, workspace.id, { actor: 'platform-management', action: active ? 'restrict' : 'release',
+      objectKind: 'business-restriction', objectId: value.id, outcome: 'succeeded' })
     return Number(updated.rows[0]?.version)
   }))
 }

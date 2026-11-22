@@ -72,6 +72,12 @@ try {
   } else if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'business-control') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/business-import-cli.mts')]
     args.splice(0, 2)
+  } else if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'mcp') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/mcp-credentials-cli.mts')]
+    args.splice(0, 2)
+  } else if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'audit') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/audit-import-cli.mts')]
+    args.splice(0, 2)
   } else if (command === 'data' && (args[0] === 'migrate-domain' || args[0] === 'reconcile') && args[1] === 'evaluation') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/evaluation-import-cli.mts'), ...(args[0] === 'reconcile' ? ['--reconcile'] : [])]
     args.splice(0, 2)
