@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { managerHome } from '../../manager-home.mts'
+import { workflowImportAliases } from './workflow-imports.mts'
 
 const directory = dirname(fileURLToPath(import.meta.url))
 const programRoot = resolve(directory, '../../..')
@@ -20,7 +21,7 @@ if (process.argv.includes('--path')) {
   process.exit(0)
 }
 const data = join(assetRoot, 'mcp')
-const aliases = { '@mcp/inspection': join(directory, 'src/inspection/index.ts'), '@harness-platform/security-operations': join(directory, 'src'), '@harness-platform/mcp': join(programRoot, 'platform/plugin/src/mcp') }
+const aliases = workflowImportAliases(programRoot)
 const programRequire = createRequire(join(programRoot, 'platform/plugin/package.json'))
 const { sourceTreeDigest } = await import(join(programRoot, 'platform/plugin/src/mcp/source-digest.ts'))
 const { readCompositions } = await import(join(programRoot, 'platform/plugin/src/mcp/compositions.ts'))
@@ -45,7 +46,7 @@ const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id =>
   const paths = Object.keys(compiled.metafile.inputs).map(path => resolve(data, path)).sort()
   return [id, sourceTreeDigest({ program: programRoot, data: assetRoot }, [...paths, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
 })))
-const sourceDigest = await digest([join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
+const sourceDigest = await digest([join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
 await mkdir(output, { recursive: true })
 await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(output, 'plugin.js'), bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent',

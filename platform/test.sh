@@ -19,6 +19,8 @@ usage() {
 用法：
   platform/test.sh env-check   显示统一生效的 Node/Python/pnpm
   platform/test.sh check       执行插件 TypeScript 类型检查
+  platform/test.sh test-unit   执行无需外部服务的本地单元测试
+  platform/test.sh test-store  使用 HEP_TEST_POSTGRES_IMAGE 指定的本机镜像执行隔离存储集成测试
   platform/test.sh test-python 执行平台 Python 全量测试（LFX 使用独立 Runtime）
   platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
   platform/test.sh test-plugin 执行插件构建和全部 Node 测试
@@ -120,6 +122,18 @@ case "${1:-help}" in
     cd "$ROOT/platform/plugin"
     run_pnpm run check
     ;;
+  test-unit)
+    cd "$ROOT"
+    run_node_suite test-unit
+    ;;
+  test-store)
+    cd "$ROOT"
+    if [[ -z "${HEP_TEST_POSTGRES_IMAGE:-}" ]] || ! docker image inspect "$HEP_TEST_POSTGRES_IMAGE" >/dev/null 2>&1; then
+      echo 'test-store: HEP_TEST_POSTGRES_IMAGE 必须指定本机已有的 PostgreSQL 17 镜像' >&2
+      exit 2
+    fi
+    run_node_suite test-store
+    ;;
   test-python)
     shift
     test_python "$@"
@@ -150,12 +164,14 @@ case "${1:-help}" in
     run_node --test ../../runtime/adapters/dsh-container/test_business.mjs
     ;;
   test-fast)
+    run_node_suite test-unit
     test_python
     test_deploy
     test_runtime
     test_research
     ;;
   test)
+    run_node_suite test-unit
     test_python
     test_deploy
     test_runtime

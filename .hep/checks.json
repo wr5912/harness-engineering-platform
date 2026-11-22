@@ -32,6 +32,16 @@
     "C-CFG-05"
   ],
   "test_suites": {
+    "test-unit": [
+      "platform/store/test/migration-rule.test.mts",
+      "platform/mcp/security-operations/src/diagnostic-atoms.test.mjs",
+      "platform/mcp/security-operations/src/diagnostic-context.test.mjs",
+      "platform/mcp/security-operations/src/reports/conclusion.test.mjs"
+    ],
+    "test-store": [
+      "platform/store/test/core.test.mjs",
+      "platform/store/test/store.test.mjs"
+    ],
     "test-python": [
       "platform/test_dsh_platform.py",
       "platform/test_prebuilt_prepare.py",
