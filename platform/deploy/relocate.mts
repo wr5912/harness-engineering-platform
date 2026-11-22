@@ -1,10 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { managerHome } from '../manager-home.mts'
-import { workspaceLocator } from '../paths.mts'
+import { userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
 export interface RelocateOptions {
@@ -28,7 +27,7 @@ export function planRelocation(options: RelocateOptions) {
   for (const [a, b] of [[prefix, fromDataRoot], [prefix, dataRoot], [fromDataRoot, dataRoot]]) {
     if (a === b || a.startsWith(b + sep) || b.startsWith(a + sep)) throw new Error('程序目录、新旧数据根必须相互独立')
   }
-  if (!existsSync(join(prefix, '.local/installation.json'))) throw new Error('程序目录缺少安装清单；仅迁移已安装的平台')
+  if (!existsSync(workspaceLocalPath(prefix, 'installation.json'))) throw new Error('程序目录缺少安装清单；仅迁移已安装的平台')
   const workspace = json(join(fromDataRoot, 'workspace.json'))
   if (workspace.schemaVersion !== 1 || typeof workspace.id !== 'string' || !workspace.id.startsWith('workspace-')
     || !Array.isArray(workspace.legacyRoots) || !workspace.legacyRoots.every((root: unknown) => typeof root === 'string')) throw new Error('原数据根的工作区身份或历史路径无效')
@@ -54,7 +53,7 @@ export function fstabForBind(current: string, source: string, target: string): s
 }
 
 async function sessionSnapshot(url: string, dataRoot: string, expected?: string[]) {
-  const account = json(join(dataRoot, '.local/credentials/admin.json'))
+  const account = json(workspaceLocalPath(dataRoot, 'credentials/admin.json'))
   const login = await fetch(new URL('login', url), { redirect: 'manual', signal: AbortSignal.timeout(120_000), method: 'POST', headers: { connection: 'close', origin: new URL(url).origin, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ username: account.username, password: account.password }) })
   const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
@@ -108,7 +107,7 @@ export async function relocate(options: RelocateOptions) {
   if (mode === 'existing') {
     if (json(locator).assetRoot !== dataRoot || !originalEnv.includes(`HARNESS_ASSET_ROOT:-${quote(dataRoot)}`)) throw new Error('目标已挂载但启动定位未匹配；请根据上次迁移回执恢复后重试')
     if (options.resume) {
-      const directory = join(prefix, '.local/deploy-relocations')
+      const directory = workspaceLocalPath(prefix, 'deploy-relocations')
       const backup = readdirSync(directory).sort().reverse().map(name => join(directory, name))
         .filter(path => existsSync(join(path, 'receipt.json')))
         .find(path => {
@@ -141,7 +140,7 @@ export async function relocate(options: RelocateOptions) {
     const fsType = execFileSync('findmnt', ['-n', '-o', 'FSTYPE', '-T', fromDataRoot], { encoding: 'utf8' }).trim()
     if (['tmpfs', 'ramfs'].includes(fsType)) throw new Error('原数据位于内存文件系统，不能持久绑定；请先通过部署工具迁移到磁盘')
   }
-  const backup = join(prefix, '.local/deploy-relocations', new Date().toISOString().replaceAll(':', '-') + '-' + process.pid)
+  const backup = workspaceLocalPath(prefix, 'deploy-relocations', new Date().toISOString().replaceAll(':', '-') + '-' + process.pid)
   mkdirSync(backup, { recursive: true, mode: 0o700 })
   chmodSync(backup, 0o700)
   report.backup = backup
@@ -242,7 +241,8 @@ export async function relocate(options: RelocateOptions) {
 export function relocationSource(): string {
   return readFileSync(fileURLToPath(import.meta.url), 'utf8')
     .replace("import { managerHome } from '../manager-home.mts'", managerHome.toString())
-    .replace("import { workspaceLocator } from '../paths.mts'", workspaceLocator.toString())
+    .replace("import { userHome, workspaceLocator, workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'",
+      () => "import { homedir } from 'node:os'\n" + [userHome, workspaceLocator, workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
     .replace("import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'", platformAddressArgs.toString())
 }
 

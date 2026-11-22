@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -125,7 +126,7 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
   for (const path of [...destinations, ...plan.writes.filter(item => item.path !== 'workspace.json' && !destinations.has(item.path)).map(item => item.path)]) {
     if (pathState(join(plan.root, path))) throw new Error(`迁移目标已有数据：${path}`)
   }
-  const directory = join(plan.root, '.local/mcp-migrations', randomUUID())
+  const directory = workspaceLocalPath(plan.root, 'mcp-migrations', randomUUID())
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const undo: (() => void)[] = []
   const backup = (path: string) => {
@@ -188,15 +189,15 @@ export async function migrateMcp(input: Options) {
   if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程与监听不符，未迁移')
   const busy = state ? await readUpdateActivity(options, state, workspaceIdentity(options.dataRoot).id) : []
   if (busy.length || options.dryRun) return { status: busy.length ? 'busy' : 'planned', busy, paths: [...plan.moves.map(item => item.to), ...plan.writes.map(item => item.path)] }
-  const lock = join(options.dataRoot, '.local/mcp-migration.lock')
+  const lock = workspaceLocalPath(options.dataRoot, 'mcp-migration.lock')
   const environment = state ? Object.fromEntries(readFileSync(`/proc/${state.pid}/environ`, 'utf8').split('\0').filter(Boolean).map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) : { ...process.env, HARNESS_ASSET_ROOT: options.dataRoot, HARNESS_PROGRAM_ROOT: options.programRoot }
   const original = state ? [readlinkSync(`/proc/${state.pid}/exe`), ...readFileSync(`/proc/${state.pid}/cmdline`, 'utf8').split('\0').filter(Boolean).slice(1)] : []
   function command(args: string[]) {
     const result = spawnSync(join(options.programRoot, 'platform/dsh-platform'), args, { cwd: options.programRoot, env: environment, encoding: 'utf8', timeout: 300_000 })
     if (result.status !== 0) throw new Error(`迁移激活失败：${args[0]}（退出状态 ${result.status ?? '超时'}）`)
   }
-  const recovery = join(options.dataRoot, '.local/mcp-migrations/runtime-' + randomUUID())
-  const artifacts = [join(options.programRoot, 'platform/plugin/lib'), join(options.dataRoot, '.local/platform-home/profiles/harness-platform')]
+  const recovery = workspaceLocalPath(options.dataRoot, 'mcp-migrations', 'runtime-' + randomUUID())
+  const artifacts = [join(options.programRoot, 'platform/plugin/lib'), workspaceLocalPath(options.dataRoot, 'platform-home/profiles/harness-platform')]
   let stopped = !state
   mkdirSync(lock)
   try {

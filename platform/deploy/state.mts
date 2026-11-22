@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { copyTree } from './fsutil.mts'
 import { managerHome } from '../manager-home.mts'
+import { workspaceLocalPath } from '../paths.mts'
 
 export const dataStatePaths = ['config', '.local', 'mcp/.local', 'mcp/manager.json'] as const
 export const isDataState = (path: string) => path === 'workspace.json'
@@ -22,7 +23,7 @@ export function initializeDeploymentInstanceState(target: string): void {
       writeFileSync(accessPath, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 })
     }
   }
-  const controlPath = join(target, '.local/business-control/state.json')
+  const controlPath = workspaceLocalPath(target, 'business-control', 'state.json')
   if (existsSync(controlPath)) {
     const state = JSON.parse(readFileSync(controlPath, 'utf8'))
     let changed = false
@@ -65,8 +66,8 @@ export function copyDataState(source: string, target: string, includeHome = true
   }
   if (!includeHome) return
   const home = managerHome(source)
-  if (home === join(source, '.local/platform-home')) return
-  const destination = join(target, '.local/platform-home')
+  if (home === workspaceLocalPath(source, 'platform-home')) return
+  const destination = workspaceLocalPath(target, 'platform-home')
   rmSync(destination, { recursive: true, force: true })
   copyTree(home, destination, path => !homeTransient.has(basename(path)))
 }

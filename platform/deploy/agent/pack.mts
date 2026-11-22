@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../../paths.mts'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -77,7 +78,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
     arch: (image.arch ?? input.arch) as AgentPackageInput['arch'] }
 
-  const out = resolve(input.out ?? join(input.assetRoot, '.local/artifacts/agent-deployments'))
+  const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
   const name = `${input.agentId}-${snapshot.candidateSha256.slice(0, 12)}-${input.arch}-${input.mode}-${randomUUID().slice(0, 8)}`
   const stagingParent = join(out, '.staging')
@@ -124,7 +125,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
       profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
       profilePatch: snapshot.source.patch })
-    const hostResources = join(input.programRoot, '.local/docker-resources', input.arch)
+    const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
     verifyDockerResourceFiles(hostResources, input.arch)
     await copy(hostResources, join(staging, 'host-resources'), hooks)
     await copy(join(input.programRoot, 'platform/deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)

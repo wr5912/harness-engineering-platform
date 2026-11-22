@@ -1,6 +1,6 @@
+import { userHome, workspaceLocalPath } from '../paths.mts'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { bundledGlibcWarnings, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
@@ -269,7 +269,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
   const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, options.assetsDir!) : undefined
-  const hostResources = join(programRoot, '.local/docker-resources', options.arch)
+  const hostResources = workspaceLocalPath(programRoot, 'docker-resources', options.arch)
   try { verifyDockerResourceFiles(hostResources, options.arch) }
   catch (error) { console.warn(`pack warning: ${error instanceof Error ? error.message : String(error)}`) }
   copyTree(hostResources, join(staging, bundlePaths.hostResources))
@@ -292,7 +292,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
       createdAt: new Date().toISOString(),
     },
     source: {
-      home: homedir(),
+      home: userHome(),
       programRoot,
       dataRoot,
       managerDshHome: dataRoot ? managerHome(dataRoot) : undefined,

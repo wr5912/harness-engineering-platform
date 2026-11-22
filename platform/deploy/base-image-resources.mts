@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -13,7 +14,7 @@ export function baseImageSource(programRoot: string, arch: Arch) {
   const digest = typeof reference === 'string' ? /^(?!-)[^\s@]+@(sha256:[0-9a-f]{64})$/.exec(reference)?.[1] : undefined
   if (typeof reference !== 'string' || !reference) throw new Error('source.lock.json 未提供可供 Docker 使用的 node_base')
   if (!digest) console.warn('base-image warning: node_base 未声明固定摘要，继续使用配置的镜像引用')
-  return { reference, digest, cache: join(programRoot, '.local/base-images', arch, digest?.slice(7) ?? sha256Text(reference)) }
+  return { reference, digest, cache: workspaceLocalPath(programRoot, 'base-images', arch, digest?.slice(7) ?? sha256Text(reference)) }
 }
 
 export function cachedBaseImage(programRoot: string, arch: Arch): string | undefined {

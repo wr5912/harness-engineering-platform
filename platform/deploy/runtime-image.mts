@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -30,8 +31,8 @@ interface RuntimeImageState {
   updatedAt?: string
 }
 
-const statePath = (dataRoot: string) => join(resolve(dataRoot), '.local/runtime-images/registry.json')
-const proofDirectory = (dataRoot: string) => join(resolve(dataRoot), '.local/runtime-images/proofs')
+const statePath = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'runtime-images/registry.json')
+const proofDirectory = (dataRoot: string) => workspaceLocalPath(resolve(dataRoot), 'runtime-images/proofs')
 const internalTag = (tag: string) => /^hep-runtime-(reference|cache|prune):/.test(tag)
 const visibleTags = (info: ImageInfo) => (info.repoTags ?? []).filter(tag => !internalTag(tag))
 function atomicFile(target: string, bytes: string | Buffer, replace: boolean): void {
@@ -179,7 +180,7 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
         warnings.push('构建证据与镜像 ID、架构、指纹或来源不匹配；继续使用实际镜像')
       } else {
         source = { kind: 'build-evidence', commit: evidence.source_commit, tree: evidence.source_tree, repository: evidence.source_repository, version: evidence.dsh_cli_version, scope: evidence.scope, evidence_sha256: createHash('sha256').update(bytes).digest('hex') }
-        atomicFile(join(resolve(dataRoot), '.local/runtime-images/evidence', `${source.evidence_sha256}.json`), bytes, false)
+        atomicFile(workspaceLocalPath(resolve(dataRoot), 'runtime-images/evidence', `${source.evidence_sha256}.json`), bytes, false)
       }
     } catch (error) {
       warnings.push(`构建证据无法读取：${error instanceof Error ? error.message : error}；继续使用实际镜像`)

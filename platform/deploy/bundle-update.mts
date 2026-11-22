@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
@@ -20,7 +21,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
   for (const path of [prefix, dataRoot]) {
     if (!existsSync(path) || !lstatSync(path).isDirectory() || realpathSync(path) !== resolve(path)) throw new Error(`更新目标必须是已有的独立真实目录：${path}`)
   }
-  if (!existsSync(join(prefix, '.local/installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
+  if (!existsSync(workspaceLocalPath(prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
   const workspace = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'))
   if (typeof workspace.id !== 'string' || !workspace.id) throw new Error('目标工作区身份无效，未更新')
   const state = managedState(dataRoot, prefix)

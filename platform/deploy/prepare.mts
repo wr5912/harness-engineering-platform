@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -116,7 +117,7 @@ export async function selectRuntimePython(programRoot: string, arch: Arch, selec
     if (python) return python
   }
   if (!runtime?.version || !runtime?.release) throw new Error('没有可执行的 Python，也没有可用于准备运行资源的 Python 发行声明')
-  const cache = join(programRoot, '.local/python-runtimes', arch, runtime.version), executable = join(cache, 'bin/python3')
+  const cache = workspaceLocalPath(programRoot, 'python-runtimes', arch, runtime.version), executable = join(cache, 'bin/python3')
   if (existsSync(executable) && probe(executable)) return executable
   mkdirSync(dirname(cache), { recursive: true })
   const staging = mkdtempSync(join(dirname(cache), '.python-'))
@@ -159,7 +160,7 @@ export function collectPython(python: string, target: string): { version: string
 
 /** 标准镜像的业务依赖也是宿主编译的类型来源，不能用 DSH 自身依赖替代。 */
 export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string }, hooks: AgentPackageHooks = {}) {
-  const archive = input.imageArchive ?? join(input.programRoot, '.local/runtime-images', input.arch, 'dsh-runtime.tar')
+  const archive = input.imageArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
   let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot)
   const target = input.target ?? dirname(standardNodeModulesRoot(input.programRoot, input.arch))
   const marker = JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
@@ -239,7 +240,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   const selectedManaged = Boolean(selected && managed.some(path => join(path, 'bin/python3') === join(selected, '.')))
   if (selected && existsSync(selected)) return reuse(selected)
   if (selected) warn(`所选 LFX 解释器不存在：${selected}；继续准备缺少的运行资源`)
-  const target = input.target ?? (selectedManaged ? selectedRoot! : join(input.programRoot, '.local/lfx-runtime', input.arch, 'python'))
+  const target = input.target ?? (selectedManaged ? selectedRoot! : workspaceLocalPath(input.programRoot, 'lfx-runtime', input.arch, 'python'))
   const executable = join(target, 'bin/python3')
   if (existsSync(executable)) return reuse(executable)
   if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./platform/hep platform prepare 或重新生成完整安装包`)
@@ -297,7 +298,7 @@ export function replacePlatformResources(assetsDir: string, staging: string): vo
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
 export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string }, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
-  await prepareDockerResources(input.arch, join(programRoot, '.local/docker-resources', input.arch), hooks)
+  await prepareDockerResources(input.arch, workspaceLocalPath(programRoot, 'docker-resources', input.arch), hooks)
   if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
     if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
       assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive })

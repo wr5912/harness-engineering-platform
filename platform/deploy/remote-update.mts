@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { pathToFileURL } from 'node:url'
+import { workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { dataStatePaths, isDataState } from './state.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -173,7 +174,7 @@ export function cancelPreparation(target: Target, pid: number) {
 
 export function inspectUpdate(target: Target) {
   if (![target.prefix, target.dataRoot].every(path => path.startsWith('/') && !/[\r\n\0]/.test(path))) throw new Error('安装路径必须为绝对路径')
-  const manifest = JSON.parse(readFileSync(join(target.prefix, '.local/installation.json'), 'utf8'))
+  const manifest = JSON.parse(readFileSync(workspaceLocalPath(target.prefix, 'installation.json'), 'utf8'))
   if (manifest.schemaVersion !== 1) throw new Error('安装清单无效')
   const artifacts: Record<string, { sha256: string; mode: number }> = {}
   const revalidated: string[] = []
@@ -226,7 +227,7 @@ export function inspectUpdate(target: Target) {
       dependencyDamage[directory] = damaged
       if (!complete || damaged.length) {
         repairDependencies.push(directory)
-        const backups = join(target.prefix, '.local/deploy-updates')
+        const backups = workspaceLocalPath(target.prefix, 'deploy-updates')
         for (const name of existsSync(backups) ? readdirSync(backups).sort((a,b) => statSync(join(backups,b)).mtimeMs - statSync(join(backups,a)).mtimeMs) : []) {
           const backup = join(backups, name), receiptPath = join(backup, 'receipt.json')
           if (!existsSync(receiptPath)) continue
@@ -360,9 +361,9 @@ export function applyUpdate(target: Target, update: Update) {
   const indexes = update.repositories.map(captureIndex)
   const state = inspectUpdate(target)
   const content = (file: File) => file.content === null ? null : Buffer.from(file.content.startsWith('@') ? update.blobs?.[file.content.slice(1)] ?? (() => { throw new Error('增量内容缺失') })() : file.content, 'base64')
-  const manifestPath = join(target.prefix, '.local/installation.json'), originalManifest = readFileSync(manifestPath)
+  const manifestPath = workspaceLocalPath(target.prefix, 'installation.json'), originalManifest = readFileSync(manifestPath)
   const manifest = JSON.parse(originalManifest.toString())
-  const activationPath = join(target.prefix, '.local/deploy-activation.json')
+  const activationPath = workspaceLocalPath(target.prefix, 'deploy-activation.json')
   const activationBefore = existsSync(activationPath) ? readFileSync(activationPath) : undefined
   const activation = activationBefore ? JSON.parse(activationBefore.toString()) : undefined
   let activationWritten = false
@@ -390,9 +391,9 @@ export function applyUpdate(target: Target, update: Update) {
   const report = { status: target.dryRun ? 'planned' : 'unchanged', activation: 'pending', files: changed.length, bytes: changed.reduce((n, x) => n + (content(x.file)?.length ?? 0), 0), commits: update.repositories.map(x => ({ before: x.before, commit: x.commit })), sourceDataCommit: update.sourceDataCommit, minimalData: !!target.minimalData, dependencies: dependencyDirectories, revalidatedArtifacts: state.revalidated, revalidatedSources: Object.keys(state.sources),
     warnings: indexes.filter(state => state.staged.size).map(state => `${state.repo.root} 有 ${state.staged.size} 项暂存路径，更新保留其原始条目`), backup: undefined as string | undefined }
   if (target.dryRun || !changed.length && !dependencyDirectories.length && !state.revalidated.length && !Object.keys(state.sources).length && update.repositories.every(repo => repo.before === repo.commit)) return report
-  const lock = join(target.prefix, '.local/deploy-update.lock')
+  const lock = workspaceLocalPath(target.prefix, 'deploy-update.lock')
   mkdirSync(lock) // 同一安装不允许并行更新。
-  const backup = join(target.prefix, '.local/deploy-updates', randomUUID())
+  const backup = workspaceLocalPath(target.prefix, 'deploy-updates', randomUUID())
   const written: typeof changed = []
   const dependencySwaps: { live: string; saved: string; prepared: string }[] = []
   try {
@@ -510,6 +511,8 @@ export function applyUpdate(target: Target, update: Update) {
 export function updateRemote(ssh: string | undefined, target: Target, programRoot: string, dataRoot: string) {
   if (ssh !== undefined && !/^(?:[a-zA-Z0-9._-]+@)?[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(ssh)) throw new Error('SSH 目标无效')
   const source = readFileSync(new URL('./remote-update.mts', import.meta.url), 'utf8')
+    .replace("import { workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'",
+      () => [workspaceLocalRelativePath, workspaceLocalPath].map(helper => helper.toString()).join('\n'))
     .replace("import { bundlePaths } from './bundle-layout.mts'", `const bundlePaths = ${JSON.stringify(bundlePaths)}`)
     .replace("import { dataStatePaths, isDataState } from './state.mts'", `const dataStatePaths = ${JSON.stringify(dataStatePaths)}; const isDataState = ${isDataState.toString()}`)
     .replace("import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'", platformAddressArgs.toString())
@@ -617,14 +620,14 @@ export async function activationSnapshot(target: Target, recover = false): Promi
   const lifecycle = await import(pathToFileURL(join(target.prefix, 'platform/lifecycle.mts')).href)
   const state = lifecycle.managedState(target.dataRoot, target.prefix)
   if (!state || !lifecycle.ownsPort(state.pid, state.host, state.port)) {
-    const pending = join(target.prefix, '.local/deploy-activation.json')
+    const pending = workspaceLocalPath(target.prefix, 'deploy-activation.json')
     if (recover && existsSync(pending)) {
       const saved = JSON.parse(readFileSync(pending, 'utf8'))
       if (saved.prefix === target.prefix && saved.dataRoot === target.dataRoot && saved.commit === head(target.prefix)) return saved.snapshot
     }
     throw new Error('平台当前不属于目标安装或尚未就绪；未更新')
   }
-  const account = JSON.parse(readFileSync(join(target.dataRoot, '.local/credentials/admin.json'), 'utf8'))
+  const account = JSON.parse(readFileSync(workspaceLocalPath(target.dataRoot, 'credentials/admin.json'), 'utf8'))
   const headers = { connection: 'close', origin: new URL(state.url).origin, 'content-type': 'application/x-www-form-urlencoded' }
   const login = await fetch(new URL('login', state.url), { method: 'POST', headers, body: new URLSearchParams({ username: account.username, password: account.password }), redirect: 'manual', signal: AbortSignal.timeout(120_000) })
   const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
@@ -638,7 +641,7 @@ export async function activationSnapshot(target: Target, recover = false): Promi
 
 export async function activateUpdate(target: Target) {
   let before = await activationSnapshot(target, true)
-  const pending = join(target.prefix, '.local/deploy-activation.json')
+  const pending = workspaceLocalPath(target.prefix, 'deploy-activation.json')
   const command = (args: string[]) => run(join(target.prefix, 'platform/dsh-platform'), args, target.prefix)
   command(['prepare', '--offline'])
   applyUpdate(target, { repositories: [target.prefix, target.dataRoot].map(root => ({ root, before: head(root), commit: head(root), files: [] })), artifacts: [] })

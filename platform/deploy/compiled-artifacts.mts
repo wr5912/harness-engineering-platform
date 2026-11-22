@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { run } from './fsutil.mts'
@@ -15,7 +16,7 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
   const environment = { ...process.env, HARNESS_PROGRAM_ROOT: programRoot, HEP_PROGRAM_ROOT: programRoot,
     HARNESS_ASSET_ROOT: dataRoot, HEP_ASSET_ROOT: dataRoot,
     HARNESS_MANAGER_DSH_HOME: dataRoot ? (existsSync(join(staging, bundlePaths.managerHome))
-      ? join(staging, bundlePaths.managerHome) : join(dataRoot, '.local/platform-home')) : undefined,
+      ? join(staging, bundlePaths.managerHome) : workspaceLocalPath(dataRoot, 'platform-home')) : undefined,
     HARNESS_BUSINESS_AGENTS_ROOT: existsSync(join(staging, bundlePaths.business))
       ? join(staging, bundlePaths.business) : undefined,
     HARNESS_MANAGER_WORKSPACE_ROOT: existsSync(join(staging, 'manager-workspace')) ? join(staging, 'manager-workspace') : dataRoot,

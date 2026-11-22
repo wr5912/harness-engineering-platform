@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../../paths.mts'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -20,7 +21,7 @@ export function copyNativeHarness(snapshot: AgentSourceSnapshot, root: string, s
 
 /** 详细证据留在调用方指定目录或平台本地制品目录；包内 manifest 保持简短。 */
 export function writeExportRecord(assetRoot: string, name: string, value: unknown, evidenceDir?: string) {
-  const path = join(evidenceDir ?? join(assetRoot, '.local/artifacts/agent-deployments'), `${name}.export.json`)
+  const path = join(evidenceDir ?? workspaceLocalPath(assetRoot, 'artifacts/agent-deployments'), `${name}.export.json`)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
   return path

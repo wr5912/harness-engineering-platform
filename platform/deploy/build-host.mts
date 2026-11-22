@@ -1,6 +1,6 @@
+import { userHome, workspaceLocalPath } from '../paths.mts'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { agentCommand } from './agent/process.mts'
 import { downloadFile } from './download.mts'
@@ -60,16 +60,16 @@ export async function ensureBuildHost(programRoot: string, hooks: BuildHostHooks
   if (!engineReady || !await ready([bootstrap, '--check-compose'], 'bash')) {
     if (!engineReady && process.getuid?.() !== 0) throw new Error('打包机缺少可用的 Docker Engine；首次自动准备需要 root，已有 Docker 的用户无需提权')
     hooks.onProgress?.({ stage: 'resources', message: '正在自动准备打包机的 Docker 与 Compose' })
-    const resources = join(programRoot, '.local/docker-resources', arch)
+    const resources = workspaceLocalPath(programRoot, 'docker-resources', arch)
     await (hooks.resources ?? prepareDockerResources)(arch, resources, hooks)
     await command('bash', [bootstrap, resources], { signal: hooks.signal })
     if (!await ready(['info']) || !await ready([bootstrap, '--check-compose'], 'bash')) throw new Error('打包机 Docker/Compose 准备后仍不可用，请检查引导程序与 Docker 服务日志')
   }
   if (await ready(['buildx', 'version'])) return
-  const target = join(process.env.DOCKER_CONFIG || join(homedir(), '.docker'), 'cli-plugins/docker-buildx')
+  const target = join(process.env.DOCKER_CONFIG || join(userHome(), '.docker'), 'cli-plugins/docker-buildx')
   if (existsSync(target)) throw new Error(`已有 Buildx 插件不可用，请检查 ${target}；原文件保留`)
   hooks.onProgress?.({ stage: 'resources', message: `正在准备打包机的 Buildx ${buildxResource.version}` })
-  const cache = join(programRoot, '.local/build-tools/buildx', buildxResource.version, arch)
+  const cache = workspaceLocalPath(programRoot, 'build-tools/buildx', buildxResource.version, arch)
   const { path: binary } = await prepareBuildxResources(arch, cache, hooks)
   mkdirSync(dirname(target), { recursive: true })
   const partial = `${target}.${randomUUID()}.partial`

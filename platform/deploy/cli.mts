@@ -1,14 +1,14 @@
-import { homedir } from 'node:os'
 import { isIP } from 'node:net'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
 import { bundlePaths } from './bundle-layout.mts'
-import { defaultAssetRoot } from '../paths.mts'
+import { defaultAssetRoot, defaultUserDataRoot, userHome, workspaceLocalPath } from '../paths.mts'
 import { DEFAULT_PLATFORM_PORT } from '../env/schema.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
+const installPrefix = () => join(userHome(), 'hep-lab', bundlePaths.program)
 
 type Options = Record<string, string | boolean | undefined>
 
@@ -208,7 +208,7 @@ function usage(): string {
   dsh-deploy relocate [选项]
     --prefix <目录>              已安装的程序根（必填）
     --from-data-root <目录>      当前数据根（必填）
-    --data-root <目录>           目标数据根，默认 ~/harness-engineering-platform-data
+    --data-root <目录>           目标数据根，默认 ${defaultUserDataRoot()}
     --ssh <user@host>            通过 SSH 在目标机执行本工具；远端路径须为绝对路径
     --dry-run                    只核对和展示迁移计划
     --resume                     目标和定位已就位时，按匹配回执恢复平台并核对
@@ -229,7 +229,7 @@ function usage(): string {
     --resume                     从未完成的覆盖安装事务继续
     --no-rollback                备份覆盖失败后保留事务，供人工恢复
     --bundle-root <目录>         解包后的安装包根目录（install.sh 会传入）
-    --prefix <目录>              程序安装目录，默认 ~/hep-lab/harness-engineering-platform
+    --prefix <目录>              程序安装目录，默认 ${installPrefix()}
     --data-root <目录>           数据根，默认程序同级 manager-workspace/harness-engineering-platform-data
     --host <IPv4>                平台与业务网关监听地址；跨主机恢复数据根时指定
     --public-url <URL>           NAT 或反代后的平台公开入口；默认与监听地址相同
@@ -377,7 +377,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (command === 'relocate') {
       const prefix = text(options, 'prefix'), fromDataRoot = text(options, 'from-data-root'), ssh = text(options, 'ssh')
       if (!prefix || !fromDataRoot) throw new Error('relocate 需要 --prefix 和 --from-data-root')
-      const dataRoot = text(options, 'data-root', ssh ? undefined : join(homedir(), 'harness-engineering-platform-data'))
+      const dataRoot = text(options, 'data-root', ssh ? undefined : defaultUserDataRoot())
       if (!dataRoot || ![prefix, fromDataRoot, dataRoot].every(path => path.startsWith('/'))) throw new Error('迁移路径须为绝对路径；SSH 执行须显式指定远端 --data-root')
       const input = { prefix, fromDataRoot, dataRoot, dryRun: flag(options, 'dry-run'), resume: flag(options, 'resume') }
       const { relocate, relocateRemote } = await import('./relocate.mts')
@@ -425,7 +425,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           const { prepareAgentResources } = await import('./agent/prepare.mts')
           const result = await prepareAgentResources({ ...input, imageArchive: text(options, 'image-archive') }, hooks)
           const { prepareDockerResources } = await import('./docker-resources.mts')
-          const hostResources = join(input.programRoot, '.local/docker-resources', input.arch)
+          const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
           await prepareDockerResources(input.arch, hostResources, hooks)
           console.log(JSON.stringify({ resourcesDir: result.resourcesDir, arch: result.manifest.arch, image: result.manifest.image }, null, 2))
           return 0
@@ -455,12 +455,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         if (resources.issues.length || !resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) {
           const { prepareRuntimeImage } = await import('./prepare.mts')
           const suppliedArchive = text(options, 'image-archive')
-          const archive = suppliedArchive ?? join(input.programRoot, '.local/runtime-images', input.arch, 'dsh-runtime.tar')
+          const archive = suppliedArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
           if (!suppliedArchive) await prepareRuntimeImage(input.programRoot, input.arch, archive, input.experimentId, hooks, input.assetRoot)
           await prepareAgentResources({ ...input, imageArchive: archive }, hooks)
         }
         const { prepareDockerResources } = await import('./docker-resources.mts')
-        const hostResources = join(input.programRoot, '.local/docker-resources', input.arch)
+        const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
         await prepareDockerResources(input.arch, hostResources, hooks)
         const result = await packAgent({ ...input, seed }, hooks)
         console.log(JSON.stringify({ archive: result.archive, size: result.size, sha256: result.sha256,
@@ -493,7 +493,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
             for (const warning of resources.issues) console.error(`agent-prepare warning: ${warning.message}`)
             if (resources.issues.length || !resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
             const { prepareDockerResources } = await import('./docker-resources.mts')
-            const hostResources = join(programRoot, '.local/docker-resources', plan.arch)
+            const hostResources = workspaceLocalPath(programRoot, 'docker-resources', plan.arch)
             await prepareDockerResources(plan.arch, hostResources, hooks)
           }
         } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
@@ -562,7 +562,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (text(options, 'port') && !host) throw new Error('--port 需要同时指定 --host')
       if (text(options, 'gateway-port') && !host) throw new Error('--gateway-port 需要同时指定 --host')
       if (text(options, 'public-url') && !host) throw new Error('--public-url 需要同时指定 --host')
-      const prefix = resolve(text(options, 'prefix', join(homedir(), 'hep-lab', bundlePaths.program))!)
+      const prefix = resolve(text(options, 'prefix', installPrefix())!)
       const overwrite = text(options, 'overwrite')
       if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
       const report = await installDeployment({

@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../../paths.mts'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, verifyImageInfo } from '../image.mts'
@@ -8,7 +9,7 @@ import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
 
 export function defaultAgentResourcesDir(input: Pick<AgentPackageInput, 'programRoot' | 'arch'>): string {
-  return join(resolve(input.programRoot), '.local/deploy-assets', input.arch)
+  return workspaceLocalPath(resolve(input.programRoot), 'deploy-assets', input.arch)
 }
 export function inspectAgentResources(input: AgentPackageInput): { directory: string; manifest?: AgentResourceManifest; issues: Array<{ code: string; message: string }> } {
   const directory = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input)), issues: Array<{ code: string; message: string }> = []

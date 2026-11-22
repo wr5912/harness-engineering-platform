@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { execFile, spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
@@ -52,7 +53,7 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   const dataRoot = resolve(options.dataRoot)
   const checks: DeploymentCheck[] = []
   try {
-    const manifest = JSON.parse(readFileSync(join(prefix, '.local/installation.json'), 'utf8')) as Manifest
+    const manifest = JSON.parse(readFileSync(workspaceLocalPath(prefix, 'installation.json'), 'utf8')) as Manifest
     const programFiles = manifest.files.filter(entry => entry.path.startsWith(bundlePaths.program + '/'))
     if (!programFiles.length) throw new Error(`安装清单缺少 ${bundlePaths.program}/ 程序文件`)
     for (const entry of programFiles) {
@@ -128,7 +129,7 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
     try {
       const state = managedState(dataRoot, prefix)
       if (!state || ![state.url, state.publicUrl].includes(new URL(options.url).href) || !ownsPort(state.pid, state.host, state.port)) throw new Error('地址未对应当前程序和数据根的受管监听进程')
-      const account = JSON.parse(readFileSync(join(dataRoot, '.local/credentials/admin.json'), 'utf8'))
+      const account = JSON.parse(readFileSync(workspaceLocalPath(dataRoot, 'credentials/admin.json'), 'utf8'))
       const request = { redirect: 'manual' as const, signal: AbortSignal.timeout(10_000) }
       const login = await fetch(new URL('login', options.url), { ...request, method: 'POST', headers: { origin: new URL(options.url).origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: account.username, password: account.password }) })
       const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')

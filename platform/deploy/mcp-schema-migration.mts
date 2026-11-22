@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -88,7 +89,7 @@ function replace(path: string, payload: string | Buffer, mode = 0o600) {
 
 export function applyMcpSchemaMigration(plan: Plan) {
   if (!plan.rewrite && !plan.retired.length) return
-  const lock = join(plan.root, '.local/mcp-migration.lock')
+  const lock = workspaceLocalPath(plan.root, 'mcp-migration.lock')
   mkdirSync(dirname(lock), { recursive: true, mode: 0o700 })
   mkdirSync(lock, { mode: 0o700 })
   try {
@@ -97,7 +98,7 @@ export function applyMcpSchemaMigration(plan: Plan) {
         || plan.retired.some(item => !same(current.retired.find(candidate => candidate.path === item.path), item))) {
       throw new Error('MCP 迁移来源已变化，未覆盖并行修改')
     }
-    const recovery = join(plan.root, '.local/mcp-migrations', randomUUID())
+    const recovery = workspaceLocalPath(plan.root, 'mcp-migrations', randomUUID())
     mkdirSync(recovery, { recursive: true, mode: 0o700 })
     const manager = join(plan.root, configPath)
     const backup = join(recovery, configPath)

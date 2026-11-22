@@ -73,7 +73,7 @@ function liveSnapshot(options: UpdateOptions) {
     const value = line.match(/^\s+name: (.+)$/)?.[1]
     if (!value?.includes('/.local/build-cache/')) return []
     const path = JSON.parse(value)
-    if (typeof path !== 'string' || ![join(options.dataRoot, '.local/build-cache'), join(options.dataRoot, 'mcp/.local/build-cache')].some(root => path.startsWith(root + '/'))) throw new Error('已加载扩展缓存不属于当前数据根')
+    if (typeof path !== 'string' || ![workspaceLocalPath(options.dataRoot, 'build-cache'), join(options.dataRoot, 'mcp/.local/build-cache')].some(root => path.startsWith(root + '/'))) throw new Error('已加载扩展缓存不属于当前数据根')
     return files(dirname(path))
   }) : []
   return Object.fromEntries([
@@ -119,7 +119,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
 
 /** 只读取已有会话与操作，不创建管理任务。凭据仅留在本次HTTP连接内。 */
 export async function readUpdateActivity(options: UpdateOptions, state: ServiceState, workspaceId: string): Promise<BusyItem[]> {
-  const url = new URL(state.publicUrl ?? state.url), account = json(join(options.dataRoot, '.local/credentials/admin.json'))
+  const url = new URL(state.publicUrl ?? state.url), account = json(workspaceLocalPath(options.dataRoot, 'credentials/admin.json'))
   const request = { redirect: 'error' as const, signal: AbortSignal.timeout(30_000) }
   // 启停通过同步子进程执行，旧连接的关闭事件可能尚未处理；核验不得复用上一进程的连接。
   const headers = { origin: url.origin, connection: 'close' }
@@ -245,7 +245,7 @@ async function inspect(options: UpdateOptions): Promise<UpdateInspection> {
   const prepared = preparedProfile(options, environment)
   const command = [readlinkSync(`/proc/${state.pid}/exe`), ...readFileSync(`/proc/${state.pid}/cmdline`, 'utf8').split('\0').filter(Boolean).slice(1)]
   // 原地构建可能先于 update；启动记录之后写入的服务端制品不能视为已装载。
-  const started = statSync(join(options.dataRoot, '.local/platform-service/state.json')).mtimeMs
+  const started = statSync(workspaceLocalPath(options.dataRoot, 'platform-service/state.json')).mtimeMs
   const pendingActivation = !options.clientOnly && (environment.NODE_OPTIONS !== platformNodeOptions(environment.NODE_OPTIONS, state.nodeHeapMb)
     || Object.keys(liveSnapshot(options)).some(path => path.endsWith('.js')
       && !['client.js', 'sdk-worker.js'].includes(path.split('/').at(-1)!) && statSync(path).mtimeMs > started))
@@ -255,7 +255,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   const output = join(stage, 'artifacts'), environment = { ...inspection.environment, HEP_OFFLINE: '1' }
   const requirements = join(options.programRoot, 'platform/mcp/lfx/requirements.txt')
   if (!options.clientOnly && existsSync(requirements)) {
-    const directory = join(options.programRoot, '.local/lfx', sha(requirements)!)
+    const directory = workspaceLocalPath(options.programRoot, 'lfx', sha(requirements)!)
     const python = join(directory, 'bin/python'), ready = join(directory, '.ready')
     if (!existsSync(ready)) {
       command('uv', ['venv', '--python', '3.12', directory], { cwd: options.programRoot, env: inspection.environment, log: join(stage, 'lfx-venv.log'), timeout: 300_000 })
@@ -307,7 +307,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   const observed = await services.inspect(options)
   const report: UpdateReport = { status: options.dryRun ? 'planned' : 'unchanged', programRoot: options.programRoot, dataRoot: options.dataRoot, workspaceId: observed.workspaceId, pid: observed.state.pid, activation: 'none', busy: observed.busy, changed: [] }
   if (options.dryRun) { if (observed.busy.length && !options.clientOnly) report.status = 'busy'; return report }
-  const base = join(options.programRoot, '.local/platform-updates'), lock = join(base, 'update.lock')
+  const base = workspaceLocalPath(options.programRoot, 'platform-updates'), lock = join(base, 'update.lock')
   mkdirSync(base, { recursive: true, mode: 0o700 })
   try { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) })) }
   catch (error) {
