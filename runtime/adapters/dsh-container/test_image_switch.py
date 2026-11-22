@@ -265,34 +265,21 @@ def failure_receipt(stderr):
 
 
 @pytest.mark.parametrize("rollback", [False, True])
-@pytest.mark.parametrize("explicit", [False, True])
-def test_image_switch_and_rollback_keep_declared_environment(dev, instance, switching, monkeypatch, capsys, rollback, explicit):
+@pytest.mark.parametrize("configured", [False, True])
+def test_image_switch_and_rollback_keep_declared_environment(dev, instance, switching, monkeypatch, capsys, rollback, configured):
     manifest = {**instance.manifest, "required_env_names": ["MODEL_API_KEY"],
                 "optional_env_names": ["NOTIFICATION_URL"],
                 "model_policy": {**instance.manifest["model_policy"], "credential_env_names": ["MODEL_API_KEY"]}}
+    if configured:
+        manifest["runtime_environment_secret"] = dev.RUNTIME_ENV_SECRET_FILE
+        dev.write_runtime_environment(instance.directory, {"MODEL_API_KEY": "existing-key", "NOTIFICATION_URL": "nats://fixture:4222"},
+                                      dev.os.getuid(), dev.os.getgid())
     (instance.directory / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
-    monkeypatch.delenv("MODEL_API_KEY", raising=False)
-    monkeypatch.delenv("NOTIFICATION_URL", raising=False)
-    if explicit:
-        monkeypatch.setenv("MODEL_API_KEY", "caller-key")
+    monkeypatch.setenv("MODEL_API_KEY", "caller-key")
+    monkeypatch.setenv("NOTIFICATION_URL", "nats://first-launch.test:4222")
+    monkeypatch.setenv("UNDECLARED_SECRET", "not-forwarded")
     monkeypatch.setattr(dev, "existing_runtime_environment", switching.native.existing_runtime_environment)
     monkeypatch.setattr(dev, "validate_existing_identity", lambda *_args: None)
-    monkeypatch.setattr(dev, "instance_compose_env", lambda value: {**dev.os.environ, "IMAGE_ID": value["image_id"]})
-    native_run = dev.run
-    inspected = []
-
-    def docker(command, **kwargs):
-        if command[:2] == ["docker", "ps"]:
-            return subprocess.CompletedProcess(command, 0, "original-container\n", "")
-        if command[:2] == ["docker", "inspect"]:
-            inspected.append(command[-1])
-            assert switching.runtime["id"] == OLD_ID
-            return subprocess.CompletedProcess(command, 0, json.dumps([
-                "MODEL_API_KEY=existing-key", "NOTIFICATION_URL=nats://fixture:4222", "UNDECLARED_SECRET=not-forwarded",
-            ]), "")
-        return native_run(command, **kwargs)
-
-    monkeypatch.setattr(dev, "run", docker)
     if rollback:
         def fail_target(value):
             if value["image_id"] == NEW_ID:
@@ -303,15 +290,15 @@ def test_image_switch_and_rollback_keep_declared_environment(dev, instance, swit
             dev._command_image_switch(image_args())
     else:
         dev._command_image_switch(image_args())
-    assert inspected == ["original-container"]
     recreates = [row for row in switching.calls if row[0] == "command" and "up" in row[1]]
     assert len(recreates) == (2 if rollback else 1)
     for row in recreates:
-        assert row[2]["env"]["MODEL_API_KEY"] == ("caller-key" if explicit else "existing-key")
-        assert row[2]["env"]["NOTIFICATION_URL"] == "nats://fixture:4222"
-        assert "UNDECLARED_SECRET" not in row[2]["env"]
-    assert dev.os.environ.get("MODEL_API_KEY") == ("caller-key" if explicit else None)
-    assert "NOTIFICATION_URL" not in dev.os.environ
+        environment = row[2]["env"]
+        assert environment.get("MODEL_API_KEY") == (None if configured else "caller-key")
+        assert environment.get("NOTIFICATION_URL") == (None if configured else "nats://first-launch.test:4222")
+        assert "UNDECLARED_SECRET" not in environment
+    assert all(".Config.Env" not in " ".join(row[1]) for row in switching.calls if row[0] == "command")
+    assert dev.os.environ["MODEL_API_KEY"] == "caller-key"
     output = capsys.readouterr()
     receipt = (instance.directory / "runtime-image-switch.json").read_text()
     for secret in ("caller-key", "existing-key", "not-forwarded"):

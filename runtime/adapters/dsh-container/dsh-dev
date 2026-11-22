@@ -631,7 +631,8 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
                 image_id: str | None = None, analysis_workspace: str | None = None,
                 plugin_node_modules: str | None = None) -> dict:
     normalize_mode(mode)
-    environment = {**contract.get("environment_defaults", {}), **os.environ}
+    environment = docker_process_env(declared_runtime_environment(contract, analysis_workspace)
+                                     if "runtime_environment_values" not in contract else {})
     environment.update({
         "DSH_IMAGE_TAG": image_reference(contract["image"]["local_image_tag"], image_id),
         **runtime_user(contract.get("reload_manifest", {}).get("home_directory") or str(instance_dir(name) / "dsh-home")),
@@ -674,8 +675,6 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
             environment["DSH_PROJECT_WORKSPACE_HOST"] = contract["project_workspace_host"]
     if contract.get("business_control"):
         environment["DSH_BUSINESS_PATCH_HOST"] = str(instance_dir(name) / "business.patch.yml")
-    if not analysis_workspace:
-        environment.update(contract.get("asset_dependencies", {}).get("environment", {}))
     return environment
 
 
@@ -718,60 +717,87 @@ def runtime_env_names(contract: dict, analysis_workspace: str | None = None) -> 
     required = required_env_names(contract, analysis_workspace)
     if analysis_workspace:
         return required
+    values = contract.get("runtime_environment_values")
+    if values is not None:
+        return list(dict.fromkeys(required + list(values)))
+    configured = deployment_runtime_environment(REPO)
     optional = [name for name in source_optional_env_names(contract)
-                if name in os.environ or name in contract.get("environment_defaults", {})]
+                if name in configured or name in os.environ or name in contract.get("environment_defaults", {})]
     return list(dict.fromkeys(required + optional + list(contract.get("asset_dependencies", {}).get("environment", {}))))
 
 
-def existing_runtime_environment(args: argparse.Namespace, contract: dict,
-                                 current: tuple[Path, dict] | None) -> dict[str, str]:
-    """同一来源重启时，仅从本实例容器恢复调用环境未显式提供的声明变量。"""
-    if current is None:
-        return {}
-    validate_existing_identity(args.name, current[1], contract, args.mode, args.analysis_workspace)
-    names = required_env_names(contract, args.analysis_workspace)
-    if args.analysis_workspace is None:
+def docker_process_env(values: dict | None = None) -> dict:
+    keys = json.loads((ADAPTER / "instance.compose.json").read_text(encoding="utf-8"))["dockerEnvironmentKeys"]
+    return {**{key: os.environ[key] for key in keys if key in os.environ}, **(values or {})}
+
+
+def declared_runtime_environment(contract: dict, analysis_workspace: str | None = None,
+                                 source: dict | None = None) -> dict[str, str]:
+    explicit = os.environ if source is None else source
+    configured = deployment_runtime_environment(REPO) if source is None else {}
+    defaults = contract.get("environment_defaults", {})
+    assets = {} if analysis_workspace else contract.get("asset_dependencies", {}).get("environment", {})
+    names = required_env_names(contract, analysis_workspace)
+    if not analysis_workspace:
         names += source_optional_env_names(contract)
-    missing = set(names) - os.environ.keys()
-    if not missing:
-        return {}
-    require_docker_registration(args.name, current[1])
-    listing = run(
-        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(args.name)}",
-         "--filter", "label=com.docker.compose.service=dsh", "--format", "{{.ID}}"],
-        check=False,
-    )
-    if listing.returncode != 0:
-        fail("无法读取本实例容器的运行环境，原实例未停止")
-    containers = [line.strip() for line in (listing.stdout or "").splitlines() if line.strip()]
-    if not containers:
-        return {}
-    if len(containers) != 1:
-        fail("本实例存在多个 dsh 容器，无法确定运行环境，原实例未停止")
-    inspected = run(["docker", "inspect", "--format", "{{json .Config.Env}}", containers[0]], check=False)
+    values = {}
+    for name in dict.fromkeys(names):
+        if name in configured:
+            values[name] = configured[name]
+        elif name in explicit:
+            values[name] = explicit[name]
+        elif name in defaults:
+            values[name] = defaults[name]
+    return {**values, **assets}
+
+
+RUNTIME_ENV_SECRET_FILE = "runtime-environment.secret.json"
+RUNTIME_ENV_SECRET = "hep_runtime_environment"
+INSTANCE_ENV_FILE = "hep-instance.env"
+
+
+def write_runtime_environment(directory: Path, environment: dict[str, str], uid: int, gid: int) -> None:
+    descriptor, temporary = tempfile.mkstemp(prefix=".runtime-environment-", dir=directory)
     try:
-        values = json.loads(inspected.stdout) if inspected.returncode == 0 else None
-        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(environment, stream, ensure_ascii=False)
+            stream.write("\n")
+            if os.geteuid() == 0:
+                os.fchown(stream.fileno(), uid, gid)
+        os.replace(temporary, directory / RUNTIME_ENV_SECRET_FILE)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def existing_runtime_environment(args: argparse.Namespace, contract: dict,
+                                 current: tuple[Path, dict] | None) -> dict[str, str] | None:
+    """从已经登记的 Compose secret 读取实例声明的环境。"""
+    if current is None:
+        return None
+    validate_existing_identity(args.name, current[1], contract, args.mode, args.analysis_workspace)
+    if current[1].get("runtime_environment_secret") != RUNTIME_ENV_SECRET_FILE:
+        return None
+    path = current[0] / RUNTIME_ENV_SECRET_FILE
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
             raise ValueError()
-    except (TypeError, ValueError):
-        fail("无法解析本实例容器的运行环境，原实例未停止")
-    inherited = {}
-    for value in values:
-        name, separator, content = value.partition("=")
-        if separator and name in missing:
-            inherited[name] = content
-    return inherited
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict) or any(not isinstance(value, str) or "\0" in value for value in saved.values()):
+            raise ValueError()
+    except (OSError, ValueError):
+        fail(f"实例 {args.name} 的运行环境 secret 缺失或不可读取，原实例未停止")
+    return declared_runtime_environment(contract, args.analysis_workspace, saved)
 
 
 def check_environment(contract: dict, analysis_workspace: str | None = None,
                       environment: dict | None = None) -> None:
-    environment = os.environ if environment is None else environment
+    environment = declared_runtime_environment(contract, analysis_workspace) if environment is None else environment
     missing = [name for name in required_env_names(contract, analysis_workspace) if not environment.get(name)]
     if missing:
         fail(
             "以下运行时环境变量未注入，按 fail-closed 拒绝启动："
             + "、".join(missing)
-            + "（由受信调用环境按名注入；本工具不读取凭据文件）"
+            + "（配置部署环境，或在首次启动时按声明注入）"
         )
 
 
@@ -792,10 +818,10 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                    managed_patch_compat: bool = False, harness_runtime: bool = False,
                    project_workspace: bool = False, dependency_mounts: list[dict] = (),
                    asset_load_directory: str | None = None, workspace_env: bool = False,
-                   evaluation_wait: bool = False) -> str:
-    """把受控 Compose 模板渲染为隔离的业务或归因实例配置。"""
-    if mode not in MODES:
-        fail("mode 只能是 verification")
+                   evaluation_wait: bool = False, health_path: str = "/",
+                   runtime_secret: bool = False) -> str:
+    """按 Compose 数据结构添加当前实例的挂载、命令和工作区归属。"""
+    normalize_mode(mode)
     scoped_project = scoped_project_name(name)
     if not NAME_RE.fullmatch(name) or project not in {legacy_project_name(name), scoped_project}:
         fail("实例名与 Compose 项目名不匹配")
@@ -811,192 +837,122 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_fingerprint):
             fail("镜像构建指纹格式无效，不能确定只读安装 fallback 卷")
         fallback_suffix = "-" + image_fingerprint[7:19]
-    text = template
-    evaluation_mount = ("      - type: bind\n"
-                        "        source: ${DSH_EVALUATION_WAIT_HOST:?评测等待制品由正常 prepare 准备}\n"
-                        f"        target: {EVALUATION_WAIT_CONTAINER}\n        read_only: true\n")
-    if evaluation_wait:
-        if text.count(evaluation_mount) != 2:
-            fail("Compose 模板缺少评测等待制品的两个只读挂载")
-    else:
-        text = text.replace(evaluation_mount, "")
-    replacements = [
-        (f"name: harness-engineering-platform-dsh-{mode}", f"name: {project}"),
-        (f"dsh-{mode}-home", f"{project}-home"),
-        (f"dsh-{mode}-trusted-fallback", f"{project}-fallback{fallback_suffix}"),
-    ]
-    for old, new in replacements:
-        if text.count(old) < 1:
-            fail(f"Compose 模板缺少预期锚点：{old}")
-        text = text.replace(old, new)
-    if schedule_compat:
-        text = text.replace("      - --no-open\n", "      - --patch\n"
-                            "      - /opt/dsh-adapter/schedule-compat/cordis.patch.yml\n"
-                            "      - --no-open\n")
-    if bind_home:
-        volume = f"      - type: volume\n        source: {project}-home\n        target: /var/lib/dsh\n"
-        if text.count(volume) != 2:
-            fail("Compose 模板缺少两个 HOME 挂载锚点")
-        text = text.replace(volume, "      - type: bind\n"
-                            "        source: ${DSH_HOME_HOST:?实例 HOME 路径由启动器注入}\n"
-                            "        target: /var/lib/dsh\n")
-        text = text.replace(f"  {project}-home:\n", "")
-    dsh_service = "\n  dsh:\n"
-    if text.count(dsh_service) != 1:
-        fail("Compose 模板缺少唯一的 dsh 服务锚点")
-    text = text.replace(dsh_service, dsh_service + f"    container_name: {container_name(name, project)}\n")
+
+    common = json.loads((ADAPTER / "instance.compose.json").read_text(encoding="utf-8"))
+    try:
+        compose = yaml.safe_load(template)
+        initializer = compose["services"]["home-init"]
+        runtime = {**common["service"], **compose["services"]["dsh"]}
+    except (yaml.YAMLError, KeyError, TypeError):
+        fail("Compose 模板必须定义 home-init 和 dsh 两个服务")
+    compose["name"] = project
+    compose["services"]["dsh"] = runtime
+    home_volume = f"{project}-home"
+    fallback_volume = f"{project}-fallback{fallback_suffix}"
+    compose["volumes"] = {fallback_volume: {}}
+    if not bind_home:
+        compose["volumes"][home_volume] = {}
+
+    def bind(source: str, target: str, read_only: bool = True) -> dict:
+        return {"type": "bind", "source": source, "target": target, "read_only": read_only}
+
+    def escape_literal(value: str) -> str:
+        return value.replace("$", "$$")
+
+    for service in (initializer, runtime):
+        mounts = []
+        for mount in service["volumes"]:
+            source = mount["source"]
+            target = mount["target"]
+            if target == EVALUATION_WAIT_CONTAINER and not evaluation_wait:
+                continue
+            if source.startswith("./"):
+                mount["source"] = escape_literal(str(ADAPTER / source[2:]))
+            if source == f"dsh-{mode}-trusted-fallback":
+                mount["source"] = fallback_volume
+            if source == f"dsh-{mode}-home":
+                if bind_home:
+                    mount = bind("${DSH_HOME_HOST:?实例 HOME 路径由启动器注入}", target, False)
+                else:
+                    mount["source"] = home_volume
+            if target == f"{CONTAINER_WORKSPACE}/.env" and (not workspace_env or analysis_workspace):
+                continue
+            if analysis_workspace and target in ("/opt/dsh-presets", "/opt/dsh-managed"):
+                continue
+            if analysis_workspace and target == CONTAINER_WORKSPACE:
+                mount = bind("${DSH_ANALYSIS_WORKSPACE_HOST:?归因 Run 根由启动器注入}", CONTAINER_ANALYSIS_WORKSPACE)
+            mounts.append(mount)
+        service["volumes"] = mounts
+
+    runtime["container_name"] = container_name(name, project)
+    runtime["network_mode"] = "host"
+    runtime["extra_hosts"] = ["host.docker.internal:host-gateway"]
     if project != legacy_project_name(name):
         labels = {"io.hep.workspace": workspace_id(REPO), "io.hep.instance": name}
-        def with_labels(anchor: str, indent: str):
-            return anchor + indent + "labels:\n" + "".join(
-                indent + f"  {key}: {json.dumps(value)}\n" for key, value in labels.items()
-            )
-        for service in ("dsh", "home-init"):
-            anchor = f"\n  {service}:\n"
-            text = text.replace(anchor, with_labels(anchor, "    "))
-        for volume in (f"{project}-home", f"{project}-fallback{fallback_suffix}"):
-            anchor = f"\n  {volume}:\n"
-            text = text.replace(anchor, with_labels(anchor, "    "))
-        text += "\nnetworks:\n" + with_labels("  default:\n", "    ")
-    web_mount = "        target: /opt/dsh-web\n        read_only: true\n"
+        initializer["labels"] = runtime["labels"] = labels
+        for volume in compose["volumes"].values():
+            volume["labels"] = labels
+        compose["networks"] = {"default": {"labels": labels}}
+
+    mounts = runtime["volumes"]
+    mounts.append(bind("${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}", "/opt/harness-config/sites.json"))
+    mounts.append(bind("${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}", MODEL_RUNTIME_CONTAINER))
+    mounts.append(bind("${DSH_MODEL_PATCH_HOST:?模型授权 Patch 由启动器注入}", MODEL_PATCH_CONTAINER))
     if asset_load_directory:
-        text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                            f"        source: {json.dumps(asset_load_directory).replace('$', '$$')}\n"
-                            "        target: /opt/harness-asset-load\n        read_only: true\n")
-        text = text.replace("      - --no-open\n", "      - --patch\n"
-                            "      - /opt/dsh-adapter/instance-load.patch.yml\n      - --no-open\n")
-    text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                        "        source: ${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}\n"
-                        "        target: /opt/harness-config/sites.json\n        read_only: true\n")
-    text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                        "        source: ${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}\n"
-                        f"        target: {MODEL_RUNTIME_CONTAINER}\n        read_only: true\n"
-                        "      - type: bind\n"
-                        "        source: ${DSH_MODEL_PATCH_HOST:?模型授权 Patch 由启动器注入}\n"
-                        f"        target: {MODEL_PATCH_CONTAINER}\n        read_only: true\n")
+        mounts.append(bind(escape_literal(asset_load_directory), "/opt/harness-asset-load"))
     if harness_runtime and not analysis_workspace:
-        text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                            "        source: ${DSH_MODEL_BINDING_HOST:?角色绑定插件由启动器注入}\n"
-                            f"        target: {MODEL_BINDING_CONTAINER}\n        read_only: true\n"
-                            "      - type: bind\n"
-                            "        source: ${DSH_CANDIDATE_SOURCE_HOST:?Candidate 来源由启动器注入}\n"
-                            "        target: /opt/harness-candidate\n        read_only: true\n")
-    if project_workspace and not analysis_workspace:
-        text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                            "        source: ${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}\n"
-                            "        target: /work/project\n        read_only: false\n")
-        text = text.replace("      - DSH_PERMISSION_MODE=read-only\n", "      - DSH_PERMISSION_MODE=workspace-write\n")
-    if not analysis_workspace:
-        for mount in dependency_mounts:
-            text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                                f"        source: {json.dumps(mount['source']).replace('$', '$$')}\n"
-                                f"        target: {json.dumps(mount['target']).replace('$', '$$')}\n"
-                                "        read_only: true\n")
+        mounts.append(bind("${DSH_MODEL_BINDING_HOST:?角色绑定插件由启动器注入}", MODEL_BINDING_CONTAINER))
+        mounts.append(bind("${DSH_CANDIDATE_SOURCE_HOST:?Candidate 来源由启动器注入}", "/opt/harness-candidate"))
     if managed_patch_compat:
-        text = text.replace(web_mount, web_mount + "      - type: bind\n"
-                            "        source: ${DSH_RUNTIME_MANAGED_PATCH_HOST:?兼容 Patch 由启动器注入}\n"
-                            "        target: /opt/dsh-profile-compat/managed.patch.yml\n        read_only: true\n")
-    working_dir = "    working_dir: /work/harness/workspace\n"
-    if text.count(working_dir) != 1:
-        fail("Compose 模板缺少唯一的 working_dir 锚点")
-    selected_working_dir = (
-        f"    working_dir: {CONTAINER_ANALYSIS_WORKSPACE}\n" if analysis_workspace else "    working_dir: /work/project\n" if project_workspace else working_dir
-    )
-    text = text.replace(working_dir, selected_working_dir + "    network_mode: host\n"
-                        "    extra_hosts:\n      - host.docker.internal:host-gateway\n")
-    relative_source = "        source: ./"
-    if text.count(relative_source) < 1:
-        fail("Compose 模板缺少相对挂载源锚点")
-    text = text.replace(relative_source, f"        source: {ADAPTER}/")
-    workspace_env_mount = (
-        "      - type: bind\n"
-        f"        source: {ADAPTER}/verification-home-controls/locked-bootstrap.env\n"
-        f"        target: {CONTAINER_WORKSPACE}/.env\n"
-        "        read_only: true\n"
-    )
-    # 只覆盖已有文件；在只读 Harness 下创建不存在的挂载点会使容器启动失败。
-    if not workspace_env or analysis_workspace:
-        text = text.replace(workspace_env_mount, "")
-    if analysis_workspace:
-        workspace_mount = (
-            "      - type: bind\n"
-            "        source: ${DSH_WORKSPACE_HOST:?工作区根由所选来源注入}\n"
-            f"        target: {CONTAINER_WORKSPACE}\n"
-            "        read_only: true\n"
-        )
-        analysis_mount = (
-            "      - type: bind\n"
-            "        source: ${DSH_ANALYSIS_WORKSPACE_HOST:?归因 Run 根由启动器注入}\n"
-            f"        target: {CONTAINER_ANALYSIS_WORKSPACE}\n"
-            "        read_only: true\n"
-        )
-        if text.count(workspace_mount) != 1:
-            fail("Compose 模板缺少唯一的业务工作区挂载锚点")
-        text = text.replace(workspace_mount, analysis_mount)
-        business_mounts = [
-            (
-            "      - type: bind\n"
-            "        source: ${DSH_PRESETS_HOST:?preset 根由所选来源注入}\n"
-            "        target: /opt/dsh-presets\n"
-            "        read_only: true\n"
-            ),
-            (
-            "      - type: bind\n"
-            "        source: ${DSH_MANAGED_HOST:?managed 根由所选来源注入}\n"
-            "        target: /opt/dsh-managed\n"
-            "        read_only: true\n"
-            ),
-        ]
-        for mount in business_mounts:
-            if text.count(mount) != 1:
-                fail("Compose 模板缺少唯一的业务资产挂载锚点")
-            text = text.replace(mount, "")
-        business_patch = (
-            "      - --patch\n"
-            "      - ${DSH_MANAGED_PATCH:?Profile patch 路径由所选来源注入}\n"
-        )
-        if text.count(business_patch) != 1:
-            fail("Compose 模板缺少唯一的业务 patch 锚点")
-        text = text.replace(business_patch, "")
-    command_tail = "      - --no-open\n"
-    if text.count(command_tail) != 1:
-        fail("Compose 模板缺少唯一的 command 锚点")
-    if unsafe_no_auth:
-        text = text.replace(command_tail, f"      - --patch\n      - {UNSAFE_NO_AUTH_PATCH}\n" + command_tail)
-    if skip_testing_notice:
-        text = text.replace(command_tail, f"      - --patch\n      - {SKIP_TESTING_NOTICE_PATCH}\n" + command_tail)
+        mounts.append(bind("${DSH_RUNTIME_MANAGED_PATCH_HOST:?兼容 Patch 由启动器注入}", "/opt/dsh-profile-compat/managed.patch.yml"))
     if not analysis_workspace:
-        text = text.replace(command_tail, f"      - --patch\n      - {DISABLE_HMR_PATCH}\n" + command_tail)
-    if lan_access:
-        text = text.replace(
-            command_tail,
-            f"      - --patch\n      - {LAN_LISTEN_PATCH}\n"
-            + command_tail
-            + f"      - --port\n      - \"{port}\"\n",
-        )
+        mounts.extend(bind(escape_literal(item["source"]), escape_literal(item["target"])) for item in dependency_mounts)
+    runtime["environment"].append("HARNESS_SITES_CONFIG=/opt/harness-config/sites.json")
+    if runtime_secret:
+        runtime.pop("env_file", None)
+        runtime["entrypoint"][1:1] = ["/opt/dsh-adapter/runtime-environment.mts"]
+        runtime["secrets"] = [RUNTIME_ENV_SECRET]
+        compose["secrets"] = {RUNTIME_ENV_SECRET: {"file": "./" + RUNTIME_ENV_SECRET_FILE}}
     else:
-        text = text.replace(
-            command_tail,
-            command_tail + f"      - --host\n      - 127.0.0.1\n      - --port\n      - \"{port}\"\n",
-        )
-    text = text.replace(
-        command_tail,
-        "      - --patch\n      - /opt/dsh-adapter/runtime-model.patch.yml\n"
-        f"      - --patch\n      - {MODEL_PATCH_CONTAINER}\n" + command_tail,
+        runtime["environment"].extend(dict.fromkeys(runtime_env_names))
+    if analysis_workspace:
+        runtime["working_dir"] = CONTAINER_ANALYSIS_WORKSPACE
+    elif project_workspace:
+        mounts.append(bind("${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}", "/work/project", False))
+        runtime["working_dir"] = "/work/project"
+        environment = runtime["environment"]
+        environment[environment.index("DSH_PERMISSION_MODE=read-only")] = "DSH_PERMISSION_MODE=workspace-write"
+
+    command = runtime["command"]
+    if analysis_workspace:
+        index = next((index for index, arg in enumerate(command) if arg.startswith("${DSH_MANAGED_PATCH:")), None)
+        if not index or command[index - 1] != "--patch":
+            fail("Compose 模板缺少业务 managed patch")
+        del command[index - 1:index + 1]
+    if not command or command.pop() != "--no-open":
+        fail("Compose 模板命令须以 --no-open 结束")
+    patches = (
+        (schedule_compat, "/opt/dsh-adapter/schedule-compat/cordis.patch.yml"),
+        (asset_load_directory, "/opt/dsh-adapter/instance-load.patch.yml"),
+        (unsafe_no_auth, UNSAFE_NO_AUTH_PATCH),
+        (skip_testing_notice, SKIP_TESTING_NOTICE_PATCH),
+        (not analysis_workspace, DISABLE_HMR_PATCH),
+        (lan_access, LAN_LISTEN_PATCH),
+        (True, "/opt/dsh-adapter/runtime-model.patch.yml"),
+        (True, MODEL_PATCH_CONTAINER),
     )
+    for selected, patch in patches:
+        if selected:
+            command.extend(["--patch", patch])
+    command.append("--no-open")
+    if not lan_access:
+        command.extend(["--host", "127.0.0.1"])
+    command.extend(["--port", str(port)])
     if trusted_host:
-        port_line = f'      - "{port}"\n'
-        if text.count(port_line) != 1:
-            fail("Compose 模板缺少唯一的 Web port 锚点")
-        text = text.replace(port_line, port_line + f'      - --trusted-host\n      - {json.dumps(trusted_host)}\n')
-    environment_anchor = "      - DSH_TELEMETRY_DISABLED=1\n"
-    if text.count(environment_anchor) != 1:
-        fail("Compose 模板缺少唯一的 environment 锚点")
-    passthrough = "".join(f"      - {name}\n" for name in dict.fromkeys(runtime_env_names))
-    text = text.replace(environment_anchor, environment_anchor + passthrough)
-    text = text.replace(environment_anchor, environment_anchor
-                        + "      - HARNESS_SITES_CONFIG=/opt/harness-config/sites.json\n")
-    return text
+        command.extend(["--trusted-host", trusted_host])
+    healthcheck = common["httpHealthcheck"]
+    runtime["healthcheck"] = {**healthcheck, "test": [*healthcheck["test"], str(port), health_path, "127.0.0.1"]}
+    return yaml.safe_dump(compose, allow_unicode=True, sort_keys=False, width=1000)
 
 
 def extract_auth_url(log_text: str, port: int, base_path: str | None = None) -> str | None:
@@ -1302,6 +1258,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                  "请保留原数据并修复目录属主或写权限后重试。")
     template = (ADAPTER / f"{mode}.compose.yaml").read_text(encoding="utf-8")
     project = project_name(name)
+    health_path = f"/agents/{contract['agent_id']}/instances/{name}/" if contract.get("business_control") else current_web_base_path()
     rendered = render_compose(
         template,
         mode=mode,
@@ -1325,6 +1282,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         asset_load_directory=str(target / "asset-load") if not analysis_workspace else None,
         workspace_env=Path(contract["workspace"], ".env").is_file() if not analysis_workspace else False,
         evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
+        health_path=health_path,
+        runtime_secret="runtime_environment_values" in contract,
     )
     business = None
     if contract.get("business_control"):
@@ -1351,6 +1310,15 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         rendered = json.loads(projection.stdout)
     if project != legacy_project_name(name):
         check_workspace_compose(yaml.safe_load(rendered), name, project)
+    if "runtime_environment_values" in contract:
+        user = runtime_user(home_directory)
+        write_runtime_environment(target, contract["runtime_environment_values"],
+                                  int(user["DSH_RUNTIME_UID"]), int(user["DSH_RUNTIME_GID"]))
+        try:
+            with (target / INSTANCE_ENV_FILE).open("x", encoding="utf-8") as stream:
+                stream.write("# 此文件用于保存实例覆盖项\n")
+        except FileExistsError:
+            pass
     (target / "compose.yaml").write_text(rendered, encoding="utf-8")
     manifest = {
         "schema_version": INSTANCE_SCHEMA_VERSION,
@@ -1384,6 +1352,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "web_adapter_root": str(WEB_ADAPTER),
         "web_base_path": f"/agents/{contract['agent_id']}/instances/{name}/" if business else current_web_base_path(),
         "sites_config_file": str(sites_config(REPO)),
+        **({"runtime_environment_secret": RUNTIME_ENV_SECRET_FILE} if "runtime_environment_values" in contract else {}),
         "web_profile_manifest": runtime_profile,
         "web_profile_seed_directory": str(Path(original_profile).parent),
         "evaluation_patch": contract["evaluation_patch"],
@@ -1475,10 +1444,7 @@ def instance_compose_env(manifest: dict) -> dict:
             continue
         if asset.get("container") == CONTAINER_REFERENCE:
             values["DSH_REFERENCE_HOST"] = asset["host"]
-    environment = dict(os.environ)
-    environment.update({key: value for key, value in values.items() if value})
-    environment.update(manifest.get("asset_dependencies", {}).get("environment", {}))
-    return environment
+    return docker_process_env({key: value for key, value in values.items() if value})
 
 
 def instance_recorded_port(manifest: dict) -> int | None:
@@ -1489,7 +1455,21 @@ def instance_recorded_port(manifest: dict) -> int | None:
 
 
 def compose_command(target: Path, name: str, *args: str) -> list[str]:
-    return ["docker", "compose", "-p", project_name(name), "-f", str(target / "compose.yaml"), *args]
+    return ["docker", "compose", "--env-file", "/dev/null", "-p", project_name(name), "-f", str(target / "compose.yaml"), *args]
+
+
+def command_compose(args: argparse.Namespace) -> None:
+    argv = args.compose_args
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    if not argv or not re.fullmatch(r"[a-z][a-z-]*", argv[0]):
+        fail("用法：hep instance compose <实例> -- <Compose 子命令和参数>")
+    target, manifest = load_instance(args.name)
+    require_docker_registration(args.name, manifest)
+    result = run(compose_command(target, args.name, *argv), env=instance_compose_env(manifest),
+                 capture=False, check=False, timeout=None)
+    if result.returncode:
+        raise SystemExit(result.returncode)
 
 
 def load_instance(name: str) -> tuple[Path, dict]:
@@ -1775,7 +1755,8 @@ def build_plan(args: argparse.Namespace, contract: dict) -> dict:
     analysis_workspace = getattr(args, "analysis_workspace", None)
     required_names = required_env_names(contract, analysis_workspace)
     runtime_names = runtime_env_names(contract, analysis_workspace)
-    missing = [name for name in required_names if not os.environ.get(name)]
+    environment = declared_runtime_environment(contract, analysis_workspace)
+    missing = [name for name in required_names if not environment.get(name)]
     base_path = f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path()
     plan = {
         "schema_version": "2.1",
@@ -2025,8 +2006,9 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
 
 
 def asset_command(operation: str, contract: dict, manifest: dict, **extra):
+    public_contract = {key: value for key, value in contract.items() if key != "runtime_environment_values"}
     result = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "instance-assets.mts"), operation],
-                            input=json.dumps({"contract": contract, "manifest": manifest,
+                            input=json.dumps({"contract": public_contract, "manifest": manifest,
                                               "directory": str(instance_dir(manifest["name"])), **extra}),
                             text=True, capture_output=True, timeout=60)
     if result.returncode:
@@ -2269,8 +2251,9 @@ def command_up(args: argparse.Namespace) -> None:
                 contract["reload_manifest"] = args.reload_manifest
                 if args.reload_manifest.get("mcp_fixture"):
                     contract["mcp_fixture"] = args.reload_manifest["mcp_fixture"]
-            inherited = existing_runtime_environment(args, contract, current)
-            os.environ.update(inherited)
+            if not dry_run:
+                inherited = existing_runtime_environment(args, contract, current)
+                contract["runtime_environment_values"] = declared_runtime_environment(contract, args.analysis_workspace, inherited)
             try:
                 _command_up(args, contract, current)
             except (SystemExit, OSError, subprocess.TimeoutExpired):
@@ -2295,8 +2278,6 @@ def command_up(args: argparse.Namespace) -> None:
                             fail("启动失败后的网关登记未同步，请核对实例与网关配置后重试")
                 raise
             finally:
-                for name in inherited:
-                    os.environ.pop(name, None)
                 if not dry_run:
                     warn_runtime_image_references()
 
@@ -2682,9 +2663,9 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         "credential_refs": manifest.get("model_policy", {}).get("credential_env_names", []),
     }}
     environment_args = argparse.Namespace(name=args.name, mode=manifest["mode"], analysis_workspace=analysis_workspace)
-    inherited = existing_runtime_environment(environment_args, runtime_contract, (target, manifest))
-    # 在替换前一次性取得环境；切换与回滚共用，不能从已经重建的容器再取凭据。
-    check_environment(runtime_contract, analysis_workspace, {**inherited, **os.environ})
+    saved_environment = existing_runtime_environment(environment_args, runtime_contract, (target, manifest))
+    runtime_environment = declared_runtime_environment(runtime_contract, analysis_workspace, saved_environment)
+    check_environment(runtime_contract, analysis_workspace, runtime_environment)
     activity = image_switch_activity(manifest) if running_id else {"running_sessions": 0}
     home_snapshot = recovery_snapshot or image_switch_home_snapshot(manifest)
     asset_contract(manifest)  # 在落切换回执前核对所选来源本身可解析。
@@ -2717,7 +2698,9 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         value.pop("runtime_image_error", None)
         _atomic_replace(manifest_path, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
         expectation = prepare_load_expectation(args.name, contract) if not manifest.get("mounts", {}).get("analysis_workspace") else None
-        environment = {**inherited, **instance_compose_env(value)}
+        environment = instance_compose_env(value)
+        if not value.get("runtime_environment_secret"):
+            environment.update(runtime_environment)
         for command in (("config", "--quiet"), ("up", "-d", "--no-build", "--force-recreate")):
             completed = run(compose_command(target, args.name, *command), env=environment, check=False)
             if completed.returncode:
@@ -2777,14 +2760,17 @@ def _command_up(args: argparse.Namespace, contract: dict,
         if project_name(args.name) != scoped_project_name(args.name):
             print(f"dsh-dev: 实例 {args.name} 使用旧 Compose 项目；停止后用 hep instance adopt {args.name} 预览迁移。",
                   file=sys.stderr)
+    runtime_environment = contract.get("runtime_environment_values")
+    if runtime_environment is None:
+        runtime_environment = declared_runtime_environment(contract, args.analysis_workspace)
     if getattr(args, "allow_missing_env", False):
         missing = [name for name in required_env_names(contract, args.analysis_workspace)
-                   if not os.environ.get(name)]
+                   if not runtime_environment.get(name)]
         if missing:
             print(json.dumps({"warning": "缺少运行时环境变量，按显式降级启动（仅技术装载核验）",
                               "missing_env_names": missing}, ensure_ascii=False), file=sys.stderr)
     else:
-        check_environment(contract, args.analysis_workspace)
+        check_environment(contract, args.analysis_workspace, runtime_environment)
     mcp_sync = sync_source_mcp(contract, current[1]) if getattr(args, "apply_source_mcp", False) else None
     # 显式切换参数优先；没有显式切换时，新实例使用平台默认镜像，既有实例继续使用登记镜像。
     override = {**selected, **explicit}
@@ -3039,9 +3025,11 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
             handlers[signum] = signal.signal(signum, stop)
         try:
             _sdk_cancel_checkpoint(args)
+            sdk_environment = docker_process_env(declared_runtime_environment(contract))
+            if "HARNESS_SDK_STOP_FILE" in os.environ:
+                sdk_environment["HARNESS_SDK_STOP_FILE"] = os.environ["HARNESS_SDK_STOP_FILE"]
             child = subprocess.Popen([NODE_EXECUTABLE, str(ADAPTER / "sdk-instance.mts"), str(launch_path)],
-                                     env={**contract.get("environment_defaults", {}), **os.environ,
-                                          **contract.get("asset_dependencies", {}).get("environment", {})})
+                                     env=sdk_environment)
             args.sdk_process_started = True
             if cancelled:
                 child.send_signal(cancelled)
@@ -3798,6 +3786,10 @@ def delete_instance(name: str, manifest: dict) -> dict:
         (target / "compose.yaml").unlink(missing_ok=True)
         (target / "model.patch.yml").unlink(missing_ok=True)
         (target / "business.patch.yml").unlink(missing_ok=True)
+        (target / RUNTIME_ENV_SECRET_FILE).unlink(missing_ok=True)
+        sdk_runtime = target / "sdk-runtime"
+        if not sdk_runtime.is_symlink():
+            (sdk_runtime / RUNTIME_ENV_SECRET_FILE).unlink(missing_ok=True)
     else:
         shutil.rmtree(target)
     report["deleted"] = True
@@ -3841,7 +3833,12 @@ def existing_instance(name: str) -> tuple[Path, dict] | None:
         return None
     manifest_path = target / "instance.json"
     if not manifest_path.is_file():
-        if set(path.name for path in target.iterdir()) <= {"dsh-home", "model.patch.yml", "profile-compat", "asset-load", "runtime-image-switch.json", "asset-file-cache.json", "runtime-presets", "harness-runtime.json", "project-workspace", "project-workspace-source.json", "project-workspace.pending", "sdk.lock", "sdk-launch.json", "sdk-runtime"}:
+        if set(path.name for path in target.iterdir()) <= {
+            "dsh-home", "model.patch.yml", "profile-compat", "asset-load", "runtime-image-switch.json",
+            "asset-file-cache.json", "runtime-presets", "harness-runtime.json", "project-workspace",
+            "project-workspace-source.json", "project-workspace.pending", "sdk.lock", "sdk-launch.json", "sdk-runtime",
+            RUNTIME_ENV_SECRET_FILE, INSTANCE_ENV_FILE,
+        }:
             return None
         fail(f"实例目录已存在但缺少 instance.json：{target}")
     return load_instance(name)
@@ -3903,6 +3900,9 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             project_workspace=bool(contract.get("project_workspace_host")) and not analysis_workspace,
             dependency_mounts=runtime_mounts(contract, analysis_workspace, instance_dir(args.name) / "dsh-home/private"),
             workspace_env=Path(contract["workspace"], ".env").is_file() if not analysis_workspace else False,
+            evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
+            health_path=f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path(),
+            runtime_secret="runtime_environment_values" in contract,
         )
         business = None
         if contract.get("business_control"):
@@ -3913,6 +3913,8 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
         (root / "model.patch.yml").write_text(model_policy_patch(contract["model_policy"], local_routes, business=business is not None), encoding="utf-8")
         compose = root / "compose.yaml"
         compose.write_text(rendered, encoding="utf-8")
+        if "runtime_environment_values" in contract:
+            write_runtime_environment(root, {}, os.geteuid(), os.getegid())
         environment = compose_env(
             contract, args.mode, args.port, args.name, analysis_workspace=analysis_workspace,
             plugin_node_modules=getattr(args, "plugin_node_modules", None),
@@ -4069,6 +4071,11 @@ def main() -> None:
     adopt.add_argument("--apply", action="store_true", help="迁移已停止实例，默认仅预览")
     adopt.set_defaults(handler=command_adopt)
 
+    compose_parser = commands.add_parser("compose", help="用已登记的项目、Compose 和清洗环境执行子命令")
+    compose_parser.add_argument("name")
+    compose_parser.add_argument("compose_args", nargs=argparse.REMAINDER)
+    compose_parser.set_defaults(handler=command_compose)
+
     image_switch = commands.add_parser("image-switch", help="仅切换已有实例的 Runtime 镜像并核对实际 Image ID")
     image_switch.add_argument("name")
     image_switch.add_argument("--image-tag")
@@ -4139,8 +4146,6 @@ def main() -> None:
     STATE_ROOT = instances_root(REPO)
     os.environ["HARNESS_ASSET_ROOT"] = str(REPO)
     try:
-        if args.command in {"up", "reload", "image-switch", "sdk-run"}:
-            os.environ.update(deployment_runtime_environment(REPO))
         args.handler(args)
     except ValueError as error:
         fail(str(error))

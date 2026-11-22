@@ -209,44 +209,49 @@ class TestRenderCompose:
         template = (ADAPTER / 'verification.compose.yaml').read_text(encoding='utf-8')
         analysis_workspace = tuple((False, True))[case_index_1]
         rendered = dev.render_compose(template, mode='verification', name='probe', project='dsh-dev-probe', port=3081, analysis_workspace=analysis_workspace, lan_access=not analysis_workspace, unsafe_no_auth=not analysis_workspace, skip_testing_notice=True)
-        policy = '      - /opt/dsh-adapter/runtime-model.patch.yml\n'
-        assert rendered.count(policy) == 1
-        assert policy + '      - --patch\n      - /opt/harness-model-runtime/model.patch.yml\n      - --no-open\n' in rendered
-        assert 'target: /opt/harness-model-runtime/model-runtime.mjs\n        read_only: true' in rendered
-        assert 'target: /opt/harness-model-runtime/model.patch.yml\n        read_only: true' in rendered
-        assert rendered.index(dev.SKIP_TESTING_NOTICE_PATCH) < rendered.index(policy)
+        runtime = yaml.safe_load(rendered)['services']['dsh']
+        command = runtime['command']
+        policy = '/opt/dsh-adapter/runtime-model.patch.yml'
+        index = command.index(policy)
+        assert command.count(policy) == 1
+        assert command[index:index + 4] == [policy, '--patch', dev.MODEL_PATCH_CONTAINER, '--no-open']
+        mounts = {mount['target']: mount for mount in runtime['volumes']}
+        assert mounts[dev.MODEL_RUNTIME_CONTAINER]['read_only']
+        assert mounts[dev.MODEL_PATCH_CONTAINER]['read_only']
+        assert command.index(dev.SKIP_TESTING_NOTICE_PATCH) < index
         if not analysis_workspace:
-            assert rendered.index('${DSH_MANAGED_PATCH') < rendered.index(policy)
-            assert rendered.index(dev.LAN_LISTEN_PATCH) < rendered.index(policy)
+            assert next(i for i, arg in enumerate(command) if arg.startswith('${DSH_MANAGED_PATCH')) < index
+            assert command.index(dev.LAN_LISTEN_PATCH) < index
 
     def test_verification_template_gets_host_network_and_port(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
         rendered = dev.render_compose(
             template, mode="verification", name="probe", project="dsh-dev-probe", port=3081)
-        assert ("name: dsh-dev-probe") in (rendered)
-        assert ("  dsh:\n    container_name: probe\n") in (rendered)
-        initializer, runtime = rendered.split("  dsh:\n", 1)
-        assert ("restart:") not in (initializer)
-        assert ("    restart: unless-stopped\n") in (runtime)
-        assert ("    network_mode: host\n") in (rendered)
-        assert ("      - --host\n      - 127.0.0.1\n      - --port\n      - \"3081\"\n") in (rendered)
-        assert ("dsh-dev-probe-home") in (rendered)
-        assert ("dsh-dev-probe-fallback") in (rendered)
-        assert ("dsh-verification-home") not in (rendered)
-        assert ("0.0.0.0") not in (rendered)
-        assert ("source: ./") not in (rendered)
-        assert (f"source: {ADAPTER}/verification-home-controls") in (rendered)
-        assert ("/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml") in (rendered)
-        assert ("source: ${DSH_WEB_ADAPTER_HOST:?") in (rendered)
-        assert ("target: /opt/dsh-web\n        read_only: true") in (rendered)
+        compose = yaml.safe_load(rendered)
+        initializer, runtime = (compose['services'][service] for service in ('home-init', 'dsh'))
+        assert compose['name'] == 'dsh-dev-probe'
+        assert runtime['container_name'] == 'probe'
+        assert 'restart' not in initializer
+        assert runtime['restart'] == 'unless-stopped'
+        assert runtime['network_mode'] == 'host'
+        assert runtime['command'][-4:] == ['--host', '127.0.0.1', '--port', '3081']
+        assert set(compose['volumes']) == {'dsh-dev-probe-home', 'dsh-dev-probe-fallback'}
+        assert initializer['volumes'][1]['source'] == str(ADAPTER / 'verification-home-controls')
+        assert '/opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml' in runtime['command']
+        mounts = {mount['target']: mount for mount in runtime['volumes']}
+        assert mounts['/opt/dsh-web']['source'].startswith('${DSH_WEB_ADAPTER_HOST:?')
+        assert mounts['/opt/dsh-web']['read_only']
+        assert runtime['logging']['options'] == {'max-size': '10m', 'max-file': '3'}
+        assert runtime['healthcheck']['test'][-3:] == ['3081', '/', '127.0.0.1']
 
     @pytest.mark.parametrize('case_index_1', range(2))
     def test_host_network_instances_map_the_standard_host_alias(self, case_index_1):
         template = (ADAPTER / 'verification.compose.yaml').read_text(encoding='utf-8')
         analysis_workspace = tuple((False, True))[case_index_1]
         rendered = dev.render_compose(template, mode='verification', name='probe', project='dsh-dev-probe', port=3081, analysis_workspace=analysis_workspace)
-        assert '    network_mode: host\n    extra_hosts:\n      - host.docker.internal:host-gateway\n' in rendered
-        assert rendered.count('host.docker.internal:host-gateway') == 1
+        runtime = yaml.safe_load(rendered)['services']['dsh']
+        assert runtime['network_mode'] == 'host'
+        assert runtime['extra_hosts'] == ['host.docker.internal:host-gateway']
 
     def test_lan_template_enables_authenticated_remote_settings(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -254,10 +259,10 @@ class TestRenderCompose:
             template, mode="verification", name="lan", project="dsh-dev-lan", port=3154,
             lan_access=True,
         )
-        assert ("      - --profile\n      - web\n") in (rendered)
-        assert ("      - --host\n") not in (rendered)
-        assert ("      - --patch\n"
-            "      - /opt/dsh-adapter/verification-home-controls/lan-listen.patch.yml\n") in (rendered)
+        command = yaml.safe_load(rendered)['services']['dsh']['command']
+        assert command[:2] == ['--profile', 'web']
+        assert '--host' not in command
+        assert command[command.index(dev.LAN_LISTEN_PATCH) - 1] == '--patch'
         assert ("web-lan.patch.yml") not in (rendered)
         assert ("web-unsafe-no-auth.patch.yml") not in (rendered)
         listener_patch = (ADAPTER / "verification-home-controls/lan-listen.patch.yml").read_text()
@@ -265,7 +270,7 @@ class TestRenderCompose:
         assert ("host: 0.0.0.0\n") in (listener_patch)
         assert ("web-remote-settings") not in (listener_patch)
         assert ("auth-gate") not in (listener_patch)
-        assert ('      - --port\n      - "3154"\n') in (rendered)
+        assert command[-2:] == ['--port', '3154']
 
     def test_runtime_upgrade_uses_new_derived_fallback_volume_without_changing_home(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -296,8 +301,8 @@ class TestRenderCompose:
             template, mode="verification", name="portal", project="dsh-dev-portal",
             port=13181, trusted_host="172.16.138.232:18120",
         )
-        assert ('      - --host\n      - 127.0.0.1\n      - --port\n      - "13181"\n'
-            '      - --trusted-host\n      - "172.16.138.232:18120"\n') in (rendered)
+        command = yaml.safe_load(rendered)['services']['dsh']['command']
+        assert command[-6:] == ['--host', '127.0.0.1', '--port', '13181', '--trusted-host', '172.16.138.232:18120']
         assert ("--trusted-host") not in (dev.render_compose(
             template, mode="verification", name="portal", project="dsh-dev-portal", port=13181,
         ))
@@ -325,8 +330,9 @@ class TestRenderCompose:
             port=3082,
             runtime_env_names=["DEEPSEEK_API_KEY", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_BASE_URL"],
         )
-        assert (rendered.count("      - DEEPSEEK_API_KEY\n")) == (1)
-        assert (rendered.count("      - LOCAL_LLM_BASE_URL\n")) == (1)
+        environment = yaml.safe_load(rendered)['services']['dsh']['environment']
+        assert environment.count('DEEPSEEK_API_KEY') == 1
+        assert environment.count('LOCAL_LLM_BASE_URL') == 1
 
     def test_host_plugin_dependencies_cannot_replace_standard_runtime(self):
         template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
@@ -455,10 +461,10 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                 state = json.loads((target / "instance.json").read_text(encoding="utf-8"))
                 compose = (target / "compose.yaml").read_text(encoding="utf-8")
             assert (state["required_env_names"]) == (expected)
-            assert ("      - XIAOMI_TOKEN_PLAN_CN_API_KEY\n") in (compose)
-            assert ("      - SEC_OPS_MCP_TOKEN\n") in (compose)
+            assert "XIAOMI_TOKEN_PLAN_CN_API_KEY" in yaml.safe_load(compose)["services"]["dsh"]["environment"]
+            assert "SEC_OPS_MCP_TOKEN" in yaml.safe_load(compose)["services"]["dsh"]["environment"]
             for name in dev.SOURCE_MODEL_ENV_NAMES:
-                assert (f"      - {name}\n") not in (compose)
+                assert name not in yaml.safe_load(compose)["services"]["dsh"]["environment"]
         with mock.patch.dict(os.environ, {"XIAOMI_TOKEN_PLAN_CN_API_KEY": "model-fixture"}, clear=True), \
                 contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
             dev.check_environment(contract)
@@ -573,7 +579,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             assert ("patch") not in (state["model_policy"])
             assert (dev.instance_compose_env(state)["DSH_MODEL_PATCH_HOST"]) == (str(target / "model.patch.yml"))
             assert (dev.required_env_names(contract)) == (["DEEPSEEK_API_KEY"])
-            assert ("      - DEEPSEEK_API_KEY\n") in ((target / "compose.yaml").read_text())
+            assert "DEEPSEEK_API_KEY" in yaml.safe_load((target / "compose.yaml").read_text())["services"]["dsh"]["environment"]
             default_file.write_text(json.dumps({"schema_version": "1.2", "default": None}), encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
                 dev.assert_model_policy_current(policy, repo=repo)
@@ -738,9 +744,9 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             target = dev.write_instance("analysis-mimo", mode="verification", contract=contract, port=3082,
                                         analysis_workspace="/fixture/analysis")
             compose = (target / "compose.yaml").read_text()
-            assert ("      - XIAOMI_TOKEN_PLAN_CN_API_KEY\n") in (compose)
-            assert ("      - DEEPSEEK_API_KEY\n") not in (compose)
-            assert ("      - OPS_MCP_URL\n") not in (compose)
+            assert "XIAOMI_TOKEN_PLAN_CN_API_KEY" in yaml.safe_load(compose)["services"]["dsh"]["environment"]
+            assert "DEEPSEEK_API_KEY" not in yaml.safe_load(compose)["services"]["dsh"]["environment"]
+            assert "OPS_MCP_URL" not in yaml.safe_load(compose)["services"]["dsh"]["environment"]
             assert (json.loads((target / "model.patch.yml").read_text())) == (projected["patch"])
 
     def test_eval_source_reads_candidate_local_routes_without_expanding_external_catalog(self):
@@ -946,7 +952,8 @@ class TestEvaluationModeContract:
             )
             assert (validated) == (str(run))
             assert ("    working_dir: /work/evaluation-run\n") in (rendered)
-            assert ("        target: /work/evaluation-run\n        read_only: true\n") in (rendered)
+            assert any(mount["target"] == "/work/evaluation-run" and mount["read_only"]
+                       for mount in yaml.safe_load(rendered)["services"]["dsh"]["volumes"])
             assert ("${DSH_EVALUATION_PATCH") in (rendered)
             analysis_patch = (ADAPTER / "evaluation-registry.patch.yml").read_text(encoding="utf-8")
             assert ("- id: tool-fs\n  disabled: false") in (analysis_patch)
@@ -1007,7 +1014,8 @@ class TestEvaluationModeContract:
         rendered = dev.render_compose(
             (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8"),
             mode="verification", name="verification", project="dsh-dev-verification", port=3081)
-        assert (rendered.count("        target: /opt/dsh-adapter\n")) == (2)
+        assert all(any(mount["target"] == "/opt/dsh-adapter" for mount in service["volumes"])
+                   for service in yaml.safe_load(rendered)["services"].values())
         assert ("COPY --chown=node:node verify-load.mjs") not in (rendered)
 
     def test_dsh_command_preserves_required_node_flag(self):
@@ -1056,8 +1064,8 @@ class TestEvaluationModeContract:
             target = dev.write_instance("optional-probe", mode="verification", contract=contract, port=3085)
             compose = (target / "compose.yaml").read_text(encoding="utf-8")
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            assert ("      - POLICY_CONFIGURATION_MCP_URL\n") in (compose)
-            assert ("      - EMERGENCY_ACTION_MCP_URL\n") not in (compose)
+            assert "POLICY_CONFIGURATION_MCP_URL" in yaml.safe_load(compose)["services"]["dsh"]["environment"]
+            assert "EMERGENCY_ACTION_MCP_URL" not in yaml.safe_load(compose)["services"]["dsh"]["environment"]
             assert (manifest["required_env_names"]) == (["DEEPSEEK_API_KEY"])
             assert (manifest["optional_env_names"]) == (["POLICY_CONFIGURATION_MCP_URL"])
             assert ("http://policy") not in (json.dumps(manifest))
@@ -1844,16 +1852,6 @@ class TestRuntimeEnvironmentRetention:
         with mock.patch.dict(os.environ, {}, clear=True):
             assert dev.compose_env(contract, "verification", 18000, "environment-probe")["AI_PLATFORM_URL"] == "http://default.test"
 
-    def test_removed_declaration_is_not_recovered_from_previous_container(self):
-        contract = self.contract()
-        contract["optional_env_names"].remove("THREAT_ANALYSIS_MCP_TOKEN")
-        replies = [subprocess.CompletedProcess([], 0, "fixture-container\n", ""),
-                   subprocess.CompletedProcess([], 0, json.dumps(self.inspected_environment()), "")]
-        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, "run", side_effect=replies):
-            inherited = dev.existing_runtime_environment(self.args(), contract, self.current(contract))
-        assert "THREAT_ANALYSIS_MCP_TOKEN" not in inherited
-        assert inherited["AI_PLATFORM_URL"] == "http://127.0.0.1:53001"
-
     @pytest.fixture(autouse=True)
     def setup(self, request):
         self.pytest_request = request
@@ -1880,54 +1878,64 @@ class TestRuntimeEnvironmentRetention:
     def current(contract, path=Path("/unused")):
         return path, {"source_id": contract["source_id"], "mode": "verification", "mounts": {}, "asset_root": str(dev.REPO)}
 
-    @staticmethod
-    def inspected_environment():
-        return ["DEEPSEEK_API_KEY=previous-model-fixture", "AI_PLATFORM_URL=http://127.0.0.1:53001",
-                "THREAT_ANALYSIS_MCP_TOKEN=previous-group-fixture", "UNDECLARED_VALUE=unrelated-fixture"]
+    def configured(self, contract, path):
+        path.mkdir(parents=True)
+        values = {
+            "DEEPSEEK_API_KEY": "previous-model-fixture",
+            "AI_PLATFORM_URL": "http://127.0.0.1:53001",
+            "THREAT_ANALYSIS_MCP_TOKEN": "previous-group-fixture",
+            "UNDECLARED_VALUE": "unrelated-fixture",
+        }
+        dev.write_runtime_environment(path, values, os.getuid(), os.getgid())
+        _, manifest = self.current(contract, path)
+        manifest.update(name="environment-probe", runtime_environment_secret=dev.RUNTIME_ENV_SECRET_FILE)
+        (path / "instance.json").write_text(json.dumps(manifest))
+        return path, manifest
 
-    def test_same_source_recovers_stopped_container_declared_names_only_and_keeps_explicit_values(self):
+    def test_restart_reads_declared_secret_values_without_docker_or_host_override(self, tmp_path):
         contract = self.contract()
-        replies = [subprocess.CompletedProcess([], 0, "fixture-container\n", ""),
-                   subprocess.CompletedProcess([], 0, json.dumps(self.inspected_environment()), "")]
-        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "explicit-model-fixture"}, clear=True), \
-                mock.patch.object(dev, "run", side_effect=replies) as runner:
-            inherited = dev.existing_runtime_environment(self.args(), contract, self.current(contract))
-            assert (inherited) == ({"AI_PLATFORM_URL": "http://127.0.0.1:53001",
-                                         "THREAT_ANALYSIS_MCP_TOKEN": "previous-group-fixture"})
-            assert ("-a") in (runner.call_args_list[0].args[0])
-            assert (f"label=com.docker.compose.project={dev.project_name('environment-probe')}") in (runner.call_args_list[0].args[0])
-            assert (os.environ["DEEPSEEK_API_KEY"]) == ("explicit-model-fixture")
-            assert ("UNDECLARED_VALUE") not in (os.environ)
+        current = self.configured(contract, tmp_path / "existing")
+        contract["optional_env_names"].remove("THREAT_ANALYSIS_MCP_TOKEN")
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "host-drift"}, clear=True), \
+                mock.patch.object(dev, "run") as runner:
+            values = dev.existing_runtime_environment(self.args(), contract, current)
+            assert values == {"AI_PLATFORM_URL": "http://127.0.0.1:53001", "DEEPSEEK_API_KEY": "previous-model-fixture"}
+            assert os.environ["DEEPSEEK_API_KEY"] == "host-drift"
+            runner.assert_not_called()
 
-    def test_explicit_empty_values_are_not_silently_restored(self):
+    def test_empty_explicit_value_refuses_first_launch_when_required(self):
         contract = self.contract()
-        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "", "AI_PLATFORM_URL": "", "THREAT_ANALYSIS_MCP_TOKEN": ""}, clear=True), \
-                mock.patch.object(dev, "run") as runner, contextlib.redirect_stderr(io.StringIO()):
-            assert (dev.existing_runtime_environment(self.args(), contract, self.current(contract))) == ({})
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            assert dev.existing_runtime_environment(self.args(), contract, self.current(contract)) is None
             with pytest.raises(SystemExit):
                 dev.check_environment(contract)
-            runner.assert_not_called()
 
     def test_new_instance_and_different_source_never_borrow_existing_values(self):
         contract = self.contract()
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, "run") as runner, \
                 contextlib.redirect_stderr(io.StringIO()):
-            assert (dev.existing_runtime_environment(self.args(), contract, None)) == ({})
+            assert dev.existing_runtime_environment(self.args(), contract, None) is None
             other = dict(contract, source_id="business:another-agent")
             with pytest.raises(SystemExit):
                 dev.existing_runtime_environment(self.args(), other, self.current(contract))
             runner.assert_not_called()
 
-    @pytest.mark.parametrize('case_index_1', range(3))
-    def test_unavailable_or_ambiguous_container_fails_without_printing_values(self, case_index_1):
+    @pytest.mark.parametrize("problem", ["permissions", "missing", "format"])
+    def test_invalid_runtime_secret_fails_without_printing_values(self, tmp_path, problem):
         contract = self.contract()
-        cases = [[subprocess.CompletedProcess([], 1, '', 'fixture-sensitive-detail')], [subprocess.CompletedProcess([], 0, 'container-a\ncontainer-b\n', '')], [subprocess.CompletedProcess([], 0, 'container-a\n', ''), subprocess.CompletedProcess([], 0, 'fixture-sensitive-detail', '')]]
-        replies = tuple(cases)[case_index_1]
+        current = self.configured(contract, tmp_path / "existing")
+        secret = current[0] / dev.RUNTIME_ENV_SECRET_FILE
+        if problem == "permissions":
+            secret.chmod(0o644)
+        elif problem == "missing":
+            secret.unlink()
+        else:
+            secret.write_text("fixture-sensitive-detail")
         stderr = io.StringIO()
-        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, 'run', side_effect=replies), contextlib.redirect_stderr(stderr):
-            with pytest.raises(SystemExit):
-                dev.existing_runtime_environment(self.args(), contract, self.current(contract))
-        assert 'fixture-sensitive-detail' not in stderr.getvalue()
+        with mock.patch.object(dev, "run") as runner, contextlib.redirect_stderr(stderr), pytest.raises(SystemExit):
+            dev.existing_runtime_environment(self.args(), contract, current)
+        assert "fixture-sensitive-detail" not in stderr.getvalue()
+        runner.assert_not_called()
 
     def test_replace_restores_before_preflight_and_only_keeps_names_in_state(self):
         contract = self.contract()
@@ -1937,10 +1945,6 @@ class TestRuntimeEnvironmentRetention:
         order, passed_environments = [], []
 
         def run(command, **options):
-            if command[:3] == ["docker", "ps", "-a"]:
-                return subprocess.CompletedProcess(command, 0, "fixture-container\n", "")
-            if command[:2] == ["docker", "inspect"]:
-                return subprocess.CompletedProcess(command, 0, json.dumps(self.inspected_environment()), "")
             if command[:2] == ["docker", "image"]:
                 return subprocess.CompletedProcess(command, 0, "", "")
             if command[:3] == [dev.NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), "--private-files"]:
@@ -1950,16 +1954,16 @@ class TestRuntimeEnvironmentRetention:
             passed_environments.append(options["env"])
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        def preflight(*_args):
+        def preflight(_args, prepared):
             order.append("preflight")
-            assert (os.environ["DEEPSEEK_API_KEY"]) == ("explicit-model-fixture")
-            assert (os.environ["THREAT_ANALYSIS_MCP_TOKEN"]) == ("previous-group-fixture")
-            assert ("UNDECLARED_VALUE") not in (os.environ)
+            assert prepared["runtime_environment_values"]["DEEPSEEK_API_KEY"] == "previous-model-fixture"
+            assert prepared["runtime_environment_values"]["THREAT_ANALYSIS_MCP_TOKEN"] == "previous-group-fixture"
+            assert "UNDECLARED_VALUE" not in prepared["runtime_environment_values"]
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(dev, "STATE_ROOT", Path(directory)), \
                 mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "explicit-model-fixture"}, clear=True), \
-                mock.patch.object(dev, "prepare_up", return_value=(contract, self.current(contract))), \
+                mock.patch.object(dev, "prepare_up", return_value=(contract, self.configured(contract, Path(directory) / "environment-probe"))), \
                 mock.patch.object(dev, "validate_image_identity", return_value=image), \
                 mock.patch.object(dev, "preflight_new_instance", side_effect=preflight), \
                 mock.patch.object(dev, "migrate_existing_instance", side_effect=lambda *_: order.append("stop")), \
@@ -1971,17 +1975,21 @@ class TestRuntimeEnvironmentRetention:
             dev.command_up(self.args())
             assert (order) == (["preflight", "stop"])
             assert (len(passed_environments)) == (2)
-            assert (all(value["DEEPSEEK_API_KEY"] == "explicit-model-fixture" and
-                                value["THREAT_ANALYSIS_MCP_TOKEN"] == "previous-group-fixture"
-                                for value in passed_environments))
-            persisted = "\n".join(path.read_text() for path in (Path(directory) / "environment-probe").iterdir() if path.is_file())
+            assert all("DEEPSEEK_API_KEY" not in value and "THREAT_ANALYSIS_MCP_TOKEN" not in value
+                       for value in passed_environments)
+            saved = Path(directory) / "environment-probe"
+            secret = saved / dev.RUNTIME_ENV_SECRET_FILE
+            assert secret.stat().st_mode & 0o777 == 0o600
+            assert json.loads(secret.read_text())["DEEPSEEK_API_KEY"] == "previous-model-fixture"
+            assert json.loads(secret.read_text())["THREAT_ANALYSIS_MCP_TOKEN"] == "previous-group-fixture"
+            persisted = "\n".join(path.read_text() for path in saved.iterdir() if path.is_file() and path != secret)
             assert ("THREAT_ANALYSIS_MCP_TOKEN") in (persisted)
             for marker in ["previous-model-fixture", "explicit-model-fixture", "previous-group-fixture", "unrelated-fixture"]:
                 assert (marker) not in (persisted + stdout.getvalue() + stderr.getvalue())
             assert ("THREAT_ANALYSIS_MCP_TOKEN") not in (os.environ)
             assert (os.environ["DEEPSEEK_API_KEY"]) == ("explicit-model-fixture")
 
-    def test_environment_inspection_failure_does_not_reach_stop_or_state_write(self):
+    def test_missing_required_environment_does_not_reach_stop_or_state_write(self):
         contract = self.contract()
         with mock.patch.dict(os.environ, {}, clear=True), \
                 mock.patch.object(dev, "prepare_up", return_value=(contract, self.current(contract))), \
@@ -3340,13 +3348,13 @@ class TestDockerRegistrationIdentity:
     def labels(target):
         return {"ConfigFiles": str(target / "compose.yaml"), "WorkingDir": str(target)}
 
-    @pytest.mark.parametrize('case_index_1', range(8))
+    @pytest.mark.parametrize('case_index_1', range(7))
     def test_stale_owned_registration_rejects_foreign_container_before_reads_or_mutations(self, case_index_1):
         metadata = self.labels(self.other / '.local/instances' / self.name)
         args = types.SimpleNamespace(name=self.name, dry_run=False, mode='verification', analysis_workspace=None, tail=20, non_interactive=True)
         contract = dict(self.manifest, required_env_names=['DEEPSEEK_API_KEY'], optional_env_names=[])
         current = (self.target, self.manifest)
-        calls = [lambda : dev.stop_instance(self.name, self.manifest), lambda : dev.delete_instance(self.name, self.manifest), lambda : dev.command_stop(args), lambda : dev.command_delete(args), lambda : dev.command_logs(args), lambda : dev.command_url(args), lambda : dev.existing_runtime_environment(args, contract, current), lambda : dev._command_up(args, contract, current)]
+        calls = [lambda : dev.stop_instance(self.name, self.manifest), lambda : dev.delete_instance(self.name, self.manifest), lambda : dev.command_stop(args), lambda : dev.command_delete(args), lambda : dev.command_logs(args), lambda : dev.command_url(args), lambda : dev._command_up(args, contract, current)]
         invoke = tuple(calls)[case_index_1]
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(dev, 'resolve', return_value={'managed': str(self.managed)}), mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')) as runner, contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             invoke()

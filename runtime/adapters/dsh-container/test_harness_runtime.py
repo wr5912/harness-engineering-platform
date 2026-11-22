@@ -1,6 +1,7 @@
 """业务来源的真实 Node 投影、持久项目副本与 Compose 装载合同。"""
 import re
 import pytest
+import yaml
 
 import importlib.util
 from importlib.machinery import SourceFileLoader
@@ -89,8 +90,9 @@ class TestHarnessRuntime:
         rendered = dev.render_compose((ADAPTER / 'verification.compose.yaml').read_text(), mode='verification', name='migrated-role', project=dev.project_name('migrated-role'), port=18501, harness_runtime=True, project_workspace=True, dependency_mounts=mounts)
         assert 'working_dir: /work/project' in rendered
         assert 'DSH_PERMISSION_MODE=workspace-write' in rendered
-        assert 'target: /opt/harness-candidate\n        read_only: true' in rendered
-        assert 'target: /work/project\n        read_only: false' in rendered
+        mounts = {mount['target']: mount for mount in yaml.safe_load(rendered)['services']['dsh']['volumes']}
+        assert mounts['/opt/harness-candidate']['read_only']
+        assert not mounts['/work/project']['read_only']
         assert '/prepared/modules' not in rendered
         assert '/work/project/node_modules' not in rendered
         legacy = dev.render_compose((ADAPTER / 'verification.compose.yaml').read_text(), mode='verification', name='legacy-role', project=dev.project_name('legacy-role'), port=18502)
@@ -212,7 +214,8 @@ class TestHarnessRuntime:
             mounts = dev.runtime_mounts(contract)
             assert (mounts) == ([{"source": str(folder), "target": "/var/lib/dsh/private", "read_only": True}])
             rendered = dev.render_compose((ADAPTER / "verification.compose.yaml").read_text(), mode="verification", name="private-role", project=dev.project_name("private-role"), port=18501, dependency_mounts=mounts)
-            assert ('target: "/var/lib/dsh/private"\n        read_only: true') in (rendered)
+            mount = next(mount for mount in yaml.safe_load(rendered)['services']['dsh']['volumes'] if mount['target'] == '/var/lib/dsh/private')
+            assert mount['read_only']
             assert ("private-test-value") not in (rendered)
             assert (dev.runtime_mounts(contract, "analysis")) == ([])
             managed = {**contract, "business_control": {"configured": True}}

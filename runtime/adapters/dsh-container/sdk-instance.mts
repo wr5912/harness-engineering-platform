@@ -90,15 +90,26 @@ if (contract.runtime_managed_patch) volumes.push(mount(contract.runtime_managed_
 if (contract.project_workspace_host) volumes.push(mount(contract.project_workspace_host, '/work/project', false))
 for (const dependency of launch.dependencyMounts ?? contract.asset_dependencies?.mounts ?? []) volumes.push(mount(dependency.source, dependency.target))
 const environmentNames: string[] = launch.environmentNames
-const compose = { ...(labels ? { networks: { default: { labels } } } : {}), services: { dsh: runtimeComposeService({
+const environmentSecret = 'hep_runtime_environment'
+const environmentFile = join(runtime, 'runtime-environment.secret.json')
+const runtimeEnvironment = Object.fromEntries(environmentNames.flatMap(name => {
+  const value = process.env[name]
+  return value === undefined ? [] : [[name, value]]
+}))
+write(environmentFile, runtimeEnvironment, 0o600)
+const service = runtimeComposeService({
   image: identity.image_id, container_name: containerName, labels,
   user: '1000:1000', working_dir: options.cwd, read_only: true,
-  entrypoint: ['node', '/opt/dsh-adapter/sdk-runner.mts'],
+  entrypoint: ['node', '/opt/dsh-adapter/runtime-environment.mts', '/opt/dsh-adapter/sdk-runner.mts'],
   command: ['/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'],
-  environment: { DSH_TELEMETRY_DISABLED: '1', HARNESS_SDK_OPTIONS: '/opt/harness-sdk/options.json',
-    ...Object.fromEntries(environmentNames.map(key => [key, `\${${key}}`])), HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh' },
-  tmpfs: ['/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777'], volumes,
-}) } }
+  environment: { DSH_TELEMETRY_DISABLED: '1', HARNESS_SDK_OPTIONS: '/opt/harness-sdk/options.json', HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh' },
+  secrets: [environmentSecret], tmpfs: ['/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777'], volumes,
+})
+const compose = {
+  ...(labels ? { networks: { default: { labels } } } : {}),
+  secrets: { [environmentSecret]: { file: environmentFile } },
+  services: { dsh: service },
+}
 write(join(target, 'compose.yaml'), compose)
 const instance = { ...manifest, profile: 'sdk', port: null, base_url: null, web_base_path: null,
   sdk_operation_id: operationId,
@@ -110,9 +121,8 @@ const args = ['compose', '--env-file', '/dev/null', '--project-name', project, '
 cancelBeforeRuntime()
 process.stdout.write(JSON.stringify({ type: 'launching', name, sdk_operation_id: operationId }) + '\n')
 cancelBeforeRuntime()
-const dockerEnv = composeProcessEnvironment(Object.fromEntries(environmentNames.map(name => [name, process.env[name]])))
 child = spawn('docker', [...args, 'up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'dsh', '--no-log-prefix', '--no-color'],
-  { cwd: target, env: dockerEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+  { cwd: target, env: composeProcessEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] })
 if (stopRequested()) stop()
 createInterface({ input: child.stdout! }).on('line', line => {
   try {
