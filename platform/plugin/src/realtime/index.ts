@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../../../paths.mts'
 import { businessAgentsRoot, instanceStateRoot, workspaceConfigPath, workspaceIdentity } from '../workspace.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, unwatchFile, watch, watchFile } from 'node:fs'
@@ -167,8 +168,8 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     }
     if (!existsSync(configRoot)) observe(root, ['instances'], false, basename(configRoot))
     // 凭据变更仅触发身份元数据回读；监听不读取或广播秘密文件内容。
-    observePolling(join(root, '.local/agent-access'), ['instances'], 'state.json')
-    observePolling(join(root, '.local/external-instances/records'), ['instances'])
+    observePolling(workspaceLocalPath(root, 'agent-access'), ['instances'], 'state.json')
+    observePolling(workspaceLocalPath(root, 'external-instances/records'), ['instances'])
     observe(stateRoot, ['instances', 'agents'], true)
     // 尚无实例目录时，观察其既有父目录以捕获首次登记。
     if (!existsSync(stateRoot)) observe(resolve(stateRoot, '..'), ['instances', 'agents'], false, basename(stateRoot))

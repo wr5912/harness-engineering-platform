@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { workspaceLocalPath } from '../../../paths.mts'
 import type {
   AccessDecision, AccessRequest, AgentAuthenticationEvidence, AgentInstanceStatus, AuthenticatedIdentity, AuthenticationInput, BusinessAccessConfig, BusinessContext,
   BusinessOperation, ControlEvent, ControlScope, ControlSnapshot, InstanceBinding, OperationKind,
@@ -52,7 +53,7 @@ export function withBusinessContext<T>(context: BusinessContext, fn: () => T): T
 export function withSignedRuntimeSession<T>(fn: () => T): T { return shared.signedRuntimeSessions.run(true, fn) }
 export function getBusinessControl(assetRoot: string, stateRoot?: string): BusinessControl {
   const root = resolve(assetRoot), selectedStateRoot = stateRoot ?? shared.stateRoots.get(root)
-  const key = JSON.stringify([root, resolve(selectedStateRoot ?? join(root, '.local', 'business-control'))])
+  const key = JSON.stringify([root, resolve(selectedStateRoot ?? workspaceLocalPath(root, 'business-control'))])
   let value = shared.services.get(key)
   if (!value) { value = new BusinessControl(root, selectedStateRoot); shared.services.set(key, value) }
   return value
@@ -150,7 +151,7 @@ export class BusinessControl {
   private replicaObservedAt = new Map<string, string>()
 
   constructor(readonly assetRoot: string, stateRoot?: string) {
-    this.path = join(stateRoot ?? join(assetRoot, '.local', 'business-control'), 'state.json')
+    this.path = join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), 'state.json')
     this.state = existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
       schemaVersion: 1, restrictionVersion: 0, instances: {}, sessions: {}, resources: {}, riskFacts: {}, localRiskFacts: {}, restrictions: {}, events: [],
     }

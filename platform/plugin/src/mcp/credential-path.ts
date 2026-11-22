@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readlinkSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { workspaceLocalPath } from '../../../paths.mts'
 import layout from '../../assets/mcp-credential-layout.json' with { type: 'json' }
 
 export function mcpCredentialPaths(root: string, migrated = existsSync(join(root, 'mcp/manager.json'))) {
@@ -14,7 +15,7 @@ export function mcpCredentialFile(root: string): string {
   const stateOf = (path: string) => {
     try { return lstatSync(path) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   }
-  for (const directory of [join(root, '.local'), join(root, '.local/credentials'), paths.directory]) {
+  for (const directory of [workspaceLocalPath(root), workspaceLocalPath(root, 'credentials'), paths.directory]) {
     const state = stateOf(directory)
     if (state && (!state.isDirectory() || state.isSymbolicLink())) throw new Error('MCP 凭据目录必须是实体目录')
   }

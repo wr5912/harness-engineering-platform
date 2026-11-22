@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { workspaceLocalRelativePath } from '../../../paths.mts'
 import { load as yaml } from 'js-yaml'
 import { assertAssetPath, atomicWrite, candidateFiles, candidateDigest, dataPath, readGitCandidate, sha256 } from '../tasks/files.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
@@ -142,7 +143,7 @@ export function fusionDifference(root: string, request: Request) {
 
 function directory(root: string, id: string) {
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) fail('operation_id 无效')
-  return dataPath(root, `.local/fusion/operations/${id}`)
+  return dataPath(root, workspaceLocalRelativePath(`fusion/operations/${id}`))
 }
 function manifest(root: string, op: Operation) { return dataPath(directory(root, op.operation_id), 'operation.json') }
 function digest(op: Operation) { return sha256(JSON.stringify({ request: op.request, plan: op.plan, snapshot: op.snapshot, rows: op.rows, base: op.base, candidate_sha256: op.candidate_sha256 })) }

@@ -180,7 +180,7 @@ export function mutateExternal(root: string, operation: 'save' | 'verify' | 'ena
 }
 export function upstreamHeaders(root: string, instance: ExternalInstance): Record<string, string> {
   if (!instance.credentialRef) return {}
-  const path = join(resolve(root), '.local', 'credentials', 'external', identifier(instance.credentialRef) + '.json')
+  const path = workspaceLocalPath(root, 'credentials', 'external', identifier(instance.credentialRef) + '.json')
   const value = object(JSON.parse(readFileSync(path, 'utf8'))), headers = object(value.headers)
   const result: Record<string, string> = {}
   for (const [name, value] of Object.entries(headers)) {
@@ -205,6 +205,6 @@ export function externalConnectionUserId(root: string, value: Pick<ExternalInsta
   return selected
 }
 export function externalCredentialRefs(root: string): string[] {
-  const directory = join(resolve(root), '.local', 'credentials', 'external')
+  const directory = workspaceLocalPath(root, 'credentials', 'external')
   return existsSync(directory) ? readdirSync(directory).filter(name => /^[a-z0-9]+(?:-[a-z0-9]+)*\.json$/.test(name)).map(name => name.slice(0, -5)).sort() : []
 }

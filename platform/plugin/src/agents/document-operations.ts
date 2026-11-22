@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join, posix } from 'node:path'
+import { workspaceLocalRelativePath } from '../../../paths.mts'
 import { atomicWrite, dataPath, sha256 } from '../tasks/files.ts'
 import { containsLiteralLlmKey } from '../tasks/llm-key.ts'
 
@@ -105,7 +106,7 @@ function inspect(root: string, input: Record<string, any>) {
 }
 function directory(root: string, id: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) fail('operation_id 无效')
-  return dataPath(root, `.local/document-operations/${id}/operation.json`)
+  return dataPath(root, workspaceLocalRelativePath(`document-operations/${id}/operation.json`))
 }
 function save(root: string, op: Operation) { atomicWrite(directory(root, op.operation_id), JSON.stringify(op, null, 2), 0o600) }
 function read(root: string, input: Record<string, any>): Operation { return JSON.parse(readFileSync(directory(root, textField(input.operation_id, 'operation_id')), 'utf8')) }

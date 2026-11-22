@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { workspaceLocalRelativePath } from '../../../paths.mts'
 import { load, dump } from 'js-yaml'
 import { dataPath, sourceInfo } from '../tasks/files.ts'
 import { containsLiteralLlmKey } from '../tasks/llm-key.ts'
@@ -157,7 +158,7 @@ export async function archiveDecisionTraining(root: string, experimentId: string
   if (dryRun) return preview
   if (expectedPreviewSha256 && createHash('sha256').update(JSON.stringify(preview)).digest('hex') !== expectedPreviewSha256) throw new Error('训练归档预览已变化，请重新核对')
   // 暂存仅在 .local；目录完整后一次改名，change.yaml 最后更新。
-  const scratch = dataPath(root, '.local/training-archive'); await mkdir(scratch, { recursive: true })
+  const scratch = dataPath(root, workspaceLocalRelativePath('training-archive')); await mkdir(scratch, { recursive: true })
   const temporary = await mkdtemp(join(scratch, 'archive-'))
   try {
     for (const [path, bytes] of pending) {

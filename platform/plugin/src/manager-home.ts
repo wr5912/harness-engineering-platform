@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
-import { workspaceLocator } from '../../paths.mts'
+import { workspaceLocator, workspaceLocalPath } from '../../paths.mts'
 
 export function managerHome(dataRoot: string, environment = process.env): string {
   // HOME 覆盖只属于同一数据工作区；跨目录打包、安装及更新不能继承调用者的身份根。
@@ -20,5 +20,5 @@ export function managerHome(dataRoot: string, environment = process.env): string
     if (!isAbsolute(selected) || !existsSync(selected) || !statSync(selected).isDirectory()) throw new Error('平台管理助手 HOME 必须是已存在的绝对目录')
     return resolve(selected)
   }
-  return join(resolve(dataRoot), '.local/platform-home')
+  return workspaceLocalPath(dataRoot, 'platform-home')
 }

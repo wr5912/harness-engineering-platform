@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
+import { workspaceLocalRelativePath } from '../../../paths.mts'
 import { strFromU8, unzipSync } from 'fflate'
 import { assetText } from './asset-text.ts'
 import { dataPath, sha256 } from '../tasks/files.ts'
@@ -37,7 +38,7 @@ export type SourceEntry = { path: string; bytes: number; sha256?: string; mode?:
 export type MigrationSource = { schema_version: 1; source_id: string; fingerprint: string; inspected_at: string; provenance: MigrationMap; entries: SourceEntry[]; frameworks: string[]; versions: MigrationMap; warnings: string[] }
 function sourceDirectory(root: string, id: unknown) {
   if (typeof id !== 'string' || !/^source-[0-9a-f-]{36}$/.test(id)) migrationFail('source_id 无效')
-  return dataPath(root, `.local/migrations/sources/${id}`)
+  return dataPath(root, workspaceLocalRelativePath(`migrations/sources/${id}`))
 }
 export function loadMigrationSource(root: string, id: unknown, fingerprint?: unknown): MigrationSource {
   const file = join(sourceDirectory(root, id), 'manifest.json')

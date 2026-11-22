@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
+import { workspaceLocalPath } from '../../../paths.mts'
 import { load as loadYaml } from 'js-yaml'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller'
 import { readBusinessDefault } from './business-default.ts'
@@ -247,7 +248,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
     const businessRoot = resolve(businessAgentsRoot(assetRoot))
     const businessCandidate = businessRoot !== resolve(assetRoot)
       && (candidateAbsolute.startsWith(`${businessRoot}/`) || candidateAbsolute.includes('/.local/business-sources/'))
-    if (businessCandidate || existsSync(join(assetRoot, '.local/asset-dependencies', id, 'current.json'))) {
+    if (businessCandidate || existsSync(workspaceLocalPath(assetRoot, 'asset-dependencies', id, 'current.json'))) {
       dependencies = resolvePreparedAssetDependencies(assetRoot, id, {}, candidatePath)
       if (dependencies.status !== 'ready') throw new Error(`业务依赖尚未准备：${dependencies.reasons.join('；')}`)
     }

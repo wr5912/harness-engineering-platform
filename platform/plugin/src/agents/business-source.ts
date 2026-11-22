@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { workspaceLocalRelativePath } from '../../../paths.mts'
 import { load } from 'js-yaml'
 import { businessAgentsRoot } from '../workspace.ts'
 import { candidateDigest, candidateFiles, candidateSnapshotAsync, dataPath, atomicWrite, sha256, assertAssetPath } from '../tasks/files.ts'
@@ -21,7 +22,7 @@ function git(repository: string, args: string[]): string {
 export function businessSourceSelector(root: string, selector: string, candidatePath?: string) {
   const { id, tag } = businessIdentity(selector)
   if (tag !== undefined || !candidatePath) return selector
-  const cacheRoot = resolve(dataPath(root, '.local/business-sources'))
+  const cacheRoot = resolve(dataPath(root, workspaceLocalRelativePath('business-sources')))
   const cached = relative(cacheRoot, resolve(candidatePath)).replaceAll('\\', '/').split('/')
   if (/^[a-f0-9]{40}$/.test(cached[0] ?? '') && cached[2] === 'agents' && cached[3] === id && cached.length === 4) {
     return `business:${id}@${cached[0]}`
@@ -48,7 +49,7 @@ export function businessSource(root: string, selector: string): Record<string, a
     if (!tag) throw new Error('Git tag 不能为空')
     const pinnedCommit = /^[0-9a-f]{40}$/.test(tag)
     commit = git(origin, ['rev-parse', '--verify', pinnedCommit ? `${tag}^{commit}` : `refs/tags/${tag}^{commit}`])
-    const parent = dataPath(root, '.local/business-sources')
+    const parent = dataPath(root, workspaceLocalRelativePath('business-sources'))
     repository = join(parent, commit, id)
     if (!existsSync(join(repository, base, 'harness.yaml'))) {
       mkdirSync(join(parent, commit), { recursive: true })

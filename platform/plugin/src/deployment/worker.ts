@@ -1,8 +1,8 @@
+import { workspaceLocalPath } from '../../../paths.mts'
 import { previewAgentPackage, packAgent } from '../../../deploy/agent/pack.mts'
 import { prepareAgentResources } from '../../../deploy/agent/prepare.mts'
 import { prepareRuntimeImage } from '../../../deploy/prepare.mts'
 import { prepareDockerResources } from '../../../deploy/docker-resources.mts'
-import { join } from 'node:path'
 import { background } from '../background.ts'
 
 const controller = new AbortController()
@@ -20,11 +20,11 @@ async function run(message: any) {
     else {
       const preview = await previewAgentPackage(message.input)
       if (!preview.resourceReady && message.input.arch === (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
-        const imageArchive = join(message.input.programRoot, '.local/runtime-images', message.input.arch, 'dsh-runtime.tar')
+        const imageArchive = workspaceLocalPath(message.input.programRoot, 'runtime-images', message.input.arch, 'dsh-runtime.tar')
         await prepareRuntimeImage(message.input.programRoot, message.input.arch, imageArchive, message.input.experimentId, hooks, message.input.assetRoot)
         await prepareAgentResources({ ...message.input, imageArchive }, hooks)
       }
-      const hostResources = join(message.input.programRoot, '.local/docker-resources', message.input.arch)
+      const hostResources = workspaceLocalPath(message.input.programRoot, 'docker-resources', message.input.arch)
       await prepareDockerResources(message.input.arch, hostResources, hooks)
       result = await packAgent(message.input, hooks)
     }

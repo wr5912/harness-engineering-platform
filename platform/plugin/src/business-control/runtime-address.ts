@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
+import { workspaceLocalPath } from '../../../paths.mts'
 import { effectiveGatewayInstances, type BusinessGatewayInstance } from './instance.ts'
 
 const key = Symbol.for('harness.platform.entry-address.v1')
@@ -19,7 +20,7 @@ export function runningPlatformEntry(assetRoot: string): string | undefined {
   const root = resolve(assetRoot), entry = entries.get(root)
   if (entry) return entry
   try {
-    const state = JSON.parse(readFileSync(join(root, '.local/platform-service/state.json'), 'utf8'))
+    const state = JSON.parse(readFileSync(workspaceLocalPath(root, 'platform-service/state.json'), 'utf8'))
     if (state.dataRoot === root && Number.isInteger(state.pid) && state.pid > 1 && state.birth
       && processBirth(state.pid) === state.birth) return state.publicUrl ?? state.url
   } catch { /* 未由生命周期工具启动时，由插件启动入口提供地址。 */ }

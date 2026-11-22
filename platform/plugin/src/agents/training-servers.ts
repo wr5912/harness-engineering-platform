@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { dirname, resolve } from 'node:path'
+import { workspaceLocalPath } from '../../../paths.mts'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { workspaceConfigPath } from '../workspace.ts'
 
@@ -128,7 +129,7 @@ export function readTrainingServerDirectory(root: string) {
 export function resolveTrainingServerCredentialPath(root: string, reference: string): string {
   const slug = /^ref:training-server\/([a-z0-9][a-z0-9-]{0,63})$/.exec(reference)?.[1]
   if (!slug) throw new DirectoryError('invalid_credential_reference', 'SSH执行需要 ref:training-server/<slug> 专用凭据引用')
-  return resolve(realpathSync(root), '.local/credentials/training-servers', `${slug}.json`)
+  return workspaceLocalPath(realpathSync(root), 'credentials/training-servers', `${slug}.json`)
 }
 
 async function probe(host: string, port: number, signal?: AbortSignal): Promise<'ssh_reachable' | 'port_reachable_unverified' | 'unreachable'> {
