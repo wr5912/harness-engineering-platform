@@ -18,7 +18,7 @@ const cases = {
   'optional-plugin': { pending: '等待可选业务插件缺依赖场景（T17）' },
   'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
     env: { HEP_RESILIENCE_NATIVE: '1' } },
-  'supervisor-restart': { pending: '等待 systemd 进程重建与已运行实例隔离场景（T15）' },
+  'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 250_000 },
   'evidence-disk': {
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
       'sh', '-eu', '-c',
@@ -62,11 +62,14 @@ const results = (list as Scenario[]).map(id => {
   try {
     const [executable, ...args] = scenario.command(fixture ?? '')
     const ran = spawnSync(executable!, args, {
-      cwd: program, encoding: 'utf8', timeout: 100_000, maxBuffer: 8 * 1024 * 1024,
+      cwd: program, encoding: 'utf8', timeout: 'timeout' in scenario ? scenario.timeout : 100_000, maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, ...('env' in scenario ? scenario.env : {}) },
     })
     const passed = Number(/^# pass (\d+)/m.exec(ran.stdout ?? '')?.[1] ?? 0)
-    if (ran.status === 0 && passed > 0) return { id, status: 'passed', passed }
+    if (ran.status === 0 && passed > 0) {
+      const durations = id === 'supervisor-restart' ? /^# 平台进程恢复 (\d+) ms，HTTP 恢复 (\d+) ms/m.exec(ran.stdout) : null
+      return { id, status: 'passed', passed, ...(durations ? { recoveryMs: Number(durations[1]), healthRecoveryMs: Number(durations[2]) } : {}) }
+    }
     const detail = ran.error?.name ?? (ran.stderr || ran.stdout || '没有执行断言').trim().slice(-2000)
     return { id, status: 'failed', passed, detail }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }

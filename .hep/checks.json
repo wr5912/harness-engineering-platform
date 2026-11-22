@@ -39,6 +39,9 @@
     "test-plugin": [
       "platform/plugin/test/*.test.mjs"
     ],
+    "resilience": [
+      "platform/test/resilience-supervisor.test.mts"
+    ],
     "test-research": [
       "runtime/research/test_*.mjs"
     ]

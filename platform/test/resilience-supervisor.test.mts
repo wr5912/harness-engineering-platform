@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../lifecycle.mts'
+
+const program = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '')
+const launcher = join(program, 'platform/dsh-platform')
+const instancePort = 17881
+
+async function randomPort() {
+  const listener = createServer().listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const address = listener.address()
+  assert.ok(address && typeof address !== 'string')
+  await new Promise<void>(resolve => listener.close(() => resolve()))
+  return address.port
+}
+
+async function observe<T>(read: () => T | Promise<T>, timeoutMs: number) {
+  const deadline = performance.now() + timeoutMs
+  do {
+    const value = await read()
+    if (value) return value
+    await delay(80)
+  } while (performance.now() < deadline)
+}
+
+test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', async t => {
+  const env = systemdUserEnvironment()
+  assert.ok(process.getuid, '需要 Linux systemd 用户管理器')
+  function command(executable: string, args: string[], timeout = 15_000, config = env) {
+    return spawnSync(executable, args, { env: config, encoding: 'utf8', timeout })
+  }
+  function checked(result: ReturnType<typeof command>, label: string) {
+    assert.equal(result.status, 0, `${label}：${result.error?.message ?? result.stderr}`)
+    return result.stdout.trim()
+  }
+  function systemctl(...args: string[]) { return command('systemctl', ['--user', ...args]) }
+  function docker(...args: string[]) { return command('docker', args) }
+
+  assert.equal(checked(command('loginctl', ['show-user', String(process.getuid()), '-p', 'Linger', '--value']), '查询测试用户驻留'),
+    'yes', '运行测试前 systemd 用户驻留需要已启用')
+  checked(systemctl('show-environment'), '访问 systemd 用户管理器')
+  const arch = process.arch === 'x64' ? 'amd64' : process.arch
+  const image = env.HARNESS_TEST_DSH_IMAGE || JSON.parse(checked(command(env.HEP_PYTHON || '/usr/bin/python3.10', [
+    join(program, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', `linux/${arch}`,
+  ]), '解析锁定标准镜像')).tag
+  assert.ok(image, '缺少测试实例镜像')
+  checked(docker('image', 'inspect', image), '本机标准镜像检查')
+
+  const root = mkdtempSync(join(tmpdir(), 'hep-resilience-user-'))
+  const dataRoot = join(root, 'data')
+  const home = join(dataRoot, '.local/platform-home')
+  const profile = join(home, 'profiles/harness-platform')
+  const id = `workspace-resilience-${randomUUID()}`
+  const launcherEnv = { ...env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: dataRoot,
+    HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home, HARNESS_BUSINESS_AGENTS_ROOT: dataRoot,
+    HARNESS_MANAGER_WORKSPACE_ROOT: dataRoot }
+  const cli = (args: string[], timeout?: number) => checked(command(launcher, args, timeout, launcherEnv), args[0])
+  let container: string | undefined
+  let unit: string | undefined
+  let unitFile: string | undefined
+  t.after(() => {
+    const errors = []
+    if (unit && unitFile && existsSync(unitFile) && readFileSync(unitFile, 'utf8').includes(dataRoot)) {
+      const stopped = command('systemctl', ['--user', 'stop', unit], 50_000)
+      systemctl('reset-failed', unit)
+      const disabled = systemctl('disable', unit)
+      if (stopped.status !== 0 || disabled.status !== 0) errors.push(stopped.stderr + disabled.stderr)
+      else {
+        rmSync(unitFile)
+        const reloaded = systemctl('daemon-reload')
+        if (reloaded.status !== 0) errors.push(reloaded.stderr)
+      }
+    }
+    if (container) {
+      const removed = docker('rm', '--force', container)
+      if (removed.status !== 0) errors.push(removed.stderr)
+    }
+    assert.deepEqual(errors, [], `清理隔离测试资源失败：${root}`)
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  for (const directory of [profile, join(home, '.agents/skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+  }
+  const httpPort = await randomPort()
+  let gatewayPort = await randomPort()
+  while (gatewayPort === httpPort) gatewayPort = await randomPort()
+  const url = `http://127.0.0.1:${httpPort}/hep/`
+  copyFileSync(join(program, 'platform/profile/package.json'), join(profile, 'package.json'))
+  writeFileSync(join(profile, 'cordis.yml'), '[]\n')
+  writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
+  writeFileSync(join(dataRoot, 'config/sites.json'), JSON.stringify({ platform: '/hep/', business: '/assistant/' }))
+  writeFileSync(join(dataRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
+    gateway: { host: '127.0.0.1', port: gatewayPort, managementUrl: url } }))
+  writeFileSync(join(dataRoot, '.local/credentials/admin.json'), JSON.stringify({ username: 'fixture', password: 'local-fixture-password' }), { mode: 0o600 })
+  unit = workspaceAutostartService(dataRoot)
+  unitFile = join(homedir(), '.config/systemd/user', unit)
+  assert.equal(existsSync(unitFile), false)
+  cli(['prepare', '--offline', '--use-prebuilt'], 30_000)
+  cli(['autostart', 'enable'])
+  const unitText = readFileSync(unitFile, 'utf8')
+  assert.ok(unitText.includes(dataRoot) && unitText.includes(`HARNESS_MANAGER_DSH_HOME=${home}`))
+
+  container = checked(docker('run', '--pull', 'never', '--detach', '--network', 'none', '--label', `io.hep.workspace=${id}`,
+    image, 'web', '--host', '127.0.0.1', '--port', String(instancePort), '--no-open'), '启动隔离 DSH 实例')
+  const instanceState = () => JSON.parse(checked(docker('container', 'inspect', '--format', '{{json .State}}', container!), '核对实例进程'))
+  const instanceReady = () => docker('exec', container!, 'node', '-e',
+    `fetch('http://127.0.0.1:${instancePort}/',{signal:AbortSignal.timeout(700)})
+      .then(response=>{if(response.status!==401)process.exitCode=1})
+      .catch(()=>{process.exitCode=1})`).status === 0
+  assert.ok(await observe(instanceReady, 15_000), '隔离 DSH 实例未就绪')
+  const before = instanceState()
+  assert.equal(before.Running, true)
+  cli(['start', '--host', '127.0.0.1', '--port', String(httpPort), '--public-url', url], 65_000)
+
+  const isOwned = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').some(line => line.endsWith('/' + unit))
+  const healthy = () => fetch(url + 'healthz', { signal: AbortSignal.timeout(300) }).then(response => response.ok, () => false)
+  assert.equal(await healthy(), true)
+  const previous = managedState(dataRoot)
+  assert.ok(previous && isOwned(previous.pid), '仅允许故障注入本次测试单元的子进程')
+  const usesPrivateHome = (pid: number) => readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`DSH_HOME=${home}`)
+  assert.ok(usesPrivateHome(previous.pid), '平台初次启动须使用私有 HOME')
+  const started = performance.now()
+  process.kill(previous.pid, 'SIGKILL')
+  const recovered = await observe(() => {
+    const candidate = managedState(dataRoot)
+    return candidate && candidate.pid !== previous.pid && isOwned(candidate.pid) ? candidate : undefined
+  }, 5_000)
+  const elapsedMs = Math.round(performance.now() - started)
+  assert.ok(recovered && elapsedMs <= 5_000, `systemd 未在五秒内拉起私有平台进程：${elapsedMs} ms`)
+  assert.ok(await observe(healthy, 40_000), '拉起后的平台未恢复 HTTP')
+  const healthMs = Math.round(performance.now() - started)
+  assert.equal(managedState(dataRoot)?.pid, recovered.pid, 'HTTP 服务属于已恢复的进程')
+  assert.ok(usesPrivateHome(recovered.pid), '恢复须复用私有 HOME')
+  const after = instanceState()
+  assert.equal(after.Running, true)
+  assert.equal(after.Pid, before.Pid)
+  assert.equal(after.StartedAt, before.StartedAt)
+  assert.equal(instanceReady(), true)
+  t.diagnostic(`平台进程恢复 ${elapsedMs} ms，HTTP 恢复 ${healthMs} ms，DSH 实例 PID 和启动时间保持一致`)
+})
