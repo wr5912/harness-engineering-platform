@@ -3,15 +3,15 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const programDirectory = resolve(fileURLToPath(new URL('../', import.meta.url)))
-
 function expand(value: string, home: string) {
   return value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value
 }
 
 export function defaultProgramRoot(environment = process.env): string {
-  return resolve(expand(environment.HEP_ROOT || environment.HARNESS_PROGRAM_ROOT || programDirectory,
-    environment.HOME || homedir()))
+  const selected = environment.HEP_ROOT || environment.HARNESS_PROGRAM_ROOT
+  if (selected) return resolve(expand(selected, environment.HOME || homedir()))
+  if (typeof import.meta.url === 'string') return resolve(fileURLToPath(new URL('../', import.meta.url)))
+  throw new Error('缺少程序根，请设置 HEP_ROOT')
 }
 
 export function workspaceLocator(environment = process.env): string {
@@ -58,7 +58,7 @@ export function paths(environment = process.env) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (typeof import.meta.url === 'string' && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     if (process.argv.slice(2).every(value => value === '--json')) console.log(JSON.stringify(paths(), null, 2))
     else throw new Error('使用 hep paths --json')
