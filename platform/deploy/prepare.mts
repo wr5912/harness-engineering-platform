@@ -282,10 +282,12 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
-/** 运行时刷新保留独立的知识原字节，交换失败时恢复整个旧资源目录。 */
+/** 运行时刷新保留单独准备的知识和 PostgreSQL 镜像，失败时恢复旧资源目录。 */
 export function replacePlatformResources(assetsDir: string, staging: string): void {
-  const knowledge = join(assetsDir, 'knowledge')
-  if (existsSync(knowledge)) copyTree(knowledge, join(staging, 'knowledge'))
+  for (const resource of ['knowledge', 'postgres-image.tar']) {
+    const source = join(assetsDir, resource)
+    if (existsSync(source)) copyTree(source, join(staging, resource))
+  }
   const previous = `${assetsDir}.previous-${randomUUID()}`
   if (existsSync(assetsDir)) renameSync(assetsDir, previous)
   try { renameSync(staging, assetsDir) } catch (error) { if (existsSync(previous)) renameSync(previous, assetsDir); throw error }
