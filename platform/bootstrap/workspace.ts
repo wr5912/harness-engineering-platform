@@ -1,11 +1,10 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { extensionEntry } from '../extensions/entries.mts'
-import { workspaceLocator } from '../paths.mts'
+import { defaultUserDataRoot, expandUserPath, workspaceLocalRelativePath, workspaceLocator } from '../paths.mts'
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
@@ -17,12 +16,12 @@ function configurations(root: string): Record<string, { label: string; value: ()
   'config/sites.json': { label: '站点配置', value: () => ({ assistant: '/assistant/', platform: '/hep/' }), valid: v => ['assistant', 'platform'].every(k => typeof v?.[k] === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(v[k])) },
   [existsSync(join(root, 'config/mcp-compositions.json')) && !existsSync(join(root, 'mcp/compositions.json')) ? 'config/mcp-compositions.json' : 'mcp/compositions.json']: { label: '组合目录', value: () => ({ schema_version: '2.0', compositions: [] }), valid: v => ['1.0', '2.0'].includes(v?.schema_version) && Array.isArray(v.compositions) },
 } }
-const accountFile = '.local/credentials/admin.json'
+const accountFile = workspaceLocalRelativePath('credentials', 'admin.json')
 const mcpManagerFile = 'mcp/manager.json'
 const accountValid = (v: any) => typeof v?.username === 'string' && Boolean(v.username.trim()) && v.username.length <= 256 && typeof v.password === 'string' && Boolean(v.password) && v.password.length <= 1024
 export function selectedRoot(value: string) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('请填写数据工作区目录')
-  const path = value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value
+  const path = expandUserPath(value)
   if (!isAbsolute(path)) throw new Error('数据工作区必须是绝对路径或 ~/ 路径')
   return resolve(path)
 }
@@ -201,7 +200,7 @@ export async function initializeWorkspace(input: SetupRequest) {
 
 export function rememberWorkspace(root: string) {
   const file = workspaceLocator()
-  if (!existsSync(file) && root === join(homedir(), 'harness-engineering-platform-data')) return
+  if (!existsSync(file) && root === defaultUserDataRoot()) return
   mkdirSync(dirname(file), { recursive: true })
   const temporary = `${file}.${randomUUID()}.tmp`
   writeFileSync(temporary, JSON.stringify({ assetRoot: root }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -14,6 +15,9 @@ OFFICIAL = "http://deb.debian.org/debian"
 
 
 def clean_environment(tmp_path):
+    (tmp_path / "platform").mkdir()
+    for name in ("paths.mts", "paths-cli.mts"):
+        shutil.copyfile(ENVIRONMENT.with_name(name), tmp_path / "platform" / name)
     env = {key: value for key, value in os.environ.items() if not key.startswith(("HEP_", "HARNESS_", "PIP_", "npm_", "NPM_", "pnpm_", "PNPM_", "COREPACK_"))}
     env.update(PATH="/usr/bin:/bin", HARNESS_PROGRAM_ROOT=str(tmp_path), HEP_NODE=os.environ["HEP_NODE"])
     return env

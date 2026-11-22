@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -10,7 +11,7 @@ const root = resolve(process.argv[2] ?? ''), sample = resolve(process.argv[3] ??
 if (!process.argv[2] || !process.argv[3] || !root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('请显式指定隔离平台数据根和 AgentScope 样本目录')
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
-const credentials = JSON.parse(readFileSync(join(root, '.local/credentials/fixture.json'), 'utf8'))
+const credentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const instanceId = 'remote-agentscope-sample', service = new AgentAccessService(root)
 const original = service.status(instanceId).grants.find(row => row.resourceId === 'sample-assets')
 if (!original) throw new Error('缺少 AgentScope 的模拟资产授予')

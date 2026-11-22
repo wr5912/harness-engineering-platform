@@ -1,8 +1,10 @@
-import { paths } from './paths.mts'
+import { defaultProgramRoot, paths, workspaceLocalPath } from './paths.mts'
 
 try {
-  if (process.argv.slice(2).every(value => value === '--json')) console.log(JSON.stringify(paths(), null, 2))
-  else throw new Error('使用 hep paths --json')
+  const flags = process.argv.slice(2)
+  if (flags.some(flag => !['--json', '--program-only'].includes(flag))) throw new Error('使用 hep paths --json')
+  const result = flags.includes('--program-only') ? { programLocal: workspaceLocalPath(defaultProgramRoot()) } : paths()
+  console.log(JSON.stringify(result, null, 2))
 } catch (error) {
   console.error(`hep paths: ${(error as Error).message}`)
   process.exitCode = 2

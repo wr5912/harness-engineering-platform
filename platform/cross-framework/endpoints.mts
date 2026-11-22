@@ -1,9 +1,9 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 
 /** 复用隔离验收服务写出的地址，避免假定宿主机 Docker 网桥。 */
 export function readSampleEndpoints(root: string) {
-  const file = join(root, '.local/endpoints.json')
+  const file = workspaceLocalPath(root, 'endpoints.json')
   let input: Record<string, unknown>
   try { input = JSON.parse(readFileSync(file, 'utf8')) } catch { throw new Error('请先启动隔离验收服务，确认 .local/endpoints.json 有效') }
   const endpoints = {} as Record<'origin' | 'fixture' | 'model', string>

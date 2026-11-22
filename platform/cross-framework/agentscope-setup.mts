@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -69,7 +70,7 @@ if (!running) {
   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '-v', `${connectorDirectory}:/run/connector:ro`,
   '-v', `${resolve('.local/cross-framework/plugin-lib/agent-access-connector.js')}:/opt/connector.mjs:ro`, 'node:24-bookworm-slim', 'node', '/opt/connector.mjs', '/run/connector/config.json'], { stdio: ['ignore', 'pipe', 'pipe'] })
 }
-const sampleCredentials = JSON.parse(readFileSync(join(root, '.local/credentials/fixture.json'), 'utf8'))
+const sampleCredentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const create = await fetch(`${endpoints.origin}/api/external-instances/v1/${id}/invoke`, { method: 'POST', headers: { authorization: `Bearer ${sampleCredentials.userA}`, 'content-type': 'application/json' },
   body: JSON.stringify({ operation: 'session:create', requestId: randomUUID() }) })
 const created: any = await create.json()

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, networkInterfaces } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
@@ -15,7 +15,7 @@ import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
 import { nativeModelEnvironment } from './env/model-credential.mts'
-import { defaultProgramRoot } from './paths.mts'
+import { defaultProgramRoot, userHome, workspaceLocalPath } from './paths.mts'
 
 const programRoot = defaultProgramRoot()
 const legacyAutostartService = 'harness-engineering-platform.service'
@@ -65,7 +65,7 @@ export function processHeapMb(pid: number): number | undefined {
 }
 function previousState(dataRoot: string): State | undefined {
   try {
-    const stored = json(join(dataRoot, '.local/platform-service/state.json')) as State
+    const stored = json(workspaceLocalPath(dataRoot, 'platform-service', 'state.json')) as State
     if (stored.programRoot === programRoot && stored.dataRoot === resolve(dataRoot)) return stored
   } catch { /* 首次启动没有历史记录。 */ }
 }
@@ -79,7 +79,7 @@ function atomic(path: string, value: unknown, business = false) {
 export { processBirth } from './plugin/src/business-control/runtime-address.ts'
 
 export function managedState(dataRoot: string, expectedProgram = programRoot): State | undefined {
-  const path = join(dataRoot, '.local/platform-service/state.json')
+  const path = workspaceLocalPath(dataRoot, 'platform-service', 'state.json')
   if (!existsSync(path)) return undefined
   const state = json(path) as State
   if (state.pid === 0 && state.phase === 'stopped') return undefined
@@ -246,7 +246,7 @@ function probe(command: string, args: string[]) {
 export function workspaceAutostartService(dataRoot: string) {
   return `hep-platform-${workspaceIdentity(dataRoot).id}.service`
 }
-function autostartUnitPath(service: string) { return join(homedir(), '.config/systemd/user', service) }
+function autostartUnitPath(service: string) { return join(userHome(), '.config/systemd/user', service) }
 function ownsAutostartUnit(service: string, dataRoot: string) {
   const path = autostartUnitPath(service)
   if (!existsSync(path)) return false
@@ -369,11 +369,11 @@ export async function restoreManagedProcess(original: State, command: string[], 
     || environment.DSH_HOME !== managerHome(original.dataRoot, environment) || !isAbsolute(environment.HOME ?? '')) throw new Error('原平台启动身份不完整，未执行恢复')
   const autostartService = selectedAutostartService(original.dataRoot)
   if (serviceOwner(original.dataRoot) && !insideService(autostartService)) {
-    atomic(join(original.dataRoot, '.local/platform-service/state.json'), original)
+    atomic(workspaceLocalPath(original.dataRoot, 'platform-service', 'state.json'), original)
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
     return waitForService(original.dataRoot)
   }
-  const service = join(original.dataRoot, '.local/platform-service'), unlock = await lock(join(service, 'operation.lock'))
+  const service = workspaceLocalPath(original.dataRoot, 'platform-service'), unlock = await lock(join(service, 'operation.lock'))
   try {
     if (managedState(original.dataRoot, original.programRoot)) throw new Error('平台已有受管进程，未覆盖恢复')
     const fd = openSync(original.log, 'a', 0o600)
@@ -459,7 +459,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   process.env.HARNESS_ASSET_ROOT = dataRoot
   process.env.HEP_DATA_ROOT = dataRoot
   const autostartService = selectedAutostartService(dataRoot)
-  const service = join(dataRoot, '.local/platform-service')
+  const service = workspaceLocalPath(dataRoot, 'platform-service')
   const requestPath = join(service, 'next-start-env.json')
   if (flags.has('--recover')) {
     if (!insideService(autostartService) || !flags.has('--foreground')) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')

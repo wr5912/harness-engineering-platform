@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 /** 锁定 DSH 样本的登记与资源配置；不接管产品中的接入实例生命周期。 */
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -14,7 +15,7 @@ if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error(
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
 if (target.commit !== 'ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c' || target.version !== '0.2.2-rc.2') throw new Error('DSH 样本版本与锁定来源不一致')
-const credentials = join(root, '.local/credentials/external'); mkdirSync(credentials, { recursive: true, mode: 0o700 })
+const credentials = workspaceLocalPath(root, 'credentials/external'); mkdirSync(credentials, { recursive: true, mode: 0o700 })
 copyFileSync(credentialFile, join(credentials, 'cross-framework-dsh.json'))
 if (!getExternalInstance(root, id)) mutateExternal(root, 'save', { revision: externalInstances(root).revision, requestId: randomUUID(),
   agent: { id: 'remote-dsh-agent', name: 'DSH 原框架接入样本', system: '本机模拟远程部署', owner: '本项目接入验收' },
@@ -28,7 +29,7 @@ detail = mutateExternal(root, 'verify', { id, revision: detail.revision, request
 detail = mutateExternal(root, 'enable', { id, revision: detail.revision, requestId: randomUUID() })
 const service = new AgentAccessService(root)
 // 此目录不在 DSH 样本挂载范围内，模型文件工具与 shell 不能读取实例机器秘密。
-const connectorDirectory = join(root, '.local/connectors', id); mkdirSync(connectorDirectory, { recursive: true, mode: 0o700 })
+const connectorDirectory = workspaceLocalPath(root, 'connectors', id); mkdirSync(connectorDirectory, { recursive: true, mode: 0o700 })
 const connectorFile = join(connectorDirectory, 'config.json')
 if (!existsSync(connectorFile)) {
   const identity = service.createCredential(id)
@@ -51,7 +52,7 @@ if (!current?.State.Running) {
     '--network', 'hep-cross-framework-dsh', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
     '-v', `${connectorDirectory}:/run/instance:ro`, 'node:24-bookworm-slim', 'node', '/run/instance/connector.mjs', '/run/instance/config.json'])
 }
-const native = JSON.parse(readFileSync(join(root, '.local/credentials/fixture.json'), 'utf8'))
+const native = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const patchFile = join(sample, 'home/cordis.patch.yml'), patch = JSON.parse(readFileSync(patchFile, 'utf8'))
 const additions = patch.find((row: any) => Array.isArray(row.insert))?.insert ?? []
 const signed = additions.find((row: any) => row.id === 'cross-framework-signed-mcp'), ordinary = additions.find((row: any) => row.id === 'cross-framework-ordinary-mcp')

@@ -131,7 +131,9 @@ task_source_repository="$("$task_python" "$task_adapter_dir/source_contract.py" 
 if [[ -z "$task_evidence_file" ]]; then
   if [[ "$task_source_id" == business:* ]]; then
     task_asset_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field asset_root)"
-    task_evidence_file="$task_asset_root/.local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
+    task_data_local="$(HEP_DATA_ROOT="$task_asset_root" "$task_node" "$task_repo_dir/platform/paths-cli.mts" --json |
+      "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local')"
+    task_evidence_file="$task_data_local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
   else
     task_experiment_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field experiment_root)"
     task_evidence_file="$task_experiment_root/evaluation/evidence/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
@@ -161,6 +163,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 const [root, directory, repository, commit] = process.argv.slice(2)
 const { agentCommand } = await import(pathToFileURL(join(root, 'platform/deploy/agent/process.mts')).href)
+const { workspaceLocalPath } = await import(pathToFileURL(join(root, 'platform/paths.mts')).href)
 const candidates = [repository]
 // 同一 GitHub 来源优先 SSH；无凭据的原 HTTPS 地址仍作网络或权限失败时的后备。
 try {
@@ -172,7 +175,7 @@ const environment = { ...process.env, GIT_TERMINAL_PROMPT: '0',
   GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -o StrictHostKeyChecking=accept-new' }
 const proxy = process.env.HEP_DOWNLOAD_PROXY
 const transient = /GnuTLS recv error|TLS connection was non-properly terminated|SSL_ERROR_SYSCALL|curl (?:18|28|35|52|55|56|92)\b|Connection (?:timed out|reset|closed)|Failed to connect|Could not resolve (?:host|proxy)|remote end hung up unexpectedly|early EOF|Operation too slow|requested URL returned error: (?:408|429|5\d\d)|HTTP\/[12](?:\.\d)? (?:408|429|5\d\d)/i
-const cacheRoot = join(root, '.local/upstream-sources')
+const cacheRoot = workspaceLocalPath(root, 'upstream-sources')
 const cache = join(cacheRoot, createHash('sha256').update(repository).digest('hex') + '.git')
 mkdirSync(cacheRoot, { recursive: true })
 if (!existsSync(join(cache, 'HEAD'))) await agentCommand('git', ['init', '--bare', cache], { env: environment })

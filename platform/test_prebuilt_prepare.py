@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -136,7 +137,7 @@ def declared_extension(prepared_platform):
 def test_prebuilt_extension_uses_manifest_then_active_sources_without_compiler(prepared_platform, monkeypatch):
     platform, repo, _data, home, events, _artifacts = prepared_platform
     extension, output, record, installation = declared_extension(prepared_platform)
-    monkeypatch.setattr(platform.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("预编译安装及路径读取不得运行编译器"))
+    monkeypatch.setattr(platform, "subprocess", SimpleNamespace(run=lambda *_args, **_kwargs: pytest.fail("预编译安装及路径读取不得运行编译器")))
     platform.prepare(home, offline=True, use_prebuilt=True)
     sources = json.loads((home / "profiles" / platform.PROFILE_NAME / "harness-platform.sources.json").read_text())
     assert sources["extensions"] == [record]
@@ -152,7 +153,7 @@ def test_prebuilt_missing_extension_never_implicitly_rebuilds(prepared_platform,
     platform, _repo, _data, home, events, _artifacts = prepared_platform
     _extension, output, _record, _installation = declared_extension(prepared_platform)
     (output / "plugin.js").unlink()
-    monkeypatch.setattr(platform.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("缺少制品应报告重打包，不在安装机编译"))
+    monkeypatch.setattr(platform, "subprocess", SimpleNamespace(run=lambda *_args, **_kwargs: pytest.fail("缺少制品应报告重打包，不在安装机编译")))
     with pytest.raises(platform.PlatformError, match="编译制品不可用"):
         platform.prepare(home, offline=True, use_prebuilt=True)
     assert not (home / "profiles").exists()
@@ -160,8 +161,6 @@ def test_prebuilt_missing_extension_never_implicitly_rebuilds(prepared_platform,
 
 
 def test_normal_prepare_builds_extension_once_and_records_actual_output(prepared_platform, monkeypatch):
-    from types import SimpleNamespace
-
     platform, _repo, _data, home, _events, _artifacts = prepared_platform
     extension, output, record, installation = declared_extension(prepared_platform)
     installation.unlink()
@@ -171,7 +170,7 @@ def test_normal_prepare_builds_extension_once_and_records_actual_output(prepared
         commands.append(argv)
         return SimpleNamespace(stdout=str(output) + "\n")
 
-    monkeypatch.setattr(platform.subprocess, "run", build)
+    monkeypatch.setattr(platform, "subprocess", SimpleNamespace(run=build))
     platform.prepare(home, offline=True)
     assert len(commands) == 1
     assert "--path" not in commands[0]

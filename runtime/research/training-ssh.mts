@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../../platform/paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { chmodSync, closeSync, createReadStream, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -55,7 +56,7 @@ function server(assetRoot: string, id: string) {
   return { server: found, revision: directory.revision }
 }
 function transport(assetRoot: string, selected: TrainingServer): Transport {
-  const root = realpathSync(assetRoot), state = join(root, '.local/training-ssh')
+  const root = realpathSync(assetRoot), state = workspaceLocalPath(root, 'training-ssh')
   mkdirSync(state, { recursive: true, mode: 0o700 })
   const options = ['-o', 'StrictHostKeyChecking=accept-new', '-o', `UserKnownHostsFile=${join(state, 'known_hosts')}`, '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR']
   const env = { ...process.env, LC_ALL: 'C' }, cleanup: string[] = []
@@ -278,7 +279,7 @@ function loadForwardReceipt(root: string, file: string): Receipt {
     && (receipt.control_socket === undefined || receipt.control_socket === forwardSocket(root, receipt.id)), 'FORWARD_RECEIPT_BINDING_INVALID')
   return receipt
 }
-function forwardSocket(root: string, id: string) { return join(realpathSync(root), '.local/training-ssh', `forward-${id}.sock`) }
+function forwardSocket(root: string, id: string) { return workspaceLocalPath(realpathSync(root), 'training-ssh', `forward-${id}.sock`) }
 // Linux AF_UNIX限制地址长度；目录FD别名保留同一共享文件身份，也支持较长的工作区路径。
 function socketAddress(file: string) {
   const fd = openSync(dirname(file), 'r')

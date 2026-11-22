@@ -24,6 +24,9 @@ PROFILE_FILES = ("package.json", "cordis.patch.yml", "pnpm-workspace.yaml")
 PLATFORM_PATCH = "harness-platform.patch.yml"
 WEB = REPO / "runtime" / "adapters" / "dsh-web"
 
+sys.path.insert(0, str(REPO / "runtime/adapters/dsh-container"))
+from workspace_paths import asset_root as selected_asset_root, workspace_local_path, workspace_locator
+
 
 def node_executable():
     value = os.environ.get("HEP_NODE") or os.environ.get("HARNESS_NODE")
@@ -50,8 +53,6 @@ class PlatformError(Exception):
 
 
 def asset_root():
-    sys.path.insert(0, str(REPO / "runtime/adapters/dsh-container"))
-    from workspace_paths import asset_root as selected_asset_root
     try:
         return selected_asset_root()
     except (OSError, ValueError):
@@ -93,14 +94,14 @@ def manager_workspace_root():
 def platform_home():
     selected = os.environ.get("HARNESS_MANAGER_DSH_HOME")
     if not selected:
-        locator = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "harness-engineering-platform/workspace.json"
-        if locator.is_file():
-            try:
+        try:
+            locator = workspace_locator()
+            if locator.is_file():
                 workspace = json.loads(locator.read_text())
                 if workspace.get("assetRoot") and Path(workspace["assetRoot"]).resolve() == asset_root().resolve():
                     selected = workspace.get("managerDshHome")
-            except (OSError, ValueError):
-                raise PlatformError("无法读取平台管理助手 HOME 定位。") from None
+        except (OSError, ValueError):
+            raise PlatformError("无法读取平台管理助手 HOME 定位。") from None
     if not selected:
         parent = asset_root().parent
         candidates = [parent / "platform-manager-dsh-home"]
@@ -112,7 +113,7 @@ def platform_home():
         if not path.is_absolute() or not path.is_dir():
             raise PlatformError("平台管理助手 HOME 必须是已存在的绝对目录。")
         return path.resolve()
-    return (asset_root() / ".local" / "platform-home").resolve()
+    return workspace_local_path(asset_root(), "platform-home").resolve()
 
 
 def repository_home(home):
@@ -135,7 +136,7 @@ def check_workspace():
 
 def runtime_environment(home):
     environment = dict(os.environ)
-    credentials = asset_root() / ".local" / "credentials" / "models.llm-api-key"
+    credentials = workspace_local_path(asset_root(), "credentials", "models.llm-api-key")
     if credentials.exists():
         try:
             values = json.loads(credentials.read_text(encoding="utf-8"))
@@ -280,7 +281,8 @@ def extension_output(extension, path_only=False, outputs=None):
         if len(records) != 1 or not isinstance(records[0].get("output"), str):
             raise PlatformError(f"扩展 {extension['id']} 缺少已构建制品记录；请运行 prepare 或重新生成完整安装包。")
         output = (asset_root() / records[0]["output"]).resolve()
-        if (not any(output.is_relative_to(asset_root() / path) for path in (".local/build-cache", "mcp/.local/build-cache"))
+        root = asset_root()
+        if (not any(output.is_relative_to(path) for path in (workspace_local_path(root, "build-cache"), root / "mcp/.local/build-cache"))
                 or not (output / "plugin.js").is_file()):
             raise PlatformError(f"扩展 {extension['id']} 的编译制品不可用：{output}；请运行 prepare 或重新生成完整安装包。")
         return output
@@ -289,7 +291,8 @@ def extension_output(extension, path_only=False, outputs=None):
         result = subprocess.run(command, env=runtime_environment(platform_home()),
                                 capture_output=True, text=True, check=True, timeout=120)
         output = Path(result.stdout.strip()).resolve()
-        if not (output.is_relative_to(asset_root() / ".local/build-cache") or output.is_relative_to(asset_root() / "mcp/.local/build-cache")):
+        root = asset_root()
+        if not (output.is_relative_to(workspace_local_path(root, "build-cache")) or output.is_relative_to(root / "mcp/.local/build-cache")):
             raise ValueError()
         return output
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -500,7 +503,7 @@ def mcp_legacy_alias(path, target):
 
 
 def migrate_mcp_credentials_locked(paths):
-    for directory in (asset_root() / ".local", paths["directory"].parent, paths["directory"]):
+    for directory in (workspace_local_path(asset_root()), paths["directory"].parent, paths["directory"]):
         if directory.is_symlink() or directory.exists() and not directory.is_dir():
             raise PlatformError("MCP 凭据目录必须是实体目录；保留现有文件。")
     for key, target in (("legacyFile", paths["file"]), ("legacyLock", paths["lock"])):
@@ -798,7 +801,7 @@ def prepare_mcp_configuration(profile):
 
 def migrate_mcp_patch(profile):
     paths = mcp_credential_paths()
-    for directory in (asset_root() / ".local", paths["directory"].parent, paths["directory"]):
+    for directory in (workspace_local_path(asset_root()), paths["directory"].parent, paths["directory"]):
         if directory.is_symlink() or directory.exists() and not directory.is_dir():
             raise PlatformError("MCP 凭据目录必须是实体目录；保留现有文件。")
     legacy_lock = paths["legacyLock"]
@@ -816,7 +819,7 @@ def migrate_mcp_patch(profile):
         migrate_mcp_patch_locked(profile)
         private = paths["file"]
         if os.geteuid() == 0:
-            for directory in (asset_root() / ".local", private.parent.parent, private.parent):
+            for directory in (workspace_local_path(asset_root()), private.parent.parent, private.parent):
                 os.chmod(directory, stat.S_IMODE(directory.stat().st_mode) | 0o111)
             os.chown(private, 1000, 1000)
         os.chmod(private, 0o600)
@@ -859,7 +862,7 @@ def migrate_mcp_patch_locked(profile):
             raise PlatformError("旧 Patch 与本地 MCP 凭据冲突；保留两份配置并人工核对。")
     # 本地凭据由 MCP 管理页维护：缺失时初始化为空并允许先进入平台，不阻断初始化。
     if split:
-        backups = asset_root() / ".local/credentials/mcp-manager-patch-backups"
+        backups = workspace_local_path(asset_root(), "credentials", "mcp-manager-patch-backups")
         if backups.is_symlink():
             raise PlatformError("旧 MCP Patch 备份目录不能是符号链接；保留原配置。")
         backups.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1063,7 +1066,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
             build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--no-frozen-lockfile"],
                           cwd=profile, env=runtime_environment(home))
     if use_prebuilt:
-        installation = REPO / ".local/installation.json"
+        installation = workspace_local_path(REPO, "installation.json")
         try:
             extension_outputs = json.loads(installation.read_text(encoding="utf-8")).get("extensions", [])
         except (OSError, ValueError):

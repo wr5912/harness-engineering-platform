@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { createServer } from 'node:http'
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -9,12 +10,12 @@ const root = resolve(process.argv[2] ?? '')
 if (!process.argv[2] || !root.includes('/.local/')) throw new Error('请显式提供 .local 下的隔离数据根')
 const host = process.argv[3] ?? '127.0.0.1'
 mkdirSync(join(root, 'config'), { recursive: true, mode: 0o700 })
-mkdirSync(join(root, '.local', 'credentials'), { recursive: true, mode: 0o700 })
-const fixtureCredentials = join(root, '.local', 'credentials', 'fixture.json')
-const fixture = await startFixture(join(root, '.local', 'fixture'), 18650, host, existsSync(fixtureCredentials) ? JSON.parse(readFileSync(fixtureCredentials, 'utf8')) : undefined)
+mkdirSync(workspaceLocalPath(root, 'credentials'), { recursive: true, mode: 0o700 })
+const fixtureCredentials = workspaceLocalPath(root, 'credentials', 'fixture.json')
+const fixture = await startFixture(workspaceLocalPath(root, 'fixture'), 18650, host, existsSync(fixtureCredentials) ? JSON.parse(readFileSync(fixtureCredentials, 'utf8')) : undefined)
 const origin = `http://${host}:18656`
-writeFileSync(join(root, '.local', 'credentials', 'fixture.json'), JSON.stringify(fixture.credentials), { mode: 0o600 })
-writeFileSync(join(root, '.local', 'credentials', 'resource.key'), fixture.credentials.resource, { mode: 0o600 })
+writeFileSync(workspaceLocalPath(root, 'credentials', 'fixture.json'), JSON.stringify(fixture.credentials), { mode: 0o600 })
+writeFileSync(workspaceLocalPath(root, 'credentials', 'resource.key'), fixture.credentials.resource, { mode: 0o600 })
 const schema = { type: 'object', properties: { id: { type: 'string', pattern: '^[AB]-[0-9]+$' } }, required: ['id'], additionalProperties: false }
 const config = { schemaVersion: 1, enabled: true, agents: [], externalInstances: [],
   authentication: { endpoint: fixture.origin + '/auth' }, identityTrust: { endpoint: fixture.origin + '/trust' },
@@ -31,6 +32,6 @@ const server = createServer((req, res) => { void (async () => {
   res.writeHead(404); res.end()
 })().catch(() => { if (!res.headersSent) res.writeHead(500); res.end() }) })
 await new Promise<void>(resolve => server.listen(18656, host, resolve))
-writeFileSync(join(root, '.local', 'endpoints.json'), JSON.stringify({ origin, fixture: fixture.origin, model: fixture.origin + '/v1', pid: process.pid }), { mode: 0o600 })
+writeFileSync(workspaceLocalPath(root, 'endpoints.json'), JSON.stringify({ origin, fixture: fixture.origin, model: fixture.origin + '/v1', pid: process.pid }), { mode: 0o600 })
 process.stdout.write(JSON.stringify({ event: 'samples-ready', port: 18656 }) + '\n')
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { external.close(); server.close(); void fixture.close().finally(() => process.exit(0)) })

@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 /** 真实 DSH 循环与模拟模型、业务资源的入口/撤权/并存验收。 */
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -9,7 +10,7 @@ import { readSampleEndpoints } from './endpoints.mts'
 if (!process.argv[2] || !process.argv[3]) throw new Error('用法：dsh-verify <隔离数据根> <DSH样本目录>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), instanceId = 'remote-dsh-sample'
 if (!root.includes('/.local/') || !sample.includes('/.local/')) throw new Error('只允许隔离样本目录')
-const credentials = JSON.parse(readFileSync(join(root, '.local/credentials/fixture.json'), 'utf8'))
+const credentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const base = `${readSampleEndpoints(root).origin}/api/external-instances/v1/${instanceId}/invoke`
 async function call(operation: string, input: Record<string, unknown> = {}) {
   const response = await fetch(base, { method: 'POST', headers: { authorization: `Bearer ${credentials.userA}`, 'content-type': 'application/json' },

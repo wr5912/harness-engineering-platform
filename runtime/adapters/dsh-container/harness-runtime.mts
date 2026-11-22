@@ -1,5 +1,6 @@
+import { workspaceLocalPath } from '../../../platform/paths.mts'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { projectHarnessPresets } from '../../../platform/plugin/src/models/harness-runtime.ts'
 import { VERSION_ID } from '../../../platform/plugin/src/version-id.ts'
 
@@ -7,7 +8,7 @@ try {
   const [candidate, destination, runtimeFile] = process.argv.slice(2)
   if (candidate === '--private-files') {
     if (!destination || !runtimeFile || !(VERSION_ID.test(runtimeFile) || /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(runtimeFile))) throw new Error('私有运行文件缺少有效的来源版本')
-    const parent = resolve(destination, '.local/verification-private-files'), folder = join(parent, runtimeFile)
+    const parent = workspaceLocalPath(destination, 'verification-private-files'), folder = join(parent, runtimeFile)
     const privateDirectory = (path: string) => {
       const stat = lstatSync(path)
       if (!stat.isDirectory() || stat.isSymbolicLink() || stat.mode & 0o077 || stat.uid !== process.getuid?.()) throw new Error('私有运行文件目录必须由当前用户持有且仅本人可访问')

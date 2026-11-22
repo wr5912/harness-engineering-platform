@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from functools import lru_cache
 
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
@@ -30,6 +31,19 @@ def _paths(*, data_root: Path | None = None) -> dict:
 
 def asset_root() -> Path:
     return Path(_paths()["dataRoot"])
+
+
+@lru_cache(maxsize=16)
+def _local_root(root: Path) -> Path:
+    return Path(_paths(data_root=root)["local"])
+
+
+def workspace_local_path(root: Path, *parts: str) -> Path:
+    return _local_root(root.resolve()).joinpath(*parts)
+
+
+def workspace_locator() -> Path:
+    return Path(_paths()["locator"])
 
 
 def source_catalog(root: Path) -> Path:

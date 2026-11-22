@@ -11,6 +11,14 @@ export function userHome(environment = process.env): string {
   return environment.HOME || homedir()
 }
 
+export function expandUserPath(value: string, environment = process.env): string {
+  return expand(value, userHome(environment))
+}
+
+export function defaultUserDataRoot(environment = process.env): string {
+  return join(userHome(environment), 'harness-engineering-platform-data')
+}
+
 export function defaultProgramRoot(environment = process.env): string {
   const selected = environment.HEP_ROOT || environment.HARNESS_PROGRAM_ROOT
   if (selected) return resolve(expand(selected, userHome(environment)))
@@ -28,7 +36,7 @@ export function defaultAssetRoot(environment = process.env): string {
   const selected = environment.HEP_DATA_ROOT || environment.HARNESS_ASSET_ROOT
   if (selected) return resolve(expand(selected, home))
   const locator = workspaceLocator(environment)
-  if (!existsSync(locator)) return join(home, 'harness-engineering-platform-data')
+  if (!existsSync(locator)) return defaultUserDataRoot(environment)
   let value
   try { value = JSON.parse(readFileSync(locator, 'utf8')) }
   catch { throw new Error(`无法读取部署定位文件：${locator}`) }

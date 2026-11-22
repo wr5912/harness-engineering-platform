@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from './paths.mts'
 import { readDshSourceLock } from '../runtime/adapters/dsh-container/source-lock.mts'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
@@ -30,7 +31,7 @@ export function preparedPnpm(programRoot: string, environment: NodeJS.ProcessEnv
     const lock = readDshSourceLock(root)
     const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
     if (!match) return undefined
-    const cached = join(root, '.local/toolchain/pnpm', match[1], 'node_modules/pnpm/bin/pnpm.cjs')
+    const cached = workspaceLocalPath(root, 'toolchain/pnpm', match[1], 'node_modules/pnpm/bin/pnpm.cjs')
     const probeEnvironment = { ...environment, PATH: `${dirname(process.execPath)}${delimiter}${environment.PATH ?? ''}` }
     return compatiblePnpm(cached, root, probeEnvironment) ? cached : undefined
   } catch { return undefined }
@@ -55,7 +56,7 @@ export async function prepareBuildEnvironment(command: string, programRoot: stri
   const root = resolve(programRoot), lock = readDshSourceLock(root)
   const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
   if (!match) throw new Error('Runtime 来源锁必须声明固定 pnpm 版本')
-  const cache = join(root, '.local/toolchain/pnpm', match[1]), cached = join(cache, 'node_modules/pnpm/bin/pnpm.cjs')
+  const cache = workspaceLocalPath(root, 'toolchain/pnpm', match[1]), cached = join(cache, 'node_modules/pnpm/bin/pnpm.cjs')
   let selected = environment.HEP_PNPM
   if (!compatiblePnpm(selected, root, environment)) selected = compatiblePnpm(cached, root, environment) ? cached : undefined
   if (!selected) {

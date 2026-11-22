@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -12,7 +13,7 @@ import { readSampleEndpoints } from './endpoints.mts'
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), id = 'remote-opencode-sample'
 const endpoints = readSampleEndpoints(root)
 const credential = JSON.parse(readFileSync(join(sample, 'server-credential.json'), 'utf8'))
-const authDir = join(root, '.local/credentials/external'); mkdirSync(authDir, { recursive: true, mode: 0o700 })
+const authDir = workspaceLocalPath(root, 'credentials/external'); mkdirSync(authDir, { recursive: true, mode: 0o700 })
 writeFileSync(join(authDir, 'sample-opencode.json'), JSON.stringify({ headers: { authorization: `Basic ${Buffer.from(`opencode:${credential.password}`).toString('base64')}` } }), { mode: 0o600 })
 if (!getExternalInstance(root, id)) mutateExternal(root, 'save', { revision: externalInstances(root).revision, requestId: randomUUID(),
   agent: { id: 'remote-opencode-agent', name: 'OpenCode 原框架接入样本', system: '本机模拟远程部署', owner: '本项目接入验收' },
@@ -43,6 +44,6 @@ run(['run', '-d', '--name', container, '--label', 'hep.sample=cross-framework-op
   '--network', 'hep-cross-framework-opencode', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
   '-v', `${connectorDirectory}:/run/instance:ro`, 'node:24-bookworm-slim', 'node', '/run/instance/connector.mjs', '/run/instance/config.json'])
 configureOpenCodeSample(sample, { modelEndpoint: endpoints.model, connectorUrl: `http://${container}:18700/mcp`, model: 'cross-framework-fixture',
-  nativeCatalog: { url: endpoints.fixture + '/catalog/mcp', credentialFile: join(root, '.local/credentials/fixture.json') } })
+  nativeCatalog: { url: endpoints.fixture + '/catalog/mcp', credentialFile: workspaceLocalPath(root, 'credentials/fixture.json') } })
 process.stdout.write(JSON.stringify({ instanceId: id, entryState: detail.instance.entryState, observedVersion: verification.observedVersion,
   connector: container, resource: 'sample-assets', credentialId: identity.credential.id, secretVisibleToModel: false }) + '\n')

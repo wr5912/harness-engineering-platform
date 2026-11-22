@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../paths.mts'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,12 +18,12 @@ export function handoffService(from: string, to: string, programRoot: string) {
   const state = managedState(from, programRoot)
   if (!state || state.pid !== process.ppid) return
   if (managedState(to, programRoot)) throw new Error('选定数据工作区已有运行中的平台，请先停止后重试')
-  const directory = join(to, '.local/platform-service')
+  const directory = workspaceLocalPath(to, 'platform-service')
   mkdirSync(directory, { recursive: true })
   const destination = join(directory, 'state.json')
   writeFileSync(destination + '.tmp', JSON.stringify({ ...state, dataRoot: resolve(to) }) + '\n', { mode: 0o600 })
   renameSync(destination + '.tmp', destination)
-  rmSync(join(from, '.local/platform-service/state.json'))
+  rmSync(workspaceLocalPath(from, 'platform-service/state.json'))
   const env = join(programRoot, 'bin/hep-env.sh')
   if (existsSync(env)) {
     const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"

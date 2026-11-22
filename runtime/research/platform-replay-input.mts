@@ -1,3 +1,4 @@
+import { workspaceLocalPath } from '../../platform/paths.mts'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -38,7 +39,7 @@ function platformReadBinding(assetRoot: string, value: string) {
   const root = realpathSync(assetRoot), url = baseUrl(value), identity = workspaceIdentity(root)
   const registered = json(join(root, 'config/business-access.json'))?.gateway?.managementUrl
   requireValue(typeof registered === 'string' && baseUrl(registered).href === url.href, 'PLATFORM_MANAGEMENT_URL_MISMATCH')
-  const stateFile = join(root, '.local/platform-service/state.json')
+  const stateFile = workspaceLocalPath(root, 'platform-service/state.json')
   if (existsSync(stateFile)) {
     const state = json(stateFile)
     const entry = state.publicUrl ?? state.url
@@ -60,7 +61,7 @@ export function createPlatformReadClient(options: PlatformClientOptions) { retur
 /** 正式CLI共同通信载体；调用模块在源码中固定本任务所用端点，不接受命令行端点。 */
 export async function createPlatformRpcClient(options: PlatformClientOptions, endpoints: readonly string[]) {
   const { root, url, identity } = platformReadBinding(options.assetRoot, options.url)
-  const file = join(root, '.local/credentials/admin.json')
+  const file = workspaceLocalPath(root, 'credentials/admin.json')
   requireValue(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink() && realpathSync(file) === file, 'PLATFORM_ACCOUNT_NOT_DEDICATED')
   const account = json(file)
   requireValue(typeof account.username === 'string' && account.username && typeof account.password === 'string' && account.password, 'PLATFORM_ACCOUNT_INVALID')
