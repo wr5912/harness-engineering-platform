@@ -38,7 +38,6 @@ import { caseObservation } from '../evaluation/case-observation.ts'
 import { readAssetDiff, readFixedAsset } from './asset-diff.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { fusionDifference, prepareFusion, readFusionOperation, resolveFusion, confirmFusion, recoverFusion, fusionOperationStatus } from './fusion-operations.ts'
-import { createAgent } from './create-agent.ts'
 import { createSdkHandler } from '../sdk/operations.ts'
 import { VERSION_ID, isVariantIdentity, assertInheritableVersion, versionRole } from '../version-id.ts'
 import { VersionGovernanceError, allocateVersion, assertVersionEditable, featureDispositions, featureDispositionsPending, governanceSnapshot, versionAccess, versionGovernance, versionInstanceDependencies, withVersionLock } from './version-governance.ts'
@@ -1884,8 +1883,6 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'list': return await list(root, signal)
         case 'description': return await agentDescription(root, body, signal)
         case 'detail': return await businessManagementDetail(root, body, signal)
-        case 'create': return await createExperiment(root, body)
-        case 'new': return await createAgent(root, body, signal)
         case 'assets/diff': return await readAssetDiff(root, body, signal)
         case 'assets/read-fixed': return await readFixedAsset(root, body, signal)
         case 'features/read-source': return readFeatureSource(root, body)
