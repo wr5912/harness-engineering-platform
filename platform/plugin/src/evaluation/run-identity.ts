@@ -1,4 +1,4 @@
-import { businessIdentity } from '../agents/business-source.ts'
+import { businessIdentity } from '../business-identity.ts'
 
 export type FrozenRunIdentity = { agent_id: string; experiment_id: string; run_id: string }
 type MapValue = Record<string, any>

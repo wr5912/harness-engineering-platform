@@ -54,6 +54,19 @@ export const baseTheme = `${visualTokens}
 .harness-card{border:1px solid var(--hep-border);background:var(--hep-surface);border-radius:var(--hep-radius);padding:24px;min-width:0}
 .harness-platform .harness-primary{background:var(--hep-primary-fill,var(--hep-primary));color:#fff;border-color:var(--hep-primary);font-weight:500}
 .harness-platform .harness-primary:hover:enabled{background:var(--hep-primary-hover-fill,var(--hep-primary-hover));border-color:var(--hep-primary-hover);color:#fff;box-shadow:0 3px 10px color-mix(in srgb,var(--hep-primary) 22%,transparent)}
+.harness-platform :is(.harness-nav,.harness-menu-navigation) button[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+.harness-module-status{max-width:1720px;margin:0 auto;padding:20px var(--hep-page-padding) 28px}
+.harness-module-status h1{margin:0}
+.harness-module-status-table{overflow-x:auto}
+.harness-module-status-table table{width:100%;border-spacing:0;overflow:hidden}
+.harness-module-status-table th,.harness-module-status-table td{padding:12px 16px;text-align:left;border-bottom:1px solid var(--hep-border);font-weight:400}
+.harness-module-status-table th[scope=row]{font-size:inherit;background:transparent}
+.harness-module-status-table tr:last-child td,.harness-module-status-table tr:last-child th[scope=row]{border-bottom:0}
+.harness-module-status-table :is(time,code){white-space:nowrap}
+.harness-module-status-table [data-state=ok]{color:var(--hep-success)}
+.harness-module-status-table [data-state=degraded]{color:var(--hep-warning)}
+.harness-module-status-table [data-state=failed]{color:var(--hep-danger)}
+@media(max-width:680px){.harness-module-status{padding:16px 12px 28px}}
 .harness-section-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .harness-section-heading h2{margin:0}
 .harness-section-heading button{border:0;font-size:12px;color:var(--hep-link);background:transparent}

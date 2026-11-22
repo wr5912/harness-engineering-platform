@@ -26,7 +26,9 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
   } catch (error) {
     throw new Error(`打包端编译程序快照失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
-  for (const file of ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js',
+  for (const file of ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js', 'platform/plugin/lib/platform-mcp-manager.js',
+    'platform/plugin/lib/hep-gateway.js', 'platform/plugin/lib/hep-business-control.js',
+    'platform/plugin/lib/hep-evaluation.js', 'platform/plugin/lib/hep-assistant-tools.js',
     'platform/plugin/business/runtime.js', 'platform/plugin/business/mcp-manager.js',
     'runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
     if (!existsSync(join(programRoot, file))) throw new Error(`打包端构建未生成运行制品：${file}`)

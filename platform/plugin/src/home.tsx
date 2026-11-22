@@ -1,3 +1,4 @@
+import { background } from './background.ts'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -22,6 +23,7 @@ export type { PageId } from './protocol.ts'
 type Observation<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
 interface Dashboard {
   recent_runs: RecentRun[]
+  recent_runs_error?: string
   instances: Observation<{ instances: { state: string }[] }>
   mcp: Observation<{ connections: unknown[] }>
 }
@@ -171,7 +173,7 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   const [exampleSource, setExampleSource] = useState('')
   const [sending, setSending] = useState(false)
   const [entryError, setEntryError] = useState('')
-  useEffect(() => { if (active) void catalog.refresh() }, [catalog, refresh, active])
+  useEffect(() => { if (active) background('读取首页资产', () => catalog.refresh()) }, [catalog, refresh, active])
   useEffect(() => {
     if (!active) return
     let current = true
@@ -184,12 +186,12 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
     const roots = state.inventory ? (state.inventory.workspace?.managementRoots ?? [state.inventory.root, ...(state.inventory.workspace?.legacyRoots ?? [])]) : []
     const pending = sessionList.ids.filter(id => roots.includes(sessionList.byId[id]?.cwd ?? '') && !observedSessions.current.has(id))
     pending.forEach(id => observedSessions.current.add(id))
-    void Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
+    background('读取最近会话', () => Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
       while (pending.length) {
         const id = pending.shift()!
         await sessions.refreshProjections(id).catch(() => setSessionError('部分会话任务状态暂不可读，请刷新重试。'))
       }
-    }))
+    })))
   }, [sessions, sessionList, state.inventory?.root, active])
   const refreshHome = useQueuedRefresh(active, async () => {
     const request = ++homeRequest.current, scope = workspaceScope
@@ -222,7 +224,9 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
         if (!current()) return
         if (result.ok) {
           const data = result.value as Dashboard
-          setRuns(data.recent_runs); setDashboard(data); setRunPhase('ready')
+          setRuns(data.recent_runs); setDashboard(data)
+          setRunError(data.recent_runs_error ?? '')
+          setRunPhase(data.recent_runs_error ? 'error' : 'ready')
         } else { setRunError(result.error.message); setRunPhase('error') }
       }).catch(() => { if (current()) { setRunError('无法连接 Run 查询，请刷新重试。'); setRunPhase('error') } }),
       rpc.call(CHANNEL, 'mcp/control/status', {}).then(result => {
@@ -235,12 +239,12 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
       }).catch(() => { if (current()) setRiskState(previous => ({ ...previous, phase: 'error' })) }),
     ])
   }, workspaceScope)
-  useEffect(() => { changedDomains.current.add('agents'); void refreshHome(); return () => { homeRequest.current++ } }, [workspaceScope, refresh])
+  useEffect(() => { changedDomains.current.add('agents'); background('刷新首页', refreshHome); return () => { homeRequest.current++ } }, [workspaceScope, refresh])
   useEffect(() => updates.subscribe(() => {
     const domains = updates.getSnapshot().domains.filter(domain => ['catalog', 'agents', 'instances', 'mcp'].includes(domain))
     if (!domains.length) return
     for (const domain of domains) changedDomains.current.add(domain)
-    void refreshHome()
+    background('刷新首页', refreshHome)
   }), [updates])
   useEffect(() => {
     if (!active || riskState.enabled !== true || riskState.phase === 'error') return
@@ -371,9 +375,9 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
       <h1>用 AI 构建和管理智能体</h1>
       <p>{HOME_SUBTITLE}</p>
       <div className="harness-task-composer">
-        <form className="harness-entry" aria-busy={draftPending} onSubmit={event => { event.preventDefault(); void submitTask() }}>
+        <form className="harness-entry" aria-busy={draftPending} onSubmit={event => { event.preventDefault(); background('提交首页任务', submitTask) }}>
           <textarea ref={promptRef} rows={1} aria-label="业务任务" placeholder={mode === 'general' ? GENERAL_PLACEHOLDER : mode === 'build' ? '描述要构建的智能体用途和目标，例如整理模拟资产台账并生成报告。' : mode === 'evaluate' ? '描述要评测的智能体和业务能力，例如评测巡检助手能否完整统计全部设备。' : mode === 'improve' ? '描述希望改进的能力，例如让巡检报告覆盖全部设备。' : '描述要管理的实例或工具，例如核对实例来源或接入 MCP 工具。'} value={prompt} disabled={sending || draftPending}
-            onChange={event => replaceDraft(mode, event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); void submitTask() } }}/>
+            onChange={event => replaceDraft(mode, event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); background('提交首页任务', submitTask) } }}/>
           <div className="harness-entry-footer"><span>{mode === 'general' ? '涉及变更时，先展示方案与影响。' : mode === 'build' ? '先了解目标与可复用资产，确认后再构建与验证。' : mode === 'evaluate' ? '先查询智能体和已有测试，确认范围后运行评测。' : mode === 'improve' ? '先核对已有资产和运行记录，按评测结果决定下一步。' : '先核对实例与工具，再确认操作范围。'}</span><button className="harness-primary" type="submit" disabled={sending || draftPending || mode === 'general' && !prompt.trim()}>{draftPending && <LoadingIndicator label="恢复任务输入" />}{sending ? '正在进入…' : modeInfo?.action ?? '开始任务'}</button></div>
         </form>
         {!draftPending && draftStatus === 'unavailable' && <p role="alert">当前输入无法自动保存；离开或刷新前请复制内容。</p>}
@@ -440,10 +444,10 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
         <li><span aria-hidden="true">03</span><div><strong>定义验收</strong><p>给出可核对的结果或验收样例。</p></div></li>
       </ol>
       <div className="harness-guide-actions"><button type="button" className="harness-guide-action" disabled={draftPending} onClick={fillExampleTask}>填写示例任务 →</button>
-      <button className="harness-example-toggle" type="button" aria-expanded={exampleOpen} disabled={!assets || exampleLoading} onClick={() => void showExample()}>体验示例 <span aria-hidden="true">→</span></button>
+      <button className="harness-example-toggle" type="button" aria-expanded={exampleOpen} disabled={!assets || exampleLoading} onClick={() => { background('读取示例', showExample) }}>体验示例 <span aria-hidden="true">→</span></button>
       </div>
       {exampleOpen && <div className="harness-example" aria-label="基础资产巡检体验示例"><strong>基础资产台账巡检</strong><p>读取五台基础模拟资产，处理分页并生成报告。使用 Mock 台账数据，不代表连接或检测真实设备。</p>
-        {exampleLoading ? <LoadingIndicator label="核对当前工作区的示例资产" block /> : exampleSources.length ? <>{selectedExample && <p>将使用{selectedExample.name}{selectedExample.active ? '（当前启用）' : ''}；开始后将核对服务和实际任务结果。</p>}{exampleSources.length > 1 && <details aria-label="可选示例版本"><summary>更换示例版本</summary><label>示例版本<select aria-label="巡检示例版本" value={exampleSource} onChange={event => setExampleSource(event.target.value)}>{exampleSources.map(source => <option key={source.source} value={source.source}>{source.name}{source.active ? ' · 当前启用' : ''}</option>)}</select></label></details>}<button type="button" disabled={sending || !selectedExample} onClick={() => void launchExample()}>开始体验</button></> : exampleError ? <p>暂时无法核对示例资产，请稍后重新打开体验入口。</p> : <><p>当前工作区尚未安装带工具的巡检示例。可以先构建一个只整理用户给定模拟数据的智能体，或到智能体管理接入已有版本。</p><div><button type="button" onClick={() => { fillExampleTask(); setExampleOpen(false) }}>构建一个基础示例</button><button type="button" onClick={() => navigate('agents')}>查看智能体管理</button></div></>}
+        {exampleLoading ? <LoadingIndicator label="核对当前工作区的示例资产" block /> : exampleSources.length ? <>{selectedExample && <p>将使用{selectedExample.name}{selectedExample.active ? '（当前启用）' : ''}；开始后将核对服务和实际任务结果。</p>}{exampleSources.length > 1 && <details aria-label="可选示例版本"><summary>更换示例版本</summary><label>示例版本<select aria-label="巡检示例版本" value={exampleSource} onChange={event => setExampleSource(event.target.value)}>{exampleSources.map(source => <option key={source.source} value={source.source}>{source.name}{source.active ? ' · 当前启用' : ''}</option>)}</select></label></details>}<button type="button" disabled={sending || !selectedExample} onClick={() => { background('启动示例', launchExample) }}>开始体验</button></> : exampleError ? <p>暂时无法核对示例资产，请稍后重新打开体验入口。</p> : <><p>当前工作区尚未安装带工具的巡检示例。可以先构建一个只整理用户给定模拟数据的智能体，或到智能体管理接入已有版本。</p><div><button type="button" onClick={() => { fillExampleTask(); setExampleOpen(false) }}>构建一个基础示例</button><button type="button" onClick={() => navigate('agents')}>查看智能体管理</button></div></>}
         {exampleError && <p role="alert">{exampleError}</p>}
       </div>}
     </section></aside>

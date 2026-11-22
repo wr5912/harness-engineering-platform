@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
+import { background } from './background.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -11,7 +12,9 @@ import type { SidebarBrandMarkOwnerProps } from '@deepseek-ai/dsh-client-ui-side
 import type { SettingsLauncherOwnerProps, SettingsOnboardingOwnerProps } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-models/client'
 import { createCatalog, type Catalog } from './catalog.ts'
-import type { PageId, PlatformNavigation, PlatformPageProps } from './protocol.ts'
+import { CHANNEL, type PageId, type PlatformNavigation, type PlatformPageProps } from './protocol.ts'
+import { ModuleStatusPage } from './modules/client.tsx'
+import type { ModuleStatus, PlatformModuleId } from './modules/state.ts'
 import { HomePage, PlatformLogo } from './home.tsx'
 import { AgentsPage } from './agents/client.tsx'
 import { EvaluationPage } from './evaluation/client.tsx'
@@ -95,8 +98,12 @@ export const nativeThemeOverrides = {
 const pages: { id: PageId; label: string }[] = [
   { id: 'home', label: '首页' }, { id: 'conversations', label: '管理对话' }, { id: 'agents', label: '智能体管理' },
   { id: 'evaluation', label: '评测中心' },
-  { id: 'instances', label: '实例管理' }, { id: 'gateway', label: '统一网关' }, { id: 'mcp', label: 'MCP 管理' },
+  { id: 'instances', label: '实例管理' }, { id: 'gateway', label: '统一网关' }, { id: 'mcp', label: 'MCP 管理' }, { id: 'modules', label: '模块状态' },
 ]
+
+const pageModules: Partial<Record<PageId, PlatformModuleId>> = {
+  agents: 'business', instances: 'business', gateway: 'gateway', evaluation: 'evaluation', mcp: 'mcp',
+}
 
 type IdentityRows = {
   agents: { id: string; name?: string }[]
@@ -151,6 +158,25 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
   const [nativeMode, setNativeMode] = useState(false)
   const [unread, setUnread] = useState(false)
   const [account, setAccount] = useState<{ username: string; error?: string }>({ username: '' })
+  const [modules, setModules] = useState<{ rows?: ModuleStatus[]; error?: string }>({})
+  useEffect(() => {
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = async () => {
+      try {
+        const result = await rpc.call(CHANNEL, 'modules', {})
+        if (!active) return
+        if (result.ok) setModules({ rows: result.value as ModuleStatus[] })
+        else setModules(previous => ({ ...previous, error: result.error.message }))
+      } catch {
+        if (active) setModules(previous => ({ ...previous, error: '暂时无法读取模块状态' }))
+      } finally {
+        if (active) timer = setTimeout(() => { background('周期读取模块状态', refresh) }, 5000)
+      }
+    }
+    background('读取模块状态', refresh)
+    return () => { active = false; clearTimeout(timer) }
+  }, [rpc])
   const [identityRows, setIdentityRows] = useState<IdentityRows | null>(null)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const themeScheme = useSyncExternalStore(theme.subscribe, theme.getScheme)
@@ -189,7 +215,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
     }).catch(() => { if (active) setAccount({ username: '', error: '账号读取失败' }) })
     return () => { active = false }
   }, [rpc])
-  useEffect(() => { void assistant.refreshRepositories?.() }, [assistant])
+  useEffect(() => { background('刷新管理助手工作区', () => assistant.refreshRepositories?.()) }, [assistant])
   useEffect(() => { assistant.restore() }, [assistant, assets?.root])
   const status = useSessionStatus(value => assistantState.sessionId ? value.get(assistantState.sessionId) : undefined)
   const navigate = useCallback((next: PageId | PlatformNavigation) => {
@@ -270,8 +296,16 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
       if (nativeLayoutActive.current) previous.forEach(({ element, hidden, inert, display }) => { element.hidden = hidden; element.inert = inert; element.style.display = display })
     }
   }, [full, enterConversation])
+  const failedModule = (id: PageId) => modules.rows?.find(item => item.id === pageModules[id] && item.state === 'failed')
+  const pageFailure = failedModule(page)
+  const navButton = (item: typeof pages[number]) => {
+    const failure = failedModule(item.id)
+    return <button key={item.id} type="button" aria-current={page === item.id ? 'page' : undefined}
+      aria-disabled={failure ? true : undefined} title={failure ? [failure.reason, failure.recover].filter(Boolean).join(' · ') : undefined}
+      onClick={() => { if (!failure) navigate(item.id) }}>{item.label}</button>
+  }
   const navigation = <nav className="harness-nav" aria-label="平台导航">
-    {pages.map(item => <button key={item.id} type="button" aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}
+    {pages.map(navButton)}
   </nav>
   const visible = page !== 'home' && (open || full)
   const floating = visible && !full && !nativeMode
@@ -346,18 +380,19 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
       {page !== 'home' && <button ref={toggleAssistant} type="button" className="harness-assistant-toggle" aria-expanded={visible} aria-label={visible ? '收起 AI 助手' : `打开 AI 助手${statusLabel === 'AI 助手' ? '' : `，${statusLabel}`}`} title={statusLabel === 'AI 助手' ? '平台 AI 助手' : `AI 助手 · ${statusLabel}`} data-status={waiting || status?.pendingInteraction ? 'waiting' : status?.running ? 'running' : unread || status?.completionUnread ? 'unread' : undefined} onClick={toggleAssistantOpen}><AssistantIcon/></button>}
       <div ref={accountMenu} className="harness-account" title={account.error ?? account.username ?? undefined} onKeyDown={event => { if (event.key === 'Escape') { setAccountMenuOpen(false); accountMenu.current?.querySelector<HTMLButtonElement>('.harness-account-toggle')?.focus() } }}>
         <button type="button" className="harness-account-toggle" aria-label="平台菜单" aria-expanded={accountMenuOpen} aria-controls="harness-account-actions" onClick={() => setAccountMenuOpen(value => !value)}><span className="harness-avatar">{account.username ? Array.from(account.username)[0].toLocaleUpperCase() : '…'}</span><span className="harness-account-menu-label">{full ? '账号' : account.username || '账号'}</span><span className="harness-menu-icon" aria-hidden="true">☰</span></button>
-        <div id="harness-account-actions" className="harness-account-actions" data-open={accountMenuOpen || undefined} onClick={event => { if ((event.target as HTMLElement).closest('button')) setAccountMenuOpen(false) }}><nav className="harness-menu-navigation" aria-label="移动平台导航">{pages.map(item => <button key={item.id} type="button" aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}</nav><span className="harness-avatar">{account.username ? Array.from(account.username)[0].toLocaleUpperCase() : '…'}</span><span className="harness-account-name">{account.error ? '账号暂不可读' : account.username || '读取账号中…'}</span><span id="harness-settings"/><form method="post" action={new URL('logout', document.baseURI).href}><button type="submit">退出登录</button></form></div>
+        <div id="harness-account-actions" className="harness-account-actions" data-open={accountMenuOpen || undefined} onClick={event => { if ((event.target as HTMLElement).closest('button')) setAccountMenuOpen(false) }}><nav className="harness-menu-navigation" aria-label="移动平台导航">{pages.map(navButton)}</nav><span className="harness-avatar">{account.username ? Array.from(account.username)[0].toLocaleUpperCase() : '…'}</span><span className="harness-account-name">{account.error ? '账号暂不可读' : account.username || '读取账号中…'}</span><span id="harness-settings"/><form method="post" action={new URL('logout', document.baseURI).href}><button type="submit">退出登录</button></form></div>
       </div>
     </header>
     {page !== 'home' && page !== 'conversations' && <button type="button" className="harness-assistant-launch" aria-expanded={visible} aria-label={visible ? '收起 AI 助手' : `打开 AI 助手${statusLabel === 'AI 助手' ? '' : `，${statusLabel}`}`} title={statusLabel === 'AI 助手' ? '平台 AI 助手' : `AI 助手 · ${statusLabel}`} data-status={waiting || status?.pendingInteraction ? 'waiting' : status?.running ? 'running' : unread || status?.completionUnread ? 'unread' : undefined} onClick={toggleAssistantOpen}><AssistantIcon/></button>}
     <div className="harness-body">
       <div className="harness-content">
+        {(page === 'modules' || pageFailure) && <ModuleStatusPage rows={modules.rows} error={modules.error} failure={pageFailure} />}
         {mountedPages.current.has('home') && <div hidden={page !== 'home'}><HomePage active={page === 'home'} catalog={catalog} rpc={rpc} updates={updates} sessions={sessions} assistant={assistant} navigate={navigate} startConversation={async (_root, prompt, context) => { await assistant.create(prompt, context ?? { page: 'home' }); collapseOnEntry.current = true }} /></div>}
-        {mountedPages.current.has('agents') && <div hidden={page !== 'agents'}><AgentsPage rpc={rpc} updates={updates} onAssistant={onAssistant} onContext={onContext} target={target} onNavigate={navigate} active={page === 'agents'} /></div>}
-        {mountedPages.current.has('evaluation') && <div hidden={page !== 'evaluation'}><EvaluationPage rpc={rpc} updates={updates} onAssistant={onAssistant} onContext={onContext} target={target} onNavigate={navigate} active={page === 'evaluation'} /></div>}
-        {mountedPages.current.has('instances') && <div hidden={page !== 'instances'}><InstancesPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'instances'} /></div>}
-        <div hidden={page !== 'gateway'}><BusinessControlPage rpc={rpc} updates={updates} active={page === 'gateway'} target={target} onNavigate={navigate} assistantVisible={floating} onAssistantVisibilityChange={setOpen} onAssistantReturnChange={onAssistantReturnChange} /></div>
-        {mountedPages.current.has('mcp') && <div hidden={page !== 'mcp'}><McpPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'mcp'} /></div>}
+        {mountedPages.current.has('agents') && <div hidden={page !== 'agents' || Boolean(pageFailure)}><AgentsPage rpc={rpc} updates={updates} onAssistant={onAssistant} onContext={onContext} target={target} onNavigate={navigate} active={page === 'agents'} /></div>}
+        {mountedPages.current.has('evaluation') && <div hidden={page !== 'evaluation' || Boolean(pageFailure)}><EvaluationPage rpc={rpc} updates={updates} onAssistant={onAssistant} onContext={onContext} target={target} onNavigate={navigate} active={page === 'evaluation'} /></div>}
+        {mountedPages.current.has('instances') && <div hidden={page !== 'instances' || Boolean(pageFailure)}><InstancesPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'instances'} /></div>}
+        <div hidden={page !== 'gateway' || Boolean(pageFailure)}><BusinessControlPage rpc={rpc} updates={updates} active={page === 'gateway'} target={target} onNavigate={navigate} assistantVisible={floating} onAssistantVisibilityChange={setOpen} onAssistantReturnChange={onAssistantReturnChange} /></div>
+        {mountedPages.current.has('mcp') && <div hidden={page !== 'mcp' || Boolean(pageFailure)}><McpPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'mcp'} /></div>}
         <div ref={conversation} className="harness-conversation-viewport" hidden={!full}/>
         <section className="harness-assistant harness-assistant-floating" hidden={!floating} aria-label="平台 AI 助手" style={{ '--hep-assistant-width': `${assistantWidth}px` } as CSSProperties}>
           <div className="hep-assistant-resize" role="separator" tabIndex={0} aria-label="调整助手宽度" aria-orientation="vertical" aria-valuemin={360} aria-valuemax={560} aria-valuenow={assistantWidth}
@@ -383,7 +418,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
           </div>
           {assistantState.sessionId && assistantState.platformContext === false && <p className="harness-assistant-scope">当前为其他工作区会话。平台操作请使用“新任务”。</p>}
           {assistantState.error && <p className="harness-assistant-error" role="alert">{assistantState.error}</p>}
-          {assistantState.pendingSubmission && <div className="harness-assistant-scope" role="status">任务受理结果待核对。<button type="button" disabled={assistantState.busy} onClick={() => void assistant.recoverSubmission()}>核对原任务</button><button type="button" disabled={assistantState.busy} onClick={() => void assistant.retrySubmission().catch(() => {})}>重试原提交</button></div>}
+          {assistantState.pendingSubmission && <div className="harness-assistant-scope" role="status">任务受理结果待核对。<button type="button" disabled={assistantState.busy} onClick={() => { background('核对原任务', () => assistant.recoverSubmission()) }}>核对原任务</button><button type="button" disabled={assistantState.busy} onClick={() => void assistant.retrySubmission().catch(() => {})}>重试原提交</button></div>}
           <div className="harness-assistant-workspace">
             <div className="harness-assistant-chat">
               {floating && assistantState.reference ? <SessionProvider session={assistantState.reference} empty={() => <p role="status">正在连接会话…</p>}>{renderSlot('harness.assistant.conversation', {})}</SessionProvider> : <div className="harness-assistant-empty"><PlatformLogo size={48}/><h2>开始新的平台任务</h2><p>管理智能体版本、评测、实例和 MCP。</p><button className="harness-primary" disabled={assistantState.busy} onClick={() => newAssistantTask()}>新建任务会话</button></div>}
@@ -453,12 +488,15 @@ export function apply(ctx: ClientContext) {
   ctx.effect(() => updates.start())
   const catalog = createCatalog(ctx.connection.rpc, updates)
   // 首次读取不依赖事件流首帧；连接池或通知通道异常时页面仍会发起资产查询。
-  ctx.effect(() => { void catalog.refresh(); return () => catalog.dispose() })
+  ctx.effect(() => { background('读取平台资产', () => catalog.refresh()); return () => catalog.dispose() })
   const assistant = createAssistant(ctx, ctx.connection.rpc, () => catalog.getSnapshot().inventory?.root,
     () => catalog.getSnapshot().inventory?.workspace?.managementRoots ?? catalog.getSnapshot().inventory?.workspace?.legacyRoots ?? [])
   ctx.effect(() => () => assistant.dispose())
-  ctx.effect(() => updates.subscribe(() => { if (updates.getSnapshot().domains.includes('assistant')) void assistant.refresh() }))
-  ctx.on('connection/reset', () => { void catalog.refresh(); void assistant.reconnect() })
+  ctx.effect(() => updates.subscribe(() => { if (updates.getSnapshot().domains.includes('assistant')) background('刷新管理助手', () => assistant.refresh()) }))
+  ctx.on('connection/reset', () => {
+    background('重连后读取平台资产', () => catalog.refresh())
+    background('恢复管理助手连接', () => assistant.reconnect())
+  })
   let nativeReady = false
   let nativeVisible = false
   let nativeHidden = false

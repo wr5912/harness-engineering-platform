@@ -13,10 +13,21 @@
         compressionLevel: 1
         compressionThresholdBytes: 1024
     - id: web-runtime
-      name: {{HARNESS_PLATFORM_PLUGIN}}
+      name: {{HARNESS_PLATFORM_ARTIFACT:index.js}}
       disabled: false
       config:
         openBrowser: false
+    - id: hep-gateway
+      name: {{HARNESS_PLATFORM_ARTIFACT:hep-gateway.js}}
+    - id: mcp-session-manager
+      name: {{HARNESS_PLATFORM_ARTIFACT:platform-mcp-manager.js}}
+    - id: hep-business-control
+      name: {{HARNESS_PLATFORM_ARTIFACT:hep-business-control.js}}
+    - id: hep-evaluation
+      name: {{HARNESS_PLATFORM_ARTIFACT:hep-evaluation.js}}
+    - id: hep-assistant-tools
+      name: {{HARNESS_PLATFORM_ARTIFACT:hep-assistant-tools.js}}
+    # security-operations-compositions 由工作区 extensions 登记附加。
 - id: ui-settings-models
   config:
     credentialOnboarding: false

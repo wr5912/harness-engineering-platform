@@ -896,5 +896,5 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       },
     })
   }
-  return { handler, registerTools, async dispose() { const registration = await projectionRegistration as any; if (typeof registration?.dispose === 'function') await registration.dispose(); else if (typeof registration === 'function') await registration() } }
+  return { handler, registerTools, setMcp: (mcp: typeof services.mcp) => { services.mcp = mcp }, async dispose() { const registration = await projectionRegistration as any; if (typeof registration?.dispose === 'function') await registration.dispose(); else if (typeof registration === 'function') await registration() } }
 }

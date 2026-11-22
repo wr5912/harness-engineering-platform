@@ -9,18 +9,12 @@ import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 
-const AGENT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+import { businessIdentity, BUSINESS_AGENT_ID as AGENT_ID } from '../business-identity.ts'
+export { businessIdentity } from '../business-identity.ts'
 function git(repository: string, args: string[]): string {
   const result = spawnSync('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
   if (result.status !== 0) throw new Error(result.stderr.trim() || '业务仓 Git 读取失败')
   return result.stdout.trim()
-}
-
-export function businessIdentity(selector: string) {
-  const value = selector.replace(/^business:/, ''), separator = value.indexOf('@')
-  const id = separator < 0 ? value : value.slice(0, separator)
-  if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
-  return { id, tag: separator < 0 ? undefined : decodeURIComponent(value.slice(separator + 1)) }
 }
 
 /** 固定版本缓存的目录名就是其提交；恢复完整来源身份后再核对依赖。 */

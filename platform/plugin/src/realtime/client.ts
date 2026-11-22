@@ -1,3 +1,5 @@
+import { background } from '../background.ts'
+
 export const PLATFORM_DOMAINS = ['catalog', 'agents', 'instances', 'mcp', 'assistant'] as const
 export type PlatformDomain = typeof PLATFORM_DOMAINS[number]
 export interface PlatformUpdateSnapshot {
@@ -86,7 +88,8 @@ export function createPlatformUpdates(connection: UpdateConnection = {}, options
       if (!controller) {
         controller = new AbortController()
         generationDispose = connection.generation?.subscribe(() => invalidate())
-        void follow(controller.signal)
+        const signal = controller.signal
+        background('订阅平台事件', () => follow(signal), { signal })
       }
       return stop
     },

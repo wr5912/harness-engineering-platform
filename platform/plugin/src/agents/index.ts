@@ -1,3 +1,4 @@
+import { isEvaluationAction } from '../protocol.ts'
 import { validateCaseIds, type CaseCatalog } from '../evaluation/case-ids.ts'
 import { reuseParentDependencies } from './plugin-dependency-reuse.ts'
 import { documentOperation } from './document-operations.ts'
@@ -1799,14 +1800,14 @@ async function decisionUpdate(root: string, payload: JsonMap, signal?: AbortSign
 }
 
 export function createAgentsHandler(assetRoot: string, onChange?: () => void, capabilityOptions: CapabilityOptions = {},
-  modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler): ConnectionRpcHandler {
+  modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler, scope: 'all' | 'business' | 'evaluation' = 'all'): ConnectionRpcHandler {
   const root = rootOf(assetRoot)
   const sdk = createSdkHandler(root, { modelPolicy, onChange })
-  const jobs = createEvaluationJobs(root, {
+  const jobs = scope !== 'business' ? createEvaluationJobs(root, {
     command: (payload, runId) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId),
     environment: () => programEnvironment(root), redact: text => redact(text, 16 * 1024), onChange,
     cleanup: runId => cleanupEvalPolicies(root, runId),
-  })
+  }) : undefined
   const previews = new Map<string, VersionPreview>()
   const datasets = createDecisionDatasetHandler(root)
   const assetBuild = createAssetBuildHandler(root)
@@ -1824,6 +1825,9 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
   })
   return async (endpoint, payload, signal, peer) => {
     if (signal.aborted) return failure(new RpcError('aborted', '智能体操作已取消'))
+    if (scope !== 'all' && isEvaluationAction(endpoint) !== (scope === 'evaluation')) {
+      return failure(new RpcError('not_found', '未知的智能体操作', { endpoint }))
+    }
     if (endpoint.startsWith('deployment/') && deployment) return deployment(endpoint.slice('deployment/'.length), payload, signal, peer)
     try {
       const body = payload === undefined ? {} : requireObject(payload)
@@ -1927,12 +1931,12 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'eval/preview': {
           const preview = await evalPreview(root, body, signal, modelPolicy)
           if (!preview.ok) return preview
-          return ok({ ...preview.value, ...jobs.reserve(body) })
+          return ok({ ...preview.value, ...jobs!.reserve(body) })
         }
-        case 'eval/start': return ok(await jobs.start(body))
-        case 'eval/batch-start': return ok(await jobs.startBatch(body.requests, undefined, signal))
+        case 'eval/start': return ok(await jobs!.start(body))
+        case 'eval/batch-start': return ok(await jobs!.startBatch(body.requests, undefined, signal))
         case 'eval/list': {
-          const observed = jobs.list()
+          const observed = jobs!.list()
           return ok({ ...observed, runs: observed.runs.map(run => {
             const experimentId = run.experiment_id ?? (run.source.startsWith('experiment:') ? run.source.slice('experiment:'.length) : null)
             let agentId: string | null = run.agent_id ?? null
@@ -1942,9 +1946,9 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
             return { ...run, experiment_id: experimentId, agent_id: agentId }
           }) })
         }
-        case 'eval/status': return ok(jobs.status(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
-        case 'eval/cancel': return ok(jobs.cancel(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
-        case 'runs/delete': return ok(jobs.remove(body.run_ids))
+        case 'eval/status': return ok(jobs!.status(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
+        case 'eval/cancel': return ok(jobs!.cancel(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
+        case 'runs/delete': return ok(jobs!.remove(body.run_ids))
         case 'runs/index': return await runRecord(root, 'index', body, signal)
         case 'runs/overview': return await runRecord(root, 'overview', body, signal)
         case 'runs/show': return await runRecord(root, 'show', body, signal)

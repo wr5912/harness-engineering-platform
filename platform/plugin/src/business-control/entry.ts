@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
@@ -27,23 +28,25 @@ function entryResponse(url: string): Promise<{ status: number; type: string; ver
   return new Promise((resolve, reject) => {
     const request = (url.startsWith('https:') ? httpsRequest : httpRequest)(url, {
       method: 'GET', headers: { accept: 'text/html' }, signal: AbortSignal.timeout(5000),
-    }, async response => {
-      const header = response.headers[BUSINESS_TRANSPORT_HEADER]
-      let version = Array.isArray(header) ? header[0] : header
-      const type = String(response.headers['content-type'] || '')
-      try {
-        // 原生 Fetch 首页只提供 writeHead/end，运行版本随原生 index injection 输出。
-        if (!version && /^text\/html(?:;|$)/i.test(type)) {
-          let html = ''
-          for await (const chunk of response) {
-            html += chunk.toString()
-            version = new RegExp(`<meta name="${BUSINESS_TRANSPORT_HEADER}" content="([^"]+)">`).exec(html)?.[1]
-            if (version || html.includes('</head>') || html.length > 262144) break
+    }, response => {
+      background('读取网关入口响应', async () => {
+        const header = response.headers[BUSINESS_TRANSPORT_HEADER]
+        let version = Array.isArray(header) ? header[0] : header
+        const type = String(response.headers['content-type'] || '')
+        try {
+          // 原生 Fetch 首页只提供 writeHead/end，运行版本随原生 index injection 输出。
+          if (!version && /^text\/html(?:;|$)/i.test(type)) {
+            let html = ''
+            for await (const chunk of response) {
+              html += chunk.toString()
+              version = new RegExp(`<meta name="${BUSINESS_TRANSPORT_HEADER}" content="([^"]+)">`).exec(html)?.[1]
+              if (version || html.includes('</head>') || html.length > 262144) break
+            }
           }
-        }
-        resolve({ status: response.statusCode!, type, version })
-      } catch (error) { reject(error) }
-      finally { response.destroy() }
+          resolve({ status: response.statusCode!, type, version })
+        } catch (error) { reject(error) }
+        finally { response.destroy() }
+      }, { onError(type) { reject(new Error(`业务网关响应读取错误（${type}）`)) } })
     })
     request.on('error', reject)
     request.end()

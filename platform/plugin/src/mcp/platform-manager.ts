@@ -9,8 +9,10 @@ import { inspectDraftBinding } from './draft-bindings.ts'
 import { createPublishedCompositionClient } from './index.ts'
 import { createManagedMcpHandler } from './native.ts'
 import { applyManager, type ManagerConfig } from './manager.ts'
+import { registerMcpRoutes } from '../modules/mcp-routes.ts'
 
 export const { name, inject, validateConfiguration } = manager
+export { registerMcpRoutes } from '../modules/mcp-routes.ts'
 // 数据工作区维护可写配置，不向原生 Settings 暴露 Config。
 export function apply(ctx: Context, config: ManagerConfig) {
   applyManager(ctx, config, {
@@ -30,5 +32,12 @@ export function apply(ctx: Context, config: ManagerConfig) {
         ? new Set([...(await loadOpenApi(server)).operations.values()].map(operation => operation.base.origin))
         : new Set([new URL(server.url).origin])
     },
+  })
+  ctx.inject?.(['hepModules', 'platformMcp'], child => {
+    try { registerMcpRoutes(child) }
+    catch {
+      child.hepModules.degraded('mcp', 'MCP 管理接口注册失败，请查看平台日志')
+      child.logger('harness-platform').warn('MCP 管理接口注册失败')
+    }
   })
 }

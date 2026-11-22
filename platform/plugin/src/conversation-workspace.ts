@@ -5,8 +5,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/type
 import type { WorkspaceDeleteRequest, WorkspaceDeleteValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
 import type { SessionCreateRequest, SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { resolveRepository } from './assistant/repositories.ts'
-import { businessAgentsRoot, workspaceIdentity } from './workspace.ts'
+import { assistantWorkspaceScope, businessAgentsRoot, workspaceIdentity } from './workspace.ts'
 
 /** 通过原生有效目录变更恢复移动前的会话，保留不可变的历史 header。 */
 export async function relocateManagementSession(assetRoot: string, workingDirectory: {
@@ -30,7 +29,8 @@ export async function relocateManagementSession(assetRoot: string, workingDirect
 
 export async function bindConversationWorkspace(ctx: Context, assetRoot: string) {
   const root = realpathSync(assetRoot)
-  const defaultRoot = resolveRepository(root).workspace
+  const scope = assistantWorkspaceScope(root)
+  const defaultRoot = scope.default_repository_id === 'manager-workspace' ? scope.manager_workspace_root : root
   const registry = ctx.get('workspaceRegistry') as {
     create(path: string, title?: string): Promise<{ id: WorkspaceId; sessionIds: readonly string[] }>
     list(): readonly { id: WorkspaceId }[]

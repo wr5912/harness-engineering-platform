@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPlatformHandler } from '../lib/index.js'
+import { recentRuns } from '../lib/hep-evaluation.js'
 import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
@@ -85,6 +86,7 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
   const handler = createPlatformHandler(root, {
     instances: async () => ({ ok: false, error: { message: 'Docker 暂不可用' } }),
     mcp: async () => ({ ok: true, value: { connections: [] } }),
+    evaluation: async (_endpoint, payload, signal) => ({ ok: true, value: await recentRuns(root, payload.agentIds, signal) }),
   })
   const signal = new AbortController().signal
   const response = await handler('home', {}, signal)

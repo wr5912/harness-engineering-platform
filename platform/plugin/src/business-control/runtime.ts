@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -73,7 +74,10 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
         if (peer === this.sharedPeer && !control.isSharedContext(context)) throw new Error('无需登录的共享访问已关闭')
         control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
       }
-      catch { void peer.dispose(); this.businessPeers.delete(peer) }
+      catch {
+        background('释放业务 Peer', () => peer.dispose(), { signal: this.businessLifetime.signal })
+        this.businessPeers.delete(peer)
+      }
     } }, 100)
     timer.unref(); monitor.unref()
     void this.refresh().catch(() => { /* 发布模式等待许可，开发模式仅在后台重试记录同步。 */ })
@@ -180,8 +184,9 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     actualResponse.setHeader?.(BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION)
     const admitted = this.admit(request)
     if ('rejection' in admitted) { response.writeHead(admitted.rejection); response.end('业务访问被拒绝'); return false }
-    if (actualResponse.once) actualResponse.once('finish', () => { void admitted.release() })
-    else void admitted.release()
+    const release = () => { background('释放业务连接', admitted.release, { signal: this.businessLifetime.signal }) }
+    if (actualResponse.once) actualResponse.once('finish', release)
+    else release()
     return true
   }
   override authorizeConnect(_request: ConnectionIndexRequest, response: ConnectionIndexResponse): void { response.writeHead(403); response.end('业务入口不提供 owner 接入') }

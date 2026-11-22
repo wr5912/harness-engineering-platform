@@ -10,7 +10,8 @@ import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
-import * as plugin from '../lib/index.js'
+import { registerShell } from '../lib/index.js'
+import * as businessModule from '../lib/hep-business-control.js'
 
 test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生 RPC 载体注册且可卸载', async t => {
   const root = new Context()
@@ -51,6 +52,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
     ctx.provide('sessions', {})
     ctx.provide('settingsController', {})
     ctx.provide('agentDefaultModel', {})
+    ctx.provide('credentials', {})
     ctx.provide('llm', { listConfigurableProviders: () => [] })
     ctx.provide('agents', { get: () => undefined })
     ctx.provide('tools', { register() {} })
@@ -61,9 +63,14 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
     new LocalFileSystem(ctx, { cwd: assetRoot, diffBasisMaxBytes: 1024 * 1024 })
   } })
   // 此项只验证注册方 Fiber；完整登录入口由 native-auth 与真实全局 DSH 验证。
-  const loaded = root.plugin({ ...plugin, inject: plugin.inject.filter(name => name !== 'credentials'), apply: plugin.applyTools })
+  const loaded = root.plugin({ name: 'platform-shell-fixture', inject: ['connection', 'webServer'], apply(inner) {
+    registerShell(inner, assetRoot, { fallback: inner.webServer.getOrigin() })
+  } })
   await loaded
   assert.equal(loaded.state, 2)
+  const mountedModule = root.plugin(businessModule)
+  await mountedModule
+  assert.equal(mountedModule.state, 2)
   const url = `http://127.0.0.1:${root.webServer.port}/harness-platform/inventory`
   const payload = JSON.stringify({ type: 'client-request', rpcId: 'fixture-request', method: 'inventory', payload: {} })
   const unauthenticated = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: payload })
@@ -80,7 +87,7 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   assert.equal(envelope.result.value.agents[0].id, 'rpc-agent')
   // 读取失败也不得发布“数据已变化”，否则页面收到通知后会无限重读。
   const abort = new AbortController()
-  // applyTools 不挂载 WebApp 的共享 HTTP 载体，直接经过原生 Connection 的共享 Fetch 分发。
+  // 外壳夹具未挂载 WebApp 的共享 HTTP 载体，直接经过原生 Connection 的共享 Fetch 分发。
   const events = await root.connection.createSharedFetchHandler('api').fetch(new Request('http://fixture/api/harness-platform/events', { signal: abort.signal }), { principal: { kind: 'owner' } })
   assert.equal(events.status, 200, await (events.status === 200 ? Promise.resolve('') : events.text()))
   assert.match(events.headers.get('content-type'), /^text\/event-stream/)

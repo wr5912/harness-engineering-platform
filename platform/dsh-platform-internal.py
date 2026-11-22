@@ -218,9 +218,9 @@ def rendered_profile(extension_outputs=None, include_extensions=True):
             raise PlatformError(f"缺少平台 Profile 模板：{path}") from exc
         # JSON 字符串同样是合法 YAML 标量，可保留空格、引号等路径字符。
         runtime_name = PLATFORM_PATCH if name == "cordis.patch.yml" else name
+        source = re.sub(r"\{\{HARNESS_PLATFORM_ARTIFACT:([a-z0-9-]+\.js)\}\}",
+                        lambda match: json.dumps(str(PLUGIN / "lib" / match[1])), source)
         result[runtime_name] = source.replace(
-            "{{HARNESS_PLATFORM_PLUGIN}}", json.dumps(str(PLUGIN / "lib" / "index.js"))
-        ).replace(
             "{{HARNESS_PLATFORM_SKILL_DIRS}}", json.dumps([str(path) for path in skill_dirs])
         ).replace(
             "{{HARNESS_PLATFORM_WEBSERVER}}", json.dumps(str(WEB / "lib" / "platform-webserver.mjs"))
@@ -314,7 +314,8 @@ def link_program_asset(target, source, relative):
 
 
 def check_artifacts(applied=False, extension_outputs=None):
-    for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js"):
+    for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js",
+                 "hep-gateway.js", "hep-business-control.js", "hep-evaluation.js", "hep-assistant-tools.js"):
         path = PLUGIN / "lib" / name
         if not path.is_file():
             print(f"警告：缺少插件构建产物：{path}。", file=sys.stderr)

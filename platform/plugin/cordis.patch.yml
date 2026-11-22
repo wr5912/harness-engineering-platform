@@ -15,9 +15,6 @@
     - id: platform-branding
       name: ./lib/branding-config.js
       disabled: false
-    - id: mcp-session-manager
-      name: ./lib/platform-mcp-manager.js
-      disabled: false
     - id: platform-directory-picker
       name: '@deepseek-ai/dsh-host-directory-picker-browse'
       disabled: false

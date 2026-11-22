@@ -13,6 +13,9 @@ import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import * as plugin from '../lib/index.js'
+import * as evaluation from '../lib/hep-evaluation.js'
+import * as business from '../lib/hep-business-control.js'
+import { registerMcpRoutes } from '../lib/platform-mcp-manager.js'
 
 const { WorkingDirectoryService } = await runtimeModule('@deepseek-ai/dsh-working-directory')
 
@@ -102,6 +105,11 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   const loaded = root.plugin(plugin, { openBrowser: false, printUrl: false, surfaceContext: false })
   await loaded
   assert.equal(loaded.state, 2)
+  for (const module of [evaluation, business, { inject: ['hepModules', 'platformMcp', 'connection', 'webServer'], apply: registerMcpRoutes }]) {
+    const mounted = root.plugin(module)
+    await mounted
+    assert.equal(mounted.state, 2)
+  }
   const request = (path, body, cookie) => fetch(base + path, {
     method: 'POST', headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
     body: JSON.stringify(body),

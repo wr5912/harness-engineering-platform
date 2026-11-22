@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
@@ -168,7 +169,8 @@ function renderInstanceChoice(agentId: string, instances: BusinessGatewayInstanc
 export interface BusinessGatewayHandle { server: Server; origin: string; close(): Promise<void> }
 
 /** 独立监听只代理已登记 Agent；httpxy 承担 HTTP/WS 协议转发。 */
-export async function startBusinessGateway(assetRoot: string, config: BusinessGatewayConfig): Promise<BusinessGatewayHandle> {
+export async function startBusinessGateway(assetRoot: string, config: BusinessGatewayConfig,
+  onUnexpected?: (type: string) => void): Promise<BusinessGatewayHandle> {
   if (config.instances.some(item => !/^[a-z][a-z0-9-]*$/.test(item.agentId) || !/^[a-z][a-z0-9-]*$/.test(item.instanceId)
     || item.accessMode !== undefined && !['authenticated', 'anonymous'].includes(item.accessMode))) throw new Error('业务 Agent、实例名称或访问方式无效')
   const control = getBusinessControl(assetRoot)
@@ -270,7 +272,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   }
   const machineAccess = createAgentAccessHandler(assetRoot)
   const externalAccess = createExternalAccessHandler(assetRoot)
-  const server = createServer(async (req, res) => {
+  async function handleHttpRequest(req: IncomingMessage, res: ServerResponse) {
     try {
       // 专用接入入口自行认证；任何错误都不能进入既有 DSH 或管理身份回退。
       if (await machineAccess(req, res) || await externalAccess(req, res)) return
@@ -418,10 +420,27 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
       if (!res.headersSent) json(res, status, { error: '业务访问被拒绝', ...(error instanceof BusinessTransportError ? { stage: error.stage, code: `business_${error.stage}_invalid` } : {}) })
       else res.destroy()
     }
+  }
+  const server = createServer((req, res) => {
+    background('处理网关 HTTP 请求', () => handleHttpRequest(req, res), { onError(type) {
+      res.destroy()
+      if (onUnexpected) onUnexpected(type)
+      else console.warn('处理网关 HTTP 请求失败：%s', type)
+    } })
   })
   const controlNonces = new Map<string, number>()
   server.on('connection', socket => { connections.add(socket); socket.once('close', () => connections.delete(socket)) })
   server.on('upgrade', (req, socket, head) => { const sessionId = browserSessionId(req); void prepare(req, 'websocket').then(instance => { if (sessionId) { const owned = browserConnections.get(sessionId) ?? new Set<Duplex>(); owned.add(socket); browserConnections.set(sessionId, owned); socket.once('close', () => { owned.delete(socket); if (!owned.size) browserConnections.delete(sessionId) }) }; return proxy.ws(req, socket as import('node:net').Socket, { target: instance.origin }, head) }).catch(() => rejectSocket(socket)) })
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.port, config.host, () => { server.removeListener('error', reject); resolve() }) })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(config.port, config.host, () => { server.removeListener('error', reject); resolve() })
+    })
+  } catch (error) {
+    externalAccess.close()
+    lifetime.abort()
+    try { proxy.close() } catch { /* 保留监听失败的原因。 */ }
+    throw error
+  }
   return { server, origin: origin.origin, async close() { externalAccess.close(); lifetime.abort(); sessions.clear(); for (const socket of connections) socket.destroy(); await proxy.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
 }

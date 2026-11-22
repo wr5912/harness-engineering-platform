@@ -1,3 +1,4 @@
+import { background } from '../background.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -62,7 +63,7 @@ export function createResourceConnector(config: ConnectorConfiguration) {
       send(503, { error: 'signed_resource_unavailable', message: '该签名资源暂不可用；其他原有服务继续按原方式调用' })
     }
   }
-  return { handler, server: createServer((req, res) => { void handler(req, res) }) }
+  return { handler, server: createServer((req, res) => { background('处理签名资源请求', () => handler(req, res), { onError() { res.destroy() } }) }) }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = JSON.parse(readFileSync(process.argv[2], 'utf8')) as ConnectorConfiguration

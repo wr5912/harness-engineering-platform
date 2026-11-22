@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner } from '../lifecycle.mts'
 import { workspaceIdentity, instanceStateRoot, workspaceLocalPath, workspaceOwnsCwd, mcpLocalPath } from '../plugin/src/workspace.ts'
@@ -269,7 +269,10 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
     if (path.startsWith('business/')) writeFileSync(file, readFileSync(file, 'utf8').replaceAll("'../", "'../lib/").replaceAll('"../', '"../lib/'))
     if (path === 'composition-source-index.json') {
       const value = json(file)
-      value.artifacts = [{ path: 'platform/plugin/lib/index.js', sha256: sha(join(output, 'index.js')) }]
+      value.artifacts = value.artifacts.map((artifact: { path: string; sha256: string }) => {
+        const file = basename(artifact.path)
+        return { path: 'platform/plugin/lib/' + file, sha256: sha(join(output, file)) }
+      })
       writeFileSync(file, JSON.stringify(value, null, 2) + '\n')
     }
     entries.push({ source: file, target })

@@ -1,4 +1,4 @@
-import { businessAgentsRoot, instanceStateRoot, workspaceConfigPath } from '../workspace.ts'
+import { businessAgentsRoot, instanceStateRoot, workspaceConfigPath, workspaceIdentity } from '../workspace.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -175,6 +175,7 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
   }
   function followDocker() {
     if (disposed || options.docker === false) return
+    const workspaceId = workspaceIdentity(root).id
     docker = spawn('docker', ['events', '--filter', 'type=container', '--filter', 'label=com.docker.compose.project', '--format', '{{json .}}'], { stdio: ['ignore', 'pipe', 'ignore'] })
     let remaining = ''
     let missing = false
@@ -185,7 +186,10 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
       for (const line of lines) {
         try {
           const event = JSON.parse(line)
-          if (event.Actor?.Attributes?.['com.docker.compose.project']?.startsWith('dsh-dev-')) notify(['instances', 'agents'])
+          const labels = event.Actor?.Attributes
+          const belongs = labels?.['io.hep.workspace'] === workspaceId
+            || !labels?.['io.hep.workspace'] && labels?.['com.docker.compose.project']?.startsWith('dsh-dev-')
+          if (belongs) notify(['instances', 'agents'])
         } catch { /* Docker 的非 JSON 输出不进入客户端。 */ }
       }
       if (remaining.length > 64 * 1024) remaining = ''

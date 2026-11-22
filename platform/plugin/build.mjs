@@ -105,6 +105,7 @@ const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta
 const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
   .map(file => `platform/plugin/src/mcp/${file}`)
   .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
+    'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/business-identity.ts', 'platform/plugin/src/platform-rpc.ts', 'platform/plugin/src/modules/mcp-routes.ts', 'platform/plugin/src/modules/rpc.ts',
     'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',
     ...['contracts.ts', 'core.ts', 'gateway.ts', 'group-link.ts', 'providers.ts', 'replica.ts', 'reports.ts', 'runtime.ts'].map(file => `platform/plugin/src/business-control/${file}`),
     ...['index.ts', 'core.ts', 'openapi.ts', 'connection.ts', 'resource-address.ts', 'limits.ts', 'discovery.ts'].map(file => `plugins/mcp-manager/${file}`),
@@ -124,10 +125,20 @@ for (const file of implementationFiles) {
 }
 const implementationDigest = implementationHash.digest('hex')
 const implementationDefine = { __PLATFORM_MCP_IMPLEMENTATION_DIGEST__: JSON.stringify(implementationDigest) }
-await build({
-  entryPoints: ['src/index.ts'],
-  outfile: 'lib/index.js',
+// 服务端模块独立装载，跨入口共享业务上下文、连接池及控制服务。
+const platformBuild = await build({
+  entryPoints: {
+    index: 'src/index.ts',
+    'hep-gateway': 'src/modules/gateway.ts',
+    'hep-business-control': 'src/modules/business.ts',
+    'hep-evaluation': 'src/modules/evaluation.ts',
+    'hep-assistant-tools': 'src/modules/assistant.ts',
+    'platform-mcp-manager': 'src/mcp/platform-manager.ts',
+  },
+  outdir: 'lib',
   bundle: true,
+  splitting: true,
+  metafile: true,
   platform: 'node',
   target: 'node20',
   format: 'esm',
@@ -139,13 +150,13 @@ await build({
 })
 // 构建投影仅记录实际参与实现摘要的文件，不作为可编辑来源。
 await writeFile(outputPath('lib/composition-source-index.json'), JSON.stringify({ schema_version: 1, source_digest: implementationDigest, files: implementationSources,
-  artifacts: [{ path: relative(resolve('../..'), resolve(outputPath('lib/index.js'))), sha256: createHash('sha256').update(await readFile(outputPath('lib/index.js'))).digest('hex') }] }, null, 2) + '\n')
+  artifacts: await Promise.all(Object.keys(platformBuild.metafile.outputs).sort().map(async path => ({
+    path: relative(resolve('../..'), resolve(path)), sha256: createHash('sha256').update(await readFile(path)).digest('hex'),
+  }))) }, null, 2) + '\n')
 await build({ entryPoints: ['src/branding-config.ts'], outfile: 'lib/branding-config.js', bundle: true,
   platform: 'node', target: 'node20', format: 'esm', packages: 'external', legalComments: 'none' })
 assertBusinessMcpBoundary(await build({ entryPoints: ['src/mcp/manager.ts'], outfile: 'lib/mcp-manager.js', bundle: true, metafile: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', plugins: [managerSources], legalComments: 'none', define: implementationDefine }))
-await build({ entryPoints: ['src/mcp/platform-manager.ts'], outfile: 'lib/platform-mcp-manager.js', bundle: true,
-  platform: 'node', target: 'node24', format: 'esm', packages: 'external', plugins: [managerSources], legalComments: 'none', define: implementationDefine })
 await build({ entryPoints: ['src/agent-access/connector.ts'], outfile: 'lib/agent-access-connector.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 await build({ entryPoints: ['src/business-control/runtime.ts'], outfile: 'lib/business-runtime.js', bundle: true,
