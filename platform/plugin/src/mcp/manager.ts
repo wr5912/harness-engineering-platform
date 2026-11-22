@@ -20,7 +20,7 @@ import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-a
 import { workspaceConfigPath } from '../workspace.ts'
 import { mcpRegistryEnabled, type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 import type { McpConfiguration } from './store.ts'
-import type { ContractToolDefinition } from '../../../mcp/contracts.mts'
+import type { ContractStatus, RetainedToolCatalog } from '../../../mcp/contracts.mts'
 
 export const { name, Config, validateConfiguration } = manager
 export const inject = manager.inject
@@ -34,6 +34,7 @@ export interface ManagerConfig {
   currentGroup?: (id: string, version?: 1 | 2) => { id: string; targetDigest: string } | undefined
   control?: ConnectionRpcHandler
   configuration?: () => McpConfigurationView
+  acceptContract?: (serverId: string, digest: string, signal?: AbortSignal) => Promise<ContractStatus>
   saveConfiguration?: (ops: any[], revision: string) => McpConfigurationView | Promise<McpConfigurationView>
 }
 
@@ -104,7 +105,8 @@ export interface PlatformMcpServices {
   configurationChanged?(): void
   observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
   saveRegistry?(revision: string, value: McpConfiguration): Promise<McpCredentialProjection>
-  retainedTools?(server: unknown, error?: unknown): Promise<ContractToolDefinition[] | undefined>
+  acceptContract?(current: () => any, digest: string, signal?: AbortSignal): Promise<ContractStatus>
+  retainedTools?(server: unknown, error?: unknown): Promise<RetainedToolCatalog | undefined>
 }
 
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
@@ -319,6 +321,8 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   } } })
   ctx.provide('platformMcp', { ...config, compositionHandler, compositionExtension,
     ...(!businessRuntime ? { configuration: () => ({ ...store.view(), publicUrl: platformEntryUrl(assetRoot) }),
+      acceptContract: platform?.acceptContract ? (id, digest, signal) => platform.acceptContract!(
+        () => config.servers.get().find(server => server.id === id && server.enabled !== false), digest, signal) : undefined,
       saveConfiguration: async (ops: any[], revision: string) => {
         const publicUrl = platformEntryUrl(assetRoot)
         const saved = await store.save(ops, revision, platform?.saveRegistry)

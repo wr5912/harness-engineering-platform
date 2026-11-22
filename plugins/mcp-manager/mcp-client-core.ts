@@ -177,12 +177,16 @@ function publicToolName(name: string, rawName: string): string {
 
 async function serverTools(server: any): Promise<any[]> {
   const retained = await retainedServerTools(server)
-  if (retained?.length) return retained
-  try { return await liveServerTools(server) }
-  catch (error) {
+  if (retained?.unavailable && retained.tools.length) return retained.tools
+  try {
+    const live = await liveServerTools(server)
+    if (!retained?.drift.length) return live
+    const affected = new Set(retained.drift)
+    return [...live.filter(tool => !affected.has(tool.name)), ...retained.tools.filter((tool: any) => affected.has(tool.name))]
+  } catch (error) {
     if (server.platformSignal?.aborted && server.platformSignal.reason?.name !== 'TimeoutError') throw error
     const fallback = await retainedServerTools(server, server.platformSignal?.aborted ? server.platformSignal.reason : error)
-    if (fallback?.length) return fallback
+    if (fallback?.tools.length) return fallback.tools
     throw error
   }
 }

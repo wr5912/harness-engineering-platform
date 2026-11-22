@@ -17,6 +17,7 @@ type ContractRow = {
   lkg_tools_digest: string | null
   drifted_tools: string[]
   protocol_version: string | null
+  pending_digest?: string | null
 }
 
 function artifactPath(digest: string): string {
@@ -50,6 +51,7 @@ async function saveCatalog(root: string, catalog: ContractCatalog, digest: strin
 function statusOf(row: ContractRow | undefined): ContractStatus | undefined {
   return row?.observed_at ? { at: row.observed_at.toISOString(), state: row.status, drift: row.drifted_tools,
     ...(row.lkg_tools_digest ? { lkgDigest: row.lkg_tools_digest } : {}),
+    ...(row.status === 'spec_drift' && row.pending_digest ? { pendingDigest: row.pending_digest } : {}),
     ...(row.protocol_version ? { protocolVersion: row.protocol_version } : {}) } : undefined
 }
 
@@ -64,6 +66,17 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
   async function use<T>(run: (db: ReturnType<typeof createStore>) => Promise<T>): Promise<T> {
     const db = createStore(readDatabaseUrl(urlFile!))
     try { return await run(db) } finally { await db.destroy() }
+  }
+  const pendingDigest = sql`case when service.status = 'spec_drift' then (select probe.tools_digest from hep.contract_probes probe
+    where probe.service_id = service.id and probe.at = service.observed_at and probe.outcome = 'spec_drift' limit 1) end`
+  const currentWorkspace = sql`service.workspace_id = ${workspace.id} and workspace.root = ${workspace.root} and workspace.host = ${hostname()}`
+  async function persistCatalog(db: ReturnType<typeof createStore>, service: string, catalog: ContractCatalog, digest: string) {
+    const { relative, bytes } = await saveCatalog(workspace.root, catalog, digest)
+    const artifactId = workspace.id + ':mcp:' + digest
+    await sql`insert into hep.artifacts (id, sha256, rel_path, bytes, retention_class, owner_kind, owner_id)
+      values (${artifactId}, ${digest}, ${relative}, ${bytes}, 'permanent', 'mcp_contract', ${service})
+      on conflict (id) do nothing`.execute(db)
+    return artifactId
   }
   return {
     async recordToolCall(serverId: string, latencyMs: number, error?: ContractError) {
@@ -81,8 +94,9 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
       if (!ids.length) return new Map<string, ContractStatus>()
       return use(async db => {
         const { rows } = await sql<(ContractRow & { service_key: string })>`
-          select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version
-          from hep.mcp_services where workspace_id = ${workspace.id} and service_key = any(${ids}::text[])`.execute(db)
+          select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest
+          from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+          where ${currentWorkspace} and service_key = any(${ids}::text[])`.execute(db)
         return new Map(rows.flatMap(row => {
           const status = statusOf(row)
           return status ? [[row.service_key, status] as const] : []
@@ -93,10 +107,38 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
       if (!serviceId.test(serverId) || !digestPattern.test(digest)) return
       return use(async db => {
         const { rows } = await sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
-          where service.workspace_id = ${workspace.id} and workspace.root = ${workspace.root} and workspace.host = ${hostname()}
-            and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(db)
+          where ${currentWorkspace} and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(db)
         if (rows.length) return readCatalog(workspace.root, digest)
       })
+    },
+    async accept(service: ContractService, observation: ContractObservation, expected: string, actor: string): Promise<ContractStatus> {
+      if (!serviceId.test(service.id) || !digestPattern.test(expected) || !('catalog' in observation)
+        || contractDigest(observation.catalog) !== expected) throw new McpContractConflict()
+      const candidate = observation.catalog
+      const id = workspace.id + ':' + service.id
+      return use(db => db.transaction().execute(async transaction => {
+        const row = (await sql<ContractRow>`select observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest
+          from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
+          where ${currentWorkspace} and service.id = ${id} and service.kind = ${service.kind} and service.base_url = ${displayUrl(service.url)}
+          for update of service`.execute(transaction)).rows[0]
+        if (row?.status !== 'spec_drift' || row.pending_digest !== expected || !row.lkg_tools_digest) throw new McpContractConflict()
+        const previous = await readCatalog(workspace.root, row.lkg_tools_digest)
+        const names = new Set(candidate.tools.map(tool => tool.name))
+        const removed = [...new Set([...previous.tools.map(tool => tool.name), ...previous.removed ?? []])]
+          .filter(name => !names.has(name)).sort()
+        const catalog = { ...candidate, ...(removed.length ? { removed } : {}) }
+        const digest = contractDigest(catalog)
+        const artifact = await persistCatalog(transaction, id, catalog, digest)
+        const protocol = candidate.protocolVersion ?? row.protocol_version
+        const result = (await sql<ContractRow>`update hep.mcp_services set status = 'ready', observed_at = clock_timestamp(), protocol_version = ${protocol},
+          lkg_tools_digest = ${digest}, lkg_spec_digest = ${service.kind === 'openapi' ? digest : null},
+          contract_artifact_id = ${artifact}, drifted_tools = ${removed}::text[] where id = ${id}
+          returning observed_at, status, lkg_tools_digest, drifted_tools, protocol_version`.execute(transaction)).rows[0]!
+        const detail = JSON.stringify({ previous: row.lkg_tools_digest, current: digest, verified: expected, changedTools: row.drifted_tools, removedTools: removed })
+        await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
+          values (${randomUUID()}, ${actor}, 'mcp_contract_accepted', 'mcp_service', ${id}, 'applied', ${detail}::jsonb)`.execute(transaction)
+        return statusOf(result)!
+      }))
     },
     async observe(service: ContractService, observation: ContractObservation): Promise<ContractStatus> {
       if (!serviceId.test(service.id)) throw new Error('MCP 服务 ID 无效')
@@ -110,23 +152,19 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
         await sql`insert into hep.mcp_services (id, workspace_id, service_key, kind, base_url, spec_ref, auth_kind, status)
           values (${id}, ${workspace.id}, ${service.id}, ${service.kind}, ${url}, ${JSON.stringify({ url })}::jsonb, ${service.authKind}, 'ready')
           on conflict (id) do nothing`.execute(transaction)
-        const row = (await sql<ContractRow>`select observed_at, status, lkg_tools_digest, drifted_tools, protocol_version
-          from hep.mcp_services where id = ${id} for update`.execute(transaction)).rows[0]!
+        const row = (await sql<ContractRow>`select observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest
+          from hep.mcp_services service where id = ${id} for update`.execute(transaction)).rows[0]!
         if (row.observed_at && row.observed_at.toISOString() >= observation.at) return statusOf(row)!
         const candidate = 'catalog' in observation ? observation.catalog : undefined
         const previous = candidate && row.lkg_tools_digest ? await readCatalog(workspace.root, row.lkg_tools_digest) : undefined
         const comparison = candidate ? compareCatalog(previous, candidate) : undefined
         const lkgDigest = comparison ? contractDigest(comparison.lkg) : row.lkg_tools_digest
         const state = 'error' in observation ? observation.error : comparison?.drift.length ? 'spec_drift' : 'ready'
-        const drift = comparison?.drift ?? row.drifted_tools
+        const drift = comparison ? [...new Set([...comparison.drift, ...comparison.lkg.removed ?? []])].sort() : row.drifted_tools
         const version = candidate?.protocolVersion ?? row.protocol_version
         let artifactId: string | undefined
         if (comparison && lkgDigest !== row.lkg_tools_digest) {
-          const { relative, bytes } = await saveCatalog(workspace.root, comparison.lkg, lkgDigest!)
-          artifactId = workspace.id + ':mcp:' + lkgDigest
-          await sql`insert into hep.artifacts (id, sha256, rel_path, bytes, retention_class, owner_kind, owner_id)
-            values (${artifactId}, ${lkgDigest}, ${relative}, ${bytes}, 'permanent', 'mcp_contract', ${id})
-            on conflict (id) do nothing`.execute(transaction)
+          artifactId = await persistCatalog(transaction, id, comparison.lkg, lkgDigest!)
           if (row.lkg_tools_digest) {
             const detail = JSON.stringify({ previous: row.lkg_tools_digest, current: lkgDigest })
             await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
@@ -143,10 +181,14 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           drifted_tools = ${drift}::text[], lkg_tools_digest = ${lkgDigest}, lkg_spec_digest = ${service.kind === 'openapi' ? lkgDigest : null},
           contract_artifact_id = coalesce(${artifactId ?? null}, contract_artifact_id) where id = ${id}`.execute(transaction)
         return statusOf({ observed_at: new Date(observation.at), status: state, drifted_tools: drift,
-          lkg_tools_digest: lkgDigest, protocol_version: version })!
+          lkg_tools_digest: lkgDigest, protocol_version: version, pending_digest: candidateDigest })!
       }))
     },
   }
+}
+
+export class McpContractConflict extends Error {
+  constructor() { super('待确认的 MCP 合同已变化，请重新探测后复核') }
 }
 
 export type McpContractStore = NonNullable<ReturnType<typeof createMcpContractStore>>

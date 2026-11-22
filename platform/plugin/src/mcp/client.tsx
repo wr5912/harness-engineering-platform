@@ -153,7 +153,12 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
         const detail = managerRoot.current?.querySelector<HTMLElement>('.mcp-layout > .mcp-card:not(.mcp-sidebar)')
         if (detail) { detail.tabIndex = -1; detail.scrollIntoView({ block: 'start' }); detail.focus() }
       })
-    }} toolbarTarget={page === 'composition' ? null : toolbarTarget} form={{ state: { ...state, contractStatuses } }} write={async (ops, revision) => {
+    }} toolbarTarget={page === 'composition' ? null : toolbarTarget} form={{ state: { ...state, contractStatuses }, acceptContract: async (serverId, digest) => {
+      const response = await rpc.call(CHANNEL, 'mcp/acceptContract', { serverId, digest })
+      await refreshConfiguration()
+      if (response.ok) updates?.invalidate(['mcp'])
+      return response
+    } }} write={async (ops, revision) => {
       try {
         const response = await rpc.call(CHANNEL, 'mcp/saveConfiguration', { ops, revision })
         if (response.ok) {

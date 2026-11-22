@@ -35,9 +35,11 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   const origin = `http://127.0.0.1:${server.address().port}`
   let upstreamUnavailable = false
   let upstreamRequests = 0
+  let requiresLabel = false
   const serveMcp = toNodeHandler(createMcpHandler(() => {
     const mcp = new McpServer({ name: 'healthy-fixture', version: '1' }, { capabilities: { tools: {} } })
-    mcp.server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }))
+    mcp.server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object',
+      properties: { label: { type: 'string' } }, ...(requiresLabel ? { required: ['label'] } : {}) } }] }))
     mcp.server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: 'healthy' }] }))
     return mcp
   }))
@@ -142,5 +144,15 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
     assert.equal((await contracts.observe(contractService(healthy), await probeMcpContract(healthy))).state, 'ready')
     const result = await execute()
     assert.match(JSON.stringify(result), /healthy/)
+    requiresLabel = true
+    assert.equal((await contracts.observe(contractService(healthy), await probeMcpContract(healthy))).state, 'spec_drift')
+    const drifted = await newSession('drifted', {})
+    for (let i = 0; i < 500 && !ctx.tools.get(name, drifted); i++) await new Promise(resolve => setTimeout(resolve, 10))
+    const changedTool = ctx.tools.get(name, drifted)
+    assert.match(changedTool.description, /spec_drift/)
+    assert.ok(!ctx.tools.schemas(drifted).find(item => item.name === name).parameters.required?.includes('label'))
+    const beforeDriftedCall = upstreamRequests
+    await assert.rejects(() => changedTool.execute({}, { agent: drifted, callId: 'fixture-drift', signal: AbortSignal.timeout(1500) }), /spec_drift/)
+    assert.equal(upstreamRequests, beforeDriftedCall)
   })
 })
