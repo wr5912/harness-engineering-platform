@@ -17,6 +17,7 @@ import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
 import { importAudit, listWorkspaceAudit, planAuditImport } from '../audit.mts'
+import { restoreAuthoritativePostgres } from '../restore-authorities.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -242,16 +243,22 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       assert.ok(scopedAudit.some(row => row.action === action && row.object_kind === 'instance'))
     }
     assert.ok(scopedAudit.every(row => row.id !== 'audit-1' && !Object.hasOwn(row, 'detail')))
+    setEnvironment({ root, entries: ['HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
     const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
     assert.match(backup.sha256, /^[a-f0-9]{64}$/)
     await sql.raw('DROP SCHEMA hep CASCADE').execute(admin)
     assert.equal((await inspectStore(urlFile)).state, 'schema_mismatch')
-    assert.deepEqual(restoreDatabase(urlFile, backup.archive, image), backup)
+    assert.deepEqual(await restoreAuthoritativePostgres(root, data, urlFile, backup.archive, image), backup)
     assert.equal((await inspectStore(appFile)).state, 'ready')
     assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, scopedAudit.length + 1)
+    assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
+    assert.deepEqual((await reconcileInstanceRegistrations(data, appFile)).issues, [])
     appendFileSync(backup.archive, 'changed fixture')
     assert.throws(() => restoreDatabase(urlFile, backup.archive, image), /校验和不一致/)
+    const beforeBadRestore = readFileSync(routeCache, 'utf8')
+    await assert.rejects(restoreAuthoritativePostgres(root, data, urlFile, backup.archive, image), /校验和不一致/)
+    assert.equal(readFileSync(routeCache, 'utf8'), beforeBadRestore)
     await app.destroy()
     app = undefined
     await admin.destroy()

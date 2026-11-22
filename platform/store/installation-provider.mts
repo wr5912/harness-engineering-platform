@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { sha256File } from '../deploy/manifest.mts'
 import type { InstallationLocation } from '../deploy/installation-files.mts'
 import type { InstallationStateProvider } from '../deploy/installation-provider.mts'
-import { backupDatabase, restoreDatabase } from './backup.mts'
+import { backupDatabase } from './backup.mts'
+import { restoreAuthoritativePostgres } from './restore-authorities.mts'
 import {
   corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres,
   startCorePostgres, stopCorePostgres,
@@ -66,7 +67,7 @@ export const postgresInstallationProvider: InstallationStateProvider<PostgresSta
     const archive = checkedArchive(receipt, directory)
     await initializeCorePostgres(location.prefix, location.dataRoot)
     try {
-      restoreDatabase(local.adminUrlFile, archive, corePostgresImage(local))
+      await restoreAuthoritativePostgres(location.prefix, location.dataRoot, local.adminUrlFile, archive, corePostgresImage(local))
     } finally {
       if (!state.running) stopCorePostgres(local)
     }

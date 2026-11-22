@@ -1,10 +1,11 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot } from '../paths.mts'
-import { backupDatabase, restoreDatabase } from './backup.mts'
+import { backupDatabase } from './backup.mts'
 import { corePostgresImage, corePostgresPaths, initializeCorePostgres } from './core.mts'
 import { databaseUrlFile, inspectStore, migrateStore } from './store.mts'
 import { listWorkspaceAudit, recordWorkspaceAudit } from './audit.mts'
+import { restoreAuthoritativePostgres } from './restore-authorities.mts'
 
 const usage = [
   'hep db status [--url-file <路径>]',
@@ -46,7 +47,8 @@ try {
       }
       else {
         if (!values.file) throw new Error('请指定 --file')
-        const archive = action === 'backup' ? backupDatabase(urlFile, values.file, image) : restoreDatabase(urlFile, values.file, image)
+        const archive = action === 'backup' ? backupDatabase(urlFile, values.file, image)
+          : await restoreAuthoritativePostgres(root, dataRoot, urlFile, values.file, image)
         await recordWorkspaceAudit(dataRoot, urlFile, { actor: 'local-operator', action,
           objectKind: 'postgres-archive', objectId: archive.sha256, outcome: 'succeeded' })
         receipt = archive

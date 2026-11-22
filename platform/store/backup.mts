@@ -72,13 +72,14 @@ export function backupDatabase(urlFile: string, output: string, image = postgres
   }
 }
 
-export function restoreDatabase(urlFile: string, input: string, image = postgresImage): DbArchive {
+export function restoreDatabase(urlFile: string, input: string, image = postgresImage, beforeRestore?: () => void): DbArchive {
   const archive = resolve(input)
   const expected = readFileSync(archive + '.sha256', 'utf8').trim()
   const sha256 = sha256File(archive)
   if (sha256 !== expected) throw new Error('PostgreSQL 备份校验和不一致')
   const descriptor = openSync(archive, 'r')
   try {
+    beforeRestore?.()
     runClient(urlFile, image, 'pg_restore', [
       '--single-transaction', '--exit-on-error', '--clean', '--if-exists', '--no-owner', '--no-password', '--dbname', '',
     ], descriptor)
