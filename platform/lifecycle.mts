@@ -247,18 +247,37 @@ export function workspaceAutostartService(dataRoot: string) {
   return `hep-platform-${workspaceIdentity(dataRoot).id}.service`
 }
 function autostartUnitPath(service: string) { return join(userHome(), '.config/systemd/user', service) }
-function ownsAutostartUnit(service: string, dataRoot: string) {
+function ownsAutostartUnit(service: string, dataRoot: string, root = programRoot) {
   const path = autostartUnitPath(service)
   if (!existsSync(path)) return false
   const unit = readFileSync(path, 'utf8')
   return unit.includes(autostartMarker)
-    && unit.includes(`Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${programRoot}`)}`)
+    && unit.includes(`Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`)
     && unit.includes(`Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${resolve(dataRoot)}`)}`)
 }
-function selectedAutostartService(dataRoot: string) {
+function selectedAutostartService(dataRoot: string, root = programRoot) {
   const scoped = workspaceAutostartService(dataRoot)
-  if (!existsSync(autostartUnitPath(scoped)) && ownsAutostartUnit(legacyAutostartService, dataRoot)) return legacyAutostartService
+  if (!existsSync(autostartUnitPath(scoped)) && ownsAutostartUnit(legacyAutostartService, dataRoot, root)) return legacyAutostartService
   return scoped
+}
+
+export function autostartRelocation(root: string, from: string, to: string) {
+  const service = selectedAutostartService(from, root)
+  if (!ownsAutostartUnit(service, from, root)) return
+  const path = autostartUnitPath(service)
+  const setting = (key: string, value: string) => `Environment=${systemdQuote(`${key}=${value}`)}`
+  const home = managerHome(from)
+  const destination = home === from || home.startsWith(from + '/') ? to + home.slice(from.length) : home
+  const next = readFileSync(path, 'utf8')
+    .replace(setting('HARNESS_ASSET_ROOT', from), setting('HARNESS_ASSET_ROOT', to))
+    .replace(setting('HARNESS_MANAGER_DSH_HOME', home), setting('HARNESS_MANAGER_DSH_HOME', destination))
+  const reload = () => systemctl(['daemon-reload'])
+  return { path, reload, update() {
+    const temporary = path + `.${process.pid}.tmp`
+    writeFileSync(temporary, next, { mode: 0o600, flag: 'wx' })
+    try { renameSync(temporary, path); reload() }
+    finally { rmSync(temporary, { force: true }) }
+  } }
 }
 function ensureLinger() {
   if (typeof process.getuid !== 'function') throw new Error('当前系统不支持 Linux 用户自启动')

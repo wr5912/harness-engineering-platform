@@ -38,10 +38,22 @@ test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复
   mkdirSync(join(locator, '..'), { recursive: true })
   const previousLocator = JSON.stringify({ assetRoot: fromDataRoot, managerDshHome: oldHome })
   writeFileSync(locator, previousLocator)
+  const installedLifecycle = join(prefix, 'platform/lifecycle.mts')
+  writeFileSync(installedLifecycle, readFileSync(installedLifecycle, 'utf8') + `\nexport { autostartRelocation } from ${JSON.stringify(new URL('../../lifecycle.mts', import.meta.url).href)}\n`)
+  const unit = join(home, '.config/systemd/user/hep-platform-workspace-kept.service')
+  const previousUnit = ['# Managed by harness-engineering-platform dsh-platform autostart.',
+    `Environment="HARNESS_PROGRAM_ROOT=${prefix}"`, `Environment="HARNESS_ASSET_ROOT=${fromDataRoot}"`,
+    `Environment="HARNESS_MANAGER_DSH_HOME=${oldHome}"`, ''].join('\n')
+  mkdirSync(join(unit, '..'), { recursive: true })
+  writeFileSync(unit, previousUnit, { mode: 0o600 })
+  const tools = join(home, 'bin')
+  mkdirSync(tools)
+  const systemdCalls = join(home, 'systemd-calls')
+  writeFileSync(join(tools, 'systemctl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${systemdCalls}'\n`, { mode: 0o755 })
   const launcher = join(prefix, 'platform/dsh-platform')
   const run = () => spawnSync(process.execPath, ['--input-type=module', '-e',
     `import {relocate} from ${JSON.stringify(new URL('../relocate.mts', import.meta.url).href)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`],
-  { encoding: 'utf8', env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, 'conf'),
+  { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: tools + ':' + process.env.PATH, XDG_CONFIG_HOME: join(home, 'conf'),
     HARNESS_ASSET_ROOT: fromDataRoot, HARNESS_MANAGER_DSH_HOME: oldHome } })
   writeFileSync(launcher, '#!/bin/sh\nexit 17\n', { mode: 0o755 })
   const failed = run()
@@ -50,6 +62,7 @@ test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复
   assert.equal(readFileSync(configuration, 'utf8'), before)
   assert.equal(readFileSync(environment, 'utf8'), previousShell)
   assert.equal(readFileSync(locator, 'utf8'), previousLocator)
+  assert.equal(readFileSync(unit, 'utf8'), previousUnit)
   assert.equal(existsSync(dataRoot), false)
   writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   const migrated = run()
@@ -58,6 +71,8 @@ test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复
   assert.equal(readFileSync(configuration, 'utf8'), before.replace(fromDataRoot, dataRoot))
   assert.match(readFileSync(environment, 'utf8'), new RegExp(`HARNESS_MANAGER_DSH_HOME='${newHome}'`))
   assert.deepEqual(JSON.parse(readFileSync(locator, 'utf8')), { assetRoot: dataRoot, managerDshHome: newHome })
+  assert.equal(readFileSync(unit, 'utf8'), previousUnit.replaceAll(fromDataRoot, dataRoot))
+  assert.deepEqual(readFileSync(systemdCalls, 'utf8').trim().split('\n'), Array(3).fill('--user daemon-reload'))
   assert.equal(realpathSync(oldHome), newHome)
 })
 
@@ -74,7 +89,9 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
     const { prefix, fromDataRoot, dataRoot } = options
     const id = 'workspace-' + randomUUID()
     writeFileSync(join(fromDataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id, legacyRoots: [] }))
-    for (const [path, module] of [['env/config.mts', '../../env/config.mts'], ['store/workspace-relocation.mts', '../../store/workspace-relocation.mts']]) {
+    const modules = [['env/config.mts', '../../env/config.mts'], ['store/workspace-relocation.mts', '../../store/workspace-relocation.mts'],
+      ['store/restore-authorities.mts', '../../store/restore-authorities.mts']]
+    for (const [path, module] of modules) {
       const target = join(prefix, 'platform', path)
       mkdirSync(join(target, '..'), { recursive: true })
       writeFileSync(target, `export * from ${JSON.stringify(new URL(module, import.meta.url).href)}\n`)
@@ -103,6 +120,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal(databaseUrlFile(prefix), local.appUrlFile)
       assert.equal(existsSync(dataRoot), false)
       assert.equal((await listInstances(fromDataRoot, local.appUrlFile)).length, 1)
+      assert.equal(JSON.parse(readFileSync(join(fromDataRoot, '.local/cache/gateway-routes.json'))).root, fromDataRoot)
 
       writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
       const moved = run()
@@ -111,6 +129,7 @@ test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复
       assert.equal(databaseUrlFile(prefix), current.appUrlFile)
       assert.equal((await inspectStore(current.appUrlFile)).state, 'ready')
       assert.equal((await listInstances(dataRoot, current.appUrlFile))[0].payload.name, 'check')
+      assert.equal(JSON.parse(readFileSync(join(dataRoot, '.local/cache/gateway-routes.json'))).root, dataRoot)
       assert.equal((await listWorkspaceAudit(dataRoot, current.appUrlFile)).filter(event => event.action === 'relocate').length, 3)
       assert.equal(JSON.parse(run().stdout).status, 'unchanged')
     } finally { purgeCorePostgres(local, image) }

@@ -104,17 +104,20 @@ async function relocationConfiguration(plan: ReturnType<typeof planRelocation>, 
     entries.push(`HEP_DATABASE_URL_FILE=${dataRoot + connection.slice(fromDataRoot.length)}`)
   }
   const authorities = ['HEP_INSTANCE_PG_ENABLED', 'HEP_EVALUATION_PG_ENABLED', 'HEP_BUSINESS_CONTROL_PG_ENABLED', 'HEP_MCP_PG_ENABLED'] as const
-  let binding: ((from: string, to: string, apply?: boolean) => Promise<void>) | undefined
+  let postgres: { bind: (from: string, to: string, apply?: boolean) => Promise<void>; project: (data: string) => Promise<void> } | undefined
   if (authorities.some(key => settings[key]?.value === true)) {
     if (typeof connection !== 'string' || !connection) throw new Error('已启用 PostgreSQL 数据域，迁移需要工作区连接文件')
     const placement = pathToFileURL(join(prefix, 'platform/store/workspace-relocation.mts')).href
     const { relocatePostgresWorkspace } = await import(placement) as typeof import('../store/workspace-relocation.mts')
-    binding = (from, to, apply) => relocatePostgresWorkspace(connection, workspaceId, from, to, apply)
+    const projections = pathToFileURL(join(prefix, 'platform/store/restore-authorities.mts')).href
+    const { refreshPostgresProjections } = await import(projections) as typeof import('../store/restore-authorities.mts')
+    postgres = { bind: (from, to, apply) => relocatePostgresWorkspace(connection, workspaceId, from, to, apply),
+      project: data => refreshPostgresProjections(prefix, data, connection) }
     // 恢复回执可处理事务提交前或提交后的两种位置。
-    await binding(resume ? fromDataRoot : currentRoot, currentRoot)
+    await postgres.bind(resume ? fromDataRoot : currentRoot, currentRoot)
   }
   config.loadEnvironment({ root: prefix, overrides: entries })
-  return { file, binding, update: () => config.setEnvironment({ root: prefix, entries }) }
+  return { file, postgres, update: () => config.setEnvironment({ root: prefix, entries }) }
 }
 
 function relocateBindings(envFile: string, original: string, locator: string, oldHome: string, plan: ReturnType<typeof planRelocation>) {
@@ -137,7 +140,8 @@ export async function relocate(options: RelocateOptions) {
   if (!dataRootLine.test(originalEnv)) throw new Error('安装器环境文件缺少数据根设置；未修改')
   if (mode !== 'existing' && !originalEnv.includes(`HARNESS_ASSET_ROOT:-${quote(fromDataRoot)}`)) throw new Error('原数据根与安装器启动定位不一致；未修改')
   const configuration = await relocationConfiguration(plan, options.resume)
-  const lifecycle = await import(pathToFileURL(join(prefix, 'platform/lifecycle.mts')).href)
+  const lifecycle = await import(pathToFileURL(join(prefix, 'platform/lifecycle.mts')).href) as typeof import('../lifecycle.mts')
+  const autostart = lifecycle.autostartRelocation?.(prefix, fromDataRoot, dataRoot)
   const state = lifecycle.managedState(mode === 'existing' ? dataRoot : fromDataRoot, prefix)
   if (state && !lifecycle.ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程尚未就绪；未执行迁移')
   const sessions = state ? await sessionSnapshot(state.url, fromDataRoot) : []
@@ -159,7 +163,9 @@ export async function relocate(options: RelocateOptions) {
       if (!backup) throw new Error('没有匹配的迁移恢复回执；未启动平台')
       const receipt = json(join(backup, 'receipt.json'))
       if (options.dryRun) return { ...receipt, status: 'resume-planned' }
-      await configuration?.binding?.(fromDataRoot, dataRoot, true)
+      await configuration?.postgres?.bind(fromDataRoot, dataRoot, true)
+      await configuration?.postgres?.project(dataRoot)
+      autostart?.update()
       if (!state) {
         if (!receipt.platform) throw new Error('恢复回执缺少原平台地址；未使用默认地址启动')
         platformCommand(prefix, dataRoot, ['start', ...platformAddressArgs(receipt.platform)], join(backup, 'lifecycle.log'))
@@ -188,7 +194,7 @@ export async function relocate(options: RelocateOptions) {
   report.backup = backup
   const home = managerHome(fromDataRoot)
   const profile = join(home, 'profiles/harness-platform')
-  const files = [envFile, locator, ...(configuration ? [configuration.file] : []), join(fromDataRoot, 'workspace.json'),
+  const files = [envFile, locator, ...(configuration ? [configuration.file] : []), ...(autostart ? [autostart.path] : []), join(fromDataRoot, 'workspace.json'),
     join(home, 'storages/workspace.json'),
     ...['package.json', 'harness-platform.patch.yml', 'cordis.patch.yml'].map(name => join(profile, name)),
     ...(fstab === undefined ? [] : ['/etc/fstab'])]
@@ -205,6 +211,7 @@ export async function relocate(options: RelocateOptions) {
   const command = (args: string[], root: string) => platformCommand(prefix, root, args, log)
   const targetExisted = existsSync(dataRoot)
   let relocated = false, stopped = false, startAttempted = false, bindingAttempted = false
+  let serviceUpdated = false
   try {
     if (fstab !== undefined) {
       mkdirSync(dataRoot, { recursive: true })
@@ -231,10 +238,12 @@ export async function relocate(options: RelocateOptions) {
     save(join(dataRoot, 'workspace.json'), workspace)
     configuration?.update()
     relocateBindings(envFile, originalEnv, locator, home, plan)
-    if (configuration?.binding) {
+    if (configuration?.postgres) {
       bindingAttempted = true
-      await configuration.binding(fromDataRoot, dataRoot, true)
+      await configuration.postgres.bind(fromDataRoot, dataRoot, true)
+      await configuration.postgres.project(dataRoot)
     }
+    if (autostart) { serviceUpdated = true; autostart.update() }
     command(['prepare', '--offline', '--use-prebuilt'], dataRoot)
     if (state) {
       startAttempted = true
@@ -257,7 +266,7 @@ export async function relocate(options: RelocateOptions) {
     console.error('dsh-deploy relocate: 失败，恢复原定位与配置')
     try {
       if (startAttempted) command(['stop'], dataRoot)
-      if (bindingAttempted) await configuration?.binding?.(dataRoot, fromDataRoot, true)
+      if (bindingAttempted) await configuration?.postgres?.bind(dataRoot, fromDataRoot, true)
       if (relocated) {
         if (mode === 'bind') execFileSync('umount', [dataRoot], { stdio: 'pipe' })
         else {
@@ -269,6 +278,8 @@ export async function relocate(options: RelocateOptions) {
         if (content === undefined) rmSync(file, { force: true })
         else { writeFileSync(file, content); chmodSync(file, permissions!) }
       }
+      if (serviceUpdated) autostart?.reload()
+      if (bindingAttempted) await configuration?.postgres?.project(fromDataRoot)
       if (fstab !== undefined && existsSync('/run/systemd/system')) execFileSync('systemctl', ['daemon-reload'], { stdio: 'pipe' })
       if (existsSync(dataRoot) && !targetExisted && readdirSync(dataRoot).length === 0) rmSync(dataRoot, { recursive: true })
       if (targetExisted && !existsSync(dataRoot)) mkdirSync(dataRoot)
