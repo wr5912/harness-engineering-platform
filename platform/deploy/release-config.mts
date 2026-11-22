@@ -31,7 +31,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   const agent = { resourcesDir: locate(selected.agent.resourcesDir), mode: selected.agent.mode ?? 'online' }
   if (!['online', 'offline'].includes(agent.mode)) throw Error('独立包模式须为 online 或 offline')
   const configured = selectedRuntimeImage(dataRoot, environment)
-  const configuredRole = configured?.arch === selected.arch ? configured.role : undefined
+  const configuredRole = configured && configured.arch === selected.arch ? configured.role : undefined
   let expected: { tag?: string; fingerprint?: string } = {}
   try { expected = expectedImage(programRoot, selected.arch, process.env, readRuntimeRole(configuredRole)) }
   catch (error) { warnings.push(`镜像来源信息无法读取：${error instanceof Error ? error.message : error}`) }
