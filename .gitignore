@@ -43,3 +43,6 @@ evidence/
 screenshots/
 *.log
 *.tsbuildinfo
+
+# 工作区同步生成的研发 Skill。
+/.agents/skills/hep-code-review

@@ -35,7 +35,6 @@
       "runtime/adapters/dsh-container/**/test_*.py",
       "runtime/research/kev-data/tests/**/test_*.py",
       "runtime/research/test_evaluation_contract.py",
-      ".agents/skills/reviewing-agent-skills/tests/**/test_*.py",
       "platform/mcp/lfx/test_runtime.py"
     ],
     "test-deploy": [

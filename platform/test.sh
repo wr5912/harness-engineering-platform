@@ -49,7 +49,7 @@ run_pnpm() {
 test_python() {
   cd "$ROOT"
   prepare_research
-  run_python -m pytest -q platform/test_dsh_platform.py platform/test_prebuilt_prepare.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py .agents/skills/reviewing-agent-skills/tests "$@"
+  run_python -m pytest -q platform/test_dsh_platform.py platform/test_prebuilt_prepare.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py "$@"
 }
 
 prepare_research() {
