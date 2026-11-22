@@ -8,15 +8,15 @@
     "home-root": 7
   },
   "C-SSOT-05": {
-    "experiment-path": 139,
-    "mcp-credential-path": 40,
-    "mcp-v1-store": 32
+    "experiment-path": 90,
+    "mcp-credential-path": 18,
+    "mcp-v1-store": 26
   },
   "C-REV-01": {
-    "max-depth": 612,
+    "max-depth": 594,
     "max-lines": 8,
-    "max-lines-per-function": 142,
-    "sonarjs/cognitive-complexity": 415,
+    "max-lines-per-function": 139,
+    "sonarjs/cognitive-complexity": 409,
     "floating-promise": 0,
     "duplicate-blocks": 39,
     "ruff-complexity": 63,
