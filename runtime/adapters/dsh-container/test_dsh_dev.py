@@ -584,6 +584,33 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.assert_model_policy_current(policy, repo=repo)
 
+    def test_fixed_business_model_identity_uses_resolved_snapshot(self, tmp_path):
+        repo = tmp_path / "data"
+        origin = tmp_path / "business-agents"
+        current = origin / "agents/example-agent/harness.yaml"
+        snapshot = repo / ".local/business-sources" / ("1" * 40) / "example-agent/agents/example-agent"
+        snapshot.mkdir(parents=True)
+        fixed = snapshot / "harness.yaml"
+        fixed.write_text("agent: {id: example-agent}\n", encoding="utf8")
+        current.parent.mkdir(parents=True)
+        current.write_text(fixed.read_text() + "# current worktree only\n", encoding="utf8")
+        config = repo / "config/business-model-default.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps({"schema_version": "1.2",
+                                     "default": {"provider": "deepseek-official", "model": "deepseek-flash"}}))
+        fixed_hash = hashlib.sha256(fixed.read_bytes()).hexdigest()
+        projection = tmp_path / "model-policy.json"
+        projection.write_text(json.dumps(self.policy(manifest_sha256=fixed_hash,
+            business_model_revision=hashlib.sha256(config.read_bytes()).hexdigest())))
+        contract = {"source_kind": "business", "source_ref": "git:" + ("1" * 40), "reference_root": str(snapshot)}
+        policy = dev.read_model_policy(str(projection), "example-agent", repo=repo, contract=contract)
+        assert policy["manifest_sha256"] == fixed_hash
+        current.unlink()
+        dev.assert_model_policy_current(policy, repo=repo, contract=contract)
+        fixed.write_text(fixed.read_text() + "# unexpected change\n", encoding="utf8")
+        with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+            dev.assert_model_policy_current(policy, repo=repo, contract=contract)
+
     def test_unmarked_default_and_arbitrary_plugin_are_rejected(self):
         outside = self.policy(manifest_sha256="0" * 64,
                               default={"provider": "deepseek-official", "model": "deepseek-pro"})
@@ -702,7 +729,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                 mock.patch.object(dev, "read_model_policy", return_value=projected) as reader, \
                 mock.patch.object(dev, "assert_asset_dependencies") as dependencies:
             prepared, current = dev.prepare_up(args)
-            reader.assert_called_once_with("/fixture/model-policy.json", contract["agent_id"], repo=dev.REPO)
+            reader.assert_called_once_with("/fixture/model-policy.json", contract["agent_id"], repo=dev.REPO, contract=contract)
             dependencies.assert_not_called()
             assert (current) is None
             assert (prepared["model_policy"]["source"]) == ("analysis-runtime")
