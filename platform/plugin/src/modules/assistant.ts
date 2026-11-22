@@ -10,7 +10,7 @@ import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-
 import { background, type PlatformModules } from './service.ts'
 
 export const name = 'hep-assistant-tools'
-export const inject = ['hepModules', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessionProjectionCache', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
+export const inject = ['hepModules', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'sessionProjectionCache', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
 
 export function apply(ctx: Context) {
   const modules: PlatformModules = ctx.hepModules

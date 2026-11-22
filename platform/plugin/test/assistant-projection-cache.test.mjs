@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { build } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionStore, appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { assistantProjection } from '../src/assistant/index.ts'
 import { TOOL_INPUT_JSON_RETRY_POLICY } from '../src/assistant/tool-input-recovery.ts'
 import { compactAssistantHistory } from '../src/assistant/history-cache.ts'
+import { managerSources } from '../build.mjs'
+import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 const sdkRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-session'))
 const { snapshotJsonValue } = await import(sdkRequire.resolve('@deepseek-ai/dsh-util-values'))
@@ -88,4 +92,60 @@ test('历史缓存覆盖父工作区、业务仓和旧数据根，排除程序�
   assert.deepEqual(result, { written: 4, skipped: 1, failed: 0 })
   assert.deepEqual([...written], rows.slice(0, 4).map(row => row.header.id))
   assert.equal(closed.length, 4)
+})
+
+test('助手模块启动后能从原生冷会话重建历史缓存', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'manager-history-native-'))
+  const ctx = new Context()
+  t.after(async () => { await ctx.fiber.dispose(); rmSync(root, { recursive: true, force: true }) })
+  symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(root, 'node_modules'))
+  const outfile = join(root, 'assistant.mjs')
+  await build({ entryPoints: [fileURLToPath(new URL('../src/modules/assistant.ts', import.meta.url))], outfile,
+    bundle: true, platform: 'node', format: 'esm', packages: 'external', loader: { '.svg': 'dataurl' }, plugins: [managerSources] })
+  const assistantModule = await import(pathToFileURL(outfile).href)
+  const [session, persistence, projections, cache, storage, json, domain] = await Promise.all([
+    'session', 'session-persistence-jsonl', 'session-projection', 'session-projection-cache', 'storage', 'storage-json', 'storage-domain',
+  ].map(name => runtimeModule(`@deepseek-ai/dsh-${name}`)))
+  await ctx.plugin(storage.default)
+  await ctx.plugin(json, { root: join(root, 'storage') })
+  await ctx.plugin(domain, { backend: 'json' })
+  await ctx.plugin(session.default)
+  await ctx.plugin(projections.default)
+  await ctx.plugin(persistence, { root: join(root, 'sessions'), compression: 'none' })
+
+  const assetRoot = join(root, 'harness-engineering-platform-data')
+  mkdirSync(assetRoot)
+  const prepared = ctx.sessions.prepare(session.SessionId('cold-history'), { meta: { cwd: assetRoot } })
+  const detach = ctx.sessions.enter(prepared)
+  ctx.sessions.announce(prepared)
+  const user = createUserMessage({ content: [{ type: 'text', text: '查看现有管理会话' }], source: { kind: 'user' } })
+  prepared.append('user/message', user, { surfaceOp: 'append' })
+  const log = await ctx.sessionPersistence.create(prepared.header)
+  try { await log.append(prepared.snapshotEvents()); await log.flush() }
+  finally { await log.close(); detach() }
+  await ctx.plugin(cache.default, { writeEveryEvents: 100, writeIntervalMs: 60_000 })
+  const rows = await ctx.sessionPersistence.list({ signal: new AbortController().signal })
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].header.id, prepared.id)
+  assert.equal(rows[0].header.cwd, assetRoot)
+  assert.ok(rows[0].revision)
+  assert.equal(rows[0].revision, (await ctx.sessionPersistence.stat(prepared.id)).revision)
+  assert.equal(ctx.sessions.get(prepared.id), undefined)
+  const cached = () => ctx.sessionProjectionCache.cachedSnapshot(rows[0].header, ['harnessPlatformAssistant'])
+  assert.equal(cached(), undefined)
+
+  const degraded = []
+  await ctx.plugin({ name: 'assistant-history-test-ports', apply(ctx) {
+    ctx.provide('hepModules', { assetRoot, notify() {}, register() {}, degraded(...issue) { degraded.push(issue) } })
+    for (const name of ['sessionController', 'sessionQuery', 'skills', 'attachments', 'fs']) ctx.provide(name, {})
+    ctx.provide('tools', { register() {} })
+    ctx.provide('agents', new Map())
+  } })
+  await ctx.plugin(assistantModule)
+  await t.waitFor(() => {
+    assert.deepEqual(degraded, [])
+    assert.ok(cached()?.values.harnessPlatformAssistant)
+  }, { timeout: 1500 })
+  assert.equal(ctx.sessions.get(prepared.id), undefined)
+  assert.equal((await ctx.sessionPersistence.stat(prepared.id)).revision, rows[0].revision)
 })
