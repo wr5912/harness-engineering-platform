@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 const PLATFORM_ROOT = resolve(dirname(fileURLToPath(import.meta.url)))
 const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 
-type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'data' | 'test' | 'check' | 'dsh' | 'paths' | 'config'
+type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'data' | 'test' | 'check' | 'dsh' | 'paths' | 'config' | 'db'
 const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
 const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
@@ -20,6 +20,7 @@ const domains: Record<Domain, { description: string; command: string[] }> = {
   instance: { description: 'DSH 实例创建、启停、重载和状态', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-dev')] },
   mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
   data: { description: '诊断数据仓 MCP 目录与清单的一致性', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
+  db: { description: '检查、迁移、备份和恢复 PostgreSQL 存储', command: [effectiveNode, join(PLATFORM_ROOT, 'store/cli.mts')] },
   test: { description: '统一加载运行环境并执行平台回归测试', command: [join(PLATFORM_ROOT, 'test.sh')] },
   check: { description: '执行源码仓库的阻断检查、棘轮和告警', command: [effectiveNode, join(PLATFORM_ROOT, 'check/runner.mts')] },
   dsh: { description: '检查锁定版 DSH API，预演升级与回滚来源锁', command: [effectiveNode, join(PLATFORM_ROOT, 'dsh/upgrade.mts')] },

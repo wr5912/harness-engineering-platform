@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../store.mts'
+import { backupDatabase, restoreDatabase } from '../backup.mts'
+
+const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
+const image = process.env.HEP_TEST_POSTGRES_IMAGE
+
+test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { skip: !image }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-store-'))
+  const container = 'hep-store-test-' + process.pid + '-' + Date.now()
+  const run = (...args) => {
+    const result = spawnSync('docker', args, { encoding: 'utf8', timeout: 20000 })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  const fixture = 'test-local-only'
+  let app
+  let admin
+  let created = false
+  try {
+    run('run', '-d', '--pull', 'never', '--name', container, '-p', '127.0.0.1::5432',
+      '--label', 'io.hep.retention=ephemeral', '-e', 'POSTGRES_PASSWORD=' + fixture, image)
+    created = true
+    const port = run('port', container, '5432/tcp').split(':').at(-1)
+    const urlFile = join(root, 'admin')
+    writeFileSync(urlFile, `postgresql://postgres:${fixture}@127.0.0.1:${port}/postgres\n`, { mode: 0o600 })
+    let status = await inspectStore(urlFile)
+    for (let attempt = 0; status.state === 'unreachable' && attempt < 36; attempt++) {
+      await wait(250)
+      status = await inspectStore(urlFile)
+    }
+    assert.equal(status.state, 'schema_mismatch')
+    assert.deepEqual(await migrateStore(urlFile), ['0001_initial'])
+    assert.deepEqual(await migrateStore(urlFile), [])
+    assert.equal((await inspectStore(urlFile)).state, 'ready')
+
+    admin = createStore(readDatabaseUrl(urlFile))
+    await sql.raw("CREATE ROLE hep_fixture LOGIN PASSWORD 'test-app-local-only'; GRANT hep_app TO hep_fixture").execute(admin)
+    const appFile = join(root, 'app')
+    writeFileSync(appFile, `postgresql://hep_fixture:test-app-local-only@127.0.0.1:${port}/postgres\n`, { mode: 0o600 })
+    assert.equal((await inspectStore(appFile)).state, 'ready')
+    app = createStore(readDatabaseUrl(appFile))
+    await sql`insert into hep.workspaces (id, root, host) values ('workspace-1', '/fixture/data', 'fixture-host')`.execute(app)
+    const provision = id => sql`insert into hep.instances (id, workspace_id, name, agent_id, port, mode, status)
+      values (${id}, 'workspace-1', ${id}, 'demo-agent', 19501, 'managed', 'creating')`.execute(app)
+    const results = await Promise.allSettled([provision('instance-a'), provision('instance-b')])
+    assert.equal(results.filter(row => row.status === 'fulfilled').length, 1)
+    assert.equal(results.find(row => row.status === 'rejected')?.reason?.code, '23505')
+    await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome)
+      values ('audit-1', 'test-user', 'create', 'instance', 'instance-a', 'success')`.execute(app)
+    assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, 1)
+    await assert.rejects(sql`delete from hep.audit_events`.execute(app), { code: '42501' })
+    await assert.rejects(sql`update hep.audit_events set outcome = 'other'`.execute(app), { code: '42501' })
+    const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
+    assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
+    assert.match(backup.sha256, /^[a-f0-9]{64}$/)
+    await sql.raw('DROP SCHEMA hep CASCADE').execute(admin)
+    assert.equal((await inspectStore(urlFile)).state, 'schema_mismatch')
+    assert.deepEqual(restoreDatabase(urlFile, backup.archive, image), backup)
+    assert.equal((await inspectStore(appFile)).state, 'ready')
+    assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, 1)
+    appendFileSync(backup.archive, 'changed fixture')
+    assert.throws(() => restoreDatabase(urlFile, backup.archive, image), /校验和不一致/)
+    await app.destroy()
+    app = undefined
+    await admin.destroy()
+    admin = undefined
+    run('stop', container)
+    assert.equal((await inspectStore(appFile)).state, 'unreachable')
+  } finally {
+    await app?.destroy()
+    await admin?.destroy()
+    if (created) run('rm', '--force', '-v', container)
+    rmSync(root, { recursive: true, force: true })
+  }
+})

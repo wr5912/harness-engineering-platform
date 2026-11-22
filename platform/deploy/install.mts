@@ -1,7 +1,7 @@
 import { managerHome } from '../manager-home.mts'
 import { atomicWrite } from '../plugin/src/tasks/files.ts'
 import { randomUUID } from 'node:crypto'
-import { workspaceLocator } from '../paths.mts'
+import { workspaceLocalPath, workspaceLocator } from '../paths.mts'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
@@ -17,7 +17,7 @@ import { prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
-import { ensurePlatformEnvironment, platformEnvPath } from '../env/config.mts'
+import { ensurePlatformEnvironment, platformEnvPath, readEnv, setEnvironment } from '../env/config.mts'
 import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
@@ -49,6 +49,7 @@ export interface InstallReport {
   rewritten: string[]
   oldReferences: Array<{ file: string; pattern: string }>
   image?: { tag?: string; id?: string; loaded: boolean; reused?: boolean; selected?: boolean }
+  database?: { location: 'local' | 'external'; status: { state: string }; address?: string }
   prepare: 'skipped' | 'ok'
   autostart: 'skipped' | 'enabled'
   pendingInstances: string[]
@@ -123,6 +124,7 @@ export function install(options: InstallOptions): InstallReport {
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
   let env: NodeJS.ProcessEnv
+  let postgresImage: string | undefined
   try {
     console.error('install: 正在安装程序、工作区和配置')
     if (workspace) {
@@ -205,6 +207,15 @@ export function install(options: InstallOptions): InstallReport {
     if (options.preserveFrom) {
       const previousEnvironment = platformEnvPath(options.preserveFrom.prefix)
       if (existsSync(previousEnvironment) && !existsSync(platformEnvPath(prefix))) copyTree(previousEnvironment, platformEnvPath(prefix))
+      const previousPostgres = workspaceLocalPath(options.preserveFrom.dataRoot, 'postgres')
+      if (existsSync(previousPostgres)) {
+        const postgres = workspaceLocalPath(dataRoot, 'postgres')
+        copyTree(previousPostgres, postgres)
+        const configured = readEnv(platformEnvPath(prefix), 'platform').HEP_DATABASE_URL_FILE
+        if (configured === join(previousPostgres, 'app.url')) {
+          setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + join(postgres, 'app.url')] })
+        }
+      }
     }
     const initialModel = existsSync(platformEnvPath(prefix)) ? undefined : readBusinessDefault(dataRoot, prefix).default
     ensurePlatformEnvironment(prefix, {
@@ -243,6 +254,16 @@ export function install(options: InstallOptions): InstallReport {
       }
     } else if (manifest.image && options.skipImage) {
       warnings.push('按要求跳过镜像导入')
+    }
+    if (manifest.postgres && !options.skipImage) {
+      const entry = manifest.postgres
+      if (!entry.id || entry.arch !== manifest.package.arch || !/^sha256:[a-f0-9]{64}$/.test(entry.id)) {
+        throw new Error('PostgreSQL 镜像清单缺少与安装包架构一致的身份')
+      }
+      const image = findAvailableImage({ id: entry.id, arch: entry.arch })
+        ?? loadImageArchive(join(bundleRoot, safeRelative(entry.archive)), entry)
+      if (image.id !== entry.id || image.arch !== entry.arch) throw new Error('PostgreSQL 离线镜像身份与清单不符')
+      postgresImage = image.id
     }
 
     const previousPath = process.env.PATH
@@ -294,6 +315,18 @@ export function install(options: InstallOptions): InstallReport {
 
   if (options.start) {
     console.error('install: 正在启动平台并启用自启动')
+  if (postgresImage) {
+    console.error('install: 正在启动和迁移工作区 PostgreSQL')
+    try {
+      report.database = JSON.parse(run(env.HEP_NODE ?? env.HARNESS_NODE ?? process.execPath,
+        [join(prefix, 'platform/store/cli.mts'), 'init', '--root', prefix, '--data-root', dataRoot,
+          '--postgres-image', postgresImage, '--json'], { env }))
+      if (report.database!.status.state !== 'ready') warnings.push('外部 PostgreSQL 尚未就绪；主平台可独立启动')
+    } catch (error) {
+      throw new Error('数据库初始化失败，已保留安装和数据库资源供重试：' + (error instanceof Error ? error.message : String(error)))
+    }
+  }
+
     if (options.host) {
       const gatewayPath = join(dataRoot, 'config/business-access.json')
       const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined

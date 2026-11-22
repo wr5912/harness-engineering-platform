@@ -1,0 +1,41 @@
+name: ${HEP_POSTGRES_PROJECT:?}
+
+services:
+  postgres:
+    image: ${HEP_POSTGRES_IMAGE:-postgres:17-alpine}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hep
+      POSTGRES_PASSWORD_FILE: /run/secrets/hep_pg_admin_password
+    secrets: [hep_pg_admin_password]
+    ports: ["127.0.0.1::5432"]
+    volumes:
+      - data:/var/lib/postgresql/data
+    labels:
+      io.hep.workspace: ${HEP_WORKSPACE_ID:?}
+      io.hep.component: postgres
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -d, hep, -U, postgres]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+secrets:
+  hep_pg_admin_password:
+    file: ${HEP_POSTGRES_SECRET_FILE:?}
+
+volumes:
+  data:
+    labels:
+      io.hep.workspace: ${HEP_WORKSPACE_ID:?}
+      io.hep.component: postgres
+
+networks:
+  default:
+    labels:
+      io.hep.workspace: ${HEP_WORKSPACE_ID:?}
+      io.hep.component: postgres

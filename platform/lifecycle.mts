@@ -489,7 +489,26 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const owner = serviceOwner(dataRoot) ? 'systemd' : 'direct'
     const logSource = owner === 'systemd' ? `journalctl --user -u ${autostartService}` : state?.log
     const runtimeNodeHeapMb = state ? processHeapMb(state.pid) : undefined
-    console.log(flags.has('--json') ? JSON.stringify({ status, ...state, runtimeNodeHeapMb, owner, logSource, lastExit: existsSync(join(dataRoot, '.local/platform-service/last-exit.json')) ? json(join(dataRoot, '.local/platform-service/last-exit.json')) : undefined }, null, 2) : `${status}${state ? ` ${state.publicUrl ?? state.url}\nPID：${state.pid}\n堆启动配置：${state.nodeHeapMb === undefined ? '未知（旧启动记录）' : `${state.nodeHeapMb} MiB`}\n运行进程堆参数：${runtimeNodeHeapMb === undefined ? '未知（未读取到显式参数）' : `${runtimeNodeHeapMb} MiB`}\n日志：${logSource}` : ''}`)
+    const databaseUrlFile = configuration.HEP_DATABASE_URL_FILE?.value
+    let database
+    if (typeof databaseUrlFile === 'string') {
+      try { database = await (await import('./store/store.mts')).inspectStore(databaseUrlFile) }
+      catch { database = { state: 'configuration_error' } }
+    }
+    const lastExitFile = join(service, 'last-exit.json')
+    const lastExit = existsSync(lastExitFile) ? json(lastExitFile) : undefined
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, owner, logSource, lastExit, database }, null, 2))
+    } else {
+      const lines = [status + (state ? ' ' + (state.publicUrl ?? state.url) : '')]
+      if (state) {
+        const configuredHeap = state.nodeHeapMb === undefined ? '未知（旧启动记录）' : `${state.nodeHeapMb} MiB`
+        const runtimeHeap = runtimeNodeHeapMb === undefined ? '未知（未读取到显式参数）' : `${runtimeNodeHeapMb} MiB`
+        lines.push('PID：' + state.pid, '堆启动配置：' + configuredHeap, '运行进程堆参数：' + runtimeHeap, '日志：' + logSource)
+      }
+      if (database) lines.push('数据库：' + database.state + (database.state === 'schema_mismatch' ? '（运行 hep db migrate）' : ''))
+      console.log(lines.join('\n'))
+    }
     return 0
   }
   const defined = (key: string) => configuration[key]?.source?.layer !== 'schema' ? configuration[key]?.value : undefined

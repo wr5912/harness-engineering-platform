@@ -17,6 +17,7 @@ import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { copyPostgresImage } from './postgres-image.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -267,6 +268,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const extensions = compileProgramArtifacts(join(staging, bundlePaths.program), dataRoot ? join(staging, bundlePaths.data) : undefined)
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
+  const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, options.assetsDir!) : undefined
   const hostResources = join(programRoot, '.local/docker-resources', options.arch)
   try { verifyDockerResourceFiles(hostResources, options.arch) }
   catch (error) { console.warn(`pack warning: ${error instanceof Error ? error.message : String(error)}`) }
@@ -302,6 +304,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     runtime,
     extensions,
     image,
+    postgres,
     data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
     sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, `${bundlePaths.data}/mcp/manager.json`,
       `${bundlePaths.repositories}/data.bundle`, ...(workspace ? [bundlePaths.managerHome] : [])] : undefined,

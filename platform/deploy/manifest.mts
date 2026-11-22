@@ -62,6 +62,7 @@ export interface Manifest {
   runtime: Record<string, RuntimeEntry>
   extensions?: Array<{ id: string; output: string }>
   image?: ImageEntry
+  postgres?: ImageEntry
   data?: DataEntry
   workspace?: {
     sourceRoot: string
