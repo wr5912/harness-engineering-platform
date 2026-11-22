@@ -11,6 +11,7 @@ import { backupDatabase, restoreDatabase } from '../backup.mts'
 import { activateInstanceDatabase, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
 import { readInstanceRegistration } from '../registration.mts'
 import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
+import { importBusinessControl, planBusinessControlImport } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 
@@ -42,7 +43,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       status = await inspectStore(urlFile)
     }
     assert.equal(status.state, 'schema_mismatch')
-    assert.deepEqual(await migrateStore(urlFile), ['0001_initial', '0002_instance_payload'])
+    assert.deepEqual(status.expected.slice(0, 3), ['0001_initial', '0002_instance_payload', '0003_business_control_payload'])
+    assert.deepEqual(await migrateStore(urlFile), status.expected)
     assert.deepEqual(await migrateStore(urlFile), [])
     assert.equal((await inspectStore(urlFile)).state, 'ready')
 
@@ -71,7 +73,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       const directory = join(instanceStateRoot(data), name)
       mkdirSync(directory, { recursive: true })
       const file = join(directory, 'instance.json')
-      writeFileSync(file, JSON.stringify({ name, asset_root: data, agent_id: 'demo-agent', port: 18001, profile: 'web', model_policy: { source: 'fixture' } }))
+      writeFileSync(file, JSON.stringify({ name, asset_root: data, agent_id: 'demo-agent', port: 18001, profile: 'web',
+        model_policy: { source: 'fixture' }, business_control: { runtime_generation: 'legacy-1' } }))
       return file
     }
     const savedFile = legacy('saved-instance')
@@ -95,6 +98,40 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     await assert.rejects(listInstances(data, appFile), /尚未激活/)
     await assert.rejects(activateInstanceDatabase(data, appFile, '0'.repeat(64)), /已变化/)
     assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
+    const businessPath = join(data, '.local/business-control/state.json')
+    mkdirSync(join(businessPath, '..'), { recursive: true })
+    const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15, sessions: {
+      'fixture-session': { sessionId: 'fixture-session', workspaceId: workspace, instanceId: 'saved-instance',
+        runtimeGeneration: 'legacy-1', agentId: 'demo-agent', subjectId: 'sample-owner',
+        createdAt: '2026-01-01T00:00:00Z', subject: { id: 'sample-owner' } },
+      'older-session': { sessionId: 'older-session', workspaceId: workspace, instanceId: 'saved-instance',
+        runtimeGeneration: 'old-generation', agentId: 'demo-agent', subjectId: 'sample-owner',
+        createdAt: '2026-01-01T00:00:00Z', subject: { id: 'sample-owner' } },
+    }, instances: {
+      'saved-instance': { workspaceId: workspace, instanceId: 'saved-instance', agentId: 'demo-agent', runtimeGeneration: 'legacy-1' },
+    }, restrictions: { 'fixture-restriction': { id: 'fixture-restriction', active: true, reason: 'fixture',
+      scope: { workspaceId: workspace, agentId: 'demo-agent' }, deniedActions: ['fixture:summary'] } } }
+    const orphan = structuredClone(legacyBusiness)
+    orphan.sessions['fixture-session'].instanceId = 'historical-instance'
+    writeFileSync(businessPath, JSON.stringify(orphan))
+    const mismatched = planBusinessControlImport(data)
+    assert.equal(mismatched.issues.length, 1)
+    await assert.rejects(importBusinessControl(data, appFile, mismatched.source_digest), /未解决/)
+    const before = JSON.stringify(legacyBusiness)
+    writeFileSync(businessPath, before)
+    const business = planBusinessControlImport(data)
+    assert.deepEqual(business.issues, [])
+    assert.equal(business.archived_sessions, 1)
+    assert.equal((await importBusinessControl(data, appFile, business.source_digest)).status, 'imported')
+    assert.equal((await importBusinessControl(data, appFile, business.source_digest)).status, 'unchanged')
+    const owners = await sql`select owner, payload->>'sessionId' as session from hep.business_sessions`.execute(app)
+    assert.deepEqual(owners.rows, [{ owner: 'sample-owner', session: 'fixture-session' }])
+    const archived = await sql`select legacy_id, legacy_instance_name from hep.business_control_archive`.execute(app)
+    assert.deepEqual(archived.rows, [{ legacy_id: 'older-session', legacy_instance_name: 'saved-instance' }])
+    await assert.rejects(sql`delete from hep.business_control_archive`.execute(app), { code: '42501' })
+    const restrictions = await sql`select workspace_id, instance_id, resolved_at from hep.restrictions`.execute(app)
+    assert.deepEqual(restrictions.rows, [{ workspace_id: workspace, instance_id: null, resolved_at: null }])
+    assert.equal(readFileSync(businessPath, 'utf8'), before)
     const raw = readFileSync(savedFile, 'utf8')
     await saveInstance(data, appFile, { ...JSON.parse(raw), status: 'running' })
     assert.equal(readFileSync(savedFile, 'utf8'), raw)

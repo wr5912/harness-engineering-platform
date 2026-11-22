@@ -91,6 +91,14 @@ export function planInstanceImport(dataRoot: string) {
   return { workspace_id: workspace.id, source_digest: digest, instances: records.map(({ name, port, mode, status }) => ({ name, port, mode, status })), issues }
 }
 
+export function legacyBusinessInstanceBindings(dataRoot: string) {
+  const { records, issues } = legacyInstances(dataRoot)
+  return { issues, bindings: new Map(records.filter(row => row.status !== 'deleted').map(row => {
+    const control = row.payload.business_control as { runtime_generation?: string } | undefined
+    return [row.name, { agent: row.agentId, generation: control?.runtime_generation }]
+  })) }
+}
+
 export async function importInstances(dataRoot: string, urlFile: string, expectedDigest: string) {
   const { workspace, records, issues, digest } = legacyInstances(dataRoot)
   if (issues.length || digest !== expectedDigest) throw new Error('实例对账报告包含错误或已变化，请重新预览')

@@ -69,6 +69,9 @@ try {
   if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'instances') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/instance-import-cli.mts')]
     args.splice(0, 2)
+  } else if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'business-control') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/business-import-cli.mts')]
+    args.splice(0, 2)
   } else if (command === 'data' && args[0] === 'reconcile') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/instance-import-cli.mts'), '--reconcile']
     args.splice(0, args[1] === 'instances' ? 2 : 1)
