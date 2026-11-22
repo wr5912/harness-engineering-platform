@@ -14,6 +14,8 @@ function fixture(t) {
   put('config/mcp-compositions.json', { schema_version: '1.0', compositions: [] })
   put('.local/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'local-fixture', servers: {} })
   symlinkSync('mcp-manager/credentials.json', join(root, '.local/credentials/mcp-manager.json'))
+  // 空闲旧工作区的保存锁别名通常悬空，仍需按链接归档。
+  symlinkSync('mcp-manager/credentials.lock', join(root, '.local/credentials/mcp-manager.lock'))
   put('extensions/security-operations/src/threat/source.ts', "export const test = 1\n")
   return { root, put }
 }
@@ -24,11 +26,13 @@ test('MCP 分拆迁移保留凭据及身份，激活失败恢复旧文件与链�
   await assert.rejects(applyMcpMigration(planMcpMigration(root), async () => { throw new Error('activation failed') }), /activation failed/)
   assert.equal(readFileSync(join(root, 'workspace.json'), 'utf8'), original)
   assert.equal(readlinkSync(join(root, '.local/credentials/mcp-manager.json')), 'mcp-manager/credentials.json')
+  assert.equal(readlinkSync(join(root, '.local/credentials/mcp-manager.lock')), 'mcp-manager/credentials.lock')
   assert.equal(existsSync(join(root, 'config/mcp-manager.json')), true)
   assert.equal(existsSync(join(root, 'mcp/manager.json')), false)
   await applyMcpMigration(planMcpMigration(root))
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/compositions.json'))).compositions, [])
   assert.equal(existsSync(join(root, '.local/credentials/mcp-manager.json')), false)
+  assert.equal(readlinkSync(join(root, 'mcp/.local/migration-originals/legacy-aliases/mcp-manager.lock')), 'mcp-manager/credentials.lock')
   assert.equal(JSON.parse(readFileSync(join(root, 'mcp/manager.json'))).publicationAuth.bearerToken, 'local-fixture')
   assert.equal(JSON.parse(readFileSync(join(root, 'mcp/.local/migration-originals/credentials/credentials.json'))).sharedToken, 'local-fixture')
   assert.equal(planMcpMigration(root).complete, true)

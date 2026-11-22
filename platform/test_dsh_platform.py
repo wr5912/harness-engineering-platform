@@ -367,20 +367,23 @@ if sys.argv[1:] == ["run", "build"]:
         private_path = self.assets / ("mcp/.local/credentials/credentials.json"
                                      if public_location == "mcp/manager.json"
                                      else ".local/credentials/mcp-manager/credentials.json")
-        assert private_path.is_file(), "版本化 HOME 的 prepare 必须初始化数据根的 MCP 本地凭据"
-        private = {"schemaVersion": 1, "sharedToken": "", "servers": {}}
-        assert json.loads(private_path.read_text()) == private
-        assert stat.S_IMODE(private_path.stat().st_mode) == 0o600
         if public_location == "mcp/manager.json":
+            assert not private_path.exists(), "已有管理文件使用 v2 单文件，不再创建空旁路凭据"
             migrated = json.loads(public_path.read_text())
             assert migrated["schemaVersion"] == 2
             assert migrated["servers"][0]["auth"] == {"type": "none"}
             assert stat.S_IMODE(public_path.stat().st_mode) == 0o600
             assert (self.assets / "mcp/.local/runtime/manager.json").is_file()
+            migrated["publicationAuth"]["bearerToken"] = "fixture-group-token"
+            public_path.write_text(json.dumps(migrated) + "\n", encoding="utf-8")
             preserved[public_path] = public_path.read_bytes()
-        private.update(sharedToken="fixture-group-token", servers={"saved": {"apiKey": "fixture-api-key"}})
-        private_path.write_text(json.dumps(private) + "\n", encoding="utf-8")
-        preserved[private_path] = private_path.read_bytes()
+        else:
+            private = {"schemaVersion": 1, "sharedToken": "", "servers": {}}
+            assert json.loads(private_path.read_text()) == private
+            assert stat.S_IMODE(private_path.stat().st_mode) == 0o600
+            private.update(sharedToken="fixture-group-token", servers={"saved": {"apiKey": "fixture-api-key"}})
+            private_path.write_text(json.dumps(private) + "\n", encoding="utf-8")
+            preserved[private_path] = private_path.read_bytes()
         result = self.run_cli("prepare", *prepare_args)
         assert result.returncode == 0, result.stderr
         for path, content in preserved.items():

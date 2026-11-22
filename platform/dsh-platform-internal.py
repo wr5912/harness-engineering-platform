@@ -779,7 +779,7 @@ def prepare_mcp_configuration(profile):
             raise PlatformError("MCP 配置 JSON 无效。") from None
     else:
         schema = None
-    if schema != 2:
+    if selected != canonical and schema != 2:
         migrate_mcp_patch(profile)
     else:
         patch = profile / "cordis.patch.yml"
@@ -788,7 +788,7 @@ def prepare_mcp_configuration(profile):
         source = patch.read_text(encoding="utf-8")
         normalized_mcp_patch(profile, source)
         if split_legacy_mcp(source):
-            raise PlatformError("原生 Patch 仍含 MCP 配置，与 manager.json 并存；保留两份配置。")
+            raise PlatformError("原生 Patch 仍含 MCP 配置，与数据仓管理文件并存；保留两份配置。")
     if canonical.exists() or schema == 2:
         result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
                                  str(asset_root())], capture_output=True, text=True)

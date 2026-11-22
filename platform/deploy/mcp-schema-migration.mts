@@ -63,7 +63,10 @@ export function planMcpSchemaMigration(dataRoot: string): Plan {
     return { root, original: (manager as { bytes: Buffer }).bytes, canonical: document, retired, rewrite: false }
   }
   if (document?.schemaVersion !== 1) throw new Error('MCP 配置版本不受迁移命令支持')
-  const credentials = json(retired.find(item => item.path === activeSecret), '当前布局凭据')
+  const sidecar = retired.find(item => item.path === activeSecret)
+  const credentials = !sidecar && !retired.length
+    ? { schemaVersion: 1, sharedToken: '', servers: {} }
+    : json(sidecar, '当前布局凭据')
   return { root, original: (manager as { bytes: Buffer }).bytes, retired, rewrite: true,
     canonical: convertLegacyMcpDocument(document, credentials) }
 }

@@ -14,12 +14,15 @@ type Options = { programRoot: string; dataRoot: string; dryRun?: boolean }
 type Move = { from: string; to: string }
 type Write = { path: string; body: string }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
-function files(root: string): string[] {
-  let state
-  try { state = lstatSync(root) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw error
+function pathState(path: string) {
+  try { return lstatSync(path) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return undefined
   }
+}
+function files(root: string): string[] {
+  const state = pathState(root)
+  if (!state) return []
   return state.isDirectory() ? readdirSync(root).sort().flatMap(name => files(join(root, name))) : [root]
 }
 const fingerprint = (path: string) => createHash('sha256').update(lstatSync(path).isSymbolicLink() ? 'link:' + readlinkSync(path) : readFileSync(path)).digest('hex')
@@ -117,10 +120,10 @@ export function planMcpMigration(dataRoot: string) {
 /** 事务回调失败时恢复全部来源与旧引用；用于真实激活及失败恢复测试。 */
 export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration>, activate: () => Promise<void> = async () => {}) {
   if (plan.complete) return
-  for (const source of plan.sources) if (!existsSync(source.path) || fingerprint(source.path) !== source.digest) throw new Error('迁移来源已变化，请重新规划，未覆盖并行修改')
+  for (const source of plan.sources) if (!pathState(source.path) || fingerprint(source.path) !== source.digest) throw new Error('迁移来源已变化，请重新规划，未覆盖并行修改')
   const destinations = new Set(plan.moves.map(item => item.to))
   for (const path of [...destinations, ...plan.writes.filter(item => item.path !== 'workspace.json' && !destinations.has(item.path)).map(item => item.path)]) {
-    if (existsSync(join(plan.root, path))) throw new Error(`迁移目标已有数据：${path}`)
+    if (pathState(join(plan.root, path))) throw new Error(`迁移目标已有数据：${path}`)
   }
   const directory = join(plan.root, '.local/mcp-migrations', randomUUID())
   mkdirSync(directory, { recursive: true, mode: 0o700 })

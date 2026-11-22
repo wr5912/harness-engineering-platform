@@ -1,10 +1,11 @@
 import { resolve } from 'node:path'
+import { applyMcpSchemaMigration, planMcpSchemaMigration } from './deploy/mcp-schema-migration.mts'
 import { McpConfigStore } from './plugin/src/mcp/store.ts'
 
 try {
-  const store = new McpConfigStore(resolve(process.argv[2]!), () => {})
-  store.migrate()
-  store.prepareRuntimeCatalog()
+  const root = resolve(process.argv[2]!)
+  const migration = planMcpSchemaMigration(root)
+  if (!applyMcpSchemaMigration(migration)) new McpConfigStore(root, () => {}).prepareRuntimeCatalog()
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : 'MCP 配置准备失败') + '\n')
   process.exitCode = 1

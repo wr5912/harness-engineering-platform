@@ -59,3 +59,11 @@ test('未发现现行凭据时保持配置，避免回退到与该布局无关�
   assert.throws(() => planMcpSchemaMigration(root), /当前布局凭据缺失/)
   assert.ok(existsSync(join(root, old)))
 })
+
+test('只保存了公开配置时可升级空授权，由管理员按需补齐', t => {
+  const { root } = fixture(t)
+  for (const path of [current, old, alias]) rmSync(join(root, path))
+  applyMcpSchemaMigration(planMcpSchemaMigration(root))
+  assert.equal(JSON.parse(readFileSync(join(root, manager))).publicationAuth.bearerToken, '')
+  assert.equal(existsSync(join(root, current)), false)
+})
