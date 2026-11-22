@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { assertStandardRuntimeDependencies } from '../agent/dependencies.mts'
+import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
@@ -62,6 +62,19 @@ test('标准依赖版本或完整性摘要未锁定即失败', t => {
   delete lock.packages['node_modules/zod'].integrity
   write(path, JSON.stringify(lock))
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /完整性摘要.*zod/)
+})
+
+test('C-DEP-03 按来源检查对等依赖，兼容的可选缺失不影响打包', t => {
+  const f = fixture(t)
+  catalog(f, { zod: '4.6.6' })
+  const path = join(f.candidate, 'dsh/managed/package.json')
+  const peer = { peerDependencies: { zod: '^4.6.6', 'extra-peer': '*' }, peerDependenciesMeta: { 'extra-peer': { optional: true } } }
+  write(path, JSON.stringify(peer))
+  assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data, { source: 'business:alpha' }), [])
+  peer.peerDependencies.zod = '^5.0.0'
+  write(path, JSON.stringify(peer))
+  assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [{ path: 'alpha/dsh/managed/package.json', message: 'C-DEP-03 zod 要求 ^5.0.0，锁定 Runtime 4.6.6' }])
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:alpha' }), /C-DEP-03.*zod/)
 })
 
 test('每次缓存复用均在断网容器实测，镜像启动失败禁止返回可用资源', async t => {

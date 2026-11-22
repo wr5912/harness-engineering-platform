@@ -12,3 +12,13 @@ export const mcpDependencyCheck: Check = {
     }
   },
 }
+
+export const peerDependencyCheck: Check = {
+  id: 'C-DEP-03', mode: 'block', scope: 'files', points: ['B'],
+  async run(context) {
+    const [{ checkRuntimePeerDependencies }, { defaultAssetRoot }] = await Promise.all([
+      import('../deploy/agent/dependencies.mts'), import('../paths.mts'),
+    ])
+    return checkRuntimePeerDependencies(context.root, defaultAssetRoot())
+  },
+}

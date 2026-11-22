@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { standardDependencies } from '../../../runtime/adapters/dsh-container/standard-dependencies.mts'
 import { sha256File } from '../manifest.mts'
+import { runtimePeerDependencyFindings } from './peer-dependencies.mts'
 import { modulePackage } from '../../plugin/business-boundary.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
 import type { Arch } from '../manifest.mts'
@@ -45,19 +46,8 @@ function runtimeArtifacts(programRoot: string): Array<{ artifact: string; import
   return projection.artifacts
 }
 
-/** 单智能体包检查其实际 Git 来源；平台包检查 active 清单。两者均检查共享入口。 */
-export function assertStandardRuntimeDependencies(programRoot: string, assetRoot: string, options: { source?: string; arch?: Arch } = {}) {
-  const catalog = standardDependencies(programRoot)
+function runtimeCandidates(programRoot: string, assetRoot: string, options: { source?: string }) {
   const { load } = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml')
-  const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
-  const lockedNode = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
-  const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
-  for (const [name, version] of Object.entries(lockedNode)) {
-    const item = lock.packages?.['node_modules/' + name]
-    if (lock.packages?.['']?.dependencies?.[name] !== version || item?.version !== version || !item.integrity) {
-      throw new Error(`标准 Runtime 依赖锁不一致或缺少完整性摘要：${name}@${version}`)
-    }
-  }
   const repository = businessAgentsRoot(assetRoot)
   const selected = options.source ? businessIdentity(options.source) : undefined
   const manifestPath = join(repository, 'manifest.yaml')
@@ -67,19 +57,7 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
     selected ? entry.agent_id === selected.id : entry.status === 'active')
   if (selected?.tag && !agents.length) agents.push({ agent_id: selected.id, path: `agents/${selected.id}` })
   if (!agents.length) throw new Error(selected ? `业务仓未登记智能体 ${selected.id}` : '未发现 active 业务 Harness，不能跳过标准 Runtime 依赖校验')
-  const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
-  const { buildSync } = require('esbuild')
-  const specifiers = (path: string): string[] => {
-    const result = buildSync({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
-    return [...new Set(Object.values(result.metafile.outputs).flatMap((output: any) => output.imports.map((item: any) => item.path)) as string[])]
-      // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
-      .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
-  }
-  const problems: string[] = []
-  const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
-  const imports = new Set<string>()
-  const python = new Set<string>()
-  for (const entry of agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id))) {
+  return agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id)).map(entry => {
     const id = businessIdentity(entry.agent_id).id
     if (entry.path !== `agents/${id}`) throw new Error(`业务仓索引路径与智能体 ID 不一致：${id}`)
     const source = options.source ?? `business:${id}`
@@ -88,6 +66,41 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
     const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
     if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
     const extra = harness?.project_workspace?.path
+    return { id, source, candidate, extra }
+  })
+}
+
+export function checkRuntimePeerDependencies(programRoot: string, assetRoot: string, options: { source?: string } = {}) {
+  const lockedNode = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies
+  return runtimePeerDependencyFindings(programRoot, runtimeCandidates(programRoot, assetRoot, options), lockedNode)
+}
+
+/** 单智能体包检查其实际 Git 来源；平台包检查 active 清单。两者均检查共享入口。 */
+export function assertStandardRuntimeDependencies(programRoot: string, assetRoot: string, options: { source?: string; arch?: Arch } = {}) {
+  const catalog = standardDependencies(programRoot)
+  const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
+  const lockedNode = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
+  const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
+  for (const [name, version] of Object.entries(lockedNode)) {
+    const item = lock.packages?.['node_modules/' + name]
+    if (lock.packages?.['']?.dependencies?.[name] !== version || item?.version !== version || !item.integrity) {
+      throw new Error(`标准 Runtime 依赖锁不一致或缺少完整性摘要：${name}@${version}`)
+    }
+  }
+  const candidates = runtimeCandidates(programRoot, assetRoot, options)
+  const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
+  const { buildSync } = require('esbuild')
+  const specifiers = (path: string): string[] => {
+    const result = buildSync({ entryPoints: [path], bundle: false, platform: 'node', format: 'esm', write: false, metafile: true, logLevel: 'silent' })
+    return [...new Set(Object.values(result.metafile.outputs).flatMap((output: any) => output.imports.map((item: any) => item.path)) as string[])]
+      // workflow-runtime 由业务构建器内联 SDK；DSH 原生包由固定上游构建提供。
+      .filter(name => !name.startsWith('.') && !name.startsWith('/') && !isBuiltin(name) && !name.startsWith('@deepseek-ai/') && name !== '@harness-platform/workflow-runtime')
+  }
+  const problems = runtimePeerDependencyFindings(programRoot, candidates, lockedNode).map(finding => `${finding.path}: ${finding.message}`)
+  const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
+  const imports = new Set<string>()
+  const python = new Set<string>()
+  for (const { id, source, candidate, extra } of candidates) {
     const input = { programRoot, assetRoot, arch: options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64') } as AgentPackageInput
     const agentImports = new Set<string>()
     const agentPython = new Set<string>()

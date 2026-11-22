@@ -435,7 +435,9 @@ test('业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，
   assert.ok(ctx.tools.get('mcp__Healthy__echo', denied.agent))
   assert.equal(ctx.tools.get('mcp__Recovering__echo', denied.agent), undefined)
   servers.push({ ...servers[0] })
-  await assert.rejects(session('duplicate-local-id'), /MCP 服务器 ID 或名称重复\/无效/)
+  assert.throws(() => manager.validateConfiguration({ servers, groups: [], sharedToken: '' }), /MCP 服务器 ID 或名称重复\/无效/)
+  const duplicateSession = await session('duplicate-local-id')
+  assert.equal(ctx.tools.get('mcp__Healthy__echo', duplicateSession.agent), undefined)
 })
 
 test('原始 OpenAPI 发现尊重调用方取消信号，包括登录授权过程', async t => {
@@ -684,7 +686,8 @@ test('旧分组可继续读取同一服务重复成员，v2 拒绝歧义来源',
   const v1 = await client(1)
   assert.deepEqual((await v1.listTools()).tools.map(tool => tool.name), ['mcp__Display__echo', 'mcp__Display__echo'])
   assert.match(context.mcpSessionManager.currentGroup('legacy-group').targetDigest, /^[0-9a-f]{64}$/)
-  assert.throws(() => context.mcpSessionManager.currentGroup('legacy-group', 2), /服务 ID 重复/)
+  assert.equal(context.mcpSessionManager.currentGroup('legacy-group', 2), undefined)
+  await assert.rejects(() => client(2), /502|服务 ID 重复/)
 })
 
 test('分组允许只有 Resource 能力的服务，工具发现不要求上游 tools 能力', async t => {
