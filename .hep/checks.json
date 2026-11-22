@@ -1,5 +1,6 @@
 {
   "checks": [
+    "C-AGENTS-01",
     "C-DATA-01",
     "C-SSOT-01",
     "C-SSOT-05",

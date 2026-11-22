@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } f
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { docRules } from './doc-rules.mts'
+import { agentsInstructionsCheck } from './agents-instructions.mts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
@@ -177,6 +178,7 @@ function duplicatedRepositoryPins(context: Context): Finding[] {
 }
 
 export const rules: Check[] = [
+  agentsInstructionsCheck(id => rules.some(rule => rule.id === id)),
   ...docRules,
   { id: 'C-DATA-01', scope: 'files', points: ['H'], mode: 'block', run: context => context.files
     .filter(path => context.size(path) > 1_000_000)

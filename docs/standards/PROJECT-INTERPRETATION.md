@@ -13,7 +13,7 @@
 
 受控来源中的稳定 Baseline、生产 R1/R2/R3、审批、安全控制映射和部署流程不自动成为当前要求。只有实际使用需求涉及这些能力时才明确范围与合同，并复用已有资产、来源和证据，不因项目定位变化重做已验证能力。
 
-管理助手 HOME 的 `.agents/skills/workspace-management/` 是新建、迁移、修改和优化 Harness 的对话入口。它按需求清晰程度组织澄清、计划、执行与验证，并复用资产清点、Experiment 演进和研究评估技能；已授权且必要信息齐全时连续执行，研究事实写回现有 Agent、Experiment 与 Run。
+管理助手 HOME 的 `.agents/skills/workspace-management/` 是新建、迁移、修改和优化 Harness 的对话入口。它按需求清晰程度组织澄清、计划、执行与验证，并复用资产清点和研究评估技能。当前 Harness 写回业务仓，比较、观察与判断按当前 Run 和证据合同保存。
 
 ### 平台设计输入的适用关系
 
@@ -21,13 +21,15 @@
 
 ## 2. Baseline、Experiment 与 Decision
 
-Baseline 是比较起点的引用，不是一套必须复制的目录：
+当前比较用 `business:<agent-id>` 或固定 Git tag/commit 选择业务来源，不创建 Experiment/Candidate。以下 Baseline 和 Experiment 字段用于定位既有只读记录。
+
+历史 Baseline 记录比较起点：
 
 - `git:<40 位 commit>`：以某个 Git 提交为对照；
 - `release:<agent-id>-v<semver>`：以已有 Research Release 为对照；
 - `none:first-experiment`：首次实验没有既有对照。
 
-每项语义性 Harness 变化在 `evolution/experiments/<id>/` 中记录。纳入分代治理的业务版本按根级[文件与命名](../../AGENTS.md#文件与命名)使用同代主线与特性身份，修改边界及合并合同见[存储架构与数据契约](../platform-design/03_存储架构与数据契约.md)。变体使用 `VAR-<agent-id>-NNN-r<12位随机十六进制>`，不得作为新版本、融合或另一变体的继承来源。历史 ID 与 Run 保留原文，迁移后的旧身份按固定来源只读解析。最小内容包括：
+历史 `evolution/experiments/<id>/` 记录包含同代主线、特性和变体身份。迁移后的旧身份及 Run 按固定来源只读解析，参见[存储架构与数据契约](../platform-design/03_存储架构与数据契约.md)。典型记录包括：
 
 - `change.yaml`：Experiment 身份、Baseline 引用、状态，以及完成后的结果；
 - `hypothesis.md`：为什么修改、预期观察和停止条件；
@@ -48,17 +50,17 @@ Evaluation 的规模由假设和拟得出的结论决定，不设固定 Case 数
 - 版本与变体共用的业务预期、稳定 API 能力命名及环境适配，统一遵循管理助手 HOME 的[评测口径与输入](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/evaluation-and-evidence.md#口径与输入)；平台用例工具与生成说明引用该口径。
 - 原始观察不得为了形成漂亮结论而静默改写；重新执行使用新的 `run_id`。
 
-运行记录位于：
+当前运行记录位于：
 
 ```text
-evolution/experiments/<experiment-id>/runs/run-<UUIDv4>/
+evolution/runs/run-<UUIDv4>/
 ```
 
 Run 至少记录实际来源、Git 提交及 dirty 状态、输入、逐项观察、失败和限制。静态检查或技术探针只能支撑其直接覆盖的结论。
 
 ## 4. Candidate 与 Research Release
 
-`candidate/` 只是 Experiment 内的可修改工作树，不表示生产候选或发布准入。
+`candidate/` 是历史 Experiment 使用的工作树目录。当前开发在业务仓编辑原生 Harness，固定 Git 来源为只读。
 
 Research Release 位于：
 
@@ -82,11 +84,11 @@ Research Release 不表示生产可用、上线批准或已经完成生产安全
 
 Harness 资产说明“要装载什么”，DSH Runtime 负责实际装载和执行。源码修改不等于当前 Session 已经生效；需要用新进程或新 Session 核对实际来源和用户可见行为。
 
-宿主开发会话可以修改当前 Experiment 的 Candidate；DSH 被测容器只读装载同一 Candidate，并且不挂载参考答案或判断材料。该隔离用于保持比较可信，不意味着本项目要建设通用权限平台。
+宿主开发会话可以修改授权范围内的业务 Harness，DSH 被测容器只读装载所选来源。参考答案和判断材料留在评测端。
 
 Runtime 的 Session、设置、缓存和附件位于独立数据根，不进入 Candidate 或 Research Release。平台和实例凭据（包括 LLM API Key）可以随所属配置纳入 Git，并由环境或凭据文件注入；不按凭据类型或文件名设置提交禁令，具体遵循根级规则。
 
-当前平台通过系统全局 DSH 装载仓库维护的 Cordis 扩展，提供首页、管理对话、智能体管理、评测中心、实例管理及 MCP 管理。页面直接读取已有 Agent、Experiment 和 Run；编辑写回对应 Candidate、评估或 Decision，运行操作复用 `dsh-dev`、`dsh-eval` 和 Run 工具，不建立第二份资产或评估口径。平台组合、启动、插件兼容性和独立 HOME 的合同见[平台设计方案](../platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)；平台功能与工具变更按 `PA-12` 及受影响 CLI 路径验证，业务 Harness 语义变化另按研究流程验证。
+当前平台通过系统全局 DSH 装载 Cordis 扩展，提供首页、管理对话、智能体管理、评测中心、实例管理及 MCP 管理。页面从业务 Harness 和固定 Run 读取事实，运行操作复用 `dsh-dev`、`dsh-eval` 与 Run 工具。组合、启动、插件和独立 HOME 见[平台设计方案](../platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)，验证入口见[当前套件](../acceptance.md)。
 
 ## 6. 三层验证
 
@@ -103,7 +105,7 @@ Runtime 的 Session、设置、缓存和附件位于独立数据根，不进入 
 ## 7. 命名与物化
 
 - Agent ID、技能名和普通目录使用小写 kebab-case。
-- 业务版本与变体 ID 遵循根级 `AGENTS.md` 的[文件与命名](../../AGENTS.md#文件与命名)，均沿用 Experiment 文件合同。
+- 当前业务版本以 Git tag 或提交固定，历史版本与变体保留原身份。见[文件与命名](../../AGENTS.md#文件与命名)。
 - Research Release 使用 `<agent-id>-v<semver>`。
 - Run 使用 `run-<UUIDv4>`。
 - 只有出现真实资产、观察或复用需求时才创建目录；不使用空文件或占位报告伪造完整性。

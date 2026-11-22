@@ -1,4 +1,8 @@
 {
+  "C-AGENTS-01": {
+    "root-size": 0,
+    "unmapped-rule": 0
+  },
   "C-SSOT-05": {
     "experiment-path": 139,
     "mcp-credential-path": 40,
