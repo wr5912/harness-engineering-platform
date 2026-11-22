@@ -13,7 +13,7 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createAssistant } from '../src/assistant/index.ts'
 import { managementSkills } from '../src/assistant/business-assets.ts'
-import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
+import { writeMcpFixture } from '../../testkit/mcp.mts'
 
 const require = createRequire(import.meta.url)
 const sdkRequire = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'))
@@ -49,7 +49,6 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
     rmSync(root, { recursive: true, force: true })
   })
   mkdirSync(join(root, 'config'), { recursive: true })
-  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
   writeFileSync(join(root, 'AGENTS.md'), '管理当前测试数据工作区。')
   for (const name of managementSkills) {
     const path = join(root, '.agents/skills', name, 'SKILL.md')
@@ -59,11 +58,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   const source = `http://127.0.0.1:${external.address().port}/mcp`
   const offlineServer = { id: 'offline', serverName: 'Offline', enabled: true, url: source,
     tools: { mode: 'all', names: [] } }
-  writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [
-    offlineServer,
-  ], groups: [] }))
-  writeFileSync(mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1,
-    sharedToken: 'a'.repeat(64), servers: {} }), { mode: 0o600 })
+  writeMcpFixture(join(root, 'config/mcp-manager.json'), { sharedToken: 'a'.repeat(64), servers: [offlineServer], groups: [] })
 
   const ctx = new Context(), agents = new Map(), scopes = [], platformCalls = [], preset = {}
   const services = ctx.plugin({ name: 'mcp-management-test-services', apply(inner) {

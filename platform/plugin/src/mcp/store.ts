@@ -2,7 +2,6 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { prepareBusinessRuntimeFile } from '../business-control/secret-file.ts'
-import { mcpCredentialFile, mcpCredentialPaths } from './credential-path.ts'
 import { workspaceConfigPath } from '../workspace.ts'
 import { migrateServiceOrigins } from '../../../../plugins/mcp-manager/resource-address.ts'
 import { mcpAuthorityProjectionPath, mcpRegistryEnabled, readMcpAuthorityProjection, writeMcpAuthorityProjection,
@@ -24,9 +23,8 @@ export function readMcpSharedToken(assetRoot: string): string {
   }
   const file = workspaceConfigPath(assetRoot, 'mcp-manager.json')
   const document = existsSync(file) ? readJson(file).value : undefined
-  const token = document?.schemaVersion === 2 ? document.publicationAuth?.bearerToken
-    : !document && existsSync(mcpRuntimeCatalogPath(assetRoot)) ? readMcpRuntimeCatalog(assetRoot)?.sharedToken
-    : readJson(mcpCredentialFile(assetRoot)).value?.sharedToken
+  if (document && document.schemaVersion !== 2) throw new Error('MCP 分组凭据不可用；请运行平台 prepare 完成版本迁移')
+  const token = document ? document.publicationAuth?.bearerToken : readMcpRuntimeCatalog(assetRoot)?.sharedToken
   if (typeof token !== 'string' || !token) throw new Error('MCP 分组凭据不可用')
   return token
 }
@@ -235,32 +233,19 @@ function atomicReplace(path: string, content: string, mode: number, business = f
 export class McpConfigStore {
   private readonly assetRoot: string
   private readonly validate: (value: McpConfiguration) => void
-  constructor(assetRoot: string, validate: (value: McpConfiguration) => void, source: 'legacy' | 'configured' = 'configured') {
+  private readonly authority = mcpRegistryEnabled()
+  constructor(assetRoot: string, validate: (value: McpConfiguration) => void) {
     this.assetRoot = assetRoot
     this.validate = validate
-    this.authority = source === 'configured' && mcpRegistryEnabled()
   }
-  private readonly authority: boolean
   private get configFile(): string { return workspaceConfigPath(this.assetRoot, 'mcp-manager.json') }
-  private get secretFile(): string { return mcpCredentialFile(this.assetRoot) }
   private get lockFile(): string { return this.configFile + '.lock' }
-  private get legacyLockFile(): string {
-    const paths = mcpCredentialPaths(this.assetRoot)
-    return this.secretFile === paths.legacyFile ? paths.legacyLock : paths.lock
-  }
-  private readView(document = readJson(this.configFile), legacy?: ReturnType<typeof readJson>): McpConfigurationView {
-    const revision = createHash('sha256').update(document.raw)
-    let value
-    if (document.value?.schemaVersion === 2) {
-      value = decode(document.value)
-    } else {
-      const credentials = legacy ?? readJson(this.secretFile)
-      checkDocument(document.value, credentials.value)
-      value = merge(document.value, credentials.value as Secrets)
-      revision.update('\0').update(credentials.raw)
-    }
+  private readView(): McpConfigurationView {
+    const { raw, value: document } = readJson(this.configFile)
+    if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2；请运行平台 prepare 完成版本迁移')
+    const value = decode(document)
     this.validate(value)
-    return { revision: revision.digest('hex'), value }
+    return { revision: createHash('sha256').update(raw).digest('hex'), value }
   }
   view(): McpConfigurationView {
     if (this.authority) {
@@ -271,22 +256,10 @@ export class McpConfigStore {
       this.validate(value)
       return { value, revision: createHash('sha256').update(projected.revision).update(JSON.stringify(groups)).digest('hex') }
     }
-    const pause = new Int32Array(new SharedArrayBuffer(4))
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const document = readJson(this.configFile)
-      if (document.value?.schemaVersion === 2) return this.readView(document)
-      const lock = this.legacyLockFile
-      if (!existsSync(lock) && !existsSync(this.lockFile)) {
-        const credentials = readJson(this.secretFile)
-        if (!existsSync(lock) && !existsSync(this.lockFile) && document.raw === readFileSync(this.configFile, 'utf8')
-          && credentials.raw === readFileSync(this.secretFile, 'utf8')) return this.readView(document, credentials)
-      }
-      Atomics.wait(pause, 0, 0, 10)
-    }
-    throw new Error('MCP 配置正在保存或保存锁未释放，请稍后重试')
+    return this.readView()
   }
   prepareRuntimeCatalog(): void {
-    this.withLock(() => this.writeRuntimeCatalog(this.authority ? this.view().value : this.readView().value))
+    this.withLock(() => this.writeRuntimeCatalog(this.view().value))
   }
   private writeRuntimeCatalog(value: McpConfiguration, commit?: () => void): void {
     const path = mcpRuntimeCatalogPath(this.assetRoot)
@@ -296,11 +269,6 @@ export class McpConfigStore {
       publicationAuth: { bearerToken: value.sharedToken } }) + '\n'
     if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(path, content, 0o600, true, commit)
     else commit?.()
-  }
-  migrate(): McpConfigurationView {
-    const current = this.view()
-    if (this.authority || readJson(this.configFile).value.schemaVersion === 2) return current
-    return this.mutate([], current.revision)
   }
   /** 平台拥有的分组接入凭据在首次使用时准备；业务 Runtime 只读，不承担初始化。 */
   ensureGroupToken(): McpConfigurationView {
@@ -364,30 +332,9 @@ export class McpConfigStore {
   }
   private mutateLocked(ops: any[], revision: string): McpConfigurationView {
     if (!lstatSync(this.configFile).isFile()) throw new Error('MCP 配置必须是实体文件')
-    const document = readJson(this.configFile)
-    if (document.value.schemaVersion !== 1) return this.apply(ops, revision, document)
-    const path = this.legacyLockFile
-    let lock: number
-    try { lock = openSync(path, 'wx', 0o600) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('MCP 旧配置正在保存，请稍后重试')
-      throw error
-    }
-    try { return this.apply(ops, revision, document, readJson(this.secretFile)) }
-    finally { closeSync(lock); unlinkSync(path) }
-  }
-  private apply(ops: any[], revision: string, document: ReturnType<typeof readJson>, credentials?: ReturnType<typeof readJson>): McpConfigurationView {
-    const current = this.readView(document, credentials)
+    const current = this.readView()
     const canonical = this.nextConfiguration(current, ops, revision)
     const value = decode(canonical)
-    if (credentials) {
-      const directory = join(this.assetRoot, 'mcp/.local/migration-originals')
-      mkdirSync(directory, { recursive: true, mode: 0o700 })
-      if (!lstatSync(directory).isDirectory()) throw new Error('MCP 迁移备份目录必须是实体目录')
-      atomicReplace(join(directory, current.revision + '.json'), JSON.stringify({
-        manager: document.value, credentials: credentials.value,
-      }) + '\n', 0o600)
-    }
     // 先完成运行视图准备，再发布配置版本。
     this.writeRuntimeCatalog(value, () =>
       atomicReplace(this.configFile, JSON.stringify(canonical, null, 2) + '\n', 0o600, true))

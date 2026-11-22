@@ -795,11 +795,10 @@ def prepare_mcp_configuration(profile):
         normalized_mcp_patch(profile, source)
         if split_legacy_mcp(source):
             raise PlatformError("原生 Patch 仍含 MCP 配置，与数据仓管理文件并存；保留两份配置。")
-    if canonical.exists() or schema == 2:
-        result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
-                                 str(asset_root())], capture_output=True, text=True)
-        if result.returncode != 0:
-            raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
+    result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
+                             str(asset_root())], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
 
 
 def migrate_mcp_patch(profile):

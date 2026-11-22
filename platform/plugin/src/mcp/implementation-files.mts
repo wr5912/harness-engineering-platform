@@ -10,8 +10,8 @@ export function mcpImplementationFiles(programRoot: string): string[] {
       'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',
       ...['contracts.ts', 'core.ts', 'gateway.ts', 'group-link.ts', 'providers.ts', 'replica.ts', 'reports.ts', 'runtime.ts'].map(file => `platform/plugin/src/business-control/${file}`),
       ...['mcp-platform-gateway.ts', 'mcp-client-core.ts', 'mcp-group-server.ts', 'openapi.ts', 'connection.ts', 'resource-address.ts', 'limits.ts', 'discovery.ts'].map(file => `plugins/mcp-manager/${file}`),
-      'platform/plugin/src/mcp/store.ts', 'platform/plugin/src/mcp/credential-path.ts', 'platform/mcp/contracts.mts', 'platform/store/mcp-contracts.mts',
-      'platform/store/mcp-credentials.mts', 'platform/store/mcp-credentials-projection.mts',
+      'platform/plugin/src/mcp/store.ts', 'platform/mcp/contracts.mts', 'platform/store/mcp-contracts.mts',
+      'platform/store/mcp-credentials.mts', 'platform/store/mcp-credentials-projection.mts', 'platform/deploy/mcp-schema-migration.mts',
       'platform/plugin/assets/mcp-credential-layout.json'])
   for (const directory of ['agent-access', 'instances/external']) {
     const base = `platform/plugin/src/${directory}`

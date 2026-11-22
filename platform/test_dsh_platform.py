@@ -236,13 +236,12 @@ if sys.argv[1:] == ["run", "build"]:
         return manifest
 
     def remove_mcp_store(self):
-        for path in (self.assets / "config/mcp-manager.json", self.assets / ".local/credentials/mcp-manager.json",
+        for path in (self.assets / "mcp/manager.json", self.assets / "config/mcp-manager.json", self.assets / ".local/credentials/mcp-manager.json",
                      self.assets / ".local/credentials/mcp-manager/credentials.json"):
             path.unlink(missing_ok=True)
 
     def mcp_store(self):
-        return (json.loads((self.assets / "config/mcp-manager.json").read_text()),
-                json.loads((self.assets / ".local/credentials/mcp-manager.json").read_text()))
+        return json.loads((self.assets / "mcp/manager.json").read_text())
 
     def free_port(self):
         with socket.socket() as listener:
@@ -284,8 +283,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert ("inject: [webStartup]") in (patch)
         assert ("- id: skill-filesystem\n  disabled: false\n  config:\n    includeDefaultRoots: false\n") in (patch)
         assert ((self.profile / "cordis.patch.yml").read_text()) == ("[]\n")
-        assert (self.mcp_store()) == (({"schemaVersion": 1, "servers": [], "groups": []},
-                                            {"schemaVersion": 1, "sharedToken": "", "servers": {}}))
+        assert self.mcp_store() == {"schemaVersion": 2, "servers": [], "groups": [], "publicationAuth": {"bearerToken": ""}}
         self.prepare()
         assert (session.read_text()) == ("retained")
         assert not (Path(self.env["DSH_HOME"]).exists())
@@ -344,8 +342,7 @@ if sys.argv[1:] == ["run", "build"]:
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
         assert (bundle.is_symlink())
         assert (bundle.resolve()) == (self.plugin)
-        assert self.mcp_store() == ({"schemaVersion": 1, "servers": [], "groups": []},
-                                    {"schemaVersion": 1, "sharedToken": "", "servers": {}})
+        assert self.mcp_store() == {"schemaVersion": 2, "servers": [], "groups": [], "publicationAuth": {"bearerToken": ""}}
 
     @pytest.mark.parametrize("public_location", ["config/mcp-manager.json", "mcp/manager.json"])
     @pytest.mark.parametrize("prepare_args", [(), ("--offline",), ("--offline", "--use-prebuilt")])
@@ -364,26 +361,22 @@ if sys.argv[1:] == ["run", "build"]:
             assert built.returncode == 0, built.stderr
         result = self.run_cli("prepare", *prepare_args)
         assert result.returncode == 0, result.stderr
-        private_path = self.assets / ("mcp/.local/credentials/credentials.json"
-                                     if public_location == "mcp/manager.json"
-                                     else ".local/credentials/mcp-manager/credentials.json")
-        if public_location == "mcp/manager.json":
-            assert not private_path.exists(), "已有管理文件使用 v2 单文件，不再创建空旁路凭据"
-            migrated = json.loads(public_path.read_text())
-            assert migrated["schemaVersion"] == 2
-            assert migrated["servers"][0]["auth"] == {"type": "none"}
-            assert stat.S_IMODE(public_path.stat().st_mode) == 0o600
-            assert (self.assets / "mcp/.local/runtime/manager.json").is_file()
-            migrated["publicationAuth"]["bearerToken"] = "fixture-group-token"
-            public_path.write_text(json.dumps(migrated) + "\n", encoding="utf-8")
-            preserved[public_path] = public_path.read_bytes()
-        else:
-            private = {"schemaVersion": 1, "sharedToken": "", "servers": {}}
-            assert json.loads(private_path.read_text()) == private
-            assert stat.S_IMODE(private_path.stat().st_mode) == 0o600
-            private.update(sharedToken="fixture-group-token", servers={"saved": {"apiKey": "fixture-api-key"}})
-            private_path.write_text(json.dumps(private) + "\n", encoding="utf-8")
-            preserved[private_path] = private_path.read_bytes()
+        active = self.assets / "mcp/manager.json"
+        assert not (self.assets / "mcp/.local/credentials/credentials.json").exists()
+        assert not (self.assets / ".local/credentials/mcp-manager/credentials.json").exists()
+        if public_path != active:
+            assert not public_path.exists()
+        before = preserved.pop(public_path)
+        archived = list((self.assets / ".local/mcp-migrations").glob(f"*/{public_location}"))
+        assert any(path.read_bytes() == before for path in archived)
+        migrated = json.loads(active.read_text())
+        assert migrated["schemaVersion"] == 2
+        assert migrated["servers"][0]["auth"] == {"type": "none"}
+        assert stat.S_IMODE(active.stat().st_mode) == 0o600
+        assert (self.assets / "mcp/.local/runtime/manager.json").is_file()
+        migrated["publicationAuth"]["bearerToken"] = "fixture-group-token"
+        active.write_text(json.dumps(migrated) + "\n", encoding="utf-8")
+        preserved[active] = active.read_bytes()
         result = self.run_cli("prepare", *prepare_args)
         assert result.returncode == 0, result.stderr
         for path, content in preserved.items():
@@ -544,13 +537,13 @@ if sys.argv[1:] == ["run", "build"]:
         assert ("fixture-private-value") not in (blocked.stderr)
         self.prepare()
         assert (patch.read_text()) == ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
-        public, private = self.mcp_store()
-        assert ([server["id"] for server in public["servers"]]) == (["fixture-api"])
-        assert ([group["id"] for group in public["groups"]]) == (["fixture-group"])
-        assert ("fixture-private-value") not in ((self.assets / "config/mcp-manager.json").read_text())
-        assert (private["servers"]["fixture-api"]["apiKey"]) == ("fixture-private-value")
-        assert (private["sharedToken"]) == ("0" * 64)
-        assert (stat.S_IMODE((self.assets / ".local/credentials/mcp-manager.json").stat().st_mode)) == (0o600)
+        manager = self.mcp_store()
+        assert [server["id"] for server in manager["servers"]] == ["fixture-api"]
+        assert [group["id"] for group in manager["groups"]] == ["fixture-group"]
+        assert manager["servers"][0]["auth"] == {"type": "openapiSecurity", "credential": "fixture-private-value"}
+        assert manager["publicationAuth"]["bearerToken"] == "0" * 64
+        assert stat.S_IMODE((self.assets / "mcp/manager.json").stat().st_mode) == 0o600
+        assert "fixture-private-value" not in (self.assets / "mcp/.local/runtime/manager.json").read_text()
         digest = hashlib.sha256(source.encode()).hexdigest()
         backup = self.assets / ".local/credentials/mcp-manager-patch-backups" / f"{digest}.yml"
         assert (backup.read_bytes()) == (source.encode())
@@ -590,11 +583,11 @@ if sys.argv[1:] == ["run", "build"]:
         recovered_profile = recovered / ".local/platform-home/profiles/harness-platform"
         self.prepare()
         assert ((recovered_profile / "cordis.patch.yml").read_text()) == ("# 保留全部用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n")
-        public = json.loads((recovered / "config/mcp-manager.json").read_text())
-        private = json.loads((recovered / ".local/credentials/mcp-manager.json").read_text())
-        assert (public["servers"][0]["id"]) == ("retained")
-        assert (public["groups"][0]["id"]) == ("retained-group")
-        assert (private["servers"]["retained"]["apiKey"]) == ("fixture-private-value")
+        manager = json.loads((recovered / "mcp/manager.json").read_text())
+        assert manager["servers"][0]["id"] == "retained"
+        assert manager["groups"][0]["id"] == "retained-group"
+        assert manager["servers"][0]["auth"]["credential"] == "fixture-private-value"
+        assert "fixture-private-value" not in (recovered / "mcp/.local/runtime/manager.json").read_text()
         assert ((recovered_profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (replacement / "platform/plugin")
         patch = (recovered_profile / "harness-platform.patch.yml").read_text()
         assert (str(recovered / ".local/platform-home/.agents/skills")) in (patch)
@@ -658,7 +651,7 @@ if sys.argv[1:] == ["run", "build"]:
         patch.write_bytes(original)
         self.prepare()
         assert patch.read_bytes() == '# 保留原生用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n'.replace('\n', newline).encode()
-        assert self.mcp_store()[1]['sharedToken'] == 'f' * 64
+        assert self.mcp_store()['publicationAuth']['bearerToken'] == 'f' * 64
         result = self.run_cli('start', '--dry-run', '--port', str(self.free_port()))
         assert result.returncode == 0, result.stderr
         assert 'fixture-private-value' not in result.stdout + result.stderr
@@ -680,7 +673,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert ("fixture-private-value") not in (blocked.stderr)
         self.prepare()
         assert (patch.read_text()) == ("- id: other-plugin\n  config: {name: preserved}\n")
-        assert (self.mcp_store()[1]["servers"]["fixture-api"]["apiKey"]) == ("fixture-private-value")
+        assert (self.mcp_store()["servers"][0]["auth"]["credential"]) == ("fixture-private-value")
         assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
 
     def test_legacy_mcp_header_is_private_and_new_home_recovers_from_store(self):
@@ -697,21 +690,18 @@ if sys.argv[1:] == ["run", "build"]:
                   "- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n")
         patch.write_text(source)
         self.prepare()
-        public_path = self.assets / "config/mcp-manager.json"
-        private_path = self.assets / ".local/credentials/mcp-manager.json"
-        public = public_path.read_bytes()
-        private = private_path.read_bytes()
-        assert (b"fixture-private-header") not in (public)
-        assert (b"Bearer") not in (public)
-        assert (self.mcp_store()[0]["servers"][0]["headers"]) == ([{"name": "Authorization"}])
-        assert (self.mcp_store()[1]["servers"]["fixture-http"]["headers"]) == ({"Authorization": "Bearer fixture-private-header"})
-        assert (patch.read_text()) == ("- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n")
+        manager_path = self.assets / "mcp/manager.json"
+        manager = manager_path.read_bytes()
+        assert self.mcp_store()["servers"][0]["headers"] == [{"name": "Authorization", "value": "Bearer fixture-private-header"}]
+        runtime = self.assets / "mcp/.local/runtime/manager.json"
+        assert b"fixture-private-header" not in runtime.read_bytes()
+        assert not (self.assets / ".local/credentials/mcp-manager.json").exists()
+        assert patch.read_text() == "- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n"
         old_home = self.home.with_name("saved-platform-home")
         self.home.rename(old_home)
         self.prepare()
-        assert ((self.profile / "cordis.patch.yml").read_text()) == ("[]\n")
-        assert (public_path.read_bytes()) == (public)
-        assert (private_path.read_bytes()) == (private)
+        assert (self.profile / "cordis.patch.yml").read_text() == "[]\n"
+        assert manager_path.read_bytes() == manager
         assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
 
     def test_existing_mcp_store_rejects_divergent_legacy_patch(self):
@@ -721,31 +711,33 @@ if sys.argv[1:] == ["run", "build"]:
         original = ("- id: mcp-session-manager\n  name: " + json.dumps(name)
                     + "\n  config: {servers: [{id: concurrent, enabled: true, tools: {mode: all, names: []}, specUrl: 'http://127.0.0.1:58001/openapi.json'}], groups: []}\n")
         patch.write_text(original)
-        public_path = self.assets / "config/mcp-manager.json"
-        private_path = self.assets / ".local/credentials/mcp-manager.json"
-        before = (public_path.read_bytes(), private_path.read_bytes())
+        manager = self.assets / "mcp/manager.json"
+        before = manager.read_bytes()
         result = self.run_cli("prepare")
-        assert (result.returncode) != (0)
-        assert ("冲突") in (result.stderr)
-        assert (patch.read_text()) == (original)
-        assert ((public_path.read_bytes(), private_path.read_bytes())) == (before)
+        assert result.returncode != 0
+        assert "并存" in result.stderr
+        assert patch.read_text() == original
+        assert manager.read_bytes() == before
 
     def test_missing_private_mcp_credentials_are_initialized_for_ui_setup(self):
         self.prepare()
+        self.remove_mcp_store()
         public_path = self.assets / "config/mcp-manager.json"
         private_path = self.assets / ".local/credentials/mcp-manager/credentials.json"
         public = {"schemaVersion": 1, "servers": [{"id": "saved", "enabled": False,
                  "tools": {"mode": "all", "names": []}}], "groups": []}
         public_path.write_text(json.dumps(public))
-        private_path.unlink()
         result = self.run_cli("prepare")
-        assert (result.returncode) == (0), result.stderr
-        assert ("已初始化为空") in (result.stdout)
-        assert (json.loads(private_path.read_text())) == ({"schemaVersion": 1, "sharedToken": "", "servers": {}})
-        assert (stat.S_IMODE(private_path.stat().st_mode)) == (0o600)
-        assert (json.loads(public_path.read_text())) == (public)
+        assert result.returncode == 0, result.stderr
+        assert "已初始化为空" in result.stdout
+        manager = self.mcp_store()
+        assert manager["schemaVersion"] == 2
+        assert manager["publicationAuth"]["bearerToken"] == ""
+        assert manager["servers"] == [{**public["servers"][0], "auth": {"type": "none"}}]
+        assert not public_path.exists()
+        assert not private_path.exists()
         started = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
-        assert (started.returncode) == (0), started.stderr
+        assert started.returncode == 0, started.stderr
 
     def test_mcp_credentials_migrate_bytes_and_share_save_lock_with_legacy_readers(self):
         self.prepare()

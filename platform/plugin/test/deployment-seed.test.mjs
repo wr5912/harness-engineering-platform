@@ -5,6 +5,7 @@ import test from 'node:test'
 import { dump } from 'js-yaml'
 import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
 import { createDeploymentSeed } from '../src/deployment/seed.ts'
+import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../deploy/mcp-schema-migration.mts'
 
 const signal = () => new AbortController().signal
 const project = async () => ({ policy: { patch: [] }, environment: {} })
@@ -25,11 +26,12 @@ test('独立种子只导出 Harness 原生连接与工具选择，不读取平�
   for (const key of ['compositions', 'extensions', 'fixedBindings']) assert.equal(key in seed, false)
 })
 
-for (const version of [1, 2]) test(`原生分组从 v${version} 绑定当前平台，只向平台入口补充凭据`, async t => {
+for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来源绑定当前平台，只向平台入口补充凭据`, async t => {
   const f = fixture(t), token = 'a'.repeat(64)
   if (version === 1) {
-    write(join(f.data, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-    write(join(f.data, '.local/credentials/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
+    write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+    write(join(f.data, 'mcp/.local/credentials/credentials.json'), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
+    applyMcpSchemaMigration(planMcpSchemaMigration(f.data))
   } else {
     write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
   }
@@ -53,14 +55,15 @@ for (const version of [1, 2]) test(`原生分组从 v${version} 绑定当前平�
   assert.equal(servers[6].enabled, false)
 })
 
-test('公开 MCP 配置存在但本地凭据缺失时仍可导出连接并给出补充提醒', async t => {
+test('未迁移的公开 MCP 配置仍可导出连接，普通导出不读取旧凭据', async t => {
   const f = fixture(t)
-  write(join(f.data, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+  write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+  write(join(f.data, 'mcp/.local/credentials/credentials.json'), JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-old-token', servers: {} }))
   native(f, [{ id: 'current', url: 'http://platform.test/hep/mcp/groups/current/v2' }])
   const result = await invoke(f, project, id => `http://platform.test/hep/mcp/groups/${id}/v2`)
   assert.equal(result.seed.mcp.servers[0].url, 'http://platform.test/hep/mcp/groups/current/v2')
   assert.equal(result.seed.mcp.servers[0].headers, undefined)
-  assert.ok(result.notices.some(notice => notice.includes('本地凭据尚未配置')))
+  assert.ok(result.notices.some(notice => notice.includes('配置待迁移')))
 })
 
 test('业务代码和 Profile 中的 JS 表达式只作为资产数据读取，不执行', async t => {

@@ -1,8 +1,8 @@
 import { workspaceLocalPath } from '../paths.mts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { convertLegacyMcpDocument, McpConfigStore, mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
+import { convertLegacyMcpDocument, decode, McpConfigStore, mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
 
 const configPath = 'mcp/manager.json'
 const legacyConfigPath = 'config/mcp-manager.json'
@@ -16,7 +16,8 @@ const locks = [
   '.local/credentials/mcp-manager/credentials.lock', 'config/mcp-manager.json.lock',
 ]
 type Artifact = { path: string; bytes: Buffer } | { path: string; target: string }
-type Plan = { root: string; source: string; original: Buffer; canonical: unknown; retired: Artifact[]; rewrite: boolean }
+type Plan = { root: string; source: string; original: Buffer; canonical: unknown; sourceVersion: 1 | 2
+  sourceDigest: string; retired: Artifact[]; rewrite: boolean }
 
 function lstat(path: string) {
   try { return lstatSync(path) } catch (error) {
@@ -63,19 +64,23 @@ export function planMcpSchemaMigration(dataRoot: string): Plan {
   if (retired.some(item => item.path === oldLockAlias && 'bytes' in item) || locks.some(path => lstat(join(root, path)))) {
     throw new Error('MCP 数据正在保存，未迁移')
   }
+  const digest = createHash('sha256').update(source.bytes)
   if (document?.schemaVersion === 2) {
-    new McpConfigStore(root, () => {}).view()
+    decode(document)
     if (legacy) retired.unshift(legacy)
-    return { root, source: source.path, original: source.bytes, canonical: document, retired, rewrite: Boolean(legacy) }
+    return { root, source: source.path, original: source.bytes, canonical: document, sourceVersion: 2, sourceDigest: digest.digest('hex'), retired, rewrite: Boolean(legacy) }
   }
-  if (legacy) throw new Error('旧路径的 MCP 配置须先通过平台准备迁移到 v2')
   if (document?.schemaVersion !== 1) throw new Error('MCP 配置版本不受迁移命令支持')
-  const sidecar = retired.find(item => item.path === activeSecret)
+  const archivedSidecars = retired.filter(item => (item.path === oldSecret || item.path === alias) && 'bytes' in item)
+  if (legacy && archivedSidecars.length > 1) throw new Error('MCP 旧路径存在两份凭据文件；请核对来源后迁移')
+  const sidecar = legacy ? archivedSidecars[0] : retired.find(item => item.path === activeSecret)
   const credentials = !sidecar && !retired.length
     ? { schemaVersion: 1, sharedToken: '', servers: {} }
     : json(sidecar, '当前布局凭据')
-  return { root, source: configPath, original: source.bytes, retired, rewrite: true,
-    canonical: convertLegacyMcpDocument(document, credentials) }
+  if (sidecar && 'bytes' in sidecar) digest.update('\0').update(sidecar.bytes)
+  if (legacy) retired.unshift(legacy)
+  return { root, source: source.path, original: source.bytes, retired, rewrite: true, sourceVersion: 1,
+    canonical: convertLegacyMcpDocument(document, credentials), sourceDigest: digest.digest('hex') }
 }
 
 function same(left: Artifact | undefined, right: Artifact) {
@@ -102,7 +107,8 @@ function publishManager(plan: Plan, manager: string, recovery: string) {
     replace(manager, JSON.stringify(plan.canonical, null, 2) + '\n')
   } else {
     mkdirSync(dirname(manager), { recursive: true, mode: 0o700 })
-    replace(manager, plan.original, 0o600, true)
+    const content = plan.sourceVersion === 2 ? plan.original : JSON.stringify(plan.canonical, null, 2) + '\n'
+    replace(manager, content, 0o600, true)
   }
 }
 

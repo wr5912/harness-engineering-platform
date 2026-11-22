@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { McpConfigStore } from '../../src/mcp/store.ts'
-import { mcpCredentialPaths } from '../../src/mcp/credential-path.ts'
+import { writeMcpFixture } from '../../../testkit/mcp.mts'
 import { managerSources } from '../../build.mjs'
 
 const { chromium } = await import(pathToFileURL(process.env.HEP_BROWSER_DRIVER).href)
@@ -38,10 +38,9 @@ try {
     if (mode === 'all') delete paths['/health']
     res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ swagger: '2.0', info: { title: 'HTTPS UI 验收', version: '1' }, paths }))
   }))
-  const asset = join(directory, 'data'), credentials = mcpCredentialPaths(asset)
-  await mkdir(join(asset, 'config'), { recursive: true }); await mkdir(credentials.directory, { recursive: true })
-  await writeFile(join(asset, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-  await writeFile(credentials.file, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} }), { mode: 0o600 })
+  const asset = join(directory, 'data')
+  await mkdir(join(asset, 'config'), { recursive: true })
+  writeMcpFixture(join(asset, 'mcp/manager.json'), { servers: [], groups: [], sharedToken: 'a'.repeat(64) })
   const store = new McpConfigStore(asset, () => {})
   const routes = [], context = { webServer: { register: route => { routes.push(route); return () => {} }, publicPath: path => '/hep' + path },
     connection: { requestRejection: () => undefined }, effect: fn => fn(), on: () => {}, provide(name, value) { this[name] = value } }

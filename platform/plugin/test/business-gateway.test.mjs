@@ -22,7 +22,7 @@ import { createRequire } from 'node:module'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import * as Runtime from '../lib/business-runtime.js'
 import { McpConfigStore } from '../src/mcp/store.ts'
-import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
+import { writeMcpFixture } from '../../testkit/mcp.mts'
 import { getBusinessControl, withBusinessContext, configureBusinessControlStateRoot, sharedInstanceIdentity } from '../lib/business-control.js'
 import { businessAssertionHeaders, readBusinessAssertion, signBusinessAssertion, verifyBusinessAssertion, registerBusinessReport, setBusinessReportHeaderResolver, allowedBusinessPath, startBusinessGateway } from '../lib/business-gateway.js'
 const wsRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-gateway/package.json'))
@@ -91,9 +91,8 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, authentication: { endpoint: `http://127.0.0.1:${provider.address().port}/auth` }, identityTrust: { endpoint: `http://127.0.0.1:${provider.address().port}/trust` }, riskAssessment: { endpoint: `http://127.0.0.1:${provider.address().port}/risk` }, operations: [{ serverId: 'writes', operationId: 'update', kind: 'write', method: 'POST', target: 'https://business.test/item', confirmation: true }], agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A', 'B'], actions: ['*'] }] }))
   const secret = randomBytes(48); const secretPath = join(fixtureRoot, 'business.secret'); writeFileSync(secretPath, secret)
   if (noSecret) rmSync(secretPath)
-  const mcpFile = mcpCredentialPaths(assetRoot).file
-  mkdirSync(mcpCredentialPaths(assetRoot).directory, { recursive: true })
-  writeFileSync(mcpFile, JSON.stringify({ sharedToken: 'fixture-token' }))
+  const mcpFile = join(assetRoot, 'config/mcp-manager.json')
+  writeMcpFixture(mcpFile, { sharedToken: 'fixture-token', servers: [], groups: [] })
   const setupConfigPath = join(assetRoot, 'config/business-access.json'), setupConfig = JSON.parse(readFileSync(setupConfigPath, 'utf8'))
   setupConfig.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }
   if (proxyOrigin) setupConfig.gateway.proxyOrigin = proxyOrigin
@@ -132,7 +131,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   await ctx.plugin({ name: 'fixture-workspace-storage', apply(ctx) { ctx.provide('workspaceRegistry', workspaceRegistry) } })
   if (NativeSessionController) await ctx.plugin(NativeSessionController, { nativeOpen: false })
   const centerRoot = join(fixtureRoot, 'center-assets'); mkdirSync(join(centerRoot, 'config'), { recursive: true }); mkdirSync(join(centerRoot, '.local/instances/soc-business'), { recursive: true }); symlinkSync(join(assetRoot, 'config/business-access.json'), join(centerRoot, 'config/business-access.json')); writeFileSync(join(centerRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId })); writeFileSync(join(centerRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc', asset_root: centerRoot, agent_id: binding.agentId, web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${ctx.webServer.port}` } })); const coordinator = getBusinessControl(centerRoot); coordinator.registerInstance(binding); const gateway = await startBusinessGateway(centerRoot, { ...setupConfig.gateway, sharedSecretFile: secretPath }); t.after(() => gateway.close())
-  mkdirSync(mcpCredentialPaths(centerRoot).directory, { recursive: true }); writeFileSync(mcpCredentialPaths(centerRoot).file, readFileSync(mcpFile))
+  writeFileSync(join(centerRoot, 'config/mcp-manager.json'), readFileSync(mcpFile), { mode: 0o600 })
   const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath, workspacePath, binding, localTools, presetId })
   if (registrationFailure) {
     await assert.rejects(async () => { await loaded }, /业务固定工作区登记失败.*EACCES/)
@@ -160,7 +159,7 @@ test('原生 Fetch 首页与业务 Connection 共用简化响应合同，版本�
 
 test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组与直连保留凭据原子热更新', async t => {
   const { ctx, control, context } = await setup(t, { sharedDevelopment: true, noSecret: true, runtimeInputsOnly: true })
-  const root = control.assetRoot, paths = mcpCredentialPaths(root), calls = [], sourceRoutes = []
+  const root = control.assetRoot, calls = [], sourceRoutes = []
   let origin
   const upstream = createServer(async (request, response) => {
     response.setHeader('content-type', 'application/json')
@@ -196,11 +195,9 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   writeFileSync(accessPath, JSON.stringify(access))
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
-  writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [
-    { id: 'source', enabled: true, specUrl: `${origin}/a/spec`, authType: 'credential', tools: { mode: 'all', names: [] } },
-  ], groups: [] }))
-  writeFileSync(paths.file, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64),
-    servers: { source: { apiKey: 'fixture-old-key' } } }), { mode: 0o600 })
+  writeMcpFixture(join(root, 'config/mcp-manager.json'), { sharedToken: 'a'.repeat(64), servers: [
+    { id: 'source', enabled: true, specUrl: `${origin}/a/spec`, authType: 'credential', apiKey: 'fixture-old-key', tools: { mode: 'all', names: [] } },
+  ], groups: [] })
   const previousRoot = process.env.HARNESS_ASSET_ROOT
   process.env.HARNESS_ASSET_ROOT = root
   t.after(() => { if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot })
@@ -235,10 +232,8 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
     { agent: { session: { id: sessionId } }, callId: 'projected-real-direct', signal: new AbortController().signal })
   assert.notEqual(result.isError, true, JSON.stringify(result))
   assert.deepEqual(calls.at(-1), { kind: 'direct', path: '/b/echo', currentKey: true })
-  assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'])
+  assert.deepEqual(readdirSync(root).sort(), ['config', 'mcp'])
   assert.deepEqual(readdirSync(join(root, 'mcp/.local/runtime')), ['manager.json'])
-  assert.deepEqual(readdirSync(join(root, '.local')), ['credentials'])
-  assert.deepEqual(readdirSync(join(root, '.local/credentials')), ['mcp-manager'])
 })
 
 for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留大文件、中文名称及回执，跨会话拒绝发生在存储前（共享开发=${sharedDevelopment}）`, async t => {
@@ -1105,8 +1100,7 @@ test('匿名实例发布后仍无签名密钥经网关聊天，切回需要登�
   mkdirSync(join(assetRoot, '.local/instances/soc-business'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId }))
   const devBinding = { ...binding, sourceDigest: 'sha256:' + 'd'.repeat(64) }
-  mkdirSync(mcpCredentialPaths(assetRoot).directory, { recursive: true })
-  writeFileSync(mcpCredentialPaths(assetRoot).file, JSON.stringify({ sharedToken: 'fixture-token' }))
+  writeMcpFixture(join(assetRoot, 'config/mcp-manager.json'), { sharedToken: 'fixture-token', servers: [], groups: [] })
   const config = { schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: 0,
     publicOrigin: 'http://business.localhost:0',
     instances: [{ agentId: 'soc', instanceId: 'soc-business', sourceDigest: devBinding.sourceDigest,

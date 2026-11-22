@@ -49,6 +49,36 @@ test('MCP 迁移预览只公开登记元数据，源配置字节保持一致', a
 })
 
 const urlFile = process.env.HEP_TEST_MCP_REGISTRY_POSTGRES_FILE
+
+test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失效', { skip: !urlFile }, async t => {
+  const { data, env } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
+  const path = join(data, 'mcp/manager.json'), sidecar = join(data, 'mcp/.local/credentials/credentials.json')
+  await mkdir(join(data, 'mcp/.local/credentials'), { recursive: true, mode: 0o700 })
+  const document = JSON.stringify({ schemaVersion: 1, servers: [
+    { id: service.id, specUrl: service.url, authType: 'credential', tools: { mode: 'all', names: [] } },
+  ], groups: [] })
+  await writeFile(path, document, { mode: 0o600 })
+  const credentials = token => JSON.stringify({ schemaVersion: 1, sharedToken: fixtureToken, servers: { weather: { apiKey: token } } })
+  await writeFile(sidecar, credentials(fixtureKey), { mode: 0o600 })
+  assert.throws(() => new McpConfigStore(data, () => {}).view(), /运行平台 prepare/)
+  const first = call(data, env, '--dry-run')
+  assert.equal(first.status, 0, first.stderr)
+  await writeFile(sidecar, credentials('fixture-rotated-before-import'))
+  const stale = call(data, env, '--apply', '--source-digest', JSON.parse(first.stdout).source_digest, '--url-file', urlFile)
+  assert.notEqual(stale.status, 0)
+  assert.match(stale.stderr + stale.stdout, /来源已变化/)
+  const current = call(data, env, '--dry-run')
+  assert.equal(current.status, 0, current.stderr)
+  const digest = JSON.parse(current.stdout).source_digest
+  assert.notEqual(digest, JSON.parse(first.stdout).source_digest)
+  for (const action of ['--apply', '--activate']) {
+    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile)
+    assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stdout, /fixture-rotated-before-import/)
+  }
+  assert.equal(await readFile(path, 'utf8'), document)
+  assert.equal(await readFile(sidecar, 'utf8'), credentials('fixture-rotated-before-import'))
+})
 test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒绝跨工作区投影', { skip: !urlFile }, async t => {
   const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-registry-pg-')
   const path = await configure(data)

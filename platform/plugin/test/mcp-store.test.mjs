@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync, openSync, closeSync, unlinkSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, unlinkSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { McpConfigStore, mcpRuntimeCatalogPath, readMcpSharedToken } from '../src/mcp/store.ts'
-import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
+import { writeConvertedMcpFixture, writeMcpFixture } from '../../testkit/mcp.mts'
+import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../deploy/mcp-schema-migration.mts'
+import { spawnSync } from 'node:child_process'
 import { connectionIssue, assertConnectionReady } from '../../../plugins/mcp-manager/connection.ts'
 
 process.env.HARNESS_DSH_ENTRY ??= new URL('../package.json', import.meta.url).pathname
@@ -18,11 +20,12 @@ function fixture(t) {
   const server = { id: 'first', enabled: true, url: 'http://127.0.0.1:18080/mcp',
     headers: [{ name: 'Authorization' }], tools: { mode: 'all', names: [] } }
   const group = { id: 'group', members: [{ serverId: 'first', names: ['echo'] }] }
-  const publicFile = join(root, 'config', 'mcp-manager.json')
+  const publicFile = join(root, 'mcp', 'manager.json')
   const secretFile = join(root, '.local', 'credentials', 'mcp-manager.json')
-  writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [server], groups: [group] }))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64),
-    servers: { first: { headers: { Authorization: 'Bearer fixture-private' } } } }), { mode: 0o600 })
+  const credentials = { schemaVersion: 1, sharedToken: 'a'.repeat(64),
+    servers: { first: { headers: { Authorization: 'Bearer fixture-private' } } } }
+  writeConvertedMcpFixture(publicFile, { schemaVersion: 1, servers: [server], groups: [group] }, credentials)
+  writeFileSync(secretFile, JSON.stringify(credentials), { mode: 0o600 })
   const store = new McpConfigStore(root, value => {
     assert.equal(value.servers[0].id, 'first')
     assert.equal(value.groups[0].members[0].serverId, 'first')
@@ -32,8 +35,10 @@ function fixture(t) {
 
 test('平台首次装载已有分组自动准备接入 Token，重复装载保留凭据与服务授权', t => {
   const { root, publicFile, secretFile, store } = fixture(t)
-  const secret = JSON.parse(readFileSync(secretFile, 'utf8')); secret.sharedToken = ''
-  writeFileSync(secretFile, JSON.stringify(secret), { mode: 0o600 })
+  const secret = JSON.parse(readFileSync(secretFile, 'utf8'))
+  const document = JSON.parse(readFileSync(publicFile, 'utf8'))
+  document.publicationAuth.bearerToken = ''
+  writeFileSync(publicFile, JSON.stringify(document))
   assert.throws(() => readMcpSharedToken(root), /凭据不可用/)
   const ready = store.ensureGroupToken()
   assert.match(ready.value.sharedToken, /^[0-9a-f]{64}$/)
@@ -46,33 +51,33 @@ test('平台首次装载已有分组自动准备接入 Token，重复装载保�
 })
 
 test('保存第一个分组同时准备接入凭据，未配置分组时保持服务凭据可选', t => {
-  const { root, publicFile, secretFile } = fixture(t)
+  const { root, publicFile } = fixture(t)
   const document = JSON.parse(readFileSync(publicFile, 'utf8')); document.groups = []
   document.servers[0].headers = []
+  document.publicationAuth.bearerToken = ''
   writeFileSync(publicFile, JSON.stringify(document))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: '', servers: {} }))
   const store = new McpConfigStore(root, () => {})
   const before = store.view()
   assert.equal(before.value.sharedToken, '')
   const ready = store.mutate([{ op: 'set', path: ['groups', '0'], value: { id: 'first', members: [] } }], before.revision)
   assert.match(ready.value.sharedToken, /^[0-9a-f]{64}$/)
-  assert.deepEqual(JSON.parse(readFileSync(secretFile, 'utf8')).servers, {})
+  assert.deepEqual(store.view().value.servers[0].headers, [])
 })
 
 test('新工作区尚无分组时也自动准备 Token，不生成外部服务凭据', t => {
-  const { root, publicFile, secretFile } = fixture(t)
+  const { root, publicFile } = fixture(t)
   const document = JSON.parse(readFileSync(publicFile, 'utf8')); document.groups = []; document.servers[0].headers = []
+  document.publicationAuth.bearerToken = ''
   writeFileSync(publicFile, JSON.stringify(document))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: '', servers: {} }))
   const store = new McpConfigStore(root, () => {})
   assert.match(store.ensureGroupToken().value.sharedToken, /^[0-9a-f]{64}$/)
   assert.deepEqual(store.view().value.groups, [])
-  assert.deepEqual(JSON.parse(readFileSync(secretFile, 'utf8')).servers, {})
+  assert.deepEqual(store.view().value.servers[0].headers, [])
 })
 
 test('运行目录无法生成时保留原管理文件版本', t => {
   const { root, store } = fixture(t)
-  store.migrate()
+  store.prepareRuntimeCatalog()
   const original = store.view()
   const target = mcpRuntimeCatalogPath(root)
   unlinkSync(target)
@@ -113,7 +118,7 @@ test('仅更改 HTTP(S) 协议、主机或端口时保存即迁移全部分组�
 test('MCP 保存原子替换单文件，旧 inode 保持一致，旧版本拒绝覆盖', t => {
   const { root, publicFile, secretFile, store } = fixture(t)
   const legacy = readFileSync(secretFile, 'utf8')
-  const original = store.migrate()
+  const original = store.view()
   const reader = openSync(publicFile, 'r')
   t.after(() => closeSync(reader))
   assert.equal(original.value.servers[0].headers[0].value, 'Bearer fixture-private')
@@ -147,48 +152,33 @@ test('Runtime Store 构造和读取不修改目录权限、凭据归属或其他
   assert.deepEqual(snapshot(), before)
 })
 
-test('prepare 迁移后已构造的 Store 使用同一 canonical 凭据和锁，旧读取入口保留', t => {
-  const { root, secretFile, store } = fixture(t)
-  const paths = mcpCredentialPaths(root), before = store.view()
-  mkdirSync(paths.directory)
-  linkSync(secretFile, paths.file)
-  unlinkSync(secretFile)
-  symlinkSync('mcp-manager/credentials.json', secretFile)
-  symlinkSync('mcp-manager/credentials.lock', paths.legacyLock)
-  assert.equal(existsSync(paths.legacyLock), false, '无保存操作时旧锁引用可正常悬空')
-  const fd = openSync(paths.lock, 'wx', 0o600)
-  try {
-    assert.equal(existsSync(paths.legacyLock), true, '旧运行中 Runtime 仍能看到同一个保存锁')
-    assert.throws(() => store.view(), /正在保存/)
-  } finally { closeSync(fd); unlinkSync(paths.lock) }
-  const saved = store.mutate([{ op: 'set', path: ['sharedToken'], value: 'b'.repeat(64) }], before.revision)
-  assert.equal(saved.value.sharedToken, 'b'.repeat(64))
-  assert.equal(readMcpSharedToken(root), 'b'.repeat(64))
-  assert.equal(JSON.parse(readFileSync(secretFile)).sharedToken, 'a'.repeat(64))
-  assert.equal(readlinkSync(secretFile), 'mcp-manager/credentials.json')
-  assert.ok(lstatSync(paths.legacyLock).isSymbolicLink())
-  assert.equal(existsSync(paths.legacyLock), false)
-  assert.deepEqual(store.view(), saved)
-})
-
-test('凭据读取拒绝未受信旧引用、并存文件和悬空 canonical 引用，不执行迁移', t => {
-  const { root, secretFile } = fixture(t), paths = mcpCredentialPaths(root)
-  mkdirSync(paths.directory)
-  writeFileSync(paths.file, readFileSync(secretFile))
-  assert.throws(() => new McpConfigStore(root, () => {}).view(), /新旧凭据并存/)
-  unlinkSync(paths.file)
-  symlinkSync('absent.json', paths.file)
-  assert.throws(() => readMcpSharedToken(root), /实体文件/)
-  unlinkSync(paths.file)
-  unlinkSync(secretFile)
-  symlinkSync('admin.json', secretFile)
-  assert.throws(() => readMcpSharedToken(root), /不是受信迁移引用/)
+test('普通 Store 拒绝 v1，平台 prepare 使用正确 sidecar 并让已有 Store 读取 v2', t => {
+  const { root, publicFile, secretFile, store } = fixture(t)
+  const canonicalSidecar = join(root, 'mcp/.local/credentials/credentials.json')
+  mkdirSync(join(root, 'mcp/.local/credentials'), { recursive: true })
+  const before = store.view()
+  const reader = new McpConfigStore(root, () => {})
+  writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+  writeFileSync(canonicalSidecar, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-active-token', servers: {} }), { mode: 0o600 })
+  assert.throws(() => store.view(), /运行平台 prepare/)
+  assert.throws(() => readMcpSharedToken(root), /运行平台 prepare/)
+  assert.throws(() => store.mutate([], before.revision), /运行平台 prepare/)
+  assert.equal(existsSync(canonicalSidecar), true)
+  assert.equal(existsSync(secretFile), true)
+  const result = spawnSync(process.execPath, [new URL('../../mcp-store-prepare.mts', import.meta.url).pathname, root], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const value = reader.view().value
+  assert.equal(value.sharedToken, 'fixture-active-token')
+  assert.equal(readMcpSharedToken(root), value.sharedToken)
+  assert.equal(existsSync(canonicalSidecar), false)
+  assert.equal(existsSync(secretFile), false)
+  assert.equal(JSON.parse(readFileSync(mcpRuntimeCatalogPath(root), 'utf8')).publicationAuth.bearerToken, value.sharedToken)
 })
 
 test('MCP 保存锁阻止并行写；未知字段与地址凭据不能进入公开配置', t => {
-  const { root, publicFile, store } = fixture(t)
+  const { publicFile, store } = fixture(t)
   const original = store.view(), before = readFileSync(publicFile, 'utf8')
-  const lock = join(root, '.local', 'credentials', 'mcp-manager.lock')
+  const lock = publicFile + '.lock'
   const fd = openSync(lock, 'wx', 0o600)
   try { assert.throws(() => store.mutate([{ op: 'set', path: ['groups'], value: [] }], original.revision), /正在保存/) }
   finally { closeSync(fd); unlinkSync(lock) }
@@ -202,17 +192,16 @@ test('MCP 保存锁阻止并行写；未知字段与地址凭据不能进入公�
   }
 })
 
-test('旧凭据为空时可装载，GUI 保存后只读取单文件', t => {
+test('可装载未配置凭据的 v2 服务，GUI 保存时只写同一文件', t => {
   const root = mkdtempSync(join(tmpdir(), 'mcp-store-empty-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'credentials'), { recursive: true })
   const server = { id: 'first', enabled: true, url: 'http://127.0.0.1:18080/mcp',
     headers: [{ name: 'Authorization' }], tools: { mode: 'all', names: [] } }
-  const publicFile = join(root, 'config', 'mcp-manager.json')
-  const secretFile = join(root, '.local', 'credentials', 'mcp-manager.json')
-  writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [server], groups: [] }))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: '', servers: {} }), { mode: 0o600 })
+  const publicFile = join(root, 'mcp', 'manager.json')
+  writeMcpFixture(publicFile, { servers: [{ ...server, headers: [{ name: 'Authorization', value: '' }] }],
+    groups: [], sharedToken: '' })
   const store = new McpConfigStore(root, validateConfiguration)
   const empty = store.view()
   assert.equal(empty.value.servers[0].headers[0].value, '')
@@ -226,15 +215,15 @@ test('旧凭据为空时可装载，GUI 保存后只读取单文件', t => {
   assert.equal(saved.value.sharedToken, 'b'.repeat(64))
   assert.equal(saved.value.servers[0].headers[0].value, 'Bearer fixture-private')
   assert.equal(connectionIssue(saved.value.servers[0]), undefined)
-  assert.deepEqual(JSON.parse(readFileSync(secretFile, 'utf8')), { schemaVersion: 1, sharedToken: '', servers: {} })
-  unlinkSync(secretFile)
   assert.deepEqual(store.view(), saved)
   assert.equal(statSync(publicFile).mode & 0o777, 0o600)
   assert.ok(readFileSync(publicFile, 'utf8').includes('fixture-private'))
 })
 
 test('旧静态 Header 迁移去除令牌响应路径，换取令牌的服务保留显式路径', t => {
-  const { root, publicFile, secretFile } = fixture(t)
+  const { root, publicFile } = fixture(t)
+  const secretFile = join(root, 'mcp/.local/credentials/credentials.json')
+  mkdirSync(join(root, 'mcp/.local/credentials'), { recursive: true })
   const openapi = { enabled: true, specUrl: 'https://service.example/spec', tools: { mode: 'all', names: [] } }
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, groups: [], servers: [
     { ...openapi, id: 'header', authType: 'credential', authHeader: 'X-API-Key', loginUrl: '', loginTokenPath: 'data.token' },
@@ -244,14 +233,16 @@ test('旧静态 Header 迁移去除令牌响应路径，换取令牌的服务保
     header: { apiKey: 'fixture-key' }, login: { loginUsername: 'fixture-user', loginPassword: 'fixture-password' },
   } }))
   const store = new McpConfigStore(root, validateConfiguration)
-  const migrated = store.migrate()
+  applyMcpSchemaMigration(planMcpSchemaMigration(root))
+  const migrated = store.view()
   const { servers } = JSON.parse(readFileSync(publicFile, 'utf8'))
   assert.deepEqual(servers[0].auth, { type: 'header', name: 'X-API-Key', value: 'fixture-key' })
   assert.deepEqual(servers[1].auth, { type: 'passwordToken', tokenEndpoint: 'https://service.example/token',
     username: 'fixture-user', password: 'fixture-password', tokenResponsePath: 'data.access_token' })
   assert.equal(migrated.value.servers[0].loginTokenPath, undefined)
   assert.equal(migrated.value.servers[1].loginTokenPath, 'data.access_token')
-  assert.deepEqual(store.migrate(), migrated)
+  assert.equal(applyMcpSchemaMigration(planMcpSchemaMigration(root)), undefined)
+  assert.deepEqual(store.view(), migrated)
   assert.ok(!readFileSync(mcpRuntimeCatalogPath(root), 'utf8').includes('fixture-'))
 })
 

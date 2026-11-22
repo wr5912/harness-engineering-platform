@@ -3,8 +3,9 @@ import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
-import { decode, encode, McpConfigStore, type McpConfiguration } from '../plugin/src/mcp/store.ts'
+import { decode, encode, type McpConfiguration } from '../plugin/src/mcp/store.ts'
 import { readMcpAuthorityProjection, writeMcpAuthorityProjection, type McpCredentialProjection } from './mcp-credentials-projection.mts'
+import { planMcpSchemaMigration } from '../deploy/mcp-schema-migration.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
@@ -17,17 +18,17 @@ type PrivateConfiguration = { auth: unknown; headers?: unknown }
 
 function legacySource(dataRoot: string) {
   const workspace = workspaceIdentity(dataRoot)
-  const config = new McpConfigStore(workspace.root, () => {}, 'legacy').view()
-  const value = encode(config.value)
+  const plan = planMcpSchemaMigration(workspace.root)
+  const value = encode(decode(plan.canonical))
   if (new Set(value.servers.map(item => item.id)).size !== value.servers.length || value.servers.some(item => !serviceId.test(item.id))) {
     throw new Error('MCP 服务 ID 无效或重复')
   }
-  return { workspace, config, value }
+  return { workspace, revision: plan.sourceDigest, value }
 }
 
 export function planMcpRegistryImport(dataRoot: string) {
-  const { workspace, config, value } = legacySource(dataRoot)
-  return { workspace_id: workspace.id, source_digest: config.revision, groups: value.groups.length,
+  const { workspace, revision, value } = legacySource(dataRoot)
+  return { workspace_id: workspace.id, source_digest: revision, groups: value.groups.length,
     services: value.servers.map(item => ({ id: item.id, enabled: item.enabled !== false,
       kind: item.specUrl ? 'openapi' : 'mcp', auth_kind: item.auth.type, credential_configured: item.auth.type !== 'none' || Boolean(item.headers?.length) })),
     publication_configured: Boolean(value.publicationAuth.bearerToken) }
@@ -114,7 +115,7 @@ async function registeredConfiguration(db: Store, workspace: Workspace): Promise
 }
 
 function ensureLegacyUnchanged(source: Source, expected: string) {
-  if (source.config.revision !== expected || legacySource(source.workspace.root).config.revision !== expected) {
+  if (source.revision !== expected || legacySource(source.workspace.root).revision !== expected) {
     throw new Error('MCP 导入来源已变化，请重新预览')
   }
 }

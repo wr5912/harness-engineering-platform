@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
 import { createDeployments } from '../src/deployment/index.ts'
+import { writeMcpFixture } from '../../testkit/mcp.mts'
 import { createDeploymentSeed } from '../src/deployment/seed.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
 
@@ -204,11 +205,10 @@ test('连接种子沿用业务原生MCP连接和环境，不复制平台下游�
   const f = fixture(t)
   write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '# 当前业务\n\n使用 mcp__business-group__lookup。\n')
   write(join(f.candidate, 'dsh/managed/alpha.patch.yml'), `- id: mcp-session-manager\n  config:\n    servers:\n      - id: business-platform\n        serverName: business-platform\n        url: http://platform.internal/hep/mcp/groups/business-group/v2\n        tools: { mode: all, names: [] }\n`)
-  write(join(f.data, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [
-    { id: 'needed', serverName: 'needed', url: 'http://mcp.internal', tools: { mode: 'all', names: [] } },
-    { id: 'other', serverName: 'other', url: 'http://other.internal', tools: { mode: 'all', names: [] } },
-  ], groups: [{ id: 'business-group', members: [{ serverId: 'needed', names: ['lookup'], resourceUris: [], resourceTemplates: [] }] }] }))
-  write(join(f.data, '.local/credentials/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-shared', servers: { needed: { apiKey: 'fixture-needed' }, other: { apiKey: 'fixture-other' } } }))
+  writeMcpFixture(join(f.data, 'mcp/manager.json'), { sharedToken: 'fixture-shared', servers: [
+    { id: 'needed', serverName: 'needed', url: 'http://mcp.internal', headers: [{ name: 'X-Fixture-Key', value: 'fixture-needed' }], tools: { mode: 'all', names: [] } },
+    { id: 'other', serverName: 'other', url: 'http://other.internal', headers: [{ name: 'X-Fixture-Key', value: 'fixture-other' }], tools: { mode: 'all', names: [] } },
+  ], groups: [{ id: 'business-group', members: [{ serverId: 'needed', names: ['lookup'], resourceUris: [], resourceTemplates: [] }] }] })
   const load = createDeploymentSeed(f.data, async () => ({ policy: { patch: [{ id: 'llm-test' }], default: { provider: 'test', model: 'test' } }, environment: { MODEL_FIXTURE_KEY: 'fixture-model' } }))
   const { seed } = await load({ agent_id: 'alpha', experiment_id: f.id }, signal())
   assert.deepEqual(seed.mcp.servers.map(server => server.id), ['business-platform'])

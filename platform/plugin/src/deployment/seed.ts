@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { McpConfigStore, mcpConfigurationSchemaVersion } from '../mcp/store.ts'
-import { mcpCredentialFile } from '../mcp/credential-path.ts'
 import { assertStandaloneVersionSupported } from '../agents/version-source.ts'
 import { runtimeSource } from '../agents/business-source.ts'
 import { workspaceConfigPath } from '../workspace.ts'
@@ -38,11 +37,11 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
     if (existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))) {
       // 平台下游凭据属于可选的本地运行状态；公开 MCP 配置存在时，缺凭据仍可导出，
       // 目标环境可在安装后通过 launcher configure 或平台管理页补齐授权。
-      if (mcpConfigurationSchemaVersion(assetRoot) === 2 || existsSync(mcpCredentialFile(assetRoot))) {
+      if (mcpConfigurationSchemaVersion(assetRoot) === 2) {
         const value = new McpConfigStore(assetRoot, () => {}).view().value
         platformToken = value.sharedToken
         if (!platformToken) notices.push('平台 MCP 分组 Token 尚未配置；已保留公开连接，安装后可重新配置授权。')
-      } else notices.push('平台 MCP 本地凭据尚未配置；已保留公开连接，安装后可重新配置授权。')
+      } else notices.push('平台 MCP 配置待迁移，未复制旧凭据；已保留公开连接，可在平台 prepare 后重新导出授权。')
     }
     for (const server of mcp.servers) {
       if (!server.url || server.enabled === false) continue

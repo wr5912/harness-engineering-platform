@@ -9,7 +9,7 @@ import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
 import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion } from '../lib/business-gateway.js'
-import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
+import { writeMcpFixture } from '../../testkit/mcp.mts'
 import { runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 test('业务 RPC 摘要递归忽略对象键顺序，保留数组顺序与 JSON 序列化语义', () => {
@@ -85,10 +85,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     tools: { mode: 'all', names: [] } }]
   const groups = [{ id: 'soc-tools', members: [{ serverId: 'source', names: ['echo'],
     resourceUris: [`${sourceOrigin}/echo`] }, { serverId: 'unreachable', names: ['offline_tool'] }] }], token = 'a'.repeat(64)
-  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
-  writeFileSync(join(root, 'config', 'mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers, groups }))
-  writeFileSync(mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1,
-    sharedToken: token, servers: {} }), { mode: 0o600 })
+  writeMcpFixture(join(root, 'config/mcp-manager.json'), { servers, groups, sharedToken: token })
   apply(context, { servers: { get: () => servers }, groups: { get: () => groups }, sharedToken: { get: () => token } })
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost')

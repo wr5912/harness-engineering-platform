@@ -85,3 +85,27 @@ test('旧路径已经使用 v2 时原字节迁入正式路径，重复准备不�
   assert.equal(JSON.parse(readFileSync(join(root, 'mcp/.local/runtime/manager.json'))).publicationAuth.bearerToken, 'legacy-v2-fixture-token')
   assert.equal(applyMcpSchemaMigration(planMcpSchemaMigration(root)), undefined)
 })
+
+test('旧布局 v1 只接受所属的凭据文件，归档原始字节后生成 v2', t => {
+  const { root, write } = fixture(t)
+  rmSync(join(root, manager))
+  write(legacyManager, { schemaVersion: 1, servers: [], groups: [] })
+  const original = readFileSync(join(root, legacyManager))
+  const plan = planMcpSchemaMigration(root)
+  const recovery = applyMcpSchemaMigration(plan)
+  assert.equal(JSON.parse(readFileSync(join(root, manager))).publicationAuth.bearerToken, 'different-old-fixture-token')
+  assert.deepEqual(readFileSync(join(recovery, legacyManager)), original)
+  assert.equal(existsSync(join(root, legacyManager)), false)
+  assert.equal(JSON.parse(readFileSync(join(recovery, current))).sharedToken, 'present-fixture-token')
+})
+
+test('旧布局的两份实体凭据会拒绝迁移，保持源文件原状', t => {
+  const { root, write } = fixture(t)
+  rmSync(join(root, manager))
+  rmSync(join(root, alias))
+  write(legacyManager, { schemaVersion: 1, servers: [], groups: [] })
+  write(alias, credentials('different-alias-fixture-token'))
+  assert.throws(() => planMcpSchemaMigration(root), /两份凭据文件/)
+  assert.equal(existsSync(join(root, manager)), false)
+  assert.equal(JSON.parse(readFileSync(join(root, alias))).sharedToken, 'different-alias-fixture-token')
+})
