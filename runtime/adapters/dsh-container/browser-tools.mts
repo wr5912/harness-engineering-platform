@@ -52,6 +52,29 @@ function requiresHostNetwork(proxies: string[]) {
   })
 }
 
+function verifyBrowserTools(arch: string) {
+  const image = availableBrowserTools(arch)
+  if (!image.id) throw new Error('请先构建或导入对应架构的浏览器工具镜像')
+  const probe = `import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
+const browser = await chromium.launch({ headless: true, executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
+try {
+  const page = await browser.newPage();
+  const title = '目录已就绪';
+  await page.goto('data:text/html;charset=utf-8,' + encodeURIComponent('<title>' + title + '</title>'));
+  if (await page.title() !== title) throw new Error('浏览器工具固定页面未正确渲染');
+  const font = execFileSync('fc-match', ['-f', '%{family}', 'sans-serif:lang=zh-cn'], { encoding: 'utf8' });
+  if (!/Noto.*CJK/.test(font)) throw new Error('浏览器工具缺少锁定的中文字体族');
+  console.log(JSON.stringify({ title, font, chromium: browser.version(), uid: process.getuid() }));
+} finally { await browser.close(); }`;
+  const command = spawnSync('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--read-only',
+    '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--shm-size', '256m', '--env', 'HOME=/tmp',
+    '--platform', `linux/${arch}`, image.id, '--input-type=module', '-e', probe],
+  { encoding: 'utf8', timeout: 60_000 })
+  if (command.error || command.status !== 0) throw new Error(`浏览器工具离线探针失败：${command.error?.message ?? command.stderr.trim()}`)
+  return { ...image, probe: JSON.parse(command.stdout) }
+}
+
 function buildBrowserTools(arch: string, network?: string) {
   const reference = browserToolsReference(arch)
   const apt = process.env.HEP_APT_MIRROR || 'http://deb.debian.org/debian'
@@ -64,9 +87,7 @@ function buildBrowserTools(arch: string, network?: string) {
     '--label', `${browserToolsLabel}=${reference.fingerprint}`, '-t', reference.tag, '-f', join(adapter, 'Dockerfile.tools'), adapter],
   { stdio: ['ignore', 'inherit', 'inherit'] })
   if (command.error || command.status !== 0) throw new Error(`浏览器工具镜像构建失败：${command.error?.message ?? command.status}`)
-  const image = availableBrowserTools(arch)
-  if (!image.id) throw new Error('未能从 Docker 装载构建好的浏览器工具镜像')
-  return image
+  return verifyBrowserTools(arch)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -82,18 +103,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       if (json) console.log(JSON.stringify({ status: 'succeeded', role: 'runtime' }))
       process.exit(0)
     }
-    const usage = '使用 hep image <build|build-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [--build-network host] [--json]'
+    const usage = '使用 hep image <build|build-tools|verify-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [--build-network host] [--json]'
     if (!command || command === '--help' || args.includes('--help')) {
       console.log(json ? JSON.stringify({ usage }) : usage)
       process.exit(0)
     }
-    if (!['build-tools', 'inspect-tools', 'reference-tools'].includes(command)) throw new Error(usage)
+    if (!['build-tools', 'verify-tools', 'inspect-tools', 'reference-tools'].includes(command)) throw new Error(usage)
     const { values } = parseArgs({ args, options: { arch: { type: 'string' }, 'build-network': { type: 'string' } } })
     const network = values['build-network']
     if (network !== undefined && (network !== 'host' || command !== 'build-tools')) throw new Error(usage)
     const arch = values.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64')
     const identity = command === 'build-tools' ? buildBrowserTools(arch, network)
-      : command === 'inspect-tools' ? availableBrowserTools(arch) : browserToolsReference(arch)
+      : command === 'verify-tools' ? verifyBrowserTools(arch)
+        : command === 'inspect-tools' ? availableBrowserTools(arch) : browserToolsReference(arch)
     console.log(JSON.stringify(identity))
   } catch (error) {
     console.error((error as Error).message)
