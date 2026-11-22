@@ -14,6 +14,7 @@ import { setEnvironment } from '../env/config.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '../store/core.mts'
 import { activateInstanceDatabase, importInstances, planInstanceImport, saveInstance } from '../store/instances.mts'
+import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, planBusinessControlImport } from '../store/business-control.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 const account = { username: 'postgres-fixture', password: 'local-fixture-password' }
@@ -93,7 +94,8 @@ function prepareWorkspace(data: string, home: string, id: string, base: string, 
   writeJson(join(data, 'config/sites.json'), { platform: '/hep/', business: '/assistant/' })
   writeJson(workspaceLocalPath(data, 'credentials', 'admin.json'), account)
   writeJson(join(data, 'config/business-access.json'), {
-    schemaVersion: 1, enabled: true, agents: [], gateway: { host: '127.0.0.1', port: Number(new URL(gateway).port),
+    schemaVersion: 1, enabled: true, agents: [{ agentId: agent, enabled: true, subjects: ['local-reviewer'], actions: ['read'] }],
+    gateway: { host: '127.0.0.1', port: Number(new URL(gateway).port),
       managementUrl: base, publicOrigin: gateway, instances: [{ agentId: agent, instanceId: instance, accessMode: 'anonymous', identityMode: 'development' }] },
   })
 }
@@ -108,7 +110,10 @@ async function seedDatabase(program: string, data: string, context: ReturnType<t
     source_id: `business:${agent}`, port: Number(new URL(origin).port), status: 'running', web_base_path: businessPath,
     business_control: { runtime_generation: 'fixture-generation', source_digest: `sha256:${'a'.repeat(64)}`, access_mode: 'anonymous',
       identity_mode: 'development', origin } })
-  setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  const business = planBusinessControlImport(data)
+  await importBusinessControl(data, context.appUrlFile, business.source_digest)
+  await activateBusinessControl(data, context.appUrlFile, business.source_digest)
+  setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
 }
 
 async function observe(check: () => Promise<boolean>, timeoutMs: number) {
@@ -241,6 +246,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const child = await startPlatform()
   const rpc = await authenticate()
   const management = (action: string, payload: unknown = {}) => rpc(`harness-platform/instances/${action}`, `instances/${action}`, payload)
+  const control = (action: string, payload: unknown = {}) => rpc(`harness-platform/mcp/control/${action}`, `mcp/control/${action}`, payload)
   const online = await management('list')
   assert.equal(online.status, 200)
   assert.ok((await online.json()).result?.value?.instances?.some((row: { name: string }) => row.name === instance))
@@ -253,6 +259,19 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal(cache.cache, true)
   assert.ok(Number.isFinite(Date.parse(cache.generatedAt)))
   assert.ok(cache.routes.some((entry: { name: string }) => entry.name === instance))
+  const controlProjection = workspaceLocalPath(data, 'cache', 'business-control.cache.json')
+  await observe(async () => existsSync(controlProjection), 15_000)
+  const onlineControl = await control('status')
+  assert.equal(onlineControl.status, 200)
+  assert.equal((await onlineControl.json()).result?.ok, true)
+  const applied = await control('restrict', { scope: { workspaceId: id, agentId: agent, instanceId: instance,
+    runtimeGeneration: 'fixture-generation', subjectId: 'local-reviewer' }, deniedActions: ['read'], reason: '本机隔离验收' })
+  const application = await applied.json()
+  assert.equal(application.result?.ok, true, application.result?.error?.message)
+  assert.equal((await loadBusinessAuthority(data, postgres.appUrlFile)).restrictions[0]?.active, true)
+  const projectedControl = readFileSync(controlProjection, 'utf8')
+  assert.equal(JSON.parse(projectedControl).cache, true)
+  assert.equal(JSON.parse(projectedControl).value.restrictions[0]?.active, true)
 
   stopCorePostgres(postgres, image)
   assert.ok(corePostgresResources(postgres).containers.some(row => row.endsWith(' exited')))
@@ -264,6 +283,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal(child.exitCode, null)
   await assertPostgresUnavailable(await management('list'))
   await assertPostgresUnavailable(await management('start-operation', { operation_id: randomUUID(), operation: 'delete', name: instance }))
+  await assertPostgresUnavailable(await control('saveConfiguration'))
   const firstExit = once(child, 'exit')
   stopPlatform()
   await firstExit
@@ -271,6 +291,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.notEqual(restarted.pid, child.pid)
   await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000)
   assert.equal(readFileSync(projection, 'utf8'), projected, '停库期间使用原有路由投影')
+  assert.equal(readFileSync(controlProjection, 'utf8'), projectedControl, '停库期间使用原有业务控制投影')
   await conversation(await authenticate(), home)
   t.diagnostic('实际停止 PG17 容器后平台仍能冷启动，网关沿用原投影，原生会话收到本地固定答复')
 })

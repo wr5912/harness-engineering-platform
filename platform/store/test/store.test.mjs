@@ -11,7 +11,8 @@ import { backupDatabase, restoreDatabase } from '../backup.mts'
 import { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
 import { readInstanceRegistration } from '../registration.mts'
 import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
-import { importBusinessControl, planBusinessControlImport } from '../business-control.mts'
+import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, persistBusinessRestriction,
+  persistBusinessSessions, planBusinessControlImport } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
@@ -75,7 +76,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       mkdirSync(directory, { recursive: true })
       const file = join(directory, 'instance.json')
       writeFileSync(file, JSON.stringify({ name, asset_root: data, agent_id: 'demo-agent', port: 18001, profile: 'web',
-        model_policy: { source: 'fixture' }, business_control: { runtime_generation: 'legacy-1' } }))
+        model_policy: { source: 'fixture' }, business_control: { runtime_generation: 'legacy-1', source_digest: 'sha256:' + 'b'.repeat(64) } }))
       return file
     }
     const savedFile = legacy('saved-instance')
@@ -103,7 +104,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     mkdirSync(join(businessPath, '..'), { recursive: true })
     const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15, sessions: {
       'fixture-session': { sessionId: 'fixture-session', workspaceId: workspace, instanceId: 'saved-instance',
-        runtimeGeneration: 'legacy-1', agentId: 'demo-agent', subjectId: 'sample-owner',
+        runtimeGeneration: 'legacy-1', agentId: 'demo-agent', sourceDigest: 'sha256:' + 'b'.repeat(64), subjectId: 'sample-owner',
         createdAt: '2026-01-01T00:00:00Z', subject: { id: 'sample-owner' } },
       'older-session': { sessionId: 'older-session', workspaceId: workspace, instanceId: 'saved-instance',
         runtimeGeneration: 'old-generation', agentId: 'demo-agent', subjectId: 'sample-owner',
@@ -132,6 +133,21 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     await assert.rejects(sql`delete from hep.business_control_archive`.execute(app), { code: '42501' })
     const restrictions = await sql`select workspace_id, instance_id, resolved_at from hep.restrictions`.execute(app)
     assert.deepEqual(restrictions.rows, [{ workspace_id: workspace, instance_id: null, resolved_at: null }])
+    assert.equal(readFileSync(businessPath, 'utf8'), before)
+    await assert.rejects(loadBusinessAuthority(data, appFile), /尚未激活/)
+    await assert.rejects(activateBusinessControl(data, appFile, '0'.repeat(64)), /状态已变化/)
+    assert.equal((await activateBusinessControl(data, appFile, business.source_digest)).status, 'activated')
+    const authority = await loadBusinessAuthority(data, appFile)
+    assert.equal(authority.restrictionVersion, 15)
+    assert.equal(authority.sessions[0].sessionId, 'fixture-session')
+    const prior = authority.restrictions[0]
+    assert.equal(await persistBusinessRestriction(data, appFile, { ...prior, active: false }, prior), 16)
+    await assert.rejects(persistBusinessRestriction(data, appFile, prior, prior), /限制已变化/)
+    const session = authority.sessions[0]
+    await persistBusinessSessions(data, appFile, session, [{ ...session, sessionId: 'recorded-session' }])
+    const activeBusiness = await loadBusinessAuthority(data, appFile)
+    assert.deepEqual(activeBusiness.sessions.map(row => row.sessionId), ['fixture-session', 'recorded-session'])
+    assert.equal(activeBusiness.restrictions[0].active, false)
     assert.equal(readFileSync(businessPath, 'utf8'), before)
     const raw = readFileSync(savedFile, 'utf8')
     await saveInstance(data, appFile, { ...JSON.parse(raw), status: 'running' })
@@ -208,7 +224,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await inspectStore(urlFile)).state, 'schema_mismatch')
     assert.deepEqual(restoreDatabase(urlFile, backup.archive, image), backup)
     assert.equal((await inspectStore(appFile)).state, 'ready')
-    assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, 1)
+    assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, 2)
     appendFileSync(backup.archive, 'changed fixture')
     assert.throws(() => restoreDatabase(urlFile, backup.archive, image), /校验和不一致/)
     await app.destroy()

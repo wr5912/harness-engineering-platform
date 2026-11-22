@@ -295,13 +295,14 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
         return { ok: true, value: readProviderProtocol(request.kind) }
       }
       if (endpoint === 'probeProvider') return { ok: true, value: await probeProvider(request, signal) }
+      if (['saveConfiguration', 'restrict', 'release', 'reassess'].includes(endpoint)) await control.refreshAuthority(false)
       if (endpoint === 'saveConfiguration') { saveConfiguration(request); return { ok: true, value: view() } }
       if (endpoint === 'restrict') {
         const scope = scopeFor(request.scope)
         if (!Array.isArray(request.deniedActions) || !request.deniedActions.length) return fail('invalid_request', '请选择需要收紧的动作')
         const deniedActions = [...new Set(request.deniedActions.map(actionFor))]
         requireBase(scope, deniedActions)
-        control.updateRestriction({ scope, deniedActions, reason: text(request.reason, '收紧依据'), active: true })
+        await control.commitRestriction({ scope, deniedActions, reason: text(request.reason, '收紧依据'), active: true })
         return { ok: true, value: { ...view(), change: { kind: 'restricted', businessReplayed: false } } }
       }
       if (endpoint === 'reassess' || endpoint === 'release') {
@@ -346,7 +347,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
           const current = control.status().restrictions.find(item => item.id === restriction!.id)
           if (!current || JSON.stringify(current) !== JSON.stringify(restriction)) return fail('conflict', '限制已在评估期间变化，请重新读取；没有解除或重放业务')
           requireBase(restriction.scope, restriction.deniedActions)
-          control.updateRestriction({ ...restriction, active: false })
+          await control.commitRestriction({ ...restriction, active: false }, restriction)
         }
         let currentPermission: 'allow' | 'deny' | 'unknown' = control.config().accessAuthorization ? 'unknown' : 'allow', reason: string | undefined = control.config().accessAuthorization ? 'external_authorization_required' : undefined
         try {

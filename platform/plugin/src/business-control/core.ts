@@ -15,6 +15,10 @@ import { HttpAuthenticationProvider, HttpIdentityTrustProvider, HttpRiskAssessme
 import { resolveBusinessSecretFile } from './secret-file.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { REPLICA_BATCH_BYTES } from './replica.ts'
+import { postgresBusinessControl } from '../../../store/registration.mts'
+import type { BusinessAuthoritySnapshot } from '../../../store/business-control.mts'
+import { programRoot } from '../workspace.ts'
+import { businessAuthorityStore, invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection, writeBusinessAuthorityProjection } from './authority.ts'
 
 export * from './contracts.js'
 
@@ -77,6 +81,7 @@ const error = (code: string, status = 403, message?: string): never => {
     risk_fact_unavailable: '匹配的第三方评估缺失、未知或已过期，暂不执行需要有效评估的操作',
     risk_restricted: '本次请求仍受人工限制或第三方明确拒绝约束，请核对对应用户、会话、服务与操作范围',
     confirmation_invalid: '本次确认依据已变化、失效或过期，请重新核对目标与参数后确认，未派发本次请求',
+    postgres_unavailable: '数据服务不可用，业务控制管理写入暂停',
   }
   throw new BusinessControlError(code, message ?? reasons[code] ?? '当前请求未获业务许可', status)
 }
@@ -150,9 +155,14 @@ export class BusinessControl {
   private observedManagedGateway = false
   private replicaObservedAt = new Map<string, string>()
   private runtimeRegistration?: GatewayRegistration
+  private readonly postgresAuthority: boolean
+  private authorityReady = false
+  private authorityVersion = -1
+  private readonly persistedSessions = new Map<string, string>()
 
   constructor(readonly assetRoot: string, stateRoot?: string) {
-    this.path = join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), 'state.json')
+    this.postgresAuthority = !stateRoot && postgresBusinessControl(programRoot())
+    this.path = join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), this.postgresAuthority ? 'observations.json' : 'state.json')
     this.state = existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
       schemaVersion: 1, restrictionVersion: 0, instances: {}, sessions: {}, resources: {}, riskFacts: {}, localRiskFacts: {}, restrictions: {}, events: [],
     }
@@ -162,7 +172,64 @@ export class BusinessControl {
       throw new BusinessControlError('control_state_invalid', '业务控制状态无效', 503)
     }
     this.state.localRiskFacts ??= {}
+    if (this.postgresAuthority) {
+      const projection = readBusinessAuthorityProjection(assetRoot)
+      if (projection) this.applyAuthoritySnapshot(projection)
+    }
     this.observedManagedGateway = this.config().gateway !== undefined
+  }
+  private applyAuthoritySnapshot(value: BusinessAuthoritySnapshot, loadSessions = true) {
+    if (value.restrictionVersion < this.authorityVersion) return false
+    const restrictions = Object.fromEntries(value.restrictions.map(row => [row.id, row]))
+    const changed = !isDeepStrictEqual(this.state.restrictions, restrictions)
+    this.state.restrictions = restrictions
+    this.state.restrictionVersion = Math.max(this.state.restrictionVersion + (changed ? 1 : 0), value.restrictionVersion)
+    if (loadSessions) this.state.sessions = Object.fromEntries(value.sessions.map(row => [row.sessionId, row]))
+    this.authorityReady = true
+    this.authorityVersion = value.restrictionVersion
+    if (changed) this.cancelRestricted()
+    return true
+  }
+  async refreshAuthority(loadSessions = true): Promise<void> {
+    if (!this.postgresAuthority) return
+    try {
+      const { store, url } = await businessAuthorityStore()
+      const snapshot = await store.loadBusinessAuthority(this.assetRoot, url)
+      if (this.applyAuthoritySnapshot(snapshot, loadSessions || !this.authorityReady)) {
+        writeBusinessAuthorityProjection(this.assetRoot, snapshot)
+      }
+    } catch {
+      return error('postgres_unavailable', 503)
+    }
+  }
+  async persistObservedSessions(binding: InstanceBinding): Promise<void> {
+    if (!this.postgresAuthority) return
+    const sessions = Object.values(this.state.sessions).filter(row => row.instanceId === binding.instanceId
+      && row.runtimeGeneration === binding.runtimeGeneration)
+    const version = digest([binding.runtimeGeneration, sessions])
+    if (this.persistedSessions.get(binding.instanceId) === version) return
+    const { store, url } = await businessAuthorityStore()
+    await store.persistBusinessSessions(this.assetRoot, url, binding, sessions)
+    await this.refreshAuthority(false)
+    this.persistedSessions.set(binding.instanceId, version)
+  }
+  async commitRestriction(input: Omit<Restriction, 'id'> & { id?: string }, prior?: Restriction): Promise<void> {
+    if (!this.postgresAuthority) { this.updateRestriction(input); return }
+    if (!this.authorityReady) return error('postgres_unavailable', 503)
+    const value = { ...input, id: input.id ?? randomUUID() }
+    if (!value.scope.workspaceId || !value.scope.agentId || !Array.isArray(value.deniedActions)) return error('restriction_invalid')
+    try {
+      const { store, url } = await businessAuthorityStore()
+      invalidateBusinessAuthorityProjection(this.assetRoot)
+      const version = await store.persistBusinessRestriction(this.assetRoot, url, value, prior)
+      this.state.restrictions[value.id] = structuredClone(value)
+      this.state.restrictionVersion = Math.max(this.state.restrictionVersion + 1, version)
+      this.authorityVersion = Math.max(this.authorityVersion, version)
+      this.cancelRestricted()
+      await this.refreshAuthority(false)
+    } catch {
+      return error('postgres_unavailable', 503)
+    }
   }
   config(): BusinessAccessConfig {
     const path = join(this.assetRoot, 'config', 'business-access.json')
@@ -382,7 +449,8 @@ export class BusinessControl {
   private persist(): void {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
     const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`
-    writeFileSync(temporary, JSON.stringify(this.state, null, 2) + '\n', { mode: 0o600 })
+    const saved = this.postgresAuthority ? { ...this.state, sessions: {}, restrictions: {} } : this.state
+    writeFileSync(temporary, JSON.stringify(saved, null, 2) + '\n', { mode: 0o600 })
     renameSync(temporary, this.path)
   }
   private record(action: string, outcome: ControlEvent['outcome'], context?: BusinessContext, operationId?: string, reason?: string, authorization?: AuthorizationReceipt): void {
@@ -590,6 +658,7 @@ export class BusinessControl {
       resources.forEach(value => this.checkResource(context, value))
       return { kind: 'allow', policyVersion, restrictionVersion: this.state.restrictionVersion }
     }
+    if (this.postgresAuthority && !this.authorityReady) return error('postgres_unavailable', 503, '数据服务不可用，访问限制尚未恢复')
     if (!config.enabled) return error('business_disabled', 503)
     if (!this.available) return error('authorization_unavailable', 503)
     const anonymous = this.isSharedContext(context)
@@ -726,6 +795,7 @@ export class BusinessControl {
   }
   private riskMeaning(fact: RiskFact): string { return digest([fact.scope, fact.status, fact.level, fact.signals, fact.source, fact.contentDigest, fact.conditionEvidence]) }
   updateRestriction(input: Omit<Restriction, 'id'> & { id?: string }): Restriction {
+    if (this.postgresAuthority) return error('coordinator_write_required', 503)
     if (this.requiredSnapshots.size) return error('coordinator_write_required')
     const value: Restriction = { ...input, id: input.id ?? randomUUID() }
     if (!value.scope.workspaceId || !value.scope.agentId || !Array.isArray(value.deniedActions)) return error('restriction_invalid')

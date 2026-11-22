@@ -11,6 +11,10 @@ export function postgresInstanceRegistry(programRoot: string): boolean {
   return loadEnvironment({ root: programRoot }).HEP_INSTANCE_PG_ENABLED.value === true
 }
 
+export function postgresBusinessControl(programRoot: string): boolean {
+  return loadEnvironment({ root: programRoot }).HEP_BUSINESS_CONTROL_PG_ENABLED.value === true
+}
+
 async function postgresRegistry(programRoot: string) {
   const url = loadEnvironment({ root: programRoot }).HEP_DATABASE_URL_FILE.value
   if (typeof url !== 'string' || !url) throw new Error('缺少 PostgreSQL 实例登记连接文件')

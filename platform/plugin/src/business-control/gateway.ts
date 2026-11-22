@@ -208,6 +208,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   const cookieValue = (req: IncomingMessage, name: string) => req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`))?.slice(name.length + 1)
   const browserSessionId = (req: IncomingMessage) => cookieValue(req, 'harness-business')
   const lifetime = new AbortController()
+  void background('装载业务控制权限投影', () => control.refreshAuthority(), { signal: lifetime.signal })
   const headerForIdentity = (req: IncomingMessage): Record<string, string | undefined> => {
     if (req.headers.authorization) return businessRequestHeaders(req)
     const key = browserSessionId(req)
@@ -395,7 +396,10 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         if (!unrestricted && acknowledgement) control.acknowledge(instanceId, acknowledgement.restrictionVersion, acknowledgement.leaseId)
         const complete = assertion.batch ? control.importReplicaBatch(instance.binding, assertion.batch) : true
         if (assertion.observation) control.importReplicaState(instance.binding, assertion.observation)
-        if (complete) control.recordSynchronization(instance.binding)
+        if (complete) {
+          control.recordSynchronization(instance.binding)
+          void background('保存已校验业务会话归属', () => control.persistObservedSessions(instance.binding), { signal: lifetime.signal })
+        }
         const reply = { ...assertionFor(instance), ...(assertion.batch ? { synchronization: { id: assertion.batch.id, index: assertion.batch.index, complete } } : {}),
           ...(complete && !unrestricted ? { snapshot: control.issueSnapshot(instanceId) } : {}) }
         return json(res, 200, unrestricted ? { ...reply, synchronized: complete }

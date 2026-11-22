@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { workspaceIdentity, workspaceLocalPath } from '../plugin/src/workspace.ts'
-import type { Restriction, SessionBinding } from '../plugin/src/business-control/contracts.ts'
+import type { InstanceBinding, Restriction, SessionBinding } from '../plugin/src/business-control/contracts.ts'
 import { legacyBusinessInstanceBindings } from './instances.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 
@@ -137,4 +137,129 @@ export async function importBusinessControl(dataRoot: string, urlFile: string, e
       return { status: 'imported', ...summarizeBusinessControl(input) }
     })
   } finally { await db.destroy() }
+}
+
+type ControlStore = ReturnType<typeof createStore>
+type Workspace = ReturnType<typeof workspaceIdentity>
+
+export interface BusinessAuthoritySnapshot {
+  restrictionVersion: number
+  sessions: SessionBinding[]
+  restrictions: Restriction[]
+}
+
+async function useBusinessAuthority<T>(dataRoot: string, urlFile: string,
+  operation: (db: ControlStore, workspace: Workspace) => Promise<T>): Promise<T> {
+  const db = createStore(readDatabaseUrl(urlFile))
+  const workspace = workspaceIdentity(dataRoot)
+  try {
+    const scoped = await sql`select 1 from hep.workspaces w join hep.domain_imports d on d.workspace_id = w.id
+      where w.id = ${workspace.id} and w.root = ${workspace.root} and w.host = ${hostname()}
+      and d.domain = 'business-control' and d.activated_at is not null`.execute(db)
+    if (!scoped.rows.length) throw new Error('当前工作区的业务控制 PostgreSQL 权威尚未激活')
+    return await operation(db, workspace)
+  } finally { await db.destroy() }
+}
+
+export async function activateBusinessControl(dataRoot: string, urlFile: string, expectedDigest: string) {
+  const workspace = workspaceIdentity(dataRoot)
+  const db = createStore(readDatabaseUrl(urlFile))
+  if (readLegacyBusinessControl(dataRoot).digest !== expectedDigest) throw new Error('业务控制旧状态已变化，请重新对账')
+  try {
+    return await db.transaction().execute(async transaction => {
+      const lock = 'hep:import:business-control:' + workspace.id
+      await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
+      const receipt = (await sql<{ row_count: number; activated_at: Date | null; source_digest: string }>`select row_count, activated_at, source_digest
+        from hep.domain_imports d join hep.workspaces w on w.id=d.workspace_id
+        where w.id = ${workspace.id} and w.root = ${workspace.root} and w.host = ${hostname()}
+        and d.domain = 'business-control'`.execute(transaction)).rows[0]
+      if (!receipt || receipt.source_digest !== expectedDigest) throw new Error('未找到符合当前来源的业务控制迁移回执')
+      if (!receipt.activated_at) {
+        const { rows } = await sql<{ count: number }>`select (
+          (select count(*) from hep.business_sessions s join hep.instances i on i.id=s.instance_id where i.workspace_id=${workspace.id}) +
+          (select count(*) from hep.restrictions r where r.workspace_id=${workspace.id}) +
+          (select count(*) from hep.business_control_archive a where a.workspace_id=${workspace.id}))::integer as count`.execute(transaction)
+        if (rows[0]?.count !== receipt.row_count || readLegacyBusinessControl(dataRoot).digest !== expectedDigest) {
+          throw new Error('业务控制记录数量或来源在激活前发生变化')
+        }
+        await sql`update hep.domain_imports set activated_at = now()
+          where workspace_id = ${workspace.id} and domain = 'business-control'`.execute(transaction)
+      }
+      return { status: 'activated', workspace_id: workspace.id, row_count: receipt.row_count, source_digest: expectedDigest }
+    })
+  } finally { await db.destroy() }
+}
+
+export function loadBusinessAuthority(dataRoot: string, urlFile: string): Promise<BusinessAuthoritySnapshot> {
+  return useBusinessAuthority(dataRoot, urlFile, (db, workspace) => db.transaction()
+    .setIsolationLevel('repeatable read').execute(async transaction => {
+      const epoch = (await sql<{ version: string }>`select restriction_version as version from hep.business_control_epochs
+        where workspace_id = ${workspace.id}`.execute(transaction)).rows[0]
+      const restrictionVersion = Number(epoch?.version)
+      if (!Number.isSafeInteger(restrictionVersion) || restrictionVersion < 0) throw new Error('业务控制限制版本无效')
+      const sessions = await sql<{ payload: SessionBinding }>`select s.payload from hep.business_sessions s
+        join hep.instances i on i.id = s.instance_id and i.deleted_at is null
+        where i.workspace_id = ${workspace.id} and s.payload->>'runtimeGeneration' = i.payload->'business_control'->>'runtime_generation'
+        order by s.session_id`.execute(transaction)
+      const restrictions = await sql<{ payload: Restriction }>`select payload from hep.restrictions
+        where workspace_id = ${workspace.id} order by id`.execute(transaction)
+      return { restrictionVersion, sessions: sessions.rows.map(row => row.payload), restrictions: restrictions.rows.map(row => row.payload) }
+    }))
+}
+
+export function persistBusinessRestriction(dataRoot: string, urlFile: string, value: Restriction, previous?: Restriction) {
+  return useBusinessAuthority(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    const epoch = await sql`select restriction_version from hep.business_control_epochs
+      where workspace_id = ${workspace.id} for update`.execute(transaction)
+    if (!epoch.rows.length) throw new Error('工作区缺少业务控制版本')
+    const stored = (await sql<{ id: string }>`select id from hep.restrictions where workspace_id = ${workspace.id}
+      and id = ${value.id} and payload = ${JSON.stringify(previous ?? null)}::jsonb`.execute(transaction)).rows[0]
+    if (Boolean(previous) !== Boolean(stored)) throw new Error('访问限制已变化，请重新读取')
+    const scope = value.scope
+    if (![workspace.id, workspace.root, ...workspace.legacyRoots].includes(scope.workspaceId)) throw new Error('访问限制不属于当前工作区')
+    let instance: string | null = null
+    if (scope.instanceId) {
+      const row = (await sql<{ id: string }>`select id from hep.instances where workspace_id = ${workspace.id}
+        and name = ${scope.instanceId} and agent_id = ${scope.agentId} and deleted_at is null
+        and (${scope.runtimeGeneration ?? null}::text is null or payload->'business_control'->>'runtime_generation' = ${scope.runtimeGeneration ?? null})
+        for share`.execute(transaction)).rows[0]
+      if (!row) throw new Error('访问限制所属实例或代次已变化')
+      instance = row.id
+    }
+    const payload = JSON.stringify(value), active = value.active
+    if (stored) {
+      await sql`update hep.restrictions set resolved_at = case when ${active} then null else now() end,
+        payload = ${payload}::jsonb where id = ${value.id} and workspace_id = ${workspace.id}`.execute(transaction)
+    } else {
+      await sql`insert into hep.restrictions (id, workspace_id, instance_id, kind, scope, resolved_at, payload)
+        values (${value.id}, ${workspace.id}, ${instance}, 'denied-actions', ${JSON.stringify(scope)}::jsonb,
+          case when ${active} then null else now() end, ${payload}::jsonb)`.execute(transaction)
+    }
+    const updated = await sql<{ version: string }>`update hep.business_control_epochs set restriction_version = restriction_version + 1
+      where workspace_id = ${workspace.id} returning restriction_version as version`.execute(transaction)
+    await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
+      values (${randomUUID()}, 'platform-management', ${active ? 'restrict' : 'release'}, 'business-restriction', ${value.id},
+        'succeeded', jsonb_build_object('workspaceId', ${workspace.id}::text))`.execute(transaction)
+    return Number(updated.rows[0]?.version)
+  }))
+}
+
+export function persistBusinessSessions(dataRoot: string, urlFile: string, binding: InstanceBinding, sessions: SessionBinding[]) {
+  return useBusinessAuthority(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    if (binding.workspaceId !== workspace.id) throw new Error('会话观察不属于当前工作区')
+    const row = (await sql<{ id: string }>`select id from hep.instances where workspace_id=${workspace.id} and name=${binding.instanceId}
+      and agent_id=${binding.agentId} and deleted_at is null
+      and payload->'business_control'->>'runtime_generation' = ${binding.runtimeGeneration}
+      and payload->'business_control'->>'source_digest' = ${binding.sourceDigest} for share`.execute(transaction)).rows[0]
+    if (!row) throw new Error('已无法核对业务实例运行代次')
+    const valid = sessions.filter(item => item.workspaceId === workspace.id && item.instanceId === binding.instanceId
+      && item.runtimeGeneration === binding.runtimeGeneration && item.sourceDigest === binding.sourceDigest)
+    await sql`insert into hep.business_sessions as existing (instance_id, session_id, owner, created_at, payload)
+      select ${row.id}, x.session_id, x.owner, x.created_at, x.payload
+      from jsonb_to_recordset(${JSON.stringify(valid.map(item => ({
+        session_id: item.sessionId, owner: item.subjectId, created_at: item.createdAt, payload: item,
+      })))}::jsonb) as x(session_id text, owner text, created_at timestamptz, payload jsonb)
+      on conflict (instance_id, session_id) do update set payload = excluded.payload
+      where existing.owner = excluded.owner and existing.created_at = excluded.created_at`.execute(transaction)
+  }))
 }
