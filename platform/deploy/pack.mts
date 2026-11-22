@@ -18,6 +18,7 @@ import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
+import { copyBrowserTools } from './browser-image.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -268,6 +269,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const extensions = compileProgramArtifacts(join(staging, bundlePaths.program), dataRoot ? join(staging, bundlePaths.data) : undefined)
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
+  const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
   const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, options.assetsDir!) : undefined
   const hostResources = workspaceLocalPath(programRoot, 'docker-resources', options.arch)
   try { verifyDockerResourceFiles(hostResources, options.arch) }
@@ -304,6 +306,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     runtime,
     extensions,
     image,
+    browserTools,
     postgres,
     data: dataRoot && dataCheck ? { commit: dataRepository?.commit, dirty: dataRepository?.dirty, sensitive: true, workspaceId: dataCheck.workspaceId, skills: dataCheck.skills } : undefined,
     sensitivePaths: options.includeData ? [`${bundlePaths.data}/.local`, `${bundlePaths.data}/mcp/.local`, `${bundlePaths.data}/mcp/manager.json`,

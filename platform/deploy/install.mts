@@ -20,6 +20,7 @@ import { ensurePlatformEnvironment, platformEnvPath, readEnv, setEnvironment } f
 import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
+import { installBrowserTools } from './browser-image.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -48,6 +49,7 @@ export interface InstallReport {
   rewritten: string[]
   oldReferences: Array<{ file: string; pattern: string }>
   image?: { tag?: string; id?: string; loaded: boolean; reused?: boolean; selected?: boolean }
+  browserTools?: { tag: string; id: string; loaded: boolean }
   database?: { location: 'local' | 'external'; status: { state: string }; address?: string }
   prepare: 'skipped' | 'ok'
   autostart: 'skipped' | 'enabled'
@@ -254,6 +256,9 @@ export function install(options: InstallOptions): InstallReport {
     } else if (manifest.image && options.skipImage) {
       warnings.push('按要求跳过镜像导入')
     }
+    if (manifest.browserTools && !options.skipImage) {
+      report.browserTools = installBrowserTools(bundleRoot, prefix, manifest.package.arch, manifest.browserTools)
+    }
     if (manifest.postgres && !options.skipImage) {
       const entry = manifest.postgres
       if (!entry.id || entry.arch !== manifest.package.arch || !/^sha256:[a-f0-9]{64}$/.test(entry.id)) {
@@ -314,8 +319,6 @@ export function install(options: InstallOptions): InstallReport {
     throw error
   }
 
-  if (options.start) {
-    console.error('install: 正在启动平台并启用自启动')
   if (postgresImage) {
     console.error('install: 正在启动和迁移工作区 PostgreSQL')
     try {
@@ -328,6 +331,8 @@ export function install(options: InstallOptions): InstallReport {
     }
   }
 
+  if (options.start) {
+    console.error('install: 正在启动平台并启用自启动')
     if (options.host) {
       const gatewayPath = join(dataRoot, 'config/business-access.json')
       const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined

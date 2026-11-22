@@ -61,7 +61,9 @@ platform/hep image build-tools --arch amd64 --json
 platform/hep image inspect-tools --arch amd64 --json
 ```
 
-浏览器工具使用锁定的 Node 底座与 Playwright 依赖。镜像身份由架构和构建输入摘要决定。已准备工具镜像的主机按镜像 ID 执行浏览器评测，评测证据与页面接入参数沿用原合同。离线复用可在构建端按回执中的标签 `docker save`，在目标机 `docker load` 后核对 `inspect-tools`。当前独立包继续由随包 Runtime 提供浏览器能力，旧环境在没有工具镜像时仍使用原 Runtime 运行浏览器评测。
+浏览器工具使用锁定的 Node 底座与 Playwright 依赖。镜像身份由架构和构建输入摘要决定。已准备工具镜像的主机按镜像 ID 执行浏览器评测，评测证据与页面接入参数沿用原合同。平台离线包可附带与其冻结源码对应的工具镜像，安装后可用 `inspect-tools` 核对导入结果。当前独立包继续由随包 Runtime 提供浏览器能力，旧环境在没有工具镜像时仍使用原 Runtime 运行浏览器评测。
+
+Docker 构建网络无法访问软件源时，`build-tools` 接受 `--build-network host`，仅作用于镜像构建阶段。
 
 成功构建后脚本根据 `source.lock.json` 和镜像构建输入计算 `image_build_fingerprint`，并把它写入 OCI label；同时打印实际本地 Image ID，并向本 Experiment 的 `evaluation/evidence/dsh-image-build-<UTC>-<PID>.json` 写入只追加的本地构建证据。也可以指定 `--evidence-output FILE`。`source.lock.json` 仅锁构建输入，不填写未取得的 Registry digest；本地标签可重指向，运行前会同时核对标签、Image ID、构建指纹和平台，不能把标签当作不可变身份。
 
