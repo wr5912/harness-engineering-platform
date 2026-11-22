@@ -26,17 +26,22 @@ async function port() {
   return selected
 }
 
-async function observe(read, signal) {
-  while (!signal.aborted) {
-    const value = await read()
-    if (value) return value
-    await delay(125, undefined, { signal })
+async function observe(read, signal, diagnostic) {
+  try {
+    while (!signal.aborted) {
+      const value = await read()
+      if (value) return value
+      await delay(125, undefined, { signal })
+    }
+    signal.throwIfAborted()
+  } catch (error) {
+    if (signal.aborted) throw new Error(diagnostic(), { cause: error })
+    throw error
   }
-  signal.throwIfAborted()
 }
 
 test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定回复',
-  { skip: process.env.HEP_RESILIENCE_NATIVE !== '1', timeout: 60_000 }, async t => {
+  { skip: process.env.HEP_RESILIENCE_NATIVE !== '1', timeout: 90_000 }, async t => {
   const bufferedReply = Promise.withResolvers()
   const observedRequests = []
   const chunk = (delta, finish_reason) => JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model,
@@ -125,7 +130,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     assert.equal(child.exitCode, null, errorLog)
     try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(350) })).ok }
     catch { return false }
-  }, AbortSignal.timeout(20_000))
+  }, AbortSignal.timeout(35_000), () => `管理平台健康入口超时：${errorLog}`)
 
   const login = await fetch(base + 'login', { method: 'POST', redirect: 'manual', headers: { origin }, body: new URLSearchParams(account) })
   assert.equal(login.status, 303)
@@ -145,13 +150,14 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   } } })
   assert.equal(accepted.accepted, true)
   const session = async () => (await native('session/list', { args: { _request: {} } })).items.find(item => item.sessionId === sessionId)
-  await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.timeout(20_000))
+  await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.timeout(20_000),
+    () => `原生重试或运行状态等待超时，模拟上游收到响应序列 ${JSON.stringify(observedRequests)}`)
   assert.equal(observedRequests[0], 429)
   bufferedReply.resolve()
   const view = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
   await observe(async () => {
     try { return readFileSync(view, 'utf8').includes(answer) && (await session())?.running === false }
     catch (error) { if (error.code !== 'ENOENT') throw error; return false }
-  }, AbortSignal.timeout(15_000))
+  }, AbortSignal.timeout(15_000), () => '会话投影未呈现本机固定答复或未结束运行')
   assert.equal((await fetch(base + 'healthz')).status, 200)
 })

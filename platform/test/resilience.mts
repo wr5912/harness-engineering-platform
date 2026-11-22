@@ -14,7 +14,7 @@ const testCommand = (file: string, pattern?: string) => [
 const cases = {
   'module-start': { command: () => testCommand(modules, '可选条目') },
   'async-reject': { command: () => testCommand(modules, '异步事件') },
-  'mcp-upstream': { pending: '等待 MCP 超时、500、401 和合同漂移分类的全矩阵断言（T27）' },
+  'mcp-upstream': { command: () => testCommand('platform/plugin/test/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分') },
   'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 360_000 },
   'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
     env: { HEP_RESILIENCE_NATIVE: '1' } },
@@ -57,7 +57,6 @@ const commit = git('rev-parse', 'HEAD')
 const dirty = Boolean(git('status', '--porcelain'))
 const results = (list as Scenario[]).map(id => {
   const scenario = cases[id]
-  if ('pending' in scenario) return { id, status: 'pending', detail: scenario.pending }
   const fixture = id === 'evidence-disk' ? mkdtempSync(join(tmpdir(), 'hep-resilience-disk-')) : undefined
   try {
     const [executable, ...args] = scenario.command(fixture ?? '')
