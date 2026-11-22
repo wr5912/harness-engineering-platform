@@ -19,7 +19,7 @@ export interface RepositorySnapshot {
   warnings?: string[]
 }
 export type RepositoryChoice = Partial<RepositorySnapshot> & { id: string; available: boolean; error?: string }
-interface Declaration { id: string; url: string; ref: string; commit: string; path: string; agent_path?: string }
+interface Declaration { id: string; url: string; ref: string; path: string; agent_path?: string }
 const inside = (root: string, target: string) => { const path = relative(root, target); return path === '' || !path.startsWith('../') && path !== '..' && !isAbsolute(path) }
 function git(path: string, args: string[]) {
   try { return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, maxBuffer: 4 * 1024 * 1024 }).trim() }
@@ -50,7 +50,7 @@ function declarations(root: string): Declaration[] {
   for (const item of config.repositories) {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(item.id) || ids.has(item.id)
       || typeof item.url !== 'string' || !item.url || typeof item.path !== 'string' || !item.path
-      || typeof item.ref !== 'string' || !item.ref || !/^[0-9a-f]{40}$/.test(item.commit)) throw new Error('仓库登记字段无效或 ID 重复')
+      || typeof item.ref !== 'string' || !item.ref) throw new Error('仓库登记字段无效或 ID 重复')
     if (item.url.includes('://')) {
       let url: URL
       try { url = new URL(item.url) } catch { throw new Error('仓库地址无效') }
@@ -88,9 +88,9 @@ export function resolveRepository(root: string, requestedId?: string): Repositor
   const remotes = git(workspace, ['remote']).split('\n').filter(Boolean)
   if (!remotes.some(remote => sameRepositorySource(git(workspace, ['remote', 'get-url', remote]), entry.url))) throw new Error('目标仓库远端与登记不一致')
   const commit = git(workspace, ['rev-parse', 'HEAD'])
-  const refCommit = git(workspace, ['rev-parse', '--verify', `${entry.ref}^{commit}`])
+  const refCommit = optionalGit(workspace, ['rev-parse', '--verify', `${entry.ref}^{commit}`])
   const warnings: string[] = []
-  if (commit !== entry.commit || refCommit !== commit) warnings.push(`目标仓库 HEAD、ref 与登记提交不一致：HEAD=${commit}，${entry.ref}=${refCommit}，登记=${entry.commit}`)
+  if (refCommit !== commit) warnings.push(`目标仓库 HEAD 与登记 ref 不一致。HEAD=${commit}，${entry.ref}=${refCommit ?? '未检出'}`)
   if (entry.agent_path && !inside(workspace, realpathSync(join(workspace, entry.agent_path)))) throw new Error('agent_path 超出目标仓库')
   const dirty = Boolean(git(workspace, ['status', '--porcelain']))
   if (dirty) warnings.push('目标仓库工作树存在未提交修改')

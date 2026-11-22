@@ -66,6 +66,20 @@ test('C-SSOT-06 拒绝生成目录中的改动，并检查暂存忽略规则', t
   assert.ok(result.rule.findings.some(item => item.path === '.gitignore'))
 })
 
+test('C-SSOT-01 只允许在工作区锁维护当前提交，保留 Run 事件的提交来源', t => {
+  const { write, check } = fixture(t)
+  const commit = 'a'.repeat(40)
+  for (const path of ['config/repositories.json', '.hep-lab/sources.json', '.hep-lab/workspace.lock.yaml']) {
+    write(path, JSON.stringify({ repositories: { business: { commit } } }))
+  }
+  write('locks/repositories.yaml', 'repositories: {}\n')
+  write('evolution/runs/run-fixture.json', JSON.stringify({ commit }))
+  const result = check('C-SSOT-01')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.map(({ path }) => path).sort(),
+    ['.hep-lab/sources.json', 'config/repositories.json', 'locks/repositories.yaml'])
+})
+
 test('真实 Git 提交经过 pre-commit 和 commit-msg，可用完整说明提交修复', t => {
   const { root, write, run, git } = fixture(t)
   cpSync(join(project, '.hep/hooks'), join(root, '.hep/hooks'), { recursive: true, verbatimSymlinks: true })

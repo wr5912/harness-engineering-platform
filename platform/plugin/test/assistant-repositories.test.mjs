@@ -21,7 +21,7 @@ function fixture(t) {
   git('init', '-b', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid')
   git('remote', 'add', 'origin', 'git@github.com:fixture/business.git')
   writeFileSync(join(repository, 'AGENTS.md'), '业务仓库项目规则。'); git('add', '.'); git('commit', '-m', 'fixture')
-  const entry = { id: 'business-agents', url: 'git@github.com:fixture/business.git', ref: 'main', path: '../business-agents', commit: git('rev-parse', 'HEAD') }
+  const entry = { id: 'business-agents', url: 'git@github.com:fixture/business.git', ref: 'main', path: '../business-agents' }
   const save = () => {
     writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: [entry] }))
     writeFileSync(join(root, 'config/assistant-workspace.json'), JSON.stringify({
@@ -37,16 +37,18 @@ function fixture(t) {
   return { root, manager, lab, repository, entry, git, save }
 }
 
-test('按真实 Git identity 解析目标，dirty 不伪装为提交来源，坏锁不阻断默认manager-workspace', t => {
+test('按真实 Git identity 解析目标并如实报告分支和工作树漂移', t => {
   const f = fixture(t)
   const before = resolveRepository(f.root, 'business-agents')
-  assert.equal(before.workspace, f.repository); assert.equal(before.commit, f.entry.commit); assert.equal(before.dirty, false)
+  assert.equal(before.workspace, f.repository); assert.equal(before.commit, f.git('rev-parse', 'HEAD')); assert.equal(before.dirty, false)
   writeFileSync(join(f.repository, 'draft.txt'), '未提交内容')
   assert.equal(resolveRepository(f.root, 'business-agents').dirty, true)
-  f.entry.commit = 'f'.repeat(40); f.save()
+  f.git('switch', '-c', 'alternate')
+  f.git('commit', '--allow-empty', '-m', 'alternate source')
   const drift = resolveRepository(f.root, 'business-agents')
   assert.equal(drift.dirty, true)
-  assert.ok(drift.warnings?.some(item => /登记提交不一致/.test(item)))
+  assert.notEqual(drift.commit, before.commit)
+  assert.ok(drift.warnings?.some(item => /HEAD 与登记 ref 不一致/.test(item)))
   const listed = listRepositories(f.root)
   assert.equal(listed.default_repository_id, 'manager-workspace')
   assert.equal(listed.repositories[0].id, 'manager-workspace'); assert.equal(listed.repositories[0].available, true)
@@ -54,7 +56,7 @@ test('按真实 Git identity 解析目标，dirty 不伪装为提交来源，坏
   assert.equal(listed.repositories[2].available, true)
   assert.throws(() => resolveRepository(f.root, '../business'), /未登记/)
   assert.throws(() => resolveRepository(f.root, 'harness-engineering-platform'), /业务工作区/)
-  f.entry.commit = before.commit; f.entry.agent_path = '../harness-engineering-platform-data'; f.save()
+  f.entry.agent_path = '../harness-engineering-platform-data'; f.save()
   assert.throws(() => resolveRepository(f.root, 'business-agents'), /相对路径/)
 })
 
@@ -79,7 +81,7 @@ test('business-agents 的 GitLab 登记可核对 GitHub 镜像，回执保留登
   f.git('remote', 'set-url', 'origin', 'git@github.com:wr5912/business-agents.git')
   const repository = resolveRepository(f.root, 'business-agents')
   assert.equal(repository.url, f.entry.url)
-  assert.equal(repository.commit, f.entry.commit)
+  assert.equal(repository.commit, f.git('rev-parse', 'HEAD'))
   f.git('remote', 'set-url', 'origin', 'git@github.com:someone/business-agents.git')
   assert.throws(() => resolveRepository(f.root, 'business-agents'), /远端与登记不一致/)
 })
@@ -166,7 +168,7 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
   assert.equal((await call('session', { ...task, repository_id: 'data' })).ok, false)
   assert.equal((await call('session', { cwd: '/tmp' })).ok, false)
   await assistant.dispose(); assistant = createAssistant(f.root, async () => ({ ok: true, value: {} }), services)
-  f.entry.commit = 'f'.repeat(40); f.save()
+  f.git('commit', '--allow-empty', '-m', 'repository after session creation')
   const state = await call('status', { session_id: id })
   assert.equal(state.value.repository.commit, prepared.value.repository.commit)
   assert.equal(state.value.repository.workspace, f.repository)

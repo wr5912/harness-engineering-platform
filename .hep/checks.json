@@ -1,6 +1,7 @@
 {
   "checks": [
     "C-DATA-01",
+    "C-SSOT-01",
     "C-SSOT-06",
     "C-COMMIT-01",
     "C-SEC-01",
@@ -10,7 +11,9 @@
     "C-REV-01",
     "C-TS-01",
     "C-ISO-01",
-    "C-ISO-02"
+    "C-ISO-02",
+    "C-DOC-01",
+    "C-DOC-03"
   ],
   "test_suites": {
     "test-python": [

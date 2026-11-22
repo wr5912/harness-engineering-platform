@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { docRules } from './doc-rules.mts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
@@ -83,7 +84,7 @@ function* nodes(node: MarkdownNode): Generator<MarkdownNode> {
 const markupText = (node: MarkdownNode): string => node.value ?? (node.children ?? []).map(markupText).join('')
 
 async function markdownChecks({ root, files, read }: Context) {
-  const mdFiles = files.filter(path => markdown.test(path))
+  const mdFiles = files.filter(path => markdown.test(path) && !/(?:^|\/)(?:test|tests)\/evidence\//.test(path))
   if (!mdFiles.length) return []
   const [{ unified }, { default: remarkParse }, { default: Slugger }] = await Promise.all([
     import('unified'), import('remark-parse'), import('github-slugger'),
@@ -157,11 +158,28 @@ function commitMessage({ commitMessage }: Context): Finding[] {
     ? [] : [{ path: 'COMMIT_EDITMSG', message: '标题写明动作和对象。正文说明变更原因、影响和验证' }]
 }
 
+function duplicatedRepositoryPins(context: Context): Finding[] {
+  const legacy = 'locks/repositories.yaml'
+  const declarations = new Set(['.hep-lab/sources.json', 'config/repositories.json'])
+  return context.files.flatMap(path => {
+    const content = context.read(path)?.toString('utf8')
+    if (content === undefined) return []
+    if (path === legacy) return [{ path, message: '使用控制仓的 .hep-lab/workspace.lock.yaml，移除旧锁' }]
+    if (!declarations.has(path)) return []
+    const { repositories = {} } = JSON.parse(content)
+    return Object.values(repositories).some(entry => entry && typeof entry === 'object' && 'commit' in entry)
+      ? [{ path, message: '仓库声明仅记录来源与位置。当前提交只写入 .hep-lab/workspace.lock.yaml' }]
+      : []
+  })
+}
+
 export const rules: Check[] = [
+  ...docRules,
   { id: 'C-DATA-01', scope: 'files', points: ['H'], mode: 'block', run: context => context.files
     .filter(path => context.size(path) > 1_000_000)
     .map(path => ({ path, message: '将超过 1 MB 的文件移入制品或证据存储，保留必要引用' })) },
   { id: 'C-SSOT-06', scope: 'files', points: ['H'], mode: 'block', run: outputs },
+  { id: 'C-SSOT-01', scope: 'files', points: ['L'], mode: 'block', run: duplicatedRepositoryPins },
   { id: 'C-COMMIT-01', scope: 'commit', points: ['H'], mode: 'block', run: commitMessage },
   { id: 'C-SEC-01', scope: 'files', points: ['H', 'L'], mode: 'block', run: scanRecords },
   { id: 'C-TS-01', scope: 'files', points: ['H'], mode: 'block', run: ({ files, added }) => files

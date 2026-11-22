@@ -51,7 +51,7 @@ export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: s
   return { root, managerHome: join(root, bundlePaths.managerHome), business: join(root, bundlePaths.business) }
 }
 
-/** 现场配置保留，随包替换的业务仓引用则必须指向本次恢复的提交。 */
+/** 保留现场配置，并对齐随包恢复的业务仓路径与本地分支。 */
 export function alignBusinessRepository(manifest: Manifest, prefix: string, dataRoot: string): void {
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   const business = manifest.workspace?.repositories.find(repository => repository.name === 'business')
@@ -61,7 +61,8 @@ export function alignBusinessRepository(manifest: Manifest, prefix: string, data
   if (!Array.isArray(config.repositories)) throw new Error(`${file} 的 repositories 必须为数组`)
   let entry = config.repositories.find((item: { id: string }) => item.id === 'business-agents')
   if (!entry) config.repositories.push(entry = { id: 'business-agents', url: business.origin })
-  Object.assign(entry, { path: relative(dataRoot, workspace.business), ref: 'main', commit: business.commit })
+  Object.assign(entry, { path: relative(dataRoot, workspace.business), ref: 'main' })
+  delete entry.commit
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
 }

@@ -1,3 +1,4 @@
+import { readDshSourceLock } from '../runtime/adapters/dsh-container/source-lock.mts'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -26,7 +27,7 @@ function compatiblePnpm(candidate: string | undefined, root: string, environment
 export function preparedPnpm(programRoot: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
   const root = resolve(programRoot)
   try {
-    const lock = JSON.parse(readFileSync(join(root, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+    const lock = readDshSourceLock(root)
     const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
     if (!match) return undefined
     const cached = join(root, '.local/toolchain/pnpm', match[1], 'node_modules/pnpm/bin/pnpm.cjs')
@@ -51,7 +52,7 @@ function dependenciesReady(root: string): boolean {
 /** 构建前置只在打包机准备；安装与运行沿用包内环境，不在目标机下载。 */
 export async function prepareBuildEnvironment(command: string, programRoot: string, environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!buildCommands.has(command)) return
-  const root = resolve(programRoot), lock = JSON.parse(readFileSync(join(root, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+  const root = resolve(programRoot), lock = readDshSourceLock(root)
   const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
   if (!match) throw new Error('Runtime 来源锁必须声明固定 pnpm 版本')
   const cache = join(root, '.local/toolchain/pnpm', match[1]), cached = join(cache, 'node_modules/pnpm/bin/pnpm.cjs')

@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { agentCommand } from './agent/process.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -8,7 +9,7 @@ import { sha256Text, type Arch } from './manifest.mts'
 export const baseImageArchiveName = 'node-base.tar'
 export function baseImageSource(programRoot: string, arch: Arch) {
   if (!['amd64', 'arm64'].includes(arch)) throw new Error('基础镜像只支持 amd64/arm64')
-  const reference = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8')).node_base
+  const reference = readDshSourceLock(programRoot).node_base
   const digest = typeof reference === 'string' ? /^(?!-)[^\s@]+@(sha256:[0-9a-f]{64})$/.exec(reference)?.[1] : undefined
   if (typeof reference !== 'string' || !reference) throw new Error('source.lock.json 未提供可供 Docker 使用的 node_base')
   if (!digest) console.warn('base-image warning: node_base 未声明固定摘要，继续使用配置的镜像引用')

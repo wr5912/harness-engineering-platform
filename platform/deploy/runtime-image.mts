@@ -1,3 +1,4 @@
+import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
@@ -105,7 +106,7 @@ function record(info: ImageInfo, arch: Arch, fingerprint?: string, tag = visible
 }
 function expected(programRoot: string, arch: Arch) {
   try {
-    const lock = JSON.parse(readFileSync(join(resolve(programRoot), 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+    const lock = readDshSourceLock(programRoot)
     return { ...expectedImage(resolve(programRoot), arch), source: { kind: 'current-build', commit: lock.commit, tree: lock.tree, repository: lock.repository, version: lock.cli_version }, warnings: [] as string[] }
   } catch (error) {
     return { tag: '', fingerprint: '', source: undefined, warnings: [`Runtime 来源信息无法读取：${error instanceof Error ? error.message : error}`] }

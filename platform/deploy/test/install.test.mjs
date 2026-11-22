@@ -329,9 +329,10 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
     const registry = JSON.parse(readFileSync(join(dataRoot, 'config/repositories.json'), 'utf8'))
     assert.equal(registry.setting, 'keep')
     assert.deepEqual(registry.repositories, [
-      { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '../business-agents', ref: 'main', commit: repositories.find(item => item.name === 'business').commit },
+      { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '../business-agents', ref: 'main' },
       { id: 'other', path: '/site/other', commit: 'keep' },
     ])
+    assert.equal(git(join(workspace, 'manager-workspace/business-agents'), 'rev-parse', 'HEAD'), repositories.find(item => item.name === 'business').commit)
     assert.equal(process.env.PATH, baseBin)
   } finally { process.env.PATH = previousPath }
 })

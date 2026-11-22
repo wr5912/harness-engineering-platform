@@ -1,3 +1,4 @@
+import { dshSourceLockPath } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -43,7 +44,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   }
   if (image) warnings.push(...verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }))
   let runtimeSha256: string | undefined
-  try { runtimeSha256 = sha256File(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')) }
+  try { runtimeSha256 = sha256File(dshSourceLockPath(programRoot)) }
   catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }
   return {
     environment, arch: selected.arch, platform, agent, warnings,
