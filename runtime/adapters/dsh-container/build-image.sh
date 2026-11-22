@@ -236,13 +236,24 @@ if [[ -n "$task_base_image_archive" ]]; then
   # 按 digest 保存的 OCI 归档没有 RepoTags，恢复名称后才能离线解析同一固定引用。
   docker tag "${task_node_base##*@}" "${task_node_base%@*}"
 fi
+task_build_base="$task_node_base"
+task_locked_base_digest="${task_node_base##*@}"
+if [[ "$task_locked_base_digest" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+   task_base_identity="$(docker image inspect --format '{{.Id}} {{.Architecture}} {{range .RepoDigests}}{{.}} {{end}}' "$task_node_base" 2>/dev/null)"; then
+  read -r task_cached_base_id task_cached_base_arch task_cached_base_digests <<< "$task_base_identity"
+  if [[ "$task_cached_base_arch" == "${task_platform#linux/}" && " $task_cached_base_digests " == *"@$task_locked_base_digest "* ]]; then
+    # BuildKit 对摘要形式的 FROM 会查询远端；本地别名只指向已核对的固定来源。
+    task_build_base="hep-build-node-cache:${task_locked_base_digest#sha256:}-$task_cached_base_arch"
+    docker image tag "$task_cached_base_id" "$task_build_base"
+  fi
+fi
 printf 'hep: 正在核验基础镜像与软件源\n' >&2
 task_check_apt_mirror() {
   docker run --rm -i --platform "$task_platform" --network "$task_build_network" \
     --env http_proxy --env https_proxy --env no_proxy \
     --env HTTP_PROXY --env HTTPS_PROXY --env NO_PROXY \
     --entrypoint sh \
-    "$task_node_base" \
+    "$task_build_base" \
     -s -- "$task_apt_mirror" < "$task_adapter_dir/apt-mirror.sh" >&2
 }
 if task_check_apt_mirror; then
@@ -268,7 +279,7 @@ docker buildx build \
   --build-arg "DSH_LOCK_SHA256=$task_lock_sha" \
   --build-arg "DSH_CLI_VERSION=$task_cli_version" \
   --build-arg "DSH_PACKAGE_MANAGER=$task_package_manager" \
-  --build-arg "DSH_NODE_BASE=$task_node_base" \
+  --build-arg "DSH_NODE_BASE=$task_build_base" \
   --build-arg "DSH_APT_MIRROR=$task_apt_mirror" \
   --build-arg "DSH_NPM_REGISTRY=$task_npm_registry" \
   --build-arg "DSH_PIP_INDEX_URL=$task_pip_index_url" \
