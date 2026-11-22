@@ -1,0 +1,78 @@
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { workspaceLocalPath } from '../paths.mts'
+
+const runMetadata = /^(?:run|manifest|summary|artifacts|execution|inputs\.lock)\.(?:json|ya?ml)$/
+const isDirectory = (path: string) => existsSync(path) && realpathSync(path) === path && lstatSync(path).isDirectory()
+
+function files(root: string, references: string[]) {
+  const directories = [root], visited = new Set<string>()
+  for (const path of directories) {
+    if (!isDirectory(path)) continue
+    const stat = lstatSync(path), key = `${stat.dev}:${stat.ino}`
+    if (visited.has(key)) continue
+    visited.add(key)
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      const file = join(path, entry.name)
+      if (entry.isSymbolicLink()) references.push(resolve(dirname(file), readlinkSync(file)))
+      else if (entry.isDirectory()) directories.push(file)
+      else if (entry.isFile() && runMetadata.test(entry.name)) references.push(readFileSync(file, 'utf8'))
+    }
+  }
+}
+
+export function runReferences(dataRoot: string) {
+  const references: string[] = []
+  for (const path of [join(dataRoot, 'evolution/runs'), workspaceLocalPath(dataRoot, 'evaluation-staging'), workspaceLocalPath(join(dataRoot, 'mcp'), 'runs')]) {
+    files(path, references)
+  }
+  return references
+}
+
+function lockText(path: string) {
+  if (!existsSync(path)) return undefined
+  if (realpathSync(path) !== path || !lstatSync(path).isFile()) throw Error(`锁定文件须为实体文件：${path}`)
+  return readFileSync(path, 'utf8')
+}
+
+function recentReleasePaths(root: string) {
+  if (!isDirectory(root)) return []
+  const releases = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+    const path = join(root, entry.name), manifest = lockText(join(path, 'release.manifest.yaml'))
+    if (!manifest) return []
+    const receipt = JSON.parse(manifest)
+    const config = JSON.parse(lockText(join(path, 'config.snapshot.json')) ?? 'null')
+    return [{ path, status: receipt.status, environment: config?.environment, ended: Date.parse(receipt.finishedAt) }]
+  }).sort((left, right) => right.ended - left.ended)
+  const count = new Map<string, number>()
+  return releases.filter(release => {
+    if (release.status === 'building') return true
+    if (release.status !== 'completed' || typeof release.environment !== 'string' || !Number.isFinite(release.ended)) return false
+    const rank = count.get(release.environment) ?? 0
+    count.set(release.environment, rank + 1)
+    return rank < 3
+  }).map(release => join(release.path, 'workspace.lock.yaml'))
+}
+
+export function releaseLocks(programRoot: string, controlRoot?: string) {
+  const paths = [workspaceLocalPath(programRoot, 'installation.json'), join(programRoot, 'runtime/adapters/dsh-container/source.lock.json')]
+  if (controlRoot) {
+    const releases = join(controlRoot, '.hep-lab/releases')
+    paths.push(join(controlRoot, '.hep-lab/workspace.lock.yaml'), join(controlRoot, '.hep-lab/workspace.lock.previous.yaml'))
+    paths.push(...recentReleasePaths(releases))
+  }
+  return paths.map(lockText).filter((source): source is string => source !== undefined)
+}
+
+export function runtimeSelections(dataRoot: string) {
+  const text = lockText(workspaceLocalPath(dataRoot, 'runtime-images', 'registry.json'))
+  if (!text) return []
+  type Image = { id?: string; tag?: string }
+  const state = JSON.parse(text) as { selected?: Image; previousByInstance?: Record<string, Image> }
+  const records = [state.selected, ...Object.values(state.previousByInstance ?? {})]
+  return records.flatMap(record => [record?.id, record?.tag].filter((value): value is string => typeof value === 'string'))
+}
+
+export function mentions(documents: string[], identifiers: string[]) {
+  return identifiers.some(id => id && documents.some(document => document.includes(id) || document.includes(encodeURI(id))))
+}

@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { linkSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { setEnvironment } from '../env/config.mts'
+import { workspaceLocalPath } from '../paths.mts'
+import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '../store/core.mts'
+import { runGc, storageReport } from '../store/gc.mts'
+import { createStore, readDatabaseUrl } from '../store/store.mts'
+
+const require = createRequire(new URL('../plugin/package.json', import.meta.url))
+const { sql } = require('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
+const postgres = process.env.HEP_TEST_POSTGRES_IMAGE
+const runtime = process.env.HARNESS_TEST_DSH_IMAGE
+const hep = fileURLToPath(new URL('../hep.mts', import.meta.url))
+
+function fixture(t: TestContext, cleanup = true) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-gc-runtime-'))
+  const programRoot = join(root, 'program'), dataRoot = join(root, 'data'), controlRoot = join(root, 'control')
+  const workspace = `workspace-gc-${randomUUID()}`
+  for (const path of [programRoot, dataRoot, controlRoot]) mkdirSync(path)
+  writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
+  if (cleanup) t.after(() => rmSync(root, { force: true, recursive: true }))
+  return { root, programRoot, dataRoot, controlRoot, workspace }
+}
+
+function put(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+  return path
+}
+
+test('统一入口按类标注逻辑容量与安装阈值，并保留符号链接和硬链接边界', t => {
+  const roots = fixture(t)
+  const evidence = put(join(roots.controlRoot, '.hep-lab/evidence/report.json'), 'evidence')
+  const run = put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), 'run')
+  linkSync(run, join(dirname(run), 'second'))
+  symlinkSync(evidence, join(dirname(run), 'link'))
+  put(workspaceLocalPath(roots.dataRoot, 'artifacts', 'mcp-contracts', 'contract.json'), 'lkg')
+  setEnvironment({ root: roots.programRoot, entries: ['HEP_STORAGE_WARN_BYTES=10'] })
+  const report = storageReport(roots)
+  assert.deepEqual(report.classes.evidence, { files: 1, bytes: 8 })
+  assert.deepEqual(report.classes.run, { files: 1, bytes: 3 })
+  assert.deepEqual(report.classes.lkg, { files: 1, bytes: 3 })
+  assert.equal(report.totalBytes, 14)
+  assert.equal(report.warnBytes, 10)
+  assert.match(report.warnings[0], /超过阈值/)
+  const output = execFileSync(process.execPath, [hep, 'doctor', 'storage', '--root', roots.programRoot, '--data-root', roots.dataRoot,
+    '--control-root', roots.controlRoot, '--warn-bytes', '21', '--json'], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(output).warnings, [])
+})
+
+const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资源', { skip: !postgres || !runtime, timeout: 150_000 }, async t => {
+  const roots = fixture(t, false)
+  const pg = corePostgresPaths(roots.dataRoot, roots.workspace)
+  const suffix = roots.workspace.slice(-12), foreign = `${roots.workspace}-other`
+  const containers: string[] = [], volumes: string[] = [], tags: string[] = []
+  t.after(() => {
+    try {
+      for (const [kind, items] of [['container', containers], ['volume', volumes], ['image', tags]] as const) {
+        for (const item of items) {
+          if (spawnSync('docker', [kind, 'inspect', item], { stdio: 'ignore' }).status === 0) {
+            docker(kind, 'rm', ...(kind === 'container' ? ['--force'] : []), item)
+          }
+        }
+      }
+    } finally {
+      purgeCorePostgres(pg, postgres!)
+      assert.deepEqual(corePostgresResources(pg), { containers: [], volumes: [] })
+      rmSync(roots.root, { force: true, recursive: true })
+    }
+  })
+  const makeContainer = (owner: string, name: string) => {
+    const id = docker('create', '--pull', 'never', '--network', 'none', '--name', `${name}-${suffix}`,
+      '--label', `io.hep.workspace=${owner}`, '--label', `io.hep.instance=${name}`, '--entrypoint', '/bin/true', runtime!)
+    containers.push(id)
+    return id
+  }
+  const stale = makeContainer(roots.workspace, 'fixture-expired')
+  const linked = makeContainer(roots.workspace, 'fixture-linked')
+  const registered = makeContainer(roots.workspace, 'fixture-registered')
+  const sibling = makeContainer(foreign, 'fixture-sibling')
+  const volume = docker('volume', 'create', '--label', `io.hep.workspace=${roots.workspace}`, '--label', 'io.hep.retention=ephemeral', `hep-gc-${suffix}`)
+  volumes.push(volume)
+  const makeImage = (purpose: string) => {
+    const tag = `hep-gc-fixture:${suffix}-${purpose}`
+    tags.push(tag)
+    const id = execFileSync('docker', ['import', '--change', `LABEL io.hep.workspace=${roots.workspace} purpose=${purpose}`, '-', tag], {
+      encoding: 'utf8', timeout: 20_000, input: Buffer.alloc(1024),
+    }).trim()
+    return { tag, id }
+  }
+  const locked = makeImage('protected')
+  const oldImage = makeImage('expired')
+  const registeredImage = makeImage('registered')
+  put(join(roots.controlRoot, '.hep-lab/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
+  put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), `container: fixture-linked-${suffix}\n`)
+  put(workspaceLocalPath(roots.dataRoot, 'instances', 'fixture-registered', 'instance.json'), JSON.stringify({ name: 'fixture-registered', image_id: registeredImage.id }))
+  assert.equal((await initializeCorePostgres(roots.programRoot, roots.dataRoot, postgres!)).status.state, 'ready')
+
+  const defaultPreview = JSON.parse(execFileSync(process.execPath, [hep, 'gc', '--root', roots.programRoot, '--data-root', roots.dataRoot], { encoding: 'utf8' }))
+  assert.equal(defaultPreview.mode, 'dry-run')
+  assert.deepEqual(defaultPreview.deleted, [])
+  const now = Date.now() + 8 * 86_400_000
+  const preview = await runGc({ ...roots, now })
+  assert.equal(preview.audit.kind, 'postgres')
+  const expected = [['container', stale], ['volume', volume], ['image', oldImage.id]]
+  assert.deepEqual(preview.candidates.map(item => [item.kind, item.id]), expected)
+  assert.equal(docker('container', 'inspect', '--format', '{{.Id}}', stale), stale)
+  const cleaned = await runGc({ ...roots, now, apply: true })
+  assert.deepEqual(cleaned.failed, [])
+  assert.deepEqual(cleaned.deleted.map(item => [item.kind, item.id]), expected)
+  assert.notEqual(spawnSync('docker', ['container', 'inspect', stale], { stdio: 'ignore' }).status, 0)
+  assert.notEqual(spawnSync('docker', ['volume', 'inspect', volume], { stdio: 'ignore' }).status, 0)
+  for (const id of [linked, registered, sibling]) assert.equal(docker('container', 'inspect', '--format', '{{.Id}}', id), id)
+  assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', locked.tag), locked.id)
+  assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', registeredImage.tag), registeredImage.id)
+  assert.notEqual(spawnSync('docker', ['image', 'inspect', oldImage.tag], { stdio: 'ignore' }).status, 0)
+
+  const db = createStore(readDatabaseUrl(pg.appUrlFile))
+  try {
+    const outcomes = await sql`select dry_run, freed_bytes from hep.gc_runs where scope = ${roots.workspace + ':docker'} order by at`.execute(db)
+    assert.deepEqual(outcomes.rows, [{ dry_run: true, freed_bytes: '0' }, { dry_run: true, freed_bytes: '0' }, { dry_run: false, freed_bytes: '0' }])
+    const events = await sql`select outcome from hep.audit_events where object_id = ${roots.workspace} and action = 'gc'`.execute(db)
+    assert.deepEqual(events.rows, [{ outcome: 'success' }, { outcome: 'success' }, { outcome: 'success' }])
+  } finally { await db.destroy() }
+  const second = makeContainer(roots.workspace, 'fixture-unaudited')
+  stopCorePostgres(pg, postgres!)
+  await assert.rejects(runGc({ ...roots, now, apply: true }), /无法登记 GC 回执/)
+  assert.equal(docker('container', 'inspect', '--format', '{{.Id}}', second), second)
+})
