@@ -882,6 +882,37 @@ class TestEvaluationModeContract:
             assert any(name in error.getvalue() and version in error.getvalue() for name, version in (("pinyin-pro", "^3.29.4"), ("sherpa-onnx-node", "^1.13.6")))
             assert (contract["image"]["local_image_tag"]) in (error.getvalue())
 
+    def test_optional_managed_plugin_missing_dependency_is_disabled_in_runtime_patch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            managed = Path(temp) / "managed"
+            package = managed / "extra-display" / "package.json"
+            package.parent.mkdir(parents=True)
+            package.write_text('{"hep":{"required":false},"dependencies":{"hep-fixture-missing":"^1"}}', encoding="utf-8")
+            source = managed / "main.patch.yml"
+            original = """- insert:
+    - {id: extra-display, name: ./extra-display/index.js}
+    - {id: required-display, name: /opt/dsh-managed/required.js}
+"""
+            source.write_text(original, encoding="utf-8")
+            contract = self.contract(managed=str(managed), patch="/opt/dsh-managed/main.patch.yml")
+            with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr="")):
+                dev.check_managed_plugin_dependencies(contract)
+            optional = contract["optional_managed_plugins"]
+            assert len(optional) == 1 and optional[0]["id"] == "extra-display"
+            assert "hep-fixture-missing" in optional[0]["reason"]
+            dev.project_managed_plugin_availability(contract, Path(temp) / "instance")
+            projected = yaml.safe_load(Path(contract["runtime_managed_patch"]).read_text(encoding="utf-8"))
+            assert projected[0]["insert"] == [
+                {"id": "extra-display", "name": "/opt/dsh-managed/extra-display/index.js", "disabled": True},
+                {"id": "required-display", "name": "/opt/dsh-managed/required.js"},
+            ]
+            assert source.read_text(encoding="utf-8") == original
+            package.write_text('{"dependencies":{"hep-fixture-missing":"^1"}}', encoding="utf-8")
+            with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr="")), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
+                dev.check_managed_plugin_dependencies(contract)
+            assert "hep-fixture-missing" in error.getvalue()
+
     def test_only_eval_mode_is_supported(self):
         assert (dev.normalize_mode("eval")) == ("verification")
         assert (dev.normalize_mode("verification")) == ("verification")

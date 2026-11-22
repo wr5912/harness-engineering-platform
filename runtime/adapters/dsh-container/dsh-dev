@@ -1278,6 +1278,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                                str(target / "profile-compat/managed.patch.yml")]).stdout.strip()
         if projected_patch != original_patch:
             contract["runtime_managed_patch"] = projected_patch
+    if not analysis_workspace:
+        project_managed_plugin_availability(contract, target)
     home_directory = selected_home_directory(name, current, migrate_home=migrate_home)
     if home_directory:
         # 恢复数据时复制程序以部署用户创建文件；容器仍使用固定的非 root 用户。
@@ -1389,6 +1391,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
             "/opt/dsh-profile-compat/managed.patch.yml" if contract.get("runtime_managed_patch") else contract["patch"]),
         **({"runtime_managed_patch_host": contract["runtime_managed_patch"],
             "original_managed_patch": contract["patch"]} if contract.get("runtime_managed_patch") else {}),
+        **({"optional_managed_plugins": contract["optional_managed_plugins"]} if contract.get("optional_managed_plugins") else {}),
         "mounts": ({"analysis_workspace": analysis_workspace} if analysis_workspace else {
             "workspace": contract["workspace"],
             "presets": contract.get("runtime_presets_host", contract["presets"]),
@@ -2100,6 +2103,8 @@ def prepare_load_expectation(name: str, contract: dict) -> dict:
     expected = {"nonce": secrets.token_hex(16), "source_id": manifest["source_id"], "digest": assets["digest"],
                 "preset_id": manifest["session_preset"], "files": files,
                 "source_files": assets["files"], "configuration_digest": assets["configuration_digest"]}
+    if manifest.get("optional_managed_plugins"):
+        expected["optional_plugins"] = manifest["optional_managed_plugins"]
     directory = target / "asset-load"
     directory.mkdir(exist_ok=True)
     (directory / "expected.json").write_text(json.dumps(expected, ensure_ascii=False), encoding="utf-8")
@@ -2110,6 +2115,10 @@ def assert_reload_source(contract: dict) -> None:
     previous = contract.get("reload_manifest")
     if previous and asset_command("source", asset_contract(previous), previous, directory=None)["digest"] != contract["reload_source_digest"]:
         fail("重载期间来源已变化，加载结果尚未核验；请重新预览")
+
+
+class RequiredManagedPluginError(RuntimeError):
+    """本次 DSH 进程已经确认必要插件装载失败。"""
 
 
 def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
@@ -2124,7 +2133,10 @@ def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
         except ValueError:
             receipt = {}
         if receipt.get("ok") is False and receipt.get("nonce") == expected["nonce"]:
-            fail("目标实例本地资产装载失败：" + redact_secrets(str(receipt.get("error", "未提供失败原因"))))
+            message = "目标实例本地资产装载失败：" + redact_secrets(str(receipt.get("error", "未提供失败原因")))
+            if receipt.get("required_plugin_failed") is True:
+                raise RequiredManagedPluginError(message)
+            fail(message)
         if receipt.get("ok") is True and all(receipt.get(key) == expected[key] for key in ("nonce", "source_id", "digest", "preset_id")):
             # 运行中观察器核对字节；宿主再次核对来源及代次，避免把启动间的改写记成已加载。
             import hashlib
@@ -2885,6 +2897,10 @@ def _command_up(args: argparse.Namespace, contract: dict,
     if expectation:
         try:
             report["asset_status"] = verify_load_receipt(args.name, contract, expectation)
+        except RequiredManagedPluginError as error:
+            stop_instance(args.name, load_instance(args.name)[1])
+            record_reload_attempt(args.name, "failed", str(error))
+            fail(str(error) + "；已停止本次容器并保留 HOME")
         except SystemExit:
             record_reload_attempt(args.name, "unknown", "本次装载尚未核验；保留当前服务、HOME 与会话，请刷新实例状态")
             print("已保留当前服务、HOME 与会话；装载结果尚未核验，请刷新实例状态，不自动重试。", file=sys.stderr)
@@ -2984,6 +3000,7 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         assert_asset_dependencies(contract, identity["image_id"])
         check_managed_plugin_dependencies(contract)
         contract.update(prepare_harness_projection(contract, target))
+        project_managed_plugin_availability(contract, target)
         _sdk_cancel_checkpoint(args)
         manifest = {"schema_version": INSTANCE_SCHEMA_VERSION, "asset_root": str(REPO),
                     "workspace_id": workspace_id(REPO), "name": args.name, "container_name": container_name(args.name),
@@ -2996,6 +3013,8 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
                     "mounts": {key: contract[key] for key in ("workspace", "presets", "managed")},
                     "mount_modes": {key: "ro" for key in ("workspace", "presets", "managed")},
                     "model_policy": model_policy_summary(policy)}
+        if contract.get("optional_managed_plugins"):
+            manifest["optional_managed_plugins"] = contract["optional_managed_plugins"]
         launch = {"target": str(target), "name": args.name, "project": project_name(args.name),
                   "homeDirectory": selected_home_directory(args.name, current), "reuseHome": current is not None,
                   "contract": contract, "identity": identity, "manifest": manifest, "input": payload,
@@ -3861,7 +3880,8 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
     with tempfile.TemporaryDirectory(prefix="dsh-dev-preflight-") as location:
         root = Path(location)
         if not analysis_workspace:
-            contract = prepare_harness_projection(contract, root, copy_workspace=False)
+            contract = prepare_harness_projection(dict(contract), root, copy_workspace=False)
+            project_managed_plugin_availability(contract, root)
         rendered = render_compose(
             (ADAPTER / f"{args.mode}.compose.yaml").read_text(encoding="utf-8"),
             mode=args.mode,
@@ -3878,6 +3898,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             bind_home=home_directory is not None,
             image_fingerprint=contract["image"].get("build_fingerprint"),
             schedule_compat=not analysis_workspace and needs_schedule_compat(contract.get("profile_manifest")),
+            managed_patch_compat=bool(contract.get("runtime_managed_patch")),
             harness_runtime=bool(contract.get("harness_runtime")) and not analysis_workspace,
             project_workspace=bool(contract.get("project_workspace_host")) and not analysis_workspace,
             dependency_mounts=runtime_mounts(contract, analysis_workspace, instance_dir(args.name) / "dsh-home/private"),
@@ -3903,30 +3924,48 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
 
 
 def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None) -> None:
-    """核对标准镜像内的实际安装闭包，不接受宿主目录补偿。"""
+    """核对标准镜像闭包；仅显式可选插件可在缺少依赖时停用。"""
     if external_modules:
         fail("实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules")
     managed = Path(contract["managed"])
     runtime_dependencies = None
-    for manifest in managed.glob("*/package.json"):
+    optional = []
+    for manifest in sorted(managed.glob("*/package.json")):
         package = json.loads(manifest.read_text(encoding="utf-8"))
-        dependencies = set((package.get("dependencies") or {}).keys()) | set((package.get("optionalDependencies") or {}).keys())
+        settings = package.get("hep", {})
+        if not isinstance(settings, dict) or not isinstance(settings.get("required", True), bool):
+            fail(f"插件 {manifest} 的 hep.required 必须为布尔值")
+        required = settings.get("required", True)
+        dependencies = {**(package.get("optionalDependencies") or {}), **(package.get("dependencies") or {})}
         if any(path.exists() or path.is_symlink() for path in (manifest.parent / "node_modules", managed / "node_modules")):
             fail(f"插件 {manifest.parent.name} 含宿主 node_modules；请移除该目录，依赖统一由标准 Runtime 镜像提供")
-        for name in dependencies:
-            if runtime_dependencies is None:
-                result = run([
-                    "docker", "run", "--rm", "--network", "none", "--read-only",
-                    "--mount", f"type=bind,source={ADAPTER},target=/opt/dsh-adapter,readonly",
-                    "--entrypoint", "node", contract["image"]["local_image_tag"],
-                    "--input-type=module", "-e",
-                    "import { runtimeInstallationClosure } from '/opt/dsh-adapter/prepare-verification-home.mjs';"
-                    "console.log(JSON.stringify([...runtimeInstallationClosure().keys()]))",
-                ])
-                runtime_dependencies = set(json.loads(result.stdout))
-            if name not in runtime_dependencies:
-                required = (package.get("dependencies") or {}).get(name) or (package.get("optionalDependencies") or {}).get(name)
-                fail(f"插件 {manifest} 声明运行依赖 {name}（要求 {required}），实际标准 Runtime 镜像 {contract['image']['local_image_tag']} 的安装闭包未包含该包；请更新 Runtime 依赖锁并重建共享标准镜像")
+        if dependencies and runtime_dependencies is None:
+            result = run([
+                "docker", "run", "--pull", "never", "--rm", "--network", "none", "--read-only",
+                "--mount", f"type=bind,source={ADAPTER},target=/opt/dsh-adapter,readonly",
+                "--entrypoint", "node", contract["image"]["local_image_tag"],
+                "--input-type=module", "-e",
+                "import { runtimeInstallationClosure } from '/opt/dsh-adapter/prepare-verification-home.mjs';"
+                "console.log(JSON.stringify([...runtimeInstallationClosure().keys()]))",
+            ])
+            runtime_dependencies = set(json.loads(result.stdout))
+        missing = [f"{name}（要求 {version}）" for name, version in sorted(dependencies.items()) if name not in runtime_dependencies]
+        if missing and required:
+            fail(f"插件 {manifest} 声明运行依赖 {'、'.join(missing)}，实际标准 Runtime 镜像 {contract['image']['local_image_tag']} 的安装闭包未包含该包；请更新 Runtime 依赖锁并重建共享标准镜像")
+        if not required:
+            optional.append({"id": manifest.parent.name, "path": f"/opt/dsh-managed/{manifest.parent.name}",
+                             **({"reason": "标准 Runtime 缺少依赖 " + "、".join(missing)} if missing else {})})
+    contract["optional_managed_plugins"] = optional
+
+
+def project_managed_plugin_availability(contract: dict, target: Path) -> None:
+    unavailable = [item["path"] for item in contract.get("optional_managed_plugins", []) if item.get("reason")]
+    if not unavailable:
+        return
+    source = contract.get("runtime_managed_patch") or str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed"))
+    projected = target / "profile-compat/managed-availability.patch.yml"
+    contract["runtime_managed_patch"] = run([NODE_EXECUTABLE, str(ADAPTER / "managed-plugins.mts"), source,
+                                              contract["patch"], str(projected), *unavailable]).stdout.strip()
 
 
 def migrate_existing_instance(args: argparse.Namespace, contract: dict,

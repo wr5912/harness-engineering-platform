@@ -15,7 +15,7 @@ const cases = {
   'module-start': { command: () => testCommand(modules, '可选条目') },
   'async-reject': { command: () => testCommand(modules, '异步事件') },
   'mcp-upstream': { pending: '等待 MCP 超时、500、401 和合同漂移分类的全矩阵断言（T27）' },
-  'optional-plugin': { pending: '等待可选业务插件缺依赖场景（T17）' },
+  'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 360_000 },
   'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
     env: { HEP_RESILIENCE_NATIVE: '1' } },
   'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 250_000 },

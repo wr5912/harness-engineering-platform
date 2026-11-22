@@ -51,7 +51,8 @@ interface InstanceRow {
     reason?: string
     checked_at?: string
     changed_files?: { path: string; change: 'added' | 'modified' | 'removed' }[]
-    loaded?: { digest: string; loaded_at: string; container_id: string; started_at: string; verification: string } | null
+    loaded?: { digest: string; loaded_at: string; container_id: string; started_at: string; verification: string;
+      unavailable_plugins?: { id: string; reason: string }[] } | null
     last_attempt?: { status: string; at: string; message?: string } | null
   }
 }
@@ -1301,6 +1302,12 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               <div className="instance-fact"><dt className="instance-muted">实例登记来源</dt><dd className="instance-fact-value"><strong>{sourceLabel(detail.instance.source_id)}</strong><br/><code>{detail.instance.source_id || '未记录来源 ID'}</code>{detail.instance.source_id && <button type="button" className="instance-button instance-copy-id" onClick={() => { background('instances/client/copySourceId', () => copySourceId(detail.instance.source_id!)) }}>复制来源 ID</button>}{sourceCopyNotice && <small role="status">{sourceCopyNotice}</small>}</dd></div>
               <div className="instance-fact"><dt className="instance-muted">登记默认模型</dt><dd className="instance-fact-value"><strong>{modelLabel(models?.catalog, instanceCurrentModel)}</strong>{instanceCurrentModel?.reasoningEffort && <small>推理档位：{instanceCurrentModel.reasoningEffort}</small>}<small>来自本实例登记，当前 Session 的实际模型需单独核对。</small></dd></div>
               {!isSdk(detail.instance) && <>
+                {assetState(detail.instance) !== 'unknown' && detail.instance.asset_status?.loaded?.unavailable_plugins?.map(plugin => (
+                  <div className="instance-fact" key={plugin.id}>
+                    <dt className="instance-muted">插件不可用</dt>
+                    <dd className="instance-fact-value"><strong>{plugin.id}</strong><small>{plugin.reason}</small></dd>
+                  </div>
+                ))}
                 <div className="instance-fact"><dt className="instance-muted">资产生效状态</dt><dd className="instance-fact-value"><strong>{assetLabels[assetState(detail.instance)]}</strong><small>{detail.instance.asset_status?.reason || '没有实际加载回执，尚未核验。'}</small>{detail.instance.asset_status?.checked_at && <small>检查于 {new Date(detail.instance.asset_status.checked_at).toLocaleString('zh-CN')}</small>}{detail.instance.asset_status?.changed_files?.length ? <ul aria-label="资产变化项">{detail.instance.asset_status.changed_files.map(file => <li key={file.path}>{{ added: '新增', modified: '修改', removed: '删除' }[file.change]}：{file.path}</li>)}</ul> : null}{detail.instance.asset_status?.last_attempt && <small>最近重载尝试：{{ running: '正在执行', unknown: '结果未核验', verified: '已核验' }[detail.instance.asset_status.last_attempt.status] || '结果未核验'} · {new Date(detail.instance.asset_status.last_attempt.at).toLocaleString('zh-CN')} {detail.instance.asset_status.last_attempt.message}</small>}</dd></div>
                 <div className="instance-fact"><dt className="instance-muted">当前来源资产摘要</dt><dd className="instance-fact-value"><code>{detail.instance.asset_status?.current_digest || '读取失败或尚未核验'}</code></dd></div>
                 <div className="instance-fact"><dt className="instance-muted">最后实际加载回执</dt><dd className="instance-fact-value">{detail.instance.asset_status?.loaded ? <><code>{detail.instance.asset_status.loaded.digest}</code><small>加载于 {new Date(detail.instance.asset_status.loaded.loaded_at).toLocaleString('zh-CN')}</small><small>容器 {detail.instance.asset_status.loaded.container_id?.slice(0, 12) || '未记录'} · 代次 {detail.instance.asset_status.loaded.started_at}</small><small>历史回执仅适用于对应运行代次。</small></> : '未记录；不能据此判定资产已生效。'}</dd></div>
