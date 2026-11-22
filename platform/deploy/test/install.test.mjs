@@ -40,6 +40,9 @@ function bundle(name) {
   write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
   write(join(path, 'harness-engineering-platform/platform/interpreters.sh'), readFileSync(new URL('../../interpreters.sh', import.meta.url), 'utf8'))
   write(join(path, 'harness-engineering-platform/platform/runtime-env.sh'), readFileSync(new URL('../../runtime-env.sh', import.meta.url), 'utf8'))
+  for (const name of ['paths.mts', 'paths-cli.mts']) {
+    write(join(path, 'harness-engineering-platform/platform', name), readFileSync(new URL(`../../${name}`, import.meta.url), 'utf8'))
+  }
   write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
   for (const file of ['dsh-dev', 'source_contract.py', 'workspace_paths.py']) {
     write(join(path, 'harness-engineering-platform/runtime/adapters/dsh-container', file), readFileSync(new URL(`../../../runtime/adapters/dsh-container/${file}`, import.meta.url)))

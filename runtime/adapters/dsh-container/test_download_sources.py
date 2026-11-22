@@ -51,7 +51,7 @@ def test_environment_exports_sources_to_real_child_process(tmp_path, chosen, exp
 def test_build_preflight_falls_back_only_for_default_and_forwards_sources(tmp_path, selected, failed, expected, attempts):
     source = (ADAPTER / "build-image.sh").read_text()
     start = source.index("printf 'hep: 正在核验基础镜像与软件源")
-    end = source.index('\n"$task_node" "$task_repo_dir/platform/deploy/standard-runtime.mts"', start)
+    end = source.index('\n"$task_node" "$task_repo_dir/platform/deploy/standard-runtime-cli.mts"', start)
     docker = tmp_path / "docker"
     docker.write_text('#!/bin/bash\nif [ "$1" = run ]; then printf "%s\\n" "${@: -1}" >> "$ATTEMPTS"; [ "$FAIL_MIRROR" != all ] && [ "${@: -1}" != "$FAIL_MIRROR" ]; else printf "%s\\n" "$@" > "$BUILD_ARGS"; if [ "$FAIL_MIRROR" = build ]; then echo "native build failure" >&2; exit 37; fi; fi\n')
     docker.chmod(0o755)

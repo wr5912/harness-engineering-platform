@@ -1,8 +1,6 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { join } from 'node:path'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
@@ -76,14 +74,4 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
     console.error(`标准 Runtime 本次业务依赖校验通过：${contract.agents.join('、')}`)
     return { image: info.id, fingerprint: expected.fingerprint, ...receipt, agentReports: contract.agentReports }
   } finally { rmSync(directory, { recursive: true, force: true }) }
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { agent: { type: 'string' } } })
-  const [program, data, arch, target] = positionals
-  if (!program || !data || positionals.length > 4) throw new Error('需要 program-root 和 data-root')
-  if (target) {
-    if (arch !== 'amd64' && arch !== 'arm64') throw new Error('需要 amd64 或 arm64')
-    console.log(JSON.stringify(assertStandardRuntimeImage(resolve(program), resolve(data), arch, target.startsWith('sha256:') ? { id: target } : { tag: target }, values.agent)))
-  } else console.log(JSON.stringify(assertStandardRuntimeDependencies(resolve(program), resolve(data), { source: values.agent })))
 }

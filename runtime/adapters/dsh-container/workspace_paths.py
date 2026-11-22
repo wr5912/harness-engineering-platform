@@ -5,22 +5,31 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 
-PROGRAM_ROOT = Path(os.environ.get("HARNESS_PROGRAM_ROOT", Path(__file__).resolve().parents[3])).expanduser().resolve()
+_SOURCE_ROOT = Path(__file__).resolve().parents[3]
+_NODE = os.environ.get("HEP_NODE") or os.environ.get("HARNESS_NODE") or shutil.which("node") or "node"
+PROGRAM_ROOT = Path(os.environ.get("HEP_ROOT") or os.environ.get("HARNESS_PROGRAM_ROOT") or _SOURCE_ROOT).expanduser().resolve()
+
+
+def _paths(*, data_root: Path | None = None) -> dict:
+    env = dict(os.environ)
+    node = env.get("HEP_NODE") or env.get("HARNESS_NODE") or _NODE
+    if data_root is not None:
+        env["HEP_DATA_ROOT"] = str(data_root)
+    command = [node, str(_SOURCE_ROOT / "platform/paths-cli.mts"), "--json"]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "无法运行 hep paths --json")
+    return json.loads(result.stdout)
 
 
 def asset_root() -> Path:
-    selected = os.environ.get("HARNESS_ASSET_ROOT")
-    locator = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "harness-engineering-platform/workspace.json"
-    if not selected and locator.exists():
-        value = json.loads(locator.read_text(encoding="utf-8"))
-        selected = value.get("assetRoot") if isinstance(value, dict) else None
-        if not isinstance(selected, str) or not Path(selected).is_absolute():
-            raise ValueError("部署定位文件必须包含绝对 assetRoot")
-    return Path(selected or Path.home() / "harness-engineering-platform-data").expanduser().resolve()
+    return Path(_paths()["dataRoot"])
 
 
 def source_catalog(root: Path) -> Path:
@@ -82,13 +91,4 @@ def instance_belongs_to_workspace(root: Path, manifest: dict) -> bool:
 
 
 def instances_root(root: Path) -> Path:
-    if os.environ.get("HARNESS_INSTANCE_STATE_ROOT"):
-        selected = os.environ["HARNESS_INSTANCE_STATE_ROOT"]
-    # 显式 XDG_STATE_HOME 是已有 CLI 调用者和隔离测试的状态覆盖入口。
-    elif os.environ.get("XDG_STATE_HOME"):
-        selected = str(Path(os.environ["XDG_STATE_HOME"]) / "dsh-dev")
-    else:
-        return root / ".local/instances"
-    if selected.startswith("~") and selected != "~" and not selected.startswith("~/"):
-        raise ValueError("实例状态目录仅支持当前用户的 ~ 或 ~/ 路径")
-    return (root / Path(selected).expanduser()).resolve()
+    return Path(_paths(data_root=root)["instances"])

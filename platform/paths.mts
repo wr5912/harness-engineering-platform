@@ -25,7 +25,9 @@ export function defaultAssetRoot(environment = process.env): string {
   if (selected) return resolve(expand(selected, home))
   const locator = workspaceLocator(environment)
   if (!existsSync(locator)) return join(home, 'harness-engineering-platform-data')
-  const value = JSON.parse(readFileSync(locator, 'utf8'))
+  let value
+  try { value = JSON.parse(readFileSync(locator, 'utf8')) }
+  catch { throw new Error(`无法读取部署定位文件：${locator}`) }
   if (typeof value?.assetRoot !== 'string' || !isAbsolute(value.assetRoot)) throw new Error('部署定位文件必须包含绝对 assetRoot')
   return resolve(value.assetRoot)
 }
@@ -55,15 +57,5 @@ export function paths(environment = process.env) {
     instances: instanceStateRoot(dataRoot, undefined, environment),
     programLocal: workspaceLocalPath(root),
     locator: workspaceLocator(environment),
-  }
-}
-
-if (typeof import.meta.url === 'string' && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    if (process.argv.slice(2).every(value => value === '--json')) console.log(JSON.stringify(paths(), null, 2))
-    else throw new Error('使用 hep paths --json')
-  } catch (error) {
-    console.error(`hep paths: ${(error as Error).message}`)
-    process.exitCode = 2
   }
 }

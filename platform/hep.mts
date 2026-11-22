@@ -12,7 +12,7 @@ const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || 
 const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
 
 const domains: Record<Domain, { description: string; command: string[] }> = {
-  paths: { description: '解析当前程序根、数据根及派生路径', command: [effectiveNode, join(PLATFORM_ROOT, 'paths.mts')] },
+  paths: { description: '解析当前程序根、数据根及派生路径', command: [effectiveNode, join(PLATFORM_ROOT, 'paths-cli.mts')] },
   platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: [effectiveNode, join(PLATFORM_ROOT, 'lifecycle.mts')] },
   deploy: { description: '部署、安装、更新、迁移与独立 Agent 包', command: [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts')] },
   agent: { description: 'Agent 资产、版本、迁移与融合', command: [effectiveNode, '--experimental-transform-types', join(PLATFORM_ROOT, 'plugin/src/agents/cli.ts')] },
