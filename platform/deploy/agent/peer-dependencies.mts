@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from 'node:fs'
+import { globSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { declarationsRoot, readDshLock } from '../../dsh/source.mts'
@@ -19,7 +19,7 @@ export function runtimePeerDependencyFindings(programRoot: string, candidates: C
     if (Object.hasOwn(lockedNode, name)) return lockedNode[name]
     if (versions.has(name)) return versions.get(name)
     if (!name.startsWith('@deepseek-ai/') && name !== 'react' && name !== 'react-dom') return undefined
-    dsh ??= declarationsRoot(programRoot, readDshLock(programRoot))
+    dsh ??= realpathSync(declarationsRoot(programRoot, readDshLock(programRoot)))
     closure ??= installationClosure(join(dsh, 'apps/cli/package.json'), [dsh])
     const installed = closure.get(name)
     let version = installed ? json<Package>(join(installed, 'package.json')).version : undefined

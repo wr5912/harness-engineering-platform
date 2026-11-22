@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
@@ -75,6 +76,30 @@ test('C-DEP-03 按来源检查对等依赖，兼容的可选缺失不影响打�
   write(path, JSON.stringify(peer))
   assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [{ path: 'alpha/dsh/managed/package.json', message: 'C-DEP-03 zod 要求 ^5.0.0，锁定 Runtime 4.6.6' }])
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:alpha' }), /C-DEP-03.*zod/)
+})
+
+test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装闭包仍限制实际根', t => {
+  const f = fixture(t), runtime = join(f.root, 'locked-dsh')
+  const lock = 'lockfileVersion: 9.0\n'
+  write(join(runtime, 'pnpm-lock.yaml'), lock)
+  write(join(runtime, 'package.json'), JSON.stringify({ version: '0.2.2-rc.2', packageManager: 'pnpm@11.28.5' }))
+  write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { '@deepseek-ai/cordis': '4.1.0' } }))
+  write(join(runtime, 'node_modules/@deepseek-ai/cordis/package.json'), JSON.stringify({ name: '@deepseek-ai/cordis', version: '4.1.0' }))
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
+    commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: '0.2.2-rc.2', repository: 'https://example.test/dsh.git',
+    package_manager: 'pnpm@11.28.5', pnpm_lock_sha256: createHash('sha256').update(lock).digest('hex'),
+  }))
+  const explicit = process.env.HEP_DSH_DECLARATIONS_ROOT
+  delete process.env.HEP_DSH_DECLARATIONS_ROOT
+  t.after(() => { if (explicit !== undefined) process.env.HEP_DSH_DECLARATIONS_ROOT = explicit })
+  symlinkSync(runtime, join(f.program, 'runtime/dsh'))
+  write(join(f.candidate, 'dsh/managed/package.json'), JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4' } }))
+  assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [])
+  const outside = join(f.root, 'foreign-package')
+  write(join(outside, 'package.json'), JSON.stringify({ name: '@deepseek-ai/foreign', version: '1.0.0' }))
+  symlinkSync(outside, join(runtime, 'node_modules/@deepseek-ai/foreign'))
+  write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { '@deepseek-ai/foreign': '1.0.0' } }))
+  assert.throws(() => checkRuntimePeerDependencies(f.program, f.data), /DSH dependency resolved outside immutable installation/)
 })
 
 test('每次缓存复用均在断网容器实测，镜像启动失败禁止返回可用资源', async t => {
