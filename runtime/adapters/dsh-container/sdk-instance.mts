@@ -10,6 +10,10 @@ import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mt
 const adapter = dirname(fileURLToPath(import.meta.url))
 const launch = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 const { target, name, project, contract, identity, manifest } = launch
+const containerName = manifest.container_name ?? name
+const labels = manifest.workspace_id && project !== `dsh-dev-${name}`
+  ? { 'io.hep.workspace': manifest.workspace_id, 'io.hep.instance': name }
+  : undefined
 const operationId = manifest.sdk_operation_id ?? randomUUID()
 let result: any, stopping = false, child: ChildProcess | undefined, generationWritten = false
 const stopRequested = () => stopping || Boolean(process.env.HARNESS_SDK_STOP_FILE && existsSync(process.env.HARNESS_SDK_STOP_FILE))
@@ -83,8 +87,8 @@ const volumes = [mount(adapter, '/opt/dsh-adapter'), mount(runtime, '/opt/harnes
 if (contract.harness_runtime) volumes.push(mount(launch.modelBinding, '/opt/harness-model-runtime/model-binding-runtime.mjs'))
 if (contract.project_workspace_host) volumes.push(mount(contract.project_workspace_host, '/work/project', false))
 for (const dependency of launch.dependencyMounts ?? contract.asset_dependencies?.mounts ?? []) volumes.push(mount(dependency.source, dependency.target))
-const compose = { services: { dsh: {
-  image: identity.image_id, pull_policy: 'never', container_name: name, init: true,
+const compose = { ...(labels ? { networks: { default: { labels } } } : {}), services: { dsh: {
+  image: identity.image_id, pull_policy: 'never', container_name: containerName, init: true, labels,
   user: '1000:1000', working_dir: options.cwd, read_only: true, stop_grace_period: '20s',
   entrypoint: ['node', '/opt/dsh-adapter/sdk-runner.mts'],
   command: ['/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'],
@@ -121,7 +125,7 @@ try {
   result = { message: error instanceof Error ? error.message : String(error) }
 }
 process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop)
-const container = await observeSdkContainer(name, project, target, ownsGeneration)
+const container = await observeSdkContainer(containerName, project, target, ownsGeneration)
 const status = sdkExecutionStatus(stopping, code, result, container)
 const report = { type: 'result', name, profile: 'sdk', status, port: null, base_url: null,
   sdk_operation_id: operationId, runtime_started: true,

@@ -441,6 +441,30 @@ test('SDK未知状态仍有属于该操作的worker时保留在途状态', async
   assert.deepEqual(busy, [{ kind: 'sdk', id: 'sdk-unknown', state: 'unknown-live' }])
 })
 
+test('SDK 未知状态通过登记的物理容器名核对存活状态', async t => {
+  const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] },
+    'agents/sdk/list': [{ id: 'sdk-unknown', instance_id: 'sdk-fixture', status: 'unknown' }] }
+  const f = await activityFixture(t, responses)
+  const data = f.options.dataRoot, directory = join(data, '.local/instances/sdk-fixture')
+  const physicalName = 'hep-workspace-update-test-sdk-fixture-dsh'
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, 'instance.json'), JSON.stringify({
+    name: 'sdk-fixture', source_id: 'business:sdk-fixture', asset_root: data,
+    workspace_id: 'workspace-update-test', container_name: physicalName, sdk_operation_id: 'sdk-unknown',
+  }))
+  const bin = join(data, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh
+test "$1" = container && test "$2" = inspect && test "$5" = ${physicalName} || exit 9
+echo true
+`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = bin + ':' + path
+  t.after(() => { process.env.PATH = path })
+  assert.deepEqual(await readUpdateActivity(f.options, f.state, 'workspace-update-test'),
+    [{ kind: 'sdk', id: 'sdk-unknown', state: 'unknown-live' }])
+})
+
 test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码重新渲染Profile', async t => {
   const f = fixture(t), probe = createServer()
   probe.listen(0, '127.0.0.1'); await once(probe, 'listening')

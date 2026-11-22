@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { managedState, ownsPort } from '../lifecycle.mts'
-import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
+import { inspectBundle, install, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
+import { managerHome } from '../manager-home.mts'
 import { activationSnapshot } from './remote-update.mts'
 import { readUpdateActivity } from './update.mts'
 import { prepareDeploymentFirewall } from './firewall.mts'
@@ -63,7 +64,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
       renameSync(path, backup); moved.push({ path, backup, mode }); chmodSync(backup, 0o700)
     }
     installing = true
-    const installed = install({ ...options, start: false, preserveFrom: report.backups })
+    const installed = install({ ...options, start: false, deferLocator: true, preserveFrom: report.backups })
     if (options.start) {
       if (options.host) {
         const accessPath = join(dataRoot, 'config/business-access.json')
@@ -78,6 +79,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
       const after = await activationSnapshot({ prefix, dataRoot })
       if (before?.sessions.some(id => !after.sessions.includes(id))) throw new Error('更新后管理会话清单不完整')
     }
+    if (installed.prepare === 'ok') writeDeploymentLocator(dataRoot, targets?.managerHome ?? managerHome(dataRoot))
     return { ...installed, status: 'updated', backups: report.backups, warnings: [...new Set([...report.warnings, ...installed.warnings])] }
   } catch (error) {
     try {

@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner } from '../lifecycle.mts'
-import { workspaceIdentity, instanceStateRoot, workspaceLocalPath, workspaceOwnsCwd, mcpLocalPath } from '../plugin/src/workspace.ts'
+import { workspaceIdentity, instanceContainerName, instanceStateRoot, workspaceLocalPath, workspaceOwnsCwd, workspaceOwnsInstance, mcpLocalPath } from '../plugin/src/workspace.ts'
 import { managerHome } from '../manager-home.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { redactText } from '../plugin/src/redact.ts'
@@ -188,6 +188,7 @@ export async function readUpdateActivity(options: UpdateOptions, state: ServiceS
     if (typeof operation.id !== 'string' || !['starting', 'running', 'stopping', 'completed', 'failed', 'stopped', 'unknown'].includes(operation.status)) throw new Error('SDK任务状态不完整，不能判断为空闲')
     if (['starting', 'running', 'stopping'].includes(operation.status)) busy.push({ kind: 'sdk', id: operation.id, state: operation.status })
     else if (operation.status === 'unknown') {
+      if (typeof operation.instance_id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(operation.instance_id)) throw new Error('SDK实例标识无效，未应用')
       let alive = false
       try { alive = !!operation.worker_pid && readFileSync(`/proc/${operation.worker_pid}/cmdline`, 'utf8').split('\0').includes(workspaceLocalPath(options.dataRoot, 'sdk-operations', operation.id)) }
       catch (error) { if (!['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('未知SDK worker的存活状态无法核对，未应用') }
@@ -195,9 +196,14 @@ export async function readUpdateActivity(options: UpdateOptions, state: ServiceS
       if (existsSync(file)) {
         const instance = json(file)
         if (instance.sdk_operation_id === operation.id) {
-          const found = spawnSync('docker', ['inspect', '--format', '{{json .State.Running}}', operation.instance_id], { encoding: 'utf8', timeout: 10_000 })
-          if (found.error || found.status !== 0 && !/No such (object|container)/i.test(found.stderr)) throw new Error('未知SDK实例的存活状态无法核对，未应用')
-          alive ||= found.status === 0 && found.stdout.trim() === 'true'
+          if (!workspaceOwnsInstance(options.dataRoot, instance)) throw new Error('未知SDK实例的工作区归属无法核对，未应用')
+          const container = instanceContainerName(instance, operation.instance_id)
+          const found = spawnSync('docker', ['container', 'inspect', '--format', '{{json .State.Running}}', container], { encoding: 'utf8', timeout: 10_000 })
+          const observed = found.stdout?.trim()
+          if (found.error || (found.status === 0 ? !/^(true|false)$/.test(observed ?? '') : !/No such (object|container)/i.test(found.stderr))) {
+            throw new Error('未知SDK实例的存活状态无法核对，未应用')
+          }
+          alive ||= found.status === 0 && observed === 'true'
         }
       }
       if (alive) busy.push({ kind: 'sdk', id: operation.id, state: 'unknown-live' })

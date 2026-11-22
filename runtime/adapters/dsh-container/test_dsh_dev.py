@@ -100,6 +100,37 @@ def isolate_registration_guard(test):
     test.pytest_request.addfinalizer(patch.stop)
 
 
+def test_adopt_stopped_legacy_instance_keeps_home_and_snapshots_metadata(capsys):
+    name = "adopt-probe"
+    target = dev.instance_dir(name)
+    home = target / "dsh-home"
+    home.mkdir(parents=True)
+    (home / "saved-session").write_text("原会话")
+    manifest = {"name": name, "source_id": "business:security-operations-expert",
+                "asset_root": str(dev.REPO), "project": "dsh-dev-adopt-probe",
+                "container_name": name, "home_directory": str(home), "mounts": {}}
+    recorded = target / "instance.json"
+    compose = target / "compose.yaml"
+    recorded.write_text(json.dumps(manifest))
+    compose.write_text("name: dsh-dev-adopt-probe\nservices:\n  dsh:\n    image: fixture\n")
+    original = compose.read_bytes()
+    with mock.patch.object(dev, "require_docker_registration"), \
+            mock.patch.object(dev, "project_containers", return_value=[]), \
+            mock.patch.object(dev, "instance_compose_env", return_value={}), \
+            mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run:
+        dev.command_adopt(types.SimpleNamespace(name=name, apply=False))
+        assert json.loads(capsys.readouterr().out)["status"] == "planned"
+        assert compose.read_bytes() == original
+        run.assert_not_called()
+        dev.command_adopt(types.SimpleNamespace(name=name, apply=True))
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "adopted"
+    assert (Path(result["backup"]) / "compose.yaml").read_bytes() == original
+    assert (home / "saved-session").read_text() == "原会话"
+    assert dev.project_name(name) == "hep-workspace-fixture-adopt-probe"
+    assert json.loads(compose.read_text())["services"]["dsh"]["labels"]["io.hep.workspace"] == "workspace-fixture"
+
+
 class TestRetiredCommands:
     @pytest.mark.parametrize("command", ["init", "mcp-promote"])
     def test_retired_cli_refuses_without_reading_runtime_or_writing_assets(self, command, capsys):
@@ -934,7 +965,13 @@ class TestEvaluationModeContract:
             target = dev.write_instance("secops-eval", mode="verification", contract=self.contract(),
                                         port=3085)
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            assert (manifest["container_name"]) == ("secops-eval")
+            assert manifest["container_name"] == "hep-workspace-fixture-secops-eval-dsh"
+            compose = yaml.safe_load((target / "compose.yaml").read_text())
+            assert compose["name"] == "hep-workspace-fixture-secops-eval"
+            labels = {"io.hep.workspace": "workspace-fixture", "io.hep.instance": "secops-eval"}
+            assert all(service["labels"] == labels for service in compose["services"].values())
+            assert all(volume["labels"] == labels for volume in compose["volumes"].values())
+            assert compose["networks"]["default"]["labels"] == labels
             assert (manifest["web_base_path"]) == ("/assistant/")
             assert (manifest["web_adapter_root"]) == (str(ADAPTER.parent / "dsh-web"))
             assert (dev.instance_base_url(manifest)) == ("http://127.0.0.1:3085/assistant/")
@@ -1057,7 +1094,7 @@ class TestEvaluationModeContract:
             dev.command_up(args)
         plan = json.loads(stdout.getvalue())
         assert (plan["workspace_to_register"]) == ("/work/harness/workspace")
-        assert (plan["container_name"]) == ("secops-eval")
+        assert plan["container_name"] == "hep-workspace-fixture-secops-eval-dsh"
         assert ("/work/harness/workspace") in (plan["web_cold_start"])
         assert ("编辑路径") in (plan["web_cold_start"])
         assert (plan["context_assets"]) == ([])
@@ -1138,7 +1175,7 @@ class TestInstanceState:
                 lan_access=True,
             )
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
-            assert (manifest["container_name"]) == ("second-verify")
+            assert manifest["container_name"] == "hep-workspace-fixture-second-verify-dsh"
             assert (manifest["mount_modes"]) == ({"workspace": "ro", "presets": "ro", "managed": "ro"})
             assert (manifest["workspace_mode"]) == ("read-only")
             assert (manifest["permission_mode"]) == ("read-only")
@@ -1990,7 +2027,7 @@ class TestUpCommandState:
             dev.command_up(self.args())
         report = json.loads(stdout.getvalue())
         assert (report["dsh_running"]) is (True)
-        assert (report["container_name"]) == ("up-probe")
+        assert report["container_name"] == "hep-workspace-fixture-up-probe-dsh"
         assert (report["containers"][0]["name"]) == ("up-probe")
         assert ([item["service"] for item in report["containers"]]) == (["dsh", "home-init"])
 
@@ -2245,7 +2282,7 @@ class TestUpPortOwnership:
             dev.command_up(args)
         plan = json.loads(stdout.getvalue())
         assert (plan["name"]) == ("security-operations-expert-eval")
-        assert (plan["container_name"]) == ("security-operations-expert-eval")
+        assert plan["container_name"] == "hep-workspace-fixture-security-operations-expert-eval-dsh"
         assert (plan["port"]) == (18500)
         assert (plan["listen_host"]) == ("0.0.0.0")
         for flag in ("lan_access", "unsafe_no_auth", "skip_testing_notice"):
@@ -3028,9 +3065,10 @@ class TestBindHomeMigration:
                 "evaluation_patch": "/opt/dsh-adapter/evaluation-registry.patch.yml", "required_env_names": [],
                 "image": {"local_image_tag": IMAGE_TAG}, "business_control": {"config_file": "/tmp/business.json"},
             }
-            business = {"compose": "", "patch": "{}", "localModelRoutes": {}, "registration": {}}
+            def project_business(_contract, _name, _port, compose):
+                return {"compose": compose, "patch": "{}", "localModelRoutes": {}, "registration": {}}
             with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(os, "chown") as chown, \
-                 mock.patch.object(dev, "render_business_instance", return_value=business):
+                 mock.patch.object(dev, "render_business_instance", side_effect=project_business):
                 target = dev.write_instance("probe", mode="verification", contract=contract, port=3081)
             patch = target / "business.patch.yml"
             assert (patch.stat().st_mode & 0o777) == (0o600)

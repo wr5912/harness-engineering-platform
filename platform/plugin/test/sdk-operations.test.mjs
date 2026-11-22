@@ -13,7 +13,7 @@ mkdirSync(base, { recursive: true })
 const compiled = mkdtempSync(join(base, 'compiled-'))
 await build({ entryPoints: [new URL('../src/sdk/operations.ts', import.meta.url).pathname], outfile: join(compiled, 'operations.mjs'), bundle: true, platform: 'node', format: 'esm' })
 await build({ entryPoints: [new URL('../src/sdk/worker.ts', import.meta.url).pathname], outfile: join(compiled, 'worker.mjs'), bundle: true, platform: 'node', format: 'esm' })
-const { createSdkHandler } = await import(`file://${join(compiled, 'operations.mjs')}`)
+const { createSdkHandler, stopSdkInstance } = await import(`file://${join(compiled, 'operations.mjs')}`)
 test.after(() => rmSync(compiled, { recursive: true, force: true }))
 const source = 'business:sdk-test'
 function fixture(t, { slow = false, fail = false, linger = false, modelPolicy } = {}) {
@@ -131,6 +131,24 @@ test('旧SDK操作不能停止后来同名的Web实例或另一SDK执行代次',
   }
   // 测试清理只结束旧操作记录，不对替换后的实例执行停止。
   operation.status = 'stopped'; writeFileSync(join(directory, 'operation.json'), JSON.stringify(operation))
+})
+
+test('SDK 停止核对缺登记的工作区容器，其他工作区同名实例不相互阻塞', async t => {
+  const fx = fixture(t)
+  const bin = join(fx.root, 'bin'), docker = join(bin, 'docker')
+  mkdirSync(bin)
+  const path = process.env.PATH
+  process.env.PATH = bin + ':' + path
+  t.after(() => { process.env.PATH = path })
+  const operation = { instance_id: 'sdk-demo', workspace_id: 'workspace-sdk-test' }
+  const output = workspace => writeFileSync(docker, `#!/bin/sh
+test "$1" = ps || exit 99
+printf '%s\\n' '{"name":"hep-${workspace}-sdk-demo-dsh","workspace":"${workspace}","instance":"sdk-demo"}'
+`, { mode: 0o755 })
+  output('workspace-other')
+  await stopSdkInstance(fx.root, operation, fx.cli, process.env)
+  output(operation.workspace_id)
+  await assert.rejects(stopSdkInstance(fx.root, operation, fx.cli, process.env), /缺少本次 SDK 归属登记/)
 })
 
 test('执行进程丢失完成回执时保持结果未知，官方自定义Session ID可提交恢复', async t => {

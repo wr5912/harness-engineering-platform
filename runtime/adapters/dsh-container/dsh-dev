@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """dsh-dev：按来源选择器启动本地 DSH 容器实例，并交付本次进程的认证 URL。
 
-设计合同见 docs/DSH开发与评测启动器设计方案.md。本工具只依赖 Python 3.10+ 标准库、
-Docker CLI 与 Compose；实例配置生成在仓库外，Token 不落盘、不回显到日志。
+启动与实例合同见本目录 README.md。实例配置生成在运行目录，认证 URL 按原生 DSH 入口交付。
 
 会话身份（session_preset）与待评估目标（target_preset）都来自所选来源声明的业务 preset。
 """
@@ -796,7 +795,8 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
     """把受控 Compose 模板渲染为隔离的业务或归因实例配置。"""
     if mode not in MODES:
         fail("mode 只能是 verification")
-    if not NAME_RE.fullmatch(name) or project != project_name(name):
+    scoped_project = scoped_project_name(name)
+    if not NAME_RE.fullmatch(name) or project not in {legacy_project_name(name), scoped_project}:
         fail("实例名与 Compose 项目名不匹配")
     if lan_access and analysis_workspace:
         fail("归因实例只允许监听 127.0.0.1，不能启用 --lan-access")
@@ -840,10 +840,23 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                             "        source: ${DSH_HOME_HOST:?实例 HOME 路径由启动器注入}\n"
                             "        target: /var/lib/dsh\n")
         text = text.replace(f"  {project}-home:\n", "")
-    dsh_service = "  dsh:\n"
+    dsh_service = "\n  dsh:\n"
     if text.count(dsh_service) != 1:
         fail("Compose 模板缺少唯一的 dsh 服务锚点")
-    text = text.replace(dsh_service, dsh_service + f"    container_name: {name}\n")
+    text = text.replace(dsh_service, dsh_service + f"    container_name: {container_name(name, project)}\n")
+    if project != legacy_project_name(name):
+        labels = {"io.hep.workspace": workspace_id(REPO), "io.hep.instance": name}
+        def with_labels(anchor: str, indent: str):
+            return anchor + indent + "labels:\n" + "".join(
+                indent + f"  {key}: {json.dumps(value)}\n" for key, value in labels.items()
+            )
+        for service in ("dsh", "home-init"):
+            anchor = f"\n  {service}:\n"
+            text = text.replace(anchor, with_labels(anchor, "    "))
+        for volume in (f"{project}-home", f"{project}-fallback{fallback_suffix}"):
+            anchor = f"\n  {volume}:\n"
+            text = text.replace(anchor, with_labels(anchor, "    "))
+        text += "\nnetworks:\n" + with_labels("  default:\n", "    ")
     web_mount = "        target: /opt/dsh-web\n        read_only: true\n"
     if asset_load_directory:
         text = text.replace(web_mount, web_mount + "      - type: bind\n"
@@ -1014,8 +1027,49 @@ def instance_dir(name: str) -> Path:
     return STATE_ROOT / name
 
 
-def project_name(name: str) -> str:
+def legacy_project_name(name: str) -> str:
     return f"dsh-dev-{name}"
+
+
+def scoped_project_name(name: str) -> str:
+    identity = workspace_id(REPO)
+    if not identity:
+        return legacy_project_name(name)
+    prefix = identity if identity.islower() else hashlib.sha256(identity.encode()).hexdigest()[:24]
+    return f"hep-{prefix}-{name}"
+
+
+def project_name(name: str) -> str:
+    """保留已有登记的旧项目，使用工作区名创建新项目。"""
+    try:
+        manifest = json.loads((instance_dir(name) / "instance.json").read_text(encoding="utf-8"))
+        legacy = legacy_project_name(name)
+        if instance_belongs_to_workspace(REPO, manifest) and manifest.get("project") in (None, legacy):
+            return legacy
+    except (OSError, ValueError):
+        pass
+    return scoped_project_name(name)
+
+
+def container_name(name: str, project: str | None = None) -> str:
+    selected = project if project is not None else project_name(name)
+    return name if selected == legacy_project_name(name) else selected + "-dsh"
+
+
+def check_workspace_compose(compose: dict, name: str, project: str) -> None:
+    if project == legacy_project_name(name):
+        return
+    labels = {"io.hep.workspace": workspace_id(REPO), "io.hep.instance": name}
+    if not isinstance(compose, dict) or compose.get("name") != project \
+            or compose.get("services", {}).get("dsh", {}).get("container_name") != container_name(name, project):
+        fail("C-DATA-04 Compose 项目名或主容器名缺少工作区归属")
+    for section in ("services", "volumes", "networks"):
+        for resource, spec in compose.get(section, {}).items():
+            if (spec or {}).get("external"):
+                continue
+            observed = (spec or {}).get("labels") or {}
+            if any(observed.get(key) != value for key, value in labels.items()):
+                fail(f"C-DATA-04 {section}/{resource} 缺少当前工作区和实例标签")
 
 
 def assert_project_workspace_origin(contract: dict, target: Path) -> dict | None:
@@ -1244,11 +1298,12 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
             fail(f"实例 HOME 准备失败：{error.filename or directory}：{error.strerror or error}；"
                  "请保留原数据并修复目录属主或写权限后重试。")
     template = (ADAPTER / f"{mode}.compose.yaml").read_text(encoding="utf-8")
+    project = project_name(name)
     rendered = render_compose(
         template,
         mode=mode,
         name=name,
-        project=project_name(name),
+        project=project,
         port=port,
         runtime_env_names=runtime_env_names(contract, analysis_workspace),
         lan_access=lan_access,
@@ -1291,6 +1346,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         if projection.returncode:
             fail("无法投影本次 MCP Mock Compose，未启动实例")
         rendered = json.loads(projection.stdout)
+    if project != legacy_project_name(name):
+        check_workspace_compose(yaml.safe_load(rendered), name, project)
     (target / "compose.yaml").write_text(rendered, encoding="utf-8")
     manifest = {
         "schema_version": INSTANCE_SCHEMA_VERSION,
@@ -1298,8 +1355,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "workspace_id": workspace_id(REPO),
         **({"home_directory": home_directory} if home_directory else {}),
         "name": name,
-        "container_name": name,
-        "project": project_name(name),
+        "container_name": container_name(name, project),
+        "project": project,
         "source_id": contract["source_id"],
         "source_kind": contract["source_kind"],
         **({"source_ref": contract["source_ref"]} if contract.get("source_ref") else {}),
@@ -1511,7 +1568,7 @@ def docker_reserved_instance_ports(exclude_name: str) -> set[int]:
     for container in observed if isinstance(observed, list) else []:
         if not isinstance(container, dict) or container.get("Service") != "dsh":
             continue
-        if container.get("name") == exclude_name and container.get("Project") == project_name(exclude_name) \
+        if exclude_name and container.get("name") == container_name(exclude_name) and container.get("Project") == project_name(exclude_name) \
                 and docker_registration_matches(exclude_name, [container]):
             try:
                 manifest = json.loads((instance_dir(exclude_name) / "instance.json").read_text(encoding="utf-8"))
@@ -1719,7 +1776,7 @@ def build_plan(args: argparse.Namespace, contract: dict) -> dict:
     plan = {
         "schema_version": "2.1",
         "name": args.name,
-        "container_name": args.name,
+        "container_name": container_name(args.name),
         "project": project_name(args.name),
         "mode": args.mode,
         "purpose": PURPOSES[args.mode],
@@ -1787,7 +1844,7 @@ def build_plan(args: argparse.Namespace, contract: dict) -> dict:
                                          "source_digest": contract["business_control"]["source_digest"],
                                          "scheduling_supported": True},
                      "network": "private bridge (host port 127.0.0.1 only)",
-                     "risk": "即时任务与原生 Schedule 经实例业务通道执行；尚未验证定时检测、防护闭环。当前能力边界见 docs/platform-design/05_实施路线与迭代计划.md。"})
+                         "risk": "即时任务与原生 Schedule 经实例业务通道执行；尚未验证定时检测、防护闭环。当前能力边界见 docs/platform-design/20_业务访问与运行控制插件开发规范.md。"})
     return plan
 
 
@@ -2704,6 +2761,9 @@ def _command_up(args: argparse.Namespace, contract: dict,
         require_unused_docker_name(args.name)
     else:
         require_docker_registration(args.name, current[1])
+        if project_name(args.name) != scoped_project_name(args.name):
+            print(f"dsh-dev: 实例 {args.name} 使用旧 Compose 项目；停止后用 hep instance adopt {args.name} 预览迁移。",
+                  file=sys.stderr)
     if getattr(args, "allow_missing_env", False):
         missing = [name for name in required_env_names(contract, args.analysis_workspace)
                    if not os.environ.get(name)]
@@ -2776,7 +2836,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
     # `docker compose up -d` 返回 0 只说明命令成功，不说明容器在运行：容器可能立刻退出。
     containers = wait_for_service(args.name, "dsh")
     business_base = f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path()
-    report = {"name": args.name, "container_name": args.name,
+    report = {"name": args.name, "container_name": container_name(args.name),
               "project": project_name(args.name), "port": args.port,
               "web_base_path": business_base,
               **({} if contract.get("business_control") else {"base_url": f"http://127.0.0.1:{args.port}{business_base}"}),
@@ -2925,7 +2985,7 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         contract.update(prepare_harness_projection(contract, target))
         _sdk_cancel_checkpoint(args)
         manifest = {"schema_version": INSTANCE_SCHEMA_VERSION, "asset_root": str(REPO),
-                    "workspace_id": workspace_id(REPO), "name": args.name, "container_name": args.name,
+                    "workspace_id": workspace_id(REPO), "name": args.name, "container_name": container_name(args.name),
                     "project": project_name(args.name), "source_id": contract["source_id"],
                     "source_kind": contract["source_kind"], "agent_id": contract["agent_id"],
                     "mode": "verification", "purpose": "sdk", "target_preset": contract["preset_id"],
@@ -3150,7 +3210,7 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         "trusted_host": manifest.get("trusted_host"),
         "listen_host": manifest.get("listen_host", "127.0.0.1"),
         "state_schema": recorded_schema,
-        "needs_migration": recorded_schema != INSTANCE_SCHEMA_VERSION,
+        "needs_migration": recorded_schema != INSTANCE_SCHEMA_VERSION or project != scoped_project_name(name),
         "state": state,
         "port": port,
         "image_tag": manifest.get("image_tag"),
@@ -3377,9 +3437,9 @@ def project_containers(name: str) -> list[dict] | None:
 
 
 def require_unused_docker_name(name: str) -> None:
-    """独立登记目录不隔离 Docker 名称；新建不能接管已有的全局资源。"""
+    """新建不能接管没有工作区登记的同名 Docker 资源。"""
     containers = project_containers(name)
-    exact = run(["docker", "ps", "-a", "--filter", f"name=^/{name}$", "--format", "{{.ID}}"], check=False)
+    exact = run(["docker", "ps", "-a", "--filter", f"name=^/{container_name(name)}$", "--format", "{{.ID}}"], check=False)
     if containers is None or exact.returncode != 0:
         fail("无法确认同名 Docker 项目或容器是否存在；未创建实例")
     if containers or (exact.stdout or "").strip():
@@ -3559,6 +3619,99 @@ def command_stop(args: argparse.Namespace) -> None:
             latest["status"] = "stopped"
             _atomic_replace(path, (json.dumps(latest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     print(json.dumps(report, ensure_ascii=False))
+
+
+def command_adopt(args: argparse.Namespace) -> None:
+    """迁移停止的旧 Compose 项目。原 HOME 与原配置保留用于恢复。"""
+    name = args.name
+    with instance_startup_lock():
+        target, manifest = load_instance(name)
+        old, project = legacy_project_name(name), scoped_project_name(name)
+        if old == project:
+            fail("工作区需要有效的 workspace.json 才能迁移实例")
+        if manifest.get("project") == project:
+            print(json.dumps({"name": name, "project": project, "status": "already-adopted"}, ensure_ascii=False))
+            return
+        require_docker_registration(name, manifest)
+        containers = project_containers(name)
+        if containers is None or any(item["state"] not in {"created", "exited", "dead"} for item in containers):
+            fail(f"实例 {name} 必须先执行 hep instance stop {name} 并确认已停止")
+
+        path = target / "compose.yaml"
+        record = target / "instance.json"
+        previous_compose, previous_record = path.read_bytes(), record.read_bytes()
+        compose = yaml.safe_load(previous_compose)
+        if not isinstance(compose, dict) or compose.get("name", old) != old or "dsh" not in compose.get("services", {}):
+            fail("旧 Compose 定义与登记不匹配；停止迁移")
+        labels = {"io.hep.workspace": workspace_id(REPO), "io.hep.instance": name}
+        volumes = compose.get("volumes", {})
+        if any(not key.startswith(old + "-") or (value or {}).get("external") for key, value in volumes.items()):
+            fail("旧 Compose 包含未知或外部卷，不能自动迁移")
+        new_names = {key: project + key[len(old):] for key in volumes}
+        compose["name"] = project
+        compose["networks"] = {**(compose.get("networks") or {}), "default": {"labels": labels}}
+        compose["services"]["dsh"]["container_name"] = container_name(name, project)
+        for service in compose["services"].values():
+            service["labels"] = {**service.get("labels", {}), **labels}
+            for mount in service.get("volumes", []):
+                if mount.get("type") == "volume":
+                    mount["source"] = new_names[mount["source"]]
+        if volumes:
+            compose["volumes"] = {new_names[key]: {**(value or {}), "labels": labels} for key, value in volumes.items()}
+        check_workspace_compose(compose, name, project)
+
+        old_home, home_exists = home_volume(manifest)
+        new_home_key = new_names.get(f"{old}-home")
+        if home_exists is not True or not manifest.get("home_directory") and not new_home_key:
+            fail("旧实例 HOME 缺失或归属不明，不能用空 HOME 替代")
+        report = {"name": name, "previousProject": old, "project": project, "homeVolume": old_home,
+                  "homeDirectory": manifest.get("home_directory"), "status": "planned"}
+        if not args.apply:
+            print(json.dumps(report, ensure_ascii=False))
+            return
+
+        matching = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
+                        "--format", "{{.ID}}"]).stdout
+        if matching.strip():
+            fail("目标 Compose 项目已经存在容器，未接管")
+        backup = Path(tempfile.mkdtemp(prefix="resource-adoption-", dir=target))
+        (backup / path.name).write_bytes(previous_compose)
+        (backup / record.name).write_bytes(previous_record)
+        if new_home_key:
+            image = manifest.get("image_id", "")
+            if not IMAGE_ID_RE.fullmatch(image):
+                fail("缺少旧实例的实际镜像 ID，不能离线复制 HOME")
+            mounts = [
+                mount for item in containers if item["service"] == "dsh"
+                for mount in json.loads(run(["docker", "inspect", item["id"], "--format", "{{json .Mounts}}"]).stdout)
+            ]
+            if not any(mount.get("Type") == "volume" and mount.get("Name") == old_home
+                       and mount.get("Destination") == "/var/lib/dsh" for mount in mounts):
+                fail("停止的原容器无法证明旧 HOME 卷归属；停止迁移")
+            new_home = f"{project}_{new_home_key}"
+            existing_volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"]).stdout.splitlines()
+            if new_home in existing_volumes:
+                fail("目标 HOME 卷已存在，未覆盖；请先核对迁移备份和卷内容")
+            volume_labels = {**labels, "com.docker.compose.project": project, "com.docker.compose.volume": new_home_key}
+            run(["docker", "volume", "create", *[item for key, value in volume_labels.items()
+                                                 for item in ("--label", f"{key}={value}")], new_home])
+            run(["docker", "run", "--rm", "--network", "none", "--pull", "never", "--user", "0",
+                 "--entrypoint", "/bin/sh", "--mount", f"type=volume,src={old_home},dst=/from,readonly",
+                 "--mount", f"type=volume,src={new_home},dst=/to", image, "-c", "cp -a /from/. /to/"])
+            compose["volumes"][new_home_key]["name"] = new_home
+            report["copiedHomeVolume"] = new_home
+        if containers:
+            stop_instance(name, manifest)
+        updated = {**manifest, "project": project, "container_name": container_name(name, project),
+                   "workspace_id": workspace_id(REPO)}
+        try:
+            _atomic_replace(path, (json.dumps(compose, ensure_ascii=False, indent=2) + "\n").encode())
+            run(["docker", "compose", "-p", project, "-f", str(path), "config", "--quiet"], env=instance_compose_env(updated))
+            _atomic_replace(record, (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode())
+        except BaseException:
+            _atomic_replace(path, previous_compose)
+            raise
+        print(json.dumps({**report, "status": "adopted", "backup": str(backup)}, ensure_ascii=False))
 
 
 def delete_instance(name: str, manifest: dict) -> dict:
@@ -3870,6 +4023,11 @@ def main() -> None:
     up.add_argument("--business-identity-mode", choices=("development", "published"),
                     help="新建网关实例的身份阶段；已有实例沿用网关登记")
     up.set_defaults(handler=command_up)
+
+    adopt = commands.add_parser("adopt", help="预览迁移旧 Compose 项目，保留 HOME 和登记备份")
+    adopt.add_argument("name")
+    adopt.add_argument("--apply", action="store_true", help="迁移已停止实例，默认仅预览")
+    adopt.set_defaults(handler=command_adopt)
 
     image_switch = commands.add_parser("image-switch", help="仅切换已有实例的 Runtime 镜像并核对实际 Image ID")
     image_switch.add_argument("name")

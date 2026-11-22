@@ -77,15 +77,17 @@ test('自启动先启用用户驻留，再从无会话环境连接用户总线',
   const root = mkdtempSync(join(tmpdir(), 'hep-autostart-'))
   try {
     const bin = join(root, 'bin'), state = join(root, 'linger'), calls = join(root, 'calls')
-    mkdirSync(bin)
+    const dataRoot = join(root, 'data')
+    mkdirSync(bin); mkdirSync(dataRoot)
+    writeFileSync(join(dataRoot, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-test-autostart"}')
     writeFileSync(join(bin, 'loginctl'), `#!/bin/sh\nif [ "$1" = show-user ]; then test -f '${state}' && echo Linger=yes; else touch '${state}'; fi\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'systemctl'), `#!/bin/sh\ntest -f '${state}' || exit 8\ntest "$XDG_RUNTIME_DIR" = /run/user/$(id -u) || exit 9\ntest "$DBUS_SESSION_BUS_ADDRESS" = unix:path=$XDG_RUNTIME_DIR/bus || exit 10\necho "$*" >> '${calls}'\n`, { mode: 0o755 })
-    const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, HARNESS_ASSET_ROOT: join(root, 'data') }
+    const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, HARNESS_ASSET_ROOT: dataRoot }
     delete env.XDG_RUNTIME_DIR; delete env.DBUS_SESSION_BUS_ADDRESS
     const result = spawnSync(process.execPath, [join(import.meta.dirname, 'lifecycle.mts'), 'autostart', 'enable'], { env, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
-    assert.match(readFileSync(calls, 'utf8'), /--user show-environment\n--user daemon-reload\n--user enable harness-engineering-platform.service/)
-    assert.match(readFileSync(join(root, '.config/systemd/user/harness-engineering-platform.service'), 'utf8'), /HARNESS_ASSET_ROOT=/)
+    assert.match(readFileSync(calls, 'utf8'), /--user show-environment\n--user daemon-reload\n--user enable hep-platform-workspace-test-autostart\.service/)
+    assert.match(readFileSync(join(root, '.config/systemd/user/hep-platform-workspace-test-autostart.service'), 'utf8'), /HARNESS_ASSET_ROOT=/)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -175,13 +177,13 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
 test('统一入口后台启停、重复启动、重启、只读预检与端口冲突', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
+  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
     const target = join(repo, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL('../' + file, import.meta.url), target)
   }
   mkdirSync(join(data, 'config'), { recursive: true })
-  writeFileSync(join(data, 'workspace.json'), '{}')
+  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-lifecycle-probe"}')
   writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
   const health = join(data, 'fixture-health.txt')
   writeFileSync(join(repo, 'platform/dsh-platform-internal.py'), `import http.server, json, os, pathlib, sys, time

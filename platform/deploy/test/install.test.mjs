@@ -75,6 +75,11 @@ test('全新离线安装在 prepare 前创建首次账号，更新保留现场�
   write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
   install(options(path, prefix))
   const file = join(prefix + '-data', '.local/credentials/admin.json')
+  const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
+  assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, prefix + '-data')
+  const installedIdentity = JSON.parse(readFileSync(join(prefix + '-data', 'workspace.json'), 'utf8')).id
+  assert.match(installedIdentity, /^workspace-[0-9a-f-]{36}$/)
+  assert.notEqual(installedIdentity, 'workspace-first-account')
   assert.deepEqual(JSON.parse(readFileSync(file)), { username: 'admin', password: 'admin123' })
   assert.equal(statSync(file).mode & 0o777, 0o600)
   const preserved = '{"username":"existing-owner","password":"existing-private"}\n'
@@ -83,6 +88,12 @@ test('全新离线安装在 prepare 前创建首次账号，更新保留现场�
   const updated = join(root, 'updated-local-account-program')
   install({ ...options(path, updated), preserveFrom: { prefix, dataRoot: prefix + '-data' } })
   assert.equal(readFileSync(join(updated + '-data', '.local/credentials/admin.json'), 'utf8'), preserved)
+  assert.equal(JSON.parse(readFileSync(join(updated + '-data', 'workspace.json'), 'utf8')).id, installedIdentity)
+  assert.deepEqual(JSON.parse(readFileSync(locator, 'utf8')), {
+    assetRoot: updated + '-data',
+    managerDshHome: join(updated + '-data', '.local/platform-home'),
+  })
+  assert.equal(statSync(locator).mode & 0o777, 0o600)
 })
 
 test('带空格的离线安装采用用户修改后的源码、配置和权限，不按旧清单摘要拒绝', () => {
@@ -160,6 +171,9 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   write(join(dataRoot, '.local/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
   write(join(dataRoot, '.local/platform-home/sessions/saved'), 'target-session')
   write(join(dataRoot, 'agents/removed-asset'), 'obsolete')
+  const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
+  const otherLocator = '{"assetRoot":"/other-workspace","managerDshHome":"/other-home"}\n'
+  write(locator, otherLocator)
   const opts = { ...options(path, prefix) }
   assert.equal((await updateBundle({ ...opts, dryRun: true })).status, 'planned')
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
@@ -177,6 +191,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   process.env.PATH = firewall + ':' + previousPath
   try { await assert.rejects(updateBundle({ ...opts, start: true, host: '127.0.0.1' }), /已恢复原安装.*防火墙配置失败/) }
   finally { process.env.PATH = previousPath }
+  assert.equal(readFileSync(locator, 'utf8'), otherLocator)
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
   assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
@@ -184,6 +199,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
   assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
   const result = await updateBundle(opts)
+  assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, dataRoot)
   assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
   assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
   assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')

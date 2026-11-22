@@ -44,8 +44,13 @@ export async function stopSdkInstance(root: string, operation: SdkOperation, cli
     assertSdkInstance(root, operation, current)
     await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [cli, '--repo', root, 'stop', operation.instance_id], { env: environment, timeout: 30_000 })
   } else {
-    const result = await promisify(execFile)('docker', ['ps', '-a', '--format', '{{.Names}}'], { timeout: 10_000 })
-    if (result.stdout.split('\n').includes(operation.instance_id)) throw new Error('同名容器缺少本次 SDK 归属登记，未停止该容器')
+    const format = '{"name":{{json .Names}},"workspace":{{json (.Label "io.hep.workspace")}},"instance":{{json (.Label "io.hep.instance")}}}'
+    const result = await promisify(execFile)('docker', ['ps', '-a', '--format', format], { timeout: 10_000 })
+    const matches = result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line)).some(container =>
+      container.workspace
+        ? container.workspace === operation.workspace_id && container.instance === operation.instance_id
+        : container.name === operation.instance_id)
+    if (matches) throw new Error('同名容器缺少本次 SDK 归属登记，未停止该容器')
   }
 }
 function text(body: Record<string, unknown>, name: string) {

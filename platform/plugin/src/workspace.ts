@@ -202,6 +202,16 @@ export function instanceStateRoot(assetRoot: string, override?: string): string 
   return resolve(assetRoot, expanded)
 }
 
+/** 新登记使用实际容器名；缺列的旧登记沿用其逻辑实例名。 */
+export function instanceContainerName(record: Record<string, unknown>, logicalName: string): string {
+  const actual = record.container_name ?? logicalName
+  if (record.name !== undefined && record.name !== logicalName
+      || typeof actual !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(actual)) {
+    throw new Error(`实例容器登记无效：${logicalName}`)
+  }
+  return actual
+}
+
 export function defaultAssetRoot(): string {
   if (process.env.HARNESS_ASSET_ROOT) {
     const value = process.env.HARNESS_ASSET_ROOT

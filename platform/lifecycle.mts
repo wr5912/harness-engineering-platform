@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { defaultAssetRoot } from './plugin/src/workspace.ts'
+import { defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
 import { platformEntryUrl, validatePlatformEntryUrl } from './plugin/src/business-control/group-link.ts'
 import { initializeBusinessGateway } from './plugin/src/business-control/configuration.ts'
 import { addressRequiresMigration, automaticAddress, platformAddressArgs, processBirth } from './plugin/src/business-control/runtime-address.ts'
@@ -14,7 +14,7 @@ import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business
 import { managerHome } from './manager-home.mts'
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const autostartService = 'harness-engineering-platform.service'
+const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
@@ -237,7 +237,23 @@ function probe(command: string, args: string[]) {
   if (result.error) return { available: false, status: undefined, output: result.error.message }
   return { available: true, status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim() }
 }
-function autostartUnitPath() { return join(homedir(), '.config/systemd/user', autostartService) }
+export function workspaceAutostartService(dataRoot: string) {
+  return `hep-platform-${workspaceIdentity(dataRoot).id}.service`
+}
+function autostartUnitPath(service: string) { return join(homedir(), '.config/systemd/user', service) }
+function ownsAutostartUnit(service: string, dataRoot: string) {
+  const path = autostartUnitPath(service)
+  if (!existsSync(path)) return false
+  const unit = readFileSync(path, 'utf8')
+  return unit.includes(autostartMarker)
+    && unit.includes(`Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${programRoot}`)}`)
+    && unit.includes(`Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${resolve(dataRoot)}`)}`)
+}
+function selectedAutostartService(dataRoot: string) {
+  const scoped = workspaceAutostartService(dataRoot)
+  if (!existsSync(autostartUnitPath(scoped)) && ownsAutostartUnit(legacyAutostartService, dataRoot)) return legacyAutostartService
+  return scoped
+}
 function ensureLinger() {
   if (typeof process.getuid !== 'function') throw new Error('当前系统不支持 Linux 用户自启动')
   const uid = String(process.getuid())
@@ -246,12 +262,13 @@ function ensureLinger() {
   commandResult('loginctl', ['enable-linger', uid])
 }
 function autostartStatus(dataRoot: string, asJson: boolean) {
-  const unitPath = autostartUnitPath()
+  const autostartService = selectedAutostartService(dataRoot)
+  const unitPath = autostartUnitPath(autostartService)
   const unit = existsSync(unitPath) ? readFileSync(unitPath, 'utf8') : undefined
   const enabled = probe('systemctl', ['--user', 'is-enabled', autostartService])
   const active = probe('systemctl', ['--user', 'is-active', autostartService])
   const linger = typeof process.getuid === 'function' ? probe('loginctl', ['show-user', String(process.getuid()), '-p', 'Linger']) : undefined
-  const result = { service: autostartService, unitPath, unitOwned: unit?.includes(autostartMarker) ?? false,
+  const result = { service: autostartService, unitPath, unitOwned: ownsAutostartUnit(autostartService, dataRoot),
     enabled: enabled.status === 0 ? enabled.output.split('\n')[0] || 'enabled' : unit ? 'disabled' : 'not-installed',
     active: active.status === 0 ? active.output.split('\n')[0] || 'active' : 'inactive',
     linger: linger?.status === 0 ? linger.output : 'unknown', programRoot, dataRoot: resolve(dataRoot) }
@@ -260,11 +277,12 @@ function autostartStatus(dataRoot: string, asJson: boolean) {
 }
 function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) {
   if (process.platform !== 'linux') throw new Error('自启动当前只支持 Linux systemd；AMD64 与 ARM64 使用同一套入口')
-  const unitPath = autostartUnitPath(), directory = dirname(unitPath)
+  const autostartService = selectedAutostartService(dataRoot)
+  const unitPath = autostartUnitPath(autostartService), directory = dirname(unitPath)
   const existing = existsSync(unitPath) ? readFileSync(unitPath, 'utf8') : undefined
   if (subcommand === 'status') return autostartStatus(dataRoot, asJson)
   if (subcommand !== 'enable' && subcommand !== 'disable') throw new Error(`未知自启动操作：${subcommand}`)
-  if (existing && !existing.includes(autostartMarker)) throw new Error(`已有非平台管理的 systemd 单元：${unitPath}；未覆盖`)
+  if (existing && !ownsAutostartUnit(autostartService, dataRoot)) throw new Error(`systemd 单元归属与当前安装不匹配：${unitPath}`)
   if (subcommand === 'disable') {
     if (!existing) return 0
     systemctl(['disable', autostartService])
@@ -305,18 +323,14 @@ async function lock(directory: string): Promise<() => void> {
 }
 
 export function serviceOwner(dataRoot: string): boolean {
-  const path = autostartUnitPath()
-  if (!existsSync(path)) return false
-  const unit = readFileSync(path, 'utf8')
-  return unit.includes(autostartMarker)
-    && unit.includes(`Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${programRoot}`)}`)
-    && unit.includes(`Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${resolve(dataRoot)}`)}`)
+  return ownsAutostartUnit(selectedAutostartService(dataRoot), dataRoot)
 }
-function insideService(): boolean {
+function insideService(autostartService: string): boolean {
   try { return readFileSync('/proc/self/cgroup', 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
   catch { return false }
 }
 async function waitForService(dataRoot: string): Promise<State> {
+  const autostartService = selectedAutostartService(dataRoot)
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     const state = managedState(dataRoot)
@@ -346,7 +360,8 @@ export async function restoreManagedProcess(original: State, command: string[], 
     || command[command.indexOf('--patch') + 1] !== join(managerHome(original.dataRoot, environment), 'profiles/harness-platform/harness-platform.patch.yml')
     || environment.HARNESS_PROGRAM_ROOT !== original.programRoot || environment.HARNESS_ASSET_ROOT !== original.dataRoot
     || environment.DSH_HOME !== managerHome(original.dataRoot, environment) || !isAbsolute(environment.HOME ?? '')) throw new Error('原平台启动身份不完整，未执行恢复')
-  if (serviceOwner(original.dataRoot) && !insideService()) {
+  const autostartService = selectedAutostartService(original.dataRoot)
+  if (serviceOwner(original.dataRoot) && !insideService(autostartService)) {
     atomic(join(original.dataRoot, '.local/platform-service/state.json'), original)
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
     return waitForService(original.dataRoot)
@@ -411,6 +426,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const dataRoot = defaultAssetRoot()
   process.env.HARNESS_PROGRAM_ROOT = programRoot
   process.env.HARNESS_ASSET_ROOT = dataRoot
+  const autostartService = selectedAutostartService(dataRoot)
   if (command === 'autostart') {
     const [subcommand = 'status', ...autostartArgs] = rest
     if (autostartArgs.some(arg => arg !== '--json') || autostartArgs.filter(arg => arg === '--json').length > 1) throw new Error('自启动仅支持一次 --json')
@@ -447,14 +463,14 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const address = command === 'stop' ? undefined : launchAddress(dataRoot, values['--host'], values['--port'], values['--public-url'])
   const nodeHeapMb = command === 'stop' ? 8192 : Number(values['--max-old-space-size'] ?? previousState(dataRoot)?.nodeHeapMb ?? 8192)
   if (!Number.isSafeInteger(nodeHeapMb) || nodeHeapMb <= 0) throw new Error('--max-old-space-size 必须是正整数，单位 MiB（8 GiB = 8192 MiB）')
-  if (flags.has('--recover') && (!insideService() || !flags.has('--foreground'))) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
+  if (flags.has('--recover') && (!insideService(autostartService) || !flags.has('--foreground'))) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
   const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address, flags.has('--public-url'))] : []
   if (flags.has('--dry-run')) {
     console.log(JSON.stringify({ ...JSON.parse(runStartPreflight(startArgs)), node_heap_mb: nodeHeapMb }, null, 2))
     return 0
   }
   const service = join(dataRoot, '.local/platform-service')
-  if (serviceOwner(dataRoot) && !insideService()) {
+  if (serviceOwner(dataRoot) && !insideService(autostartService)) {
     if (command === 'restart' || command === 'start' && !managedState(dataRoot)) runStartPreflight(startArgs)
     if (command === 'stop') {
       mkdirSync(service, { recursive: true })
@@ -532,7 +548,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     let failure: Error | undefined
     child.on('error', error => { failure = error })
     const exited = new Promise<number>(resolveExit => child.on('exit', (code, signal) => {
-      const exit = { at: new Date().toISOString(), pid: child.pid, code, signal, owner: insideService() ? 'systemd' : 'direct' }
+      const exit = { at: new Date().toISOString(), pid: child.pid, code, signal, owner: insideService(autostartService) ? 'systemd' : 'direct' }
       atomic(join(service, 'last-exit.json'), exit)
       console.error(`平台子进程退出：${JSON.stringify(exit)}`)
       resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))

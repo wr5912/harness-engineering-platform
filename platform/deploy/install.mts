@@ -1,5 +1,7 @@
 import { managerHome } from '../manager-home.mts'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { atomicWrite } from '../plugin/src/tasks/files.ts'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -30,6 +32,7 @@ export interface InstallOptions {
   start: boolean
   dryRun: boolean
   json: boolean
+  deferLocator?: boolean
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
 }
 
@@ -101,6 +104,11 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   return { manifest, report }
 }
 
+export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
+  const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform', 'workspace.json')
+  atomicWrite(locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome }, null, 2) + '\n', 0o600)
+}
+
 export function install(options: InstallOptions): InstallReport {
   console.error('install: 正在核对安装包文件与目标架构')
   const { manifest, report } = inspectBundle(options)
@@ -125,6 +133,14 @@ export function install(options: InstallOptions): InstallReport {
     if (manifest.data) {
       initializeDeploymentInstanceState(dataRoot)
       dataCheck = inspectDataRoot(dataRoot)
+      if (dataCheck.workspaceId && !options.preserveFrom) {
+        const workspacePath = join(dataRoot, 'workspace.json')
+        const descriptor = JSON.parse(readFileSync(workspacePath, 'utf8'))
+        descriptor.id = dataCheck.workspaceId = `workspace-${randomUUID()}`
+        descriptor.legacyRoots = []
+        const mode = statSync(workspacePath).mode & 0o777
+        atomicWrite(workspacePath, JSON.stringify(descriptor, null, 2) + '\n', mode)
+      }
       if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
     }
     if (manifest.source.programRoot !== prefix || manifest.source.dataRoot !== dataRoot || manifest.source.home !== homedir() || manifest.source.managerDshHome) {
@@ -250,12 +266,8 @@ export function install(options: InstallOptions): InstallReport {
       })
       if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
       report.prepare = 'ok'
-      if (dataCheck?.workspaceId) {
-        const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform', 'workspace.json')
-        if (!existsSync(locator)) {
-          mkdirSync(join(locator, '..'), { recursive: true })
-          writeFileSync(locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome: managerHome(dataRoot) }, null, 2) + '\n', { mode: 0o600 })
-        }
+      if (dataCheck?.workspaceId && !options.deferLocator) {
+        writeDeploymentLocator(dataRoot, workspace?.managerHome ?? env.HARNESS_MANAGER_DSH_HOME!)
       }
     }
   } catch (error) {

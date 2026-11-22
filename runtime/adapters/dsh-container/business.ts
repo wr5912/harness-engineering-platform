@@ -271,7 +271,10 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   service.networks = ['business']
   service.ports = [`127.0.0.1:${input.port}:${input.port}`]
   service.extra_hosts = [...new Set([...(service.extra_hosts ?? []), 'host.docker.internal:host-gateway'])]
-  compose.networks = { ...(compose.networks ?? {}), business: { driver: 'bridge' } }
+  const workspaceLabels = Object.fromEntries(['io.hep.workspace', 'io.hep.instance']
+    .filter(key => typeof service.labels?.[key] === 'string').map(key => [key, service.labels[key]]))
+  compose.networks = { ...(compose.networks ?? {}), business: { driver: 'bridge',
+    ...(Object.keys(workspaceLabels).length ? { labels: workspaceLabels } : {}) } }
   const command = service.command as string[]
   const host = command.indexOf('--host'), tail = command.indexOf('--no-open')
   if (host < 0 || tail < 0 || command.includes('/opt/dsh-adapter/verification-home-controls/web-unsafe-no-auth.patch.yml')) throw new Error('业务 Runtime 必须关闭免认证并保留明确监听配置')
