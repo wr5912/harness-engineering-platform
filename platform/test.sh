@@ -20,6 +20,7 @@ usage() {
   platform/test.sh env-check   显示统一生效的 Node/Python/pnpm
   platform/test.sh check       执行插件 TypeScript 类型检查
   platform/test.sh test-unit   执行无需外部服务的本地单元测试
+  platform/test.sh test-composition-contract  使用固定工作流和模拟回执执行组合合同测试
   platform/test.sh test-store  使用 HEP_TEST_POSTGRES_IMAGE 指定的本机镜像执行隔离存储集成测试
   platform/test.sh test-python 执行平台 Python 全量测试（LFX 使用独立 Runtime）
   platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
@@ -36,9 +37,11 @@ run_python() { "$HEP_PYTHON" "$@"; }
 run_node() { "$HEP_NODE" "$@"; }
 run_node_suite() {
   local -a task_files=()
-  mapfile -d '' -t task_files < <(run_node "$ROOT/platform/check/suite-files.mts" "$ROOT" "$1")
+  local task_suite=$1
+  shift
+  mapfile -d '' -t task_files < <(run_node "$ROOT/platform/check/suite-files.mts" "$ROOT" "$task_suite")
   [[ ${#task_files[@]} -gt 0 ]] || return 2
-  run_node --test --test-concurrency=1 "${task_files[@]}"
+  run_node "$@" --test --test-concurrency=1 "${task_files[@]}"
 }
 run_pnpm() {
   if [[ -z "${HEP_PNPM:-}" ]]; then
@@ -125,6 +128,10 @@ case "${1:-help}" in
   test-unit)
     cd "$ROOT"
     run_node_suite test-unit
+    ;;
+  test-composition-contract)
+    cd "$ROOT"
+    run_node_suite test-composition-contract --import "$ROOT/platform/mcp/security-operations/test-bootstrap.mjs"
     ;;
   test-store)
     cd "$ROOT"

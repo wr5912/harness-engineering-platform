@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, globSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { businessAgentPath } from '../../../plugin/src/workspace.ts'
 
-const repository = process.env.HARNESS_ASSET_ROOT || fileURLToPath(new URL('../../../', import.meta.url))
+const repository = process.env.HARNESS_ASSET_ROOT
 const program = process.env.HARNESS_PROGRAM_ROOT
 const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || process.env.PYTHON || '/usr/bin/python3.10'
 
 test('安全运营当前评估来源完整，业务 Case 与单一事实源保持一致', () => {
   assert.ok(program, '测试需要 HARNESS_PROGRAM_ROOT')
-  const agent = join(repository, 'agents/security-operations-expert')
-  const evaluation = join(agent, 'evaluation.md')
+  assert.ok(repository, '测试需要 HARNESS_ASSET_ROOT')
+  const evaluation = businessAgentPath(repository, 'security-operations-expert', 'evaluation.md')
+  const agent = dirname(evaluation)
   const text = readFileSync(evaluation, 'utf8')
-  // 复用平台解析器；业务清单及其预期随数据仓库一起演进。
+  // 复用平台解析器，业务仓维护评估清单及预期。
   const loaded = JSON.parse(execFileSync(python, ['-c', `
 import importlib.util, json, sys
 from pathlib import Path

@@ -36,7 +36,16 @@
       "platform/store/test/migration-rule.test.mts",
       "platform/mcp/security-operations/src/diagnostic-atoms.test.mjs",
       "platform/mcp/security-operations/src/diagnostic-context.test.mjs",
-      "platform/mcp/security-operations/src/reports/conclusion.test.mjs"
+      "platform/mcp/security-operations/src/reports/conclusion.test.mjs",
+      "platform/mcp/security-operations/src/controlled-diagnostic-proposal.test.mjs",
+      "platform/mcp/security-operations/src/reports/real-run-render.test.mjs",
+      "platform/mcp/security-operations/tests/inspection-{chat-artifact,execution-status,no-match-report,operations}.offline.test.mjs",
+      "platform/mcp/security-operations/tests/soc-discovery-errors.test.mjs"
+    ],
+    "test-composition-contract": [
+      "platform/mcp/security-operations/tests/evaluation-source.test.mjs",
+      "platform/mcp/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
+      "platform/mcp/security-operations/tests/inspection-rule-matching.test.mjs"
     ],
     "test-store": [
       "platform/store/test/core.test.mjs",
@@ -65,7 +74,8 @@
       "runtime/adapters/dsh-web/test/*.test.mjs"
     ],
     "test-plugin": [
-      "platform/plugin/test/*.test.mjs"
+      "platform/plugin/test/*.test.mjs",
+      "platform/mcp/security-operations/tests/native-soc-body.test.mjs"
     ],
     "resilience": [
       "platform/test/resilience-supervisor.test.mts",

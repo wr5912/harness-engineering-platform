@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { build } from 'esbuild'
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
-import { toNodeHandler } from '@modelcontextprotocol/node'
+import { workflowImportAliases } from '../workflow-imports.mts'
+const { build } = createRequire(new URL('../../../plugin/package.json', import.meta.url))('esbuild')
 
 const deferred = () => {
   let resolve
@@ -32,8 +31,9 @@ async function managerModule(t) {
   // 仅载入生产构建插件的定义，不执行 build.mjs 顶层的整套构建。
   const { managerSources } = await import('../../../plugin/build.mjs')
   const outfile = join(directory, 'manager.mjs')
+  const alias = workflowImportAliases(fileURLToPath(new URL('../../../../', import.meta.url)))
   await build({ stdin: { contents: `export * from 'harness-mcp-manager-server'; export { createNativeThreatServices } from ${JSON.stringify(new URL('../src/threat-services.ts', import.meta.url).pathname)}`, resolveDir: process.cwd(), loader: 'ts' },
-    outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
+    outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', alias, plugins: [managerSources] })
   return import(pathToFileURL(outfile).href)
 }
 
