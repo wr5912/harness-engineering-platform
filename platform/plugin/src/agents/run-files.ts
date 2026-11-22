@@ -262,8 +262,9 @@ export async function previewRunFile(root: string, runId: string, path: string, 
   const text = decodeText(file.data)
   if (text === null) throw new RunFileError('file_not_text', '二进制文件请下载查看')
   const redacted = Buffer.from(redactRunText(text))
-  // 预览固定 64 KiB，下载接口始终读取完整文件。
-  return { path: file.path, content: redacted.subarray(0, PREVIEW_LIMIT).toString('utf8'), truncated: redacted.length > PREVIEW_LIMIT }
+  // 原文件或脱敏后的内容超过上限时，返回预览标记。
+  return { path: file.path, content: redacted.subarray(0, PREVIEW_LIMIT).toString('utf8'),
+    truncated: file.data.length > PREVIEW_LIMIT || redacted.length > PREVIEW_LIMIT }
 }
 
 function sha256(data: Uint8Array) { return createHash('sha256').update(data).digest('hex') }
