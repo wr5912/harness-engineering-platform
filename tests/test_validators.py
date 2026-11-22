@@ -20,12 +20,10 @@ from unittest import mock
 import uuid
 import zipfile
 from pathlib import Path
-from asset_fixture import historical_assets
 from business_fixture import create_business_agent, isolated_environment
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = historical_assets()
 INSPECT_SOURCE = ROOT / "runtime/research/inspect_source.py"
 EVALUATION_CONTRACT = ROOT / "runtime/research/evaluation_contract.py"
 RUN_RECORD = ROOT / "runtime/adapters/dsh-container/run_record.py"
@@ -48,8 +46,7 @@ def run_json(script: Path, *args: object, cwd: Path = ROOT) -> tuple[subprocess.
         capture_output=True,
         check=False,
         timeout=180,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
-             "HARNESS_PROGRAM_ROOT": str(cwd), "HARNESS_ASSET_ROOT": str(ASSETS if cwd == ROOT else cwd)},
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "HARNESS_PROGRAM_ROOT": str(cwd)},
     )
     try:
         payload = json.loads(completed.stdout)
