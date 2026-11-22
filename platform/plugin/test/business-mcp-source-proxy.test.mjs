@@ -10,6 +10,7 @@ import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
+import { writeConvertedMcpFixture } from '../../testkit/mcp.mts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 
@@ -19,7 +20,7 @@ async function sourceManager(t) {
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')
-  const output = join(directory, 'manager.mjs')
+  const output = join(directory, 'bundle', 'manager.mjs')
   await build({ stdin: { contents: [
     "export * from './src/mcp/manager.ts'",
     "export { apply as applyPlatform } from './src/mcp/platform-manager.ts'",
@@ -27,7 +28,6 @@ async function sourceManager(t) {
     "export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
     "export { BusinessConnection } from './src/business-control/runtime.ts'",
     "export { platformSourceUrl } from './src/business-control/group-link.ts'",
-    "export { mcpCredentialPaths } from './src/mcp/credential-path.ts'",
     "export { McpConfigStore, readMcpSharedToken } from './src/mcp/store.ts'",
   ].join('\n'), resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
   bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
@@ -102,7 +102,6 @@ async function fixture(t, options = {}) {
   const platformOrigin = await serve(t, platformHandler)
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local/instances/source-instance'), { recursive: true })
-  mkdirSync(manager.mcpCredentialPaths(root).directory, { recursive: true })
   const token = 'a'.repeat(64), sourceDigest = `sha256:${'a'.repeat(64)}`
   const selectedNames = ['preview_action', 'list_assets', 'get_task']
   const platformConfig = { schemaVersion: 1, servers: [{ id: 'source', serverName: 'platform-source', enabled: true,
@@ -110,10 +109,12 @@ async function fixture(t, options = {}) {
     groups: options.compositions ? [{ id: 'inspection-compositions', members: [{
       serverId: 'platform-compositions', names: ['get_composition_details'],
     }] }] : [] }
-  const save = () => writeFileSync(join(root, 'config/mcp-manager.json'), JSON.stringify(platformConfig))
+  const store = new manager.McpConfigStore(root, () => {})
+  const save = (servers = { source: { apiKey: fixtureState.credential } }) => {
+    writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), platformConfig, { schemaVersion: 1, sharedToken: token, servers })
+    store.prepareRuntimeCatalog()
+  }
   save()
-  writeFileSync(manager.mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1, sharedToken: token,
-    servers: { source: { apiKey: 'fixture-upstream-only' } } }), { mode: 0o600 })
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
     gateway: { managementUrl: `${platformOrigin}/hep/`, instances: [{ agentId: 'soc', instanceId: 'source-instance',
@@ -149,10 +150,8 @@ async function fixture(t, options = {}) {
     groupUrl: id => `${platformOrigin}/hep/mcp/groups/${id}/v2`, groupFetch: (id, sessionId) => connection.groupFetch(id, sessionId) }
   const template = `${sourceOrigin}/tasks/{taskId}{?includeUnits,pageNum}`
   const business = context(runtime)
-  const store = new manager.McpConfigStore(root, () => {})
   let businessRoot = root
   if (options.projected) {
-    store.migrate()
     businessRoot = join(root, 'business')
     mkdirSync(join(businessRoot, 'config'), { recursive: true })
     mkdirSync(join(businessRoot, 'mcp/.local'), { recursive: true })
@@ -256,10 +255,11 @@ test('业务客户端读取含平台虚拟编排成员的登记，仍能调用�
   }
   start()
   assert.ok(warnings.some(message => message.includes('missing-source')))
-  rmSync(f.manager.mcpCredentialPaths(f.root).file)
+  rmSync(join(f.root, 'config/mcp-manager.json'))
+  rmSync(join(f.root, 'mcp/.local/runtime/manager.json'))
   const missing = start()
-  assert.throws(() => missing.platformMcp.servers.get(), /MCP 数据配置或本地凭据不存在/)
-  assert.ok(warnings.some(message => message.includes('本地凭据不存在')))
+  assert.throws(() => missing.platformMcp.servers.get(), /MCP 数据配置.*不存在/)
+  assert.ok(warnings.some(message => /MCP 数据配置.*不存在/.test(message)))
 })
 
 test('业务连接通过源代理装载并执行，保留组模板类型和取消语义', async t => {
@@ -336,8 +336,7 @@ test('来源出口遵循共享 Bearer 身份并即时拒绝停用、删除和未
   assert.equal(disabled.status, 404, await disabled.text())
   await assert.rejects(businessClient.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } }), /404|not found/i)
   assert.equal(f.business.platformMcp.servers.get()[0].enabled, false)
-  f.platformConfig.servers = []; f.save()
-  writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify({ schemaVersion: 1, sharedToken: f.token, servers: {} }))
+  f.platformConfig.servers = []; f.save({})
   assert.equal((await request(url, { authorization: `Bearer ${f.token}` })).status, 404)
   assert.equal(f.business.platformMcp.servers.get()[0].enabled, false)
   assert.equal((await request(`${f.platformOrigin}/hep/mcp/servers/unknown/v2`, { authorization: `Bearer ${f.token}` })).status, 404)
@@ -350,10 +349,9 @@ test('同一来源客户端跟随平台上游地址、凭据与管理入口变�
   const oldUrl = f.runtime.sourceUrl('source')
   await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
   const nextOrigin = await f.nextSource()
-  f.platformConfig.servers[0].specUrl = `${nextOrigin}/openapi.json`; f.save()
+  f.platformConfig.servers[0].specUrl = `${nextOrigin}/openapi.json`
   f.fixtureState.credential = 'fixture-upstream-current'
-  writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify({ schemaVersion: 1, sharedToken: f.token,
-    servers: { source: { apiKey: f.fixtureState.credential } } }), { mode: 0o600 })
+  f.save()
   await client.callTool({ name: 'preview_action', arguments: { body: { label: 'fixed-fixture' } } })
   assert.deepEqual(f.calls.map(call => [call.origin, call.credential]), [[f.sourceOrigin, true], [nextOrigin, true]])
   assert.equal(f.business.platformMcp.servers.get()[0].id, 'source')
@@ -398,9 +396,8 @@ test('通用原生 MCP 来源复用同一代理和业务 Session 并动态更新
   const first = await upstream('first'), second = await upstream('second')
   f.platformConfig.servers.push({ id: 'native', serverName: 'native-upstream', enabled: true, url: `${first}/mcp`,
     headers: [{ name: 'X-Fixture-Credential' }], tools: { mode: 'selected', names: ['raw_echo'] } })
-  const secrets = { schemaVersion: 1, sharedToken: f.token, servers: { source: { apiKey: 'fixture-upstream-only' },
-    native: { headers: { 'X-Fixture-Credential': 'native-first' } } } }
-  f.save(); writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify(secrets), { mode: 0o600 })
+  const credentials = { source: { apiKey: 'fixture-upstream-only' }, native: { headers: { 'X-Fixture-Credential': 'native-first' } } }
+  f.save(credentials)
   const context = { get: name => name === 'businessRuntime' ? f.runtime : undefined, effect: create => create(), on() {},
     provide(name, value) { this[name] = value }, webServer: { publicPath: path => path, register: () => () => {} },
     connection: { requestRejection: () => undefined } }
@@ -418,9 +415,9 @@ test('通用原生 MCP 来源复用同一代理和业务 Session 并动态更新
   assert.equal((await client.listResources()).resources[0].uri, 'fixture:/native-status')
   assert.equal((await client.readResource({ uri: 'fixture:/native-status' })).contents[0].text, 'fixed-ready')
   await client.callTool({ name: 'raw_echo', arguments: { value: 'fixed-fixture' } })
-  f.platformConfig.servers.find(server => server.id === 'native').url = `${second}/mcp`; f.save()
-  secrets.servers.native.headers['X-Fixture-Credential'] = 'native-second'
-  writeFileSync(f.manager.mcpCredentialPaths(f.root).file, JSON.stringify(secrets), { mode: 0o600 })
+  f.platformConfig.servers.find(server => server.id === 'native').url = `${second}/mcp`
+  credentials.native.headers['X-Fixture-Credential'] = 'native-second'
+  f.save(credentials)
   await client.callTool({ name: 'raw_echo', arguments: { value: 'fixed-fixture' } })
   assert.deepEqual(nativeCalls, [{ label: 'first', credential: 'native-first' }, { label: 'second', credential: 'native-second' }])
   assert.equal(context.platformMcp.servers.get()[0].id, 'native')

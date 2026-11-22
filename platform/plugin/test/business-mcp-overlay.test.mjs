@@ -1,6 +1,6 @@
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { writeConvertedMcpFixture } from '../../testkit/mcp.mts'
 
 // 沿用现有MCP测试的来源夹具，只在临时目录转译待测模块，不写lib/business制品。
 async function sourceManager(t) {
@@ -16,7 +17,7 @@ async function sourceManager(t) {
   const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
   symlinkSync(join(pluginRoot, 'node_modules'), join(directory, 'node_modules'), 'dir')
   const { managerSources } = await import('../build.mjs')
-  const output = join(directory, 'manager.mjs')
+  const output = join(directory, 'bundle', 'manager.mjs')
   await build({ stdin: { contents: "export * from './src/mcp/manager.ts'; export { apply as applyPlatform } from './src/mcp/platform-manager.ts'; export { BusinessConnection } from './src/business-control/runtime.ts'; export { platformSourceUrl } from './src/business-control/group-link.ts'; export { resolveBusinessInstance } from './src/business-control/gateway.ts'",
     resolveDir: pluginRoot, loader: 'ts' }, outfile: output,
     bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources],
@@ -26,7 +27,6 @@ async function sourceManager(t) {
 import { configureBusinessControlStateRoot, getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
 import { resolveBusinessInstance } from '../lib/business-gateway.js'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../src/mcp/store.ts'
-import { mcpCredentialPaths } from '../src/mcp/credential-path.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
@@ -68,7 +68,6 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
     rmSync(root, { recursive: true, force: true })
   })
   mkdirSync(join(root, 'config'))
-  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
   const stateRoot = mkdtempSync(join(tmpdir(), 'business-mcp-state-'))
   t.after(() => rmSync(stateRoot, { recursive: true, force: true }))
   configureBusinessControlStateRoot(root, stateRoot)
@@ -88,8 +87,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   control.registerInstance(binding)
   control.bindSession(control.createContext(sharedInstanceIdentity(binding), binding), 'session-fixture')
   const execution = { agent: { session: { id: 'session-fixture' } }, callId: 'fixture-call' }
-  const publicFile = join(root, 'config', 'mcp-manager.json')
-  const secretFile = mcpCredentialPaths(root).file
+  const configFile = join(root, 'config', 'mcp-manager.json')
   const sourceCalls = [], upstream = createServer((request, response) => {
     response.setHeader('content-type', 'application/json')
     if (/^\/[ab]\/openapi\.json$/.test(request.url)) return response.end(JSON.stringify({ openapi: '3.0.0', info: { title: 'fixture', version: '1' },
@@ -108,11 +106,9 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
       authType: 'credential', tools: { mode: 'selected', names: ['echo', 'platform-only'] } },
     { id: 'platform-only', enabled: true, url: 'http://127.0.0.1:18103/mcp', tools: { mode: 'all', names: [] } },
   ]
-  writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: platformServers, groups: [
+  writeConvertedMcpFixture(configFile, { schemaVersion: 1, servers: platformServers, groups: [
     { id: 'platform-only-group', members: [{ serverId: 'platform-only', names: ['write'] }] },
-  ] }))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64),
-    servers: { source: { apiKey: secret } } }), { mode: 0o600 })
+  ] }, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: { source: { apiKey: secret } } })
   const candidate = [
     { id: 'source', serverName: 'candidate-label', enabled: true, specUrl: 'http://127.0.0.1:1/old.json',
       tools: { mode: 'selected', names: ['echo', 'candidate-only'] } },
@@ -149,7 +145,6 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.deepEqual(projected[0].tools, { mode: 'selected', names: ['echo'] })
   assert.equal(projected[1].url, businessRuntime.groupUrl('candidate-only'), '分组身份不变，旧宿主地址由当前平台入口派生')
   assert.equal(projected[0].apiKey, undefined, '上游凭据只留平台宿主')
-  assert.equal(createHash('sha256').update(JSON.parse(readFileSync(secretFile, 'utf8')).servers.source.apiKey).digest('hex'), createHash('sha256').update(secret).digest('hex'))
   assert.equal(context.mcpSessionManager.currentGroup('platform-only-group', 2), undefined)
   const oldDigest = context.mcpSessionManager.currentGroup('candidate-group', 2).targetDigest
   const store = new McpConfigStore(root, () => {})
@@ -163,13 +158,13 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
     { 'io.deepseek.dsh/mcp-group-target': { version: 2, digest: oldDigest } }, execution)
   assert.equal(JSON.parse(current.content[0].text).reached, 'b')
   assert.deepEqual(sourceCalls, [{ path: '/b/echo', credential: true }])
-  const saved = JSON.parse(readFileSync(publicFile, 'utf8'))
+  const saved = JSON.parse(readFileSync(configFile, 'utf8'))
   assert.equal(saved.schemaVersion, 2)
   assert.deepEqual(saved.servers[0].auth,
     { type: 'header', name: 'Authorization', value: 'fixture-replaced-credential' })
-  assert.equal(statSync(publicFile).mode & 0o777, 0o600)
-  assert.equal(JSON.parse(readFileSync(secretFile, 'utf8')).servers.source.apiKey, secret)
-  assert.ok(!readFileSync(mcpRuntimeCatalogPath(root), 'utf8').includes('fixture-replaced-credential'))
+  assert.equal(statSync(configFile).mode & 0o777, 0o600)
+  const runtime = readFileSync(mcpRuntimeCatalogPath(root), 'utf8')
+  assert.ok(!runtime.includes(secret) && !runtime.includes('fixture-replaced-credential'))
   view = store.mutate([{ op: 'set', path: ['servers', '0', 'enabled'], value: false }], view.revision)
   assert.equal(context.platformMcp.servers.get()[0].enabled, false)
   await assert.rejects(context.mcpSessionManager.callGroupTool('candidate-group', 2, 'source__echo', {},
@@ -185,8 +180,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.equal(restarted.platformMcp.servers.get()[0].specUrl, undefined)
   assert.equal(restarted.platformMcp.servers.get()[1].url, businessRuntime.groupUrl('candidate-only'), '重启仍使用当前平台入口')
   assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'])
-  assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['credentials', 'instances'])
-  assert.deepEqual(readdirSync(join(root, '.local/credentials')), ['mcp-manager'])
+  assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['instances'])
 })
 
 test('平台保存连接后同一业务 Session 使用最新目标，停用后拒绝调用', async t => {
@@ -212,7 +206,6 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     rmSync(directory, { recursive: true, force: true })
   })
   mkdirSync(join(root, 'config'))
-  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
   const calls = []
   let origin
@@ -238,15 +231,12 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   await new Promise(resolve => source.listen(0, '127.0.0.1', resolve))
   t.after(async () => { source.closeAllConnections(); await new Promise(resolve => source.close(resolve)) })
   origin = `http://127.0.0.1:${source.address().port}`
-  const publicFile = join(root, 'config', 'mcp-manager.json')
-  const secretFile = mcpCredentialPaths(root).file
-  writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [
+  const configFile = join(root, 'config', 'mcp-manager.json')
+  writeConvertedMcpFixture(configFile, { schemaVersion: 1, servers: [
     { id: 'source', serverName: 'platform-name', enabled: true, specUrl: `${origin}/a/openapi.json`,
       authType: 'credential', tools: { mode: 'all', names: [] } },
     { id: 'extra', enabled: true, url: 'http://127.0.0.1:1/mcp', tools: { mode: 'all', names: [] } },
-  ], groups: [] }))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64),
-    servers: { source: { apiKey: 'fixture-old-private' } } }), { mode: 0o600 })
+  ], groups: [] }, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: { source: { apiKey: 'fixture-old-private' } } })
   const sourceDigest = `sha256:${'a'.repeat(64)}`
   writeFileSync(join(root, '.local', 'instances', 'soc-instance', 'instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-instance/',
@@ -348,13 +338,13 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     signal: new AbortController().signal })
   assert.equal(currentCall.isError, false, JSON.stringify(currentCall))
   assert.deepEqual(calls, Array.from({ length: 2 }, () => ({ path: '/b/echo', hasCurrentCredential: true })))
-  const saved = JSON.parse(readFileSync(publicFile, 'utf8'))
+  const saved = JSON.parse(readFileSync(configFile, 'utf8'))
   assert.equal(saved.schemaVersion, 2)
   assert.deepEqual(saved.servers[0].auth,
     { type: 'header', name: 'Authorization', value: 'fixture-current-private' })
-  assert.equal(statSync(publicFile).mode & 0o777, 0o600)
-  assert.equal(JSON.parse(readFileSync(secretFile, 'utf8')).servers.source.apiKey, 'fixture-old-private')
-  assert.ok(!readFileSync(mcpRuntimeCatalogPath(root), 'utf8').includes('fixture-current-private'))
+  assert.equal(statSync(configFile).mode & 0o777, 0o600)
+  const runtime = readFileSync(mcpRuntimeCatalogPath(root), 'utf8')
+  assert.ok(!runtime.includes('fixture-old-private') && !runtime.includes('fixture-current-private'))
   view = store.mutate([{ op: 'set', path: ['servers', '0', 'enabled'], value: false }], view.revision)
   heartbeat()
   const disabledCall = await executeNative(ctx, { name, arguments: {}, callId: 'disabled-call', agent: second,
@@ -366,9 +356,8 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   for (let i = 0; i < 300 && ctx.tools.get(name, third); i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')
   assert.deepEqual(readdirSync(root).sort(), ['.local', 'config', 'mcp'], '业务读取根仅含真实挂载输入，不含 workspace.json/研究材料')
-  assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['credentials', 'instances'])
+  assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['instances'])
   assert.equal(JSON.parse(readFileSync(join(root, '.local/instances/soc-instance/instance.json'), 'utf8')).source_id, 'business:soc')
-  assert.deepEqual(readdirSync(join(root, '.local/credentials')), ['mcp-manager'])
 })
 
 test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session不分发且不新增主子客户端', async t => {
@@ -382,8 +371,6 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
     rmSync(root, { recursive: true, force: true })
   })
   mkdirSync(join(root, 'config'))
-  mkdirSync(mcpCredentialPaths(root).directory, { recursive: true })
-  writeFileSync(mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: { member: { apiKey: 'fixture-private' } } }))
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
     gateway: { managementUrl: 'http://127.0.0.1:18120/hep/', instances: [{ agentId: 'soc', instanceId: 'fixture', sourceDigest: 'fixed', identityMode: 'development', accessMode: 'anonymous' }] } }))
@@ -405,7 +392,12 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const platform = { schemaVersion: 1, servers: [{ id: 'member', enabled: true, authType: 'credential', specUrl: `${upstreamOrigin}/openapi`, tools: { mode: 'all', names: [] } }],
     groups: [group, { id: 'not-declared', members: [{ serverId: 'member', names: ['extra'] }] }] }
   const file = join(root, 'config/mcp-manager.json')
-  writeFileSync(file, JSON.stringify(platform))
+  const save = () => {
+    const servers = platform.servers.length ? { member: { apiKey: 'fixture-private' } } : {}
+    writeConvertedMcpFixture(file, platform, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers })
+    new McpConfigStore(root, () => {}).prepareRuntimeCatalog()
+  }
+  save()
   const manager = await sourceManager(t), { apply, validateConfiguration } = manager
   assert.throws(() => validateConfiguration({ servers: [], groups: [group], sharedToken: '' }), /分组成员/,
     '孤立旧种子在缺成员连接时确实非法，不能单独部署')
@@ -468,7 +460,7 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const movedOrigin = `http://127.0.0.1:${movedUpstream.address().port}`
   platform.servers[0].specUrl = `${movedOrigin}/openapi`
   platform.groups[0] = { ...group, members: [{ ...group.members[0], resourceTemplates: [`${movedOrigin}/tasks/{taskId}`] }] }
-  writeFileSync(file, JSON.stringify(platform))
+  save()
   const movedGroups = context.platformMcp.groups.get()
   assert.equal(movedGroups[0].members[0].resourceTemplates[0], `${movedOrigin}/tasks/{taskId}`,
     '旧来源 origin 的显式组引用按相同 path 与参数迁至平台当前资源')
@@ -481,8 +473,7 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   assert.deepEqual(fetches, [{ url: `${movedOrigin}/tasks/8001` }])
   fetches.length = 0
   for (const change of [() => { platform.groups = [] }, () => { platform.groups = [{ ...group, members: [] }] }, () => { platform.groups = [{ ...group, members: [] }]; platform.servers = [] }]) {
-    change(); writeFileSync(file, JSON.stringify(platform))
-    if (!platform.servers.length) writeFileSync(mcpCredentialPaths(root).file, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} }))
+    change(); save()
     assert.deepEqual(context.platformMcp.groups.get(), [])
     assert.deepEqual(context.platformMcp.servers.get(), [])
     assert.equal(context.mcpSessionManager.currentGroup(group.id, 2), undefined)
