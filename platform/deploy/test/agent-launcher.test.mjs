@@ -203,6 +203,15 @@ test('独立编排只使用记录的实例参数，宿主变量不会改变 Comp
   assert.equal(readFileSync(join(f.dockerConfig, 'compose-environment.log'), 'utf8').trim(), 'absent|absent')
 })
 
+test('旧包未显式指定端口时读取其 Compose 默认', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.root, 'state/deployment.env'), 'AGENT_HOST=127.0.0.1\n')
+  writeFileSync(join(f.root, 'runtime/compose.yaml'), JSON.stringify({ services: { dsh: { ports: ['${AGENT_PORT:-28029}:3080'] } } }))
+  const result = f.run(['status'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(readFileSync(f.log, 'utf8'), /ps port=28029/)
+})
+
 test('清理只移除本实例容器和安装介质，保留 Harness、HOME 和配置', t => {
   const f = fixture(t)
   for (const file of ['images/dsh-runtime.tar', 'offline/docker/archive', 'host-resources/docker.tgz', 'assets/workspace/AGENTS.md', 'state/home/session']) {
