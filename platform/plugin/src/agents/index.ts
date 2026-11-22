@@ -27,7 +27,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import { RunFileError, evaluationRunOwner, readRunReport, listRunFiles, previewRunFile, redactRunText } from './run-files.ts'
-import { evaluationDatabase, evaluationStaging } from '../../../store/evaluation-registration.mts'
+import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-registration.mts'
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
@@ -1798,7 +1798,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
     command: (payload, runId) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId),
     environment: () => programEnvironment(root), redact: text => redact(text, 16 * 1024), onChange,
     cleanup: runId => cleanupEvalPolicies(root, runId),
-    staging: evaluationDatabase() ? evaluationStaging(root) : undefined,
+    staging: evaluationEnabled() ? evaluationStaging(root) : undefined,
   }) : undefined
   const previews = new Map<string, VersionPreview>()
   const datasets = createDecisionDatasetHandler(root)

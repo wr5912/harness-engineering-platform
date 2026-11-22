@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
-import { evaluationRunArtifacts, readEvaluationArtifact, saveSealedEvaluation } from '../../store/evaluation.mts'
+import { evaluationInventory, evaluationRunArtifacts, readEvaluationArtifact, saveSealedEvaluation } from '../../store/evaluation.mts'
 import { setEnvironment } from '../../env/config.mts'
 
 const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
@@ -147,10 +147,11 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const saved = python('finalize', '--run', third, '--status', 'completed')
   assert.equal(saved.status, 0, saved.stderr)
   assert.equal((await listRunFiles(data, third)).sealed, true)
+  assert.deepEqual((await evaluationInventory(data, dbFile)).map(item => item.id), [run, next, third])
   await mkdir(join(data, 'mcp'))
   await writeFile(join(data, 'mcp/manager.json'), '{}')
   await writeFile(join(data, 'mcp/validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
-  const doctor = () => spawnSync(join(program, 'platform/hep'), ['data', 'doctor', '--data-root', data, '--json'],
+  const doctor = () => spawnSync(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'doctor', '--data-root', data, '--json'],
     { cwd: data, env: { ...process.env, ...env, HEP_PYTHON: '/usr/bin/python3.10' }, encoding: 'utf8', timeout: 20000 })
   const healthy = doctor()
   assert.equal(healthy.status, 0, healthy.stderr || healthy.stdout)

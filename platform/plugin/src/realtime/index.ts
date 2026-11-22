@@ -1,4 +1,5 @@
 import { workspaceLocalPath } from '../../../paths.mts'
+import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-registration.mts'
 import { businessAgentsRoot, instanceStateRoot, workspaceConfigPath, workspaceIdentity } from '../workspace.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, unwatchFile, watch, watchFile } from 'node:fs'
@@ -152,8 +153,8 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     const business = businessAgentsRoot(root)
     observe(business, ['catalog', 'agents'], false, 'manifest.yaml')
     observe(join(business, 'agents'), ['catalog', 'agents'], true)
-    // 评测运行数据只来自当前演进目录；业务 Harness 资产在 business-agents 仓库。
-    observeRunRoots(join(root, 'evolution/runs'), ['catalog', 'agents'])
+    // 数据库模式只观察本地执行中的暂存写入，封存后的目录由存储接口读取。
+    observeRunRoots(evaluationEnabled() ? evaluationStaging(root) : join(root, 'evolution/runs'), ['catalog', 'agents'])
     observe(join(root, 'evolution/evidence'), ['agents'], true)
     observe(join(root, 'evolution/decisions'), ['agents'], true)
     observe(join(root, 'releases'), ['catalog', 'agents'], true)

@@ -5,6 +5,10 @@ export function evaluationStaging(dataRoot: string) {
   return workspaceLocalPath(dataRoot, 'evaluation-staging')
 }
 
+export function evaluationEnabled(programRoot = defaultProgramRoot()) {
+  return loadEnvironment({ root: programRoot }).HEP_EVALUATION_PG_ENABLED.value === true
+}
+
 export function evaluationDatabase(programRoot = defaultProgramRoot()) {
   const env = loadEnvironment({ root: programRoot })
   if (env.HEP_EVALUATION_PG_ENABLED.value !== true) return undefined

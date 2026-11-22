@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { load as loadYaml } from 'js-yaml'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { currentAccount } from './auth.ts'
@@ -8,10 +9,11 @@ import { DOMAIN_PREFIXES, isEvaluationAction, type Inventory, type RunAsset } fr
 import { businessAgentsRoot, managementSessionRoots, workspaceIdentity } from './workspace.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
 import type { PlatformModules, PlatformRoute } from './modules/service.ts'
+import { evaluationRunOwner } from './agents/run-files.ts'
 
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-export function inventory(assetRoot: string): Inventory {
+export function inventory(assetRoot: string, databaseRuns?: RunAsset[]): Inventory {
   const root = resolve(assetRoot)
   if (!statSync(root).isDirectory()) throw Object.assign(new Error('数据根不是目录'), { code: 'ENOTDIR' })
   const agentsRoot = join(businessAgentsRoot(root), 'agents')
@@ -22,6 +24,19 @@ export function inventory(assetRoot: string): Inventory {
     .filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(entry => ({ id: entry.name, path: `business-agents/agents/${entry.name}` }))
+  return {
+    schema_version: '1.0',
+    root,
+    workspace: { ...workspaceIdentity(root), managementRoots: managementSessionRoots(root) },
+    observed_at: new Date().toISOString(),
+    agents,
+    // 旧 Experiment 资产已停用；该字段保留协议形状但永远不扫描旧目录。
+    experiments: [],
+    runs: databaseRuns ?? fileRuns(root),
+  }
+}
+
+function fileRuns(root: string): RunAsset[] {
   const runs: RunAsset[] = []
   const runRoot = join(root, 'evolution', 'runs')
   let entries: Dirent<string>[] = []
@@ -51,15 +66,19 @@ export function inventory(assetRoot: string): Inventory {
     } catch { /* 未完整落盘的 Run 仍只保留稳定目录标识，详情读取再报告未知。 */ }
     runs.push({ id: entry.name, experiment_id: source, path: `evolution/runs/${entry.name}` })
   }
-  return {
-    schema_version: '1.0',
-    root,
-    workspace: { ...workspaceIdentity(root), managementRoots: managementSessionRoots(root) },
-    observed_at: new Date().toISOString(),
-    agents,
-    // 旧 Experiment 资产已停用；该字段保留协议形状但永远不扫描旧目录。
-    experiments: [],
-    runs,
+  return runs
+}
+
+async function readInventory(assetRoot: string) {
+  try {
+    const owner = await evaluationRunOwner()
+    if (!owner) return inventory(assetRoot)
+    const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
+    const store: typeof import('../../store/evaluation.mts') = await import(url)
+    const runs = await store.evaluationInventory(assetRoot, owner.database)
+    return inventory(assetRoot, runs)
+  } catch {
+    return { ...inventory(assetRoot, []), evaluation_error: '评测数据服务不可用' }
   }
 }
 
@@ -71,7 +90,7 @@ export function createInventoryHandler(assetRoot: string): ConnectionRpcHandler 
     }
     if (signal.aborted) return failure('aborted', '资产查询已取消')
     try {
-      return { ok: true, value: inventory(assetRoot) }
+      return { ok: true, value: await readInventory(assetRoot) }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
       return failure('asset_read_failed', '无法读取仓库资产', { filesystem_code: code })
@@ -106,7 +125,7 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
         return failure('invalid_request', '首页查询不接受参数')
       }
       try {
-        const assets = inventory(assetRoot)
+        const assets = inventory(assetRoot, [])
         const [runs, instances, mcp] = await Promise.all([
           call('evaluation', 'recent', { agentIds: assets.agents.map(agent => agent.id) }, signal, peer),
           call('instances', 'list', {}, signal, peer),

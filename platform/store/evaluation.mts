@@ -256,6 +256,15 @@ export async function evaluationRunArtifacts(dataRoot: string, file: string, run
   })
 }
 
+export async function evaluationInventory(dataRoot: string, file: string) {
+  const workspace = workspaceIdentity(dataRoot)
+  return withStore(file, async db => {
+    await assertActive(db, workspace)
+    return (await selectedRuns(db, workspace)).map(run => ({ id: run.run_key, experiment_id: String(run.manifest.source_id),
+      path: 'evolution/runs/' + run.run_key }))
+  })
+}
+
 export async function readEvaluationArtifact(dataRoot: string, row: EvaluationArtifactRow, maxBytes?: number, signal?: AbortSignal) {
   if (maxBytes !== undefined && Number(row.bytes) > maxBytes) throw new Error('证据超出读取上限')
   const path = await verifiedArtifact(workspaceIdentity(dataRoot), row)
