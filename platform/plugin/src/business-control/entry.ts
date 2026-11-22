@@ -8,12 +8,12 @@ import { resolveBusinessInstance } from './instance.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 
 /** CLI 与实例管理共用同一业务公开入口合同。 */
-export function businessGatewayEntry(assetRoot: string, agentId: string, instanceId: string): string {
+export async function businessGatewayEntry(assetRoot: string, agentId: string, instanceId: string): Promise<string> {
   const access = effectiveBusinessAccess(assetRoot, JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8')))
   const gateway = access.gateway
   const selected = gateway?.instances?.find((value: { agentId: string; instanceId: string }) => value.agentId === agentId && value.instanceId === instanceId)
   if (!selected || access.enabled !== true && selected.accessMode !== 'anonymous') throw new Error('实例未向业务网关开放')
-  resolveBusinessInstance(assetRoot, selected)
+  await resolveBusinessInstance(assetRoot, selected)
   const origin = new URL(gateway.publicOrigin)
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error('业务网关公开来源无效')
   return `${origin.origin}/agents/${agentId}/instances/${instanceId}/`
@@ -54,7 +54,7 @@ function entryResponse(url: string): Promise<{ status: number; type: string; ver
 }
 
 export async function checkBusinessGatewayEntry(assetRoot: string, agentId: string, instanceId: string): Promise<BusinessEntryCheck> {
-  const url = businessGatewayEntry(assetRoot, agentId, instanceId)
+  const url = await businessGatewayEntry(assetRoot, agentId, instanceId)
   const access = effectiveBusinessAccess(assetRoot, JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8')))
   const selected = access.gateway.instances.find((item: { agentId: string; instanceId: string }) => item.agentId === agentId && item.instanceId === instanceId)
   let stage = '业务网关'
@@ -66,7 +66,7 @@ export async function checkBusinessGatewayEntry(assetRoot: string, agentId: stri
       // 网关自身也可能拒绝请求；缺少响应头时核对 Runtime，避免误报为未重载。
       let version = entry.version
       if (entry.status === 403 && !version) {
-        try { version = (await entryResponse(`${resolveBusinessInstance(assetRoot, selected).origin}${new URL(url).pathname}`)).version }
+        try { version = (await entryResponse(`${(await resolveBusinessInstance(assetRoot, selected)).origin}${new URL(url).pathname}`)).version }
         catch { /* 保留已经收到的网关 HTTP 错误。 */ }
       }
       const reload = entry.status === 403 && version !== BUSINESS_TRANSPORT_VERSION
@@ -77,7 +77,7 @@ export async function checkBusinessGatewayEntry(assetRoot: string, agentId: stri
     if (anonymous && !/^text\/html(?:;|$)/i.test(entry.type)) return { url, ready: false, httpStatus: entry.status, detail: '业务网关入口未返回 HTML 网页，请检查实例 Web 配置' }
     // 登录前的 401 由网关生成，另查受控内部地址才能确认 Runtime 实际装载版本。
     stage = '业务 Runtime'
-    if (!anonymous) checkedUrl = `${resolveBusinessInstance(assetRoot, selected).origin}${new URL(url).pathname}`
+    if (!anonymous) checkedUrl = `${(await resolveBusinessInstance(assetRoot, selected)).origin}${new URL(url).pathname}`
     const runtime = anonymous ? entry : await entryResponse(checkedUrl)
     if (runtime.version !== BUSINESS_TRANSPORT_VERSION) return { url, ready: false, httpStatus: runtime.status, runtimeVersion: runtime.version,
       detail: `Runtime 接入版本${runtime.version ? `为 ${runtime.version}` : '未报告'}，当前需要 ${BUSINESS_TRANSPORT_VERSION}；请重载该实例后重试` }

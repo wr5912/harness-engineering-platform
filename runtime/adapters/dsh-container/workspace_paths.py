@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
@@ -106,3 +106,57 @@ def instance_belongs_to_workspace(root: Path, manifest: dict) -> bool:
 
 def instances_root(root: Path) -> Path:
     return Path(_paths(data_root=root)["instances"])
+
+
+class InstanceRegistry:
+    def __init__(self, program: Path, data: Path, node: str):
+        self.program = program
+        self.data = data
+        self.node = node
+
+    def _call(self, operation: str, name: str | None = None, value: dict | None = None, generation: str | None = None):
+        entry = self.program / "platform/store/instance-io-cli.mts"
+        args = [self.node, str(entry), operation, str(self.program), str(self.data)]
+        if name is not None:
+            args.append(name)
+        if generation is not None:
+            args.append(generation)
+        result = subprocess.run(args, input=json.dumps(value, ensure_ascii=False) if value is not None else None,
+                                text=True, capture_output=True, timeout=40)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "无法访问 PostgreSQL 实例登记")
+        return json.loads(result.stdout)
+
+    @cached_property
+    def postgres(self) -> bool:
+        if not (self.program / "config/hep-platform.env").is_file():
+            return False
+        return self._call("authority")["enabled"]
+
+    def read(self, directory: Path):
+        if not self.postgres:
+            return json.loads((directory / "instance.json").read_text(encoding="utf-8"))
+        value = self._call("read", directory.name)
+        if value is None:
+            raise FileNotFoundError(directory.name)
+        return value
+
+    def write(self, directory: Path, manifest: dict, generation: str | None = None):
+        if self.postgres:
+            if manifest.get("name") != directory.name:
+                raise ValueError("实例登记名与状态目录不一致")
+            self._call("write", directory.name, manifest, generation)
+        else:
+            (directory / "instance.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                                                     encoding="utf-8")
+
+    def delete(self, directory: Path):
+        if self.postgres:
+            self._call("delete", directory.name)
+        else:
+            (directory / "instance.json").unlink()
+
+    def list(self) -> dict[str, dict]:
+        if not self.postgres:
+            raise RuntimeError("当前实例登记使用文件状态")
+        return {record["name"]: record for record in self._call("list")}

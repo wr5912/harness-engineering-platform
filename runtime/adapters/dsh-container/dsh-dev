@@ -31,6 +31,7 @@ import urllib.request
 
 import yaml
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 if sys.version_info < (3, 10):
@@ -39,7 +40,7 @@ if sys.version_info < (3, 10):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, SOURCES, effective_node, instance_desired_source, real_file_below, resolve, strict_json  # noqa: E402
-from workspace_paths import instance_belongs_to_workspace, instances_root, sites_config, source_catalog, workspace_descriptor, workspace_id, workspace_local_path
+from workspace_paths import InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, source_catalog, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
 WEB_ADAPTER = ADAPTER.parent / "dsh-web"
@@ -992,6 +993,30 @@ def instance_dir(name: str) -> Path:
     return STATE_ROOT / name
 
 
+@lru_cache(maxsize=16)
+def _instance_registry(data_root: Path) -> InstanceRegistry:
+    return InstanceRegistry(ADAPTER.parents[2], data_root, NODE_EXECUTABLE)
+
+
+def instance_registry() -> InstanceRegistry:
+    return _instance_registry(REPO)
+
+
+def instance_registration_entries():
+    registry = instance_registry()
+    if registry.postgres:
+        return [(instance_dir(name), manifest) for name, manifest in registry.list().items()]
+    return [(path.parent, None) for path in sorted(STATE_ROOT.glob("*/instance.json")) if path.is_file()]
+
+
+def write_instance_registration(target: Path, manifest: dict, *, atomic=False, generation=None) -> None:
+    registry = instance_registry()
+    if atomic and not registry.postgres:
+        _atomic_replace(target / "instance.json", (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
+    else:
+        registry.write(target, manifest, generation)
+
+
 def legacy_project_name(name: str) -> str:
     return f"dsh-dev-{name}"
 
@@ -1007,7 +1032,7 @@ def scoped_project_name(name: str) -> str:
 def project_name(name: str) -> str:
     """保留已有登记的旧项目，使用工作区名创建新项目。"""
     try:
-        manifest = json.loads((instance_dir(name) / "instance.json").read_text(encoding="utf-8"))
+        manifest = instance_registry().read(instance_dir(name))
         legacy = legacy_project_name(name)
         if instance_belongs_to_workspace(REPO, manifest) and manifest.get("project") in (None, legacy):
             return legacy
@@ -1065,9 +1090,9 @@ def assert_project_workspace_origin(contract: dict, target: Path) -> dict | None
             # 已有工作副本从真实实例登记恢复身份，版本缓存位置只用于确认这次迁移。
             registration = target / "instance.json"
             try:
-                if registration.is_symlink():
+                if not instance_registry().postgres and registration.is_symlink():
                     raise ValueError()
-                manifest = json.loads(registration.read_text(encoding="utf-8"))
+                manifest = instance_registry().read(target)
                 recorded_project = manifest.get("harness_runtime", {}).get("project_workspace", {})
                 if manifest.get("candidate_source_root") != recorded_origin.get("candidate_source_root") \
                         or recorded_project.get("path") != recorded_origin.get("project_path"):
@@ -1397,9 +1422,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                                   "launch_config_file": contract["business_control"]["config_file"]}} if business else {}),
         **({key: current[1][key] for key in ("asset_load", "asset_reload_attempt") if key in current[1]} if current else {}),
     }
-    (target / "instance.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_instance_registration(target, manifest)
     return target
 
 
@@ -1482,10 +1505,10 @@ def command_compose(args: argparse.Namespace) -> None:
 
 def load_instance(name: str) -> tuple[Path, dict]:
     target = instance_dir(name)
-    manifest_path = target / "instance.json"
-    if not manifest_path.is_file():
-        fail(f"未找到实例 {name} 的状态文件；先执行 dsh-dev up")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        manifest = instance_registry().read(target)
+    except FileNotFoundError:
+        fail(f"未找到实例 {name} 的登记；先执行 dsh-dev up")
     require_instance_workspace(name, manifest)
     return target, manifest
 
@@ -1529,13 +1552,17 @@ def require_up_arguments(args: argparse.Namespace) -> None:
 def reserved_instance_ports(exclude_name: str) -> set[int]:
     """本工作区登记与宿主 Docker 已登记实例共用端口范围，包括停止的容器。"""
     ports = docker_reserved_instance_ports(exclude_name)
+    registry = instance_registry()
+    if registry.postgres:
+        return ports | {port for name, manifest in registry.list().items()
+                        if name != exclude_name and (port := instance_recorded_port(manifest)) is not None}
     if not STATE_ROOT.is_dir():
         return ports
     for target in STATE_ROOT.iterdir():
         if target.name == exclude_name:
             continue
         try:
-            manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
+            manifest = registry.read(target)
         except (OSError, json.JSONDecodeError):
             continue
         port = instance_recorded_port(manifest)
@@ -1563,7 +1590,7 @@ def docker_reserved_instance_ports(exclude_name: str) -> set[int]:
         if exclude_name and container.get("name") == container_name(exclude_name) and container.get("Project") == project_name(exclude_name) \
                 and docker_registration_matches(exclude_name, [container]):
             try:
-                manifest = json.loads((instance_dir(exclude_name) / "instance.json").read_text(encoding="utf-8"))
+                manifest = instance_registry().read(instance_dir(exclude_name))
                 if instance_belongs_to_workspace(REPO, manifest):
                     continue
             except (OSError, ValueError, TypeError):
@@ -2095,7 +2122,7 @@ def assert_reload_cas(args: argparse.Namespace) -> None:
 def record_reload_attempt(name: str, status: str, message: str) -> None:
     target, manifest = load_instance(name)
     manifest["asset_reload_attempt"] = {"status": status, "at": datetime.now(timezone.utc).isoformat(), "message": message}
-    (target / "instance.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_instance_registration(target, manifest)
 
 
 def prepare_load_expectation(name: str, contract: dict) -> dict:
@@ -2156,7 +2183,7 @@ def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
             manifest["asset_load"] = receipt
             message = "实际加载已核验" if current else "实际加载快照已核验；当前来源已有后续变化，可按需重载"
             manifest["asset_reload_attempt"] = {"status": "verified", "at": receipt["loaded_at"], "message": message}
-            (target / "instance.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            write_instance_registration(target, manifest)
             if not current:
                 print("dsh-dev warning: " + message, file=sys.stderr)
             return {"status": "current" if current else "pending_reload", "current_digest": current_source["digest"], "loaded": receipt}
@@ -2288,7 +2315,7 @@ def command_up(args: argparse.Namespace) -> None:
                 if not dry_run and contract.get("business_control") and previous_digest:
                     # 启动可能先保存新来源再失败；登记同步到实际来源，使同名重试仍可通过预检。
                     try:
-                        manifest = json.loads((instance_dir(args.name) / "instance.json").read_text(encoding="utf-8"))
+                        manifest = instance_registry().read(instance_dir(args.name))
                     except (OSError, ValueError):
                         manifest = {}
                     if manifest.get("agent_id") == contract["agent_id"] and manifest.get("source_id") == contract["source_id"] \
@@ -2411,25 +2438,22 @@ def runtime_image_references() -> tuple[set[str], list[str]]:
         add((state.get("selected") or {}).get("id"))
     except (OSError, ValueError, TypeError) as error:
         return references, [f"Runtime 镜像登记不可读：{error}"]
-    if STATE_ROOT.exists():
-        for directory in STATE_ROOT.iterdir():
-            if not (directory / "instance.json").is_file():
-                continue
-            try:
-                manifest = json.loads((directory / "instance.json").read_text(encoding="utf-8"))
-                add(manifest.get("image_id"))
-                previous = state.get("previousByInstance")
-                if isinstance(previous, dict):
-                    add(previous.get(directory.name, {}).get("id"))
-                receipt = directory / "runtime-image-switch.json"
-                if receipt.is_file():
-                    value = json.loads(receipt.read_text(encoding="utf-8"))
-                    add(value.get("previous", {}).get("image_id"))
-                    if value.get("status") in ("switching", "recovering", "recovery_required"):
-                        add(value.get("image", {}).get("image_id"))
-                        add(value.get("previous_manifest", {}).get("image_id"))
-            except (OSError, ValueError, TypeError) as error:
-                warnings.append(f"实例镜像引用不可读：{directory}: {error}")
+    for directory, stored in instance_registration_entries():
+        try:
+            manifest = stored if stored is not None else instance_registry().read(directory)
+            add(manifest.get("image_id"))
+            previous = state.get("previousByInstance")
+            if isinstance(previous, dict):
+                add(previous.get(directory.name, {}).get("id"))
+            receipt = directory / "runtime-image-switch.json"
+            if receipt.is_file():
+                value = json.loads(receipt.read_text(encoding="utf-8"))
+                add(value.get("previous", {}).get("image_id"))
+                if value.get("status") in ("switching", "recovering", "recovery_required"):
+                    add(value.get("image", {}).get("image_id"))
+                    add(value.get("previous_manifest", {}).get("image_id"))
+        except (OSError, ValueError, TypeError) as error:
+            warnings.append(f"实例镜像引用不可读：{directory}: {error}")
     return references, warnings
 
 
@@ -2521,18 +2545,18 @@ def command_runtime_image_audit(args: argparse.Namespace) -> None:
     """只读报告实例的实际镜像与登记差异，不停止容器或修改自启动策略。"""
     entries = []
     with instance_startup_lock():
-        for path in sorted(STATE_ROOT.glob("*/instance.json")):
+        for directory, stored in instance_registration_entries():
             try:
-                manifest = json.loads(path.read_text(encoding="utf-8"))
+                manifest = stored if stored is not None else instance_registry().read(directory)
             except (OSError, ValueError) as error:
-                entries.append({"name": path.parent.name, "status": "warning", "error": f"实例登记无法读取：{error}"})
+                entries.append({"name": directory.name, "status": "warning", "error": f"实例登记无法读取：{error}"})
                 continue
             if not isinstance(manifest, dict):
-                entries.append({"name": path.parent.name, "status": "warning", "error": "实例登记不是 JSON 对象"})
+                entries.append({"name": directory.name, "status": "warning", "error": "实例登记不是 JSON 对象"})
                 continue
             if not instance_belongs_to_workspace(REPO, manifest):
                 continue
-            name = path.parent.name
+            name = directory.name
             running_id, query_failed = running_dsh_image_id(name, include_stopped=True)
             if query_failed:
                 entries.append({"name": name, "status": "warning", "error": "未能查询当前容器镜像"})
@@ -2542,11 +2566,11 @@ def command_runtime_image_audit(args: argparse.Namespace) -> None:
             errors = io.StringIO()
             try:
                 with redirect_stderr(errors):
-                    image = selected_runtime_image((path.parent, manifest))
+                    image = selected_runtime_image((directory, manifest))
                     if not image.get("image_id"):
                         print("dsh-dev warning: 实例未登记镜像 ID，按实际容器读取。", file=sys.stderr)
                         image = {**image, "local_image_tag": running_id, "image_id": running_id}
-                    validate_image_identity({"image": image}, current=(path.parent, manifest), override=image)
+                    validate_image_identity({"image": image}, current=(directory, manifest), override=image)
                     if running_id != image["image_id"]:
                         print(f"dsh-dev warning: 实例 {name} 实际镜像 {running_id} 与登记 {image['image_id']} 不同。", file=sys.stderr)
             except SystemExit as error:
@@ -2704,7 +2728,6 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     warn_runtime_image_references()
     next_manifest = {**manifest, "image_tag": identity["image_tag"], "image_id": identity["image_id"],
                      "image_build_fingerprint": identity["image_build_fingerprint"], "image_platform": identity["platform"]}
-    manifest_path = target / "instance.json"
     def start_and_verify(value):
         contract = asset_contract(value)
         contract["image"] = {**contract.get("image", {}), **selected_runtime_image((target, value))}
@@ -2717,7 +2740,7 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         except SystemExit as error:
             raise RuntimeError(redact_secrets(errors.getvalue().strip()) or str(error)) from error
         value.pop("runtime_image_error", None)
-        _atomic_replace(manifest_path, (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode())
+        write_instance_registration(target, value, atomic=True)
         expectation = prepare_load_expectation(args.name, contract) if not manifest.get("mounts", {}).get("analysis_workspace") else None
         environment = instance_compose_env(value)
         if not value.get("runtime_environment_secret"):
@@ -3068,15 +3091,12 @@ def command_ps(args: argparse.Namespace) -> None:
     entries = []
     unowned_record_count = 0
     observation = docker_instance_observation()
-    if STATE_ROOT.is_dir():
-        for target in sorted(STATE_ROOT.iterdir()):
-            manifest_path = target / "instance.json"
-            if not manifest_path.is_file():
-                continue
+    if instance_registry().postgres or STATE_ROOT.is_dir():
+        for target, stored in instance_registration_entries():
             # 共享状态内损坏的登记无法确认归属，不将名称或状态归入当前用户。
             owned = False
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest = stored if stored is not None else instance_registry().read(target)
                 if not isinstance(manifest, dict):
                     raise ValueError("状态文件根必须是 JSON 对象")
                 if not instance_belongs_to_workspace(REPO, manifest):
@@ -3642,16 +3662,18 @@ def command_stop(args: argparse.Namespace) -> None:
     _, manifest = load_instance(args.name)
     report = stop_instance(args.name, manifest, remove=False)
     if manifest.get("profile") == "sdk" and manifest.get("status") in {"starting", "running"}:
-        path = instance_dir(args.name) / "instance.json"
-        latest = json.loads(path.read_text(encoding="utf-8"))
+        target = instance_dir(args.name)
+        latest = instance_registry().read(target)
         if latest.get("sdk_operation_id") == manifest.get("sdk_operation_id"):
             latest["status"] = "stopped"
-            _atomic_replace(path, (json.dumps(latest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            write_instance_registration(target, latest, atomic=True, generation=manifest.get("sdk_operation_id"))
     print(json.dumps(report, ensure_ascii=False))
 
 
 def command_adopt(args: argparse.Namespace) -> None:
     """迁移停止的旧 Compose 项目。原 HOME 与原配置保留用于恢复。"""
+    if instance_registry().postgres:
+        fail("采用 PostgreSQL 实例登记前完成旧 Compose 项目迁移")
     name = args.name
     with instance_startup_lock():
         target, manifest = load_instance(name)
@@ -3801,9 +3823,11 @@ def delete_instance(name: str, manifest: dict) -> dict:
         report["detail"] = "删除后 HOME 卷未保留；拒绝删除登记"
         print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
         raise SystemExit(1)
+    registry = instance_registry()
+    if registry.postgres or manifest.get("home_directory") or manifest.get("project_workspace_host"):
+        registry.delete(target)
     if manifest.get("home_directory") or manifest.get("project_workspace_host"):
         # HOME 位于登记目录之下；删除实例不能同时删除 Session 和原生 MCP 设置。
-        (target / "instance.json").unlink()
         (target / "compose.yaml").unlink(missing_ok=True)
         (target / "model.patch.yml").unlink(missing_ok=True)
         (target / "business.patch.yml").unlink(missing_ok=True)
@@ -3850,6 +3874,13 @@ def validate_existing_identity(name: str, manifest: dict, contract: dict, mode: 
 
 def existing_instance(name: str) -> tuple[Path, dict] | None:
     target = instance_dir(name)
+    if instance_registry().postgres:
+        try:
+            manifest = instance_registry().read(target)
+        except FileNotFoundError:
+            return None
+        require_instance_workspace(name, manifest)
+        return target, manifest
     if not target.exists():
         return None
     manifest_path = target / "instance.json"
@@ -4168,7 +4199,7 @@ def main() -> None:
     os.environ["HARNESS_ASSET_ROOT"] = str(REPO)
     try:
         args.handler(args)
-    except ValueError as error:
+    except (ValueError, RuntimeError) as error:
         fail(str(error))
 
 

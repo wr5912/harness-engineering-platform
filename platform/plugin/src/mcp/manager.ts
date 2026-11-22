@@ -181,7 +181,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       businessGroupUrl: (id: string) => businessRuntime.groupUrl(id),
       businessGroupFetch: (id: string, sessionId?: string) => businessRuntime.groupFetch(id, sessionId),
     } : {}),
-    acceptGroupTransport: (req: any) => {
+    acceptGroupTransport: async (req: any) => {
       const encoded = req.headers['x-harness-business-context']
       let candidate: any
       try {
@@ -195,7 +195,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       if ((!registered && candidate.routing) || (registered && control.isUnrestrictedInstance(selected))) {
         requireBusinessToken(req.headers.authorization, assetRoot)
         if (registered) try {
-          const instance = resolveBusinessInstance(assetRoot, registered)
+          const instance = await resolveBusinessInstance(assetRoot, registered)
           control.registerInstance(instance.binding)
           const sessionId = candidate.routing?.sessionId ?? candidate.context?.scope?.sessionId
           let context: BusinessContext | undefined
@@ -207,8 +207,8 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
         return true
       }
       if (!registered || !control.enabled()) throw new BusinessTransportError('registration', '业务实例未开放')
-      let instance: ReturnType<typeof resolveBusinessInstance>
-      try { instance = resolveBusinessInstance(assetRoot, registered) }
+      let instance: Awaited<ReturnType<typeof resolveBusinessInstance>>
+      try { instance = await resolveBusinessInstance(assetRoot, registered) }
       catch { throw new BusinessTransportError('binding', '业务实例来源或代次不匹配') }
       const logical = new URL(req.url || '/', 'http://localhost')
       const path = ctx.webServer.publicPath(logical.pathname) + logical.search

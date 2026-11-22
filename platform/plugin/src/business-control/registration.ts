@@ -4,6 +4,7 @@ import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { instanceStateRoot, programRoot, workspaceConfigPath } from '../workspace.ts'
+import { postgresInstanceRegistry, readInstanceRegistration, savePostgresInstanceRegistration } from '../../../store/registration.mts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateBusinessGateway } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
@@ -80,9 +81,10 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
 export async function deleteBusinessInstance(assetRoot: string, name: string, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error('实例名必须是小写 kebab-case')
   const directory = join(instanceStateRoot(assetRoot), name), path = join(directory, 'instance.json')
-  const before = JSON.parse(await readFile(path, 'utf8'))
-  const digest = before.business_control?.source_digest
-  if (typeof before.agent_id !== 'string' || typeof before.source_id !== 'string' || typeof digest !== 'string') {
+  const program = programRoot()
+  const before = await readInstanceRegistration(program, assetRoot, name)
+  const digest = before?.business_control?.source_digest
+  if (!before || typeof before.agent_id !== 'string' || typeof before.source_id !== 'string' || typeof digest !== 'string') {
     throw new Error('受控实例来源登记不完整，拒绝删除；请先核对实例与网关配置')
   }
   let result: { stdout: string; stderr: string } | undefined
@@ -107,8 +109,12 @@ export async function deleteBusinessInstance(assetRoot: string, name: string, si
     if (!result) throw error
     // 容器已删除时恢复登记，保留 HOME 并允许同名重试网关清理。
     try {
-      await mkdir(directory, { recursive: true })
-      await writeFile(path, JSON.stringify(before, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+      if (postgresInstanceRegistry(program)) {
+        await savePostgresInstanceRegistration(program, assetRoot, before)
+      } else {
+        await mkdir(directory, { recursive: true })
+        await writeFile(path, JSON.stringify(before, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+      }
     } catch (recoveryError) {
       throw new Error(`DSH 容器已删除，但网关清理与实例登记恢复未完成；请核对两处登记。${(error as Error).message}；${(recoveryError as Error).message}`)
     }

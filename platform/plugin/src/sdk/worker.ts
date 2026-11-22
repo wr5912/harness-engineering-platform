@@ -24,19 +24,17 @@ const stop = async () => {
   if (stopping) return
   stopping = true; operation.status = 'stopping'; save()
   writeFileSync(join(directory, 'stop-requested'), '', { mode: 0o600 })
-  let current: ReturnType<typeof sdkInstance>
-  try { current = sdkInstance(config.root, operation) }
-  catch (error) { operation.status = 'unknown'; operation.error = redact((error as Error).message); save(); stopPromise = Promise.resolve(false); return }
-  if (current?.sdk_operation_id !== operation.id) {
-    // 只终止自己仍在准备的 CLI；不能因复用旧登记而停止另一代次容器。
-    child.kill('SIGTERM')
-    stopPromise = Promise.resolve(false)
-    return
-  }
-  stopPromise = stopSdkInstance(config.root, operation, cli, environment).then(() => {
+  stopPromise = (async () => {
+    const current = await sdkInstance(config.root, operation, config.program)
+    if (current?.sdk_operation_id !== operation.id) {
+      // 只终止自己仍在准备的 CLI，保留另一代次容器。
+      child.kill('SIGTERM')
+      return false
+    }
+    await stopSdkInstance(config.root, operation, cli, environment)
     child.kill('SIGTERM')
     return true
-  }).catch(error => {
+  })().catch(error => {
     operation.error = redact(error.message)
     operation.status = 'unknown'
     try { save() } catch { console.warn('SDK 停止状态暂无法保存') }
@@ -81,7 +79,8 @@ async function finish(code: number | null) {
   line(pending)
   const stopped = stopPromise ? await stopPromise : false
   let beforeLaunch = false
-  try { beforeLaunch = sdkInstance(config.root, operation)?.sdk_operation_id !== operation.id } catch { /* 无法读取登记时保留未知。 */ }
+  try { beforeLaunch = (await sdkInstance(config.root, operation, config.program))?.sdk_operation_id !== operation.id }
+  catch { /* 无法读取登记时保留未知。 */ }
   operation.status = stopping ? (stopped || beforeLaunch && !operation.runtime_started
     || result?.status === 'stopped' && result.runtime_started === false ? 'stopped' : 'unknown') : result?.status === 'unknown' ? 'unknown'
     : result?.status === 'stopped' ? 'stopped' : result?.status === 'failed' ? 'failed'

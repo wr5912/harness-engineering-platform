@@ -122,7 +122,7 @@ async function fixture(t, options = {}) {
     source_id: 'business:soc',
     agent_id: 'soc', web_base_path: '/agents/soc/instances/source-instance/',
     business_control: { runtime_generation: 'generation-1', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
-  const { binding } = manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
+  const { binding } = await manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'source-instance' })
   manager.configureBusinessControlStateRoot(root, join(root, 'state'))
   const control = manager.getBusinessControl(root)
   control.registerInstance(binding)

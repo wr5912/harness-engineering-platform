@@ -16,6 +16,7 @@ import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
 import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
+import { postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 
 const execFile = promisify(execFileCallback)
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -402,7 +403,10 @@ async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ s
 }
 
 async function manifestFor(assetRoot: string, name: string): Promise<Record<string, unknown> | null> {
-  const manifest = await readJson(join(instanceStateRoot(assetRoot), name, 'instance.json'))
+  const program = programRoot()
+  const manifest = postgresInstanceRegistry(program)
+    ? await readInstanceRegistration(program, assetRoot, name)
+    : await readJson(join(instanceStateRoot(assetRoot), name, 'instance.json'))
   if (manifest && !workspaceOwnsInstance(assetRoot, manifest)) throw new Error(`实例 ${name} 不属于当前工作区或缺少可确认的迁移来源`)
   return manifest
 }
@@ -418,9 +422,9 @@ async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
   const parsed = JSON.parse(result.stdout || '{}') as { instances?: Record<string, unknown>[] }
   const observedAt = new Date().toISOString()
   const gatewayRows = await businessAccess(assetRoot, false).then(value => value.gateway.instances as Record<string, unknown>[], () => [])
-  const gatewayUrl = (instance: Record<string, unknown>): string | undefined => {
+  const gatewayUrl = async (instance: Record<string, unknown>): Promise<string | undefined> => {
     if (!instance.business_gateway || typeof instance.agent_id !== 'string' || typeof instance.name !== 'string') return undefined
-    try { return businessGatewayEntry(assetRoot, instance.agent_id, instance.name) }
+    try { return await businessGatewayEntry(assetRoot, instance.agent_id, instance.name) }
     catch { return undefined }
   }
   return {
@@ -428,12 +432,12 @@ async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
     workspace_id: workspaceIdentity(assetRoot).id,
     observed_at: observedAt,
     state_root: instanceStateRoot(assetRoot),
-    instances: (parsed.instances || []).map(instance => ({ observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state),
+    instances: await Promise.all((parsed.instances || []).map(async instance => ({ observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state),
       ...(instance.business_gateway ? {
         access_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.accessMode ?? instance.access_mode,
         identity_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.identityMode ?? instance.identity_mode,
-        access_url: gatewayUrl(instance),
-      } : {}) }) as InstanceRecord),
+        access_url: await gatewayUrl(instance),
+      } : {}) }) as InstanceRecord)),
   }
 }
 
@@ -450,10 +454,13 @@ async function assertKnownForMutation(assetRoot: string, name: string, signal?: 
 }
 
 async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; workspace_capability: WorkspaceCapability }> {
-  const hasRegistration = request.operation === 'create' && await stat(join(instanceStateRoot(assetRoot), request.name, 'instance.json')).then(() => true, error => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-    throw error
-  })
+  const program = programRoot()
+  const hasRegistration = request.operation === 'create' && (postgresInstanceRegistry(program)
+    ? await readInstanceRegistration(program, assetRoot, request.name) !== null
+    : await stat(join(instanceStateRoot(assetRoot), request.name, 'instance.json')).then(() => true, error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }))
   if (hasRegistration) {
     throw new Error(`实例 ${request.name} 已有登记；请打开实例详情使用启动，或选择新的实例名称`)
   }
@@ -704,7 +711,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
               || !sourceDigest || sourceDigest !== request.expected_source_digest) {
               throw new Error('受控实例启动后来源登记与预览不一致')
             }
-            businessGatewayEntry(assetRoot, agentId, name)
+            await businessGatewayEntry(assetRoot, agentId, name)
           } catch (error) {
             try { await runDsh(assetRoot, ['stop', name]) }
             catch { throw new Error(`实例已启动但网关登记失败，回退状态未知；请刷新实例与网关配置。${(error as Error).message}`) }
@@ -883,7 +890,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
         const url = new URL(result.stdout.trim())
         if (manifest.business_control) {
           if (typeof manifest.agent_id !== 'string') throw new Error('业务实例缺少 Agent 登记')
-          const entry = businessGatewayEntry(assetRoot, manifest.agent_id, name)
+          const entry = await businessGatewayEntry(assetRoot, manifest.agent_id, name)
           if (url.href !== entry) throw new Error('实例返回的业务网关地址与登记入口不一致')
           return ok({ url: entry, lan_access: false })
         }

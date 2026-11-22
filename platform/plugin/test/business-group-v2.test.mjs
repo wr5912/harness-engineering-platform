@@ -102,7 +102,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   const url = new URL(`http://127.0.0.1:${server.address().port}/hep/mcp/groups/soc-tools/v2`)
   access.gateway.managementUrl = `${url.origin}/hep/#/gateway`
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
-  const { binding } = resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'soc-instance' })
+  const { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'soc-instance' })
   const control = getBusinessControl(root)
   control.setAvailable(true)
   control.registerInstance(binding)

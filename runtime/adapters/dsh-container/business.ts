@@ -10,7 +10,7 @@ import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platfo
 import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
 import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
-import { instanceStateRoot } from '../../../platform/plugin/src/workspace.ts'
+import { readInstanceRegistration } from '../../../platform/store/registration.mts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
@@ -354,18 +354,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv[2] === '--register') {
       const assetRoot = resolve(process.argv[3]!), instanceId = process.argv[4]!
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)) throw new Error('业务实例名称无效')
-      const manifest = JSON.parse(readFileSync(join(instanceStateRoot(assetRoot), instanceId, 'instance.json'), 'utf8'))
+      const manifest = await readInstanceRegistration(programRoot, assetRoot, instanceId)
+      if (!manifest) throw new Error('未找到业务实例登记')
       const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
         sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
         identityMode: manifest.business_control?.identity_mode }
-      resolveBusinessInstance(assetRoot, registration)
+      await resolveBusinessInstance(assetRoot, registration)
       await updateGatewayRegistration(assetRoot, registration, false, process.argv[5])
-      console.log(JSON.stringify({ url: businessGatewayEntry(assetRoot, registration.agentId, instanceId) }))
+      console.log(JSON.stringify({ url: await businessGatewayEntry(assetRoot, registration.agentId, instanceId) }))
       process.exit(0)
     }
     if (process.argv[2] === '--entry') {
       const assetRoot = resolve(process.argv[3]!), agentId = process.argv[4]!, instanceId = process.argv[5]!
-      const url = businessGatewayEntry(assetRoot, agentId, instanceId)
+      const url = await businessGatewayEntry(assetRoot, agentId, instanceId)
       const access = effectiveBusinessAccess(assetRoot, JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8')))
       const selected = access.gateway.instances.find((item: { agentId: string; instanceId: string }) => item.agentId === agentId && item.instanceId === instanceId)
       console.log(JSON.stringify({ url, accessMode: selected?.accessMode === 'anonymous' ? 'anonymous' : 'authenticated' }))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,9 @@ import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../store.mts'
 import { backupDatabase, restoreDatabase } from '../backup.mts'
-import { importInstances, planInstanceImport } from '../instances.mts'
+import { activateInstanceDatabase, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, saveInstance } from '../instances.mts'
+import { readInstanceRegistration } from '../registration.mts'
+import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
@@ -71,7 +73,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       writeFileSync(file, JSON.stringify({ name, asset_root: data, agent_id: 'demo-agent', port: 18001, profile: 'web', model_policy: { source: 'fixture' } }))
       return file
     }
-    legacy('saved-instance')
+    const savedFile = legacy('saved-instance')
     const duplicate = legacy('z-duplicate')
     const conflicting = planInstanceImport(data)
     assert.equal(conflicting.issues.length, 1)
@@ -84,6 +86,26 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'unchanged')
     const imported = await sql`select payload from hep.instances where workspace_id = ${workspace}`.execute(app)
     assert.deepEqual(imported.rows[0].payload.model_policy, { source: 'fixture' })
+    await assert.rejects(listInstances(data, appFile), /尚未激活/)
+    await assert.rejects(activateInstanceDatabase(data, appFile, '0'.repeat(64)), /已变化/)
+    assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
+    const raw = readFileSync(savedFile, 'utf8')
+    await saveInstance(data, appFile, { ...JSON.parse(raw), status: 'running' })
+    assert.equal(readFileSync(savedFile, 'utf8'), raw)
+    assert.equal((await listInstances(data, appFile))[0].payload.status, 'running')
+    const input = { name: 'sdk-fixture', asset_root: data, agent_id: 'demo-agent', port: null, profile: 'sdk',
+      status: 'starting', sdk_operation_id: 'new-generation' }
+    await assert.rejects(saveInstance(data, appFile, input, 'new-generation'), /代次/)
+    await saveInstance(data, appFile, input)
+    await assert.rejects(saveInstance(data, appFile, input, 'previous-generation'), /代次/)
+    await saveInstance(data, appFile, { ...input, status: 'stopped' }, input.sdk_operation_id)
+    assert.equal((await listInstances(data, appFile, 'sdk-fixture'))[0].payload.status, 'stopped')
+    assert.deepEqual(await deleteInstanceRegistration(data, appFile, 'sdk-fixture'), { deleted: true })
+    assert.deepEqual(await listInstances(data, appFile, 'sdk-fixture'), [])
+    setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_INSTANCE_PG_ENABLED=true'] })
+    mkdirSync(join(root, 'platform', 'store'), { recursive: true })
+    symlinkSync(new URL('../instances.mts', import.meta.url), join(root, 'platform', 'store', 'instances.mts'))
+    assert.equal((await readInstanceRegistration(root, data, 'saved-instance')).status, 'running')
     const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
     assert.match(backup.sha256, /^[a-f0-9]{64}$/)
@@ -100,6 +122,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     admin = undefined
     run('stop', container)
     assert.equal((await inspectStore(appFile)).state, 'unreachable')
+    assert.equal(readFileSync(savedFile, 'utf8'), raw)
+    await assert.rejects(readInstanceRegistration(root, data, 'saved-instance'))
   } finally {
     await app?.destroy()
     await admin?.destroy()

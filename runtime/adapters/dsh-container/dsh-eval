@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 ADAPTER = Path(__file__).resolve().parent
 sys.path.insert(0, str(ADAPTER))
-from workspace_paths import PROGRAM_ROOT, asset_root, instances_root, sites_config, workspace_id
+from workspace_paths import InstanceRegistry, PROGRAM_ROOT, asset_root, instances_root, sites_config, workspace_id
 REPO = asset_root()
 EVALUATION_SCRIPTS = PROGRAM_ROOT / "runtime/research"
 for import_root in (ADAPTER, EVALUATION_SCRIPTS):
@@ -418,8 +418,13 @@ def authentication_url(name: str) -> str:
         label="取得 DSH 认证入口", timeout=90, env=os.environ.copy(),
     )
     url = completed.stdout.strip()
-    manifest_path = instances_root(REPO) / name / "instance.json"
-    manifest = strict_json(manifest_path) if manifest_path.is_file() else {}
+    registry = InstanceRegistry(ADAPTER.parents[2], REPO, NODE_EXECUTABLE)
+    try:
+        manifest = registry.read(instances_root(REPO) / name)
+    except FileNotFoundError:
+        manifest = {}
+    except RuntimeError as error:
+        raise EvaluationError(str(error)) from error
     if manifest.get("business_control"):
         entry = checked_process(
             [NODE_EXECUTABLE, str(ADAPTER / "business.ts"), "--entry", str(REPO), manifest["agent_id"], name],
@@ -451,14 +456,16 @@ def stop_instance(name: str) -> bool:
         return False
     if completed.returncode != 0:
         return False
-    manifest_path = instances_root(REPO) / name / "instance.json"
     try:
-        if manifest_path.is_file() and strict_json(manifest_path).get("business_control"):
+        registration = InstanceRegistry(ADAPTER.parents[2], REPO, NODE_EXECUTABLE)
+        if registration.read(instances_root(REPO) / name).get("business_control"):
             completed = run_process(
                 [*dsh_dev_command(), "delete", name], timeout=180, env=os.environ.copy(),
             )
             return completed.returncode == 0
-    except (EvaluationError, OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+    except FileNotFoundError:
+        return True
+    except (EvaluationError, OSError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt):
         return False
     return True
 

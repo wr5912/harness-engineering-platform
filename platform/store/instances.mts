@@ -11,7 +11,7 @@ import { createStore, readDatabaseUrl } from './store.mts'
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const instanceStatuses = new Set(['creating', 'starting', 'running', 'stopping', 'stopped', 'deleting', 'deleted', 'failed', 'unknown'])
-type InstancePayload = Record<string, unknown>
+export type InstancePayload = Record<string, unknown>
 type LegacyRecord = {
   name: string
   agentId: string
@@ -27,12 +27,9 @@ function nonempty(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null
 }
 
-function readRecord(path: string, name: string, workspace: ReturnType<typeof workspaceIdentity>): { row: LegacyRecord; content: Buffer } {
-  if (!lstatSync(path).isFile()) throw new Error('实例登记须为普通文件')
-  const content = readFileSync(path)
-  const payload = JSON.parse(content.toString('utf8')) as InstancePayload
+function registrationRecord(payload: InstancePayload, name: string, workspace: ReturnType<typeof workspaceIdentity>): LegacyRecord {
   const recordedRoot = nonempty(payload?.asset_root)
-  if (payload?.name !== name || (payload.workspace_id && payload.workspace_id !== workspace.id)
+  if (!namePattern.test(name) || payload?.name !== name || (payload.workspace_id && payload.workspace_id !== workspace.id)
     || (!recordedRoot || ![workspace.root, ...workspace.legacyRoots].includes(resolve(recordedRoot)))) {
     throw new Error('实例名称或工作区归属与现场文件不一致')
   }
@@ -45,12 +42,12 @@ function readRecord(path: string, name: string, workspace: ReturnType<typeof wor
   }
   const explicit = typeof port === 'number' && (port < DEFAULT_INSTANCE_START || port > DEFAULT_INSTANCE_END)
   const status = nonempty(payload.status)
-  const commit = nonempty(payload.source_ref)?.match(/^(?:[^@]+@)?([a-f0-9]{40})$/)?.[1] ?? null
-  return { content, row: {
+  const commit = nonempty(payload.source_ref)?.match(/^(?:git:|[^@]+@)?([a-f0-9]{40})$/)?.[1] ?? null
+  return {
     name, agentId, harnessCommit: commit, imageRef: nonempty(payload.image_id) ?? nonempty(payload.image_tag),
     mode: sdk ? 'sdk' : explicit ? 'explicit' : 'managed', port: port as number | null,
     status: status && instanceStatuses.has(status) ? status : 'unknown', payload,
-  } }
+  }
 }
 
 function legacyInstances(dataRoot: string) {
@@ -70,7 +67,9 @@ function legacyInstances(dataRoot: string) {
     const path = join(directory, 'instance.json')
     if (!existsSync(path)) continue
     try {
-      const { row, content } = readRecord(path, name, workspace)
+      if (!lstatSync(path).isFile()) throw new Error('实例登记须为普通文件')
+      const content = readFileSync(path)
+      const row = registrationRecord(JSON.parse(content.toString('utf8')), name, workspace)
       if (row.port !== null && row.status !== 'deleted') {
         const existing = ports.get(row.port)
         if (existing) throw new Error('端口与实例 ' + existing + ' 重复')
@@ -125,4 +124,96 @@ export async function importInstances(dataRoot: string, urlFile: string, expecte
   } finally {
     await db.destroy()
   }
+}
+
+type InstanceStore = ReturnType<typeof createStore>
+type RegisteredInstance = { id: string; payload: InstancePayload }
+
+async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
+  operation: (db: InstanceStore, workspace: ReturnType<typeof workspaceIdentity>) => Promise<T>): Promise<T> {
+  const workspace = workspaceIdentity(dataRoot)
+  const db = createStore(readDatabaseUrl(urlFile))
+  try {
+    const scope = (await sql<{ root: string; host: string }>`
+      select w.root, w.host from hep.workspaces w join hep.domain_imports d on d.workspace_id = w.id
+      where w.id = ${workspace.id} and d.domain = 'instances' and d.activated_at is not null`.execute(db)).rows[0]
+    if (!scope || scope.root !== workspace.root || scope.host !== hostname()) throw new Error('当前安装的 PostgreSQL 实例权威尚未激活')
+    return await operation(db, workspace)
+  } finally {
+    await db.destroy()
+  }
+}
+
+export async function activateInstanceDatabase(dataRoot: string, urlFile: string, expectedDigest: string) {
+  const report = planInstanceImport(dataRoot)
+  if (report.issues.length || report.source_digest !== expectedDigest) throw new Error('对账回执已变化，请重新预览')
+  const workspace = workspaceIdentity(dataRoot)
+  const db = createStore(readDatabaseUrl(urlFile))
+  try {
+    await db.transaction().execute(async transaction => {
+      const lock = 'hep:import:instances:' + workspace.id
+      await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
+      const applied = await sql<{ workspace_id: string }>`update hep.domain_imports d
+        set activated_at = coalesce(d.activated_at, now())
+        from hep.workspaces w where w.id = d.workspace_id and w.id = ${workspace.id} and w.root = ${workspace.root}
+        and w.host = ${hostname()} and d.domain = 'instances' and d.source_digest = ${expectedDigest}
+        and d.row_count = ${report.instances.length} returning d.workspace_id`.execute(transaction)
+      if (!applied.rows.length || planInstanceImport(dataRoot).source_digest !== expectedDigest) {
+        throw new Error('数据库导入回执与现场登记不一致')
+      }
+    })
+    return { status: 'activated', workspace_id: workspace.id, source_digest: expectedDigest }
+  } finally {
+    await db.destroy()
+  }
+}
+
+export function listInstances(dataRoot: string, urlFile: string, name?: string) {
+  if (name !== undefined && !namePattern.test(name)) throw new Error('实例名无效')
+  return useInstanceDatabase(dataRoot, urlFile, async (db, workspace) => {
+    const matchName = name === undefined ? sql`true` : sql`name = ${name}`
+    const result = await sql<RegisteredInstance>`select id, payload from hep.instances
+      where workspace_id = ${workspace.id} and deleted_at is null and ${matchName} order by name`.execute(db)
+    return result.rows
+  })
+}
+
+export function saveInstance(dataRoot: string, urlFile: string, payload: InstancePayload, expectedGeneration?: string) {
+  const name = nonempty(payload.name) ?? ''
+  return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    const row = registrationRecord(payload, name, workspace)
+    if (expectedGeneration) {
+      const matching = (await sql<{ id: string }>`select id from hep.instances where workspace_id = ${workspace.id}
+        and name = ${row.name} and deleted_at is null and payload->>'sdk_operation_id' = ${expectedGeneration} for update`.execute(transaction)).rows[0]
+      if (!matching || payload.sdk_operation_id !== expectedGeneration) throw new Error('实例登记已切换运行代次')
+    }
+    const updated = await sql<{ id: string }>`insert into hep.instances as instance
+      (id, workspace_id, name, agent_id, harness_commit, image_ref, port, mode, status, payload)
+      values (${randomUUID()}, ${workspace.id}, ${row.name}, ${row.agentId}, ${row.harnessCommit}, ${row.imageRef},
+        ${row.port}, ${row.mode}, ${row.status}::hep.instance_status, ${JSON.stringify(row.payload)}::jsonb)
+      on conflict (workspace_id, name) where deleted_at is null do update
+        set harness_commit = excluded.harness_commit, image_ref = excluded.image_ref, port = excluded.port, mode = excluded.mode,
+          status = excluded.status, payload = excluded.payload, updated_at = now()
+        where instance.agent_id = excluded.agent_id
+          and (${expectedGeneration ?? null}::text is null or instance.payload->>'sdk_operation_id' = ${expectedGeneration ?? null})
+      returning id`.execute(transaction)
+    if (!updated.rows.length) throw new Error('实例登记已切换来源或运行代次')
+    const id = updated.rows[0].id
+    await sql`insert into hep.instance_events (id, instance_id, kind, payload)
+      values (${randomUUID()}, ${id}, 'registration_saved', jsonb_build_object('status', ${row.status}::text))`.execute(transaction)
+    return { id }
+  }))
+}
+
+export function deleteInstanceRegistration(dataRoot: string, urlFile: string, name: string) {
+  if (!namePattern.test(name)) throw new Error('实例名无效')
+  return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    const removed = await sql<{ id: string }>`update hep.instances set status = 'deleted', deleted_at = now(), updated_at = now()
+      where workspace_id = ${workspace.id} and name = ${name} and deleted_at is null returning id`.execute(transaction)
+    for (const { id } of removed.rows) {
+      await sql`insert into hep.instance_events (id, instance_id, kind)
+        values (${randomUUID()}, ${id}, 'registration_deleted')`.execute(transaction)
+    }
+    return { deleted: removed.rows.length === 1 }
+  }))
 }

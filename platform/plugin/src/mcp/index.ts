@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { compositionCodeSource } from './source.ts'
 import { compositionInputSchema, compositionReadonly, compositionQueries } from './definition.ts'
 import { assertPublishedDependencies, compositionReferences, compositionConfig, publishCompositionVersion, publishedCompositionService, readCompositions, selectedComposition, versionConfig, writeCompositions } from './compositions.ts'
-import { instanceStateRoot, workspaceConfigPath, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
+import { programRoot, workspaceConfigPath, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
+import { readInstanceRegistration } from '../../../store/registration.mts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from './execution-receipts.ts'
 import { executableCatalog, type CompositionExecutionContext } from './extension.ts'
 import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, saveRegistry, type McpRegistry } from './executor.ts'
@@ -256,8 +257,8 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         const request = payload as any, { catalog, revision } = readCompositions(compositionsFile)
         if (request.revision !== revision) throw new Error('编排目录已变化，请重新读取')
         if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(request.instanceName)) throw new Error('请选择实际联调实例')
-        const manifest = JSON.parse(await readFile(join(instanceStateRoot(assetRoot), request.instanceName, 'instance.json'), 'utf8'))
-        if (!workspaceOwnsInstance(assetRoot, manifest) || !manifest.business_control?.source_digest) throw new Error('实例缺少已核对的工作区及来源')
+        const manifest = await readInstanceRegistration(programRoot(), assetRoot, request.instanceName)
+        if (!manifest || !workspaceOwnsInstance(assetRoot, manifest) || !manifest.business_control?.source_digest) throw new Error('实例缺少已核对的工作区及来源')
         if (!Array.isArray(request.compositionIds) || new Set(request.compositionIds).size !== request.compositionIds.length) throw new Error('请选择不重复的草稿 ID；空数组解除绑定')
         const compositions = await Promise.all(request.compositionIds.map(async (id: string) => {
           const draft = catalog.compositions.find(item => item.id === id)?.draft

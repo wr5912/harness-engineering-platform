@@ -262,7 +262,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   writeFileSync(join(root, 'config', 'sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(directory, 'business.secret'), randomBytes(48))
-  const { binding } = resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'soc-instance' })
+  const { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'soc-instance' })
   configureBusinessControlStateRoot(root, join(directory, 'business-state'))
   const control = getBusinessControl(root)
   control.setAvailable(true)
@@ -415,7 +415,7 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const accessPath = join(root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
   access.gateway.managementUrl = await platformProxy(t, manager.applyPlatform)
   writeFileSync(accessPath, JSON.stringify(access))
-  const control = getBusinessControl(root), { binding } = manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'fixture' })
+  const control = getBusinessControl(root), { binding } = await manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'fixture' })
   control.registerInstance(binding)
   control.bindSession(control.createContext(sharedInstanceIdentity(binding), binding), 'fixture-session')
   const connection = { businessConfig: { assetRoot: root, binding }, control }

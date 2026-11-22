@@ -1,11 +1,12 @@
 /** 为一次 SDK 应用执行生成无业务监听端口的标准容器。 */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { composeProcessEnvironment, runtimeComposeService } from './instance-compose.mts'
+import { loadEnvironment } from '../../../platform/env/config.mts'
 import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mts'
 
 const adapter = dirname(fileURLToPath(import.meta.url))
@@ -17,10 +18,22 @@ const labels = manifest.workspace_id && project !== `dsh-dev-${name}`
   : undefined
 const operationId = manifest.sdk_operation_id ?? randomUUID()
 let result: any, stopping = false, child: ChildProcess | undefined, generationWritten = false
+const programRoot = resolve(adapter, '../../..')
+const postgresRegistration = loadEnvironment({ root: programRoot }).HEP_INSTANCE_PG_ENABLED.value === true
+const registryCommand = (command: string, value?: unknown, expected?: string) => {
+  const args = [join(programRoot, 'platform/store/instance-io-cli.mts'), command, programRoot, manifest.asset_root, name]
+  if (expected) args.push(expected)
+  return JSON.parse(execFileSync(process.execPath, args, {
+    encoding: 'utf8', input: value === undefined ? undefined : JSON.stringify(value), timeout: 40000,
+  }))
+}
 const stopRequested = () => stopping || Boolean(process.env.HARNESS_SDK_STOP_FILE && existsSync(process.env.HARNESS_SDK_STOP_FILE))
 const ownsGeneration = () => {
   if (!generationWritten) return false
-  try { return JSON.parse(readFileSync(join(target, 'instance.json'), 'utf8')).sdk_operation_id === operationId }
+  try {
+    const registered = postgresRegistration ? registryCommand('read') : JSON.parse(readFileSync(join(target, 'instance.json'), 'utf8'))
+    return registered?.sdk_operation_id === operationId
+  }
   catch { return false }
 }
 const stop = () => { stopping = true; if (ownsGeneration()) child?.kill('SIGTERM') }
@@ -31,7 +44,7 @@ const cancelBeforeRuntime = () => {
     sdk_operation_id: operationId, event_count: 0, message: 'SDK 准备已停止，尚未启动 Runtime' }
   if (ownsGeneration()) {
     write(join(target, 'sdk-result.json'), report)
-    write(join(target, 'instance.json'), { ...instance, status: 'stopped' })
+    writeRegistration({ ...instance, status: 'stopped' }, operationId)
   }
   process.stdout.write(JSON.stringify(report) + '\n')
   process.exit(1)
@@ -46,6 +59,10 @@ if (launch.reuseHome && (home !== join(target, 'dsh-home') || !existsSync(home) 
 const owned = (path: string) => { if (process.getuid?.() === 0) chownSync(path, 1000, 1000) }
 const write = (path: string, value: unknown, mode = 0o644) => {
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { mode }); owned(path)
+}
+const writeRegistration = (value: unknown, expected?: string) => {
+  if (postgresRegistration) registryCommand('write', value, expected)
+  else write(join(target, 'instance.json'), value)
 }
 for (const directory of [target, runtime, home, join(home, 'profiles'), join(home, 'profiles/sdk')]) {
   mkdirSync(directory, { recursive: true }); owned(directory)
@@ -115,7 +132,7 @@ const instance = { ...manifest, profile: 'sdk', port: null, base_url: null, web_
   sdk_operation_id: operationId,
   status: 'starting', home_directory: home, sdk_options: join(runtime, 'options.json'), sdk_input: join(runtime, 'input.json') }
 cancelBeforeRuntime()
-write(join(target, 'instance.json'), instance)
+writeRegistration(instance)
 generationWritten = true
 const args = ['compose', '--env-file', '/dev/null', '--project-name', project, '--file', join(target, 'compose.yaml')]
 cancelBeforeRuntime()
@@ -150,7 +167,7 @@ const report = { type: 'result', name, profile: 'sdk', status, port: null, base_
   ...(result?.message ? { message: result.message } : {}) }
 if (ownsGeneration()) {
   write(join(target, 'sdk-result.json'), report)
-  write(join(target, 'instance.json'), { ...instance, status, last_session_id: report.session_id })
+  writeRegistration({ ...instance, status, last_session_id: report.session_id }, operationId)
 }
 process.stdout.write(JSON.stringify(report) + '\n')
 process.exitCode = status === 'completed' ? 0 : 1

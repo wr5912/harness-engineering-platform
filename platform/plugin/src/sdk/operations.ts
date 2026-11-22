@@ -6,9 +6,10 @@ import { join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { runtimeSource } from '../agents/business-source.ts'
 import { dataPath, sourceInfo } from '../tasks/files.ts'
-import { instanceStateRoot, programRoot, workspaceIdentity, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
+import { programRoot, workspaceIdentity, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
 import { redactRunText } from '../agents/run-files.ts'
 import { instanceModelSelection } from '../models/business-default.ts'
+import { readInstanceRegistration } from '../../../store/registration.mts'
 
 export type SdkOperation = {
   id: string; request_id: string; fingerprint: string; workspace_id: string; source: string; instance_id: string
@@ -29,10 +30,8 @@ export function saveSdkOperation(directory: string, operation: SdkOperation) {
 export function readSdkOperation(directory: string): SdkOperation {
   return JSON.parse(readFileSync(join(directory, 'operation.json'), 'utf8'))
 }
-export function sdkInstance(root: string, operation: SdkOperation): Record<string, any> | undefined {
-  const file = join(instanceStateRoot(root), operation.instance_id, 'instance.json')
-  if (!existsSync(file)) return undefined
-  return JSON.parse(readFileSync(file, 'utf8'))
+export async function sdkInstance(root: string, operation: SdkOperation, program = programRoot()): Promise<Record<string, any> | undefined> {
+  return await readInstanceRegistration(program, root, operation.instance_id) ?? undefined
 }
 /** 停止前核对本次运行身份，旧操作不能停止后来同名的实例。 */
 function assertSdkInstance(root: string, operation: SdkOperation, current: Record<string, any>) {
@@ -40,7 +39,7 @@ function assertSdkInstance(root: string, operation: SdkOperation, current: Recor
     || current.sdk_operation_id !== operation.id) throw new Error('实例已被替换或不属于本次 SDK 执行，未停止当前实例；请核对原操作结果')
 }
 export async function stopSdkInstance(root: string, operation: SdkOperation, cli: string, environment: NodeJS.ProcessEnv) {
-  const current = sdkInstance(root, operation)
+  const current = await sdkInstance(root, operation)
   if (current) {
     assertSdkInstance(root, operation, current)
     await promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [cli, '--repo', root, 'stop', operation.instance_id], { env: environment, timeout: 30_000 })
@@ -154,7 +153,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
         const id = operationId(body.operation_id), directory = join(base, id), operation = read(id)
         if (!ACTIVE.has(operation.status)) return { ok: true, value: operation }
         if (operation.status === 'unknown') {
-          const current = sdkInstance(root, operation)
+          const current = await sdkInstance(root, operation)
           if (current) assertSdkInstance(root, operation, current)
         }
         writeFileSync(join(directory, 'stop-requested'), '', { mode: 0o600 })

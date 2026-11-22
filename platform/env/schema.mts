@@ -26,6 +26,7 @@ export const environmentSchema: Readonly<Record<string, Setting>> = {
   HEP_WORKSPACE_ID: { kind: 'text', scope: 'platform', reset: 'restart-platform', description: '资源所属工作区 ID' },
   HEP_LOG_LEVEL: { kind: 'log', scope: 'platform', reset: 'restart-platform', default: 'info', description: '平台日志级别' },
   HEP_DATABASE_URL_FILE: { kind: 'file', scope: 'platform', reset: 'restart-platform', secret: true, description: 'PostgreSQL 连接凭据文件' },
+  HEP_INSTANCE_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 实例登记' },
   HEP_GATEWAY_SHARED_TOKEN_FILE: { kind: 'file', scope: 'platform', reset: 'reload-module', secret: true, description: '网关共享凭据文件' },
   HEP_GATEWAY_TIMEOUT_MS: { kind: 'positive', scope: 'platform', reset: 'reload-module', description: '业务网关请求超时毫秒' },
   HEP_GATEWAY_MAX_BODY_BYTES: { kind: 'positive', scope: 'platform', reset: 'reload-module', description: '业务网关请求体上限' },

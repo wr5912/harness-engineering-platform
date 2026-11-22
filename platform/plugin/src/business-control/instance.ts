@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { instanceStateRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
+import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
+import { postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 import type { InstanceBinding } from './contracts.ts'
 
 export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }
@@ -8,6 +9,7 @@ export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: 
 
 /** 本机实例保存创建时的访问选择；同步部署配置不能撤销这些实例的网关入口。 */
 export function effectiveGatewayInstances(assetRoot: string, configured: BusinessGatewayInstance[]): BusinessGatewayInstance[] {
+  if (postgresInstanceRegistry(programRoot())) return [...configured]
   const instances = [...configured], root = instanceStateRoot(assetRoot)
   let directories
   try { directories = readdirSync(root, { withFileTypes: true }) }
@@ -24,7 +26,7 @@ export function effectiveGatewayInstances(assetRoot: string, configured: Busines
       const registration: BusinessGatewayInstance = { agentId: manifest.agent_id, instanceId: directory.name,
         sourceId: manifest.source_id, sourceDigest: control.source_digest,
         accessMode: control.access_mode, identityMode: control.identity_mode }
-      resolveBusinessInstance(assetRoot, registration)
+      validateBusinessInstance(assetRoot, registration, manifest)
       instances.push(registration)
     } catch { /* 不完整的实例仍由实例详情报告，不作为有效网关来源。 */ }
   }
@@ -32,9 +34,14 @@ export function effectiveGatewayInstances(assetRoot: string, configured: Busines
 }
 
 /** 平台链接与网关代理共用同一份实例来源核对。 */
-export function resolveBusinessInstance(assetRoot: string, selected: BusinessGatewayInstance): RegisteredBusinessInstance {
+export async function resolveBusinessInstance(assetRoot: string, selected: BusinessGatewayInstance): Promise<RegisteredBusinessInstance> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(selected.instanceId)) throw new Error('业务实例名称无效')
-  const manifest = JSON.parse(readFileSync(join(instanceStateRoot(assetRoot), selected.instanceId, 'instance.json'), 'utf8'))
+  const manifest = await readInstanceRegistration(programRoot(), assetRoot, selected.instanceId)
+  if (!manifest) throw new Error('未找到业务实例登记')
+  return validateBusinessInstance(assetRoot, selected, manifest)
+}
+
+function validateBusinessInstance(assetRoot: string, selected: BusinessGatewayInstance, manifest: Record<string, any>): RegisteredBusinessInstance {
   if (!workspaceOwnsInstance(assetRoot, manifest) || manifest.agent_id !== selected.agentId) throw new Error('业务实例归属不匹配')
   const registration = manifest.business_control
   if (!registration || typeof registration.runtime_generation !== 'string' || !registration.runtime_generation || typeof registration.source_digest !== 'string' || !registration.source_digest) throw new Error('实例没有已核对的业务接入登记')
