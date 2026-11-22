@@ -54,7 +54,7 @@ function git(...args: string[]) {
 }
 
 const commit = git('rev-parse', 'HEAD')
-const dirty = Boolean(git('status', '--porcelain'))
+const dirtyAtStart = Boolean(git('--no-optional-locks', 'status', '--porcelain'))
 const results = (list as Scenario[]).map(id => {
   const scenario = cases[id]
   const fixture = id === 'evidence-disk' ? mkdtempSync(join(tmpdir(), 'hep-resilience-disk-')) : undefined
@@ -73,6 +73,7 @@ const results = (list as Scenario[]).map(id => {
     return { id, status: 'failed', passed, detail }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
 })
+const dirty = dirtyAtStart || git('rev-parse', 'HEAD') !== commit || Boolean(git('--no-optional-locks', 'status', '--porcelain'))
 const report = {
   schemaVersion: 1, commit, dirty, observedAt: new Date().toISOString(),
   complete: results.length === Object.keys(cases).length && results.every(result => result.status === 'passed'),
