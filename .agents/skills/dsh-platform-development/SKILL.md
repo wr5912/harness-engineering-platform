@@ -9,7 +9,7 @@ description: 实施已授权的 DSH Harness 工程平台、通用 CLI 和 Runtim
 
 ## 确定范围
 
-- 阅读根级 `AGENTS.md`、`docs/standards/SOURCES.md`、`docs/standards/PROJECT-INTERPRETATION.md` 和[项目验收矩阵](../../../docs/ai-agent-harness项目验收矩阵.md)，确定受影响的 `PA-xx` 与可观察的完成条件。
+- 阅读根级 `AGENTS.md`、`docs/standards/SOURCES.md`、`docs/standards/PROJECT-INTERPRETATION.md` 和[平台验收入口](../../../docs/acceptance.md)，确定受影响的 `PA-xx` 与可观察的完成条件。
 - 核对目标入口、调用方、配置、构建与现有测试，检查 Git 工作树并保留已有改动。平台任务从[平台设计维护入口](../../../docs/platform-design/README.md)定位对应设计；涉及装载时读取[当前最小平台接入合同](../../../docs/platform-design/02_系统架构与部署设计.md#当前最小平台接入合同)。以当前源码和实际装载核实能力，不把计划当作实现。
 - 涉及运行环境时先核对目标主机、工作树、实例、进程／端口与实际来源；按根级入口检索相关经验与术语。
 - 需求足够明确时直接形成最小修改范围并实施，已有授权不重复确认；只有会改变目标或完成条件的缺失信息才需要澄清。

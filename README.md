@@ -12,7 +12,7 @@ Harness 工程平台（Harness Engineering Platform，简称 HEP）面向个人�
 
 程序仓库为 [wr5912/harness-engineering-platform](https://github.com/wr5912/harness-engineering-platform)，配套数据仓库为 [wr5912/harness-engineering-platform-data](https://github.com/wr5912/harness-engineering-platform-data)。已有部署可以继续使用原本地程序目录，数据根、插件包名和标准镜像名不随仓库更名而改变。
 
-[快速开始](#快速启动) · [接入已有智能体](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) · [独立部署智能体](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) · [查看验证结果](./docs/harness-engineering-platform项目验收矩阵.md)
+[快速开始](#快速启动) · [接入已有智能体](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) · [独立部署智能体](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) · [平台验收入口](docs/acceptance.md)
 
 ## 当前能力
 
@@ -25,11 +25,11 @@ Harness 工程平台（Harness Engineering Platform，简称 HEP）面向个人�
 | 算力变体与验证 | 中算力可训练决策模型，低算力尝试代码执行；比较任务质量与资源证据，不预设等效或节省成本。 |
 | 运行与独立交付 | 通过 Web 或官方 TypeScript SDK 使用；按需运行平台托管实例，或导出符合打包条件的独立运行包。 |
 
-![平台六项能力全景](docs/assets/capabilities/overview-4k.png)
+![平台六项能力全景](docs/assets/capabilities/overview.svg)
 
-[查看4K全景图](docs/assets/capabilities/overview-4k.png) · [可编辑 SVG](docs/assets/capabilities/overview.svg)。PNG由SVG导出；能力名称与展示规格由[前端设计规范](docs/platform-design/26_前端设计规范与原则.md#56-登录页特性轮播)维护。
+能力名称与展示规格由[前端设计规范](docs/platform-design/26_前端设计规范与原则.md#56-登录页特性轮播)维护。
 
-当前实现、证据和缺口见[项目验收矩阵](docs/harness-engineering-platform项目验收矩阵.md)。Preset 的 Web 创建、回流与选择尚未闭环（PA-09），`release:<id>` 来源解析与装载尚未实现（PA-11）；MCP 的 dry 和工具发现不能替代真实业务验证。
+测试命令和运行证据见[平台验收入口](docs/acceptance.md)。
 
 ## 快速启动
 
@@ -43,7 +43,7 @@ cd harness-engineering-platform
 
 开发四仓时，优先使用独立的[工作区控制仓](https://github.com/wr5912/hep-lab)。其 `tools/hep-lab workspace init` 按固定提交准备四仓与开发 Skill，不需要先安装平台依赖；控制仓忽略四个独立子仓，不使用 submodule。已有工作区用 `workspace sync` 同步开发上下文，用 `workspace status` 查看五仓状态。
 
-只需要平台运行环境时，仍可使用 Bootstrap 入口；它按数据仓库锁定文件下载平台、数据、DSH Home 和业务智能体仓库：
+Bootstrap 入口获取控制仓，并由控制仓的 `.hep-lab/workspace.lock.yaml` 准备四个子仓。
 
 ```bash
 ./platform/hep-lab-bootstrap.sh --destination "$HOME/hep-lab"
@@ -78,12 +78,12 @@ source platform/tool-env.sh
 
 | 任务 | 入口 |
 |---|---|
-| 描述需求、构建、评测或改进智能体 | 首页或管理对话；[任务交付](docs/platform-design/17_任务型智能体交付与验收.md) |
+| 描述需求、构建、评测或改进智能体 | 首页或管理对话，见[核心服务接口](docs/platform-design/04_核心业务闭环与服务接口.md) |
 | 接入已有框架的运行实例 | 实例管理 → 接入实例；[登记与访问](docs/platform-design/27_跨框架接入使用说明.md#登记与访问) |
 | 启动或评测 DSH 业务实例 | [容器适配器说明](runtime/adapters/dsh-container/README.md) |
 | 接入 MCP、维护工具分组或组合编排 | MCP 管理；[平台设计入口](docs/platform-design/README.md) |
 | 交付单个业务智能体 | 版本 → 更多操作 → 导出独立运行包；[使用说明](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) |
-| 配置统一网关 | `/hep/#/gateway`；[首期范围](docs/platform-design/05_实施路线与迭代计划.md#首期定时任务边界与影响)、[验收边界](docs/platform-design/21_统一网关与MCP控制实施验收.md) |
+| 配置统一网关 | `/hep/#/gateway`，见[业务访问与运行控制插件规范](docs/platform-design/20_业务访问与运行控制插件开发规范.md) |
 | 检查数据工作区 | [确定性合同检查](runtime/research/validate_repository.py)；管理助手可按指定范围体检、预览整理与恢复 |
 
 ## 开发与资料入口
@@ -92,7 +92,7 @@ source platform/tool-env.sh
 
 - [AGENTS.md](AGENTS.md)：研发协作与双仓边界。
 - [平台设计](docs/platform-design/README.md)：当前合同及待实现设计。
-- [项目验收矩阵](docs/harness-engineering-platform项目验收矩阵.md)：能力验证与缺口。
+- [平台验收入口](docs/acceptance.md)：能力验证与缺口。
 - [规范来源](docs/standards/SOURCES.md)与[项目解释](docs/standards/PROJECT-INTERPRETATION.md)：采用范围。
 - [项目审查原则](docs/项目审查原则.md)：审查方法。
 

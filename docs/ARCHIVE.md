@@ -1,0 +1,46 @@
+# 平台文档归档
+
+过程文档、历史验收和图稿保存在 Git 标签 `docs-archive-2026-11`。使用表内命令查看原文。取回图稿可使用 `git restore --source docs-archive-2026-11 -- "<原路径>"`。
+
+| 原路径 | 内容 | 查看命令 |
+|---|---|---|
+| <a id="archived-21b297b629d9"></a>`docs/DSH-Harness研究管理CLI设计方案.md` | DSH-Harness研究管理CLI设计方案 | `git show "docs-archive-2026-11:docs/DSH-Harness研究管理CLI设计方案.md"` |
+| <a id="archived-45b30b409506"></a>`docs/DSH容器开发启动器设计方案.md` | DSH容器开发启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH容器开发启动器设计方案.md"` |
+| <a id="archived-a7d82849a060"></a>`docs/DSH开发与评测启动器设计方案.md` | DSH开发与评测启动器设计方案 | `git show "docs-archive-2026-11:docs/DSH开发与评测启动器设计方案.md"` |
+| <a id="archived-53a0c0783fe1"></a>`docs/assets/capabilities/overview-4k.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/assets/capabilities/overview-4k.png"` |
+| <a id="archived-ea48b0557cbe"></a>`docs/gaps/智能体运行平台阶段差距审查-20261009.md` | 智能体运行平台阶段差距审查-20261009 | `git show "docs-archive-2026-11:docs/gaps/智能体运行平台阶段差距审查-20261009.md"` |
+| <a id="archived-5a09f36f8059"></a>`docs/harness-engineering-platform项目验收矩阵.md` | PA 验收记录及关联 Run | `git show "docs-archive-2026-11:docs/harness-engineering-platform项目验收矩阵.md"` |
+| <a id="archived-39462c86a0b6"></a>`docs/platform-design/05_实施路线与迭代计划.md` | 05_实施路线与迭代计划 | `git show "docs-archive-2026-11:docs/platform-design/05_实施路线与迭代计划.md"` |
+| <a id="archived-96ed8bf8ead5"></a>`docs/platform-design/07_关键POC验收与架构决策.md` | 07_关键POC验收与架构决策 | `git show "docs-archive-2026-11:docs/platform-design/07_关键POC验收与架构决策.md"` |
+| <a id="archived-a08982c34be1"></a>`docs/platform-design/08_112项任务追溯矩阵.md` | 08_112项任务追溯矩阵 | `git show "docs-archive-2026-11:docs/platform-design/08_112项任务追溯矩阵.md"` |
+| <a id="archived-c19a8ea944c9"></a>`docs/platform-design/09_首轮实施Backlog与工作切片.md` | 09_首轮实施Backlog与工作切片 | `git show "docs-archive-2026-11:docs/platform-design/09_首轮实施Backlog与工作切片.md"` |
+| <a id="archived-41d863a037c5"></a>`docs/platform-design/10_项目核心声明与执行边界.md` | 10_项目核心声明与执行边界 | `git show "docs-archive-2026-11:docs/platform-design/10_项目核心声明与执行边界.md"` |
+| <a id="archived-1de51a7545bd"></a>`docs/platform-design/13_个人工作台与决策样本实施.md` | 13_个人工作台与决策样本实施 | `git show "docs-archive-2026-11:docs/platform-design/13_个人工作台与决策样本实施.md"` |
+| <a id="archived-5745fb472b10"></a>`docs/platform-design/15_独立数据工作区与管理助手实施.md` | 15_独立数据工作区与管理助手实施 | `git show "docs-archive-2026-11:docs/platform-design/15_独立数据工作区与管理助手实施.md"` |
+| <a id="archived-7deb1b39aa11"></a>`docs/platform-design/16_完整闭环验收与恢复验证.md` | 16_完整闭环验收与恢复验证 | `git show "docs-archive-2026-11:docs/platform-design/16_完整闭环验收与恢复验证.md"` |
+| <a id="archived-66cda659e49a"></a>`docs/platform-design/17_任务型智能体交付与验收.md` | 17_任务型智能体交付与验收 | `git show "docs-archive-2026-11:docs/platform-design/17_任务型智能体交付与验收.md"` |
+| <a id="archived-003ecba436fd"></a>`docs/platform-design/18_LangGraph代码变体验收.md` | 18_LangGraph代码变体验收 | `git show "docs-archive-2026-11:docs/platform-design/18_LangGraph代码变体验收.md"` |
+| <a id="archived-516386193bb6"></a>`docs/platform-design/19_决策模型数据集整改.md` | 19_决策模型数据集整改 | `git show "docs-archive-2026-11:docs/platform-design/19_决策模型数据集整改.md"` |
+| <a id="archived-c01bdf8c2c74"></a>`docs/platform-design/21_统一网关与MCP控制实施验收.md` | 21_统一网关与MCP控制实施验收 | `git show "docs-archive-2026-11:docs/platform-design/21_统一网关与MCP控制实施验收.md"` |
+| <a id="archived-067b88ddc744"></a>`docs/platform-design/archive/project-drafts/AGENTS.md_新增章节.md` | AGENTS.md_新增章节 | `git show "docs-archive-2026-11:docs/platform-design/archive/project-drafts/AGENTS.md_新增章节.md"` |
+| <a id="archived-43c7d661c156"></a>`docs/platform-design/archive/project-drafts/PROJECT-INTERPRETATION.md_增补段落.md` | PROJECT-INTERPRETATION.md_增补段落 | `git show "docs-archive-2026-11:docs/platform-design/archive/project-drafts/PROJECT-INTERPRETATION.md_增补段落.md"` |
+| <a id="archived-4791afca4b54"></a>`docs/platform-design/archive/project-drafts/README.md_新增段落.md` | README.md_新增段落 | `git show "docs-archive-2026-11:docs/platform-design/archive/project-drafts/README.md_新增段落.md"` |
+| <a id="archived-b2a3f6af4d47"></a>`docs/platform-design/archive/project-drafts/docs/项目能力演进原则.md` | 项目能力演进原则 | `git show "docs-archive-2026-11:docs/platform-design/archive/project-drafts/docs/项目能力演进原则.md"` |
+| <a id="archived-71cb4712e60c"></a>`docs/platform-design/imgs/01_智能体运行平台首页 dashboard.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/01_智能体运行平台首页 dashboard.png"` |
+| <a id="archived-a095e52c453e"></a>`docs/platform-design/imgs/02_智能体管理.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/02_智能体管理.png"` |
+| <a id="archived-5a299ebbb3b2"></a>`docs/platform-design/imgs/03_管理对话.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/03_管理对话.png"` |
+| <a id="archived-0b7ce4291904"></a>`docs/platform-design/imgs/04_能力hub.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/04_能力hub.png"` |
+| <a id="archived-66a3a1bac872"></a>`docs/platform-design/imgs/05_能力hub.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/05_能力hub.png"` |
+| <a id="archived-d30679fcdb1a"></a>`docs/platform-design/imgs/06_算力变体.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/06_算力变体.png"` |
+| <a id="archived-e4ddc3020dc3"></a>`docs/platform-design/imgs/07_DSH实例.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/07_DSH实例.png"` |
+| <a id="archived-69dbba95cb24"></a>`docs/platform-design/imgs/08_智能体对话.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/08_智能体对话.png"` |
+| <a id="archived-e813399eec16"></a>`docs/platform-design/imgs/09_反馈评估迭代.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/09_反馈评估迭代.png"` |
+| <a id="archived-8503a8bfaa68"></a>`docs/platform-design/imgs/10_版本发布.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/10_版本发布.png"` |
+| <a id="archived-f56abef546f6"></a>`docs/platform-design/imgs/11_设置与运维.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/11_设置与运维.png"` |
+| <a id="archived-aeeaa13f1245"></a>`docs/platform-design/imgs/平台Logo及相关图标.png` | 历史界面图稿 | `git show "docs-archive-2026-11:docs/platform-design/imgs/平台Logo及相关图标.png"` |
+| <a id="archived-95860e949669"></a>`docs/platform-design/sources/DSH智能体运行平台开发任务清单_2026-10-09.md` | DSH智能体运行平台开发任务清单_2026-10-09 | `git show "docs-archive-2026-11:docs/platform-design/sources/DSH智能体运行平台开发任务清单_2026-10-09.md"` |
+| <a id="archived-886c93b94a7e"></a>`docs/platform-design/sources/Harness工程平台_跨框架智能体统一纳管与安全访问_策划设计方案_V0.6_2026-11-02.md` | Harness工程平台_跨框架智能体统一纳管与安全访问_策划设计方案_V0.6_2026-11-02 | `git show "docs-archive-2026-11:docs/platform-design/sources/Harness工程平台_跨框架智能体统一纳管与安全访问_策划设计方案_V0.6_2026-11-02.md"` |
+| <a id="archived-666478c24a86"></a>`docs/项目对抗审查与实机验收_2026-10-15.md` | 项目对抗审查与实机验收_2026-10-15 | `git show "docs-archive-2026-11:docs/项目对抗审查与实机验收_2026-10-15.md"` |
+| <a id="archived-f9170217c4f9"></a>`docs/项目对抗审查与实机验收_2026-10-16.md` | 项目对抗审查与实机验收_2026-10-16 | `git show "docs-archive-2026-11:docs/项目对抗审查与实机验收_2026-10-16.md"` |
+| <a id="archived-f6dafe9c1cc1"></a>`docs/项目对抗性审查_2026-11-03.md` | 项目对抗性审查_2026-11-03 | `git show "docs-archive-2026-11:docs/项目对抗性审查_2026-11-03.md"` |
+| <a id="archived-61eb4edbcde7"></a>`platform/mcp/security-operations/tests/security-inspection-skill-contract.offline.test.mjs` | 已退役 Experiment 的文案断言 | `git show "docs-archive-2026-11:platform/mcp/security-operations/tests/security-inspection-skill-contract.offline.test.mjs"` |

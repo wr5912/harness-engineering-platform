@@ -17,7 +17,7 @@
 
 ### 平台设计输入的适用关系
 
-[`docs/platform-design/README.md`](../platform-design/README.md) 是平台设计的维护入口，包含当前接入合同与待实现能力，不属于高于根级规则的规范来源。其 R0–R5 表示按需能力演进，不是受控规范中的生产 R1/R2/R3，亦不替代 PA 路径或研究证据。阶段条件只在该目录 `05` 维护，数据合同只在 `03` 维护；归档的项目修改草案不生效。具体实施以当前需求、任务授权和验收范围为准，设计存在不代表功能已实现，也不要求所有能力按同一阶段同步完成。
+平台设计的维护入口为 [platform-design/README.md](../platform-design/README.md)。现行研发规则由根级 AGENTS.md 维护，实际验收与阶段资料按 [ADR-0004](../adr/0004-acceptance-evidence.md)定位。R0–R5 和原始项目修改草案属于[历史设计](../ARCHIVE.md)。数据合同见 [03](../platform-design/03_存储架构与数据契约.md)，当前工程实施以需求、授权及可观察的验收条件为准。
 
 ## 2. Baseline、Experiment 与 Decision
 
@@ -94,7 +94,7 @@ Runtime 的 Session、设置、缓存和附件位于独立数据根，不进入 
 
 | 层级 | 结论对象 | 主要证据 |
 |---|---|---|
-| 项目与工具链验证 | 仓库规则、CLI、来源解析、容器接入、全局 DSH 平台接入 | 项目验收矩阵、自动化测试、技术探针 |
+| 项目与工具链验证 | 仓库规则、CLI、来源解析、容器接入、全局 DSH 平台接入 | [当前套件](../acceptance.md)的实际报告与技术探针 |
 | Experiment Evaluation | 某项 Harness 变化在声明范围内的效果 | 假设、输入、Run、观察、Decision |
 | Research Release 复现 | 某个不可变研究版本能否恢复并重新装载 | Release 清单、摘要、复现记录 |
 

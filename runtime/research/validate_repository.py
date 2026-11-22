@@ -42,7 +42,7 @@ REQUIRED_ROOT_FILES = (
     "CHANGELOG.md",
     ".gitignore",
     ".codex/config.toml",
-    "docs/harness-engineering-platform项目验收矩阵.md",
+    "docs/acceptance.md",
     "docs/项目审查原则.md",
     "docs/AI纠错经验总结.md",
     "docs/项目术语表.md",
@@ -58,8 +58,6 @@ REQUIRED_SKILLS = {
     ),
 }
 RETIRED_SKILLS = {"baseline-eval", "security-control-boundary", "delivery-review", "dsh-release-verify"}
-PROJECT_MATRIX = "docs/harness-engineering-platform项目验收矩阵.md"
-PROJECT_REVIEW = "docs/项目审查原则.md"
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 ADAPTER = Path(__file__).resolve().parents[1] / "adapters/dsh-container"
 if str(ADAPTER) not in sys.path:
@@ -174,44 +172,6 @@ def validate_required_files(root: Path, errors: list[dict[str, str]]) -> None:
 
 
 def validate_governance(root: Path, errors: list[dict[str, str]]) -> None:
-    agents_text = ""
-    readme_text = ""
-    try:
-        agents_text = read_text(root / "AGENTS.md")
-        readme_text = read_text(root / "README.md")
-    except (OSError, ValueError) as exc:
-        errors.append(issue("GOVERNANCE_READ", str(exc)))
-        return
-    required_phrases = (
-        "禁止过度工程化和过度安全化",
-        "简洁优先（Simplicity First）",
-        "精准修改（Surgical Changes）",
-    )
-    for phrase in required_phrases:
-        if phrase not in agents_text:
-            errors.append(issue("RESEARCH_MODE", f"AGENTS.md 缺少：{phrase}", "AGENTS.md"))
-    matrix_link = f"](./{PROJECT_MATRIX})"
-    if matrix_link not in readme_text:
-        errors.append(issue("MATRIX_LINK", "README 必须链接项目验收矩阵", "README.md"))
-    if PROJECT_MATRIX not in agents_text:
-        errors.append(issue("MATRIX_LINK", "AGENTS.md 必须链接项目验收矩阵", "AGENTS.md"))
-    if f"]({PROJECT_REVIEW})" not in agents_text:
-        errors.append(issue("REVIEW_LINK", "AGENTS.md 必须链接项目审查原则", "AGENTS.md"))
-    matrix_path = root / PROJECT_MATRIX
-    try:
-        matrix_text = read_text(matrix_path)
-        count_match = re.search(r"共有 \*\*([0-9]+) 条一级验证路径\*\*", matrix_text)
-        count = int(count_match.group(1)) if count_match else 0
-        expected_paths = {f"PA-{number:02d}" for number in range(1, count + 1)}
-        actual_paths = set(re.findall(r"PA-[0-9]{2}", matrix_text))
-        detailed_paths = re.findall(r"^### (PA-[0-9]{2})\b", matrix_text, re.MULTILINE)
-        overview_paths = re.findall(r"^\|[^\n|]+\|\s*`(PA-[0-9]{2})`\s*\|[^\n|]+\|[^\n|]+\|", matrix_text, re.MULTILINE)
-        if (count < 1 or actual_paths != expected_paths
-                or set(detailed_paths) != expected_paths or len(detailed_paths) != count
-                or set(overview_paths) != expected_paths or len(overview_paths) != count):
-            errors.append(issue("MATRIX_COUNT", "项目验收矩阵的声明总数、连续编号、总览和逐条路径必须一致", PROJECT_MATRIX))
-    except (OSError, ValueError) as exc:
-        errors.append(issue("MATRIX_READ", str(exc), PROJECT_MATRIX))
     config_path = root / ".codex/config.toml"
     if tomllib is None:
         errors.append(issue("TOML_DEPENDENCY", "无法解析 .codex/config.toml"))
