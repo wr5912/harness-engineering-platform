@@ -61,6 +61,61 @@ test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复
   assert.equal(realpathSync(oldHome), newHome)
 })
 
+test('移动 PostgreSQL 权威工作区和连接文件，prepare 失败时恢复原登记',
+  { skip: !process.env.HEP_TEST_POSTGRES_IMAGE }, async t => {
+    const { spawnSync } = await import('node:child_process')
+    const { randomUUID } = await import('node:crypto')
+    const { setEnvironment } = await import('../../env/config.mts')
+    const { corePostgresPaths, initializeCorePostgres, purgeCorePostgres } = await import('../../store/core.mts')
+    const { listWorkspaceAudit } = await import('../../store/audit.mts')
+    const { activateInstanceDatabase, importInstances, listInstances, planInstanceImport } = await import('../../store/instances.mts')
+    const { databaseUrlFile, inspectStore } = await import('../../store/store.mts')
+    const options = fixture(t, true)
+    const { prefix, fromDataRoot, dataRoot } = options
+    const id = 'workspace-' + randomUUID()
+    writeFileSync(join(fromDataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id, legacyRoots: [] }))
+    for (const [path, module] of [['env/config.mts', '../../env/config.mts'], ['store/workspace-relocation.mts', '../../store/workspace-relocation.mts']]) {
+      const target = join(prefix, 'platform', path)
+      mkdirSync(join(target, '..'), { recursive: true })
+      writeFileSync(target, `export * from ${JSON.stringify(new URL(module, import.meta.url).href)}\n`)
+    }
+    const image = process.env.HEP_TEST_POSTGRES_IMAGE
+    const local = corePostgresPaths(fromDataRoot, id)
+    const launcher = join(prefix, 'platform/dsh-platform')
+    const run = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import {relocate} from ${JSON.stringify(new URL('../relocate.mts', import.meta.url).href)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`],
+    { encoding: 'utf8', env: { ...process.env, HOME: prefix, XDG_CONFIG_HOME: join(prefix, 'test-config') } })
+    try {
+      await initializeCorePostgres(prefix, fromDataRoot, image)
+      const registration = join(fromDataRoot, '.local/instances/check')
+      mkdirSync(registration, { recursive: true })
+      writeFileSync(join(registration, 'instance.json'), JSON.stringify({ name: 'check', agent_id: 'check-agent', asset_root: fromDataRoot,
+        workspace_id: id, profile: 'sdk', status: 'stopped' }))
+      const plan = planInstanceImport(fromDataRoot)
+      await importInstances(fromDataRoot, local.appUrlFile, plan.source_digest)
+      await activateInstanceDatabase(fromDataRoot, local.appUrlFile, plan.source_digest)
+      setEnvironment({ root: prefix, entries: [`HEP_DATA_ROOT=${fromDataRoot}`, 'HEP_INSTANCE_PG_ENABLED=true'] })
+
+      writeFileSync(launcher, '#!/bin/sh\nexit 17\n', { mode: 0o755 })
+      const failed = run()
+      assert.notEqual(failed.status, 0)
+      assert.match(failed.stderr, /已恢复原定位/)
+      assert.equal(databaseUrlFile(prefix), local.appUrlFile)
+      assert.equal(existsSync(dataRoot), false)
+      assert.equal((await listInstances(fromDataRoot, local.appUrlFile)).length, 1)
+
+      writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      const moved = run()
+      assert.equal(moved.status, 0, moved.stderr)
+      const current = corePostgresPaths(dataRoot, id)
+      assert.equal(databaseUrlFile(prefix), current.appUrlFile)
+      assert.equal((await inspectStore(current.appUrlFile)).state, 'ready')
+      assert.equal((await listInstances(dataRoot, current.appUrlFile))[0].payload.name, 'check')
+      assert.equal((await listWorkspaceAudit(dataRoot, current.appUrlFile)).filter(event => event.action === 'relocate').length, 3)
+      assert.equal(JSON.parse(run().stdout).status, 'unchanged')
+    } finally { purgeCorePostgres(local, image) }
+  })
+
 test('迁移计划拒绝覆盖、嵌套和缺失安装身份，dry-run 不修改文件', async t => {
   const options = fixture(t)
   const original = readFileSync(join(options.prefix, 'bin/hep-env.sh'), 'utf8')

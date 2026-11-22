@@ -89,19 +89,32 @@ function verifyWorkspace(dataRoot: string) {
   if (!Array.isArray(ids) || ids.length !== 1 || storage.tables?.workspaces?.[ids[0]]?.path !== dataRoot) throw new Error('原生管理工作区未绑定新数据根')
 }
 
-async function relocationConfiguration(prefix: string, currentRoot: string, nextRoot: string) {
+async function relocationConfiguration(plan: ReturnType<typeof planRelocation>, resume?: boolean) {
+  const { prefix, fromDataRoot, dataRoot, mode, workspaceId } = plan
+  const currentRoot = mode === 'existing' ? dataRoot : fromDataRoot
   const file = join(prefix, 'config/hep-platform.env')
   if (!existsSync(file)) return
   const config = await import(pathToFileURL(join(prefix, 'platform/env/config.mts')).href) as typeof import('../env/config.mts')
   const settings = config.loadEnvironment({ root: prefix })
   const declared = settings.HEP_DATA_ROOT?.value
   if (declared !== undefined && declared !== currentRoot) throw new Error('安装级 HEP_DATA_ROOT 与迁移源不一致；未修改')
-  if (settings.HEP_INSTANCE_PG_ENABLED?.value === true && currentRoot !== nextRoot) {
-    throw new Error('当前安装的 PostgreSQL 实例登记已启用，迁移前须完成工作区身份重绑；未修改')
+  const entries = [`HEP_DATA_ROOT=${dataRoot}`]
+  const connection = settings.HEP_DATABASE_URL_FILE?.value
+  if (typeof connection === 'string' && connection.startsWith(fromDataRoot + sep)) {
+    entries.push(`HEP_DATABASE_URL_FILE=${dataRoot + connection.slice(fromDataRoot.length)}`)
   }
-  const entries = [`HEP_DATA_ROOT=${nextRoot}`]
+  const authorities = ['HEP_INSTANCE_PG_ENABLED', 'HEP_EVALUATION_PG_ENABLED', 'HEP_BUSINESS_CONTROL_PG_ENABLED', 'HEP_MCP_PG_ENABLED'] as const
+  let binding: ((from: string, to: string, apply?: boolean) => Promise<void>) | undefined
+  if (authorities.some(key => settings[key]?.value === true)) {
+    if (typeof connection !== 'string' || !connection) throw new Error('已启用 PostgreSQL 数据域，迁移需要工作区连接文件')
+    const placement = pathToFileURL(join(prefix, 'platform/store/workspace-relocation.mts')).href
+    const { relocatePostgresWorkspace } = await import(placement) as typeof import('../store/workspace-relocation.mts')
+    binding = (from, to, apply) => relocatePostgresWorkspace(connection, workspaceId, from, to, apply)
+    // 恢复回执可处理事务提交前或提交后的两种位置。
+    await binding(resume ? fromDataRoot : currentRoot, currentRoot)
+  }
   config.loadEnvironment({ root: prefix, overrides: entries })
-  return { file, update: () => config.setEnvironment({ root: prefix, entries }) }
+  return { file, binding, update: () => config.setEnvironment({ root: prefix, entries }) }
 }
 
 function relocateBindings(envFile: string, original: string, locator: string, oldHome: string, plan: ReturnType<typeof planRelocation>) {
@@ -123,7 +136,7 @@ export async function relocate(options: RelocateOptions) {
   const originalEnv = readFileSync(envFile, 'utf8')
   if (!dataRootLine.test(originalEnv)) throw new Error('安装器环境文件缺少数据根设置；未修改')
   if (mode !== 'existing' && !originalEnv.includes(`HARNESS_ASSET_ROOT:-${quote(fromDataRoot)}`)) throw new Error('原数据根与安装器启动定位不一致；未修改')
-  const configuration = await relocationConfiguration(prefix, mode === 'existing' ? dataRoot : fromDataRoot, dataRoot)
+  const configuration = await relocationConfiguration(plan, options.resume)
   const lifecycle = await import(pathToFileURL(join(prefix, 'platform/lifecycle.mts')).href)
   const state = lifecycle.managedState(mode === 'existing' ? dataRoot : fromDataRoot, prefix)
   if (state && !lifecycle.ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程尚未就绪；未执行迁移')
@@ -146,6 +159,7 @@ export async function relocate(options: RelocateOptions) {
       if (!backup) throw new Error('没有匹配的迁移恢复回执；未启动平台')
       const receipt = json(join(backup, 'receipt.json'))
       if (options.dryRun) return { ...receipt, status: 'resume-planned' }
+      await configuration?.binding?.(fromDataRoot, dataRoot, true)
       if (!state) {
         if (!receipt.platform) throw new Error('恢复回执缺少原平台地址；未使用默认地址启动')
         platformCommand(prefix, dataRoot, ['start', ...platformAddressArgs(receipt.platform)], join(backup, 'lifecycle.log'))
@@ -190,7 +204,7 @@ export async function relocate(options: RelocateOptions) {
   writeFileSync(log, '', { mode: 0o600 })
   const command = (args: string[], root: string) => platformCommand(prefix, root, args, log)
   const targetExisted = existsSync(dataRoot)
-  let relocated = false, stopped = false, startAttempted = false
+  let relocated = false, stopped = false, startAttempted = false, bindingAttempted = false
   try {
     if (fstab !== undefined) {
       mkdirSync(dataRoot, { recursive: true })
@@ -217,6 +231,10 @@ export async function relocate(options: RelocateOptions) {
     save(join(dataRoot, 'workspace.json'), workspace)
     configuration?.update()
     relocateBindings(envFile, originalEnv, locator, home, plan)
+    if (configuration?.binding) {
+      bindingAttempted = true
+      await configuration.binding(fromDataRoot, dataRoot, true)
+    }
     command(['prepare', '--offline', '--use-prebuilt'], dataRoot)
     if (state) {
       startAttempted = true
@@ -239,6 +257,7 @@ export async function relocate(options: RelocateOptions) {
     console.error('dsh-deploy relocate: 失败，恢复原定位与配置')
     try {
       if (startAttempted) command(['stop'], dataRoot)
+      if (bindingAttempted) await configuration?.binding?.(dataRoot, fromDataRoot, true)
       if (relocated) {
         if (mode === 'bind') execFileSync('umount', [dataRoot], { stdio: 'pipe' })
         else {
