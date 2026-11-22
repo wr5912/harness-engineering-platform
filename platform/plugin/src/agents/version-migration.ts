@@ -46,7 +46,7 @@ function mapReferences(root: string, value: any, fields: string[], mapping: Mapp
   return value
 }
 
-export function planVersion027Migration(root: string) {
+export async function planVersion027Migration(root: string) {
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' })
   const commit = head.stdout.trim()
   if (head.status !== 0 || !/^[a-f0-9]{40}$/.test(commit)) console.error('版本迁移 warning: 当前工作树没有可读取的完整 Git 来源，继续使用现有资产摘要')
@@ -125,7 +125,7 @@ export function planVersion027Migration(root: string) {
       writes.push({ path, before, after: path.endsWith('.json') ? JSON.stringify(updated, null, 2) + '\n' : yaml(updated) })
     }
   }
-  const dependencies = versionInstanceDependencies(root, mapping.map(item => item.from))
+  const dependencies = await versionInstanceDependencies(root, mapping.map(item => item.from))
   const main = inventory[0]!
   const ready = !inventory.some(item => item.status === 'blocked') && (main.status === 'ready' || main.status === 'migrated')
   const summary = { inventory, mapping, source_ref: `git:${commit}`, moves, references, dependencies,
@@ -138,7 +138,7 @@ export function planVersion027Migration(root: string) {
 export async function applyVersion027Migration(root: string, input: MapValue) {
   if (input.confirmed !== true) throw new VersionGovernanceError('请先确认迁移预览', 'confirmation_required')
   return withVersionLock(root, AGENT, async () => {
-    const plan = planVersion027Migration(root)
+    const plan = await planVersion027Migration(root)
     if (typeof input.expected_plan_sha256 !== 'string' || plan.plan_sha256 !== input.expected_plan_sha256) throw new VersionGovernanceError('迁移计划或当前引用已变化，请重新预览', 'conflict')
     if (!plan.ready) throw new VersionGovernanceError('迁移预检未通过，请核对 inventory 中的阻塞项和主版本来源', 'conflict')
     const moved: typeof plan.moves = [], written: Write[] = []
@@ -171,7 +171,7 @@ export async function applyVersion027Migration(root: string, input: MapValue) {
   })
 }
 
-export function version027MigrationPreview(root: string) {
-  const { writes, ...plan } = planVersion027Migration(root)
+export async function version027MigrationPreview(root: string) {
+  const { writes, ...plan } = await planVersion027Migration(root)
   return { ...plan, writes: writes.map(({ path, before, after }) => ({ path, before_sha256: before === null ? null : sha256(before), after_sha256: sha256(after) })) }
 }

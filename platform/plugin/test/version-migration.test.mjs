@@ -35,7 +35,7 @@ function fixture(t) {
 
 test('迁移只包含完整固定资产，残片和缺失版本不阻塞或被补造；历史可读且重试无写入', async t => {
   const { root, main, partial, absent, source } = fixture(t)
-  const preview = version027MigrationPreview(root)
+  const preview = await version027MigrationPreview(root)
   assert.equal(preview.ready, true)
   assert.deepEqual(preview.mapping, [main])
   assert.deepEqual(preview.inventory.map(row => row.status), ['ready', 'partial', 'absent'])
@@ -54,7 +54,7 @@ test('迁移只包含完整固定资产，残片和缺失版本不阻塞或被�
   const config = JSON.parse(readFileSync(join(root, 'config/sources.json'), 'utf8'))
   assert.equal(config.sources[main.to].path, `evolution/experiments/${main.to}/candidate`)
   assert.deepEqual(config.sources[partial.from], { path: 'historical' })
-  const repeated = version027MigrationPreview(root)
+  const repeated = await version027MigrationPreview(root)
   assert.equal(repeated.ready, true)
   assert.deepEqual(repeated.moves, [])
   assert.deepEqual(repeated.writes, [])
@@ -65,7 +65,7 @@ test('迁移保留工作稿及未跟踪源码，固定历史不受影响，也�
   const { root, write, main, source } = fixture(t)
   write(`${source}/candidate/dsh/workspace/AGENTS.md`, 'parallel draft\n')
   write(`${source}/candidate/dsh/managed/new.ts`, 'export const draft = true\n')
-  const plan = version027MigrationPreview(root)
+  const plan = await version027MigrationPreview(root)
   assert.equal(plan.ready, true)
   assert.equal(plan.moves[0].candidate_dirty, true)
   assert.notEqual(plan.moves[0].candidate_sha256, plan.moves[0].archived_candidate_sha256)
@@ -83,7 +83,7 @@ test('dirty研究说明只提醒并继续迁移，目标冲突仍阻止迁移', 
   const warnings = [], originalError = console.error
   console.error = (...args) => warnings.push(args.join(' '))
   let plan
-  try { plan = version027MigrationPreview(root) } finally { console.error = originalError }
+  try { plan = await version027MigrationPreview(root) } finally { console.error = originalError }
   assert.equal(plan.ready, true)
   assert.equal(plan.inventory[0].status, 'ready')
   assert.ok(warnings.some(item => /研究说明存在未提交修改/.test(item)), warnings.join('\n'))
@@ -94,7 +94,7 @@ test('dirty研究说明只提醒并继续迁移，目标冲突仍阻止迁移', 
 
   const conflict = fixture(t)
   conflict.write(`evolution/experiments/${conflict.main.to}/existing.txt`, 'existing target\n')
-  const blocked = version027MigrationPreview(conflict.root)
+  const blocked = await version027MigrationPreview(conflict.root)
   assert.equal(blocked.ready, false)
   assert.equal(blocked.inventory[0].status, 'blocked')
   assert.match(blocked.inventory[0].reason, /目标已存在/)
@@ -104,7 +104,7 @@ test('dirty研究说明只提醒并继续迁移，目标冲突仍阻止迁移', 
 
 test('预览后工作稿变化拒绝迁移，保留新修改', async t => {
   const { root, write, source } = fixture(t)
-  const plan = version027MigrationPreview(root)
+  const plan = await version027MigrationPreview(root)
   write(`${source}/candidate/dsh/workspace/AGENTS.md`, 'later draft\n')
   await assert.rejects(applyVersion027Migration(root, { confirmed: true, expected_plan_sha256: plan.plan_sha256 }), /重新预览/)
   assert.equal(readFileSync(join(root, source, 'candidate/dsh/workspace/AGENTS.md'), 'utf8'), 'later draft\n')
@@ -112,7 +112,7 @@ test('预览后工作稿变化拒绝迁移，保留新修改', async t => {
 
 test('预览后引用变化拒绝执行，不移动 Candidate', async t => {
   const { root, write, source } = fixture(t)
-  const plan = version027MigrationPreview(root)
+  const plan = await version027MigrationPreview(root)
   write('config/sources.json', '{}')
   await assert.rejects(applyVersion027Migration(root, { confirmed: true, expected_plan_sha256: plan.plan_sha256 }), /重新预览/)
   assert.ok(existsSync(join(root, source, 'candidate')))
@@ -120,10 +120,10 @@ test('预览后引用变化拒绝执行，不移动 Candidate', async t => {
 
 test('迁移拒绝同号不同后缀的已有 m，预览后的主线占用也不能产生第二个 m', async t => {
   const { root, write, source } = fixture(t)
-  const preview = version027MigrationPreview(root)
+  const preview = await version027MigrationPreview(root)
   const duplicate = 'EXP-security-operations-expert-027-m-raaaaaaaaaaaa'
   write(`evolution/experiments/${duplicate}/change.yaml`, `agent_id: security-operations-expert\nexperiment_id: ${duplicate}\n`)
-  const blocked = version027MigrationPreview(root)
+  const blocked = await version027MigrationPreview(root)
   assert.equal(blocked.ready, false)
   assert.match(blocked.inventory[0].reason, /不能迁移出第二个 m/)
   assert.ok(blocked.inventory[0].reason.includes(duplicate))

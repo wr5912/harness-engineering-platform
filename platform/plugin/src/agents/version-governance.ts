@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path'
 import { load } from 'js-yaml'
 import { VERSION_ID, isVariantIdentity, validVersionId, versionRole } from '../version-id.ts'
 import { candidateDigest, sha256 } from '../tasks/files.ts'
-import { instanceStateRoot, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
+import { instanceStateRoot, programRoot, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
+import { listInstanceRegistrations, postgresInstanceRegistry } from '../../../store/registration.mts'
 
 export class VersionGovernanceError extends Error {
   readonly code: string
@@ -68,7 +69,14 @@ export function featureDispositionsPending(root: string, agent: string) {
     })
 }
 
-export function versionInstanceDependencies(root: string, ids: string[]) {
+export async function versionInstanceDependencies(root: string, ids: string[]) {
+  const program = programRoot()
+  if (postgresInstanceRegistry(program)) {
+    const records = await listInstanceRegistrations(program, root)
+    return records.filter(instance => workspaceOwnsInstance(root, instance)
+      && ids.some(id => instance.source_id === `experiment:${id}`))
+      .map(instance => ({ name: instance.name as string, source_id: instance.source_id as string }))
+  }
   const dependencies: { name: string; source_id: string }[] = []
   const directory = instanceStateRoot(root)
   if (existsSync(directory)) for (const entry of readdirSync(directory, { withFileTypes: true })) {

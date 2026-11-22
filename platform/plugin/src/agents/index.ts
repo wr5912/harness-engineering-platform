@@ -944,7 +944,7 @@ async function fusionFinalize(root: string, body: JsonMap) {
   return withVersionLock(root, exp.agent_id, () => finalizeFusionVersion(root, body))
 }
 
-function retireMergedFeatures(root: string, id: string, plan: FusionPlan, complete: () => void) {
+async function retireMergedFeatures(root: string, id: string, plan: FusionPlan, complete: () => void) {
   const agent = VERSION_ID.exec(id)![1]!
   const rows = plan.sources.filter(source => source.decision === 'inherit' && versionRole(source.experiment_id) === 'f').map(source => {
     const file = changePath(root, source.experiment_id), before = readText(file), change = readYamlMap(root, file)
@@ -953,7 +953,7 @@ function retireMergedFeatures(root: string, id: string, plan: FusionPlan, comple
       || candidateDigest(root, source.experiment_id) !== gitCandidateDigest(root, source.experiment_id, source.ref)) throw new RpcError('conflict', '清理前须固定当前特性完整源码，且须与已合并来源一致')
     return { ...source, file, before, change }
   }).filter((row): row is NonNullable<typeof row> => row !== null)
-  const dependencies = versionInstanceDependencies(root, rows.map(row => row.experiment_id))
+  const dependencies = await versionInstanceDependencies(root, rows.map(row => row.experiment_id))
   const manifest = readYamlMap(root, repoPath(root, `agents/${agent}/manifest.yaml`))
   if (dependencies.length || rows.some(row => row.experiment_id === manifest.active_experiment)) throw new RpcError('instance_dependency', '清理前先解除特性的实例绑定与启用依赖；本入口不改变实例实际加载', { dependencies })
   const staging = workspaceLocalPath(root, 'version-governance')
@@ -1004,7 +1004,7 @@ async function finalizeFusionVersion(root: string, body: JsonMap) {
     creation: { ...creation, status: 'completed', completed_at: completedAt, candidate_sha256: digest, source_sha256: sourceHash } })
   if (body.cleanup_features !== undefined && typeof body.cleanup_features !== 'boolean') throw new RpcError('invalid_request', 'cleanup_features 必须为布尔值')
   if (body.cleanup_features && (body.confirmed !== true || creation.target_experiment_id !== id)) throw new RpcError('confirmation_required', '仅同号 m 独立验收后可明确确认清理对应特性')
-  const retired = body.cleanup_features ? retireMergedFeatures(root, id, plan, complete) : (complete(), [])
+  const retired = body.cleanup_features ? await retireMergedFeatures(root, id, plan, complete) : (complete(), [])
   return ok({ experiment_id: id, creation_status: 'completed', candidate_sha256: digest, retired_features: retired, ...(creation.target_experiment_id === id ? { mainline_id: id } : {}) })
 }
 
@@ -1865,7 +1865,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'business/list': return ok(await businessListAsync(root, signal))
         case 'business/detail': return ok(await businessDetailAsync(root, optionalString(body, 'source') ?? agentIdField(body), signal))
         case 'business/read': return ok(businessRead(root, optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
-        case 'versions/migration-plan': return ok(version027MigrationPreview(root))
+        case 'versions/migration-plan': return ok(await version027MigrationPreview(root))
         case 'versions/migration-apply': {
           const result = await applyVersion027Migration(root, body)
           onChange?.()
