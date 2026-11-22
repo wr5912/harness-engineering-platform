@@ -12,7 +12,7 @@ import { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegis
 import { readInstanceRegistration } from '../registration.mts'
 import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
 import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, persistBusinessRestriction,
-  persistBusinessSessions, planBusinessControlImport } from '../business-control.mts'
+  persistBusinessSessions, planBusinessControlImport, reconcileBusinessAuthority, refreshBusinessProjection } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
@@ -139,6 +139,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(readFileSync(businessPath, 'utf8'), before)
     await assert.rejects(loadBusinessAuthority(data, appFile), /尚未激活/)
     await assert.rejects(activateBusinessControl(data, appFile, '0'.repeat(64)), /状态已变化/)
+    await sql`update hep.restrictions set payload = payload || '{"active":false}'::jsonb
+      where workspace_id = ${workspace} and id = 'fixture-restriction'`.execute(app)
+    await assert.rejects(activateBusinessControl(data, appFile, business.source_digest), /激活前发生变化/)
+    await sql`update hep.restrictions set payload = payload || '{"active":true}'::jsonb
+      where workspace_id = ${workspace} and id = 'fixture-restriction'`.execute(app)
     assert.equal((await activateBusinessControl(data, appFile, business.source_digest)).status, 'activated')
     const authority = await loadBusinessAuthority(data, appFile)
     assert.equal(authority.restrictionVersion, 15)
@@ -151,6 +156,9 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const activeBusiness = await loadBusinessAuthority(data, appFile)
     assert.deepEqual(activeBusiness.sessions.map(row => row.sessionId), ['fixture-session', 'recorded-session'])
     assert.equal(activeBusiness.restrictions[0].active, false)
+    assert.equal((await reconcileBusinessAuthority(data, appFile)).issues.length, 1)
+    assert.deepEqual(await refreshBusinessProjection(data, appFile), { status: 'projected', sessions: 2, restrictions: 1 })
+    assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
     assert.equal(readFileSync(businessPath, 'utf8'), before)
     const auditPreview = planAuditImport(data)
     assert.equal(auditPreview.count, 1)

@@ -1,27 +1,40 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot } from '../paths.mts'
-import { activateBusinessControl, importBusinessControl, planBusinessControlImport } from './business-control.mts'
+import { activateBusinessControl, importBusinessControl, planBusinessControlImport,
+  reconcileBusinessAuthority, refreshBusinessProjection } from './business-control.mts'
 import { databaseUrlFile } from './store.mts'
 
 try {
   const { values } = parseArgs({ allowPositionals: false, options: {
     root: { type: 'string' }, 'data-root': { type: 'string' }, 'url-file': { type: 'string' },
     'source-digest': { type: 'string' }, apply: { type: 'boolean' }, activate: { type: 'boolean' }, 'dry-run': { type: 'boolean' },
+    reconcile: { type: 'boolean' }, 'refresh-projection': { type: 'boolean' },
     json: { type: 'boolean' }, help: { type: 'boolean' },
   } })
   if (values.help) {
-    console.log('hep data migrate-domain business-control [--dry-run | --apply --source-digest SHA256 | --activate --source-digest SHA256] [--data-root 目录] [--url-file 文件]')
+    console.log(values.reconcile ? 'hep data reconcile business-control [--data-root 目录] [--url-file 文件]'
+      : 'hep data migrate-domain business-control [--dry-run | --apply --source-digest SHA256 | --activate --source-digest SHA256 | --refresh-projection] [--data-root 目录] [--url-file 文件]')
   } else {
     const dataRoot = resolve(values['data-root'] ?? defaultAssetRoot())
-    if ([values.apply, values.activate, values['dry-run']].filter(Boolean).length > 1) throw new Error('导入、激活和预览只能选择一项')
-    if (values.apply || values.activate) {
-      const digest = values['source-digest']
-      if (values['dry-run'] || !digest || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('导入需要使用预览回执中的 --source-digest')
+    if ([values.apply, values.activate, values['dry-run'], values.reconcile, values['refresh-projection']].filter(Boolean).length > 1) {
+      throw new Error('对账、导入、激活、刷新和预览只能选择一项')
+    }
+    if (values.apply || values.activate || values.reconcile || values['refresh-projection']) {
       const url = values['url-file'] ?? databaseUrlFile(resolve(values.root ?? defaultProgramRoot()))
       if (!url) throw new Error('缺少业务控制域 PostgreSQL 连接文件')
-      const run = values.activate ? activateBusinessControl : importBusinessControl
-      console.log(JSON.stringify(await run(dataRoot, url, digest), null, 2))
+      if (values.reconcile) {
+        const report = await reconcileBusinessAuthority(dataRoot, url)
+        console.log(JSON.stringify(report, null, 2))
+        if (report.issues.length) process.exitCode = 1
+      } else if (values['refresh-projection']) {
+        console.log(JSON.stringify(await refreshBusinessProjection(dataRoot, url), null, 2))
+      } else {
+        const digest = values['source-digest']
+        if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('导入或激活需要使用预览回执中的 --source-digest')
+        const run = values.activate ? activateBusinessControl : importBusinessControl
+        console.log(JSON.stringify(await run(dataRoot, url, digest), null, 2))
+      }
     } else {
       const result = planBusinessControlImport(dataRoot)
       console.log(JSON.stringify({ status: 'planned', ...result }, null, 2))

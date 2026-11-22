@@ -18,7 +18,7 @@ import { REPLICA_BATCH_BYTES } from './replica.ts'
 import { postgresBusinessControl } from '../../../store/registration.mts'
 import type { BusinessAuthoritySnapshot } from '../../../store/business-control.mts'
 import { programRoot } from '../workspace.ts'
-import { businessAuthorityStore, invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection, writeBusinessAuthorityProjection } from './authority.ts'
+import { businessAuthorityStore, readBusinessAuthorityProjection } from './authority.ts'
 
 export * from './contracts.js'
 
@@ -179,7 +179,7 @@ export class BusinessControl {
     this.observedManagedGateway = this.config().gateway !== undefined
   }
   private applyAuthoritySnapshot(value: BusinessAuthoritySnapshot, loadSessions = true) {
-    if (value.restrictionVersion < this.authorityVersion) return false
+    if (value.restrictionVersion < this.authorityVersion) return
     const restrictions = Object.fromEntries(value.restrictions.map(row => [row.id, row]))
     const changed = !isDeepStrictEqual(this.state.restrictions, restrictions)
     this.state.restrictions = restrictions
@@ -188,16 +188,13 @@ export class BusinessControl {
     this.authorityReady = true
     this.authorityVersion = value.restrictionVersion
     if (changed) this.cancelRestricted()
-    return true
   }
   async refreshAuthority(loadSessions = true): Promise<void> {
     if (!this.postgresAuthority) return
     try {
       const { store, url } = await businessAuthorityStore()
-      const snapshot = await store.loadBusinessAuthority(this.assetRoot, url)
-      if (this.applyAuthoritySnapshot(snapshot, loadSessions || !this.authorityReady)) {
-        writeBusinessAuthorityProjection(this.assetRoot, snapshot)
-      }
+      const snapshot = await store.loadBusinessAuthority(this.assetRoot, url, true)
+      this.applyAuthoritySnapshot(snapshot, loadSessions || !this.authorityReady)
     } catch {
       return error('postgres_unavailable', 503)
     }
@@ -220,7 +217,6 @@ export class BusinessControl {
     if (!value.scope.workspaceId || !value.scope.agentId || !Array.isArray(value.deniedActions)) return error('restriction_invalid')
     try {
       const { store, url } = await businessAuthorityStore()
-      invalidateBusinessAuthorityProjection(this.assetRoot)
       const version = await store.persistBusinessRestriction(this.assetRoot, url, value, prior)
       this.state.restrictions[value.id] = structuredClone(value)
       this.state.restrictionVersion = Math.max(this.state.restrictionVersion + 1, version)
