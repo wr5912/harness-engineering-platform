@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -195,10 +196,18 @@ def test_load_expectation_replaces_previous_process_nonce_without_touching_home(
                         if operation == "source" else applied_files)
     nonces = iter(["first-process", "second-process"])
     monkeypatch.setattr(dev.secrets, "token_hex", lambda _size: next(nonces))
-    first = dev.prepare_load_expectation(instance.manifest["name"], {})
-    second = dev.prepare_load_expectation(instance.manifest["name"], {})
+    previous_umask = os.umask(0o077)
+    try:
+        first = dev.prepare_load_expectation(instance.manifest["name"], {})
+        second = dev.prepare_load_expectation(instance.manifest["name"], {})
+    finally:
+        os.umask(previous_umask)
     assert first["nonce"] != second["nonce"]
-    assert json.loads((instance.directory / "asset-load" / "expected.json").read_text()) == second
+    directory = instance.directory / "asset-load"
+    receipt = directory / "expected.json"
+    assert directory.stat().st_mode & 0o777 == 0o755
+    assert receipt.stat().st_mode & 0o777 == 0o644
+    assert json.loads(receipt.read_text()) == second
     assert second["files"] == applied_files
     assert second["source_files"] == source_files
     assert (instance.home / "sessions" / "session.json").read_bytes() == before

@@ -531,13 +531,13 @@ def analysis_model_policy(agent_id: str, platform_policy: dict | None = None) ->
 
 
 
-def _atomic_replace(path: Path, data: bytes) -> None:
-    """以同目录临时文件原子替换来源目录，并保留原权限。"""
+def _atomic_replace(path: Path, data: bytes, *, mode: int | None = None) -> None:
+    """以同目录临时文件原子替换文件，默认保留原权限。"""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
-        os.chmod(temporary, path.stat().st_mode & 0o777)
+        os.chmod(temporary, mode if mode is not None else path.stat().st_mode & 0o777)
         os.replace(temporary, path)
     except Exception:
         Path(temporary).unlink(missing_ok=True)
@@ -2144,7 +2144,9 @@ def prepare_load_expectation(name: str, contract: dict) -> dict:
         expected["optional_plugins"] = manifest["optional_managed_plugins"]
     directory = target / "asset-load"
     directory.mkdir(exist_ok=True)
-    (directory / "expected.json").write_text(json.dumps(expected, ensure_ascii=False), encoding="utf-8")
+    # 只读挂载给容器 UID；生成的校验清单不继承宿主私有 umask。
+    directory.chmod(0o755)
+    _atomic_replace(directory / "expected.json", json.dumps(expected, ensure_ascii=False).encode(), mode=0o644)
     return expected
 
 
