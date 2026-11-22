@@ -2,6 +2,7 @@
 """准备和前台启动使用全局 DSH 的研究资产平台。"""
 
 import argparse
+from functools import cache
 import hashlib
 import ipaddress
 import json
@@ -52,7 +53,9 @@ class PlatformError(Exception):
     pass
 
 
+@cache
 def asset_root():
+    # 单次平台命令绑定同一个数据根，准备阶段复用解析结果。
     try:
         return selected_asset_root()
     except (OSError, ValueError):
