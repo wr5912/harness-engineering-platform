@@ -21,4 +21,4 @@ platform/hep check --json
 
 检查回归由平台 `hep test test-runtime` 发现，也可单独执行 `node --test platform/test/governance-check.test.mjs`。
 
-变异检查使用隔离副本。`platform/test/stryker.config.mjs` 抽样路径优先级和 env 端口范围，使用 `node:test` 执行现有测试。用 `mutmut.toml` 作为临时项目的 `pyproject.toml`，将 `workspace_paths.py` 和相应测试放入 `src/` 和 `tests/`，抽样 Python 实例归属判断。Stryker 9.4.0 本机样本杀死 14/19 个变异体，路径 3/3，env 11/16。保持存活样本作为后续用例的覆盖线索。 [Stryker 配置](https://stryker-mutator.io/docs/stryker-js/configuration/) · [mutmut 配置](https://mutmut.readthedocs.io/en/latest/)
+变异检查使用隔离副本。`platform/test/stryker.config.mjs` 抽样路径优先级和 env 端口范围，使用 `node:test` 执行现有测试。Stryker 9.4.0 本机样本杀死 14/19 个变异体，路径 3/3，env 11/16。用 `mutmut.toml` 作为临时项目的 `pyproject.toml`，将 `workspace_paths.py` 和相应测试放入 `src/` 和 `tests/`，以 `*instance_belongs_to_workspace__mutmut_*` 抽样 Python 实例归属判断。mutmut 3.6.0 杀死 39/74 个，35 个存活。保持存活样本作为后续用例的覆盖线索。 [Stryker 配置](https://stryker-mutator.io/docs/stryker-js/configuration/) · [mutmut 配置](https://mutmut.readthedocs.io/en/latest/)
