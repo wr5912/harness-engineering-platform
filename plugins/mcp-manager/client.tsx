@@ -3,7 +3,8 @@ import { copyText } from './clipboard.ts'
 import { matchResourceAddress } from './resource-address.ts'
 import { createParameterEditor, initialArguments, parameterErrors, templateParameterSchema } from './debug-parameters.tsx'
 
-window.__ModuleLoader__.load({
+type ModuleLoader = { load(value: { id: string, factory: (require: (name: string) => any) => object }): void }
+;(window as unknown as { __ModuleLoader__: ModuleLoader }).__ModuleLoader__.load({
   id: 'dsh-web-mcp-manager',
   factory(require) {
     const React = require('react')
@@ -143,7 +144,7 @@ window.__ModuleLoader__.load({
 
     function Manager({ view, form, write, publishedService, selectedServerId, selectedGroupId, onSelectServerId, onSelectGroupId, onOpenView, onValidationError, toolbarTarget, connectionTestTarget, active = true, renderToolbar, PasswordInput, SearchSelect }) {
       const state = form?.state
-      const input = (value, change, props = {}) => props.type === 'password' && !props.readOnly && PasswordInput
+      const input = (value, change, props: import('react').InputHTMLAttributes<HTMLInputElement> = {}) => props.type === 'password' && !props.readOnly && PasswordInput
         ? <PasswordInput value={value ?? ''} onChange={event => change(event.target.value)} {...props} />
         : <input value={value ?? ''} onChange={event => change(event.target.value)} {...props} />
       const [draft, setDraft] = useState(null)
@@ -217,7 +218,7 @@ window.__ModuleLoader__.load({
       const page = ['servers', 'groups', 'connection'].includes(view) ? view : localPage
       const setPage = next => { setLocalPage(next); if (next === 'servers') onValidationError?.() }
       const openGroupDiagnostic = groupId => { setSelected(`group:${groupId}`); if (onOpenView) onOpenView('connection', undefined, groupId); else setPage('connection') }
-      const openDiagnostic = (serverId, name) => { if (name) { initialTool.current = serverId === selectionKey ? '' : name; setToolName(name); setArgumentsText(toolDrafts.current.get(`${serverId}:${name}`) ?? initialArguments(discovered[serverId]?.find(tool => tool.name === name)?.inputSchema)); setDebugType('tools'); setResult(null); setResultBasis(null) }; setSelected(serverId); if (onOpenView) onOpenView('connection', serverId); else setPage('connection') }
+      const openDiagnostic = (serverId, name?: string) => { if (name) { initialTool.current = serverId === selectionKey ? '' : name; setToolName(name); setArgumentsText(toolDrafts.current.get(`${serverId}:${name}`) ?? initialArguments(discovered[serverId]?.find(tool => tool.name === name)?.inputSchema)); setDebugType('tools'); setResult(null); setResultBasis(null) }; setSelected(serverId); if (onOpenView) onOpenView('connection', serverId); else setPage('connection') }
       const copy = async (key, value, onCopied = () => {}) => {
         try {
           await copyText(value)
@@ -255,9 +256,9 @@ window.__ModuleLoader__.load({
         batchRequest.current?.abort()
         batchRequest.current = null
         setBatch(previous => previous?.running ? { ...previous, running: false, cancelled: true } : previous)
-        setChecks(previous => Object.fromEntries(Object.entries(previous).filter(([, check]) => !check.pending)))
+        setChecks(previous => Object.fromEntries(Object.entries<{ pending?: boolean }>(previous).filter(([, check]) => !check.pending)))
       }
-      async function readService(serverId, signal) {
+      async function readService(serverId, signal?: AbortSignal) {
         const response = await fetch(new URL('api/mcp-manager', document.baseURI), { method: 'POST', credentials: 'same-origin', signal,
           headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serverId, action: 'test' }) })
         const data = await response.json()
@@ -401,9 +402,9 @@ window.__ModuleLoader__.load({
       })
       const reconcileGroupSelections = (serverId, data) => {
         const categories = [
-          { field: 'names', label: '工具', values: data.toolsUnavailable || !Array.isArray(data.tools) ? undefined : new Set(data.tools.map(tool => tool.name).filter(Boolean)) },
-          { field: 'resourceUris', label: '资源', values: data.resources?.unavailable || !Array.isArray(data.resources?.resources) ? undefined : new Set(data.resources.resources.map(resource => resource.uri).filter(Boolean)) },
-          { field: 'resourceTemplates', label: '资源模板', values: data.resourceTemplates?.unavailable || !Array.isArray(data.resourceTemplates?.resourceTemplates) ? undefined : new Set(data.resourceTemplates.resourceTemplates.map(template => template.uriTemplate).filter(Boolean)) },
+          { field: 'names', label: '工具', values: data.toolsUnavailable || !Array.isArray(data.tools) ? undefined : new Set<string>(data.tools.map(tool => tool.name).filter(Boolean)) },
+          { field: 'resourceUris', label: '资源', values: data.resources?.unavailable || !Array.isArray(data.resources?.resources) ? undefined : new Set<string>(data.resources.resources.map(resource => resource.uri).filter(Boolean)) },
+          { field: 'resourceTemplates', label: '资源模板', values: data.resourceTemplates?.unavailable || !Array.isArray(data.resourceTemplates?.resourceTemplates) ? undefined : new Set<string>(data.resourceTemplates.resourceTemplates.map(template => template.uriTemplate).filter(Boolean)) },
         ]
         const removed = categories.map(category => ({ ...category, values: [] }))
         const migrated = categories.map(category => ({ ...category, values: [] }))
@@ -449,7 +450,7 @@ window.__ModuleLoader__.load({
       const updateTemplateArguments = value => { templateDrafts.current.set(`${selectionKey}:${templateUri}`, value); setTemplateArguments(value) }
       diagnosticTarget.current = targetKey
       diagnosticView.current = `${selectionKey}:${debugType}:${debugType === 'tools' ? toolName : debugType === 'templates' ? templateUri : uriText}`
-      const call = async (action, extra = {}) => {
+      const call = async (action, extra: Record<string, unknown> = {}) => {
         const requestId = ++diagnosticRequest.current
         const generation = diagnosticGeneration.current
         const execution = action === 'callTool' || action === 'readResource'
@@ -843,7 +844,7 @@ window.__ModuleLoader__.load({
                     {visibleServers.map((server, index) => {
                       const members = editingGroup.members.filter(item => item.serverId === server.id)
                       const selected = Object.fromEntries(['names', 'resourceUris', 'resourceTemplates'].map(field =>
-                        [field, [...new Set(members.flatMap(member => member[field] ?? []))]]))
+                        [field, [...new Set<string>(members.flatMap(member => member[field] ?? []))]]))
                       const needsMerge = members.length > 1
                       const resources = discoveredResources[server.id]
                       const discoveredTools = server.platformComposition ? compositionTools(server).filter(tool => tool.name) : discovered[server.id]
@@ -855,8 +856,10 @@ window.__ModuleLoader__.load({
                         { field: 'resourceTemplates', title: '资源模板', key: 'uriTemplate', discovered: resources?.resourceTemplates },
                       ]
                       const sections = catalogs.map(section => {
-                        const catalog = new Map((section.discovered ?? []).map(item => [item[section.key], item]))
-                        const items = [...new Set([...selected[section.field], ...catalog.keys()])].map(value => {
+                        type CatalogItem = { name?: string; title?: string; httpOperation?: { method: string; path: string }
+                          groupToolName?: string; groupPublicNames?: Record<string, string>; originLabel?: string }
+                        const catalog = new Map<string, CatalogItem>((section.discovered ?? []).map(item => [item[section.key], item] as [string, CatalogItem]))
+                        const items = [...new Set<string>([...selected[section.field], ...catalog.keys()])].map(value => {
                           const item = catalog.get(value)
                           const operation = server.specUrl ? item?.httpOperation : undefined
                           const nativeSelected = section.field !== 'names' && operation && discoveredTools?.some(candidate => candidate.name === item.name
@@ -874,7 +877,7 @@ window.__ModuleLoader__.load({
                                 ? `DSH 展开名：${fullName}（${fullName.length} 字符，保存并重新发现后显示最终名称）`
                                 : `DSH：${publicName || fullName}（展开前 ${fullName.length} 字符${shortened ? '，由 DSH 缩短' : ''}）`)].filter(Boolean))] }
                         })
-                        return { ...section, items, merged: [] }
+                        return { ...section, items, merged: [], visibleItems: [] as typeof items }
                       })
                       const operations = new Map()
                       for (const section of sections) section.items = section.items.filter(row => {
@@ -900,7 +903,7 @@ window.__ModuleLoader__.load({
                               <input type="search" aria-label={`筛选服务 ${server.id || '未设置 ID'} 的工具与资源`} placeholder="按名称、标识、URI、HTTP 方法或路径筛选" value={query} onChange={event => setSelectionQueries(previous => new Map(previous).set(server.id, event.target.value))} />
                               {query && <button type="button" aria-label="清空筛选" title="清空筛选" onClick={event => {
                                 setSelectionQueries(previous => new Map(previous).set(server.id, ''))
-                                event.currentTarget.previousElementSibling?.focus()
+                                ;(event.currentTarget.previousElementSibling as HTMLInputElement | null)?.focus()
                               }}>×</button>}
                             </div>
                           </div>

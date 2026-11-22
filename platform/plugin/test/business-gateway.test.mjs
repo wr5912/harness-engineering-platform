@@ -718,7 +718,7 @@ test('业务 Profile 替换连接，保留来源对原生工具和自动化任�
   assert.ok(patch.some(item => item.id === 'connection' && item.disabled))
   assert.ok(!patch.some(item => item.id?.startsWith('tool-')), '平台不得覆盖业务来源的原生工具启停')
   for (const id of ['schedule', 'ui-schedule']) assert.ok(!patch.some(item => item.id === id && item.disabled))
-  const client = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-client-connection'); assert.equal(client.name, '/opt/dsh/packages/client/connection/lib/client.node.js'); assert.deepEqual(client.isolate, { connection: true })
+  const client = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-client-connection'); assert.equal(client.name, '@deepseek-ai/dsh-client-connection/client'); assert.deepEqual(client.isolate, { connection: true })
 })
 
 

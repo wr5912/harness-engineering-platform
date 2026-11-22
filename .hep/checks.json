@@ -13,7 +13,9 @@
     "C-ISO-01",
     "C-ISO-02",
     "C-DOC-01",
-    "C-DOC-03"
+    "C-DOC-03",
+    "C-EXT-01",
+    "C-EXT-02"
   ],
   "test_suites": {
     "test-python": [

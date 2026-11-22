@@ -1,10 +1,8 @@
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { existsSync } from 'node:fs'
 import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
-const manifest = '/opt/dsh/packages/client/connection/package.json'
-const Native = await runtimeModule('@deepseek-ai/dsh-client-connection', existsSync(manifest) ? manifest : undefined)
+const Native = await runtimeModule('@deepseek-ai/dsh-client-connection')
 export const name = 'standalone-connection'
 export const inject = ['webServer']
 export const Config = Native.Config

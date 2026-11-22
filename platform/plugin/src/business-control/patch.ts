@@ -9,7 +9,7 @@ export function createBusinessRuntimePatch(config: BusinessRuntimeConfig, runtim
   if (mcpManagerPlugin) disabled.push('mcp-manager')
   return [...disabled.map(id => ({ id, disabled: true })),
     // 装载原生Node客户端面以保留真实浏览器模块；独立realm只容纳惰性ClientHandle，不创建默认owner Host。
-    { insert: [{ id: 'business-client-connection', name: '/opt/dsh/packages/client/connection/lib/client.node.js', isolate: { connection: true } }] },
+    { insert: [{ id: 'business-client-connection', name: '@deepseek-ai/dsh-client-connection/client', isolate: { connection: true } }] },
     { insert: [{ id: 'business-runtime', name: runtimePlugin, inject: ['webServer', 'remoteAccess', 'tools', 'approval', 'workspaceRegistry'], config }] },
     ...(mcpManagerPlugin ? [{ insert: [{ id: 'business-mcp-manager', name: mcpManagerPlugin, inject: ['businessRuntime'], config: { ...mcpManagerConfig, assetRoot: config.assetRoot } }] }] : [])]
 }

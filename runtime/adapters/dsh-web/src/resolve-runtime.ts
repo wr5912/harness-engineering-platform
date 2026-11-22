@@ -32,6 +32,12 @@ export function runtimeRequire(name: string, containerManifest?: string): NodeRe
   throw new Error(`Web 路径适配器无法从当前 Runtime${selected ? `（${selected}）` : ''}解析 ${name}；请准备同一锁定 Runtime 的完整依赖`)
 }
 
-export async function runtimeModule(name: string, containerManifest?: string): Promise<any> {
+export async function runtimeModule<T = any>(name: string, containerManifest?: string): Promise<T> {
   return import(pathToFileURL(runtimeRequire(name, containerManifest).resolve(name)).href)
+}
+
+/** 在同一 DSH 安装中解析公开 package.json 导出，保留其声明的对等依赖。 */
+export function runtimePackageManifest(name: string, containerManifest?: string) {
+  const exported = `${name}/package.json`
+  return runtimeRequire(exported, containerManifest).resolve(exported)
 }

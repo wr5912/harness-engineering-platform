@@ -1,6 +1,5 @@
 import { background } from '../background.ts'
 import { randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
@@ -17,8 +16,7 @@ import { replicaBatches } from './replica.ts'
 import { readMcpSharedToken } from '../mcp/store.ts'
 import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
 
-const containerConnectionManifest = '/opt/dsh/packages/client/connection/package.json'
-const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection', existsSync(containerConnectionManifest) ? containerConnectionManifest : undefined)
+const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
 import type { BusinessRuntimeConfig } from './patch.ts'
 export { createBusinessRuntimePatch } from './patch.ts'

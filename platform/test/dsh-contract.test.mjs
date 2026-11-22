@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { inspectDshInternals } from '../dsh/boundary.mts'
+
+const project = fileURLToPath(new URL('../../', import.meta.url))
+const lockPath = 'runtime/adapters/dsh-container/source.lock.json'
+const cli = join(project, 'platform/dsh/upgrade.mts')
+
+function testSources(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-dsh-contract-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const program = join(root, 'program'), business = join(root, 'business'), native = join(root, 'upstream')
+  const write = (dir, name, contents) => {
+    const file = join(dir, name)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, typeof contents === 'string' ? contents : JSON.stringify(contents))
+  }
+  const git = (dir, ...args) => {
+    const result = spawnSync('git', ['-C', dir, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  const version = '0.0.0-test.1', pnpm = 'pnpm@11.28.5'
+  const upstreamLock = 'lockfileVersion: "9.0"\n'
+  mkdirSync(native)
+  git(native, 'init', '-q')
+  git(native, 'config', 'user.name', 'fixture')
+  git(native, 'config', 'user.email', 'fixture@example.invalid')
+  write(native, 'package.json', { version, packageManager: pnpm })
+  write(native, 'pnpm-lock.yaml', upstreamLock)
+  git(native, 'add', '.')
+  git(native, 'commit', '-qm', '建立 DSH 合同夹具')
+  git(native, 'tag', 'v' + version)
+  const candidate = {
+    schema_version: '1.1', repository: 'https://example.invalid/dsh.git',
+    commit: git(native, 'rev-parse', 'HEAD'), tree: git(native, 'rev-parse', 'HEAD^{tree}'),
+    cli_package: '@deepseek-ai/dsh', cli_version: version, package_manager: pnpm,
+    pnpm_lock_sha256: createHash('sha256').update(upstreamLock).digest('hex'),
+    node_base: 'node:24-bookworm-slim',
+    local_image_tag: 'hep_standard_image:' + git(native, 'rev-parse', 'HEAD').slice(0, 9),
+  }
+  write(program, lockPath, candidate)
+  write(program, 'runtime/adapters/dsh-container/standalone-deps/package.json', { dependencies: {} })
+  write(program, 'platform/plugin/package.json', { type: 'module' })
+  write(program, 'platform/plugin/tsconfig.json', {
+    compilerOptions: { target: 'ES2023', module: 'NodeNext', skipLibCheck: true, strict: true, allowImportingTsExtensions: true },
+    include: ['src/**/*.ts'],
+  })
+  symlinkSync(join(project, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'))
+  write(program, 'platform/plugin/src/index.ts', 'export const platform = true\n')
+  write(business, 'agents/sample/dsh/managed/hello.ts', 'import { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel("item")\n')
+  write(native, 'packages/fixture/labels/package.json', {
+    name: '@deepseek-ai/dsh-contract-fixture', exports: { '.': { types: './index.d.ts' } },
+  })
+  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: string): string\n')
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args, '--program-root', program, '--business-root', business, '--json'],
+      { encoding: 'utf8', timeout: 30000 })
+    assert.ok(result.stdout, result.stderr)
+    return { code: result.status, receipt: JSON.parse(result.stdout) }
+  }
+  return { root, program, business, native, version, candidate, write, run }
+}
+
+test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插件文件和行', t => {
+  const { native, write, run } = testSources(t)
+  const first = run('check', '--declarations', native)
+  assert.equal(first.code, 0, JSON.stringify(first.receipt))
+  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
+  const broken = run('check', '--declarations', native)
+  assert.equal(broken.code, 1)
+  assert.equal(broken.receipt.id, 'C-EXT-02')
+  const diagnostic = broken.receipt.findings.find(item => item.path.endsWith('agents/sample/dsh/managed/hello.ts'))
+  assert.ok(diagnostic)
+  assert.equal(diagnostic.line, 2)
+  assert.match(diagnostic.message, /TS2345/)
+})
+
+test('C-EXT-01 拦截非公开导入、闭包解析和哈希 CSS 类名', () => {
+  const source = [
+    'import { value } from "@deepseek-ai/dsh-foo/src/internal.ts"',
+    'const value = createRequire(resolveRuntimeRequire("@deepseek-ai/dsh-foo").resolve("@deepseek-ai/dsh-foo"))',
+    'const css = ".AbCd12_heroRow { color: inherit; }"',
+    'import { apply } from "@deepseek-ai/dsh-foo/client"',
+  ].join('\n')
+  assert.deepEqual(inspectDshInternals('example.ts', source).map(item => item.line), [1, 2, 3])
+})
+
+test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败', t => {
+  const { root, program, business, native, write } = testSources(t)
+  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
+  const build = 'runtime/adapters/dsh-container/build-image.sh'
+  copyFileSync(join(project, build), join(program, build))
+  symlinkSync(join(project, 'platform/dsh'), join(program, 'platform/dsh'))
+  write(program, 'platform/tool-env.sh', 'export HEP_APT_MIRROR=test HEP_NPM_REGISTRY=test HEP_PIP_INDEX_URL=test\n')
+  const docker = join(root, 'bin/docker')
+  write(root, 'bin/docker', '#!/usr/bin/env bash\nprintf touched > "$HEP_DOCKER_TEST_MARKER"\nexit 99\n')
+  chmodSync(docker, 0o755)
+  const marker = join(root, 'docker.called')
+  const result = spawnSync('bash', [join(program, build)], { encoding: 'utf8', timeout: 30000, env: {
+    ...process.env, PATH: `${dirname(docker)}:${process.env.PATH}`, HEP_DOCKER_TEST_MARKER: marker,
+    HEP_NODE: process.execPath, HEP_PYTHON: process.execPath, HEP_PNPM: 'fixture',
+    HEP_DSH_DECLARATIONS_ROOT: native, HARNESS_BUSINESS_AGENTS_ROOT: business,
+  } })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /C-EXT-02/)
+  assert.match(result.stderr, /managed\/hello\.ts/)
+  assert.match(result.stderr, /"line": 2/)
+  assert.ok(!existsSync(marker))
+})
+
+test('标签预演记录完整候选身份，回滚校验来源后只写锁', t => {
+  const { candidate, root, program, native, version, write, run } = testSources(t)
+  const previous = { ...candidate, commit: 'a'.repeat(40), tree: 'b'.repeat(40), local_image_tag: 'hep_standard_image:aaaaaaaaa' }
+  write(program, lockPath, previous)
+  const planned = run('upgrade', '--to', 'v' + version, '--source', native, '--declarations', native, '--dry-run')
+  assert.equal(planned.code, 0, JSON.stringify(planned.receipt))
+  assert.deepEqual(planned.receipt.previous, previous)
+  assert.deepEqual(planned.receipt.candidate, candidate)
+  assert.equal(planned.receipt.phases.find(item => item.id === 'image').state, 'pending')
+  assert.deepEqual(JSON.parse(readFileSync(join(program, lockPath))), previous)
+  const receipt = join(root, 'report.json')
+  write(root, 'report.json', planned.receipt)
+  assert.equal(run('rollback', '--from', receipt).code, 1)
+  write(program, lockPath, candidate)
+  assert.equal(run('rollback', '--from', receipt).receipt.applied, false)
+  assert.deepEqual(JSON.parse(readFileSync(join(program, lockPath))), candidate)
+  const restored = run('rollback', '--from', receipt, '--apply')
+  assert.equal(restored.code, 0, JSON.stringify(restored.receipt))
+  assert.equal(restored.receipt.applied, true)
+  assert.deepEqual(JSON.parse(readFileSync(join(program, lockPath))), previous)
+})

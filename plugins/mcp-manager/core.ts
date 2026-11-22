@@ -1,9 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
-import { runtimeRequire as resolveRuntimeRequire } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { runtimeModule, runtimePackageManifest } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget, MAX_CATALOG_ITEMS } from './limits.ts'
 import { discover } from './discovery.ts'
@@ -11,12 +10,15 @@ import { matchResourceAddress, resourceAddressIdentity } from './resource-addres
 export { assertConnectionReady } from './connection.ts'
 
 const containerRuntime = '/opt/dsh/apps/cli/package.json'
-const runtimeRequire = createRequire(resolveRuntimeRequire('@deepseek-ai/dsh-mcp-client', existsSync(containerRuntime) ? containerRuntime : undefined).resolve('@deepseek-ai/dsh-mcp-client'))
-const z = runtimeRequire('@deepseek-ai/schemastery')
-const { Client, StreamableHTTPClientTransport, UriTemplate } = runtimeRequire('@modelcontextprotocol/client')
-const { createScope, scopeParentOf } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-scope'))
-const McpClient = await import(runtimeRequire.resolve('@deepseek-ai/dsh-mcp-client'))
-const { validateJsonSchemaValue } = await import(runtimeRequire.resolve('@deepseek-ai/dsh-tools'))
+const clientManifest = runtimePackageManifest('@deepseek-ai/dsh-mcp-client', existsSync(containerRuntime) ? containerRuntime : undefined)
+const [schema, { Client, StreamableHTTPClientTransport, UriTemplate }, { createScope, scopeParentOf }, McpClient, { validateJsonSchemaValue }] = await Promise.all([
+  runtimeModule<typeof import('@deepseek-ai/schemastery')>('@deepseek-ai/schemastery', clientManifest),
+  runtimeModule('@modelcontextprotocol/client', clientManifest),
+  runtimeModule<typeof import('@deepseek-ai/dsh-scope')>('@deepseek-ai/dsh-scope', clientManifest),
+  runtimeModule<typeof import('@deepseek-ai/dsh-mcp-client')>('@deepseek-ai/dsh-mcp-client', clientManifest),
+  runtimeModule<typeof import('@deepseek-ai/dsh-tools')>('@deepseek-ai/dsh-tools', clientManifest),
+])
+const z = schema.default
 
 export const name = 'mcp-session-manager'
 export const inject = ['agents', 'webServer', 'connection', 'tools']
@@ -853,7 +855,8 @@ export function apply(ctx: any, config: any): void {
     const target = currentGroup(id)
     if (!target) {
       const server = groupConnection(id)
-      const listed = await withClient({ ...server, platformSignal: signal }, client => client.listTools(undefined, { signal }))
+      type Listed = Awaited<ReturnType<import('@modelcontextprotocol/client').Client['listTools']>>
+      const listed = await withClient<Listed>({ ...server, platformSignal: signal }, client => client.listTools(undefined, { signal }))
       return { ...listed, tools: listed.tools.filter((tool: any) => server.tools.mode === 'all' || server.tools.names.includes(tool.name)) }
     }
     const unavailable: string[] = []

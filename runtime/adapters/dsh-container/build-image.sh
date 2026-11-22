@@ -95,6 +95,8 @@ for task_command in git docker; do
   command -v "$task_command" >/dev/null || { printf '标准 Runtime 构建缺少命令：%s；请安装后重试。\n' "$task_command" >&2; exit 1; }
 done
 [ -n "$task_pnpm" ] || { printf '标准 Runtime 构建缺少已生效的 pnpm。\n' >&2; exit 1; }
+printf 'hep: 正在核对锁定 DSH 公开 API 与插件类型\n' >&2
+"$task_node" "$task_repo_dir/platform/dsh/upgrade.mts" check --program-root "$task_repo_dir" --json >&2
 if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
   exit 1

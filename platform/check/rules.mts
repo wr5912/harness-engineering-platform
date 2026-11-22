@@ -7,6 +7,7 @@ import { docRules } from './doc-rules.mts'
 import type { Check, Context, Finding } from './types.mts'
 import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
+import { externalChecks } from './external-checks.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
@@ -192,6 +193,7 @@ export const rules: Check[] = [
   { id: 'C-TEST-01', scope: 'files', points: ['L'], mode: 'block', run: testReachability },
   { id: 'C-REV-01', scope: 'files', points: ['L'], mode: 'ratchet', metrics, run: async context => (await import('./quality.mts')).quality(context) },
   ...isolationChecks,
+  ...externalChecks,
 ]
 
 export function registryIds(contents: Buffer | undefined): string[] {

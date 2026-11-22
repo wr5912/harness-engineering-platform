@@ -33,7 +33,7 @@ export { Manager };`
       } else if (path.endsWith('server')) {
         contents = (await readFile(resolve(managerSource, 'index.ts'), 'utf8'))
           .replaceAll("from './core.ts'", "from 'harness-mcp-manager-core'")
-          .replace("from './openapi.mjs'", "from 'harness-mcp-manager-openapi'")
+          .replace("from './openapi.ts'", "from 'harness-mcp-manager-openapi'")
       } else if (path.endsWith('core')) {
         contents = (await readFile(resolve(managerSource, 'core.ts'), 'utf8'))
           .replace('if (server.specUrl) {', 'if (server.platformComposition) {\n      if (!config.platformClient) throw new Error("已发布编排服务未装载")\n      server.platformClient = config.platformClient\n      continue\n    }\n    if (server.specUrl) {')
@@ -105,7 +105,7 @@ const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta
 const implementationFiles = ['definition.ts', 'compositions.ts', 'connections.ts', 'executor.ts', 'source-digest.ts', 'workflow-graph.ts', 'workflow-runs.ts', 'execution-receipts.ts', 'index.ts', 'openapi.ts', 'openapi-client.ts', 'openapi-http.ts', 'native.ts', 'nested.ts', 'extension.ts', 'control.ts', 'manager.ts', 'platform-manager.ts', 'draft-bindings.ts']
   .map(file => `platform/plugin/src/mcp/${file}`)
   .concat(['runtime/adapters/dsh-web/src/resolve-runtime.ts', 'platform/plugin/build.mjs', 'platform/plugin/package.json', 'platform/plugin/pnpm-lock.yaml', 'platform/plugin/src/index.ts',
-    'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/business-identity.ts', 'platform/plugin/src/platform-rpc.ts', 'platform/plugin/src/modules/mcp-routes.ts', 'platform/plugin/src/modules/rpc.ts',
+    'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/business-identity.ts', 'platform/plugin/src/platform-rpc.ts', 'platform/plugin/src/rpc-failure.ts', 'platform/plugin/src/modules/mcp-routes.ts', 'platform/plugin/src/modules/rpc.ts',
     'platform/plugin/src/evaluation/model-attempts.ts', 'platform/plugin/src/workflows/graph.ts',
     ...['contracts.ts', 'core.ts', 'gateway.ts', 'group-link.ts', 'providers.ts', 'replica.ts', 'reports.ts', 'runtime.ts'].map(file => `platform/plugin/src/business-control/${file}`),
     ...['index.ts', 'core.ts', 'openapi.ts', 'connection.ts', 'resource-address.ts', 'limits.ts', 'discovery.ts'].map(file => `plugins/mcp-manager/${file}`),
