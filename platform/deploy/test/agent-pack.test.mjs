@@ -153,8 +153,13 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   const healthcheck = compose.services.dsh.healthcheck
   assert.equal(compose.services.dsh.restart, 'unless-stopped')
   assert.equal(compose.services.init.restart, undefined)
+  assert.deepEqual(compose.services.dsh.logging, { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } })
+  assert.deepEqual(compose.services.init.secrets.map(secret => secret.source), ['standalone_seed', 'standalone_environment'])
+  assert.equal(compose.services.dsh.secrets, undefined)
+  assert.ok(!compose.services.dsh.volumes.some(volume => volume.source === './config/seed'))
   assert.equal(healthcheck.start_period, '180s')
   assert.equal(healthcheck.retries, 30)
+  assert.deepEqual(healthcheck.test.slice(-3), ['3080', '/assistant/', 'bridge-ipv4'])
   assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'runtime-dependencies.validation.json', 'standalone_agent_launcher'])
   const audit = JSON.parse(readFileSync(join(extracted, 'runtime-dependencies.validation.json'), 'utf8'))
   assert.equal(audit.status, 'passed')

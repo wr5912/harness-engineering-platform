@@ -49,6 +49,7 @@ case "$action" in help|-h|--help) usage; exit 0 ;; esac
 for argument in "${@:2}"; do case "$argument" in -h|--help) usage; exit 0 ;; esac; done
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 # 旧安装仍沿用原配置，新包所有可编辑配置集中在 config/。
+unset AGENT_ID AGENT_ARCH AGENT_PROFILE AGENT_PORT AGENT_HOST AGENT_UID AGENT_GID AGENT_HARNESS_ROOT COMPOSE_PROJECT_NAME IMAGE_TAG IMAGE_ID IMAGE_FINGERPRINT
 if [ -f "$ROOT/config/deployment.env" ]; then
   . "$ROOT/config/deployment.env"
   compose_file="$ROOT/config/compose.yaml"
@@ -179,10 +180,15 @@ case "$action" in
   *) command -v docker >/dev/null || { echo 'Docker 不可用；请先运行 ./standalone_agent_launcher install 准备随包运行环境。' >&2; exit 2; } ;;
 esac
 compose() {
-  local env_files=()
+  local key env_files=() docker_env=()
   [ ! -f "$ROOT/config/deployment.env" ] || env_files+=(--env-file "$ROOT/config/deployment.env")
   [ ! -f "$ROOT/.env" ] || env_files+=(--env-file "$ROOT/.env")
-  docker compose --project-directory "$ROOT" "${env_files[@]}" -f "$compose_file" "$@"
+  # Docker 连接参数和本安装明确选定的值进入编排；业务环境来自挂载的配置文件。
+  for key in PATH HOME DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PATH SSH_AUTH_SOCK XDG_RUNTIME_DIR \
+    AGENT_ID AGENT_ARCH AGENT_PROFILE AGENT_PORT AGENT_HOST AGENT_UID AGENT_GID AGENT_HARNESS_ROOT COMPOSE_PROJECT_NAME IMAGE_TAG IMAGE_ID IMAGE_FINGERPRINT; do
+    [ ! -v "$key" ] || docker_env+=("$key=${!key}")
+  done
+  env -i "${docker_env[@]}" docker compose --project-directory "$ROOT" "${env_files[@]}" -f "$compose_file" "$@"
 }
 ensure_image() {
   docker compose version >/dev/null

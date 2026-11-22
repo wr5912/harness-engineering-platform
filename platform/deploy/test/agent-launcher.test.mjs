@@ -9,8 +9,10 @@ const imageId = `sha256:${'a'.repeat(64)}`, fingerprint = `sha256:${'b'.repeat(6
 
 function fixture(t, profile = 'web') {
   const root = mkdtempSync(join(tmpdir(), 'agent-launcher-')), bin = join(root, 'bin'), log = join(root, 'docker.log'), input = join(root, 'mcp-input')
+  const dockerConfig = join(root, 'docker-config')
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, 'runtime')); mkdirSync(join(root, 'state')); mkdirSync(bin)
+  mkdirSync(join(root, 'runtime')); mkdirSync(join(root, 'state')); mkdirSync(bin); mkdirSync(dockerConfig)
+  symlinkSync(process.execPath, join(bin, 'node'))
   copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(root, 'runtime/bootstrap-docker.sh'))
   copyFileSync(new URL('../agent/runtime/standalone_agent_launcher', import.meta.url), join(root, 'standalone_agent_launcher'))
   writeFileSync(join(root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nAGENT_ARCH=${arch}\nIMAGE_TAG=fixture/runtime\nIMAGE_ID=${imageId}\nIMAGE_FINGERPRINT=${fingerprint}\n`)
@@ -18,6 +20,8 @@ function fixture(t, profile = 'web') {
   writeFileSync(join(root, 'runtime/compose.yaml'), JSON.stringify({ services: { init: { image: imageId }, dsh: { image: imageId } } }))
   writeFileSync(join(root, 'state/deployment.env'), 'AGENT_PORT=28027\nAGENT_HOST=127.0.0.1\nCOMPOSE_PROJECT_NAME=launcher-fixture\n')
   writeFileSync(join(bin, 'docker'), `#!/bin/bash
+. "$DOCKER_CONFIG/fixture.env"
+if [ "$1" = compose ] && [ "$2" = --project-directory ]; then printf '%s\n' "\${UNDECLARED_FIXTURE-absent}|\${COMPOSE_FILE-absent}" >> "$DOCKER_CONFIG/compose-environment.log"; fi
 if [ "$1" = run ]; then printf 'run verify-runtime port=%s\n' "$AGENT_PORT" >> "$LAUNCHER_LOG"; else printf '%s port=%s\n' "$*" "$AGENT_PORT" >> "$LAUNCHER_LOG"; fi
 if [ "$1 $2" = 'image inspect' ]; then
   if [ -n "$LAUNCHER_INSPECT_ERROR" ]; then printf '%s\n' "$LAUNCHER_INSPECT_ERROR" >&2; exit 1; fi
@@ -36,21 +40,30 @@ if [ "$1" = run ]; then
 fi
 if [ "\${*: -1}" = configure-mcp ]; then cat > "$LAUNCHER_INPUT"; exit "$LAUNCHER_CONFIGURE_EXIT"; fi
 `, { mode: 0o755 })
-  const run = (args, extra = {}) => spawnSync('bash', [join(root, 'standalone_agent_launcher'), ...args], { encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAUNCHER_LOG: log, LAUNCHER_INPUT: input, LAUNCHER_CONFIGURE_EXIT: '0', LAUNCHER_MANIFEST: join(root, 'manifest.json'), LAUNCHER_COMPOSE: join(root, 'runtime/compose.yaml'), LAUNCHER_IMAGE_META: `${imageId}|linux|${arch}|${fingerprint}`, ...extra } })
-  return { root, log, input, run }
+  const run = (args, extra = {}) => {
+    const controls = { LAUNCHER_LOG: log, LAUNCHER_INPUT: input, LAUNCHER_CONFIGURE_EXIT: '0',
+      LAUNCHER_MANIFEST: join(root, 'manifest.json'), LAUNCHER_COMPOSE: join(root, 'runtime/compose.yaml'),
+      LAUNCHER_IMAGE_META: `${imageId}|linux|${arch}|${fingerprint}` }
+    for (const [key, value] of Object.entries(extra)) if (key.startsWith('LAUNCHER_')) controls[key] = value
+    writeFileSync(join(dockerConfig, 'fixture.env'), Object.entries(controls).map(([key, value]) =>
+      `export ${key}='${value.replaceAll("'", "'\\''")}'`).join('\n') + '\n')
+    return spawnSync('bash', [join(root, 'standalone_agent_launcher'), ...args], {
+      encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, DOCKER_CONFIG: dockerConfig, ...extra },
+    })
+  }
+  return { root, log, input, dockerConfig, run }
 }
 
 function bootstrapFixture(t, profile, missing) {
   const f = fixture(t, profile), bin = join(f.root, 'bin'), template = join(f.root, 'docker-template')
   copyFileSync(join(bin, 'docker'), template)
-  for (const name of ['awk', 'bash', 'cat', 'chmod', 'cksum', 'cp', 'dirname', 'flock', 'hostname', 'id', 'mkdir', 'mv', 'rm', 'uname']) {
+  for (const name of ['awk', 'bash', 'cat', 'chmod', 'cksum', 'cp', 'dirname', 'env', 'flock', 'hostname', 'id', 'mkdir', 'mv', 'rm', 'uname']) {
     const executable = ['/usr/bin', '/bin'].map(directory => join(directory, name)).find(existsSync)
     assert.ok(executable, `测试所需系统命令不存在：${name}`)
     symlinkSync(executable, join(bin, name))
   }
-  symlinkSync(process.execPath, join(bin, 'node'))
   if (missing === 'docker') rmSync(join(bin, 'docker'))
-  else writeFileSync(join(bin, 'docker'), '#!/bin/bash\nif [ "$1 $2" = "compose version" ] && [ ! -f "$LAUNCHER_COMPOSE_READY" ]; then ' + (missing === 'compose' ? 'exit 1' : 'echo old-compose; exit 0') + '; fi\nexec "$LAUNCHER_DOCKER_TEMPLATE" "$@"\n', { mode: 0o755 })
+  else writeFileSync(join(bin, 'docker'), '#!/bin/bash\n. "$DOCKER_CONFIG/fixture.env"\nif [ "$1 $2" = "compose version" ] && [ ! -f "$LAUNCHER_COMPOSE_READY" ]; then ' + (missing === 'compose' ? 'exit 1' : 'echo old-compose; exit 0') + '; fi\nexec "$LAUNCHER_DOCKER_TEMPLATE" "$@"\n', { mode: 0o755 })
   mkdirSync(join(f.root, 'host-resources'))
   writeFileSync(join(f.root, 'runtime/bootstrap-docker.sh'), `#!/bin/bash
 set -euo pipefail
@@ -180,6 +193,14 @@ test('重启重新读取配置文件端口并重新建立映射，SDK 不重放�
   const invalid = f.run(['start']); assert.equal(invalid.status, 2); assert.match(invalid.stderr, /用法：/)
   const sdk = fixture(t, 'sdk'), result = sdk.run(['restart'])
   assert.equal(result.status, 2); assert.match(result.stderr, /不会自动重放/); assert.equal(existsSync(sdk.log), false)
+})
+
+test('独立编排只使用记录的实例参数，宿主变量不会改变 Compose 环境', t => {
+  const f = fixture(t)
+  const result = f.run(['status'], { AGENT_PORT: '60999', COMPOSE_FILE: 'external.yaml', UNDECLARED_FIXTURE: 'outside' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(readFileSync(f.log, 'utf8'), /ps port=28027/)
+  assert.equal(readFileSync(join(f.dockerConfig, 'compose-environment.log'), 'utf8').trim(), 'absent|absent')
 })
 
 test('清理只移除本实例容器和安装介质，保留 Harness、HOME 和配置', t => {

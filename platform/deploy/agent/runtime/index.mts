@@ -1,5 +1,6 @@
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { runtimeComposeHealthcheck, runtimeComposeService } from '../../../../runtime/adapters/dsh-container/instance-compose.mts'
 import { stageManagedProjections } from './projections.mts'
 import { collectEntries, sha256File, writeChecksums } from '../../manifest.mts'
 import { writeCompactRuntime } from './compact.mts'
@@ -88,16 +89,16 @@ export async function writeLegacyRuntimeBundle(staging: string, options: Runtime
     for (const name of ['workspace', 'presets', 'managed']) volume.push({ type: 'bind', source: `./assets/${name}`, target: `/opt/harness-candidate/dsh/${name}`, read_only: true })
     volume.push({ type: 'bind', source: './runtime/model-binding-runtime.js', target: '/opt/harness-model-runtime/model-binding-runtime.mjs', read_only: true })
   }
-  const common = { image: options.imageId || options.imageTag, pull_policy: 'never', working_dir: '/work/harness/workspace', volumes: volume,
-    environment: { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', STANDALONE_UID: '${AGENT_UID:-1000}', STANDALONE_GID: '${AGENT_GID:-1000}', ...(!sdk ? { STANDALONE_HOST: '${AGENT_HOST:-127.0.0.1}', STANDALONE_PORT: '${AGENT_PORT:-18500}' } : {}), STANDALONE_ROOT: '/opt/standalone', DSH_TELEMETRY_DISABLED: '1', HARNESS_DSH_ENTRY: '/opt/dsh/apps/cli/lib/bin.js', ...(sdk ? { HARNESS_SDK_OPTIONS: '/var/lib/dsh/standalone/sdk-options.json' } : {}) } }
+  const common = runtimeComposeService({ image: options.imageId || options.imageTag, working_dir: '/work/harness/workspace', volumes: volume,
+    environment: { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', STANDALONE_UID: '${AGENT_UID:-1000}', STANDALONE_GID: '${AGENT_GID:-1000}', ...(!sdk ? { STANDALONE_HOST: '${AGENT_HOST:-127.0.0.1}', STANDALONE_PORT: '${AGENT_PORT:-18500}' } : {}), STANDALONE_ROOT: '/opt/standalone', DSH_TELEMETRY_DISABLED: '1', HARNESS_DSH_ENTRY: '/opt/dsh/apps/cli/lib/bin.js', ...(sdk ? { HARNESS_SDK_OPTIONS: '/var/lib/dsh/standalone/sdk-options.json' } : {}) } })
   const compose = { services: {
     init: { ...common, user: '0:0', network_mode: 'none', entrypoint: ['/bin/sh', '-c'], command: ['node /opt/standalone/runtime/standalone-bootstrap.js init && chown -R $$STANDALONE_UID:$$STANDALONE_GID /var/lib/dsh'] },
-    dsh: { ...common, user: '${AGENT_UID:-1000}:${AGENT_GID:-1000}', init: true, depends_on: { init: { condition: 'service_completed_successfully' } },
+    dsh: { ...common, user: '${AGENT_UID:-1000}:${AGENT_GID:-1000}', depends_on: { init: { condition: 'service_completed_successfully' } },
       environment: { ...common.environment, NODE_USE_ENV_PROXY: '1' },
       env_file: [{ path: './.env', required: false }],
       entrypoint: ['node', '/opt/standalone/runtime/standalone-bootstrap.js'], command: sdk ? ['sdk-run', '/var/lib/dsh/standalone/input.json'] : ['start'],
-      ...(!sdk ? { ports: ['${AGENT_PORT:-18500}:3080'], healthcheck: { test: ['CMD', 'node', '-e', "const ip=Object.values(require('node:os').networkInterfaces()).flat().find(a=>a&&a.family==='IPv4'&&!a.internal).address;fetch('http://'+ip+':3080/assistant/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"], interval: '2s', timeout: '3s', start_period: '180s', retries: 30 } } : {}),
-      extra_hosts: ['host.docker.internal:host-gateway'], stop_grace_period: '20s' },
+      ...(!sdk ? { ports: ['${AGENT_PORT:-18500}:3080'], healthcheck: runtimeComposeHealthcheck(3080, '/assistant/', { interval: '2s', timeout: '3s', start_period: '180s', retries: 30 }, { host: 'bridge-ipv4' }) } : {}),
+      extra_hosts: ['host.docker.internal:host-gateway'] },
   } }
   writeFileSync(join(root, 'compose.yaml'), JSON.stringify(compose, null, 2) + '\n')
   writeFileSync(join(root, 'bundle.env'), `AGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId || ''}\nIMAGE_FINGERPRINT=${options.imageFingerprint || ''}\n`)

@@ -10,7 +10,7 @@
 
 默认 Harness 为包内 `harness/`，保留 `harness.yaml`、`dsh/` 和版本声明的 SDK 资产。可在启动时指定 `--harness-root /绝对路径`，或设置 `AGENT_HARNESS_ROOT`；所选目录必须有 `harness.yaml` 和原生 `dsh/`，Web、SDK 及本地工具使用同一来源。资产更新工具只更新包内、未被现场修改的 Harness，不覆盖外部目录。
 
-`seed/standalone.json` 是首次运行的模型与 MCP 配置种子；`seed/environment.llm-api-key` 是环境键到字符串值的 JSON，仅保存模型等连接凭据。包可能含凭据，应作为私有文件传递。初始化后，修改种子不会覆盖已保存配置。
+`seed/standalone.json` 保存首次运行的模型与 MCP 配置。 `seed/environment.llm-api-key` 保存环境键与模型等连接凭据。Compose 仅将这两个文件作为初始化容器的 secrets；初始化会在 HOME 中为运行用户保存私有配置。包可能含凭据，应作为私有文件传递。初始化后，修改种子不会覆盖已保存配置。
 
 网络安全运营专家的威胁研判子智能体和取证后推理共用 `deployment.env` 中的模型选择：
 
