@@ -10,7 +10,7 @@ import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platfo
 import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
 import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
-import { readInstanceRegistration } from '../../../platform/store/registration.mts'
+import { postgresInstanceRegistry, readInstanceRegistration } from '../../../platform/store/registration.mts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { mcpCredentialPaths } from '../../../platform/plugin/src/mcp/credential-path.ts'
@@ -144,7 +144,7 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
     if (typeof path !== 'string' || !isAbsolute(path) || !existsSync(path) || realpathSync(path) !== path) throw new Error(`业务启动配置的 ${key} 必须是已存在的规范化绝对路径`)
   }
   if (!statSync(config.assetRoot).isDirectory()) throw new Error('业务数据根或共享密钥文件无效')
-  const access = JSON.parse(readFileSync(join(config.assetRoot, 'config/business-access.json'), 'utf8'))
+  const access = readRuntimeBusinessAccess(config.assetRoot)
   if (access.schemaVersion !== 1 || typeof access.enabled !== 'boolean') throw new Error('业务访问配置无效')
   if (!access.enabled && businessLaunchModes(access, target).accessMode !== 'anonymous') throw new Error('业务访问配置尚未启用')
   if (!isUnrestrictedLaunch(access, target)) validateSigningKey(config)
@@ -175,6 +175,11 @@ function businessLaunchModes(access: any, target?: BusinessTarget) {
     accessMode: previous?.accessMode ?? target?.accessMode ?? 'authenticated' }
 }
 
+function readRuntimeBusinessAccess(assetRoot: string) {
+  const config = JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8'))
+  return postgresInstanceRegistry(programRoot) ? effectiveBusinessAccess(assetRoot, config) : config
+}
+
 function isUnrestrictedLaunch(access: any, target?: BusinessTarget): boolean { return isUnrestrictedBusinessAccess(businessLaunchModes(access, target)) }
 
 function validateSigningKey(config: BusinessLaunchConfig): void {
@@ -188,7 +193,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.name) || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(input.agentId)
     || !input.sourceDigest || !input.workspaceId
     || !Number.isInteger(input.port) || input.port < 1 || input.port > 65535) throw new Error('业务实例登记参数无效')
-  const access = JSON.parse(readFileSync(join(config.assetRoot, 'config/business-access.json'), 'utf8'))
+  const access = readRuntimeBusinessAccess(config.assetRoot)
   const modes = businessLaunchModes(access, input)
   const unrestricted = isUnrestrictedBusinessAccess(modes)
   if (!unrestricted) validateSigningKey(config)
@@ -238,6 +243,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
     workspacePath: input.workspacePath ?? '/work/harness/workspace', presetId: input.presetId ?? input.agentId,
     localTools: capabilities.localTools,
+    ...(postgresInstanceRegistry(programRoot) ? { access: { accessMode: modes.accessMode, identityMode: modes.identityMode } } : {}),
     binding: { workspaceId: input.workspaceId, agentId: input.agentId, instanceId: input.name,
       runtimeGeneration, sourceDigest: input.sourceDigest },
   }
@@ -378,7 +384,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const text = readFileSync(0, 'utf8').trim(), input = text ? JSON.parse(text) : undefined
     const config = readBusinessLaunchConfig(resolve(process.argv[2]!), input)
-    const access = JSON.parse(readFileSync(join(config.assetRoot, 'config/business-access.json'), 'utf8'))
+    const access = readRuntimeBusinessAccess(config.assetRoot)
     const modes = businessLaunchModes(access, input)
     if (input?.compose && input?.sourcePaths && businessSourceDigest(input.sourcePaths) !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
     console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {

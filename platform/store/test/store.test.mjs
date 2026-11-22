@@ -8,12 +8,13 @@ import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../store.mts'
 import { backupDatabase, restoreDatabase } from '../backup.mts'
-import { activateInstanceDatabase, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
+import { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
 import { readInstanceRegistration } from '../registration.mts'
 import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
 import { importBusinessControl, planBusinessControlImport } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
+import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -149,7 +150,12 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     mkdirSync(join(root, 'platform', 'store'), { recursive: true })
     symlinkSync(new URL('../instances.mts', import.meta.url), join(root, 'platform', 'store', 'instances.mts'))
     assert.equal((await readInstanceRegistration(root, data, 'saved-instance')).status, 'running')
-    const projected = { ...JSON.parse(raw), business_control: {
+    const duplicatePort = spawnSync(process.execPath, [new URL('../instance-io-cli.mts', import.meta.url).pathname, 'write', root, data], {
+      input: JSON.stringify({ ...JSON.parse(raw), name: 'competing-port' }), encoding: 'utf8',
+    })
+    assert.equal(duplicatePort.status, 73, duplicatePort.stderr)
+    const projected = { ...JSON.parse(raw), source_id: 'business:demo-agent',
+      web_base_path: '/agents/demo-agent/instances/saved-instance/', business_control: {
       origin: 'http://127.0.0.1:18001', runtime_generation: 'first', source_digest: 'sha256:' + 'a'.repeat(64),
       access_mode: 'anonymous', identity_mode: 'development', private_fixture: 'excluded',
     } }
@@ -161,6 +167,37 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(readGatewayProjection(data)[0].business_control.private_fixture, undefined)
     await saveInstance(data, appFile, { ...projected, business_control: { ...projected.business_control, runtime_generation: 'second' } })
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')
+    await assert.rejects(confirmInstanceLifecycle(data, appFile, 'saved-instance', 'stopped', 'first'), /登记已变化/)
+    await confirmInstanceLifecycle(data, appFile, 'saved-instance', 'stopped', 'second')
+    assert.deepEqual(readGatewayProjection(data), [])
+    await confirmInstanceLifecycle(data, appFile, 'saved-instance', 'running', 'second')
+    assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')
+    const configFile = join(data, 'config/business-access.json')
+    mkdirSync(join(configFile, '..'), { recursive: true })
+    const stale = JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
+      host: '127.0.0.1', port: 58081, publicOrigin: 'http://127.0.0.1:58081',
+      instances: [{ instanceId: 'saved-instance', agentId: 'demo-agent', identityMode: 'published', accessMode: 'authenticated' }],
+    } })
+    writeFileSync(configFile, stale)
+    const programBefore = process.env.HEP_ROOT
+    process.env.HEP_ROOT = root
+    try {
+      const access = await businessAccess(data)
+      assert.equal(access.gateway.instances.length, 1)
+      assert.equal(access.gateway.instances[0].accessMode, 'anonymous')
+      await updateGatewayRegistration(data, { agentId: 'demo-agent', instanceId: 'saved-instance',
+        sourceId: projected.source_id, sourceDigest: projected.business_control.source_digest,
+        accessMode: 'anonymous', identityMode: 'development' })
+      assert.equal(readFileSync(configFile, 'utf8'), stale)
+    } finally {
+      if (programBefore === undefined) delete process.env.HEP_ROOT
+      else process.env.HEP_ROOT = programBefore
+    }
+    await saveInstance(data, appFile, { ...input, status: 'creating' })
+    await sql`update hep.instances set updated_at = now() - interval '11 minutes'
+      where workspace_id = ${workspace} and name = 'sdk-fixture' and deleted_at is null`.execute(app)
+    assert.match((await reconcileInstanceRegistrations(data, appFile)).issues[0].reason, /停留在 creating/)
+    await deleteInstanceRegistration(data, appFile, 'sdk-fixture')
     const reconciled = await reconcileInstanceRegistrations(data, appFile)
     assert.equal(reconciled.authority, 'postgres')
     assert.deepEqual(reconciled.issues, [])

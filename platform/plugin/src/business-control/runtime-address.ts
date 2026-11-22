@@ -78,7 +78,9 @@ export function rebasePlatformOperations(access: Access, previous: string | unde
 /** 自动地址在读取时派生，Git 同步旧配置不能改变运行中的公开入口。 */
 export function effectiveBusinessAccess<T extends Access>(assetRoot: string, access: T, options: { recoverInstances?: boolean } = {}): T {
   const entry = runningPlatformEntry(assetRoot), gateway = access.gateway
-  if (options.recoverInstances !== false && Array.isArray(gateway?.instances)) gateway.instances = effectiveGatewayInstances(assetRoot, gateway.instances)
+  if (options.recoverInstances !== false && gateway && (gateway.instances === undefined || Array.isArray(gateway.instances))) {
+    gateway.instances = effectiveGatewayInstances(assetRoot, gateway.instances ?? [])
+  }
   if (!entry || !gateway) return access
   const previous = gateway.managementUrl
   if (automaticAddress(gateway.managementUrl, gateway.managementUrlMode)) gateway.managementUrl = entry

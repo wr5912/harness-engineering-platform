@@ -4,7 +4,8 @@ import { existsSync } from 'node:fs'
 import * as manager from 'harness-mcp-client-core'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { getBusinessControl, currentBusinessContext, withBusinessContext, withSignedRuntimeSession } from '../business-control/core.ts'
-import { BusinessTransportError, businessRpcDigest, readBusinessSecret, requireBusinessToken, resolveBusinessInstance, verifyBusinessAssertion, type BusinessGatewayConfig, type RuntimeAssertion } from '../business-control/gateway.ts'
+import { resolveGatewayInstance } from '../business-control/instance.ts'
+import { BusinessTransportError, businessRpcDigest, readBusinessSecret, requireBusinessToken, verifyBusinessAssertion, type BusinessGatewayConfig, type RuntimeAssertion } from '../business-control/gateway.ts'
 import { platformEntryUrl, platformGroupServer, platformGroupUrl, platformSourceServer, platformSourceUrl } from '../business-control/group-link.ts'
 import { managedDispatch, managementDispatch } from './control.ts'
 import { setBusinessReportHeaderResolver } from '../business-control/reports.ts'
@@ -98,6 +99,7 @@ export interface PlatformMcpServices {
   connectionOrigins(server: any): Promise<Set<string>>
   assertContract?(serverId: string, operationId: string): Promise<void>
   configurationChanged?(): void
+  observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
 }
 
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
@@ -153,7 +155,8 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   const execute: typeof dispatchOperation = async (operation, dispatch, signal) => {
     await platform?.assertContract?.(operation.serverId, operation.operationId)
     signal?.throwIfAborted()
-    return dispatchOperation(operation, dispatch, signal)
+    const observe = platform?.observeInvocation
+    return dispatchOperation(operation, observe ? controlled => observe(operation.serverId, operation.operationId, () => dispatch(controlled)) : dispatch, signal)
   }
   execute.requestHeaders = dispatchOperation.requestHeaders
   const businessGroupRequests = new WeakMap<object, RuntimeAssertion>()
@@ -203,7 +206,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       if ((!registered && candidate.routing) || (registered && control.isUnrestrictedInstance(selected))) {
         requireBusinessToken(req.headers.authorization, assetRoot)
         if (registered) try {
-          const instance = await resolveBusinessInstance(assetRoot, registered)
+          const instance = await resolveGatewayInstance(assetRoot, registered)
           control.registerInstance(instance.binding)
           const sessionId = candidate.routing?.sessionId ?? candidate.context?.scope?.sessionId
           let context: BusinessContext | undefined
@@ -215,8 +218,8 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
         return true
       }
       if (!registered || !control.enabled()) throw new BusinessTransportError('registration', '业务实例未开放')
-      let instance: Awaited<ReturnType<typeof resolveBusinessInstance>>
-      try { instance = await resolveBusinessInstance(assetRoot, registered) }
+      let instance: Awaited<ReturnType<typeof resolveGatewayInstance>>
+      try { instance = await resolveGatewayInstance(assetRoot, registered) }
       catch { throw new BusinessTransportError('binding', '业务实例来源或代次不匹配') }
       const logical = new URL(req.url || '/', 'http://localhost')
       const path = ctx.webServer.publicPath(logical.pathname) + logical.search

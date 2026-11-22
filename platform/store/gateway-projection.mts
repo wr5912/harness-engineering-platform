@@ -10,7 +10,7 @@ type RouteSource = Record<string, unknown>
 /** 仅投影业务路由需要的登记字段，实例运行环境和凭据均不进入缓存。 */
 export function projectedRegistration(payload?: RouteSource): RouteSource | null {
   const control = payload?.business_control
-  if (!payload || !control || typeof control !== 'object' || Array.isArray(control)) return null
+  if (!payload || payload.route_ready === false || !control || typeof control !== 'object' || Array.isArray(control)) return null
   const { name, agent_id, source_id, source_ref, asset_root, workspace_id, web_base_path } = payload
   const { origin, runtime_generation, source_digest, access_mode, identity_mode } = control as RouteSource
   return { name, agent_id, source_id, source_ref, asset_root, workspace_id, web_base_path,

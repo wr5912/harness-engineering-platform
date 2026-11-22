@@ -149,6 +149,7 @@ export class BusinessControl {
   private available = true
   private observedManagedGateway = false
   private replicaObservedAt = new Map<string, string>()
+  private runtimeRegistration?: GatewayRegistration
 
   constructor(readonly assetRoot: string, stateRoot?: string) {
     this.path = join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), 'state.json')
@@ -168,6 +169,11 @@ export class BusinessControl {
     if (!existsSync(path)) return { schemaVersion: 1, enabled: false, agents: [] }
     let value: BusinessAccessConfig
     try { value = effectiveBusinessAccess(this.assetRoot, JSON.parse(readFileSync(path, 'utf8'))) } catch { return error('control_config_invalid', 503) }
+    if (value.gateway && this.runtimeRegistration) {
+      const gateway = value.gateway as { instances?: GatewayRegistration[] }
+      gateway.instances = [this.runtimeRegistration, ...(gateway.instances ?? [])
+        .filter(row => row.instanceId !== this.runtimeRegistration!.instanceId)]
+    }
     if (value.schemaVersion !== 1 || typeof value.enabled !== 'boolean' || !Array.isArray(value.agents)
       || value.agents.some(rule => !rule.agentId || typeof rule.enabled !== 'boolean' || !Array.isArray(rule.subjects) || !Array.isArray(rule.actions)
         || (rule.agentAuthentication !== undefined && (!rule.agentAuthentication || rule.agentAuthentication.method !== 'hmac-sha256' || typeof rule.agentAuthentication.enabled !== 'boolean'))
@@ -183,6 +189,12 @@ export class BusinessControl {
       gateway.sharedSecretFile = resolveBusinessSecretFile(this.assetRoot, gateway.sharedSecretFile)
     }
     return value
+  }
+  setRuntimeRegistration(binding: InstanceBinding, modes: { accessMode: 'anonymous' | 'authenticated'; identityMode: 'development' | 'published' }): void {
+    if (!['anonymous', 'authenticated'].includes(modes.accessMode) || !['development', 'published'].includes(modes.identityMode)) {
+      return error('runtime_registration_invalid', 503)
+    }
+    this.runtimeRegistration = { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest, ...modes }
   }
   enabled(): boolean { return this.config().enabled }
   stateDirectory(): string { return dirname(this.path) }

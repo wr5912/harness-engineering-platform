@@ -235,6 +235,11 @@ export async function reconcileInstanceRegistrations(dataRoot: string, urlFile?:
       where workspace_id = ${workspace.id} and (${!active} or deleted_at is null) order by name`.execute(db)
     report.database_count = rows.length
     if (active) {
+      const pending = await sql<{ name: string; status: string }>`select name, status from hep.instances
+        where workspace_id = ${workspace.id} and deleted_at is null
+          and status in ('creating', 'starting', 'stopping', 'deleting')
+          and updated_at < now() - interval '10 minutes' order by name`.execute(db)
+      for (const item of pending.rows) issues.push({ path: item.name, reason: `生命周期停留在 ${item.status} 超过 10 分钟，请核对容器实况` })
       const expected = rows.map(row => projectedRegistration(row.payload)).filter(route => route !== null)
       if (JSON.stringify(expected) !== JSON.stringify(readGatewayProjection(dataRoot))) {
         issues.push({ path: gatewayProjectionPath(dataRoot), reason: '路由投影与当前 PostgreSQL 登记不同' })
@@ -288,6 +293,29 @@ export async function saveInstance(dataRoot: string, urlFile: string, payload: I
   }))
   if (result.routeChanged) await refreshAfterMutation(dataRoot, urlFile)
   return { id: result.id }
+}
+
+export async function confirmInstanceLifecycle(dataRoot: string, urlFile: string, name: string, status: 'running' | 'stopped',
+  generation?: string) {
+  if (!namePattern.test(name) || !['running', 'stopped'].includes(status)) throw new Error('无效的实例生命周期回执')
+  const routeChanged = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    await routeLock(transaction, workspace)
+    const previous = (await sql<RegisteredInstance>`select id, payload from hep.instances where
+      workspace_id = ${workspace.id} and name = ${name} and deleted_at is null
+      and (${generation ?? null}::text is null or payload->'business_control'->>'runtime_generation' = ${generation ?? null})
+      for update`.execute(transaction)).rows[0]
+    if (!previous) throw new Error('实例登记已变化，无法确认本次生命周期操作')
+    const lifecycle = { status, route_ready: status === 'running' }
+    const changed = JSON.stringify(projectedRegistration(previous.payload))
+      !== JSON.stringify(projectedRegistration({ ...previous.payload, ...lifecycle }))
+    await sql`update hep.instances set status = ${status}::hep.instance_status, updated_at = now(),
+      payload = payload || ${JSON.stringify(lifecycle)}::jsonb where id = ${previous.id}`.execute(transaction)
+    await sql`insert into hep.instance_events (id, instance_id, kind, payload)
+      values (${randomUUID()}, ${previous.id}, 'lifecycle_confirmed', ${JSON.stringify({ status })}::jsonb)`.execute(transaction)
+    if (changed) invalidateGatewayProjection(dataRoot)
+    return changed
+  }))
+  if (routeChanged) await refreshAfterMutation(dataRoot, urlFile)
 }
 
 async function refreshAfterMutation(dataRoot: string, urlFile: string) {

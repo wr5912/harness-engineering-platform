@@ -436,6 +436,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     || new Set(config.localTools).size !== config.localTools.length)) throw new Error('业务本地工具声明无效')
   if (ctx.get('connection')) throw new Error('业务 Profile 必须停用默认 owner Connection')
   const control = configureBusinessControlStateRoot(config.assetRoot, config.stateRoot)
+  if (config.access) control.setRuntimeRegistration(config.binding, config.access)
   if (!control.isAnonymousInstance(config.binding) && !control.enabled()) throw new Error('业务 Runtime 控制未启用')
   try {
     await (ctx.get('workspaceRegistry') as { create(path: string): Promise<unknown> }).create(config.workspacePath)

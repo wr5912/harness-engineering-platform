@@ -108,6 +108,10 @@ def instances_root(root: Path) -> Path:
     return Path(_paths(data_root=root)["instances"])
 
 
+class InstancePortConflict(RuntimeError):
+    """数据库的实例端口唯一约束拒绝本次登记。"""
+
+
 class InstanceRegistry:
     def __init__(self, program: Path, data: Path, node: str):
         self.program = program
@@ -123,6 +127,8 @@ class InstanceRegistry:
             args.append(generation)
         result = subprocess.run(args, input=json.dumps(value, ensure_ascii=False) if value is not None else None,
                                 text=True, capture_output=True, timeout=40)
+        if result.returncode == 73:
+            raise InstancePortConflict(result.stderr.strip() or "实例端口已被其他登记占用")
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "无法访问 PostgreSQL 实例登记")
         return json.loads(result.stdout)
@@ -155,6 +161,10 @@ class InstanceRegistry:
             self._call("delete", directory.name)
         else:
             (directory / "instance.json").unlink()
+
+    def confirm(self, directory: Path, status: str, generation: str | None = None):
+        if self.postgres:
+            self._call("confirm", directory.name, {"status": status}, generation)
 
     def list(self) -> dict[str, dict]:
         if not self.postgres:

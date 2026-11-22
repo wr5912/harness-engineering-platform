@@ -2,6 +2,7 @@ import type { InstanceBinding } from './contracts.ts'
 export interface BusinessRuntimeConfig {
   assetRoot: string; stateRoot: string; sharedSecretFile?: string; coordinatorOrigin: string
   basePath?: string; workspacePath?: string; presetId?: string; localTools?: string[]; binding: InstanceBinding
+  access?: { accessMode: 'anonymous' | 'authenticated'; identityMode: 'development' | 'published' }
 }
 /** 独立业务 Profile 保留 HOME；原生工具启停由业务来源决定。 */
 export function createBusinessRuntimePatch(config: BusinessRuntimeConfig, runtimePlugin: string, mcpManagerPlugin?: string, mcpManagerConfig: Record<string, unknown> = {}): unknown[] {

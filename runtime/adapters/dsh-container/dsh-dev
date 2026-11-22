@@ -40,7 +40,7 @@ if sys.version_info < (3, 10):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, SOURCES, effective_node, instance_desired_source, real_file_below, resolve, strict_json  # noqa: E402
-from workspace_paths import InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, source_catalog, workspace_descriptor, workspace_id, workspace_local_path
+from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, source_catalog, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
 WEB_ADAPTER = ADAPTER.parent / "dsh-web"
@@ -1371,6 +1371,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "target_preset": target_preset(contract),
         "session_preset": session_preset(contract, mode, analysis_workspace),
         "profile": "web",
+        **({"status": "creating", "route_ready": False} if instance_registry().postgres else {}),
         "lan_access": bool(lan_access),
         "unsafe_no_auth": bool(unsafe_no_auth),
         "skip_testing_notice": bool(skip_testing_notice),
@@ -1618,9 +1619,9 @@ def instance_port_range() -> tuple[int, int]:
         fail("无法读取实例端口范围，请运行 hep config lint 校验或显式指定端口")
 
 
-def first_available_port(name: str) -> int:
+def first_available_port(name: str, attempted: set[int] | None = None) -> int:
     start, end = instance_port_range()
-    reserved = reserved_instance_ports(name)
+    reserved = reserved_instance_ports(name) | (attempted or set())
     for port in range(start, end + 1):
         if port not in reserved and not port_in_use(port):
             return port
@@ -1894,6 +1895,12 @@ def business_command(arguments: list[str], payload: dict | None = None, timeout:
 
 
 def registered_business_source_digest(instance_id: str) -> str | None:
+    registry = instance_registry()
+    if registry.postgres:
+        try:
+            return (registry.read(instance_dir(instance_id)).get("business_control") or {}).get("source_digest")
+        except FileNotFoundError:
+            return None
     try:
         access = json.loads((REPO / "config/business-access.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2287,6 +2294,7 @@ def command_up(args: argparse.Namespace) -> None:
     require_up_arguments(args)
     # 必须在选端口前加锁；仅锁写 instance.json 无法避免两个启动同时看到空闲端口。
     dry_run = bool(getattr(args, "dry_run", False))
+    automatic_port = getattr(args, "port", None) is None
     lock_business = not dry_run and not getattr(args, "analysis_workspace", None)
     with model_policy_start_lock(REPO) if lock_business else nullcontext():
         with nullcontext() if dry_run else instance_startup_lock():
@@ -2303,7 +2311,17 @@ def command_up(args: argparse.Namespace) -> None:
                 inherited = existing_runtime_environment(args, contract, current)
                 contract["runtime_environment_values"] = declared_runtime_environment(contract, args.analysis_workspace, inherited)
             try:
-                _command_up(args, contract, current)
+                attempted = set()
+                while True:
+                    try:
+                        _command_up(args, contract, current)
+                        break
+                    except InstancePortConflict:
+                        # 只有全新实例可在 Compose 启动前重试自动端口。
+                        if not automatic_port or current is not None:
+                            raise
+                        attempted.add(args.port)
+                        args.port = first_available_port(args.name, attempted)
             except (SystemExit, OSError, subprocess.TimeoutExpired):
                 if hasattr(args, "reload_manifest"):
                     target_manifest = existing_instance(args.name)
@@ -2916,6 +2934,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
     if not report["listener_verified"]:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), file=sys.stderr)
         fail("dsh 容器未确认拥有指定端口的监听；不能交付可能属于其它实例的入口，用 logs 查看失败原因")
+    instance_registry().confirm(target, "running", (contract.get("business_control") or {}).get("runtime_generation"))
     if contract.get("business_control"):
         try:
             report["base_url"] = business_command(["--register", str(REPO), args.name,
@@ -3654,6 +3673,8 @@ def stop_instance(name: str, manifest: dict, *, remove: bool = True) -> dict:
     if running:
         print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
         fail(f"docker compose {action[0]} 返回 0，但以下容器仍在运行：" + "、".join(item["name"] for item in running))
+    if manifest.get("profile") != "sdk":
+        instance_registry().confirm(target, "stopped", (manifest.get("business_control") or {}).get("runtime_generation"))
     return report
 
 

@@ -4,6 +4,8 @@ import { isIP } from 'node:net'
 import type { BusinessGatewayConfig } from './gateway.ts'
 import { ensureBusinessSecret, prepareBusinessRuntimeFile } from './secret-file.ts'
 import { addressRequiresMigration, automaticAddress, rebasePlatformOperations } from './runtime-address.ts'
+import { programRoot } from '../workspace.ts'
+import { postgresInstanceRegistry } from '../../../store/registration.mts'
 
 export function validateBusinessGateway(value: unknown): asserts value is BusinessGatewayConfig {
   const gateway = value as BusinessGatewayConfig | undefined
@@ -53,13 +55,14 @@ export function initializeBusinessGateway(assetRoot: string, managementUrl: stri
     gateway.managementUrlMode = automaticAddress(managementUrl, gateway.managementUrlMode) ? 'auto' : 'explicit'
   }
   gateway.sharedSecretFile ??= '.local/credentials/business-shared.key'
-  gateway.instances ??= []
+  const projectedInstances = postgresInstanceRegistry(programRoot())
+  if (!projectedInstances) gateway.instances ??= []
   if (managementMode === 'auto' || automaticAddress(gateway.managementUrl, gateway.managementUrlMode)) {
     rebasePlatformOperations(access, gateway.managementUrl, managementUrl)
   }
   gateway.managementUrl = managementUrl
   if (managementMode) gateway.managementUrlMode = managementMode
-  validateBusinessGateway(gateway)
+  validateBusinessGateway(projectedInstances ? { ...gateway, instances: [] } : gateway)
   if (access.enabled === true) {
     try { ensureBusinessSecret(assetRoot, gateway.sharedSecretFile) }
     catch { /* 预备发布密钥失败只影响发布接入，不能阻塞开发实例和平台启动。 */ }

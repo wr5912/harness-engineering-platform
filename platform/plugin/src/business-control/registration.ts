@@ -8,6 +8,7 @@ import { postgresInstanceRegistry, readInstanceRegistration, savePostgresInstanc
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateBusinessGateway } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
+import { registeredGatewayRoute } from './instance.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
 
@@ -53,6 +54,18 @@ async function acquireGatewayLock(lock: string, signal?: AbortSignal): Promise<A
 }
 
 export async function updateGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string, beforeCommit?: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+  const program = programRoot()
+  if (postgresInstanceRegistry(program)) {
+    const record = await readInstanceRegistration(program, assetRoot, input.instanceId)
+    const selected = record && registeredGatewayRoute(assetRoot, record)
+    if (!selected) throw new Error('PostgreSQL 实例登记缺少可核验的网关路由')
+    assertMatchingRegistration([{ ...selected }], input)
+    const access = await businessAccess(assetRoot, !remove)
+    if (!remove && access.enabled !== true && selected.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
+    signal?.throwIfAborted()
+    await beforeCommit?.()
+    return
+  }
   const path = businessAccessPath(assetRoot), lock = `${path}.lock`, temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   const handle = await acquireGatewayLock(lock, signal)
   try {
