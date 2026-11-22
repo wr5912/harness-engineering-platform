@@ -36,8 +36,12 @@ function readJson(path: string): any {
   }
 }
 
-function managerSummary(root: string) {
-  const manager = readJson(join(root, 'mcp/manager.json'))
+async function managerSummary(root: string) {
+  let manager
+  if (loadEnvironment({ root: defaultProgramRoot() }).HEP_MCP_PG_ENABLED.value === true) {
+    const { McpConfigStore } = await import('./plugin/src/mcp/store.ts')
+    manager = new McpConfigStore(root, () => {}).view().value
+  } else manager = readJson(join(root, 'mcp/manager.json'))
   return {
     server_ids: Array.isArray(manager.servers) ? manager.servers.map((item: any) => item?.id).filter((id: unknown): id is string => typeof id === 'string').sort() : [],
     group_ids: Array.isArray(manager.groups) ? manager.groups.map((item: any) => item?.id).filter((id: unknown): id is string => typeof id === 'string').sort() : [],
@@ -141,19 +145,51 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
         return 1
       }
     }
+    let business_control
+    if (environment.HEP_BUSINESS_CONTROL_PG_ENABLED.value === true) {
+      const file = environment.HEP_DATABASE_URL_FILE.value
+      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少业务控制 PostgreSQL 连接文件'), { code: 'postgres_unavailable' })
+      try {
+        const { reconcileBusinessAuthority } = await import('./store/business-control.mts')
+        business_control = await reconcileBusinessAuthority(root, file)
+      } catch (error) {
+        throw Object.assign(new Error('数据服务不可用，无法核对业务控制登记'), { cause: error, code: 'postgres_unavailable' })
+      }
+      if (business_control.issues.length) {
+        emit({ ...receipt('failed', options, undefined, { code: 'business_control_reconcile_failed', message: 'PostgreSQL 业务控制登记未通过对账' }),
+          business_control }, options)
+        return 1
+      }
+    }
+    let mcp
+    if (environment.HEP_MCP_PG_ENABLED.value === true) {
+      const file = environment.HEP_DATABASE_URL_FILE.value
+      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少 MCP PostgreSQL 连接文件'), { code: 'postgres_unavailable' })
+      try {
+        const { reconcileMcpRegistry } = await import('./store/mcp-credentials.mts')
+        mcp = await reconcileMcpRegistry(root, file)
+      } catch (error) {
+        throw Object.assign(new Error('数据服务不可用，无法核对 MCP 服务登记'), { cause: error, code: 'postgres_unavailable' })
+      }
+      if (!mcp.active || mcp.issues.length) {
+        emit({ ...receipt('failed', options, undefined, { code: 'mcp_reconcile_failed', message: 'PostgreSQL MCP 登记未通过对账' }), mcp }, options)
+        return 1
+      }
+    }
     return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans,
-      ...(instances ? { instances } : {}), ...(evaluation ? { evaluation } : {}) }), options)
+      ...(instances ? { instances } : {}), ...(evaluation ? { evaluation } : {}),
+      ...(business_control ? { business_control } : {}), ...(mcp ? { mcp } : {}) }), options)
   }
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []
     if (options.id) {
       const composition = entries.find((item: any) => item?.id === options.id)
       if (!composition) throw Object.assign(new Error(`未找到组合：${options.id}`), { code: 'mcp_composition_not_found' })
-      return emit(receipt('succeeded', options, { composition, manager: managerSummary(root) }), options)
+      return emit(receipt('succeeded', options, { composition, manager: await managerSummary(root) }), options)
     }
-    return emit(receipt('succeeded', options, { summary: { registered_count: manifest.registered_count, published_count: manifest.published_count, draft_count: manifest.draft_count, unregistered_count: manifest.unregistered_count }, manager: managerSummary(root) }), options)
+    return emit(receipt('succeeded', options, { summary: { registered_count: manifest.registered_count, published_count: manifest.published_count, draft_count: manifest.draft_count, unregistered_count: manifest.unregistered_count }, manager: await managerSummary(root) }), options)
   }
-  return emit(receipt('succeeded', options, { ...manifest, manager: managerSummary(root) }), options)
+  return emit(receipt('succeeded', options, { ...manifest, manager: await managerSummary(root) }), options)
 }
 
 function emit(value: unknown, options: Options): number {

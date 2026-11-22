@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,9 +8,11 @@ import test from 'node:test'
 import { setEnvironment } from '../../env/config.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
 import { mcpAuthorityProjectionPath } from '../../store/mcp-credentials-projection.mts'
-import { refreshMcpRegistry } from '../../store/mcp-credentials.mts'
+import { reconcileMcpRegistry, refreshMcpRegistry, saveMcpRegistry } from '../../store/mcp-credentials.mts'
+import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { McpConfigStore, mcpRuntimeCatalogPath, readMcpSharedToken } from '../src/mcp/store.ts'
+import { workspaceIdentity } from '../src/workspace.ts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
 const fixtureKey = 'test-local-weather-credential'
@@ -86,6 +89,60 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   assert.throws(() => readMcpSharedToken(data), /PostgreSQL MCP 投影缺失/)
   await refreshMcpRegistry(data, urlFile)
   assert.equal(config.view().value.servers[0].apiKey, fixtureKey)
+  const initial = config.view()
+  const gitBeforeSave = JSON.parse(await readFile(path, 'utf8'))
+  const commit = (revision, value) => saveMcpRegistry(data, urlFile, revision, value)
+  const rotatedKey = 'rotated-weather-fixture'
+  const rotatedToken = 'c'.repeat(64)
+  const groups = [{ id: 'weather-group', members: [{ serverId: 'weather', names: ['forecast'] }] }]
+  const operations = [{ op: 'set', path: ['servers', '0', 'apiKey'], value: rotatedKey },
+    { op: 'set', path: ['sharedToken'], value: rotatedToken }, { op: 'set', path: ['groups'], value: groups }]
+  const rotated = await config.save(operations, initial.revision, commit)
+  assert.equal(rotated.value.servers[0].apiKey, rotatedKey)
+  assert.equal(readMcpSharedToken(data), rotatedToken)
+  const gitAfterSave = JSON.parse(await readFile(path, 'utf8'))
+  assert.deepEqual(gitAfterSave, { ...gitBeforeSave, groups })
+  const runtime = await readFile(mcpRuntimeCatalogPath(data), 'utf8')
+  assert.equal(JSON.parse(runtime).publicationAuth.bearerToken, rotatedToken)
+  assert.equal(runtime.includes(rotatedKey), false)
+  await assert.rejects(config.save(operations, initial.revision, commit), /配置已变化/)
+  await assert.rejects(config.save([{ op: 'set', path: ['groups'], value: [] }], rotated.revision, async () => {
+    throw new Error('fixture database offline')
+  }), /database offline/)
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), gitAfterSave)
+  await assert.rejects(config.save(operations, rotated.revision, async () => {
+    throw Object.assign(new Error('fixture unknown commit'), { code: 'mcp_commit_unknown' })
+  }), /unknown commit/)
+  assert.throws(() => config.view(), /PostgreSQL MCP 投影缺失/)
+  await refreshMcpRegistry(data, urlFile)
+  assert.equal(config.view().revision, rotated.revision)
+  assert.deepEqual((await reconcileMcpRegistry(data, urlFile)).issues, [])
+  const reconcile = spawnSync(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'reconcile', 'mcp',
+    '--data-root', data, '--url-file', urlFile, '--json'], { cwd: program, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000 })
+  assert.equal(reconcile.status, 0, reconcile.stderr)
+  assert.equal(JSON.parse(reconcile.stdout).status, 'reconciled')
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const db = createStore(readDatabaseUrl(urlFile))
+  try {
+    const serviceKey = workspaceIdentity(data).id + ':weather'
+    const old = (await sql`select value from hep.mcp_credentials where service_id = ${serviceKey} and kind = 'connection'`.execute(db)).rows[0]
+    await sql`update hep.mcp_credentials set value = ${rotatedKey} where service_id = ${serviceKey} and kind = 'connection'`.execute(db)
+    await assert.rejects(refreshMcpRegistry(data, urlFile), error =>
+      /PostgreSQL MCP 凭据记录格式无效/.test(error.message) && !error.message.includes(rotatedKey))
+    await sql`update hep.mcp_credentials set value = ${old.value} where service_id = ${serviceKey} and kind = 'connection'`.execute(db)
+  } finally { await db.destroy() }
+  await writeFile(join(data, 'mcp/validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+  const doctor = spawnSync(process.execPath,
+    [join(program, 'platform/hep.mts'), 'data', 'doctor', '--data-root', data, '--json'], {
+      cwd: program, env: { ...process.env, ...env, HEP_PYTHON: '/usr/bin/python3.10' }, encoding: 'utf8', timeout: 20000,
+    })
+  assert.equal(doctor.status, 0, doctor.stderr || doctor.stdout)
+  assert.equal(JSON.parse(doctor.stdout).value.mcp.services, 2)
+  assert.equal(doctor.stdout.includes(rotatedKey) || doctor.stdout.includes(rotatedToken), false)
+  const unregistered = await config.save([{ op: 'unset', path: ['servers', '0'] },
+    { op: 'set', path: ['groups'], value: [] }], rotated.revision, commit)
+  assert.deepEqual(unregistered.value.servers.map(item => item.id), ['calendar'])
+  assert.equal((await observation.status([service.id])).get(service.id).lkgDigest, observed.lkgDigest)
   const other = isolatedWorkspace(t, 'hep-mcp-registry-other-')
   await configure(other.data, 'other-weather-fixture', 'e'.repeat(64))
   const otherPlan = JSON.parse(call(other.data, other.env, '--dry-run').stdout)
@@ -95,7 +152,10 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   assert.equal(otherTarget.status, 0, otherTarget.stderr)
   const otherStore = new McpConfigStore(other.data, () => {})
   assert.equal(otherStore.view().value.servers[0].apiKey, 'other-weather-fixture')
-  assert.equal(config.view().value.servers[0].apiKey, fixtureKey)
+  assert.deepEqual(config.view().value.servers.map(item => item.id), ['calendar'])
   await writeFile(mcpAuthorityProjectionPath(other.data), await readFile(projection))
   assert.throws(() => otherStore.view(), /PostgreSQL MCP 投影缺失或无效/)
+  await writeFile(join(other.data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceIdentity(data).id }))
+  assert.throws(() => otherStore.view(), /PostgreSQL MCP 投影缺失或无效/)
+  await assert.rejects(refreshMcpRegistry(other.data, urlFile), /工作区与 PostgreSQL 归属不一致/)
 })

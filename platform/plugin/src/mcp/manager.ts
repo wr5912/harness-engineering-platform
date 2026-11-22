@@ -18,6 +18,8 @@ import { withDraftInstance } from './draft-bindings.ts'
 import { bindPlatformGroupConnection, mountMcpServers } from './connections.ts'
 import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
 import { workspaceConfigPath } from '../workspace.ts'
+import { mcpRegistryEnabled, type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
+import type { McpConfiguration } from './store.ts'
 
 export const { name, Config, validateConfiguration } = manager
 export const inject = manager.inject
@@ -31,7 +33,7 @@ export interface ManagerConfig {
   currentGroup?: (id: string, version?: 1 | 2) => { id: string; targetDigest: string } | undefined
   control?: ConnectionRpcHandler
   configuration?: () => McpConfigurationView
-  saveConfiguration?: (ops: any[], revision: string) => McpConfigurationView
+  saveConfiguration?: (ops: any[], revision: string) => McpConfigurationView | Promise<McpConfigurationView>
 }
 
 const connectionFields = ['insecureSkipVerify', 'specUrl', 'url', 'managementUrl', 'authType', 'authHeader', 'loginUrl',
@@ -100,6 +102,7 @@ export interface PlatformMcpServices {
   assertContract?(serverId: string, operationId: string): Promise<void>
   configurationChanged?(): void
   observeInvocation?<T>(serverId: string, operationId: string, dispatch: () => Promise<T>): Promise<T>
+  saveRegistry?(revision: string, value: McpConfiguration): Promise<McpCredentialProjection>
 }
 
 export function apply(ctx: Context, suppliedConfig: ManagerConfig) {
@@ -125,7 +128,7 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     mcpManager.validateConfiguration({ ...value, servers: service ? [...servers, service] : servers })
   })
   if (!businessRuntime) {
-    store.ensureGroupToken()
+    if (!mcpRegistryEnabled()) store.ensureGroupToken()
     store.prepareRuntimeCatalog()
   }
   const businessCatalog = () => existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))
@@ -312,9 +315,9 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   } } })
   ctx.provide('platformMcp', { ...config, compositionHandler, compositionExtension,
     ...(!businessRuntime ? { configuration: () => ({ ...store.view(), publicUrl: platformEntryUrl(assetRoot) }),
-      saveConfiguration: (ops: any[], revision: string) => {
+      saveConfiguration: async (ops: any[], revision: string) => {
         const publicUrl = platformEntryUrl(assetRoot)
-        const saved = store.mutate(ops, revision)
+        const saved = await store.save(ops, revision, platform?.saveRegistry)
         if (ops.some(operation => operation.path?.[0] === 'servers')) platform?.configurationChanged?.()
         return { ...saved, publicUrl }
       } } : {}),

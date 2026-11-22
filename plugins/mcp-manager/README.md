@@ -9,3 +9,5 @@
 启用平台 PostgreSQL 后，`platform/hep mcp probe [服务 ID] --json` 读取指定服务的 OpenAPI 规范或 MCP 工具目录，省略服务 ID 时检查所有已启用来源。平台每五分钟检查一次，保存来源连接配置后重新检查，支持目录变化通知的 MCP 会话收到通知后更新目录。探测不执行工具。
 
 MCP 管理按服务展示不可达、授权失败、协议不兼容和规范漂移。兼容变化更新目录，破坏性变化保留受影响操作的上次可用快照并阻止相关组合发布。快照位于数据工作区的 artifacts 目录，探测和工具调用分类保留 30 天。平台日志记录服务、操作、耗时和分类。
+
+迁移服务登记与凭据时，用平台服务的系统用户执行 `hep data migrate-domain mcp --dry-run`，按预览摘要导入和激活，再通过安装配置启用 `HEP_MCP_PG_ENABLED`。分组定义继续保存于 Git。数据服务暂时不可用时，读取使用已生成的工作区保护投影，保存需要 PostgreSQL。用 `hep data reconcile mcp` 核对投影，必要时可用迁移命令的 `--refresh-projection` 重建。

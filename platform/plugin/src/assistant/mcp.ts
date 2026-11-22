@@ -60,7 +60,7 @@ export function assistantMcp(manager: ManagerConfig) {
         }
       }
       if (mcpCredentialEdit(input)) throw new Error('MCP 凭据请使用管理页面维护')
-      return { ok: true, value: manager.saveConfiguration(input.ops, input.revision) }
+      return { ok: true, value: await manager.saveConfiguration(input.ops, input.revision) }
     }
     if (!manager.dispatch) throw new Error('MCP 调试服务尚未就绪')
     const nativeAction = action === 'sources/list' ? 'sources' : action.startsWith('sources/') ? action.slice(8) : action

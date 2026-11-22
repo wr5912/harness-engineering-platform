@@ -25,7 +25,7 @@ export function registerMcpRoutes(ctx: Context) {
       if (!Array.isArray(input?.ops) || typeof input.revision !== 'string') {
         return failure('invalid_request', 'MCP 保存需要原始版本和修改操作')
       }
-      try { return { ok: true, value: manager.saveConfiguration(input.ops, input.revision) } }
+      try { return { ok: true, value: await manager.saveConfiguration(input.ops, input.revision) } }
       catch (error) { return failure('configuration_save_failed', (error as Error).message) }
     }
     return mcp(endpoint, payload, signal, peer)

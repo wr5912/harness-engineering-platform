@@ -5,7 +5,8 @@ import { prepareBusinessRuntimeFile } from '../business-control/secret-file.ts'
 import { mcpCredentialFile, mcpCredentialPaths } from './credential-path.ts'
 import { workspaceConfigPath } from '../workspace.ts'
 import { migrateServiceOrigins } from '../../../../plugins/mcp-manager/resource-address.ts'
-import { mcpRegistryEnabled, readMcpAuthorityProjection } from '../../../store/mcp-credentials-projection.mts'
+import { mcpAuthorityProjectionPath, mcpRegistryEnabled, readMcpAuthorityProjection, writeMcpAuthorityProjection,
+  type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 
 type Document = { schemaVersion: 1; servers: any[]; groups: any[] }
 type Secrets = { schemaVersion: 1; sharedToken: string; servers: Record<string, {
@@ -234,10 +235,10 @@ function atomicReplace(path: string, content: string, mode: number, business = f
 export class McpConfigStore {
   private readonly assetRoot: string
   private readonly validate: (value: McpConfiguration) => void
-  constructor(assetRoot: string, validate: (value: McpConfiguration) => void, privateMode: 'legacy' | 'active' = 'active') {
+  constructor(assetRoot: string, validate: (value: McpConfiguration) => void, source: 'legacy' | 'configured' = 'configured') {
     this.assetRoot = assetRoot
     this.validate = validate
-    this.authority = privateMode === 'active' && mcpRegistryEnabled()
+    this.authority = source === 'configured' && mcpRegistryEnabled()
   }
   private readonly authority: boolean
   private get configFile(): string { return workspaceConfigPath(this.assetRoot, 'mcp-manager.json') }
@@ -312,7 +313,42 @@ export class McpConfigStore {
     if (this.authority) throw new Error('PostgreSQL MCP 配置须通过管理服务提交')
     return this.withLock(() => this.mutateLocked(ops, revision))
   }
-  private withLock<T>(run: () => T): T {
+  async save(ops: any[], revision: string, saveRegistry?: (revision: string, value: McpConfiguration) => Promise<McpCredentialProjection>) {
+    if (!this.authority) return this.mutate(ops, revision)
+    if (!Array.isArray(ops) || typeof revision !== 'string') throw new Error('MCP 保存需要原始版本和修改操作')
+    if (!saveRegistry) throw new Error('PostgreSQL MCP 配置须通过管理服务提交')
+    const release = this.acquireLock()
+    try {
+      if (!lstatSync(this.configFile).isFile()) throw new Error('MCP 分组定义必须是实体文件')
+      const document = readJson(this.configFile)
+      const projection = readMcpAuthorityProjection(this.assetRoot)
+      const current = this.view()
+      const next = decode(this.nextConfiguration(current, ops, revision))
+      let result: McpCredentialProjection
+      try { result = await saveRegistry(projection.revision, next) }
+      catch (error) {
+        if ((error as { code?: string }).code === 'mcp_commit_unknown') this.invalidateAuthorityProjection()
+        throw error
+      }
+      try {
+        if (JSON.stringify(current.value.groups) !== JSON.stringify(next.groups)) {
+          if (readFileSync(this.configFile, 'utf8') !== document.raw) throw new Error('MCP 分组定义已从 Git 变更')
+          atomicReplace(this.configFile, JSON.stringify({ ...document.value, groups: next.groups }, null, 2) + '\n', 0o600, true)
+        }
+        writeMcpAuthorityProjection(this.assetRoot, result)
+        this.writeRuntimeCatalog({ ...next, servers: result.servers, sharedToken: result.sharedToken })
+      } catch {
+        this.invalidateAuthorityProjection()
+        throw new Error('PostgreSQL MCP 登记已保存，投影需要刷新，请核对分组定义后重试')
+      }
+      return this.view()
+    } finally { release() }
+  }
+  private invalidateAuthorityProjection() {
+    try { unlinkSync(mcpAuthorityProjectionPath(this.assetRoot)) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  }
+  private acquireLock() {
     const lockFile = this.lockFile
     let lock: number
     try { lock = openSync(lockFile, 'wx', 0o600) }
@@ -320,8 +356,11 @@ export class McpConfigStore {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('MCP 配置正在保存或保存锁未释放，请稍后重试')
       throw error
     }
-    try { return run() }
-    finally { closeSync(lock); unlinkSync(lockFile) }
+    return () => { closeSync(lock); unlinkSync(lockFile) }
+  }
+  private withLock<T>(run: () => T): T {
+    const release = this.acquireLock()
+    try { return run() } finally { release() }
   }
   private mutateLocked(ops: any[], revision: string): McpConfigurationView {
     if (!lstatSync(this.configFile).isFile()) throw new Error('MCP 配置必须是实体文件')
@@ -339,6 +378,22 @@ export class McpConfigStore {
   }
   private apply(ops: any[], revision: string, document: ReturnType<typeof readJson>, credentials?: ReturnType<typeof readJson>): McpConfigurationView {
     const current = this.readView(document, credentials)
+    const canonical = this.nextConfiguration(current, ops, revision)
+    const value = decode(canonical)
+    if (credentials) {
+      const directory = join(this.assetRoot, 'mcp/.local/migration-originals')
+      mkdirSync(directory, { recursive: true, mode: 0o700 })
+      if (!lstatSync(directory).isDirectory()) throw new Error('MCP 迁移备份目录必须是实体目录')
+      atomicReplace(join(directory, current.revision + '.json'), JSON.stringify({
+        manager: document.value, credentials: credentials.value,
+      }) + '\n', 0o600)
+    }
+    // 先完成运行视图准备，再发布配置版本。
+    this.writeRuntimeCatalog(value, () =>
+      atomicReplace(this.configFile, JSON.stringify(canonical, null, 2) + '\n', 0o600, true))
+    return this.readView()
+  }
+  private nextConfiguration(current: McpConfigurationView, ops: any[], revision: string) {
     if (current.revision !== revision) throw new Error('MCP 配置已变化；请刷新后重试')
     const next = structuredClone(current.value) as Record<string, any>
     for (const op of ops) {
@@ -365,19 +420,6 @@ export class McpConfigStore {
     if (next.groups.length && !next.sharedToken) next.sharedToken = randomBytes(32).toString('hex')
     this.validate(next as McpConfiguration)
     migrateServiceOrigins(current.value, next as McpConfiguration)
-    const canonical = encode(next as McpConfiguration)
-    const value = decode(canonical)
-    if (credentials) {
-      const directory = join(this.assetRoot, 'mcp/.local/migration-originals')
-      mkdirSync(directory, { recursive: true, mode: 0o700 })
-      if (!lstatSync(directory).isDirectory()) throw new Error('MCP 迁移备份目录必须是实体目录')
-      atomicReplace(join(directory, current.revision + '.json'), JSON.stringify({
-        manager: document.value, credentials: credentials.value,
-      }) + '\n', 0o600)
-    }
-    // Finish staging the runtime view before publishing the canonical revision.
-    this.writeRuntimeCatalog(value, () =>
-      atomicReplace(this.configFile, JSON.stringify(canonical, null, 2) + '\n', 0o600, true))
-    return this.readView()
+    return encode(next as McpConfiguration)
   }
 }

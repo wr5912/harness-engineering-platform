@@ -4,7 +4,7 @@ import { hostname } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { decode, encode, McpConfigStore, type McpConfiguration } from '../plugin/src/mcp/store.ts'
-import { writeMcpAuthorityProjection, type McpCredentialProjection } from './mcp-credentials-projection.mts'
+import { readMcpAuthorityProjection, writeMcpAuthorityProjection, type McpCredentialProjection } from './mcp-credentials-projection.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
@@ -86,6 +86,17 @@ function stable(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => [key, stable(entry)]))
 }
 
+function privateConfiguration(raw: string): PrivateConfiguration {
+  try {
+    const value = JSON.parse(raw)
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'auth')
+      || Object.keys(value).some(key => key !== 'auth' && key !== 'headers')) throw new Error()
+    return value
+  } catch {
+    throw new Error('PostgreSQL MCP 凭据记录格式无效')
+  }
+}
+
 async function registeredConfiguration(db: Store, workspace: Workspace): Promise<McpCredentialProjection> {
   const { rows } = await sql<{ registration: Record<string, unknown>; value: string | null }>`
     select service.registration, credential.value from hep.mcp_services service
@@ -96,7 +107,7 @@ async function registeredConfiguration(db: Store, workspace: Workspace): Promise
     where service_id = ${key(workspace, '$publication')} and kind = 'bearer'`.execute(db)).rows[0]
   if (!publication || rows.some(row => row.value === null)) throw new Error('MCP 登记缺少对应的 PostgreSQL 凭据记录')
   const canonical = { schemaVersion: 2, groups: [], publicationAuth: { bearerToken: publication.value },
-    servers: rows.map(row => ({ ...row.registration, ...JSON.parse(row.value!) as PrivateConfiguration })) }
+    servers: rows.map(row => ({ ...row.registration, ...privateConfiguration(row.value!) })) }
   const { servers, sharedToken } = decode(canonical)
   const revision = createHash('sha256').update(JSON.stringify(stable(canonical))).digest('hex')
   return { servers, sharedToken, revision }
@@ -166,5 +177,51 @@ export async function refreshMcpRegistry(root: string, file: string) {
     const data = await registeredConfiguration(transaction, workspace)
     writeMcpAuthorityProjection(root, data)
     return { status: 'projected', workspace_id: workspace.id, services: data.servers.length, revision: data.revision }
+  }))
+}
+
+export async function saveMcpRegistry(root: string, file: string, expectedRevision: string, value: McpConfiguration) {
+  const workspace = workspaceIdentity(root)
+  const canonical = encode(value)
+  const ids = canonical.servers.map(service => service.id)
+  if (new Set(ids).size !== ids.length || ids.some(id => !serviceId.test(id))) throw new Error('MCP 服务 ID 无效或重复')
+  let committing = false
+  try {
+    return await useStore(file, db => db.transaction().execute(async transaction => {
+      await lockRegistry(transaction, workspace)
+      await assertOwner(transaction, workspace)
+      if (!(await receipt(transaction, workspace))?.activated_at) throw new Error('MCP 数据库尚未完成迁移与激活')
+      const current = await registeredConfiguration(transaction, workspace)
+      if (current.revision !== expectedRevision) throw new Error('PostgreSQL MCP 登记已变化，请刷新投影后重试')
+      if (isDeepStrictEqual(stable(current.servers), stable(value.servers)) && current.sharedToken === value.sharedToken) return current
+      await bankConfiguration(transaction, workspace, canonical)
+      const removed = await sql<{ id: string }>`update hep.mcp_services set registration = null, position = null
+        where workspace_id = ${workspace.id} and registration is not null and not (service_key = any(${ids}::text[])) returning id`.execute(transaction)
+      const removedIds = removed.rows.map(row => row.id)
+      if (removedIds.length) await sql`delete from hep.mcp_credentials where service_id = any(${removedIds}::text[])`.execute(transaction)
+      const next = await registeredConfiguration(transaction, workspace)
+      committing = true
+      return next
+    }))
+  } catch (error) {
+    if (!committing) throw error
+    throw Object.assign(new Error('MCP 数据库提交结果待核对，请刷新 PostgreSQL 投影'), { code: 'mcp_commit_unknown', cause: error })
+  }
+}
+
+export async function reconcileMcpRegistry(root: string, file: string) {
+  const workspace = workspaceIdentity(root)
+  return useStore(file, db => db.transaction().execute(async transaction => {
+    await lockRegistry(transaction, workspace)
+    await assertOwner(transaction, workspace)
+    const active = Boolean((await receipt(transaction, workspace))?.activated_at)
+    const issues: string[] = []
+    if (!active) return { workspace_id: workspace.id, active, services: 0, issues: ['MCP 登记尚未激活'] }
+    const data = await registeredConfiguration(transaction, workspace)
+    try {
+      const actual = readMcpAuthorityProjection(root)
+      if (!isDeepStrictEqual(stable(actual), stable(data))) issues.push('MCP 登记投影与 PostgreSQL 不符')
+    } catch { issues.push('MCP 登记投影缺失或无效') }
+    return { workspace_id: workspace.id, active, services: data.servers.length, issues }
   }))
 }

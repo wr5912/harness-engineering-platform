@@ -12,6 +12,8 @@ import { createManagedMcpHandler } from './native.ts'
 import { applyManager, type ManagerConfig } from './manager.ts'
 import { registerMcpRoutes } from '../modules/mcp-routes.ts'
 import { createMcpContractStore } from '../../../store/mcp-contracts.mts'
+import { saveMcpRegistry } from '../../../store/mcp-credentials.mts'
+import { databaseUrlFile } from '../../../store/store.mts'
 import { startMcpContractMonitor } from './contract-monitor.ts'
 import { classifyContractError, type ContractError } from '../../../mcp/contracts.mts'
 
@@ -67,6 +69,11 @@ export function apply(ctx: Context, config: ManagerConfig) {
     },
     configurationChanged: () => monitor?.refresh(),
     observeInvocation,
+    saveRegistry(revision, value) {
+      const file = databaseUrlFile()
+      if (!dataRoot || !file) throw new Error('缺少本工作区 MCP PostgreSQL 连接文件')
+      return saveMcpRegistry(dataRoot, file, revision, value)
+    },
   })
   ctx.inject?.(['hepModules', 'platformMcp'], child => {
     try {

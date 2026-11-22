@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import { loadEnvironment } from '../env/config.mts'
 import { defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
@@ -19,11 +20,15 @@ export function mcpAuthorityProjectionPath(root: string) {
 export function readMcpAuthorityProjection(root: string): McpCredentialProjection {
   let descriptor: number | undefined
   try {
-    descriptor = openSync(mcpAuthorityProjectionPath(root), constants.O_RDONLY | constants.O_NOFOLLOW)
+    const path = mcpAuthorityProjectionPath(root)
+    if (![workspaceLocalPath(root), dirname(path)].every(part => lstatSync(part).isDirectory())) throw new Error()
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
     const stat = fstatSync(descriptor)
     if (!stat.isFile() || stat.mode & 0o077 || stat.uid !== process.getuid?.()) throw new Error()
     const data = JSON.parse(readFileSync(descriptor, 'utf8'))
-    if (data.schemaVersion !== 1 || data.workspaceId !== workspaceIdentity(root).id || !/^[a-f0-9]{64}$/.test(data.revision)
+    const workspace = workspaceIdentity(root)
+    if (data.schemaVersion !== 2 || data.workspaceId !== workspace.id || data.root !== workspace.root || data.host !== hostname()
+      || !/^[a-f0-9]{64}$/.test(data.revision)
       || !Array.isArray(data.servers) || typeof data.sharedToken !== 'string') throw new Error()
     return { revision: data.revision, servers: data.servers, sharedToken: data.sharedToken }
   } catch {
@@ -35,11 +40,13 @@ export function writeMcpAuthorityProjection(root: string, data: McpCredentialPro
   const path = mcpAuthorityProjectionPath(root)
   const directory = dirname(path)
   mkdirSync(directory, { mode: 0o700, recursive: true })
+  if (![workspaceLocalPath(root), directory].every(part => lstatSync(part).isDirectory())) throw new Error('MCP 登记投影目录必须为当前工作区内的实体目录')
   const temporary = path + '.' + randomUUID()
   const descriptor = openSync(temporary, 'wx', 0o600)
   try {
     try {
-      const value = { schemaVersion: 1, workspaceId: workspaceIdentity(root).id, ...data }
+      const workspace = workspaceIdentity(root)
+      const value = { schemaVersion: 2, workspaceId: workspace.id, root: workspace.root, host: hostname(), ...data }
       writeFileSync(descriptor, JSON.stringify(value) + '\n')
       fsyncSync(descriptor)
     } finally { closeSync(descriptor) }
