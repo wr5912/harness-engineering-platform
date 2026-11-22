@@ -75,7 +75,8 @@
     ],
     "test-plugin": [
       "platform/plugin/test/*.test.mjs",
-      "platform/mcp/security-operations/tests/native-soc-body.test.mjs"
+      "platform/mcp/security-operations/tests/native-soc-body.test.mjs",
+      "platform/mcp/security-operations/tests/threat-bridge.test.mjs"
     ],
     "resilience": [
       "platform/test/resilience-supervisor.test.mts",
