@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { defaultProgramRoot, workspaceLocalPath } from '../../paths.mts'
+
+export { defaultAssetRoot, instanceStateRoot, workspaceLocalPath } from '../../paths.mts'
 
 /** 程序位置由启动器固定；业务路径只从显式工作区根解析。 */
 export function programRoot(): string {
-  return resolve(process.env.HARNESS_PROGRAM_ROOT || fileURLToPath(new URL('../../../', import.meta.url)))
+  return defaultProgramRoot()
 }
 
 export function workspaceIdentity(assetRoot: string): { id: string; root: string; legacyRoots: string[] } {
@@ -182,24 +183,9 @@ export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceSc
   }
 }
 
-export function workspaceLocalPath(assetRoot: string, ...parts: string[]): string {
-  return join(resolve(assetRoot), '.local', ...parts)
-}
-
 export function mcpLocalPath(assetRoot: string, area: string, ...parts: string[]): string {
   if (existsSync(join(assetRoot, 'mcp/manager.json'))) return join(resolve(assetRoot), 'mcp/.local', area, ...parts)
   return area === 'executions' ? workspaceLocalPath(assetRoot, 'mcp-composition-executions', ...parts) : workspaceLocalPath(assetRoot, area, ...parts)
-}
-
-/** CLI、实例详情与目录监听共用同一状态位置，不随进程 cwd 改变。 */
-export function instanceStateRoot(assetRoot: string, override?: string): string {
-  const value = override ?? (process.env.HARNESS_INSTANCE_STATE_ROOT
-    || (process.env.XDG_STATE_HOME ? join(process.env.XDG_STATE_HOME, 'dsh-dev') : workspaceLocalPath(assetRoot, 'instances')))
-  if (value.startsWith('~') && value !== '~' && !value.startsWith('~/')) {
-    throw new Error('实例状态目录仅支持当前用户的 ~ 或 ~/ 路径')
-  }
-  const expanded = value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value
-  return resolve(assetRoot, expanded)
 }
 
 /** 新登记使用实际容器名；缺列的旧登记沿用其逻辑实例名。 */
@@ -210,18 +196,4 @@ export function instanceContainerName(record: Record<string, unknown>, logicalNa
     throw new Error(`实例容器登记无效：${logicalName}`)
   }
   return actual
-}
-
-export function defaultAssetRoot(): string {
-  if (process.env.HARNESS_ASSET_ROOT) {
-    const value = process.env.HARNESS_ASSET_ROOT
-    return resolve(value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value)
-  }
-  const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform/workspace.json')
-  if (existsSync(locator)) {
-    const value = JSON.parse(readFileSync(locator, 'utf8'))
-    if (typeof value?.assetRoot !== 'string' || !isAbsolute(value.assetRoot)) throw new Error('部署定位文件必须包含绝对 assetRoot')
-    return resolve(value.assetRoot)
-  }
-  return join(homedir(), 'harness-engineering-platform-data')
 }

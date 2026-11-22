@@ -1,6 +1,7 @@
 import { managerHome } from '../manager-home.mts'
 import { atomicWrite } from '../plugin/src/tasks/files.ts'
 import { randomUUID } from 'node:crypto'
+import { workspaceLocator } from '../paths.mts'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
@@ -105,7 +106,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
 }
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
-  const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform', 'workspace.json')
+  const locator = workspaceLocator()
   atomicWrite(locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome }, null, 2) + '\n', 0o600)
 }
 

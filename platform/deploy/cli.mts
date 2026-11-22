@@ -5,27 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { defaultAssetRoot } from '../paths.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
-
-/**
- * Keep help, version and argument validation independent from the plugin graph.
- * The plugin graph includes optional production dependencies such as js-yaml;
- * a clean source archive must still be able to explain how to install them.
- */
-function defaultAssetRoot(): string {
-  if (process.env.HARNESS_ASSET_ROOT) {
-    const value = process.env.HARNESS_ASSET_ROOT
-    return resolve(value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value)
-  }
-  const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform/workspace.json')
-  if (existsSync(locator)) {
-    const value = JSON.parse(readFileSync(locator, 'utf8'))
-    if (typeof value?.assetRoot !== 'string' || !value.assetRoot.startsWith('/')) throw new Error('部署定位文件必须包含绝对 assetRoot')
-    return resolve(value.assetRoot)
-  }
-  return join(homedir(), 'harness-engineering-platform-data')
-}
 
 type Options = Record<string, string | boolean | undefined>
 

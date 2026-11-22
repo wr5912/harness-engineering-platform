@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { managerHome } from '../manager-home.mts'
+import { workspaceLocator } from '../paths.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
 export interface RelocateOptions {
@@ -91,7 +92,7 @@ export async function relocate(options: RelocateOptions) {
   if (process.platform !== 'linux') throw new Error('数据根在线迁移当前支持 Linux')
   const plan = planRelocation(options)
   const { prefix, fromDataRoot, dataRoot, mode } = plan
-  const envFile = join(prefix, 'bin/hep-env.sh'), locator = join(homedir(), '.config/harness-engineering-platform/workspace.json')
+  const envFile = join(prefix, 'bin/hep-env.sh'), locator = workspaceLocator()
   const originalEnv = readFileSync(envFile, 'utf8')
   const rootLine = /^export HARNESS_ASSET_ROOT=.*$/m
   if (!rootLine.test(originalEnv)) throw new Error('安装器环境文件缺少数据根设置；未修改')
@@ -241,6 +242,7 @@ export async function relocate(options: RelocateOptions) {
 export function relocationSource(): string {
   return readFileSync(fileURLToPath(import.meta.url), 'utf8')
     .replace("import { managerHome } from '../manager-home.mts'", managerHome.toString())
+    .replace("import { workspaceLocator } from '../paths.mts'", workspaceLocator.toString())
     .replace("import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'", platformAddressArgs.toString())
 }
 

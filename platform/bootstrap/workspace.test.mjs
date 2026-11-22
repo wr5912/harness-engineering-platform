@@ -9,6 +9,12 @@ import { createBootstrapServer } from './server.ts'
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'bootstrap contract '))
+  const previousConfigHome = process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME = join(directory, 'home', '.config')
+  t.after(() => {
+    if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = previousConfigHome
+  })
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return { directory, root: join(directory, 'user data'), account: { username: 'basic-user', password: 'fixture-private-password' } }
 }

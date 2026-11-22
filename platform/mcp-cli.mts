@@ -1,16 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { defaultAssetRoot } from './paths.mts'
 
 type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string; dryRun?: boolean }
-
-function defaultDataRoot(): string {
-  const value = process.env.HARNESS_ASSET_ROOT
-  if (value) return resolve(value)
-  return join(homedir(), 'harness-engineering-platform-data')
-}
 
 function parse(argv: string[]): { command: string; options: Options } {
   const command = argv[0] ?? 'help'
@@ -68,7 +62,7 @@ function usage(jsonOutput = false) {
 async function main(argv = process.argv.slice(2)): Promise<number> {
   const { command, options } = parse(argv)
   if (command === 'help') { usage(options.json); return 0 }
-  const root = resolve(options.dataRoot ?? defaultDataRoot())
+  const root = resolve(options.dataRoot ?? defaultAssetRoot())
   if (command === 'migrate') {
     const cli = fileURLToPath(new URL('./deploy/cli.mts', import.meta.url))
     const result = spawnSync(process.execPath, [cli, 'mcp-migrate', '--data-root', root,

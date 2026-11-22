@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { extensionEntry } from '../extensions/entries.mts'
+import { workspaceLocator } from '../paths.mts'
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
@@ -199,7 +200,7 @@ export async function initializeWorkspace(input: SetupRequest) {
 }
 
 export function rememberWorkspace(root: string) {
-  const file = join(homedir(), '.config/harness-engineering-platform/workspace.json')
+  const file = workspaceLocator()
   if (!existsSync(file) && root === join(homedir(), 'harness-engineering-platform-data')) return
   mkdirSync(dirname(file), { recursive: true })
   const temporary = `${file}.${randomUUID()}.tmp`

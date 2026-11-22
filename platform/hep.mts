@@ -6,12 +6,13 @@ import { dirname, join, resolve } from 'node:path'
 const PLATFORM_ROOT = resolve(dirname(fileURLToPath(import.meta.url)))
 const PROJECT_ROOT = resolve(PLATFORM_ROOT, '..')
 
-type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'test' | 'check'
+type Domain = 'platform' | 'deploy' | 'agent' | 'eval' | 'instance' | 'mcp' | 'test' | 'check' | 'paths'
 const effectiveNode = process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath
 const effectivePython = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
 const effectiveEnvironment = { ...process.env, HEP_NODE: effectiveNode, HARNESS_NODE: effectiveNode, HEP_PYTHON: effectivePython, HARNESS_PYTHON: effectivePython }
 
 const domains: Record<Domain, { description: string; command: string[] }> = {
+  paths: { description: '解析当前程序根、数据根及派生路径', command: [effectiveNode, join(PLATFORM_ROOT, 'paths.mts')] },
   platform: { description: '平台 prepare/start/stop/restart/status/autostart', command: [effectiveNode, join(PLATFORM_ROOT, 'lifecycle.mts')] },
   deploy: { description: '部署、安装、更新、迁移与独立 Agent 包', command: [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts')] },
   agent: { description: 'Agent 资产、版本、迁移与融合', command: [effectiveNode, '--experimental-transform-types', join(PLATFORM_ROOT, 'plugin/src/agents/cli.ts')] },
@@ -28,7 +29,7 @@ function usage(jsonOutput = false) {
     schema_version: 1,
     name: 'hep',
     status: 'succeeded',
-    usage: 'platform/hep <platform|deploy|agent|eval|instance|mcp|test|check> [参数]',
+    usage: 'platform/hep <platform|deploy|agent|eval|instance|mcp|test|check|paths> [参数]',
     domains: Object.entries(domains).map(([id, item]) => ({ id, description: item.description })),
     contract: { json: '--json', request_id: '--request-id <id>', preview: '--dry-run/--plan-only', receipt: '下游命令的 JSON 回执原样保留' },
   }

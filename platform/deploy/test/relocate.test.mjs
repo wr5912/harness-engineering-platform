@@ -55,7 +55,7 @@ test('prepare 失败恢复原目录、启动定位和工作区历史，私有回
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   const code = `import {relocate} from ${JSON.stringify(module)}; try {await relocate(${JSON.stringify(options)})} catch (e) {console.log(e.message)}`
-  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home'), XDG_CONFIG_HOME: join(options.prefix, 'test-home/.config') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   assert.match(result, /已恢复原定位/)
   assert.equal(realpathSync(options.fromDataRoot), options.fromDataRoot)
   assert.equal(existsSync(options.dataRoot), false)
@@ -80,7 +80,7 @@ test('同文件系统迁移保留 inode、历史 Session 和挂载别名，重�
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   const code = `import {relocate} from ${JSON.stringify(module)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)}))); console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`
-  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home'), XDG_CONFIG_HOME: join(options.prefix, 'test-home/.config') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   const reports = result.trim().split('\n').map(JSON.parse)
   assert.equal(reports[0].status, 'relocated')
   assert.equal(reports[1].status, 'unchanged')
@@ -129,7 +129,7 @@ test('中断迁移按匹配回执恢复平台，核对原生工作区和会话�
     try{const result=await relocate({...options,resume:true});console.log(JSON.stringify(result))}finally{server.closeAllConnections();server.close()}
   `
   writeFileSync(join(options.prefix, 'platform/lifecycle.mts'), `import {existsSync} from 'node:fs'; export const managedState=()=>{const s=globalThis.__relocationTestState;return s&&existsSync(s.flag)?{pid:123,host:'127.0.0.1',port:1,url:s.url}:undefined}; export const ownsPort=()=>true`)
-  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home'), XDG_CONFIG_HOME: join(options.prefix, 'test-home/.config') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   const report = JSON.parse(result)
   assert.equal(report.status, 'relocated')
   assert.equal(report.resumed, true)
@@ -152,7 +152,7 @@ test('启动后的连接错误保留新数据与平台，按回执继续核对�
     globalThis.fetch=async()=>{calls++;if(calls===1)return {status:303,headers:{getSetCookie:()=>['test=fixture']}};if(calls===2)return {status:200,json:async()=>({result:{ok:true,value:{items:[{sessionId:'kept',running:false}]}}})};throw new TypeError('fetch failed')};
     try{await relocate(${JSON.stringify(options)})}catch(e){console.log(e.message)}
   `
-  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: join(options.prefix, 'test-home'), XDG_CONFIG_HOME: join(options.prefix, 'test-home/.config') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   assert.match(result, /--resume/)
   assert.equal(realpathSync(options.fromDataRoot), options.dataRoot)
   assert.equal(readFileSync(join(options.prefix, 'commands'), 'utf8'), 'stop\nprepare\nstart\n')
