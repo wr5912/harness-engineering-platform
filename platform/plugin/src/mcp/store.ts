@@ -35,6 +35,10 @@ function readJson(path: string): { raw: string; value: any } {
   catch { throw new Error('MCP 数据配置或本地凭据 JSON 无效') }
 }
 
+export function mcpConfigurationSchemaVersion(assetRoot: string): unknown {
+  return readJson(workspaceConfigPath(assetRoot, 'mcp-manager.json')).value?.schemaVersion
+}
+
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }

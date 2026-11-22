@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from '../lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
 import { readCompositions } from '../plugin/src/mcp/compositions.ts'
+import { convertLegacyMcpDocument } from '../plugin/src/mcp/store.ts'
 import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
@@ -14,11 +15,27 @@ type Move = { from: string; to: string }
 type Write = { path: string; body: string }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 function files(root: string): string[] {
-  if (!existsSync(root)) return []
-  if (lstatSync(root).isSymbolicLink()) return [root]
-  return lstatSync(root).isDirectory() ? readdirSync(root).sort().flatMap(name => files(join(root, name))) : [root]
+  let state
+  try { state = lstatSync(root) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  return state.isDirectory() ? readdirSync(root).sort().flatMap(name => files(join(root, name))) : [root]
 }
 const fingerprint = (path: string) => createHash('sha256').update(lstatSync(path).isSymbolicLink() ? 'link:' + readlinkSync(path) : readFileSync(path)).digest('hex')
+const originals = 'mcp/.local/migration-originals'
+
+function requireRealParents(root: string, path: string) {
+  const parts = path.split('/')
+  for (let index = 1; index < parts.length; index++) {
+    const parent = join(root, ...parts.slice(0, index))
+    try {
+      if (!lstatSync(parent).isDirectory()) throw new Error(`MCP 迁移路径含非实体目录：${relative(root, parent)}`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+}
 
 /** 规划只读；定义、私有凭据和运行记录原样迁移，既有固定版本不重写。 */
 export function planMcpMigration(dataRoot: string) {
@@ -27,17 +44,48 @@ export function planMcpMigration(dataRoot: string) {
     if (existsSync(join(root, 'config/mcp-manager.json')) || existsSync(join(root, 'config/mcp-compositions.json'))) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
     return { root, moves, writes, complete: true, sources: [] as { path: string; digest: string }[] }
   }
-  const move = (from: string, to: string) => { if (existsSync(join(root, from))) moves.push({ from, to }) }
+  const move = (from: string, to: string) => {
+    if (files(join(root, from)).length || existsSync(join(root, from))) moves.push({ from, to })
+  }
   const write = (path: string, value: any) => writes.push({ path, body: typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n' })
   if (!existsSync(join(root, 'config/mcp-manager.json'))) throw new Error('缺少原 MCP 配置，未迁移')
-  move('config/mcp-manager.json', 'mcp/manager.json')
+  const oldManager = 'config/mcp-manager.json'
+  const oldCredentials = '.local/credentials/mcp-manager/credentials.json'
+  const oldAlias = '.local/credentials/mcp-manager.json'
+  for (const path of [oldManager, oldCredentials, oldAlias, `${originals}/manager.json`]) requireRealParents(root, path)
+  const readLegacy = (path: string) => {
+    if (!lstatSync(join(root, path)).isFile()) throw new Error(`MCP 原始配置必须是普通文件：${path}`)
+    try { return json(join(root, path)) } catch { throw new Error(`MCP 原始配置 JSON 无效：${path}`) }
+  }
+  const original = readLegacy(oldManager)
+  const aliases = new Map([
+    [oldAlias, 'mcp-manager/credentials.json'],
+    ['.local/credentials/mcp-manager.lock', 'mcp-manager/credentials.lock'],
+  ])
+  for (const [path, expected] of aliases) {
+    const file = join(root, path)
+    const exists = files(file).length > 0
+    if (!exists) continue
+    const state = lstatSync(file)
+    if (state.isSymbolicLink() && readlinkSync(file) !== expected) throw new Error(`MCP 旧凭据引用不受信：${path}`)
+    if (path.endsWith('.lock') && !state.isSymbolicLink()) throw new Error('MCP 数据正在保存，未迁移')
+  }
+  const hasStructured = existsSync(join(root, oldCredentials))
+  const hasFlat = existsSync(join(root, oldAlias)) && !lstatSync(join(root, oldAlias)).isSymbolicLink()
+  if (original.schemaVersion === 1 && hasFlat && hasStructured
+      && !readFileSync(join(root, oldCredentials)).equals(readFileSync(join(root, oldAlias)))) {
+    throw new Error('原 MCP 凭据文件并存且内容不同，未迁移')
+  }
+  const canonical = original.schemaVersion === 2 ? original : convertLegacyMcpDocument(original, readLegacy(hasStructured ? oldCredentials : oldAlias))
+  move(oldManager, `${originals}/manager.json`)
+  write('mcp/manager.json', canonical)
   const { catalog } = readCompositions(join(root, 'config/mcp-compositions.json'))
   for (const entry of catalog.compositions) write(`mcp/compositions/${entry.id}/composition.json`, entry)
   write('mcp/compositions.json', { schema_version: '2.0', compositions: catalog.compositions.map(entry => ({ id: entry.id, path: `compositions/${entry.id}/composition.json` })) })
   // 旧总文件保留在本次恢复目录，不再充当可编辑来源。
   move('config/mcp-compositions.json', 'mcp/.local/migration-originals/compositions.json')
-  move('.local/credentials/mcp-manager', 'mcp/.local/credentials')
-  if (!existsSync(join(root, '.local/credentials/mcp-manager/credentials.json'))) throw new Error('缺少当前 MCP 凭据目录，保留旧文件，请先恢复专用凭据来源')
+  move('.local/credentials/mcp-manager', 'mcp/.local/migration-originals/credentials')
+  for (const path of aliases.keys()) move(path, `mcp/.local/migration-originals/legacy-aliases/${path.split('/').at(-1)}`)
   move('.local/mcp-composition-executions', 'mcp/.local/executions')
   move('.local/artifacts/security-operations/runs', 'mcp/.local/runs')
   move('.local/artifacts/security-operations/source', 'mcp/.local/cache/source')
@@ -92,16 +140,21 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
     } else undo.push(() => rmSync(full, { recursive: true, force: true }))
   }
   try {
+    const originalsDirectory = join(plan.root, originals)
+    requireRealParents(plan.root, `${originals}/manager.json`)
+    mkdirSync(originalsDirectory, { recursive: true, mode: 0o700 })
+    if (lstatSync(originalsDirectory).mode & 0o077) throw new Error('MCP 迁移原始文件目录必须限制为当前用户访问')
     for (const item of plan.moves) {
       const source = join(plan.root, item.from), target = join(plan.root, item.to)
       mkdirSync(dirname(target), { recursive: true }); renameSync(source, target)
       undo.push(() => { mkdirSync(dirname(source), { recursive: true }); renameSync(target, source) })
     }
-    for (const item of plan.writes) { backup(item.path); mkdirSync(dirname(join(plan.root, item.path)), { recursive: true }); writeFileSync(join(plan.root, item.path), item.body) }
-    for (const [legacy, target] of [['.local/credentials/mcp-manager.json', 'credentials.json'], ['.local/credentials/mcp-manager.lock', 'credentials.lock']]) {
-      backup(legacy); const path = join(plan.root, legacy); rmSync(path, { force: true }); symlinkSync(relative(dirname(path), join(plan.root, 'mcp/.local/credentials', target)), path)
+    for (const item of plan.writes) {
+      backup(item.path)
+      mkdirSync(dirname(join(plan.root, item.path)), { recursive: true })
+      writeFileSync(join(plan.root, item.path), item.body, item.path === 'mcp/manager.json' ? { mode: 0o600 } : undefined)
     }
-    // Prepare may replace the moved v1 document with v2 before startup succeeds.
+    // Prepare may refresh the canonical document and projected runtime view before startup succeeds.
     backup('mcp/manager.json')
     backup('mcp/.local/runtime')
     await activate()

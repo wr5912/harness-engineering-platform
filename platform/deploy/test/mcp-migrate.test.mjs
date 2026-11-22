@@ -10,9 +10,9 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (path, value) => { const file = join(root, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)) }
   put('workspace.json', { extensions: [{ id: 'security-operations-compositions', path: 'extensions/security-operations' }] })
-  put('config/mcp-manager.json', { servers: ['master', 'ingest', 'graph'].map(name => ({ id: 'ai-soc-' + name })) })
+  put('config/mcp-manager.json', { schemaVersion: 1, servers: [], groups: [] })
   put('config/mcp-compositions.json', { schema_version: '1.0', compositions: [] })
-  put('.local/credentials/mcp-manager/credentials.json', { revision: 7, servers: {} })
+  put('.local/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'local-fixture', servers: {} })
   symlinkSync('mcp-manager/credentials.json', join(root, '.local/credentials/mcp-manager.json'))
   put('extensions/security-operations/src/threat/source.ts', "export const test = 1\n")
   return { root, put }
@@ -28,7 +28,9 @@ test('MCP 分拆迁移保留凭据及身份，激活失败恢复旧文件与链�
   assert.equal(existsSync(join(root, 'mcp/manager.json')), false)
   await applyMcpMigration(planMcpMigration(root))
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/compositions.json'))).compositions, [])
-  assert.equal(JSON.parse(readFileSync(join(root, '.local/credentials/mcp-manager.json'))).revision, 7)
+  assert.equal(existsSync(join(root, '.local/credentials/mcp-manager.json')), false)
+  assert.equal(JSON.parse(readFileSync(join(root, 'mcp/manager.json'))).publicationAuth.bearerToken, 'local-fixture')
+  assert.equal(JSON.parse(readFileSync(join(root, 'mcp/.local/migration-originals/credentials/credentials.json'))).sharedToken, 'local-fixture')
   assert.equal(planMcpMigration(root).complete, true)
 })
 

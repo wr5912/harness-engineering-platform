@@ -25,10 +25,14 @@ test('独立种子只导出 Harness 原生连接与工具选择，不读取平�
   for (const key of ['compositions', 'extensions', 'fixedBindings']) assert.equal(key in seed, false)
 })
 
-test('原生分组统一绑定当前平台，只向绑定后的平台入口补充凭据', async t => {
+for (const version of [1, 2]) test(`原生分组从 v${version} 绑定当前平台，只向平台入口补充凭据`, async t => {
   const f = fixture(t), token = 'a'.repeat(64)
-  write(join(f.data, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-  write(join(f.data, '.local/credentials/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
+  if (version === 1) {
+    write(join(f.data, 'config/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
+    write(join(f.data, '.local/credentials/mcp-manager.json'), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
+  } else {
+    write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
+  }
   native(f, [
     { id: 'current', url: 'http://platform.test/hep/mcp/groups/current/v2' },
     { id: 'legacy-link', url: 'http://platform.test/hep/mcp/groups/legacy-link' },
