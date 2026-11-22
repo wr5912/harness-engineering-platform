@@ -1,4 +1,4 @@
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, lstatSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +7,7 @@ import { containedBy, verifiedArchive, type ArchiveFile, type InstallationLocati
 import { installationEnvironment } from './installation-host.mts'
 import { readManifest, sha256File, sha256Text } from './manifest.mts'
 import { run } from './fsutil.mts'
+import { listInstanceRegistrations } from '../store/registration.mts'
 
 const owner = 'io.hep.workspace'
 const component = 'io.hep.component'
@@ -39,17 +40,15 @@ function inspect<T>(kind: string, names: string[], format: string): T[] {
   return names.length ? lines(docker([kind, 'inspect', '--format', format, ...names])).map(line => JSON.parse(line) as T) : []
 }
 
-function registrations(location: InstallationLocation) {
+async function registrations(location: InstallationLocation) {
   const stateRoot = instanceStateRoot(location.dataRoot)
   const installations = new Map<string, Registration>()
-  if (!existsSync(stateRoot)) return installations
-  for (const entry of readdirSync(stateRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)) continue
-    const path = join(stateRoot, entry.name), file = join(path, 'instance.json')
-    if (!existsSync(file)) continue
-    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  for (const manifest of await listInstanceRegistrations(location.prefix, location.dataRoot)) {
+    const name = manifest.name
+    if (typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error('安装资源的实例登记名称无效')
+    const path = join(stateRoot, name)
     if (manifest.asset_root !== location.dataRoot || (manifest.workspace_id && manifest.workspace_id !== location.workspaceId)) continue
-    installations.set(manifest.project ?? `dsh-dev-${entry.name}`, { name: entry.name, profile: manifest.profile ?? 'web', path })
+    installations.set(manifest.project ?? `dsh-dev-${name}`, { name, profile: manifest.profile ?? 'web', path })
   }
   return installations
 }
@@ -99,8 +98,8 @@ function runningInstances(owned: Container[], installations: Map<string, Registr
   return instances
 }
 
-export function discoverDocker(location: InstallationLocation): DockerState {
-  const installations = registrations(location)
+export async function discoverDocker(location: InstallationLocation): Promise<DockerState> {
+  const installations = await registrations(location)
   const legacy = [...installations.keys()].filter(project => project.startsWith('dsh-dev-'))
   const containers = inspect<Container>('container', scopedIds('container', location.workspaceId, legacy),
     '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"binds":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}}}')
@@ -158,6 +157,16 @@ export function purgeDocker(state: DockerState) {
       const [labels] = inspect<Labels>('volume', [volume.name], '{{json .Labels}}')
       if (labels?.[owner] !== volume.labels?.[owner] || labels?.[projectLabel] !== volume.labels?.[projectLabel]) throw new Error(`卷 ${volume.name} 的所有者已经变化`)
       docker(['volume', 'rm', volume.name])
+    }
+  }
+}
+
+/** 清除后用 Docker 标签核对，不要求已停止或清除的登记数据库在线。 */
+export function verifyDockerEmpty(location: InstallationLocation) {
+  for (const [kind, format] of [['container', '{{json .Config.Labels}}'], ['volume', '{{json .Labels}}'], ['network', '{{json .Labels}}']]) {
+    const labels = inspect<Labels>(kind, scopedIds(kind, location.workspaceId, []), format)
+    if (labels.some(row => row?.[owner] === location.workspaceId && row?.[component] !== 'postgres')) {
+      throw new Error('清除后仍有本工作区 Docker 资源，安装文件已保留')
     }
   }
 }

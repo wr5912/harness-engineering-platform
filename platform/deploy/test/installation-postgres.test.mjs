@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { backupInstallation, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
-import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '../../store/core.mts'
+import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, startCorePostgres, stopCorePostgres } from '../../store/core.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
+import { activateInstanceDatabase, importInstances, planInstanceImport, saveInstance } from '../../store/instances.mts'
+import { setEnvironment } from '../../env/config.mts'
+import { runtimeImageUsage } from '../runtime-image.mts'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
@@ -38,6 +42,23 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   })
   const initialized = await initializeCorePostgres(prefix, data, image)
   assert.equal(initialized.status.state, 'ready')
+  mkdirSync(join(prefix, 'platform'))
+  symlinkSync(fileURLToPath(new URL('../../store', import.meta.url)), join(prefix, 'platform/store'), 'dir')
+  const { source_digest: digest } = planInstanceImport(data)
+  await importInstances(data, local.appUrlFile, digest)
+  await activateInstanceDatabase(data, local.appUrlFile, digest)
+  setEnvironment({ root: prefix, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  const imageId = 'sha256:' + 'a'.repeat(64)
+  await saveInstance(data, local.appUrlFile, { name: 'registered-fixture', agent_id: 'fixture', asset_root: data, workspace_id: workspaceId,
+    source_id: 'business:fixture', image_id: imageId, status: 'stopped', port: 18291 })
+  const legacy = join(data, '.local/instances/legacy-fixture')
+  mkdirSync(legacy, { recursive: true })
+  writeFileSync(join(legacy, 'instance.json'), JSON.stringify({ name: 'legacy-fixture', image_id: imageId }))
+  const usage = () => runtimeImageUsage(data, imageId, prefix)
+  assert.deepEqual((await usage()).instances, [{ name: 'registered-fixture', image_id: imageId, image_tag: undefined }])
+  stopCorePostgres(local, image)
+  await assert.rejects(usage(), { code: 'ECONNREFUSED' })
+  startCorePostgres(local, image)
   const dbCall = async query => {
     const handle = createStore(readDatabaseUrl(local.appUrlFile))
     try { return await query.execute(handle) } finally { await handle.destroy() }
@@ -55,4 +76,5 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })
   assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
+  assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
 })

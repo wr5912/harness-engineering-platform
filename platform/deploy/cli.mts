@@ -65,10 +65,10 @@ function validateOptions(command: string, options: Options): void {
     'runtime-image-import': ['program-root', 'data-root', 'environment', 'arch', 'archive', 'evidence'],
     'runtime-image-select': ['program-root', 'data-root', 'environment', 'arch', 'image', 'evidence'],
     'runtime-image-sync': ['program-root', 'data-root', 'environment'],
-    'runtime-image-usage': ['data-root', 'image-id'],
+    'runtime-image-usage': ['program-root', 'data-root', 'image-id'],
     'runtime-image-update-instance': ['program-root', 'data-root', 'environment', 'instance', 'image-id', 'image-tag', 'arch', 'fingerprint'],
     'runtime-image-rollback': ['program-root', 'data-root', 'environment', 'instance'],
-    'runtime-image-prune': ['data-root', 'environment', 'image-ids-json'],
+    'runtime-image-prune': ['program-root', 'data-root', 'environment', 'image-ids-json'],
   }
   const flags: Record<string, string[]> = {
     'agent-refresh-linked': [],
@@ -340,13 +340,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       else if (command === 'runtime-image-import') { const archive = text(options, 'archive'); if (!archive) throw new Error('runtime-image-import 需要 --archive'); result = importRuntimeImage(program, dataRoot, archive, environment, arch, text(options, 'evidence')) }
       else if (command === 'runtime-image-select') { if (!image) throw new Error('runtime-image-select 需要 --image'); result = selectRuntimeImage(program, dataRoot, image, environment, arch, text(options, 'evidence')) }
       else if (command === 'runtime-image-sync') result = synchronizeRuntimeImageReferences(program, dataRoot, environment)
-      else if (command === 'runtime-image-usage') { const imageId = text(options, 'image-id'); if (!imageId) throw new Error('runtime-image-usage 需要 --image-id'); result = runtimeImageUsage(dataRoot, imageId) }
+      else if (command === 'runtime-image-usage') { const imageId = text(options, 'image-id'); if (!imageId) throw new Error('runtime-image-usage 需要 --image-id'); result = await runtimeImageUsage(dataRoot, imageId, program) }
       else if (command === 'runtime-image-update-instance') {
         const instance = text(options, 'instance'), imageId = text(options, 'image-id'), imageTag = text(options, 'image-tag'), fingerprint = text(options, 'fingerprint')
         if (!instance || !imageId || !fingerprint) throw new Error('runtime-image-update-instance 需要 --instance、--image-id、--fingerprint；--image-tag 仅作显示别名')
-        result = updateRuntimeInstance(program, dataRoot, instance, { id: imageId, tag: imageTag, fingerprint, arch }, environment, flag(options, 'dry-run'))
-      } else if (command === 'runtime-image-rollback') { const instance = text(options, 'instance'); if (!instance) throw new Error('runtime-image-rollback 需要 --instance'); result = rollbackRuntimeInstance(program, dataRoot, instance, environment) }
-      else result = pruneRuntimeImages(dataRoot, environment, flag(options, 'dry-run'), text(options, 'image-ids-json') === undefined ? undefined : JSON.parse(text(options, 'image-ids-json')!))
+        result = await updateRuntimeInstance(program, dataRoot, instance, { id: imageId, tag: imageTag, fingerprint, arch }, environment, flag(options, 'dry-run'))
+      } else if (command === 'runtime-image-rollback') { const instance = text(options, 'instance'); if (!instance) throw new Error('runtime-image-rollback 需要 --instance'); result = await rollbackRuntimeInstance(program, dataRoot, instance, environment) }
+      else result = await pruneRuntimeImages(dataRoot, environment, flag(options, 'dry-run'), text(options, 'image-ids-json') === undefined ? undefined : JSON.parse(text(options, 'image-ids-json')!), program)
       console.log(JSON.stringify(result, null, 2))
       return 0
     }

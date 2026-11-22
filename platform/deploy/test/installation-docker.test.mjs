@@ -33,20 +33,20 @@ test('真实 Docker 命名卷备份恢复校验数据并保留其他工作区', 
     docker('run', '--rm', '--network', 'none', '--pull', 'never', '--user', '0:0', '--mount', `type=volume,source=${name},target=/data`,
       '--entrypoint', '/bin/sh', imageId, '-c', 'printf "%s" "local fixture bytes" > /data/session.txt && chown 1000:1000 /data/session.txt && chmod 0600 /data/session.txt')
   }
-  const location = installedLocation(prefix, dataRoot), state = discoverDocker(location)
+  const location = installedLocation(prefix, dataRoot), state = await discoverDocker(location)
   assert.deepEqual(state.volumes.map(volume => volume.name), [own])
   const content = name => docker('run', '--rm', '--network', 'none', '--pull', 'never', '--mount', `type=volume,source=${name},target=/data,readonly`,
     '--entrypoint', 'cat', imageId, '/data/session.txt')
   backupVolumes(state, backups)
   purgeDocker(state)
-  assert.deepEqual(discoverDocker(location).volumes, [])
+  assert.deepEqual((await discoverDocker(location)).volumes, [])
   assert.equal(content(other), 'local fixture bytes')
   restoreDocker(location, state, backups)
   assert.equal(content(own), 'local fixture bytes')
   assert.equal(content(other), 'local fixture bytes')
 })
 
-test('同名旧 Compose 项目只清理挂载在本安装内的容器', { skip: !image, timeout: 90_000 }, t => {
+test('同名旧 Compose 项目只清理挂载在本安装内的容器', { skip: !image, timeout: 90_000 }, async t => {
   const docker = (...args) => run('docker', args).trim()
   const tag = randomUUID().slice(0, 8), name = `retained-${tag}`, project = `dsh-dev-${name}`
   const root = mkdtempSync(join(tmpdir(), 'hep-t15-legacy-'))
@@ -66,7 +66,7 @@ test('同名旧 Compose 项目只清理挂载在本安装内的容器', { skip: 
   for (const source of [instance, other]) touched.push(docker('run', '--detach', '--network', 'none', '--pull', 'never',
     '--label', `com.docker.compose.project=${project}`, '--mount', `type=bind,source=${source},target=/owned,readonly`,
     '--entrypoint', '/bin/sh', image, '-c', 'exec sleep 120'))
-  const resources = discoverDocker(installedLocation(prefix, dataRoot))
+  const resources = await discoverDocker(installedLocation(prefix, dataRoot))
   assert.deepEqual(resources.containers.map(container => container.id), [touched[0]])
   stopDocker(resources)
   purgeDocker(resources)

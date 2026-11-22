@@ -1,18 +1,17 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { checkBusinessGatewayEntry, type BusinessEntryCheck } from './plugin/src/business-control/entry.ts'
 import { effectiveBusinessAccess } from './plugin/src/business-control/runtime-address.ts'
-import { instanceStateRoot } from './plugin/src/workspace.ts'
 import { redactText } from './plugin/src/redact.ts'
+import { listInstanceRegistrations } from './store/registration.mts'
 
 const execute = promisify(execFile)
 /** 只读报告已有容器的镜像登记差异，不影响平台启动与容器自启动。 */
 export async function reportBusinessRuntimeImages(programRoot: string, dataRoot: string): Promise<void> {
   try {
-    const stateRoot = instanceStateRoot(dataRoot)
-    if (!existsSync(stateRoot) || !readdirSync(stateRoot).some(name => existsSync(join(stateRoot, name, 'instance.json')))) return
+    if (!(await listInstanceRegistrations(programRoot, dataRoot)).length) return
     const { stdout } = await execute(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [join(programRoot, 'runtime/adapters/dsh-container/dsh-dev'), 'runtime-image-audit'], {
       env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot, HARNESS_PROGRAM_ROOT: programRoot }, timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
     })

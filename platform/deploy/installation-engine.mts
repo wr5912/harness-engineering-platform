@@ -11,7 +11,7 @@ import { readUpdateActivity } from './update.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { safeRelative } from './fsutil.mts'
 import { archiveDirectory, backupCapacity, containedBy, installedLocation, repositoryState, restoreDirectories, verifiedArchive, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
-import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, type DockerState } from './installation-docker.mts'
+import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
 import { managedState, processBirth } from '../lifecycle.mts'
 import { atomicWrite } from '../plugin/src/tasks/files.ts'
@@ -92,7 +92,7 @@ async function snapshot(location: InstallationLocation): Promise<Snapshot> {
     const state = await provider.discover(location)
     if (state !== undefined) extra[provider.id] = { state }
   }
-  return { installation: location, host: discoverHost(location), docker: discoverDocker(location), providers: extra }
+  return { installation: location, host: discoverHost(location), docker: await discoverDocker(location), providers: extra }
 }
 
 function plan(value: Snapshot, backupDir?: string) {
@@ -254,12 +254,9 @@ function retention(directory: string, workspaceId: string, keep: number) {
 
 async function purge(value: Snapshot) {
   purgeDocker(value.docker)
+  verifyDockerEmpty(value.installation)
   for (const { provider, entry } of await providerStates(value)) await provider.purge(value.installation, entry.state)
   purgeHost(value.installation, value.host)
-  if (existsSync(installationRecord(value.installation.prefix)) && existsSync(join(value.installation.dataRoot, 'workspace.json'))) {
-    const remaining = discoverDocker(value.installation)
-    if (remaining.containers.length || remaining.volumes.length || remaining.networks.length) throw new Error('清除后仍有本工作区 Docker 资源，安装文件已保留')
-  }
   for (const root of value.installation.roots) {
     if (!existsSync(root.path)) continue
     if (realpathSync(root.path) !== root.path) throw new Error(`清除目标已变化：${root.path}`)

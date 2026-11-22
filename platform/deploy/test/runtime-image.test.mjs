@@ -249,8 +249,34 @@ test('清理派生真实候选，保护默认/回退/停止容器/登记引用�
   assert.deepEqual(actual.protected_image_ids.sort(), ['a','b','c','d'].map(id).sort())
 })
 
-test('Runtime 实例切换拒绝路径穿越名称', () => {
-  assert.throws(() => updateRuntimeInstance(repo, '/tmp/runtime-image-test', '../outside', { id: id('a'), tag: 'fixture/runtime:v1', fingerprint: id('b'), arch: 'amd64' }), /实例名无效/)
+test('启用 PostgreSQL 登记后镜像引用采用登记查询，查询失败不回退到旧文件或删除镜像', t => {
+  const images = ['a', 'b'].map(char => metadata(char, `hep_standard_image:${char}`))
+  const f = fixture(t, images)
+  const program = join(f.root, 'program')
+  mkdirSync(join(program, 'config'), { recursive: true })
+  mkdirSync(join(program, 'platform/store'), { recursive: true })
+  const database = join(program, 'config/database-url')
+  writeFileSync(database, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
+  writeFileSync(join(program, 'config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${database}\n`)
+  const legacy = join(f.root, '.local/instances/legacy')
+  mkdirSync(legacy, { recursive: true })
+  writeFileSync(join(legacy, 'instance.json'), JSON.stringify({ name: 'legacy', image_id: id('b') }))
+  const registry = join(program, 'platform/store/instances.mts')
+  writeFileSync(registry, `export async function listInstances() { return ${JSON.stringify([{ payload: { name: 'registered', image_id: id('b') } }])} }\n`)
+  const usage = f.call('runtime-image-usage', ['--program-root', program, '--image-id', id('b')])
+  assert.equal(usage.registry, 'postgres')
+  assert.deepEqual(usage.instances, [{ name: 'registered', image_id: id('b') }])
+  f.state({ verifiedById: { [id('a')]: { id: id('a'), source: { kind: 'build-evidence' } } } })
+  writeFileSync(registry, 'export async function listInstances() { throw new Error("模拟登记不可达") }\n')
+  assert.throws(() => f.call('runtime-image-usage', ['--program-root', program, '--image-id', id('b')]), /模拟登记不可达/)
+  const preview = f.call('runtime-image-prune', ['--program-root', program])
+  assert.deepEqual(preview.deleted, [])
+  assert.match(preview.warnings[0], /模拟登记不可达/)
+  assert.ok(!f.calls().some(([kind, operation]) => kind === 'image' && operation === 'rm'))
+})
+
+test('Runtime 实例切换拒绝路径穿越名称', async () => {
+  await assert.rejects(updateRuntimeInstance(repo, '/tmp/runtime-image-test', '../outside', { id: id('a'), tag: 'fixture/runtime:v1', fingerprint: id('b'), arch: 'amd64' }), /实例名无效/)
 })
 
 function switchState(f, before, images) {
@@ -275,7 +301,7 @@ test('并发等待后回执previous来自Python锁内真实前态，Node不覆�
   assert.equal(JSON.parse(readFileSync(f.registry)).previousByInstance['runtime-fixture'].id, id('b'))
 })
 
-test('已完成切换缺少前一镜像元信息时仅提醒，不补造回退记录；无目标的回退仍明确失败', t => {
+test('已完成切换缺少前一镜像元信息时仅提醒，不补造回退记录；无目标的回退仍明确失败', async t => {
   const images = ['a', 'b'].map(char => metadata(char, `hep_standard_image:${char}`, identity.fingerprint))
   const f = fixture(t, images, { previous: {}, expectedTarget: id('b') })
   switchState(f, 'a', images)
@@ -286,7 +312,7 @@ test('已完成切换缺少前一镜像元信息时仅提醒，不补造回退�
   assert.equal(report.previous, undefined)
   assert.ok(report.warnings.some(value => value.includes('未补写回退目标')))
   assert.deepEqual(JSON.parse(readFileSync(f.registry, 'utf8')).previousByInstance, {})
-  assert.throws(() => rollbackRuntimeInstance(repo, f.root, 'runtime-fixture'), /没有可回退的 Runtime 镜像记录/)
+  await assert.rejects(rollbackRuntimeInstance(repo, f.root, 'runtime-fixture'), /没有可回退的 Runtime 镜像记录/)
 })
 
 test('已完成切换的前一镜像已删除且无架构登记时只提醒，回执不伪造架构', t => {

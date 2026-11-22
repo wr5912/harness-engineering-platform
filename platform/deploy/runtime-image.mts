@@ -1,4 +1,4 @@
-import { workspaceLocalPath } from '../paths.mts'
+import { defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
 import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { Arch } from './manifest.mts'
 import { instanceStateRoot } from '../plugin/src/workspace.ts'
+import { listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration } from '../store/registration.mts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -99,7 +100,7 @@ function archOf(value?: string): Arch {
   return value
 }
 function instanceNameOf(value: string): string {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new Error(`实例名无效：${value}`)
+  if (typeof value !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new Error(`实例名无效：${value}`)
   return value
 }
 function record(info: ImageInfo, arch: Arch, fingerprint?: string, tag = visibleTags(info)[0]): RuntimeImageRecord {
@@ -208,43 +209,51 @@ export function selectRuntimeImage(programRoot: string, dataRoot: string, target
   const result = runtimeAdapter(dataRoot, 'runtime-image-select', ['--selection-json', JSON.stringify(selected), '--environment', environment], programRoot)
   return { schemaVersion: 1, environment, selected: result.selected, warnings: [...(selected.warnings ?? []), ...(result.warnings ?? [])] }
 }
-export function runtimeImageUsage(dataRoot: string, imageId: string) {
+export async function runtimeImageUsage(dataRoot: string, imageId: string, programRoot = defaultProgramRoot()) {
   const instances = instanceStateRoot(resolve(dataRoot))
-  const matches: Array<{ name: string, image_id?: string, image_tag?: string, state_path: string }> = []
-  if (existsSync(instances)) for (const name of readdirSync(instances)) {
-    const path = join(instances, name, 'instance.json')
-    if (!existsSync(path)) continue
-    try { const manifest = JSON.parse(readFileSync(path, 'utf8')); if (manifest.image_id === imageId) matches.push({ name, image_id: manifest.image_id, image_tag: manifest.image_tag, state_path: path }) } catch {}
-  }
+  const postgres = postgresInstanceRegistry(programRoot)
+  const registrations = await listInstanceRegistrations(programRoot, dataRoot)
+  const matches = registrations.filter(instance => instance.image_id === imageId).map(instance => {
+    const name = instanceNameOf(instance.name)
+    return { name, image_id: instance.image_id, image_tag: instance.image_tag,
+      ...(postgres ? {} : { state_path: join(instances, name, 'instance.json') }) }
+  })
   let workspaceReferences: string[] = []
   try { workspaceReferences = (inspectImage(imageId).repoTags ?? []).filter(tag => tag.startsWith('hep-runtime-reference:')) } catch { /* 未导入的镜像仍可查询本地登记。 */ }
   const ownPrefix = `hep-runtime-reference:${createHash('sha256').update(realpathSync(dataRoot)).digest('hex').slice(0, 20)}-`
-  return { schemaVersion: 1, image_id: imageId, instances: matches, workspace_references: workspaceReferences,
+  return { schemaVersion: 1, image_id: imageId, registry: postgres ? 'postgres' : 'file', instances: matches, workspace_references: workspaceReferences,
     current_workspace_reference: workspaceReferences.some(tag => tag.startsWith(ownPrefix)),
     other_workspace_reference_count: workspaceReferences.filter(tag => !tag.startsWith(ownPrefix)).length }
 }
-export function pruneRuntimeImages(dataRoot: string, environment = 'lab', dryRun = true, imageIds?: string[]) {
+async function protectedRegistrationImages(programRoot: string, dataRoot: string, state: ReturnType<typeof readState>, warnings: string[]) {
+  const ids = new Set<string>()
+  if (state.selected?.id) ids.add(state.selected.id)
+  let registrations
+  try { registrations = await listInstanceRegistrations(programRoot, dataRoot) }
+  catch (error) { warnings.push(`实例镜像引用无法读取：${error instanceof Error ? error.message : error}`); return ids }
+  const instances = instanceStateRoot(resolve(dataRoot))
+  for (const value of registrations) {
+    const name = instanceNameOf(value.name)
+    const references = [value.image_id, state.previousByInstance[name]?.id]
+    const path = join(instances, name, 'runtime-image-switch.json')
+    if (existsSync(path)) {
+      try {
+        const receipt = JSON.parse(readFileSync(path, 'utf8'))
+        references.push(receipt.previous?.image_id)
+        if (['switching', 'recovering', 'recovery_required'].includes(receipt.status)) references.push(receipt.image?.image_id, receipt.previous_manifest?.image_id)
+      } catch { warnings.push(`实例镜像引用无法读取：${path}`) }
+    }
+    for (const id of references) if (typeof id === 'string') ids.add(id)
+  }
+  return ids
+}
+
+export async function pruneRuntimeImages(dataRoot: string, environment = 'lab', dryRun = true, imageIds?: string[], programRoot = defaultProgramRoot()) {
   if (imageIds !== undefined && (!Array.isArray(imageIds) || imageIds.some(id => typeof id !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(id)))) throw new Error('image_ids 必须是完整 immutable image ID 数组')
   const requested = imageIds === undefined ? undefined : new Set(imageIds)
   const state = readState(dataRoot, environment)
-  const instances = instanceStateRoot(resolve(dataRoot))
-  const rollbackIds = Object.entries(state.previousByInstance).filter(([name]) => existsSync(join(instances, name, 'instance.json'))).map(([, image]) => image.id)
-  const protectedIds = new Set<string>([state.selected?.id, ...rollbackIds].filter((id): id is string => Boolean(id)))
   const warnings: string[] = []
-  if (existsSync(instances)) for (const name of readdirSync(instances)) {
-    if (!existsSync(join(instances, name, 'instance.json'))) continue // 已删除实例保留的 HOME/历史回执不再绑定镜像。
-    for (const file of ['instance.json', 'runtime-image-switch.json']) {
-      const path = join(instances, name, file)
-      if (!existsSync(path)) continue
-      try {
-        const value = JSON.parse(readFileSync(path, 'utf8'))
-        const pending = ['switching', 'recovering', 'recovery_required'].includes(value.status)
-        const references = file === 'instance.json' ? [value.image_id]
-          : [value.previous?.image_id, ...(pending ? [value.image?.image_id, value.previous_manifest?.image_id] : [])]
-        for (const id of references) if (typeof id === 'string') protectedIds.add(id)
-      } catch { warnings.push(`实例镜像引用无法读取：${path}`) }
-    }
-  }
+  const protectedIds = await protectedRegistrationImages(programRoot, dataRoot, state, warnings)
   // Docker 是运行/已停止容器的引用事实源；不能只看当前数据工作区。
   const containers = run('docker', ['ps', '--all', '--quiet']).trim().split(/\s+/).filter(Boolean)
   if (containers.length) for (const container of JSON.parse(run('docker', ['inspect', ...containers]))) {
@@ -268,7 +277,7 @@ export function pruneRuntimeImages(dataRoot: string, environment = 'lab', dryRun
   }
   let deleted: string[] = [], failed: Array<{ id: string; error: string }> = []
   if (!dryRun && !warnings.length) {
-    const result = runtimeAdapter(dataRoot, 'runtime-image-prune', ['--candidates-json', JSON.stringify(candidates.map(item => item.id))])
+    const result = runtimeAdapter(dataRoot, 'runtime-image-prune', ['--candidates-json', JSON.stringify(candidates.map(item => item.id))], programRoot)
     deleted = result.deleted; failed = result.failed
     for (const id of result.protected_image_ids ?? []) protectedIds.add(id)
     warnings.push(...(result.warnings ?? []))
@@ -277,13 +286,11 @@ export function pruneRuntimeImages(dataRoot: string, environment = 'lab', dryRun
     deleted, failed, skipped_image_ids: imageIds?.filter(id => !candidates.some(item => item.id === id) || !dryRun && protectedIds.has(id) && !deleted.includes(id)) ?? [], workspace_references: workspaceReferences, warnings, ...(warnings.length ? { message: '引用登记读取不完整，本次仅展示候选，未删除镜像' } : {}) }
 }
 
-function instanceManifest(dataRoot: string, name: string): { path: string, value: any } {
-  name = instanceNameOf(name)
-  const path = join(instanceStateRoot(resolve(dataRoot)), name, 'instance.json')
-  if (!existsSync(path)) throw new Error(`实例登记不存在：${name}`)
-  const value = JSON.parse(readFileSync(path, 'utf8'))
-  if (!value || value.name !== name || typeof value.source_id !== 'string' || !Number.isInteger(value.port)) throw new Error(`实例登记格式无效：${path}`)
-  return { path, value }
+async function instanceManifest(programRoot: string, dataRoot: string, name: string) {
+  const value = await readInstanceRegistration(programRoot, dataRoot, name)
+  if (!value) throw new Error(`实例登记不存在：${name}`)
+  if (value.name !== name || typeof value.source_id !== 'string' || !Number.isInteger(value.port)) throw new Error(`实例登记格式无效：${name}`)
+  return value
 }
 function applyInstanceImage(dataRoot: string, name: string, target: RuntimeImageRecord, programRoot: string, dryRun = false): any {
   const python = runtimePython()
@@ -307,9 +314,9 @@ function recordedPrevious(value: any, warnings: string[] = []): RuntimeImageReco
   }
   return { id: value.image_id, tag: value.image_tag || value.image_id, ...(arch ? { arch } : {}), ...(os ? { os } : {}), fingerprint: value.image_build_fingerprint }
 }
-export function updateRuntimeInstance(programRoot: string, dataRoot: string, name: string, target: RuntimeImageRecord, environment = 'lab', dryRun = false) {
+export async function updateRuntimeInstance(programRoot: string, dataRoot: string, name: string, target: RuntimeImageRecord, environment = 'lab', dryRun = false) {
   name = instanceNameOf(name)
-  const before = instanceManifest(dataRoot, name).value
+  const before = await instanceManifest(programRoot, dataRoot, name)
   const beforeInfo = inspectImage(before.image_id)
   const targetInfo = inspectImage(target.id)
   const arch = beforeInfo.arch === 'arm64' || beforeInfo.arch === 'amd64' ? beforeInfo.arch : process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -326,7 +333,7 @@ export function updateRuntimeInstance(programRoot: string, dataRoot: string, nam
   // Python 在已有实例启动锁内保存 previous，Node 不再无锁回写旧快照。
   return { schemaVersion: 1, environment, instance: name, previous, target, result, warnings, warning: 'Runtime 镜像切换使用当前实例工作树；若来源 dirty 或登记漂移，仅记录 warning' }
 }
-export function rollbackRuntimeInstance(programRoot: string, dataRoot: string, name: string, environment = 'lab') {
+export async function rollbackRuntimeInstance(programRoot: string, dataRoot: string, name: string, environment = 'lab') {
   name = instanceNameOf(name)
   const state = readState(dataRoot, environment)
   let previous: RuntimeImageRecord | undefined = state.previousByInstance[name]
