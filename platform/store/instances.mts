@@ -7,6 +7,8 @@ import { DEFAULT_INSTANCE_START, DEFAULT_INSTANCE_END } from '../env/schema.mts'
 import { instanceStateRoot } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { createStore, readDatabaseUrl } from './store.mts'
+import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './gateway-projection.mts'
+import { gatewayProjectionPath, readGatewayProjection } from '../plugin/src/business-control/route-projection.ts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -128,9 +130,23 @@ export async function importInstances(dataRoot: string, urlFile: string, expecte
 
 type InstanceStore = ReturnType<typeof createStore>
 type RegisteredInstance = { id: string; payload: InstancePayload }
+type InstanceScope = ReturnType<typeof workspaceIdentity>
+
+function routeLock(db: InstanceStore, workspace: InstanceScope) {
+  return sql`select pg_advisory_xact_lock(hashtextextended(${'hep:gateway-projection:' + workspace.id},0))`.execute(db)
+}
+
+function stagedInstanceDifferences(db: InstanceStore, workspace: InstanceScope, records: LegacyRecord[]) {
+  const payloads = JSON.stringify(records.map(({ name, payload }) => ({ name, payload })))
+  return sql<{ name: string }>`
+    with legacy as (select * from jsonb_to_recordset(${payloads}::jsonb) as x(name text, payload jsonb)),
+    staged as (select name, payload from hep.instances where workspace_id = ${workspace.id})
+    select coalesce(legacy.name, staged.name) as name from legacy full join staged using (name)
+    where legacy.payload is distinct from staged.payload order by name`.execute(db)
+}
 
 async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
-  operation: (db: InstanceStore, workspace: ReturnType<typeof workspaceIdentity>) => Promise<T>): Promise<T> {
+  operation: (db: InstanceStore, workspace: InstanceScope) => Promise<T>): Promise<T> {
   const workspace = workspaceIdentity(dataRoot)
   const db = createStore(readDatabaseUrl(urlFile))
   try {
@@ -145,24 +161,29 @@ async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
 }
 
 export async function activateInstanceDatabase(dataRoot: string, urlFile: string, expectedDigest: string) {
-  const report = planInstanceImport(dataRoot)
-  if (report.issues.length || report.source_digest !== expectedDigest) throw new Error('对账回执已变化，请重新预览')
-  const workspace = workspaceIdentity(dataRoot)
+  const { workspace, records, issues, digest } = legacyInstances(dataRoot)
+  if (issues.length || digest !== expectedDigest) throw new Error('对账回执已变化，请重新预览')
   const db = createStore(readDatabaseUrl(urlFile))
   try {
     await db.transaction().execute(async transaction => {
       const lock = 'hep:import:instances:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
+      const previous = (await sql<{ activated_at: Date | null }>`select activated_at from hep.domain_imports
+        where workspace_id = ${workspace.id} and domain = 'instances'`.execute(transaction)).rows[0]
+      if (previous?.activated_at === null && (await stagedInstanceDifferences(transaction, workspace, records)).rows.length) {
+        throw new Error('数据库暂存内容与旧登记不一致，请重新对账')
+      }
       const applied = await sql<{ workspace_id: string }>`update hep.domain_imports d
         set activated_at = coalesce(d.activated_at, now())
         from hep.workspaces w where w.id = d.workspace_id and w.id = ${workspace.id} and w.root = ${workspace.root}
         and w.host = ${hostname()} and d.domain = 'instances' and d.source_digest = ${expectedDigest}
-        and d.row_count = ${report.instances.length} returning d.workspace_id`.execute(transaction)
+        and d.row_count = ${records.length} returning d.workspace_id`.execute(transaction)
       if (!applied.rows.length || planInstanceImport(dataRoot).source_digest !== expectedDigest) {
         throw new Error('数据库导入回执与现场登记不一致')
       }
     })
-    return { status: 'activated', workspace_id: workspace.id, source_digest: expectedDigest }
+    const projected = await refreshInstanceGatewayProjection(dataRoot, urlFile)
+    return { status: 'activated', workspace_id: workspace.id, source_digest: expectedDigest, projected }
   } finally {
     await db.destroy()
   }
@@ -178,10 +199,63 @@ export function listInstances(dataRoot: string, urlFile: string, name?: string) 
   })
 }
 
-export function saveInstance(dataRoot: string, urlFile: string, payload: InstancePayload, expectedGeneration?: string) {
-  const name = nonempty(payload.name) ?? ''
+export function checkInstanceDatabase(dataRoot: string, urlFile: string) {
+  return useInstanceDatabase(dataRoot, urlFile, async () => undefined)
+}
+
+export async function reconcileInstanceRegistrations(dataRoot: string, urlFile?: string) {
+  const { workspace, records, issues, digest } = legacyInstances(dataRoot)
+  const report = { workspace_id: workspace.id, source_digest: digest, legacy_count: records.length,
+    database_count: 0, authority: 'filesystem', issues }
+  if (!urlFile) return report
+  const db = createStore(readDatabaseUrl(urlFile))
+  try {
+    const configuration = (await sql<{ root: string; host: string; source_digest: string; activated_at: Date | null }>`
+      select w.root, w.host, d.source_digest, d.activated_at from hep.workspaces w
+      join hep.domain_imports d on d.workspace_id = w.id where w.id = ${workspace.id} and d.domain = 'instances'`.execute(db)).rows[0]
+    if (!configuration) return report
+    const active = configuration.activated_at !== null
+    report.authority = active ? 'postgres' : 'staged'
+    if (configuration.root !== workspace.root || configuration.host !== hostname()) {
+      issues.push({ path: 'hep.workspaces', reason: '数据库登记的工作区根或主机不归属本次检查' })
+      return report
+    }
+    if (digest !== configuration.source_digest) {
+      issues.push({ path: instanceStateRoot(dataRoot), reason: '现场旧登记与已导入的来源摘要不一致' })
+    }
+    const { rows } = await sql<{ name: string; payload: InstancePayload }>`select name, payload from hep.instances
+      where workspace_id = ${workspace.id} and (${!active} or deleted_at is null) order by name`.execute(db)
+    report.database_count = rows.length
+    if (active) {
+      const expected = rows.map(row => projectedRegistration(row.payload)).filter(route => route !== null)
+      if (JSON.stringify(expected) !== JSON.stringify(readGatewayProjection(dataRoot))) {
+        issues.push({ path: gatewayProjectionPath(dataRoot), reason: '路由投影与当前 PostgreSQL 登记不同' })
+      }
+    } else {
+      const differences = await stagedInstanceDifferences(db, workspace, records)
+      for (const row of differences.rows) issues.push({ path: row.name, reason: '旧登记与数据库暂存内容不一致' })
+    }
+    return report
+  } finally { await db.destroy() }
+}
+
+export function refreshInstanceGatewayProjection(dataRoot: string, urlFile: string) {
   return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    await routeLock(transaction, workspace)
+    const { rows } = await sql<{ payload: InstancePayload }>`select payload from hep.instances
+      where workspace_id = ${workspace.id} and deleted_at is null and payload ? 'business_control' order by name`.execute(transaction)
+    return writeGatewayProjection(dataRoot, rows.map(row => row.payload))
+  }))
+}
+
+export async function saveInstance(dataRoot: string, urlFile: string, payload: InstancePayload, expectedGeneration?: string) {
+  const name = nonempty(payload.name) ?? ''
+  const result = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
     const row = registrationRecord(payload, name, workspace)
+    await routeLock(transaction, workspace)
+    const previous = (await sql<{ payload: InstancePayload }>`select payload from hep.instances
+      where workspace_id = ${workspace.id} and name = ${row.name} and deleted_at is null`.execute(transaction)).rows[0]?.payload
+    const routeChanged = JSON.stringify(projectedRegistration(previous)) !== JSON.stringify(projectedRegistration(payload))
     if (expectedGeneration) {
       const matching = (await sql<{ id: string }>`select id from hep.instances where workspace_id = ${workspace.id}
         and name = ${row.name} and deleted_at is null and payload->>'sdk_operation_id' = ${expectedGeneration} for update`.execute(transaction)).rows[0]
@@ -201,19 +275,32 @@ export function saveInstance(dataRoot: string, urlFile: string, payload: Instanc
     const id = updated.rows[0].id
     await sql`insert into hep.instance_events (id, instance_id, kind, payload)
       values (${randomUUID()}, ${id}, 'registration_saved', jsonb_build_object('status', ${row.status}::text))`.execute(transaction)
-    return { id }
+    if (routeChanged) invalidateGatewayProjection(dataRoot)
+    return { id, routeChanged }
   }))
+  if (result.routeChanged) await refreshAfterMutation(dataRoot, urlFile)
+  return { id: result.id }
 }
 
-export function deleteInstanceRegistration(dataRoot: string, urlFile: string, name: string) {
+async function refreshAfterMutation(dataRoot: string, urlFile: string) {
+  try { await refreshInstanceGatewayProjection(dataRoot, urlFile) }
+  catch (error) { throw new Error('实例登记事务已提交，网关路由投影仍不可用，请核对实例登记后重新生成投影', { cause: error }) }
+}
+
+export async function deleteInstanceRegistration(dataRoot: string, urlFile: string, name: string) {
   if (!namePattern.test(name)) throw new Error('实例名无效')
-  return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
-    const removed = await sql<{ id: string }>`update hep.instances set status = 'deleted', deleted_at = now(), updated_at = now()
-      where workspace_id = ${workspace.id} and name = ${name} and deleted_at is null returning id`.execute(transaction)
+  const result = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+    await routeLock(transaction, workspace)
+    const removed = await sql<RegisteredInstance>`update hep.instances set status = 'deleted', deleted_at = now(), updated_at = now()
+      where workspace_id = ${workspace.id} and name = ${name} and deleted_at is null returning id, payload`.execute(transaction)
     for (const { id } of removed.rows) {
       await sql`insert into hep.instance_events (id, instance_id, kind)
         values (${randomUUID()}, ${id}, 'registration_deleted')`.execute(transaction)
     }
-    return { deleted: removed.rows.length === 1 }
+    const routeChanged = removed.rows.some(row => projectedRegistration(row.payload) !== null)
+    if (routeChanged) invalidateGatewayProjection(dataRoot)
+    return { deleted: removed.rows.length === 1, routeChanged }
   }))
+  if (result.routeChanged) await refreshAfterMutation(dataRoot, urlFile)
+  return { deleted: result.deleted }
 }

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { sharedInstanceIdentity, getBusinessControl } from './core.ts'
-import { resolveBusinessInstance, type BusinessGatewayInstance, type RegisteredBusinessInstance } from './instance.ts'
+import { resolveGatewayInstance, type BusinessGatewayInstance, type RegisteredBusinessInstance } from './instance.ts'
 import { readMcpSharedToken } from '../mcp/store.ts'
 import { createAgentAccessHandler } from '../agent-access/index.ts'
 import { createExternalAccessHandler } from '../instances/external/index.ts'
@@ -243,7 +243,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     const selected = currentInstances().find(instance => instance.agentId === match[1] && instance.instanceId === match[2])
     if (!selected) throw new Error('业务实例未开放')
     const externalOrigin = selected.accessMode === 'anonymous' ? requestOrigin(req) ?? origin : assertOrigin(req)
-    const instance = await resolveBusinessInstance(assetRoot, selected)
+    const instance = await resolveGatewayInstance(assetRoot, selected)
     const route = match[3] || '/'
     if (!allowedBusinessPath(route, req.method || 'GET', transport)) throw new Error('业务路径未开放')
     const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await admit(req, transport)
@@ -290,7 +290,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         for (const selected of instances) {
           if (selected.accessMode === 'anonymous') {
             try {
-              const instance = await resolveBusinessInstance(assetRoot, selected)
+              const instance = await resolveGatewayInstance(assetRoot, selected)
               control.registerInstance(instance.binding)
               anonymousInstances.push(selected)
             } catch { unavailableCount++ }
@@ -301,7 +301,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
             if (selected.identityMode !== 'development' && (!rule?.enabled || !rule.subjects.includes(identity.subject.id)
               || !rule.actions.includes('*') && !rule.actions.includes('agent:access'))) continue
             let instance: RegisteredBusinessInstance
-            try { instance = await resolveBusinessInstance(assetRoot, selected) }
+            try { instance = await resolveGatewayInstance(assetRoot, selected) }
             catch { unavailableCount++; continue }
             resolvedInstances.push(selected)
             try {
@@ -356,7 +356,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         for (const selected of candidates) {
           if (selected.accessMode === 'anonymous') {
             try {
-              const instance = await resolveBusinessInstance(assetRoot, selected)
+              const instance = await resolveGatewayInstance(assetRoot, selected)
               control.registerInstance(instance.binding)
               available.push(selected)
             } catch { unavailableCount++ }
@@ -366,7 +366,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
           if (!identity || selected.identityMode !== 'development' && (!rule?.enabled || !rule.subjects.includes(identity.subject.id)
             || !rule.actions.includes('*') && !rule.actions.includes('agent:access'))) continue
           let instance: RegisteredBusinessInstance
-          try { instance = await resolveBusinessInstance(assetRoot, selected) }
+          try { instance = await resolveGatewayInstance(assetRoot, selected) }
           catch { unavailableCount++; continue }
           try {
             control.registerInstance(instance.binding)
@@ -384,7 +384,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const instanceId = req.url.slice('/control/'.length)
         const selected = currentInstances().find(item => item.instanceId === instanceId)
         if (!selected) throw new Error('业务实例未登记')
-        const instance = await resolveBusinessInstance(assetRoot, selected); control.registerInstance(instance.binding)
+        const instance = await resolveGatewayInstance(assetRoot, selected); control.registerInstance(instance.binding)
         const unrestricted = control.isUnrestrictedInstance(instance.binding)
         if (unrestricted) requireBusinessToken(req.headers.authorization, assetRoot)
         const body = await readControlRequest(req)

@@ -8,8 +8,9 @@ import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../store.mts'
 import { backupDatabase, restoreDatabase } from '../backup.mts'
-import { activateInstanceDatabase, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, saveInstance } from '../instances.mts'
+import { activateInstanceDatabase, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
 import { readInstanceRegistration } from '../registration.mts'
+import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 
@@ -86,6 +87,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'unchanged')
     const imported = await sql`select payload from hep.instances where workspace_id = ${workspace}`.execute(app)
     assert.deepEqual(imported.rows[0].payload.model_policy, { source: 'fixture' })
+    assert.deepEqual((await reconcileInstanceRegistrations(data, appFile)).issues, [])
+    await sql`update hep.instances set payload = payload || '{"status":"staged-change"}'::jsonb where workspace_id = ${workspace}`.execute(app)
+    assert.match((await reconcileInstanceRegistrations(data, appFile)).issues[0].reason, /暂存内容不一致/)
+    await assert.rejects(activateInstanceDatabase(data, appFile, preview.source_digest), /暂存内容与旧登记不一致/)
+    await sql`update hep.instances set payload = ${JSON.stringify(imported.rows[0].payload)}::jsonb where workspace_id = ${workspace}`.execute(app)
     await assert.rejects(listInstances(data, appFile), /尚未激活/)
     await assert.rejects(activateInstanceDatabase(data, appFile, '0'.repeat(64)), /已变化/)
     assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
@@ -106,6 +112,21 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     mkdirSync(join(root, 'platform', 'store'), { recursive: true })
     symlinkSync(new URL('../instances.mts', import.meta.url), join(root, 'platform', 'store', 'instances.mts'))
     assert.equal((await readInstanceRegistration(root, data, 'saved-instance')).status, 'running')
+    const projected = { ...JSON.parse(raw), business_control: {
+      origin: 'http://127.0.0.1:18001', runtime_generation: 'first', source_digest: 'sha256:' + 'a'.repeat(64),
+      access_mode: 'anonymous', identity_mode: 'development', private_fixture: 'excluded',
+    } }
+    await saveInstance(data, appFile, projected)
+    const routeCache = join(data, '.local/cache/gateway-routes.json')
+    assert.equal(statSync(routeCache).mode & 0o777, 0o400)
+    assert.equal(JSON.parse(readFileSync(routeCache, 'utf8')).cache, true)
+    assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'first')
+    assert.equal(readGatewayProjection(data)[0].business_control.private_fixture, undefined)
+    await saveInstance(data, appFile, { ...projected, business_control: { ...projected.business_control, runtime_generation: 'second' } })
+    assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')
+    const reconciled = await reconcileInstanceRegistrations(data, appFile)
+    assert.equal(reconciled.authority, 'postgres')
+    assert.deepEqual(reconciled.issues, [])
     const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
     assert.match(backup.sha256, /^[a-f0-9]{64}$/)
@@ -124,6 +145,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await inspectStore(appFile)).state, 'unreachable')
     assert.equal(readFileSync(savedFile, 'utf8'), raw)
     await assert.rejects(readInstanceRegistration(root, data, 'saved-instance'))
+    assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')
   } finally {
     await app?.destroy()
     await admin?.destroy()

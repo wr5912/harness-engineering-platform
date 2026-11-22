@@ -60,3 +60,13 @@ export async function savePostgresInstanceRegistration(programRoot: string, data
   const { url, registry } = await postgresRegistry(programRoot)
   return registry.saveInstance(dataRoot, url, record)
 }
+
+export async function checkInstanceRegistrationAvailable(programRoot: string, dataRoot: string) {
+  if (!postgresInstanceRegistry(programRoot)) return
+  try {
+    const { url, registry } = await postgresRegistry(programRoot)
+    await registry.checkInstanceDatabase(dataRoot, url)
+  } catch (error) {
+    throw Object.assign(new Error('数据服务不可用，实例管理操作暂停', { cause: error }), { code: 'postgres_unavailable' })
+  }
+}

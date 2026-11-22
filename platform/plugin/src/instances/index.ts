@@ -16,7 +16,7 @@ import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
 import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
-import { postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
+import { checkInstanceRegistrationAvailable, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 
 const execFile = promisify(execFileCallback)
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -24,6 +24,7 @@ const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SECRET_RE = /(Bearer\s+)[^\s,)"']+|(token=)[^\s&)"']+|("(?:api[_-]?key|token|password|secret)"\s*:\s*")[^"]+(")|((?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,)"']+/gi
 const LOG_LIMIT = 20000
 const MODEL_PREVIEW_KEY = randomBytes(32)
+const instanceDatabaseEndpoints = new Set(['start-operation', 'list', 'url', 'detail', 'preview', 'batch-preview', 'run', 'batch'])
 
 export type InstanceOperation = 'create' | 'start' | 'stop' | 'restart' | 'reload' | 'delete'
 
@@ -864,6 +865,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
     if (endpoint.startsWith('agentAccess/')) return agentAccess(endpoint.slice('agentAccess/'.length), payload, signal, peer)
     if (signal.aborted) return failure('aborted', '实例操作已取消')
     try {
+      if (instanceDatabaseEndpoints.has(endpoint)) await checkInstanceRegistrationAvailable(programRoot(), assetRoot)
       if (endpoint === 'start-operation') {
         const object = payloadObject(payload)
         const request = actionRequest(object)
@@ -957,6 +959,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       }
       return failure('not_found', '未知的实例操作')
     } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'postgres_unavailable') return failure('postgres_unavailable', '数据服务不可用，实例管理操作暂停')
       if (error instanceof InstanceOperationError) return failure(error.code, error.message)
       const failed = instanceError(error, 'instances_failed')
       return failure(failed.code, failed.message, failed.details)

@@ -19,7 +19,7 @@ const domains: Record<Domain, { description: string; command: string[] }> = {
   eval: { description: '确定性评测与 DSH 评测执行器', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-eval')] },
   instance: { description: 'DSH 实例创建、启停、重载和状态', command: [effectivePython, join(PROJECT_ROOT, 'runtime/adapters/dsh-container/dsh-dev')] },
   mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
-  data: { description: '诊断数据仓 MCP 目录与清单的一致性', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
+  data: { description: '诊断数据仓一致性，预演和对账迁移域', command: [effectiveNode, join(PLATFORM_ROOT, 'mcp-cli.mts')] },
   db: { description: '检查、迁移、备份和恢复 PostgreSQL 存储', command: [effectiveNode, join(PLATFORM_ROOT, 'store/cli.mts')] },
   test: { description: '统一加载运行环境并执行平台回归测试', command: [join(PLATFORM_ROOT, 'test.sh')] },
   check: { description: '执行源码仓库的阻断检查、棘轮和告警', command: [effectiveNode, join(PLATFORM_ROOT, 'check/runner.mts')] },
@@ -68,9 +68,12 @@ try {
   if (command === 'data' && args[0] === 'migrate-domain' && args[1] === 'instances') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/instance-import-cli.mts')]
     args.splice(0, 2)
+  } else if (command === 'data' && args[0] === 'reconcile') {
+    spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/instance-import-cli.mts'), '--reconcile']
+    args.splice(0, args[1] === 'instances' ? 2 : 1)
   } else if (command === 'data' && args[0] !== 'doctor') {
     if (args.some(arg => !['--help', '-h', '--json'].includes(arg))) {
-      throw Object.assign(new Error('数据命令使用 hep data doctor 或 hep data migrate-domain instances'), { code: 'unknown_command' })
+      throw Object.assign(new Error('可用数据命令为 doctor、reconcile instances、migrate-domain instances'), { code: 'unknown_command' })
     }
     args.unshift('doctor', '--help')
   }

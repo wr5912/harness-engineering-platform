@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { defaultAssetRoot } from './paths.mts'
+import { defaultAssetRoot, defaultProgramRoot } from './paths.mts'
+import { loadEnvironment } from './env/config.mts'
 
 type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string; dryRun?: boolean }
 
@@ -50,7 +51,7 @@ function usage(jsonOutput = false, dataDoctor = false) {
   if (dataDoctor) {
     const usage = 'platform/hep data doctor [--data-root <数据根>] [--request-id <id>] [--json]'
     if (jsonOutput) return emit({ schema_version: 1, name: 'hep-data', status: 'succeeded', usage }, { json: true })
-    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录，报告未登记的组合。\n`)
+    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录与已启用的 PostgreSQL 实例登记。\n`)
     return
   }
   const value = {
@@ -100,7 +101,24 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
       return 1
     }
     const { registered_count, published_count, draft_count, unregistered_count } = manifest
-    return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans }), options)
+    const environment = loadEnvironment({ root: defaultProgramRoot() })
+    let instances
+    if (environment.HEP_INSTANCE_PG_ENABLED.value === true) {
+      const file = environment.HEP_DATABASE_URL_FILE.value
+      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少实例登记数据库连接文件'), { code: 'postgres_unavailable' })
+      try {
+        const { reconcileInstanceRegistrations } = await import('./store/instances.mts')
+        instances = await reconcileInstanceRegistrations(root, file)
+      } catch (error) {
+        throw Object.assign(new Error('数据服务不可用，无法核对实例登记', { cause: error }), { code: 'postgres_unavailable' })
+      }
+      if (instances.authority !== 'postgres' || instances.issues.length) {
+        emit({ ...receipt('failed', options, undefined, { code: 'instance_reconcile_failed', message: 'PostgreSQL 实例登记未通过对账' }), instances }, options)
+        return 1
+      }
+    }
+    return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans,
+      ...(instances ? { instances } : {}) }), options)
   }
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []
