@@ -75,20 +75,18 @@ export async function platformAuthCookie(root: string, target: string, signal: A
 }
 
 async function imageRef(signal: AbortSignal): Promise<string> {
-  const configured = process.env.DSH_IMAGE_TAG?.trim()
-  if (configured) return configured
-  const platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64'
-  const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10'
-  const source = join(programRoot(), 'runtime/adapters/dsh-container/source_contract.py')
-  const result = await runProcess(python, [source, '--image-identity-for', platform], signal, 30000)
-  if (result.code !== 0) throw new Error('无法确定当前锁定的 DSH Runtime 镜像')
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const source = join(programRoot(), 'runtime/adapters/dsh-container/browser-tools.mts')
+  const result = await runProcess(process.execPath, [source, 'inspect-tools', '--arch', arch, '--json'], signal, 30000)
+  if (result.code !== 0) throw new Error('无法确认锁定的浏览器工具镜像，请检查本机镜像架构和构建摘要')
+  let image: { id?: string } | undefined
   try {
-    const value = JSON.parse(result.stdout)
-    if (typeof value?.tag !== 'string' || !value.tag.trim()) throw new Error('missing-image-tag')
-    return value.tag
+    image = JSON.parse(result.stdout)
   } catch {
-    throw new Error('当前 DSH Runtime 镜像身份无效')
+    throw new Error('浏览器工具镜像检查未返回有效结果')
   }
+  if (!image?.id || !/^sha256:[a-f0-9]{64}$/.test(image.id)) throw new Error('请先构建或导入对应架构的浏览器工具镜像')
+  return image.id
 }
 
 type ProcessResult = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
@@ -116,16 +114,13 @@ function runProcess(command: string, args: string[], signal: AbortSignal, timeou
 }
 
 function driverCommand(image: string, evidenceRoot: string): string[] {
-  const driver = join(programRoot(), 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs')
   const containerDriver = '/opt/dsh/apps/web/dsh-browser-inspect.mjs'
   return [
-    'run', '--rm', '-i', '--network', 'host', '--read-only',
+    'run', '--pull', 'never', '--rm', '-i', '--network', 'host', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--shm-size', '256m',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--env', 'HOME=/tmp',
     '--user', `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
     '--entrypoint', 'node',
-    '--mount', `type=bind,src=${driver},dst=${containerDriver},readonly`,
-    '--mount', 'type=bind,src=/usr/share/fonts,dst=/usr/local/share/fonts/host,readonly',
     '--mount', `type=bind,src=${evidenceRoot},dst=/work/evidence`,
     image, containerDriver,
   ]
@@ -143,9 +138,9 @@ export function createBrowserInspector(root: string, platform: ConnectionRpcHand
       instanceUrl = returnedUrl
     }
     const target = targetUrl(root, input, instanceUrl)
+    const image = await imageRef(signal)
     const evidenceRoot = workspaceLocalPath(root, 'browser-inspections', randomUUID())
     await mkdir(evidenceRoot, { recursive: true, mode: 0o700 })
-    const image = await imageRef(signal)
     const authCookie = input.target.kind === 'platform' ? await platformAuthCookie(root, target, signal) : undefined
     const payload = { ...input, target_url: target, evidence_root: '/work/evidence', ...(authCookie ? { auth_cookie: authCookie } : {}) }
     const result = await runProcess('docker', driverCommand(image, evidenceRoot), signal, input.timeout_ms + 30000, JSON.stringify(payload))

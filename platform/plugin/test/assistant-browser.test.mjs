@@ -71,7 +71,7 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   await writeFile(join(root, 'config/business-access.json'), JSON.stringify({ gateway: { managementUrl: `http://127.0.0.1:${server.address().port}/hep/` } }))
   await writeFile(join(root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   const previous = { DSH_IMAGE_TAG: process.env.DSH_IMAGE_TAG, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT }
-  process.env.DSH_IMAGE_TAG = process.env.HEP_BROWSER_TEST_IMAGE
+  process.env.DSH_IMAGE_TAG = 'fixture-runtime-without-browser:offline'
   process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname.replace(/\/$/, '')
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
   const inspect = createBrowserInspector(root, () => { throw new Error('不应调用其他平台接口') })
