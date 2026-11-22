@@ -18,6 +18,8 @@ const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 const json = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 const save = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
 const sameDirectory = (a: string, b: string) => existsSync(a) && existsSync(b) && statSync(a).dev === statSync(b).dev && statSync(a).ino === statSync(b).ino
+const dataRootLine = /^export HARNESS_ASSET_ROOT=.*$/m
+const managerHomeLine = /^export HARNESS_MANAGER_DSH_HOME=.*$/m
 
 export function planRelocation(options: RelocateOptions) {
   const prefix = realpathSync(resolve(options.prefix)), fromDataRoot = resolve(options.fromDataRoot)
@@ -75,7 +77,7 @@ async function sessionSnapshot(url: string, dataRoot: string, expected?: string[
 function platformCommand(prefix: string, root: string, args: string[], log: string) {
   console.error(`dsh-deploy relocate: ${args.join(' ')} (${root})`)
   const result = spawnSync(join(prefix, 'platform/dsh-platform'), args, {
-    cwd: prefix, env: { ...process.env, HARNESS_ASSET_ROOT: root }, encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024,
+    cwd: prefix, env: { ...process.env, HARNESS_PROGRAM_ROOT: prefix, HARNESS_ASSET_ROOT: root, HEP_DATA_ROOT: root }, encoding: 'utf8', timeout: 600_000, maxBuffer: 8 * 1024 * 1024,
   })
   writeFileSync(log, (result.stdout ?? '') + (result.stderr ?? ''), { mode: 0o600, flag: 'a' })
   if (result.error || result.status !== 0) throw new Error(`${args[0]} 失败；详情保存在 ${log}`)
@@ -87,15 +89,41 @@ function verifyWorkspace(dataRoot: string) {
   if (!Array.isArray(ids) || ids.length !== 1 || storage.tables?.workspaces?.[ids[0]]?.path !== dataRoot) throw new Error('原生管理工作区未绑定新数据根')
 }
 
+async function relocationConfiguration(prefix: string, currentRoot: string, nextRoot: string) {
+  const file = join(prefix, 'config/hep-platform.env')
+  if (!existsSync(file)) return
+  const config = await import(pathToFileURL(join(prefix, 'platform/env/config.mts')).href) as typeof import('../env/config.mts')
+  const settings = config.loadEnvironment({ root: prefix })
+  const declared = settings.HEP_DATA_ROOT?.value
+  if (declared !== undefined && declared !== currentRoot) throw new Error('安装级 HEP_DATA_ROOT 与迁移源不一致；未修改')
+  if (settings.HEP_INSTANCE_PG_ENABLED?.value === true && currentRoot !== nextRoot) {
+    throw new Error('当前安装的 PostgreSQL 实例登记已启用，迁移前须完成工作区身份重绑；未修改')
+  }
+  const entries = [`HEP_DATA_ROOT=${nextRoot}`]
+  config.loadEnvironment({ root: prefix, overrides: entries })
+  return { file, update: () => config.setEnvironment({ root: prefix, entries }) }
+}
+
+function relocateBindings(envFile: string, original: string, locator: string, oldHome: string, plan: ReturnType<typeof planRelocation>) {
+  const { fromDataRoot, dataRoot } = plan
+  const home = oldHome === fromDataRoot || oldHome.startsWith(fromDataRoot + sep) ? dataRoot + oldHome.slice(fromDataRoot.length) : oldHome
+  let updated = original.replace(dataRootLine, `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${quote(dataRoot)}}`)
+  if (home !== oldHome) updated = updated.replace(managerHomeLine, `export HARNESS_MANAGER_DSH_HOME=${quote(home)}`)
+  writeFileSync(envFile, updated)
+  mkdirSync(dirname(locator), { recursive: true })
+  const previous = existsSync(locator) ? json(locator) : {}
+  save(locator, { ...previous, assetRoot: dataRoot, ...(previous.managerDshHome === oldHome ? { managerDshHome: home } : {}) })
+}
+
 export async function relocate(options: RelocateOptions) {
   if (process.platform !== 'linux') throw new Error('数据根在线迁移当前支持 Linux')
   const plan = planRelocation(options)
   const { prefix, fromDataRoot, dataRoot, mode } = plan
   const envFile = join(prefix, 'bin/hep-env.sh'), locator = workspaceLocator()
   const originalEnv = readFileSync(envFile, 'utf8')
-  const rootLine = /^export HARNESS_ASSET_ROOT=.*$/m
-  if (!rootLine.test(originalEnv)) throw new Error('安装器环境文件缺少数据根设置；未修改')
+  if (!dataRootLine.test(originalEnv)) throw new Error('安装器环境文件缺少数据根设置；未修改')
   if (mode !== 'existing' && !originalEnv.includes(`HARNESS_ASSET_ROOT:-${quote(fromDataRoot)}`)) throw new Error('原数据根与安装器启动定位不一致；未修改')
+  const configuration = await relocationConfiguration(prefix, mode === 'existing' ? dataRoot : fromDataRoot, dataRoot)
   const lifecycle = await import(pathToFileURL(join(prefix, 'platform/lifecycle.mts')).href)
   const state = lifecycle.managedState(mode === 'existing' ? dataRoot : fromDataRoot, prefix)
   if (state && !lifecycle.ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程尚未就绪；未执行迁移')
@@ -146,7 +174,7 @@ export async function relocate(options: RelocateOptions) {
   report.backup = backup
   const home = managerHome(fromDataRoot)
   const profile = join(home, 'profiles/harness-platform')
-  const files = [envFile, locator, join(fromDataRoot, 'workspace.json'),
+  const files = [envFile, locator, ...(configuration ? [configuration.file] : []), join(fromDataRoot, 'workspace.json'),
     join(home, 'storages/workspace.json'),
     ...['package.json', 'harness-platform.patch.yml', 'cordis.patch.yml'].map(name => join(profile, name)),
     ...(fstab === undefined ? [] : ['/etc/fstab'])]
@@ -187,10 +215,9 @@ export async function relocate(options: RelocateOptions) {
     const workspace = json(join(dataRoot, 'workspace.json'))
     workspace.legacyRoots = [...new Set([...workspace.legacyRoots, fromDataRoot])].filter(root => root !== dataRoot)
     save(join(dataRoot, 'workspace.json'), workspace)
-    writeFileSync(envFile, originalEnv.replace(rootLine, `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${quote(dataRoot)}}`))
-    mkdirSync(dirname(locator), { recursive: true })
-    save(locator, { ...(existsSync(locator) ? json(locator) : {}), assetRoot: dataRoot })
-    command(['prepare', '--offline'], dataRoot)
+    configuration?.update()
+    relocateBindings(envFile, originalEnv, locator, home, plan)
+    command(['prepare', '--offline', '--use-prebuilt'], dataRoot)
     if (state) {
       startAttempted = true
       command(['start', ...platformAddressArgs(state)], dataRoot)

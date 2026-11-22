@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fstabForBind, planRelocation, relocate, relocationSource } from '../relocate.mts'
 
-function fixture(t) {
-  const base = mkdtempSync(join(tmpdir(), 'hep relocate '))
+function fixture(t, managedConfiguration = false) {
+  const base = mkdtempSync(join(tmpdir(), managedConfiguration ? 'hep-relocate-' : 'hep relocate '))
   t.after(() => rmSync(base, { recursive: true, force: true }))
-  const prefix = join(base, 'program'), fromDataRoot = join(base, 'old data'), dataRoot = join(base, 'new data')
+  const prefix = join(base, 'program'), fromDataRoot = join(base, managedConfiguration ? 'old-data' : 'old data'), dataRoot = join(base, managedConfiguration ? 'new-data' : 'new data')
   for (const dir of [join(prefix, '.local'), join(prefix, 'bin'), join(prefix, 'platform'), fromDataRoot]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(prefix, '.local/installation.json'), '{}')
   writeFileSync(join(prefix, 'bin/hep-env.sh'), `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-'${fromDataRoot}'}\n`)
@@ -16,6 +16,50 @@ function fixture(t) {
   writeFileSync(join(fromDataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-kept', legacyRoots: ['/historical/data'] }))
   return { prefix, fromDataRoot, dataRoot }
 }
+
+test('迁移同步安装级数据根和随数据移动的 HOME，失败后恢复原绑定', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const options = fixture(t, true)
+  const { prefix, fromDataRoot, dataRoot } = options
+  const envModule = new URL('../../env/config.mts', import.meta.url).href
+  mkdirSync(join(prefix, 'platform/env'))
+  writeFileSync(join(prefix, 'platform/env/config.mts'), `export * from ${JSON.stringify(envModule)}\n`)
+  mkdirSync(join(prefix, 'config'))
+  const configuration = join(prefix, 'config/hep-platform.env')
+  const before = `# 现场配置\nHEP_DATA_ROOT=${fromDataRoot}\nHEP_PLATFORM_PORT=23491\n`
+  writeFileSync(configuration, before, { mode: 0o600 })
+  const oldHome = join(fromDataRoot, '.local/platform-home')
+  const newHome = join(dataRoot, '.local/platform-home')
+  mkdirSync(oldHome, { recursive: true })
+  const environment = join(prefix, 'bin/hep-env.sh')
+  const previousShell = readFileSync(environment, 'utf8') + `export HARNESS_MANAGER_DSH_HOME='${oldHome}'\n`
+  writeFileSync(environment, previousShell)
+  const home = join(prefix, 'test-user'), locator = join(home, 'conf/harness-engineering-platform/workspace.json')
+  mkdirSync(join(locator, '..'), { recursive: true })
+  const previousLocator = JSON.stringify({ assetRoot: fromDataRoot, managerDshHome: oldHome })
+  writeFileSync(locator, previousLocator)
+  const launcher = join(prefix, 'platform/dsh-platform')
+  const run = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {relocate} from ${JSON.stringify(new URL('../relocate.mts', import.meta.url).href)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`],
+  { encoding: 'utf8', env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, 'conf'),
+    HARNESS_ASSET_ROOT: fromDataRoot, HARNESS_MANAGER_DSH_HOME: oldHome } })
+  writeFileSync(launcher, '#!/bin/sh\nexit 17\n', { mode: 0o755 })
+  const failed = run()
+  assert.notEqual(failed.status, 0)
+  assert.match(failed.stderr, /已恢复原定位/)
+  assert.equal(readFileSync(configuration, 'utf8'), before)
+  assert.equal(readFileSync(environment, 'utf8'), previousShell)
+  assert.equal(readFileSync(locator, 'utf8'), previousLocator)
+  assert.equal(existsSync(dataRoot), false)
+  writeFileSync(launcher, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const migrated = run()
+  assert.equal(migrated.status, 0, migrated.stderr)
+  assert.equal(JSON.parse(migrated.stdout).status, 'relocated')
+  assert.equal(readFileSync(configuration, 'utf8'), before.replace(fromDataRoot, dataRoot))
+  assert.match(readFileSync(environment, 'utf8'), new RegExp(`HARNESS_MANAGER_DSH_HOME='${newHome}'`))
+  assert.deepEqual(JSON.parse(readFileSync(locator, 'utf8')), { assetRoot: dataRoot, managerDshHome: newHome })
+  assert.equal(realpathSync(oldHome), newHome)
+})
 
 test('迁移计划拒绝覆盖、嵌套和缺失安装身份，dry-run 不修改文件', async t => {
   const options = fixture(t)
