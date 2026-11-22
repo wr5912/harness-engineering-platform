@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -505,6 +505,37 @@ if(existsSync(advance)) {
     write(join(image, `${digest}.json`), config)
     write(join(image, 'manifest.json'), JSON.stringify([{ Config: `${digest}.json`, RepoTags: [identityA.tag], Layers: [] }]))
     run('tar', ['-C', image, '-cf', archive, 'manifest.json', `${digest}.json`])
+    const archiveLink = join(root, 'dsh-runtime.tar')
+    symlinkSync(archive, archiveLink)
+    symlinkSync('stub', join(assets, 'node/node-link'))
+    const docker = join(root, 'audit-bin/docker')
+    write(docker, `#!${process.execPath}
+const [command, subcommand] = process.argv.slice(2)
+if (command === 'image' && subcommand === 'inspect') console.log(${JSON.stringify(JSON.stringify([
+  { Id: `sha256:${digest}`, Architecture: 'amd64', Os: 'linux', Config: { Labels: JSON.parse(config).config.Labels }, RepoTags: [identityA.tag] },
+]))})
+else if (command === 'run') console.log(JSON.stringify({ status: 'passed' }))
+else process.exit(91)
+`)
+    chmodSync(docker, 0o755)
+    const originalPath = process.env.PATH
+    const imageOptions = { ...options, out: join(root, 'linked-image-out'), includeImage: true,
+      imageArchive: archiveLink, imageId: `sha256:${digest}` }
+    let linkedImagePackage
+    try {
+      process.env.PATH = join(root, 'audit-bin') + ':' + originalPath
+      linkedImagePackage = pack(imageOptions)
+    } finally { process.env.PATH = originalPath }
+    const imageRoot = join(root, 'linked-image-unpacked')
+    zipExtract(linkedImagePackage.archive, imageRoot)
+    const imagePath = 'install/images/dsh-runtime.tar'
+    const packedImage = join(imageRoot, imagePath)
+    const imageManifest = JSON.parse(readFileSync(join(imageRoot, 'install/manifest.json'), 'utf8'))
+    assert.equal(imageManifest.image.archive, imagePath)
+    assert.ok(lstatSync(packedImage).isFile(), '平台 ZIP 的 Runtime 归档必须为普通文件')
+    assert.deepEqual(readFileSync(packedImage), readFileSync(archive))
+    assert.equal(imageManifest.files.find(entry => entry.path === imagePath).sha256, sha256File(archive))
+    assert.equal(readlinkSync(join(imageRoot, 'install/offline/node/node-link')), 'stub')
     const frozenCommit = run('git', ['-C', program, 'rev-parse', 'HEAD']).trim()
     write(join(program, '.local/advance-source'), 'advance after snapshot')
     const frozen = pack({ ...options, out: join(root, 'source-advanced-out'), includeWorkingTree: true })

@@ -1,5 +1,5 @@
 import { userHome, workspaceLocalPath } from '../paths.mts'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { bundledGlibcWarnings, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
@@ -154,8 +154,11 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
 
 function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   if (!options.includeImage) return undefined
-  const archive = options.imageArchive ? resolve(options.imageArchive) : undefined
-  if (archive && !existsSync(archive)) throw new Error(`镜像归档不存在：${archive}`)
+  const archivePath = options.imageArchive ? resolve(options.imageArchive) : undefined
+  if (archivePath && !existsSync(archivePath)) throw new Error(`镜像归档不存在：${archivePath}`)
+  // 镜像归档是单文件交付物，包内按调用者提供的文件名写入实际内容。
+  const archive = archivePath ? realpathSync(archivePath) : undefined
+  if (archive && !statSync(archive).isFile()) throw new Error(`镜像归档必须是普通文件：${archivePath}`)
   const audit = assertStandardRuntimeImage(resolve(options.programRoot), options.dataRoot, options.arch, {
     archive, id: options.imageId, tag: options.imageTag,
   })
@@ -166,7 +169,7 @@ function copyImage(options: PackOptions, staging: string): Manifest['image'] {
   const info = archive ? inspectImageArchive(archive, options.imageTag ?? reference, options.arch) : inspectImage(reference)
   const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
   if (problems.length) throw new Error(problems.join('；'))
-  const archiveName = archive ? basename(archive) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
+  const archiveName = archivePath ? basename(archivePath) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
   if (archive) copyAsset(archive, join(target, archiveName))
   else saveImage(reference, join(target, archiveName))
   return {
