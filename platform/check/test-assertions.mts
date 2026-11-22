@@ -19,7 +19,7 @@ function checkJavaScript(path: string, source: string) {
   const readSource = (text: string) => /\breadFile(?:Sync)?\s*\(/.test(text) && sourcePath.test(text) && !testArtifacts.test(text)
   const gather = (node: import('typescript').Node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      let scope = node.parent
+      let scope: import('typescript').Node = node.parent
       while (scope.parent && !ts.isBlock(scope)) scope = scope.parent
       const names = scopes.get(scope) ?? new Map<string, boolean>()
       names.set(node.name.text, !!node.initializer && readSource(node.initializer.getText(file)))

@@ -1,10 +1,14 @@
 import { join } from 'node:path'
 import type { Context, Finding } from './types.mts'
+import { additionalMetrics, extraQuality, pythonSource } from './quality-tools.mts'
+import { floatingPromiseMetrics } from './isolation.mts'
 
-export const metrics = ['max-depth', 'max-lines', 'max-lines-per-function', 'sonarjs/cognitive-complexity']
+export const metrics = ['max-depth', 'max-lines', 'max-lines-per-function', 'sonarjs/cognitive-complexity', 'floating-promise', ...additionalMetrics]
 
-export async function quality({ root, files, read, size }: Context): Promise<Finding[]> {
-  const sources = files.filter(path => /\.[cm]?[tj]sx?$/.test(path) && !/\.d\.ts$|\.test\.[cm]?[tj]sx?$/.test(path)
+export async function quality(context: Context): Promise<Finding[]> {
+  const { root, files, read, size } = context
+  const sources = files.filter(path => (/\.[cm]?[tj]sx?$/.test(path) || pythonSource.test(path))
+    && !/\.d\.ts$|\.test\.[cm]?[tj]sx?$|(?:^|\/)test_.*\.py$|_test\.py$/.test(path)
     && !/(?:^|\/)(?:\.[^/]+|tests?|fixtures?|examples?|templates?|node_modules|dist|lib|artifacts|evidence)(?:\/|$)/.test(path)
     // C-DATA-01 处置超出入仓合同的历史制品，源码度量跳过这些体积失控的文件。
     && size(path) <= 1_000_000)
@@ -28,8 +32,8 @@ export async function quality({ root, files, read, size }: Context): Promise<Fin
       },
     },
   })
-  const findings: Finding[] = []
-  for (const path of sources) {
+  const findings: Finding[] = [...extraQuality(context, sources), ...floatingPromiseMetrics(context)]
+  for (const path of sources.filter(file => !pythonSource.test(file))) {
     const data = read(path)?.toString('utf8')
     if (!data) continue
     for (const result of await eslint.lintText(data, { filePath: join(root, path) })) {

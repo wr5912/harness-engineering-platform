@@ -13,4 +13,4 @@ description: 审查本项目 README、设计、说明与索引的准确性、可
 4. 涉及解析文档的程序时，比较实际解析的全部字段与原文边界；核对编辑、选择执行和历史读取的共同合同，不能只数标题或 Case。
 5. 按影响说明证据、建议与验证缺口；已有整改授权才修改。精简后仍需保留必要条件并复走受影响的读者路径。
 
-不以本技能替代业务用例审查或 Skill 审查；分别交给数据侧 `evaluation-review` 或 [reviewing-agent-skills](../reviewing-agent-skills/SKILL.md)。
+业务用例审查用 `evaluation-review`。研发 Skill 审查使用工作区的 `hep-code-review`，运行 Skill 审查使用管理 HOME 的 `reviewing-agent-skills`。

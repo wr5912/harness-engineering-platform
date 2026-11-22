@@ -17,11 +17,27 @@ const floating = '@typescript-eslint/no-floating-promises'
 const misused = '@typescript-eslint/no-misused-promises'
 type LintMessage = { ruleId: string | null; message: string; line?: number }
 type LintFile = { filePath: string; messages: LintMessage[] }
+const lintCache = new WeakMap<Context['read'], LintFile[]>()
 
-function promiseFindings(context: Context): Finding[] {
+function promiseLint(context: Context): LintFile[] {
+  const cached = lintCache.get(context.read)
+  if (cached) return cached
   const files = context.allFiles.filter(path => /^platform\/plugin\/src\/.+\.tsx?$/.test(path) && context.size(path) > 0)
   if (!files.length) return []
   const rows: LintFile[] = runTool(context, 'eslint', ['--config', 'platform/check/isolation-eslint.config.mts', '--format', 'json', ...files])
+  lintCache.set(context.read, rows)
+  return rows
+}
+
+export function floatingPromiseMetrics(context: Context): Finding[] {
+  return promiseLint(context).flatMap(row => row.messages.filter(item => item.ruleId === floating).map(({ message, line }) => ({
+    path: relative(context.root, row.filePath), line, message, metric: 'floating-promise',
+  })))
+}
+
+function promiseFindings(context: Context): Finding[] {
+  const rows = promiseLint(context)
+  if (!rows.length) return []
   const changed = new Set([
     ...context.added,
     ...context.git(['diff', '--name-only', '-z', 'HEAD']).split('\0'),

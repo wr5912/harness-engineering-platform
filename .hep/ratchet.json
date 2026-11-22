@@ -16,7 +16,15 @@
     "max-depth": 612,
     "max-lines": 8,
     "max-lines-per-function": 142,
-    "sonarjs/cognitive-complexity": 415
+    "sonarjs/cognitive-complexity": 415,
+    "floating-promise": 0,
+    "duplicate-blocks": 39,
+    "ruff-complexity": 63,
+    "python-file-lines": 8,
+    "unused-python": 8,
+    "unused-js-files": 23,
+    "unused-js-exports": 70,
+    "unused-js-dependencies": 13
   },
   "C-ISO-01": {
     "floating-promise": 0,

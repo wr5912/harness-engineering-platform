@@ -175,6 +175,34 @@ test('C-REV-01 检测增加，自动下调基线，拒绝手工抬高计数', t 
   assert.equal(check('C-REV-01').status, 1)
 })
 
+test('C-REV-01 用 jscpd 检测新增重复块', t => {
+  const { write, check } = fixture(t)
+  const program = `export function report(values) {
+    const normalized = values.map(value => String(value).trim());
+    const sorted = normalized.filter(value => value.length > 0).sort();
+    const rows = sorted.map((value, index) => ({ value, position: index + 1 }));
+    const total = rows.reduce((count, row) => count + row.value.length, 0);
+    return { rows, total, empty: rows.length === 0 };
+  }\n`
+  write('platform/first.mts', program)
+  assert.equal(check('C-REV-01', '--init-ratchet').rule.counts['duplicate-blocks'], 0)
+  write('platform/second.mts', program)
+  const result = check('C-REV-01')
+  assert.equal(result.status, 1)
+  assert.ok(result.rule.findings.some(item => item.metric === 'duplicate-blocks'))
+})
+
+test('C-REV-01 用 Ruff 检测新增 Python 函数复杂度', t => {
+  const { write, check } = fixture(t)
+  write('platform/simple.py', 'def name():\n    return "sample"\n')
+  assert.equal(check('C-REV-01', '--init-ratchet').rule.counts['ruff-complexity'], 0)
+  const branches = Array.from({ length: 16 }, (_, index) => `    if code == ${index}:\n        return str(code)\n`)
+  write('platform/simple.py', `def name(code):\n${branches.join('')}    return "sample"\n`)
+  const result = check('C-REV-01')
+  assert.equal(result.status, 1)
+  assert.ok(result.rule.findings.some(item => item.metric === 'ruff-complexity'))
+})
+
 test('有效豁免仅覆盖登记路径，到期后恢复检查', t => {
   const { write, check } = fixture(t)
   const day = new Date().toISOString().slice(0, 10)
