@@ -49,12 +49,12 @@ run_pnpm() {
 test_python() {
   cd "$ROOT"
   prepare_research
-  run_python -m pytest -q platform/test_dsh_platform.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py .agents/skills/reviewing-agent-skills/tests "$@"
+  run_python -m pytest -q platform/test_dsh_platform.py platform/test_prebuilt_prepare.py tests runtime/adapters/dsh-container runtime/research/kev-data/tests runtime/research/test_evaluation_contract.py .agents/skills/reviewing-agent-skills/tests "$@"
 }
 
 prepare_research() {
   cd "$ROOT"
-  local task_upstream="${KEV_UPSTREAM_ROOT:-$ROOT/.local/research-upstreams/kev}" task_commit
+  local task_upstream="${KEV_UPSTREAM_ROOT:-$HEP_PROGRAM_LOCAL/research-upstreams/kev}" task_commit
   task_commit=$(run_node --input-type=module -e 'import { KEV_COMMIT } from "./runtime/research/kev-serving.mts"; process.stdout.write(KEV_COMMIT)')
   if [[ ! -d "$task_upstream/.git" ]]; then
     [[ ! -e "$task_upstream" ]] || { echo "test: KEV 源码路径已存在但不是 Git 仓库：$task_upstream" >&2; return 2; }
@@ -65,7 +65,7 @@ prepare_research() {
     git -C "$task_upstream" config remote.origin.partialclonefilter blob:none
   fi
   if [[ "$(git -C "$task_upstream" rev-parse --verify HEAD 2>/dev/null || true)" != "$task_commit" ]]; then
-    [[ "$task_upstream" == "$ROOT/.local/research-upstreams/kev" ]] || { echo "test: 已指定 KEV 源码不是所需固定提交：$task_commit" >&2; return 2; }
+    [[ "$task_upstream" == "$HEP_PROGRAM_LOCAL/research-upstreams/kev" ]] || { echo "test: 已指定 KEV 源码不是所需固定提交：$task_commit" >&2; return 2; }
     git -C "$task_upstream" fetch --filter=blob:none --depth=1 origin "$task_commit"
     git -C "$task_upstream" sparse-checkout init --cone
     git -C "$task_upstream" sparse-checkout set kev

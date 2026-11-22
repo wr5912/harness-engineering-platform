@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } f
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { docRules } from './doc-rules.mts'
+import { sourceAssertionsCheck } from './test-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
 import { pathsCheck } from './path-rules.mts'
 import { workspaceLocalPath } from '../paths.mts'
@@ -201,6 +202,7 @@ export const rules: Check[] = [
   { id: 'C-PORT-01', scope: 'files', points: ['L'], mode: 'block', run: portConstants },
   { id: 'C-DOC-02', scope: 'files', points: ['L'], mode: 'block', run: markdownChecks },
   { id: 'C-TEST-01', scope: 'files', points: ['L'], mode: 'block', run: testReachability },
+  sourceAssertionsCheck,
   { id: 'C-REV-01', scope: 'files', points: ['L'], mode: 'ratchet', metrics, run: async context => (await import('./quality.mts')).quality(context) },
   ...isolationChecks,
   ...externalChecks,

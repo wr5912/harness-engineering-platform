@@ -12,6 +12,7 @@
     "C-PORT-01",
     "C-DOC-02",
     "C-TEST-01",
+    "C-TEST-02",
     "C-REV-01",
     "C-TS-01",
     "C-ISO-01",
@@ -29,6 +30,7 @@
   "test_suites": {
     "test-python": [
       "platform/test_dsh_platform.py",
+      "platform/test_prebuilt_prepare.py",
       "tests/**/test_*.py",
       "runtime/adapters/dsh-container/**/test_*.py",
       "runtime/research/kev-data/tests/**/test_*.py",
@@ -43,6 +45,9 @@
       "runtime/adapters/dsh-container/test_*.mjs",
       "platform/test_lifecycle.mjs",
       "platform/test/*.test.mjs",
+      "platform/test/compose-rules.test.mts",
+      "platform/bootstrap/*.test.mjs",
+      "plugins/asset-query-cli/test_query.mjs",
       "runtime/adapters/dsh-web/test/*.test.mjs"
     ],
     "test-plugin": [

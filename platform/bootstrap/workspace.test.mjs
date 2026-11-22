@@ -1,21 +1,20 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { initializeLocalAccount, initializeWorkspace, inspectWorkspace, previewWorkspace } from './workspace.ts'
 import { createBootstrapServer } from './server.ts'
+import { temporaryDirectory } from '../testkit/index.mts'
 
 function fixture(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'bootstrap contract '))
+  const directory = temporaryDirectory(t, 'bootstrap contract ')
   const previousConfigHome = process.env.XDG_CONFIG_HOME
   process.env.XDG_CONFIG_HOME = join(directory, 'home', '.config')
   t.after(() => {
     if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = previousConfigHome
   })
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
   return { directory, root: join(directory, 'user data'), account: { username: 'basic-user', password: 'fixture-private-password' } }
 }
 

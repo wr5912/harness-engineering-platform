@@ -1,23 +1,21 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { ensurePlatformEnvironment, parseEnv, platformEnvPath } from '../env/config.mts'
+import { isolatedWorkspace } from '../testkit/index.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
 const cli = join(project, 'platform/env/cli.mts')
 
 function workspace(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-env-config-'))
-  t.after(() => rmSync(root, { force: true, recursive: true }))
-  const dataRoot = join(root, 'data')
-  const stateRoot = join(dataRoot, 'instances')
+  const { program: root, data: dataRoot, env } = isolatedWorkspace(t, 'hep-env-config-')
+  const stateRoot = env.HARNESS_INSTANCE_STATE_ROOT
   const run = (...args) => spawnSync(process.execPath, [
     cli, ...args, '--program-root', root, '--data-root', dataRoot, '--json',
-  ], { encoding: 'utf8', env: { ...process.env, HARNESS_INSTANCE_STATE_ROOT: stateRoot } })
+  ], { encoding: 'utf8', env: { ...process.env, ...env, HARNESS_PROGRAM_ROOT: project } })
   return { root, dataRoot, stateRoot, run }
 }
 

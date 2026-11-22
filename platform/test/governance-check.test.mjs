@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { gitleaksCommand } from '../check/rules.mts'
+import { temporaryDirectory } from '../testkit/index.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
 const runner = join(project, 'platform/check/runner.mts')
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-check-test-'))
-  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const root = temporaryDirectory(t, 'hep-check-test-')
   const env = { ...process.env, HEP_CHECK_PROGRAM_ROOT: project, HEP_NODE: process.execPath }
   const run = (command, args) => spawnSync(command, args, { cwd: root, env, encoding: 'utf8' })
   const git = (...args) => {
@@ -27,7 +26,9 @@ function fixture(t) {
   git('init', '-q')
   git('config', 'user.name', 'fixture')
   git('config', 'user.email', 'fixture@example.invalid')
-  write('.hep/checks.json', readFileSync(join(project, '.hep/checks.json')))
+  const { test_suites } = JSON.parse(readFileSync(join(project, '.hep/checks.json'), 'utf8'))
+  write('.hep/checks.json', JSON.stringify({ test_suites, checks: ['C-DATA-01', 'C-SSOT-01', 'C-SSOT-06', 'C-COMMIT-01', 'C-SEC-01',
+    'C-PORT-01', 'C-DOC-02', 'C-TEST-01', 'C-TEST-02', 'C-REV-01', 'C-TS-01'] }))
   write('.hep/check-exemptions.yaml', '[]\n')
   write('.hep/ratchet.json', '{}\n')
   write('README.md', '# 建立测试仓\n')
@@ -119,6 +120,17 @@ test('C-PORT-01 拦截普通源码中的已登记端口，允许 env schema', t 
   const result = check('C-PORT-01')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(({ path }) => path), ['platform/service.mts'])
+})
+
+test('C-TEST-02 拒绝增加源码文本断言，保留行为结果断言', t => {
+  const { write, check } = fixture(t)
+  write('.hep/ratchet.json', '{"C-TEST-02":{"source-text-assertions":0}}\n')
+  write('sample.test.mjs', `const source = readFileSync('service.ts', 'utf8')\nassert.match(source, /sample/)\nassert.equal(runService().status, 200)\n`)
+  write('test_sample.py', `source = Path('service.py').read_text()\nassert 'sample' in source\nassert serve().status == 200\n`)
+  const result = check('C-TEST-02')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.filter(item => item.path !== '.hep/ratchet.json').map(item => [item.path, item.line]),
+    [['sample.test.mjs', 2], ['test_sample.py', 2]])
 })
 
 test('C-DOC-02 校验缺失文件和同文件链接锚点', t => {

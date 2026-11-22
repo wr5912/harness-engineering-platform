@@ -21,5 +21,8 @@
   "C-ISO-01": {
     "floating-promise": 0,
     "misused-promise": 0
+  },
+  "C-TEST-02": {
+    "source-text-assertions": 47
   }
 }
