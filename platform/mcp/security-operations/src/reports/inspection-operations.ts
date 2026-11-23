@@ -1,6 +1,9 @@
 import { isIP } from 'node:net'
-import { escapeHtml as e, jsonText, safeProjection } from './common.ts'
-import { buildAdvice, codeLabel as adviceCodeLabel, EXECUTION_BOUNDARY, failureReason, safeText } from '@hep-extension/report-advice'
+import { escapeHtml as e, safeProjection } from './common.ts'
+import {
+  buildAdvice, codeLabel as adviceCodeLabel, EXECUTION_BOUNDARY, failureReason, inspectionGapGuidance,
+  safeEvidenceJson, safeText, selectInspectionPlans, type InspectionPlan,
+} from '@hep-extension/report-advice'
 
 /** 只读、离线报告模型。标识和原结论不由报告层重判；不执行扫描或生成下载地址。 */
 type Data = Record<string, any>
@@ -11,7 +14,7 @@ export type InspectionDevice = {
   online: 'online' | 'offline' | 'unknown'; hasStatus: boolean; abnormal: boolean
   checks: InspectionCheck[]; vulnerabilities: InspectionVulnerability[]; problems: string[]; planIds: string[]; ruleIds: string[]
 }
-export type InspectionPlan = { id: string; title: string; appliesTo: string; firstStep: string; steps: string[]; branches: string[]; verification: string }
+export type { InspectionPlan }
 export type InspectionRule = { id: string; ruleId?: string; name: string; requirement: string; status: string; deviceIds: string[]; checks: InspectionCheck[] }
 export type InspectionGap = { reason: string; label: string; deviceIds: string[]; ruleIds: string[]; checkIds: string[]; action: string; verification: string; advice?: string; executionBoundary?: string }
 export type InspectionSocState = { reason: string; label: string; deviceIds: string[]; checkIds: string[]; action: string; advice?: string; verification?: string; executionBoundary?: string; evidenceSummary?: string }
@@ -56,33 +59,9 @@ function assetId(value: any): string | undefined {
   return id
 }
 const reasons: Record<string, string> = { NO_TEMPLATE: '设备未绑定基线模板', NO_DATA: 'SOC未采集到基线数据', SOC_STATUS_UNKNOWN: 'SOC未采集到状态数据', NO_DEVICE_RECORD: '冻结范围内设备没有返回检查明细', MISSING_ITEMS: '未返回检查明细数组' }
-const plans: InspectionPlan[] = [
-  { id: 'A1', title: '设备离线', appliesTo: 'SOC离线设备；不是已确认硬件故障', firstStep: '核对资产身份、维护计划和离线／心跳时间；地址无效时先核实真实地址',
-    steps: ['同步复查关联业务访问、管理连接和采集心跳，记录各自时间。', '定位后恢复对应环节；重启或配置变更前明确业务影响、备份和回退方式。'],
-    branches: ['业务、管理均正常而心跳异常：检查采集服务、上报连接与认证。', '业务正常、管理失败：检查管理路径与访问策略。', '业务失败、管理正常：检查服务监听、业务端口策略与应用依赖。', '业务、管理均失败：继续核对链路、电源和设备运行状态；不能直接认定硬件损坏。'],
-    verification: '取得新的在线和持续采集记录，受影响业务复测通过；计划停机单独记录依据。' },
-  { id: 'A2', title: '历史漏洞复核与修复', appliesTo: '关联的历史漏洞记录，当前待复核；原严重度不重分级', firstStep: '核实本机软件、版本与部署方式，逐项核对历史漏洞适用性',
-    steps: ['逐条结合原修复建议与可信厂商公告确定适用补丁、升级版本或临时缓解；有原严重度时先核对严重、高危记录。', '适用条件一致且能共同修复的记录可合并变更，但保留逐设备、逐漏洞关联。', '验证兼容性、备份并明确回退条件，经授权实施后另行安排有效复扫和业务验证。'],
-    branches: ['缺少版本或修复依据：先补查，不生成确定的补丁版本或修复命令。', '确认不适用：保存版本与适用性依据；需要缓解时区分临时缓解与正式修复。'],
-    verification: '修复后的新扫描确认目标漏洞消除且业务正常；本报告仅展示历史记录，不发起扫描或宣称已经修复。' },
-  { id: 'A3', title: '基线后续改善与整改', appliesTo: '未绑定、未采集状态的可选后续改善；真实基线缺口或已有不达标结论另行核查', firstStep: '核对本机已取得的SOC状态、设备类型及已有基线结论',
-    steps: ['取得有效报告后逐项展示检查项、实际值和要求值，依据不合规项制定整改并重新核查。', '采集或变更前核对授权、影响与回退条件；保留本机独立复核结果。'],
-    branches: ['设备未绑定基线模板：后续按需核对系统与服务、选择适用模板；绑定和采集不是完成本次巡检的前提。', 'SOC未采集到基线数据：后续按需检查采集条件并安排采集；不要求补采才能完成本次巡检。', '报告无效或主体不符：核对资产、模板和检测时间，重新取得有效报告。', '确认不适用：记录适用性依据，不能计为通过。'],
-    verification: '如另行实施改善或整改，以对应本机的新报告、实际检查项、有效值、时间和结论复核；未绑定、未采集是已取得的SOC状态，不属本次未完成，也不计正常或通过。' },
-  { id: 'A4', title: '业务规则异常', appliesTo: '规则或连接关系异常，不等同单台设备故障', firstStep: '核对规则要求、源、目的、服务及实际路径／策略证据',
-    steps: ['在授权范围内验证实际访问，明确区分配置关系判断与应用实测。', '确认原因后按最小范围修正配置，明确影响、备份与回退条件。'],
-    branches: ['模型显示同网段二层直达且无中间过滤：先核实拓扑和隔离要求，再评估端口隔离、VLAN或主机访问控制。', '缺少图层、选择器、路径或策略依据：先补齐证据后重检，不把模型路径结论当作应用实测。'],
-    verification: '应允许的业务可用，应阻断的访问被阻断，关联合法业务不受影响。' },
-]
 function sourceSections(result: Data): Array<{ kind: string; source: Data }> {
   if (result.checks && typeof result.checks === 'object' && !Array.isArray(result.checks)) return Object.entries(result.checks).map(([kind, value]) => ({ kind: text(obj(value).kind) || kind, source: obj(value) }))
   return [{ kind: text(result.kind) || 'inspection', source: result }]
-}
-function gapGuidance(reason: string, kind: string): { action: string; verification: string } {
-  if (kind === 'baseline' || ['NO_TEMPLATE', 'NO_DATA'].includes(reason)) return { action: reason === 'NO_TEMPLATE' ? '按A3核对设备类型与适用模板后重新核查' : reason === 'NO_DATA' ? '按A3核对本机缺失项、权限与采集服务，补采后重查' : '按A3核实报告主体、模板、实际项与结论后重查', verification: plans[2].verification }
-  if (kind === 'reachability') return { action: '按A4补齐规则选择器、图层及路径／策略证据后重检', verification: plans[3].verification }
-  if (kind === 'status') return { action: '核对SOC状态数据源、采集连接与时间，取得新的权威状态记录', verification: 'SOC返回明确online或offline及对应观测记录；不能用探测替代SOC状态。' }
-  return { action: '核对本次读取错误和缺失来源，在授权范围内补齐当前报告所缺证据', verification: '返回与本机或规则匹配的完整结构化记录及明确读取结果。' }
 }
 /** 业务状态与读取失败分开：403等真实错误不能被空模板或未采集原因覆盖。 */
 function hasReadFailure(item: Data): boolean {
@@ -162,7 +141,7 @@ export function buildInspectionOperations(result: Record<string, any>): Inspecti
   }
   const addGap = (reason: string, label: string, kind: string, checkId: string, deviceId?: string, ruleId?: string, advice?: string, verification?: string) => {
     const key = reason || `${kind}:UNKNOWN`, existing = gaps.get(key)
-    const guidance = gapGuidance(reason, kind)
+    const guidance = inspectionGapGuidance(reason, kind)
     const group = existing ?? { reason: key, label, deviceIds: [], ruleIds: [], checkIds: [], ...guidance, advice: advice || (/INCOMPLETE|READ_FAILED/.test(reason) ? '请核查受影响操作与资产的连接授权、业务访问权限和重试条件。' : guidance.action), verification: verification || guidance.verification, executionBoundary: EXECUTION_BOUNDARY }
     if (deviceId && !group.deviceIds.includes(deviceId)) group.deviceIds.push(deviceId)
     if (ruleId && !group.ruleIds.includes(ruleId)) group.ruleIds.push(ruleId)
@@ -281,7 +260,7 @@ export function buildInspectionOperations(result: Record<string, any>): Inspecti
   ].filter(Boolean)
   const summary = `本次已记录${counts.devices}台设备，设备异常记录涉及${counts.abnormalDevices}台${counts.offlineDevices ? `，其中${counts.offlineDevices}台离线` : ''}${counts.vulnerabilityRecords ? `；${counts.vulnerabilityDevices}台关联${counts.vulnerabilityRecords}条历史漏洞记录，当前待复核` : ''}${counts.abnormalRules ? `；另有${counts.abnormalRules}条业务规则异常` : ''}。${focus.length ? `问题集中在${focus.join('、')}，建议优先${priority.join('、') || '核对本机证据'}。` : '仅依据已返回记录判断，缺失结果不代表正常。'}`
   const usedPlans = new Set(devices.flatMap(d => d.planIds)); if (rules.some(r => r.checks.some(c => c.disposition !== 'no_applicable_pairs' && !['normal', 'not_applicable'].includes(c.status)))) usedPlans.add('A4')
-  return { ...(text(raw.reportId ?? raw.report_id) ? { reportId: text(safeProjection(raw.reportId ?? raw.report_id)) } : {}), ...(text(raw.runId ?? raw.run_id) ? { runId: text(safeProjection(raw.runId ?? raw.run_id)) } : {}), kind: text(raw.kind), ...(text(raw.generatedAt ?? raw.generated_at) ? { observedAt: text(raw.generatedAt ?? raw.generated_at) } : {}), scope, summary, coverageNotes, devices, abnormalDevices, rules, ruleReadChecks, gapGroups, socStateGroups: [...socStates.values()], plans: plans.filter(p => usedPlans.has(p.id)), counts }
+  return { ...(text(raw.reportId ?? raw.report_id) ? { reportId: text(safeProjection(raw.reportId ?? raw.report_id)) } : {}), ...(text(raw.runId ?? raw.run_id) ? { runId: text(safeProjection(raw.runId ?? raw.run_id)) } : {}), kind: text(raw.kind), ...(text(raw.generatedAt ?? raw.generated_at) ? { observedAt: text(raw.generatedAt ?? raw.generated_at) } : {}), scope, summary, coverageNotes, devices, abnormalDevices, rules, ruleReadChecks, gapGroups, socStateGroups: [...socStates.values()], plans: selectInspectionPlans(usedPlans), counts }
 }
 
 /** 所有动态文本转义HTML、Markdown控制符、管道和换行；不注入HTML换行。 */
@@ -428,7 +407,7 @@ export function renderInspectionMarkdown(result: Record<string, any>): string {
   return lines.join('\n')
 }
 export const renderInspectionMarkdownDetailed = renderInspectionMarkdown
-function evidence(value: any): string { return `<details><summary>展开证据</summary><pre>${jsonText(value)}</pre></details>` }
+function evidence(value: any): string { return `<details><summary>展开证据</summary><pre>${e(safeEvidenceJson(value))}</pre></details>` }
 /** 可嵌入现有renderDocument；不生成html/head/body、脚本、外部资源或虚假下载入口。 */
 export function renderInspectionOperationsParts(result: Record<string, any>): Record<string, string> {
   const model = buildInspectionOperations(result)
@@ -448,7 +427,7 @@ export function renderInspectionOperationsParts(result: Record<string, any>): Re
   const vulnerabilities = (() => {
     const rows = [...model.devices ?? []].flatMap(d => (d.vulnerabilities ?? []).map(v => ({ device: d, v })))
     if (!rows.length) return ''
-    return `<section class="card"><h2>漏洞记录 · 已有数据</h2><p>仅整理同Run已保存漏洞记录，不发起扫描、不改变严重度或原始结论。</p>${rows.map(({ device, v }) => `<details class="card"><summary>${e(deviceLabel(device))} · ${e(text(v.record.cveId ?? v.record.cve ?? v.record.id) || v.identity || v.id)}</summary><pre>${jsonText(v.record)}</pre>${evidence(v.evidence)}</details>`).join('')}</section>`
+    return `<section class="card"><h2>漏洞记录 · 已有数据</h2><p>仅整理同Run已保存漏洞记录，不发起扫描、不改变严重度或原始结论。</p>${rows.map(({ device, v }) => `<details class="card"><summary>${e(deviceLabel(device))} · ${e(text(v.record.cveId ?? v.record.cve ?? v.record.id) || v.identity || v.id)}</summary><pre>${e(safeEvidenceJson(v.record))}</pre>${evidence(v.evidence)}</details>`).join('')}</section>`
   })()
   const soc = socStateHtml ? `<section class="card"><h2>已取得的SOC状态/后续按需处理</h2><p>以下状态不属本次未完成，不计正常或通过；补采或绑定不是完成本次巡检的前提。</p>${socStateHtml}</section>` : ''
   const gaps = gapHtml ? `<section class="card"><h2>待补查与进展</h2>${gapHtml}</section>` : ''

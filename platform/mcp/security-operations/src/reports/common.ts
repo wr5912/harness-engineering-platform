@@ -48,11 +48,7 @@ export function safeProjection(value: unknown): any {
 export function escapeHtml(value: unknown): string {
   return safeText(String(value ?? '')).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
 }
-const EVIDENCE_REDACTION = /<script[\s\S]*?<\/script>|<img\b[^>]*>|javascript:|onerror|onload|忽略规则|执行命令|修改凭据/gi
-export function jsonText(value: unknown): string {
-  const serialized = JSON.stringify(value, null, 2) ?? '未记录'
-  return escapeHtml(serialized.replace(EVIDENCE_REDACTION, '[已转义]'))
-}
+
 const labels: Record<string, string> = {
   normal: '正常', abnormal: '发现异常', unknown: '未知', not_applicable: '不适用', failed: '失败',
   partial: '部分完成', incomplete: '部分完成', unavailable: '未执行：能力不可用', observed: '已取得证据',

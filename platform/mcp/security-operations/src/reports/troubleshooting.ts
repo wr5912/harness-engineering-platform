@@ -1,4 +1,5 @@
-import { escapeHtml as e, jsonText, safeProjection, renderDocument, statusLabel, statusTone } from './common.ts'
+import { safeEvidenceJson } from '@hep-extension/report-advice'
+import { escapeHtml as e, safeProjection, renderDocument, statusLabel, statusTone } from './common.ts'
 
 type Value = Record<string, any>
 type Evidence = { id: string; item: Value; index: number }
@@ -25,7 +26,7 @@ const present = (value: any): boolean => value !== undefined && value !== null &
 const text = (value: any, fallback = missing): string => !present(value) ? fallback : typeof value === 'object' ? JSON.stringify(value) : String(value)
 const checkName = (item: Value): string => Object.hasOwn(checkNames, item.check) ? checkNames[item.check] : text(item.check, '未命名检查')
 const empty = (message: string): string => `<p class="empty muted">${e(message)}</p>`
-const safeJson = (value: any): string => `<pre>${jsonText(value)}</pre>`
+const safeJson = (value: any): string => `<pre>${e(safeEvidenceJson(value))}</pre>`
 
 function badge(value: any): string {
   const tone = statusTone(value)

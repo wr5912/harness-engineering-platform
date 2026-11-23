@@ -1,7 +1,7 @@
-import { escapeHtml as e, jsonText, safeProjection, renderDocument, statusLabel, statusTone } from './common.ts'
+import { escapeHtml as e, safeProjection, renderDocument, statusLabel, statusTone } from './common.ts'
 import { buildInspectionOperations, renderInspectionOperationsParts } from './inspection-operations.ts'
 import { withCompletion } from '../inspection/completion.ts'
-import { codeLabel } from '@hep-extension/report-advice'
+import { codeLabel, safeEvidenceJson } from '@hep-extension/report-advice'
 
 type Data = Record<string, any>
 type Category = '设备' | '漏洞' | '基线' | '业务' | '其他'
@@ -416,7 +416,7 @@ export function renderInspectionReport(result: Record<string, any>): string {
     const item = record.source, facts = object(item.facts), observedState = object(facts.stateEvidence ?? item.stateEvidence)
     const attributes = interactive ? ` data-evidence-panel="${e(record.id)}" hidden` : ''
     const limitations = record.category === '业务' ? '计算路径、策略结果与业务应用实际响应是不同证据；未执行主动探测。' : record.category === '漏洞' ? '按SOC已有漏洞数据呈现；完整成功的空结果为没有漏洞，读取失败或未完成单独保留。' : record.category === '基线' ? '读取报告标志不证明基线模板内容版本与报告时效；未返回模板或报告不能视为通过、不适用。' : record.category === '设备' ? '默认SOC数据为最新，直接呈现SOC在线或离线状态；unknown显示SOC未采集到状态数据，不在本端因时间或心跳改判。' : '仅保留已知可展示字段；没有提供的事实不作补齐。'
-    return `<section class="card"${attributes}><h3${interactive ? ' tabindex="-1"' : ''}>证据详情 · ${e(objectName(record))} ${recordPills(record)}</h3><dl class="grid two"><div><dt>检查维度</dt><dd>${e(record.section)}</dd></div><div><dt>稳定身份 / 地址</dt><dd>${e(address(record))}</dd></div><div><dt>本次读取时间</dt><dd>${shown(item.observed_at)}</dd></div><div><dt>上游观测时间</dt><dd>${shown(facts.lastSeenAt ?? facts.lastProbeAt, '当前结果未提供独立上游观测时间；逐信号 observedAt 见安全证据')}</dd></div><div><dt>SOC 状态评估时间 / 时间基准</dt><dd>${shown(observedState.evaluatedAt)} / ${shown(observedState.timeBasis)}</dd></div></dl><p>${e(explanation(record))}</p><p>${e(limitations)}</p>${present(item.recommendation) ? `<p><strong>来源建议 · 建议，未执行：</strong>${e(item.recommendation)}</p>` : '<p>未提供针对性处置建议；不据结果说明自动判断根因。</p>'}<p>业务影响、责任人和优先级未提供。${record.gap ? '以下仅为展示层缺口说明，不伪装为来源检查条目。' : '以下为完整的已知字段安全投影，不是完整原始响应；未知 / 敏感字段不输出。'}</p><pre>${jsonText(safeProjection(item))}</pre></section>`
+    return `<section class="card"${attributes}><h3${interactive ? ' tabindex="-1"' : ''}>证据详情 · ${e(objectName(record))} ${recordPills(record)}</h3><dl class="grid two"><div><dt>检查维度</dt><dd>${e(record.section)}</dd></div><div><dt>稳定身份 / 地址</dt><dd>${e(address(record))}</dd></div><div><dt>本次读取时间</dt><dd>${shown(item.observed_at)}</dd></div><div><dt>上游观测时间</dt><dd>${shown(facts.lastSeenAt ?? facts.lastProbeAt, '当前结果未提供独立上游观测时间；逐信号 observedAt 见安全证据')}</dd></div><div><dt>SOC 状态评估时间 / 时间基准</dt><dd>${shown(observedState.evaluatedAt)} / ${shown(observedState.timeBasis)}</dd></div></dl><p>${e(explanation(record))}</p><p>${e(limitations)}</p>${present(item.recommendation) ? `<p><strong>来源建议 · 建议，未执行：</strong>${e(item.recommendation)}</p>` : '<p>未提供针对性处置建议；不据结果说明自动判断根因。</p>'}<p>业务影响、责任人和优先级未提供。${record.gap ? '以下仅为展示层缺口说明，不伪装为来源检查条目。' : '以下为完整的已知字段安全投影，不是完整原始响应；未知 / 敏感字段不输出。'}</p><pre>${e(safeEvidenceJson(safeProjection(item)))}</pre></section>`
   }
 
   const filters = `<div class="filters"><label for="report-search">搜索对象、地址、状态或说明</label> <input type="search" id="report-search" autocomplete="off" placeholder="搜索已保存明细">${(['全部', ...CATEGORIES] as string[]).map(category => `<button type="button" class="btn${category === '全部' ? ' active' : ''}" data-filter="${e(category)}" aria-pressed="${category === '全部' ? 'true' : 'false'}">${e(category)}</button>`).join('')}</div>`
@@ -436,8 +436,8 @@ export function renderInspectionReport(result: Record<string, any>): string {
     })),
   })
   const appendixExplanation = '<p>保留全部已存条目（含正常项）及已知事实字段，不截断列表；派生覆盖缺口另列在明细与缺口章节。未知原始 response、凭据、请求头与 raw 字段不进入屏幕、打印或附录。本页不会运行输入脚本或调用外部网络。</p>'
-  const appendix = `<section class="card"><h2>安全附录 · 全部已存条目</h2>${appendixExplanation}<details><summary>展开完整的已知字段安全投影</summary><pre>${jsonText(appendixView)}</pre></details></section>`
-  const printAppendix = `<section class="card"><h2>安全附录 · 全部已存条目</h2>${appendixExplanation}<pre>${jsonText(appendixView)}</pre></section>`
+  const appendix = `<section class="card"><h2>安全附录 · 全部已存条目</h2>${appendixExplanation}<details><summary>展开完整的已知字段安全投影</summary><pre>${e(safeEvidenceJson(appendixView))}</pre></details></section>`
+  const printAppendix = `<section class="card"><h2>安全附录 · 全部已存条目</h2>${appendixExplanation}<pre>${e(safeEvidenceJson(appendixView))}</pre></section>`
   const parts = renderInspectionOperationsParts(result)
   // 仅净化首屏方案引用；结构化建议、方案编号与证据原值不变。
   const headlineText = (value: string) => e(value.replace(/按\s*A[1-4](?:\s*[\/／、]\s*A[1-4])*(?:\s*[：:]\s*)?/g, ''))
