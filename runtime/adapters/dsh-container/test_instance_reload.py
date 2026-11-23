@@ -90,6 +90,47 @@ class TestInstanceReload:
         assert resolve.call_args.args[0] == "business:fixture@" + "a" * 40
         assert resolve.call_args.kwargs["source_ref"] == manifest["source_ref"]
 
+    def test_native_mcp_home_rollback_restores_only_owned_instance_files(self):
+        home = self.target / "dsh-home"
+        patch = home / "profiles/web/cordis.patch.yml"
+        patch.parent.mkdir(parents=True)
+        self.manifest["home_directory"] = str(home)
+        self.manifest.pop("business_control")
+        self.save()
+        original = (f"# 固定夹具\n- insert:\n  - id: mcp-session-manager\n"
+                    f"    name: '{dev.LEGACY_MCP_ENTRY}'\n"
+                    f"    config: {{label: '{dev.LEGACY_MCP_ENTRY}'}}\n").encode()
+        patch.write_bytes(original)
+        patch.chmod(0o640)
+        compose = self.target / "compose.yaml"
+        compose.write_bytes(b"old-compose")
+        pending = {**self.manifest, "native_mcp": True}
+        current = (self.target, self.manifest)
+        edit = dev.native_mcp_home_edit("exact-one", current)
+        with mock.patch.object(dev, "existing_instance", return_value=(self.target, pending)), \
+                mock.patch.object(dev, "stop_instance") as stop, pytest.raises(RuntimeError, match="固定启动失败"):
+            with dev.apply_native_mcp_home(self.args(native_mcp_home_edit=edit), current) as apply:
+                apply()
+                assert patch.read_bytes() == original.replace(dev.LEGACY_MCP_ENTRY.encode(), dev.NATIVE_MCP_ENTRY.encode(), 1)
+                assert patch.stat().st_mode & 0o777 == 0o640
+                compose.write_bytes(b"new-compose")
+                (self.target / "model.patch.yml").write_bytes(b"new-model")
+                (self.target / "instance.json").write_text(json.dumps(pending), encoding="utf-8")
+                raise RuntimeError("固定启动失败")
+        stop.assert_called_once_with("exact-one", pending)
+        assert patch.read_bytes() == original
+        assert compose.read_bytes() == b"old-compose"
+        assert not (self.target / "model.patch.yml").exists()
+        assert json.loads((self.target / "instance.json").read_text()) == self.manifest
+
+        edited = original + b"# concurrent fixture write\n"
+        patch.write_bytes(edited)
+        with mock.patch.object(dev, "stop_instance") as stop, pytest.raises(SystemExit):
+            with dev.apply_native_mcp_home(self.args(native_mcp_home_edit=edit), current):
+                pytest.fail("过期配置不应进入启动事务")
+        stop.assert_not_called()
+        assert patch.read_bytes() == edited
+
     @pytest.mark.parametrize("selected,agent,mode", [
         ("business:other-agent", "other-agent", "eval"),
         ("business:fixture@v2", "other-agent", "eval"),

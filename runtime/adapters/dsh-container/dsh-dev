@@ -84,6 +84,7 @@ MODEL_RUNTIME_CONTAINER = "/opt/harness-model-runtime/model-runtime.mjs"
 NATIVE_MCP_HOST = ADAPTER.parents[2] / "platform/plugin/lib/native-mcp"
 NATIVE_MCP_CONTAINER = "/opt/harness-native-mcp"
 NATIVE_MCP_ENTRY = f"file://{NATIVE_MCP_CONTAINER}/index.mjs"
+LEGACY_MCP_ENTRY = "file:///opt/dsh-managed/mcp-manager/index.mjs"
 MODEL_BINDING_HOST = ADAPTER.parents[2] / "platform/plugin/lib/model-binding-runtime.js"
 MODEL_BINDING_CONTAINER = "/opt/harness-model-runtime/model-binding-runtime.mjs"
 EVALUATION_WAIT_HOST = ADAPTER.parents[2] / "platform/plugin/lib/evaluation-wait.mjs"
@@ -534,12 +535,15 @@ def analysis_model_policy(agent_id: str, platform_policy: dict | None = None) ->
 
 
 
-def _atomic_replace(path: Path, data: bytes, *, mode: int | None = None) -> None:
+def _atomic_replace(path: Path, data: bytes, *, mode: int | None = None,
+                    owner: tuple[int, int] | None = None) -> None:
     """以同目录临时文件原子替换文件，默认保留原权限。"""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
+            if owner is not None and os.geteuid() == 0:
+                os.fchown(stream.fileno(), *owner)
         os.chmod(temporary, mode if mode is not None else path.stat().st_mode & 0o777)
         os.replace(temporary, path)
     except Exception:
@@ -1262,6 +1266,108 @@ def uses_native_mcp(profile_manifest: str | None) -> bool:
     return False
 
 
+def read_native_home_file(path: Path, *, limit: int = 65536, allow_empty: bool = False) -> tuple[bytes, os.stat_result]:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            fail("原生 MCP HOME 配置必须是单链接普通文件")
+        content = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+        if (not content and not allow_empty or len(content) > limit or info.st_size != len(content)
+                or (info.st_mtime_ns, info.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
+            fail("原生 MCP HOME 配置文件大小无效或读取期间发生变化")
+        return content, info
+
+
+def native_mcp_home_edit(name: str, current: tuple[Path, dict]) -> tuple[Path, bytes, bytes]:
+    home = selected_home_directory(name, current)
+    if not home:
+        fail("旧实例须先准备实体 HOME，原生 MCP 切换不迁移 Docker HOME 卷")
+    directory = Path(home) / "profiles/web"
+    if directory.resolve() != directory or not directory.is_dir():
+        fail("原生 MCP HOME 的 Profile 目录必须为实体目录")
+    path = directory / "cordis.patch.yml"
+    before, _ = read_native_home_file(path)
+    try:
+        text = before.decode("utf-8")
+        document = yaml.compose(text, Loader=yaml.SafeLoader)
+    except (UnicodeError, yaml.YAMLError):
+        fail("原生 MCP HOME 配置无法解析，已保留当前实例")
+
+    def fields(node):
+        if not isinstance(node, yaml.MappingNode):
+            return {}
+        return {key.value: value for key, value in node.value if isinstance(key, yaml.ScalarNode)}
+
+    modules = []
+    for root in document.value if isinstance(document, yaml.SequenceNode) else []:
+        inserted = fields(root).get("insert")
+        entries = [root, *inserted.value] if isinstance(inserted, yaml.SequenceNode) else [root]
+        for row in entries:
+            data = fields(row)
+            plugin_id, module = data.get("id"), data.get("name")
+            if isinstance(plugin_id, yaml.ScalarNode) and plugin_id.value == "mcp-session-manager" and isinstance(module, yaml.ScalarNode):
+                modules.append((row, module))
+    if len(modules) != 1:
+        fail("旧 HOME 须有一处完整的 mcp-session-manager 模块声明")
+    row, module = modules[0]
+    start, end = module.start_mark.index, module.end_mark.index
+    literal = text[start:end]
+    if module.value != LEGACY_MCP_ENTRY or not row.start_mark.index <= start <= end <= row.end_mark.index \
+            or literal not in (module.value, f"'{module.value}'", f'"{module.value}"'):
+        fail("原生 MCP 槽位的模块名不是可安全替换的字面路径")
+    return path, before, (text[:start] + literal.replace(LEGACY_MCP_ENTRY, NATIVE_MCP_ENTRY) + text[end:]).encode("utf-8")
+
+
+@contextmanager
+def apply_native_mcp_home(args: argparse.Namespace, current: tuple[Path, dict] | None):
+    edit = getattr(args, "native_mcp_home_edit", None)
+    if not edit:
+        yield lambda: None
+        return
+    target, manifest = current
+    path, before, after = edit
+    if read_native_home_file(path)[0] != before:
+        fail("原生 MCP HOME 配置已变化，请重新预览切换")
+    generated = [target / name for name in ("compose.yaml", "model.patch.yml", RUNTIME_ENV_SECRET_FILE, "asset-load/expected.json")]
+    if any(file.parent.resolve() != file.parent for file in generated):
+        fail("原生 MCP 切换的实例登记目录必须为实体目录")
+    previous = {file: read_native_home_file(file, limit=10 * 1024 * 1024, allow_empty=True) if file.exists() else None
+                for file in generated}
+    applied = None
+
+    def restore(file, content, state):
+        _atomic_replace(file, content, mode=state.st_mode & 0o777, owner=(state.st_uid, state.st_gid))
+
+    def apply():
+        nonlocal applied
+        current_bytes, info = read_native_home_file(path)
+        if current_bytes != before:
+            fail("原生 MCP HOME 配置已变化，请重新预览切换")
+        restore(path, after, info)
+        applied = info
+
+    try:
+        yield apply
+    except BaseException:
+        if applied is None:
+            raise
+        recorded = existing_instance(args.name)
+        if recorded and recorded[1].get("native_mcp"):
+            stop_instance(args.name, recorded[1])
+        if read_native_home_file(path)[0] != after:
+            fail("原生 MCP 切换失败且 HOME 已有新写入，请核对配置后恢复")
+        restore(path, before, applied)
+        for file, snapshot in previous.items():
+            if snapshot is None:
+                file.unlink(missing_ok=True)
+            else:
+                restore(file, *snapshot)
+        write_instance_registration(target, manifest, atomic=True)
+        print("dsh-dev: 原生 MCP 切换未完成，已恢复原有 HOME 配置与启动登记。", file=sys.stderr)
+        raise
+
+
 def write_instance(name: str, *, mode: str, contract: dict, port: int,
                    image_id: str | None = None, lan_access: bool = False,
                    analysis_workspace: str | None = None,
@@ -1763,7 +1869,9 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         if business_file:
             fail("原生 MCP 入口只用于直连 Web Profile，业务网关使用平台 MCP 入口")
         if current is not None and not saved_native_mcp:
-            fail("原生 MCP 种子只初始化新实例；请为它选择新的实例名和独立 HOME")
+            if not getattr(args, "replace", False):
+                fail("更换原生 MCP 入口须明确使用 --replace 保留已有 HOME")
+            args.native_mcp_home_edit = native_mcp_home_edit(args.name, current)
         contract["native_mcp"] = True
     if args.analysis_workspace:
         policy_file = getattr(args, "model_policy", None)
@@ -2913,17 +3021,24 @@ def _command_up(args: argparse.Namespace, contract: dict,
         assert_reload_cas(args)
         contract["reload_source_digest"] = asset_command("source", asset_contract(args.reload_manifest), args.reload_manifest, directory=None)["digest"]
         record_reload_attempt(args.name, "running", "正在重载；连接中断后请核对实际回执，不自动重试")
-    replaced = migrate_existing_instance(args, contract, current)
-    if mcp_sync is not None:
-        sync_source_mcp(contract, current[1], apply=True, expected_digest=mcp_sync["before_digest"])
-    if port_in_use(args.port):
-        holder = running_instance_service(args.name)
-        if holder == "dsh":
-            fail(
-                f"端口 {args.port} 正被本实例 {args.name} 自身占用。重载请先 dsh-dev stop {args.name} 再同名 up，"
-                f"或直接加 --replace 由本命令先停后启；本工具不自动改端口。"
-            )
-        fail(f"端口 {args.port} 已被占用；启动阶段不会静默改用其它端口，请重试或显式指定 --port")
+    with apply_native_mcp_home(args, current) as apply_mcp_home:
+        replaced = migrate_existing_instance(args, contract, current)
+        if mcp_sync is not None:
+            sync_source_mcp(contract, current[1], apply=True, expected_digest=mcp_sync["before_digest"])
+        if port_in_use(args.port):
+            holder = running_instance_service(args.name)
+            if holder == "dsh":
+                fail(
+                    f"端口 {args.port} 正被本实例 {args.name} 自身占用。重载请先 dsh-dev stop {args.name} 再同名 up，"
+                    f"或直接加 --replace 由本命令先停后启；本工具不自动改端口。"
+                )
+            fail(f"端口 {args.port} 已被占用；启动阶段不会静默改用其它端口，请重试或显式指定 --port")
+        apply_mcp_home()
+        start_web_instance(args, contract, identity, replaced, previous_digest)
+
+
+def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
+                       replaced: dict | None, previous_digest: str | None) -> None:
     target = write_instance(
         args.name, mode=args.mode, contract=contract, port=args.port,
         image_id=identity["image_id"], lan_access=bool(getattr(args, "lan_access", False)),

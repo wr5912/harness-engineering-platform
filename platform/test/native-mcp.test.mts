@@ -155,7 +155,10 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   write(legacyEntry, `export const name = 'mcp-session-manager'; export const inject = ['connection'];
 export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fixture/native-legacy', methods: ['GET'],
   requestBody: 'buffered', fetch: async () => Response.json({ fixture: 'legacy-immutable-seed' }) }); }`)
-  write(seedFile, yaml.dump([{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs' }] }]))
+  write(seedFile, '# 保留已有 HOME 的原生设置\n' + yaml.dump([{ insert: [{
+    id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs',
+    config: { servers: [server], groups: [{ ...groups[0], id: 'existing-weather' }], sharedToken: token },
+  }] }]))
   for (const path of [data, business]) write(join(path, '.gitignore'), '.local/\n')
   commit(data)
   const legacyCommit = commit(business, 'weather-legacy')
@@ -214,8 +217,8 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     assert.ok(ns, 'Cordis settings 必须保留原生槽位')
     return ns
   }
-  const groupCall = async (group: string, method: string, params: object = {}, version = 2) => {
-    const response = await fetch(new URL(`mcp/groups/${group}${version === 2 ? '/v2' : ''}`, base), { method: 'POST',
+  const groupCall = async (group: string, method: string, params: object = {}, version = 2, origin = base) => {
+    const response = await fetch(new URL(`mcp/groups/${group}${version === 2 ? '/v2' : ''}`, origin), { method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
         'mcp-protocol-version': '2025-06-18' },
       body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }), signal: AbortSignal.timeout(10_000) })
@@ -283,4 +286,20 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(fixed.asset_status.status, 'current')
   assert.equal(fixed.asset_status.loaded.source_id, `business:${agentId}@weather-legacy`)
   t.diagnostic('旧固定 Git tag 按原种子在 managed Runtime 装载，标签移动后加载回执仍匹配冻结提交')
+
+  const oldSeed = join(data, '.local/instances', legacyName, 'dsh-home/profiles/web/cordis.patch.yml')
+  const original = readFileSync(oldSeed, 'utf8')
+  const migrate = [...launchArguments(`business:${agentId}`, legacyName), ...standalone]
+  const implicitMigration = instance(migrate, 30_000)
+  assert.notEqual(implicitMigration.status, 0)
+  assert.match(implicitMigration.stderr, /须明确使用 --replace/)
+  assert.equal(readFileSync(oldSeed, 'utf8'), original)
+  const migrated = JSON.parse(await live([...migrate, '--replace']))
+  assert.equal(migrated.asset_status.status, 'current')
+  assert.equal(migrated.base_url, legacy.base_url)
+  assert.equal(readFileSync(oldSeed, 'utf8'), original.replace('file:///opt/dsh-managed/mcp-manager/index.mjs',
+    'file:///opt/harness-native-mcp/index.mjs'))
+  const existingTools = await groupCall('existing-weather', 'tools/list', {}, 2, new URL(migrated.base_url))
+  assert.equal(existingTools.tools[0].name, 'forecast')
+  t.diagnostic('显式替换原子迁移旧 HOME 模块名并保留其余字节，原分组经公共入口调用')
 })
