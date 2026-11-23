@@ -9,6 +9,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { build } from 'esbuild'
+import { ASSET_ALERTS_IMPORT, businessModule } from '../../../extensions/business-module.mts'
 import { writeMcpFixture } from '../../../testkit/mcp.mts'
 import { publishCompositionVersion, readCompositions, writeCompositions } from '../../../plugin/src/mcp/compositions.ts'
 
@@ -16,11 +17,17 @@ test('真实 Cordis 生命周期保持已发布服务身份，扩展前后原生
   const temporary = await mkdtemp(join(tmpdir(), 'composition-plugin-lifecycle-'))
   t.after(() => rm(temporary, { recursive: true, force: true }))
   const previousRoot = process.env.HARNESS_ASSET_ROOT
+  assert.ok(previousRoot, '生命周期测试需要真实数据根')
+  const assetModule = businessModule(previousRoot, ASSET_ALERTS_IMPORT)
+  const workspace = JSON.parse(await readFile(join(previousRoot, 'workspace.json'), 'utf8'))
+  const { id, path, imports } = workspace.extensions.find(entry => entry.imports?.[ASSET_ALERTS_IMPORT])
   process.env.HARNESS_ASSET_ROOT = temporary
   t.after(() => {
     if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot
   })
-  await writeFile(join(temporary, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-native-lifecycle' }))
+  await writeFile(join(temporary, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-native-lifecycle',
+    extensions: [{ id, path, imports: { [ASSET_ALERTS_IMPORT]: imports[ASSET_ALERTS_IMPORT] } }],
+  }))
   await mkdir(join(temporary, 'mcp'))
   const catalog = join(temporary, 'mcp/compositions.json')
   await writeFile(catalog, JSON.stringify({ schema_version: '2.0', compositions: [] }))
@@ -38,7 +45,8 @@ test('真实 Cordis 生命周期保持已发布服务身份，扩展前后原生
   const module = join(temporary, 'lib', 'manager.mjs')
   await build({ entryPoints: [new URL('../../../plugin/src/mcp/platform-manager.ts', import.meta.url).pathname], outfile: module, bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(module).href)
-  const extensionOutput = execFileSync(process.execPath, [new URL('../build.mjs', import.meta.url).pathname], { encoding: 'utf8' }).trim()
+  const extensionOutput = execFileSync(process.execPath, [new URL('../build.mjs', import.meta.url).pathname],
+    { encoding: 'utf8', env: { ...process.env, HARNESS_BUSINESS_AGENTS_ROOT: assetModule.repository } }).trim()
   const extension = await import(pathToFileURL(join(extensionOutput, 'plugin.js')).href)
   const routes = []
   const server = createServer((request, response) => {
