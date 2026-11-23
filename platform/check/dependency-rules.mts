@@ -27,6 +27,21 @@ export const peerDependencyCheck: Check = {
   },
 }
 
+export const runtimeDependencyScopeCheck: Check = {
+  id: 'C-DEP-06', mode: 'block', scope: 'files', points: ['B'],
+  async run({ root }) {
+    const [{ runtimeBuildDependencySelection }, { defaultAssetRoot }] = await Promise.all([
+      import('../deploy/agent/dependencies.mts'), import('../paths.mts'),
+    ])
+    try {
+      runtimeBuildDependencySelection(root, defaultAssetRoot())
+      return []
+    } catch (error) {
+      return [{ path: 'platform/deploy/agent/dependencies.mts', message: (error as Error).message }]
+    }
+  },
+}
+
 const pnpmProjects = ['platform/plugin', 'runtime/adapters/dsh-web']
 
 function frozenPnpmFindings(root: string, path: string, parse: (value: string) => { packages?: Record<string, unknown> }) {

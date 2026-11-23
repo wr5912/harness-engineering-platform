@@ -132,6 +132,8 @@ docker compose -f runtime/adapters/dsh-container/verification.compose.yaml confi
 bash runtime/adapters/dsh-container/build-image.sh --build-network host
 ```
 
+构建前的 C-DEP-06 按 `--source business:<agent-id>[@<ref>]` 检查所选 Harness。省略业务来源时检查业务清单中的 active 条目。发布前可单独运行 `hep image audit-dependencies --runtime-role managed --arch amd64 --json` 检查清单中的全部条目，包含 inactive。该预检复用已构建的平台依赖投影，不启动 Docker。
+
 构建期 APT 默认走 `http://mirrors.tuna.tsinghua.edu.cn/debian`，security 保持 `http://deb.debian.org/debian-security`；npm/pnpm 与 corepack 走 `https://registry.npmmirror.com`。两者都不需要调用方额外加参数；只有 TUNA 不可达时，才用 `--apt-mirror http://deb.debian.org/debian` 显式回退到官方主源。
 
 换源不放松校验：APT 仍由 `debian-archive-keyring` 校验 Release/InRelease 签名与 `Valid-Until`，依赖仍按 `pnpm-lock.yaml` 的完整性摘要校验。实际使用的源写入该次构建证据。

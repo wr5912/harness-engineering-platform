@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { readDshLock } from '../../../platform/dsh/source.mts'
+import { readRuntimeRole } from './runtime-role.mts'
 
 const adapter = fileURLToPath(new URL('./', import.meta.url))
 const programRoot = resolve(adapter, '../../..')
@@ -90,6 +91,18 @@ function buildBrowserTools(arch: string, network?: string) {
   return verifyBrowserTools(arch)
 }
 
+async function auditDependencies(args: string[]) {
+  const { values } = parseArgs({ args, options: {
+    root: { type: 'string' }, 'data-root': { type: 'string' }, arch: { type: 'string' }, 'runtime-role': { type: 'string' },
+  } })
+  if (values.arch !== undefined && values.arch !== 'amd64' && values.arch !== 'arm64') throw new Error('需要 amd64 或 arm64')
+  const [{ auditReleaseRuntimeDependencies }, { defaultAssetRoot }] = await Promise.all([
+    import('../../../platform/deploy/agent/dependencies.mts'), import('../../../platform/paths.mts'),
+  ])
+  return { status: 'passed', ...auditReleaseRuntimeDependencies(resolve(values.root ?? programRoot),
+    resolve(values['data-root'] ?? defaultAssetRoot()), { arch: values.arch, role: readRuntimeRole(values['runtime-role']) }) }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const requested = process.argv.slice(2)
@@ -103,9 +116,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       if (json) console.log(JSON.stringify({ status: 'succeeded', role: 'runtime' }))
       process.exit(0)
     }
-    const usage = '使用 hep image <build|build-tools|verify-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [build: --runtime-role managed|standalone] [--build-network host] [--json]'
+    const usage = '使用 hep image <build|audit-dependencies|build-tools|verify-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [--runtime-role managed|standalone] [--json]\n'
+      + 'audit-dependencies 单独检查清单中的全部业务智能体，可指定 --data-root 和 --root。build 可指定 --build-network host。'
     if (!command || command === '--help' || args.includes('--help')) {
       console.log(json ? JSON.stringify({ usage }) : usage)
+      process.exit(0)
+    }
+    if (command === 'audit-dependencies') {
+      console.log(JSON.stringify(await auditDependencies(args)))
       process.exit(0)
     }
     if (!['build-tools', 'verify-tools', 'inspect-tools', 'reference-tools'].includes(command)) throw new Error(usage)

@@ -89,6 +89,6 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
       '/opt/dsh-standalone/audit.mjs'], { timeout: 0 }).trim().split('\n').at(-1)!)
     if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
     console.error(`标准 Runtime 本次业务依赖校验通过：${contract.agents.join('、')}`)
-    return { image: info.id, fingerprint: expected.fingerprint, ...receipt, role, agentReports: contract.agentReports }
+    return { image: info.id, fingerprint: expected.fingerprint, ...receipt, role, scope: contract.scope, agentReports: contract.agentReports }
   } finally { rmSync(directory, { recursive: true, force: true }) }
 }

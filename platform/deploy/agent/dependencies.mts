@@ -49,21 +49,30 @@ function runtimeArtifacts(programRoot: string): Array<{ artifact: string; import
   return projection.artifacts
 }
 
-function runtimeCandidates(programRoot: string, assetRoot: string, options: { source?: string }) {
+type RuntimeDependencyScope = { kind: 'selected'; source: string } | { kind: 'active' | 'release' }
+type RuntimeDependencyOptions = { source?: string; arch?: Arch; role?: RuntimeRole }
+
+function buildDependencyScope(source?: string): RuntimeDependencyScope {
+  return source === undefined ? { kind: 'active' } : { kind: 'selected', source }
+}
+
+function runtimeCandidates(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope) {
   const { load } = createRequire(join(programRoot, 'platform/plugin/package.json'))('js-yaml')
   const repository = businessAgentsRoot(assetRoot)
-  const selected = options.source ? businessIdentity(options.source) : undefined
+  const requested = scope.kind === 'selected' ? scope.source : undefined
+  const selected = requested === undefined ? undefined : businessIdentity(requested)
   const manifestPath = join(repository, 'manifest.yaml')
   const manifest = load(readFileSync(manifestPath, 'utf8'))
   if (!Array.isArray(manifest?.agents)) throw new Error(`业务仓 agents 清单无效：${manifestPath}`)
   const agents: Array<{ agent_id: string; path: string }> = manifest.agents.filter((entry: any) =>
-    selected ? entry.agent_id === selected.id : entry.status === 'active')
+    selected ? entry.agent_id === selected.id : scope.kind === 'release' || entry.status === 'active')
   if (selected?.tag && !agents.length) agents.push({ agent_id: selected.id, path: `agents/${selected.id}` })
-  if (!agents.length) throw new Error(selected ? `业务仓未登记智能体 ${selected.id}` : '未发现 active 业务 Harness，不能跳过标准 Runtime 依赖校验')
+  if (!agents.length) throw new Error(selected ? `业务仓未登记智能体 ${selected.id}` : `未发现 ${scope.kind === 'release' ? '已登记' : 'active'} 业务 Harness，不能跳过标准 Runtime 依赖校验`)
+  if (new Set(agents.map(entry => entry.agent_id)).size !== agents.length) throw new Error('业务仓索引含重复智能体，无法确定依赖检查范围')
   return agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id)).map(entry => {
     const id = businessIdentity(entry.agent_id).id
     if (entry.path !== `agents/${id}`) throw new Error(`业务仓索引路径与智能体 ID 不一致：${id}`)
-    const source = options.source ?? `business:${id}`
+    const source = requested ?? `business:${id}`
     const root = selected?.tag ? businessSource(assetRoot, source).repository_root : repository
     const candidate = join(root, entry.path)
     const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
@@ -71,6 +80,11 @@ function runtimeCandidates(programRoot: string, assetRoot: string, options: { so
     const extra = harness?.project_workspace?.path
     return { id, source, candidate, extra, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
   })
+}
+
+export function runtimeBuildDependencySelection(programRoot: string, assetRoot: string, source?: string) {
+  const scope = buildDependencyScope(source)
+  return { scope: scope.kind, agents: runtimeCandidates(programRoot, assetRoot, scope).map(candidate => candidate.id) }
 }
 
 /** 托管渲染以平台 MCP 薄入口替换种子中的原生 manager，独立包仍核对原始入口。 */
@@ -89,11 +103,20 @@ function replacedManagedMcpEntries(candidate: string, profileManifest: string | 
 
 export function checkRuntimePeerDependencies(programRoot: string, assetRoot: string, options: { source?: string } = {}) {
   const lockedNode = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/standalone-deps/package.json'), 'utf8')).dependencies
-  return runtimePeerDependencyFindings(programRoot, runtimeCandidates(programRoot, assetRoot, options), lockedNode)
+  return runtimePeerDependencyFindings(programRoot, runtimeCandidates(programRoot, assetRoot, buildDependencyScope(options.source)), lockedNode)
 }
 
 /** 单智能体包检查其实际 Git 来源；平台包检查 active 清单。两者均检查共享入口。 */
-export function assertStandardRuntimeDependencies(programRoot: string, assetRoot: string, options: { source?: string; arch?: Arch; role?: RuntimeRole } = {}) {
+export function assertStandardRuntimeDependencies(programRoot: string, assetRoot: string, options: RuntimeDependencyOptions = {}) {
+  return inspectRuntimeDependencies(programRoot, assetRoot, buildDependencyScope(options.source), options)
+}
+
+/** 发布前的独立检查纳入清单中所有身份，不参与普通镜像构建。 */
+export function auditReleaseRuntimeDependencies(programRoot: string, assetRoot: string, options: Omit<RuntimeDependencyOptions, 'source'> = {}) {
+  return inspectRuntimeDependencies(programRoot, assetRoot, { kind: 'release' }, options)
+}
+
+function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, options: Omit<RuntimeDependencyOptions, 'source'>) {
   const catalog = standardDependencies(programRoot, options.role)
   const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
   const fullLock = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
@@ -105,7 +128,7 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
       throw new Error(`标准 Runtime 依赖锁不一致或缺少完整性摘要：${name}@${version}`)
     }
   }
-  const candidates = runtimeCandidates(programRoot, assetRoot, options)
+  const candidates = runtimeCandidates(programRoot, assetRoot, scope)
   const require = createRequire(join(programRoot, 'platform/plugin/package.json'))
   const { buildSync } = require('esbuild')
   const { load } = require('js-yaml')
@@ -160,5 +183,5 @@ export function assertStandardRuntimeDependencies(programRoot: string, assetRoot
   // 无根导出的库按实际使用的子路径验证；其余全部直接依赖也必须实际加载。
   for (const name of Object.keys(node)) if (![...imports].some(item => item.startsWith(name + '/'))) imports.add(name)
   for (const line of readFileSync(join(directory, 'requirements.txt'), 'utf8').split(/\r?\n/)) if (line.trim() && !line.startsWith('#')) python.add(line.split(' --hash=')[0].trim())
-  return { role: options.role ?? 'standalone', agents: agentReports.map(report => report.agent), agentReports, node, imports: [...imports].sort(), python: [...python].sort() }
+  return { role: options.role ?? 'standalone', scope: scope.kind, agents: agentReports.map(report => report.agent), agentReports, node, imports: [...imports].sort(), python: [...python].sort() }
 }

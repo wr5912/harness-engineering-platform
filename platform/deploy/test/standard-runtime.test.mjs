@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
@@ -30,6 +32,51 @@ test('标准镜像按 active 清单或明确来源核对依赖，并按智能体
   const contract = assertStandardRuntimeDependencies(f.program, f.data)
   assert.deepEqual(contract.agents, ['alpha', 'beta'])
   assert.deepEqual(contract.agentReports.map(({ agent, imports }) => [agent, imports]), [['alpha', []], ['beta', ['missing-runtime']]])
+})
+
+test('C-DEP-06 构建只检查所选或 active，发布预检独立检查全清单', t => {
+  const f = fixture(t), manifest = join(f.business, 'manifest.yaml')
+  const alpha = '- {agent_id: alpha, path: agents/alpha, status: active}\n'
+  const beta = '- {agent_id: beta, path: agents/beta, status: inactive}\n'
+  write(manifest, 'agents:\n' + alpha + beta)
+  write(join(f.program, '.hep/checks.json'), JSON.stringify({ checks: ['C-DEP-06'] }))
+  write(join(f.program, '.hep/check-exemptions.yaml'), '[]\n')
+  command('git', ['init', '-q'], f.program)
+  command('git', ['add', '.hep'], f.program)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '登记检查'], f.program)
+  write(join(f.business, 'agents/beta/harness.yaml'), 'agent: {id: beta}\n')
+  write(join(f.business, 'agents/beta/dsh/managed/package.json'), JSON.stringify({ dependencies: { 'fixture-missing': '1.0.0' } }))
+  const invoke = (path, ...args) => spawnSync(process.execPath, [fileURLToPath(new URL(path, import.meta.url)), ...args],
+    { env: { ...process.env, HEP_DATA_ROOT: f.data }, encoding: 'utf8', timeout: 10000 })
+  const buildCheck = (...args) => invoke('../standard-runtime-cli.mts', f.program, f.data, ...args)
+  const audit = (...args) => invoke('../../hep.mts', 'image', 'audit-dependencies', '--root', f.program, '--data-root', f.data, ...args, '--json')
+  const gate = () => invoke('../../hep.mts', 'check', '--root', f.program, '--point', 'B', '--id', 'C-DEP-06', '--json')
+  for (const [scope, args] of [['active', []], ['selected', ['--agent', 'business:alpha']]]) {
+    const result = buildCheck(...args)
+    assert.equal(result.status, 0, result.stderr)
+    const receipt = JSON.parse(result.stdout)
+    assert.equal(receipt.scope, scope)
+    assert.deepEqual(receipt.agents, ['alpha'])
+  }
+  const checked = gate()
+  assert.equal(checked.status, 0, checked.stderr || checked.stdout)
+  assert.notEqual(buildCheck('--release-audit').status, 0)
+  const failure = audit()
+  assert.notEqual(failure.status, 0)
+  assert.match(failure.stderr, /beta.*fixture-missing/)
+  assert.notEqual(audit('--agent', 'business:alpha').status, 0)
+  catalog(f, { 'fixture-missing': '1.0.0' })
+  const success = audit('--runtime-role', 'managed', '--arch', 'amd64')
+  assert.equal(success.status, 0, success.stderr)
+  const receipt = JSON.parse(success.stdout)
+  assert.equal(receipt.scope, 'release')
+  assert.equal(receipt.role, 'managed')
+  assert.deepEqual(receipt.agents, ['alpha', 'beta'])
+  write(manifest, 'agents:\n' + alpha + alpha + beta)
+  assert.match(buildCheck().stderr, /重复智能体/)
+  const blocked = gate()
+  assert.equal(blocked.status, 1)
+  assert.match(blocked.stdout, /重复智能体/)
 })
 
 test('固定来源的依赖按实际 Git 资产校验', t => {

@@ -15,7 +15,7 @@ import { metrics } from './quality.mts'
 import { isolationChecks } from './isolation.mts'
 import { externalChecks } from './external-checks.mts'
 import { assetContractRules } from './asset-contract-rules.mts'
-import { mcpDependencyCheck, peerDependencyCheck, pnpmLockCheck } from './dependency-rules.mts'
+import { mcpDependencyCheck, peerDependencyCheck, pnpmLockCheck, runtimeDependencyScopeCheck } from './dependency-rules.mts'
 import { configRules, managedEnvName } from './config-rules.mts'
 import { composeRules } from './compose-rules.mts'
 import { sqlMigrationsCheck } from './sql-migrations.mts'
@@ -304,6 +304,7 @@ export const rules: Check[] = [
   ...assetContractRules,
   mcpDependencyCheck,
   peerDependencyCheck,
+  runtimeDependencyScopeCheck,
   pnpmLockCheck,
   ...configRules,
   ...composeRules,
