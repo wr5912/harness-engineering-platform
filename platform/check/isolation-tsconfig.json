@@ -1,5 +1,0 @@
-{
-  "extends": "../plugin/tsconfig.json",
-  "include": [],
-  "files": ["../plugin/src/agents/compute-variants.tsx"]
-}

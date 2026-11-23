@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
-import { computeCodeSource } from '../src/agents/compute-source.ts'
 import { publishCompositionVersion } from '../src/mcp/compositions.ts'
 import { freezeLfxBundle, lfxDigest } from '../src/mcp/lfx-assets.ts'
 import { compositionCodeSource } from '../src/mcp/source.ts'
@@ -18,29 +17,6 @@ function fixture() {
   const put = (file, content) => { mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), content) }
   return { root, put, close: () => rmSync(root, { recursive: true, force: true }) }
 }
-test('算力变体目录包含11份TS与实际ESM，只读当前工作流，模型另归资产', () => {
-  const f = fixture(), id = 'VAR-alpha-001-r123456789abc', directory = 'dsh/managed/compute-workflow', prefix = `evolution/experiments/${id}/candidate/`
-  try {
-    const names = ['index', ...Array.from({ length: 10 }, (_, i) => `helper-${i}`)]
-    for (const name of names) f.put(`${prefix}${directory}/${name}.ts`, `export const name=${JSON.stringify(name)}`)
-    f.put(`${prefix}${directory}/index.js`, 'export const compiled=true')
-    f.put(`${prefix}${directory}/model/head.pt`, 'model-binary')
-    f.put(`${prefix}dsh/managed/other/index.ts`, 'PRIVATE_OTHER_WORKFLOW')
-    const generation = { entry_path: `${directory}/index.ts` }, build = { entry_path: `${directory}/index.ts`, source_files: names.slice(0, 9).map(name => ({ path: `${directory}/${name}.ts` })), output_path: `${directory}/index.js` }
-    const catalog = computeCodeSource(f.root, id, generation, build)
-    assert.equal(catalog.files.length, 12)
-    assert.equal(catalog.files.filter(file => file.kind === 'source').length, 11)
-    assert.equal(catalog.files[0].entry, true)
-    for (const file of catalog.files) {
-      const read = computeCodeSource(f.root, id, generation, build, { path: file.path, expected_sha256: file.sha256 })
-      assert.equal(read.complete, true); assert.equal(sha(read.content), file.sha256)
-    }
-    assert.throws(() => computeCodeSource(f.root, id, generation, build, { path: 'dsh/managed/other/index.ts', expected_sha256: sha('PRIVATE_OTHER_WORKFLOW') }), /不属于/)
-    assert.throws(() => computeCodeSource(f.root, id, generation, build, { path: `${directory}/index.ts`, expected_sha256: 'a'.repeat(64) }), /已变化/)
-    symlinkSync(join(f.root, `${prefix}dsh/managed/other`), join(f.root, `${prefix}${directory}/link`))
-    assert.equal(computeCodeSource(f.root, id, generation, build).files.length, 12)
-  } finally { f.close() }
-})
 test('完整原文件SHA与截断脱敏预览分开，大ESM保持可读且UTF16不劈开', () => {
   const f = fixture()
   try {

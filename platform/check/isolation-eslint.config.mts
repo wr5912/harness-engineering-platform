@@ -9,7 +9,7 @@ export default [{
   languageOptions: {
     parser: tseslint.parser,
     parserOptions: {
-      project: ['./platform/plugin/tsconfig.json', './platform/check/isolation-tsconfig.json'],
+      project: ['./platform/plugin/tsconfig.json'],
       tsconfigRootDir: program,
     },
   },

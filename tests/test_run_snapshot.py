@@ -503,7 +503,6 @@ class TestFrozenRunSnapshot:
             for name in ("harness-runtime.mts", "evaluation-case-scheduler.mts", "platform/plugin/src/agents/asset-build.ts",
                          "platform/plugin/src/agents/asset-build-core.ts", "platform/plugin/src/agents/asset-dependencies.ts",
                          "platform/plugin/src/models/harness-runtime.ts", "business.ts",
-                         "platform/plugin/src/agents/compute-variants.ts",
                          "platform/plugin/src/evaluation/jobs.ts", "platform/plugin/src/evaluation/model-usage.ts",
                          "platform/plugin/src/evaluation/model-attempts.ts", "platform/plugin/src/business-control/local-capabilities.ts"):
                 assert re.search(r"^[a-f0-9]{64}$", inputs["evaluation_implementation"][name])
