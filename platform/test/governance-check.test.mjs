@@ -142,6 +142,28 @@ test('C-DOC-02 校验缺失文件和同文件链接锚点', t => {
   assert.deepEqual(result.rule.findings.map(({ line }) => line), [3, 4])
 })
 
+test('C-DOC-02 保留冻结失败报告对空结果的原始引用', t => {
+  const { write, check } = fixture(t)
+  const id = 'run-01234567-89ab-4def-8abc-0123456789ab'
+  const directory = `evolution/runs/${id}`
+  const report = '# 固定报告\n[机器结果](results.jsonl)\n'
+  const digest = value => createHash('sha256').update(value).digest('hex')
+  const manifest = (status, hash = digest('')) => JSON.stringify({
+    run_id: id, status, results_sha256: hash, report_sha256: digest(report),
+  })
+  write(`${directory}/report.md`, report)
+  write(`${directory}/run.yaml`, manifest('failed'))
+  assert.equal(check('C-DOC-02').status, 0)
+  write(`${directory}/run.yaml`, manifest('completed'))
+  assert.equal(check('C-DOC-02').status, 1)
+  write(`${directory}/run.yaml`, manifest('failed', digest('有原始结果')))
+  assert.equal(check('C-DOC-02').status, 1)
+  write(`${directory}/run.yaml`, manifest('cancelled'))
+  assert.equal(check('C-DOC-02').status, 0)
+  write(`${directory}/report.md`, report + '\n快照发生变化\n')
+  assert.equal(check('C-DOC-02').status, 1)
+})
+
 const researchDocument = 'agents/research/dsh/workspace/references/imported.md'
 const upstreamRef = 'a'.repeat(40)
 function researchPatch(content, ref = upstreamRef) {

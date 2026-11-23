@@ -3,14 +3,14 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, re
 import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
+import { absentEvaluationResultsDigest, runIdPattern } from './evaluation-manifest.mts'
 
 const { load } = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml') as { load(value: string): unknown }
-export const runIdPattern = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+export { runIdPattern } from './evaluation-manifest.mts'
 export const shaPattern = /^[a-f0-9]{64}$/
 const decisionId = /^[a-zA-Z0-9_-]{1,128}$/
 const finalStatuses = new Set(['completed', 'failed', 'cancelled'])
 const verdicts = new Set(['passed', 'failed', 'inconclusive'])
-const emptyDigest = createHash('sha256').digest('hex')
 const transient = new Set(['.initialization.json', '.lock', '.run.lock', '.postgres-sealed.json'])
 const summaryFiles = { results: 'results.jsonl', summary: 'summary.json', analysis: 'analysis.json', report: 'report.md',
   artifacts: 'artifacts/index.json', gaps: 'gaps.jsonl' }
@@ -126,7 +126,7 @@ export function readEvaluationRun(directory: string, id: string): EvaluationRun 
   for (const [field, name] of Object.entries(summaryFiles)) {
     const expected = manifest[field + '_sha256']
     if (expected === undefined) continue
-    const actual = paths.get(name)?.sha256 ?? (field === 'results' && status !== 'completed' ? emptyDigest : undefined)
+    const actual = paths.get(name)?.sha256 ?? (field === 'results' ? absentEvaluationResultsDigest(status) : undefined)
     if (expected !== actual) throw new Error(name + ' 与清单 SHA256 不符')
   }
   const summary = json(paths, 'summary.json')

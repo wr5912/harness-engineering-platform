@@ -19,6 +19,7 @@ import { configRules, managedEnvName } from './config-rules.mts'
 import { composeRules } from './compose-rules.mts'
 import { sqlMigrationsCheck } from './sql-migrations.mts'
 import { legacyMechanismsCheck } from './legacy-mechanisms.mts'
+import { absentEvaluationResultsDigest, runIdPattern } from '../store/evaluation-manifest.mts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const markdown = /\.md$/i
@@ -150,7 +151,24 @@ function researchMarkdownSources(root: string, read: Context['read']) {
   }
 }
 
-function markdownLinkFinding(root: string, path: string, node: MarkdownNode, anchorsFor: (path: string) => Set<string>, source?: MarkdownSource): Finding | undefined {
+function expectedAbsentRunResults(root: string, path: string, bytes: Buffer, read: Context['read']): string | undefined {
+  const id = /^evolution\/runs\/([^/]+)\/report\.md$/.exec(path)?.[1]
+  if (!id || !runIdPattern.test(id)) return
+  const directory = posix.dirname(path)
+  const raw = read(posix.join(directory, 'run.yaml')) ?? read(posix.join(directory, 'run.json'))
+  if (!raw) return
+  try {
+    const manifest = parse(raw.toString('utf8'), { logLevel: 'silent' })
+    const expected = absentEvaluationResultsDigest(manifest?.status)
+    if (manifest?.run_id === id && expected && manifest.results_sha256 === expected
+      && manifest.report_sha256 === createHash('sha256').update(bytes).digest('hex')) {
+      return join(root, directory, 'results.jsonl')
+    }
+  } catch { return }
+}
+
+function markdownLinkFinding(root: string, path: string, node: MarkdownNode, anchorsFor: (path: string) => Set<string>,
+  source?: MarkdownSource, expectedAbsent?: string): Finding | undefined {
   const url = node.url
   if (!url || isAbsolute(url) || /^[a-z][a-z0-9+.-]*:/i.test(url)) return
   const [pathname, fragment] = url.split('#', 2)
@@ -168,7 +186,7 @@ function markdownLinkFinding(root: string, path: string, node: MarkdownNode, anc
       if (upstreamPath !== decodeURIComponent(source.url.pathname)) return
     }
     const target = pathname && !source ? resolve(root, dirname(path), decoded) : join(root, path)
-    if (!existsSync(target)) return { path, line, message: `修复相对链接目标 ${relative(root, target)}` }
+    if (!existsSync(target) && (fragment || target !== expectedAbsent)) return { path, line, message: `修复相对链接目标 ${relative(root, target)}` }
     if (anchor && markdown.test(target) && !/^L\d+(?:-L\d+)?$/.test(anchor) && !anchorsFor(target).has(anchor)) {
       return { path, line, message: `修复链接的标题或锚点 ${relative(root, target)}#${anchor}` }
     }
@@ -204,9 +222,10 @@ async function markdownChecks({ root, files, read }: Context) {
     const bytes = read(path)
     if (!bytes?.length) continue
     const { source, finding: provenanceFinding } = researchSource(path, bytes)
+    const expectedAbsent = expectedAbsentRunResults(root, path, bytes, read)
     if (provenanceFinding) findings.push(provenanceFinding)
     for (const node of nodes(parser.parse(bytes.toString('utf8')))) {
-      const finding = markdownLinkFinding(root, path, node, anchorsFor, source)
+      const finding = markdownLinkFinding(root, path, node, anchorsFor, source, expectedAbsent)
       if (finding) findings.push(finding)
     }
   }
