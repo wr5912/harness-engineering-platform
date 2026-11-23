@@ -1,8 +1,10 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { Script } from 'node:vm'
+import { parseDocument } from 'yaml'
+import { isLegacyMcpDeclaration, managedMcpDeclarations } from '../../runtime/adapters/dsh-container/managed-mcp-seed.mts'
 import { defaultAssetRoot } from '../paths.mts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 import type { Check } from './types.mts'
@@ -38,12 +40,16 @@ function registrations(root: string) {
   return byPath
 }
 
-function observe(root: string, file: string): Outcome[] {
-  if (!lstatSync(file).isFile()) throw new Error('MCP 行为输入必须是仓内普通文件')
+function assertMcpInput(root: string, file: string) {
+  if (!lstatSync(file).isFile()) throw new Error('MCP 检查输入必须是仓内普通文件')
   const actual = relative(realpathSync(root), realpathSync(file))
   if (isAbsolute(actual) || actual === '..' || actual.startsWith('..' + sep)) {
-    throw new Error('MCP 行为输入必须是仓内普通文件')
+    throw new Error('MCP 检查输入必须是仓内普通文件')
   }
+}
+
+function observe(root: string, file: string): Outcome[] {
+  assertMcpInput(root, file)
   const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript')
   const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } })
   const probe = new Script(`
@@ -66,16 +72,35 @@ function observe(root: string, file: string): Outcome[] {
   return JSON.parse(result) as Outcome[]
 }
 
+function checkNativeMcpSeed(businessRoot: string, managed: string) {
+  const seed = `${managed}/web-profile.seed.patch.yml`
+  const seedPath = join(businessRoot, seed)
+  if (!lstatSync(seedPath, { throwIfNoEntry: false })) return
+  assertMcpInput(businessRoot, seedPath)
+  const document = parseDocument(readFileSync(seedPath, 'utf8'), { merge: true, prettyErrors: false })
+  if (document.errors.length) throw new Error(`C-CON-07 无法解析原生 Web 种子：${seed}`)
+  const rows = document.toJS()
+  if (!Array.isArray(rows)) return
+  for (const declaration of managedMcpDeclarations(rows).filter(isLegacyMcpDeclaration)) {
+    const entry = join(businessRoot, managed, 'mcp-manager', basename(declaration.name))
+    if (!existsSync(entry)) throw new Error(`C-CON-07 ${seed} 仍加载缺失的 MCP 管理器入口 ${basename(entry)}`)
+    assertMcpInput(businessRoot, entry)
+  }
+}
+
 /** 历史固定来源仍按原版本装载，此处只比较当前业务工作树中的副本。 */
 export function checkMcpConnectionParity(programRoot: string, businessRoot: string, now = new Date()) {
   const remaining = registrations(programRoot)
   const today = now.toISOString().slice(0, 10)
   const agents = join(businessRoot, 'agents')
   if (!existsSync(join(businessRoot, 'manifest.yaml'))) throw new Error('C-CON-07 缺少业务清单，无法确认当前 MCP 副本')
-  const copies = readdirSync(agents, { withFileTypes: true }).filter(item => item.isDirectory()).map(item =>
-    `agents/${item.name}/dsh/managed/mcp-manager`).filter(path => existsSync(join(businessRoot, path)))
+  const managedRoots = readdirSync(agents, { withFileTypes: true }).filter(item => item.isDirectory()).map(item =>
+    `agents/${item.name}/dsh/managed`)
   const platform = observe(programRoot, join(programRoot, 'plugins/mcp-manager/connection.ts'))
-  for (const copy of copies) {
+  for (const managed of managedRoots) {
+    checkNativeMcpSeed(businessRoot, managed)
+    const copy = `${managed}/mcp-manager`
+    if (!existsSync(join(businessRoot, copy))) continue
     const path = copy + '/connection.ts'
     const expected = remaining.get(path)
     if (!expected) throw new Error(`C-CON-07 当前副本未登记：${path}`)

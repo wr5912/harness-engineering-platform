@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test, { type TestContext } from 'node:test'
@@ -69,4 +69,40 @@ test('C-CON-07 普通 hep check 对已过期副本返回非零', t => {
   assert.equal(checks[0].id, 'C-CON-07')
   assert.equal(checks[0].status, 'error')
   assert.match(checks[0].findings[0].message, /已到期/)
+})
+
+test('C-CON-07 退役副本须同步切换原生 Web 种子', t => {
+  const f = fixture(t)
+  const seed = join(f.business, 'agents/weather/dsh/managed/web-profile.seed.patch.yml')
+  const legacyModule = 'file:///opt/dsh-managed/mcp-manager/index.mjs'
+  const seedPatch = `- insert:
+  - id: mcp-session-manager
+    name: ${legacyModule}
+    config:
+      servers: []
+`
+  f.register('2026-12-07')
+  f.write(seed, seedPatch)
+  const entry = join(dirname(f.copy), 'index.mjs')
+  f.write(entry, 'export const name = "weather-fixture"\n')
+  const check = () => checkMcpConnectionParity(f.program, f.business, new Date('2026-11-23T00:00:00Z'))
+  const missingEntry = /web-profile\.seed\.patch\.yml 仍加载缺失的 MCP 管理器入口 index\.mjs/
+  assert.doesNotThrow(check)
+  rmSync(entry)
+  assert.throws(check, missingEntry)
+  rmSync(dirname(f.copy), { recursive: true })
+  f.write(join(f.program, '.hep/mcp-connection-differences.json'), '{"schemaVersion":1,"copies":[]}')
+  assert.throws(check, missingEntry)
+  f.write(seed, `- insert:
+  - <<: {id: mcp-session-manager, name: ${legacyModule}}
+    config: {servers: []}
+`)
+  assert.throws(check, missingEntry)
+  f.write(seed, seedPatch.replace(legacyModule, 'file:///opt/harness-native-mcp/index.mjs'))
+  assert.doesNotThrow(check)
+  const external = join(f.program, 'external.patch.yml')
+  f.write(external, seedPatch)
+  rmSync(seed)
+  symlinkSync(external, seed)
+  assert.throws(check, /MCP 检查输入必须是仓内普通文件/)
 })
