@@ -2661,6 +2661,36 @@ class TestUpPortOwnership:
         stopper.assert_not_called()
         writer.assert_not_called()
 
+    def test_replace_rejects_unprepared_managed_build_before_stopping(self):
+        candidate = Path(self._temp.name) / "build-harness"
+        managed = candidate / "dsh/managed"
+        plugin = managed / "fixture-plugin"
+        plugin.mkdir(parents=True)
+        patch = Path(self.contract()["patch"]).name
+        shutil.copyfile(self._managed / patch, managed / patch)
+        (plugin / "package-lock.json").write_text("{}", encoding="utf-8")
+        (plugin / "package.json").write_text(json.dumps({"scripts": {"build": "node build.mjs"}, "hep": {"build": {
+            "inputs": ["package.json", "package-lock.json"], "outputs": ["lib/client.js"],
+        }}}), encoding="utf-8")
+        data = Path(self._temp.name) / "build-data"
+        data.mkdir()
+        contract = dict(self.contract(), candidate_source_root=str(candidate), managed=str(managed), asset_root=str(data),
+                        source_ref="git:" + "a" * 40)
+        stderr = io.StringIO()
+        with mock.patch.object(dev, "REPO", data), mock.patch.object(dev, "resolve", return_value=contract), \
+                mock.patch.object(dev, "stop_instance") as stop, mock.patch.object(dev, "write_instance") as write, \
+                contextlib.redirect_stderr(stderr):
+            self.write_existing()
+            registration = dev.STATE_ROOT / "probe/instance.json"
+            previous = registration.read_bytes()
+            with pytest.raises(SystemExit):
+                dev.command_up(self.args(replace=True))
+        assert "托管业务插件构建产物尚未准备" in stderr.getvalue()
+        assert registration.read_bytes() == previous
+        assert not (data / ".local/business-sources/managed-projections").exists()
+        stop.assert_not_called()
+        write.assert_not_called()
+
     def test_replace_stops_own_instance_before_starting(self):
         self.write_existing()
         order = []

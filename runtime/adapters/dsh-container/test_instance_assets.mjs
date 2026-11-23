@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { appliedFiles, assetStatus, digest, evaluationInstance, generationDigest, sourceAssets, verifyFiles } from './instance-assets.ts'
 import { businessSourceDigest } from './business.ts'
-import { missingManagedArtifacts, prepareManagedMount } from './managed-artifacts.mts'
+import { managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-assets-'))
@@ -60,7 +60,7 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
   for (const file of files) rmSync(join(candidate, assets, file.filename))
   assert.equal(prepareManagedMount(candidate, dataRoot, true).managed, raw)
   assert.equal(existsSync(join(dataRoot, '.local/business-sources/managed-projections')), false)
-  assert.equal(businessSourceDigest(sourcePaths, missingManagedArtifacts(candidate, dataRoot)), originalGateway)
+  assert.equal(businessSourceDigest(sourcePaths, managedPayloads(candidate, dataRoot)), originalGateway)
   assert.deepEqual(hostAssets('source'), original)
   const { managed } = prepareManagedMount(candidate, dataRoot)
   assert.notEqual(managed, raw)

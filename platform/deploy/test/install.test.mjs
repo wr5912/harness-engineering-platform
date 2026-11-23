@@ -19,7 +19,10 @@ import { bundlePaths } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
 import { writeRuntimeProjection } from './agent-fixture.mjs'
-import { preparePlatformBusinessBuilds } from '../business-build.mts'
+import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
+import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
+import { managedPayloads, prepareManagedMount } from '../../../runtime/adapters/dsh-container/managed-artifacts.mts'
+import { businessSourceDigest } from '../../../runtime/adapters/dsh-container/business.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
 const previousConfigHome = process.env.XDG_CONFIG_HOME
@@ -629,6 +632,26 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     assert.equal(git(installedBusiness, 'tag', '--list'), 'inline-v1')
     assert.equal(git(installedBusiness, 'status', '--porcelain'), '')
     assert.equal(readFileSync(join(installedBusiness, generated), 'utf8'), generatedBody)
+    const sourceRef = `git:${lockedCommit}`
+    const fixedSource = runtimeSource(target.dataRoot, `business:fixture@${lockedCommit}`)
+    const fixed = join(fixedSource.repository_root, candidate)
+    assert.equal(existsSync(join(fixed, 'dsh/managed/client/lib')), false)
+    const native = join(fixed, 'dsh/managed')
+    assert.equal(prepareManagedMount(fixed, target.dataRoot, true, sourceRef).managed, native)
+    const overlay = managedPayloads(fixed, target.dataRoot, sourceRef)
+    const stored = overlay.get('client/lib/client.js').sourcePath
+    assert.ok(stored.startsWith(join(target.dataRoot, installedBusinessBuildDirectory) + '/'))
+    assert.equal(statSync(join(stored, '../../..')).mode & 0o777, 0o755)
+    const { managed } = prepareManagedMount(fixed, target.dataRoot, false, sourceRef)
+    assert.equal(readFileSync(join(managed, 'client/lib/client.js'), 'utf8'), generatedBody)
+    assert.equal(businessSourceDigest({ managed: native }, overlay), businessSourceDigest({ managed }))
+    const live = join(installedBusiness, candidate)
+    write(join(installedBusiness, generated), '现场旧客户端')
+    assert.equal(readFileSync(join(prepareManagedMount(live, target.dataRoot).managed, 'client/lib/client.js'), 'utf8'), generatedBody)
+    assert.equal(readFileSync(join(installedBusiness, generated), 'utf8'), '现场旧客户端')
+    write(stored, '损坏持久生成结果')
+    assert.throws(() => prepareManagedMount(fixed, target.dataRoot, false, sourceRef), /业务插件构建缓存校验失败/)
+    write(stored, generatedBody)
     for (const [index, sha] of locked.entries()) {
       assert.equal(sha256File(join(installedBusiness, candidate, assets, names[index])), sha)
       assert.equal(sha256File(join(target.dataRoot, store, sha)), sha)

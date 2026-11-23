@@ -9,12 +9,13 @@ export const digest = (value: unknown) => `sha256:${createHash('sha256').update(
 const ignored = /^(?:\.git|\.cache|__pycache__|sessions?|cache|attachments?|runs|evaluation\.md|(?:notes?|remarks?|备注)(?:\.md|\.txt)?)$/i
 
 /** 只读装载闭包；不读取 HOME、会话、评测或备注。路径使用容器命名，避免宿主路径成为版本身份。 */
-function filesAt(host: string, target: string, files: AssetFile[], cache?: AssetFileCache, ancestors = new Set<string>(), excluded: readonly string[] = []): void {
+function filesAt(host: string, target: string, files: AssetFile[], cache?: AssetFileCache, ancestors = new Set<string>(), excluded: readonly string[] = [], replaced?: ReadonlySet<string>): void {
+  if (replaced?.has(target)) return
   const actual = realpathSync(host), info = statSync(actual, { bigint: true })
   if (info.isDirectory()) {
     if (ancestors.has(actual)) return
     const parents = new Set(ancestors).add(actual)
-    for (const name of readdirSync(actual).sort()) if (!ignored.test(name) && !excluded.includes(name)) filesAt(join(actual, name), posix.join(target, name), files, cache, parents, excluded)
+    for (const name of readdirSync(actual).sort()) if (!ignored.test(name) && !excluded.includes(name)) filesAt(join(actual, name), posix.join(target, name), files, cache, parents, excluded, replaced)
   } else if (info.isFile()) {
     const signature = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
     const cached = cache?.[actual]
@@ -37,7 +38,8 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
     const host = projected ? mounts[key] : contract[key]
     if (!host) throw new Error('实例缺少装载资产路径')
     const overlay = key === 'managed' && !projected ? contract.managed_overlay : undefined
-    filesAt(host, target, files, cache, undefined, overlay?.excluded)
+    const replacements = overlay && new Set<string>(overlay.files.map((file: AssetFile) => file.path))
+    filesAt(host, target, files, cache, undefined, overlay?.excluded, replacements)
     if (overlay) files.push(...overlay.files)
   }
   for (const mount of (projected ? manifest.asset_dependencies : contract.asset_dependencies)?.mounts ?? []) filesAt(mount.source, mount.target, files, cache)

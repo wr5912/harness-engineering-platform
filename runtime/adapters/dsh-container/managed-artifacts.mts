@@ -2,6 +2,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renam
 import { basename, dirname, join } from 'node:path'
 import { workspaceLocalRelativePath } from '../../../platform/paths.mts'
 import { businessArtifacts, copyBusinessArtifact, inspectBusinessArtifact } from '../../../platform/deploy/agent/artifact-groups.mts'
+import { managedBusinessOutputs } from '../../../platform/deploy/business-build.mts'
 import { collectEntries, sha256Text, verifyEntries, type FileEntry } from '../../../platform/deploy/manifest.mts'
 import { dataPath } from '../../../platform/plugin/src/tasks/files.ts'
 
@@ -9,24 +10,30 @@ export const managedProjectionExcluded = ['.git', '.local', 'node_modules']
 export const managedProjectionDirectory = workspaceLocalRelativePath('business-sources', 'managed-projections')
 const managedPrefix = 'dsh/managed/'
 
-/** 只读解析候选快照的锁；已有文件仍从原位读取，缺失项才引用内容库。 */
-export function missingManagedArtifacts(candidate: string, dataRoot: string) {
+/** 模型锁缺件与已验证的生成结果共用容器内装载路径。 */
+export function managedPayloads(candidate: string, dataRoot: string, sourceRef?: string) {
   const files = new Map<string, { sha256: string; sourcePath: string }>()
-  for (const [relative, artifact] of businessArtifacts(candidate, dataRoot)) {
+  const assets = businessArtifacts(candidate, dataRoot)
+  for (const [relative, artifact] of assets) {
     if (!existsSync(dataPath(candidate, relative))) files.set(relative.slice(managedPrefix.length), artifact)
+  }
+  for (const [relative, artifact] of managedBusinessOutputs(candidate, dataRoot, sourceRef)) {
+    const path = relative.slice(managedPrefix.length)
+    if (assets.has(relative)) throw new Error(`业务插件构建输出不能同时是锁定制品：${relative}`)
+    files.set(path, artifact)
   }
   return files
 }
 
 /** 宿主状态按逻辑路径来核对原始来源，启动时则校验已物化的同一对象。 */
-export function managedSourceOverlay(candidate: string, dataRoot: string, managed: string) {
-  const missing = missingManagedArtifacts(candidate, dataRoot)
-  if (!missing.size) return
+export function managedSourceOverlay(candidate: string, dataRoot: string, managed: string, sourceRef?: string) {
+  const payloads = managedPayloads(candidate, dataRoot, sourceRef)
+  if (!payloads.size) return
   if (managed === join(candidate, 'dsh/managed')) return {
     excluded: managedProjectionExcluded,
-    files: [...missing].map(([path, artifact]) => ({ path: '/opt/dsh-managed/' + path, sha256: artifact.sha256 })),
+    files: [...payloads].map(([path, artifact]) => ({ path: '/opt/dsh-managed/' + path, sha256: artifact.sha256 })),
   }
-  for (const [path, artifact] of missing) {
+  for (const [path, artifact] of payloads) {
     const file = dataPath(managed, path)
     if (!inspectBusinessArtifact(file, { path, inline: file, sha256: artifact.sha256 })) throw new Error(`托管业务制品投影缺少文件：${path}`)
   }
@@ -38,13 +45,13 @@ function assertProjection(path: string, entries: FileEntry[]) {
   if (problems.length) throw new Error(`托管业务制品投影校验失败：${problems.join('、')}`)
 }
 
-export function prepareManagedMount(candidate: string, dataRoot: string, dryRun = false) {
+export function prepareManagedMount(candidate: string, dataRoot: string, dryRun = false, sourceRef?: string) {
   const managed = dataPath(candidate, 'dsh/managed')
-  const missing = missingManagedArtifacts(candidate, dataRoot)
-  if (!missing.size || dryRun) return { managed }
-  const entries = collectEntries(managed, managedProjectionExcluded)
+  const payloads = managedPayloads(candidate, dataRoot, sourceRef)
+  if (!payloads.size || dryRun) return { managed }
+  const entries = collectEntries(managed, managedProjectionExcluded).filter(entry => !payloads.has(entry.path))
   if (entries.some(file => file.type === 'symlink')) throw new Error('托管业务制品投影不支持未固定的符号链接')
-  for (const [path, artifact] of missing) entries.push({ path, type: 'file', mode: 0o644, sha256: artifact.sha256 })
+  for (const [path, artifact] of payloads) entries.push({ path, type: 'file', mode: 0o644, sha256: artifact.sha256 })
   entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
   const digest = sha256Text(JSON.stringify(entries))
   const target = dataPath(dataRoot, `${managedProjectionDirectory}/${digest}`)
@@ -55,8 +62,9 @@ export function prepareManagedMount(candidate: string, dataRoot: string, dryRun 
   mkdirSync(dirname(target), { recursive: true })
   const temporary = mkdtempSync(join(dirname(target), 'staging-'))
   try {
-    cpSync(managed, temporary, { recursive: true, filter: source => source === managed || !managedProjectionExcluded.includes(basename(source)) })
-    for (const [path, artifact] of missing) {
+    cpSync(managed, temporary, { recursive: true, filter: source => source === managed
+      || !managedProjectionExcluded.includes(basename(source)) && !payloads.has(source.slice(managed.length + 1)) })
+    for (const [path, artifact] of payloads) {
       const destination = dataPath(temporary, path)
       copyBusinessArtifact({ path, sha256: artifact.sha256, inline: destination }, artifact.sourcePath, destination, 0o644)
     }

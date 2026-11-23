@@ -12,7 +12,7 @@ try {
   }
   const { candidate_source_root: candidate, asset_root: dataRoot, managed } = input.contract
   if (process.argv[2] !== 'applied' && candidate && dataRoot && managed && !input.manifest.mounts?.analysis_workspace) {
-    input.contract.managed_overlay = managedSourceOverlay(candidate, dataRoot, managed)
+    input.contract.managed_overlay = managedSourceOverlay(candidate, dataRoot, managed, input.contract.source_ref)
   }
   const value = process.argv[2] === 'evaluation' ? evaluationInstance(input.contract, input.manifest, input.generation, input.directory, input.model)
     : process.argv[2] === 'applied' ? appliedFiles(input.contract, input.manifest, input.directory)

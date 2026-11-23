@@ -23,7 +23,7 @@ import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
-import { verifyWorkspaceBusinessOutputs } from './business-build.mts'
+import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 
 export interface InstallOptions {
@@ -110,9 +110,8 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     const sourceData = join(bundleRoot, bundlePaths.data)
     if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
   }
-  verifyWorkspaceBusinessOutputs(bundleRoot, manifest)
   return { manifest, report, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
-    businessArtifacts: inspectWorkspaceBusinessArtifacts(bundleRoot, manifest) }
+    businessArtifacts: inspectWorkspaceBusinessArtifacts(bundleRoot, manifest), businessOutputs: verifyWorkspaceBusinessOutputs(bundleRoot, manifest) }
 }
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
@@ -122,7 +121,7 @@ export function writeDeploymentLocator(dataRoot: string, managerDshHome: string)
 
 export function install(options: InstallOptions): InstallReport {
   console.error('install: 正在核对安装包文件与目标架构')
-  const { manifest, report, frozenCompositions, businessArtifacts } = inspectBundle(options)
+  const { manifest, report, frozenCompositions, businessArtifacts, businessOutputs } = inspectBundle(options)
   const { prefix, dataRoot } = report
   const bundleRoot = resolve(options.bundleRoot), warnings = report.warnings
   if (options.dryRun) return report
@@ -302,6 +301,7 @@ export function install(options: InstallOptions): InstallReport {
       } } : manifest
       alignBusinessRepository(actual, prefix, dataRoot)
       if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
+      if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs)
     } finally { process.env.PATH = previousPath }
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')

@@ -15,7 +15,7 @@ import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/co
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
-import { managedProjectionExcluded, missingManagedArtifacts, prepareManagedMount } from './managed-artifacts.mts'
+import { managedProjectionExcluded, managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -117,14 +117,14 @@ export function readLocalCapabilities(managed: string): { localTools: string[]; 
 export function businessSourceDigest(paths: Record<string, string>, managedOverlay = new Map<string, { sourcePath: string }>()): string {
   const hash = createHash('sha256')
   function visit(root: string, relative: string, overlay?: typeof managedOverlay): void {
-    const absolute = overlay?.get(relative)?.sourcePath ?? join(root, relative), state = lstatSync(absolute)
-    if (state.isSymbolicLink()) throw new Error('业务资产中存在未固定的符号链接')
-    if (state.isDirectory()) {
-      const names = new Set(readdirSync(absolute))
+    const absolute = overlay?.get(relative)?.sourcePath ?? join(root, relative), state = lstatSync(absolute, { throwIfNoEntry: false })
+    if (state?.isSymbolicLink()) throw new Error('业务资产中存在未固定的符号链接')
+    if (state?.isDirectory() || !state) {
+      const names = new Set(state ? readdirSync(absolute) : []), prefix = relative ? relative + '/' : ''
       for (const path of overlay?.keys() ?? []) {
-        const parent = dirname(path)
-        if (parent === (relative || '.')) names.add(path.slice(relative ? relative.length + 1 : 0))
+        if (path.startsWith(prefix)) names.add(path.slice(prefix.length).split('/', 1)[0]!)
       }
+      if (!state && !names.size) throw new Error('业务资产缺失')
       for (const name of [...names].sort()) if (!managedProjectionExcluded.includes(name)) visit(root, join(relative, name), overlay)
     } else if (state.isFile()) hash.update(relative).update('\0').update(readFileSync(absolute)).update('\0')
     else throw new Error('业务资产类型不支持')
@@ -322,8 +322,8 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.argv[2] === '--prepare-managed') {
-      const { candidate, dryRun } = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true)))
+      const { candidate, dryRun, sourceRef } = JSON.parse(readFileSync(0, 'utf8'))
+      console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true, sourceRef)))
       process.exit(0)
     }
     if (process.argv[2] === '--prepare-mounts') {
@@ -382,7 +382,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const access = readRuntimeBusinessAccess(config.assetRoot)
     const modes = businessLaunchModes(access, input)
     const overlay = input?.sourceCandidate && join(input.sourceCandidate, 'dsh/managed') === input.sourcePaths?.managed
-      ? missingManagedArtifacts(input.sourceCandidate, config.assetRoot) : undefined
+      ? managedPayloads(input.sourceCandidate, config.assetRoot, input.sourceRef) : undefined
     const digest = input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
     if (input?.compose && input?.sourcePaths && digest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
     console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {

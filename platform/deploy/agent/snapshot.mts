@@ -205,7 +205,8 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   }
   const git = source.source_commit ? { commit: source.source_commit, dirty: false } : gitState(source.business_repository)
   const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
-  for (const [path, file] of preparedBusinessOutputs(candidate, input.assetRoot, git.commit, !source.source_commit)) {
+  for (const [path, file] of preparedBusinessOutputs(candidate, input.assetRoot, git.commit, !source.source_commit,
+    source.source_commit ? source.business_repository : undefined)) {
     if (artifacts.has(path)) throw new Error(`业务插件构建输出不能同时是锁定制品：${path}`)
     artifacts.set(path, file)
   }

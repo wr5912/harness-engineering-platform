@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, delimiter, dirname, join, posix, resolve } from 'node:path'
-import { userHome, workspaceLocalPath } from '../paths.mts'
+import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
+import { userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../paths.mts'
 import { preparedBuildNpm } from '../build-env.mts'
 import { runtimeSource } from '../plugin/src/agents/business-source.ts'
 import { assertAssetPath, dataPath } from '../plugin/src/tasks/files.ts'
@@ -11,8 +11,9 @@ import { bundlePaths } from './bundle-layout.mts'
 import { agentCommand } from './agent/process.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
 
-const buildToolchain = { node: process.version, platform: process.platform, arch: process.arch }
-const buildCacheSchema = 2
+const localReceipt = { schemaVersion: 2, node: process.version, platform: process.platform, arch: process.arch }
+const installedReceipt = { schemaVersion: 1, source: 'deployment-media' }
+export const installedBusinessBuildDirectory = workspaceLocalRelativePath('artifacts', 'business-builds')
 const npmNetworkEnv = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
   'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR']
 const npmInstallConfig = ['cache', 'offline', 'prefer_offline', 'prefer_online', 'registry', 'ca', 'cafile', 'strict_ssl', 'proxy',
@@ -64,23 +65,42 @@ function businessBuilds(candidate: string): BusinessBuild[] {
   })
 }
 
-function cachePath(dataRoot: string, build: BusinessBuild, commit: string): string {
+function buildKey(build: BusinessBuild, commit: string, identity: typeof localReceipt | typeof installedReceipt): string {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('无法取得业务插件明确的完整 Git 提交')
-  const key = sha256Text(JSON.stringify({ schemaVersion: buildCacheSchema, commit, ...buildToolchain, inputs: build.inputs }))
-  return workspaceLocalPath(dataRoot, 'build-cache', 'business-plugins', key)
+  const { schemaVersion, ...producer } = identity
+  return sha256Text(JSON.stringify({ schemaVersion, commit, ...producer, inputs: build.inputs }))
 }
 
-function cachedFiles(root: string, build: BusinessBuild): FileEntry[] | undefined {
+function cachePath(dataRoot: string, build: BusinessBuild, commit: string): string {
+  return workspaceLocalPath(dataRoot, 'build-cache', 'business-plugins', buildKey(build, commit, localReceipt))
+}
+
+function installedBuildPath(dataRoot: string, build: BusinessBuild, commit: string): string {
+  return dataPath(dataRoot, `${installedBusinessBuildDirectory}/${buildKey(build, commit, installedReceipt)}`)
+}
+
+function cachedFiles(root: string, build: BusinessBuild, commit: string, identity: typeof localReceipt | typeof installedReceipt): FileEntry[] | undefined {
   if (!existsSync(root)) return
   if (!lstatSync(root).isDirectory()) throw new Error('业务插件构建缓存不是普通目录')
-  const { schemaVersion, key, node, platform, arch, files } = JSON.parse(readFileSync(dataPath(root, 'receipt.json'), 'utf8'))
-  if (schemaVersion !== buildCacheSchema || key !== basename(root) || node !== buildToolchain.node
-    || platform !== buildToolchain.platform || arch !== buildToolchain.arch || !Array.isArray(files)
+  const receipt = JSON.parse(readFileSync(dataPath(root, 'receipt.json'), 'utf8')), { files } = receipt
+  if (receipt.key !== basename(root) || receipt.commit !== commit || Object.entries(identity).some(([name, value]) => receipt[name] !== value)
+    || !Array.isArray(files)
     || JSON.stringify(files.map(entry => entry.path).sort()) !== JSON.stringify(build.outputs)
     || files.some(entry => entry.type !== 'file' || !/^[a-f0-9]{64}$/.test(entry.sha256))) throw new Error('业务插件构建缓存清单不完整')
   const problems = verifyEntries(dataPath(root, 'files'), files)
   if (problems.length) throw new Error(`业务插件构建缓存校验失败：${problems.join('、')}`)
   return files
+}
+
+function publishBuild(target: string, staging: string, build: BusinessBuild, commit: string, identity: typeof localReceipt | typeof installedReceipt) {
+  const files = collectEntries(dataPath(staging, 'files'))
+  writeFileSync(join(staging, 'receipt.json'), JSON.stringify({ ...identity, key: basename(target), commit, files }) + '\n')
+  try { renameSync(staging, target) }
+  catch (error) {
+    const existing = cachedFiles(target, build, commit, identity)
+    if (!existing) throw error
+    if (JSON.stringify(existing) !== JSON.stringify(files)) throw new Error(`同一业务插件构建身份出现不同输出：${build.directory}`)
+  }
 }
 
 function copyEntry(source: string, target: string, entry: FileEntry): void {
@@ -108,7 +128,7 @@ function buildEnvironments(home: string, commit: string) {
 
 async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: string, hooks: AgentPackageHooks): Promise<void> {
   const target = cachePath(dataRoot, build, commit)
-  if (cachedFiles(target, build)) return
+  if (cachedFiles(target, build, commit, localReceipt)) return
   mkdirSync(dirname(target), { recursive: true })
   const temporary = mkdtempSync(join(dirname(target), 'prepare-'))
   const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
@@ -129,11 +149,8 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
       mkdirSync(dirname(output), { recursive: true })
       copyFileSync(generated, output)
     }
-    writeFileSync(join(staged, 'receipt.json'), JSON.stringify({ schemaVersion: buildCacheSchema, key: basename(target), commit,
-      ...buildToolchain, files: collectEntries(files) }) + '\n')
     hooks.signal?.throwIfAborted()
-    try { renameSync(staged, target) }
-    catch (error) { if (!cachedFiles(target, build)) throw error }
+    publishBuild(target, staged, build, commit, localReceipt)
   } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
 
@@ -161,14 +178,26 @@ export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: Age
   for (const id of selected) await prepareSelectedBusinessBuilds(dataRoot, `business:${id}@${commit}`, hooks)
 }
 
-function businessOutputProjection(candidate: string, dataRoot: string, commit: () => string, liveCheckout: boolean) {
+function trackedOutputs(build: BusinessBuild, candidate: string, commit: () => string, liveCheckout: boolean, fixedRepository?: string) {
+  if (liveCheckout) return new Set(run('git', ['-C', build.root, 'ls-files', '-z', '--', ...build.outputs]).split('\0'))
+  if (!fixedRepository) return
+  const prefix = `agents/${basename(candidate)}/${build.directory}/`
+  const names = run('git', ['-C', fixedRepository, 'ls-tree', '-r', '--name-only', '-z', commit(), '--', prefix]).split('\0')
+  return new Set(names.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length)))
+}
+
+function businessOutputProjection(candidate: string, dataRoot: string, resolveCommit: () => string, liveCheckout: boolean, fixedRepository?: string) {
   const files = new Map<string, { sourcePath: string; sha256: string }>()
   const missing = new Set<string>()
+  let resolved: string | undefined
+  const commit = () => resolved ??= resolveCommit()
   for (const build of businessBuilds(candidate)) {
     const complete = build.outputs.every(path => lstatSync(dataPath(build.root, path), { throwIfNoEntry: false })?.isFile())
-    const tracked = complete && liveCheckout ? new Set(run('git', ['-C', build.root, 'ls-files', '-z', '--', ...build.outputs]).split('\0')) : undefined
+    const tracked = complete ? trackedOutputs(build, candidate, commit, liveCheckout, fixedRepository) : undefined
     if (complete && (!tracked || build.outputs.every(path => tracked.has(path)))) continue
-    const target = cachePath(dataRoot, build, commit()), prepared = cachedFiles(target, build)
+    const selected = commit(), delivered = installedBuildPath(dataRoot, build, selected), local = cachePath(dataRoot, build, selected)
+    const installed = cachedFiles(delivered, build, selected, installedReceipt)
+    const target = installed ? delivered : local, prepared = installed ?? cachedFiles(local, build, selected, localReceipt)
     if (!prepared) {
       for (const path of build.outputs) missing.add(`${build.directory}/${path}`)
       continue
@@ -181,15 +210,23 @@ function businessOutputProjection(candidate: string, dataRoot: string, commit: (
 }
 
 /** 构建输出仅在打包机读取。旧提交内的完整 lib 布局仍可以正常交付。 */
-export function preparedBusinessOutputs(candidate: string, dataRoot: string, commit: string, liveCheckout = false) {
-  const { files, missing } = businessOutputProjection(candidate, dataRoot, () => commit, liveCheckout)
+export function preparedBusinessOutputs(candidate: string, dataRoot: string, commit: string, liveCheckout = false, fixedRepository?: string) {
+  const { files, missing } = businessOutputProjection(candidate, dataRoot, () => commit, liveCheckout, fixedRepository)
   if (missing.size) throw new Error(`业务插件构建产物尚未准备：${[...missing].join('、')}；请先运行 release-prepare 或 agent-prepare`)
+  return files
+}
+
+export function managedBusinessOutputs(candidate: string, dataRoot: string, sourceRef?: string) {
+  const { files, missing } = businessOutputProjection(candidate, dataRoot,
+    () => sourceRef ? sourceRef.replace(/^git:/, '') : businessGitHead(candidate), !sourceRef,
+    sourceRef ? businessAgentsRoot(dataRoot) : undefined)
+  if (missing.size) throw new Error(`托管业务插件构建产物尚未准备：${[...missing].join('、')}；请先运行 release-prepare 或 agent-prepare`)
   return files
 }
 
 /** 镜像可先检查源码及依赖声明，包内实际生成文件就绪后使用同一份投影。 */
 export function runtimeBusinessOutputs(candidate: string, dataRoot: string, repository: string, fixedCommit?: string) {
-  return businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit)
+  return businessOutputProjection(candidate, dataRoot, () => fixedCommit ?? businessGitHead(repository), !fixedCommit, fixedCommit ? repository : undefined)
 }
 
 function workspaceCandidates(business: string) {
@@ -209,16 +246,41 @@ export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string,
 }
 
 /** 检查全量介质中的生成文件，安装机不参与构建。 */
-export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Manifest): void {
-  if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) return
+export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Manifest) {
+  if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) return []
   const business = dataPath(bundleRoot, bundlePaths.business)
   const indexed = new Map(manifest.files.map(file => [file.path, file]))
-  const outputs = workspaceCandidates(business).flatMap(relative => businessBuilds(dataPath(business, relative))
-    .flatMap(build => build.outputs.map(output => `${bundlePaths.business}/${relative}/${build.directory}/${output}`)))
-  for (const path of outputs) {
-    const entry = indexed.get(path), file = dataPath(bundleRoot, path)
-    if (entry?.type !== 'file' || !lstatSync(file, { throwIfNoEntry: false })?.isFile() || sha256File(file) !== entry.sha256) {
-      throw new Error(`安装介质的业务插件生成文件缺失或摘要不符：${path}`)
+  const builds = workspaceCandidates(business).flatMap(candidate => businessBuilds(dataPath(business, candidate)))
+  return builds.map(build => {
+    for (const input of build.inputs) {
+      const path = relative(bundleRoot, join(build.root, input.path)), entry = indexed.get(path)
+      if (entry?.type !== 'file' || entry.sha256 !== input.sha256) throw new Error(`安装介质的业务插件构建输入摘要不符：${path}`)
     }
+    const files = build.outputs.map(output => {
+      const path = relative(bundleRoot, join(build.root, output)), entry = indexed.get(path), file = dataPath(bundleRoot, path)
+      if (entry?.type !== 'file' || !lstatSync(file, { throwIfNoEntry: false })?.isFile() || sha256File(file) !== entry.sha256) {
+        throw new Error(`安装介质的业务插件生成文件缺失或摘要不符：${path}`)
+      }
+      return { ...entry, path: output, mode: 0o644 }
+    })
+    return { build, files }
+  })
+}
+
+/** 随包发行文件按业务来源固化，固定 Git 解包和现场升级共用；不依赖打包机 Node。 */
+export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string, outputs: ReturnType<typeof verifyWorkspaceBusinessOutputs>) {
+  for (const { build, files } of outputs) {
+    const target = installedBuildPath(dataRoot, build, commit)
+    if (cachedFiles(target, build, commit, installedReceipt)) {
+      if (verifyEntries(dataPath(target, 'files'), files).length) throw new Error(`同一业务插件构建身份出现不同输出：${build.directory}`)
+      continue
+    }
+    mkdirSync(dirname(target), { recursive: true })
+    const staging = mkdtempSync(join(dirname(target), 'install-'))
+    try {
+      for (const entry of files) copyEntry(build.root, join(staging, 'files'), entry)
+      chmodSync(staging, 0o755)
+      publishBuild(target, staging, build, commit, installedReceipt)
+    } finally { rmSync(staging, { recursive: true, force: true }) }
   }
 }
