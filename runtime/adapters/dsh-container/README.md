@@ -70,15 +70,16 @@ platform/hep image verify-tools --arch amd64 --json
 
 成功构建后脚本根据 `source.lock.json` 和镜像构建输入计算 `image_build_fingerprint`，并把它写入 OCI label；同时打印实际本地 Image ID，并向本 Experiment 的 `evaluation/evidence/dsh-image-build-<UTC>-<PID>.json` 写入只追加的本地构建证据。也可以指定 `--evidence-output FILE`。`source.lock.json` 仅锁构建输入，不填写未取得的 Registry digest；本地标签可重指向，运行前会同时核对标签、Image ID、构建指纹和平台，不能把标签当作不可变身份。
 
-## 候选资产装载
+<a id="候选资产装载"></a>
+## 业务资产装载
 
-实例预览与启动先按[完整 Candidate 装载预检合同](../../../docs/platform-design/03_存储架构与数据契约.md#candidate-asset-validation)核对所选来源，失败发生在写入实例或停止旧实例之前。Web workspace 的 `.env` 必须保留规范注释占位；错误回执中的阶段、路径和修复动作指向来源资产，修复后重新预览，再继续创建。启动成功只证明技术状态，融合的 load/capability 仍需匹配当前资产的封存 Run。
+实例预览和启动按[业务装载资产合同](../../../docs/platform-design/03_存储架构与数据契约.md#candidate-asset-validation)核对所选 Harness。Web workspace 使用 Runtime 的 `.env` 注释占位。业务能力按该来源的封存 Run 验证。
 
-| 容器路径 | 宿主机来源（所选 Experiment） | 评测实例 |
+| 容器路径 | 宿主机来源（所选业务 Harness） | 评测实例 |
 |---|---|---|
-| `/work/harness/workspace` | `candidate/dsh/workspace` | 只读 |
-| `/opt/dsh-presets` | `candidate/dsh/presets` | 只读 |
-| `/opt/dsh-managed` | `candidate/dsh/managed` | 只读 |
+| `/work/harness/workspace` | `dsh/workspace` | 只读 |
+| `/opt/dsh-presets` | `dsh/presets` | 只读 |
+| `/opt/dsh-managed` | `dsh/managed` | 只读 |
 | `/work/reference` | `agents/<agent-id>` | 不挂载 |
 | `/work/eval-input` | 显式声明的被测输入根 | 仅在显式声明时只读 |
 | `/var/lib/dsh` | `<数据根>/.local/instances/<name>/dsh-home` | 运行状态可写 |

@@ -5,9 +5,7 @@ try {
   const [root, id, commit] = process.argv.slice(2)
   if (!root) throw new Error('缺少数据工作区')
   if (!id) throw new Error('请指定业务来源或旧版本 ID')
-  const checked = commit === '--check-assets' || commit === '--analysis-assets'
   const source = id.startsWith('business:') ? businessSource(root, id.slice(9))
-    : checked ? (await import('../../../platform/plugin/src/agents/candidate-assets.ts')).assertCandidateAssets(root, id, commit !== '--analysis-assets')
     : versionSource(root, id, commit)
   process.stdout.write(JSON.stringify(source))
 } catch (error) {

@@ -1,6 +1,4 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { VERSION_ID } from '../version-id.ts'
@@ -13,31 +11,6 @@ export function assertStandaloneVersionSupported(source: { profile?: unknown; ha
 
 export { VERSION_ID } from '../version-id.ts'
 type MapValue = Record<string, any>
-
-function versionFile(root: string, path: string, commit?: string, optional = false): string | undefined {
-    if (commit) {
-      const result = spawnSync('git', ['show', `${commit}:${path}`], { cwd: root, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
-      if (result.status === 0) return result.stdout
-      if (optional) return undefined
-      throw new Error(`固定提交缺少版本文件：${path}`)
-    }
-    let cursor = resolve(root)
-    for (const part of path.split('/')) {
-      cursor = join(cursor, part)
-      if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error(`版本路径不能包含符号链接：${path}`)
-    }
-    if (optional && !existsSync(cursor)) return undefined
-    if (!lstatSync(cursor).isFile() || lstatSync(cursor).size > 2 * 1024 * 1024) throw new Error(`版本文件不可读取：${path}`)
-    return readFileSync(cursor, 'utf8')
-}
-
-export function versionIdentity(root: string, id: string, commit?: string): MapValue {
-  const match = VERSION_ID.exec(id)
-  if (!match || commit && !/^[a-f0-9]{40}$/i.test(commit)) throw new Error('版本或固定提交格式无效')
-  const change = load(versionFile(root, `evolution/experiments/${id}/change.yaml`, commit)!) as MapValue
-  assertVersionIdentity(id, change)
-  return change
-}
 
 export function assertVersionIdentity(id: string, change: MapValue) {
   const match = VERSION_ID.exec(id)
@@ -54,28 +27,25 @@ export function instanceDesiredSource(root: string, manifest: MapValue): string 
   return `business:${id}`
 }
 
-/** 普通派生与迁移共同保留固定父版的运行方式及装载入口。 */
-export function inheritedLoadableAssets(source: MapValue, parentId: string): MapValue {
-  return {
-    workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
-    ...(source.profile === 'sdk' ? { profile: 'sdk' } : {}),
-    preset_id: String(source.preset).split('/')[0], preset_file: source.preset,
-    profile_patch: `dsh/managed/${source.patch}`,
-    ...(source.guard ? { guard: source.guard } : {}),
-    ...(source.profile_manifest ? { profile_manifest: String(source.profile_manifest).slice(`evolution/experiments/${parentId}/candidate/`.length) } : {}),
-  }
-}
-
-/** 只读选定版本；固定父版的所有信息均来自同一提交。 */
-export function versionSource(root: string, id: string, commit?: string): MapValue {
-  const change = versionIdentity(root, id, commit)
-  if (!commit && (change.current_version_id || change.assets_retired)) throw new Error(`当前资产已迁移或清理，请使用固定来源 ${change.archived_ref}${change.current_version_id ? `；当前资产为 ${change.current_version_id}` : ''}`)
+/** 从同一 Git 提交读取历史身份、装载声明及公开环境模板。 */
+export function versionSource(root: string, id: string, commit: string): MapValue {
+  if (!/^[a-f0-9]{40}$/i.test(commit)) throw new Error('旧版本须指定 40 位固定 Git 提交')
+  if (!VERSION_ID.test(id)) throw new Error('旧版本 ID 格式无效')
+  const object = spawnSync('git', ['cat-file', '-t', commit], { cwd: root, encoding: 'utf8' })
+  if (object.status !== 0 || object.stdout.trim() !== 'commit') throw new Error('指定对象不是可读取的 Git 提交')
   const base = `evolution/experiments/${id}`
-  const read = (path: string, optional = false) => versionFile(root, path, commit, optional)
+  const read = (path: string, optional = false): string | undefined => {
+    const result = spawnSync('git', ['show', `${commit}:${path}`], { cwd: root, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+    if (result.status === 0) return result.stdout
+    if (optional) return undefined
+    throw new Error(`固定提交缺少版本文件：${path}`)
+  }
+  const change = load(read(`${base}/change.yaml`)!) as MapValue
+  assertVersionIdentity(id, change)
   const text = read(`${base}/candidate/harness.yaml`, true)
   const harness = text ? load(text) as MapValue : undefined
   let legacy: MapValue | undefined
-  if (commit && !harness?.loadable_assets) {
+  if (!harness?.loadable_assets) {
     for (const path of ['config/sources.json', 'runtime/adapters/dsh-container/sources.json']) {
       const old = read(path, true)
       if (old) { legacy = JSON.parse(old).sources?.[id]; break }

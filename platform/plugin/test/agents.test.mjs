@@ -92,7 +92,7 @@ function fixture({ actualProgram = false } = {}) {
     'runtime/adapters/dsh-container/dsh-eval', 'runtime/adapters/dsh-container/dsh-dev',
     'runtime/adapters/dsh-container/source_contract.py', 'runtime/adapters/dsh-container/version-source.mts',
     'platform/plugin/src/agents/version-source.ts', 'platform/plugin/src/agents/business-source.ts',
-    'platform/plugin/src/agents/candidate-assets.ts', 'platform/plugin/src/agents/asset-text.ts', 'platform/plugin/src/agents/asset-syntax.ts',
+    'platform/plugin/src/agents/asset-text.ts', 'platform/plugin/src/agents/asset-syntax.ts',
     'platform/plugin/src/tasks/files.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/tasks/llm-key.ts', 'platform/plugin/src/tasks/asset-error.ts',
     'platform/paths.mts', 'platform/paths-cli.mts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/models/harness-runtime.ts', 'platform/plugin/src/version-id.ts',
     'runtime/adapters/dsh-container/workspace_paths.py', 'runtime/adapters/dsh-container/scenario_analysis.py',
