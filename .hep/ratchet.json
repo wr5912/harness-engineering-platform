@@ -10,7 +10,7 @@
   "C-SSOT-05": {
     "experiment-path": 27,
     "mcp-credential-path": 7,
-    "mcp-v1-store": 8
+    "mcp-v1-store": 6
   },
   "C-REV-01": {
     "max-depth": 594,

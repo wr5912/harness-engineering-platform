@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { convertLegacyMcpDocument, encode, type McpConfiguration } from '../plugin/src/mcp/store.ts'
+import { convertLegacyMcpDocument } from '../deploy/mcp-schema-migration.mts'
+import { encode, type McpConfiguration } from '../plugin/src/mcp/store.ts'
 
 export function writeMcpFixture(file: string, value: McpConfiguration): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })

@@ -3,14 +3,11 @@ import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, ope
 import { dirname, join } from 'node:path'
 import { prepareBusinessRuntimeFile } from '../business-control/secret-file.ts'
 import { workspaceConfigPath } from '../workspace.ts'
+import { checkMcpGroupShape, checkMcpServerShape, isRecord, mcpServerFields, onlyFields } from './configuration-shape.ts'
 import { migrateServiceOrigins } from '../../../../plugins/mcp-manager/resource-address.ts'
 import { mcpAuthorityProjectionPath, mcpRegistryEnabled, readMcpAuthorityProjection, writeMcpAuthorityProjection,
   type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 
-type Document = { schemaVersion: 1; servers: any[]; groups: any[] }
-type Secrets = { schemaVersion: 1; sharedToken: string; servers: Record<string, {
-  apiKey?: string; loginUsername?: string; loginPassword?: string; headers?: Record<string, string>
-}> }
 export type McpConfiguration = { servers: any[]; groups: any[]; sharedToken: string; sourceTokenDigests?: Record<string, string> }
 export type McpConfigurationView = { revision: string; value: McpConfiguration; publicUrl?: string }
 
@@ -45,72 +42,8 @@ export function mcpConfigurationSchemaVersion(assetRoot: string): unknown {
   return readJson(workspaceConfigPath(assetRoot, 'mcp-manager.json')).value?.schemaVersion
 }
 
-function isRecord(value: unknown): value is Record<string, any> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
-}
-
-const serverFields = new Set(['id', 'serverName', 'description', 'enabled', 'specUrl', 'authType', 'authHeader',
-  'insecureSkipVerify', 'loginUrl', 'loginTokenPath', 'url', 'headers', 'managementUrl', 'tools'])
-const groupFields = new Set(['id', 'members'])
-const memberFields = new Set(['serverId', 'names', 'resourceUris', 'resourceTemplates'])
-const privateFields = new Set(['apiKey', 'loginUsername', 'loginPassword', 'headers'])
-const credentialFields = ['apiKey', 'loginUsername', 'loginPassword'] as const
-function onlyFields(value: Record<string, any>, fields: Set<string>): boolean {
-  return Object.keys(value).every(key => fields.has(key))
-}
-
-function checkDocument(document: any, secrets: any): asserts document is Document {
-  if (!isRecord(document) || !onlyFields(document, new Set(['schemaVersion', 'servers', 'groups']))
-    || document.schemaVersion !== 1 || !Array.isArray(document.servers) || !Array.isArray(document.groups)
-    || !isRecord(secrets) || secrets.schemaVersion !== 1 || typeof secrets.sharedToken !== 'string'
-    || !onlyFields(secrets, new Set(['schemaVersion', 'sharedToken', 'servers']))
-    || !isRecord(secrets.servers)) throw new Error('MCP 数据配置或本地凭据结构无效')
-  for (const server of document.servers) {
-    if (!isRecord(server) || !onlyFields(server, serverFields) || typeof server.id !== 'string'
-      || server.insecureSkipVerify !== undefined && typeof server.insecureSkipVerify !== 'boolean'
-      || server.tools !== undefined && (!isRecord(server.tools) || !onlyFields(server.tools, new Set(['mode', 'names'])))
-      || server.headers !== undefined && (!Array.isArray(server.headers)
-        || server.headers.some((header: unknown) => !isRecord(header) || !onlyFields(header, new Set(['name']))
-          || typeof header.name !== 'string'))) throw new Error('MCP 服务公开配置含无效字段或凭据')
-    for (const field of ['specUrl', 'loginUrl', 'url', 'managementUrl']) {
-      if (!server[field]) continue
-      let url: URL
-      try { url = new URL(server[field]) } catch { throw new Error('MCP 服务地址无效') }
-      if (url.username || url.password || [...url.searchParams.keys()].some(key => /token|secret|passw(?:or)?d|credential|auth|signature|api[-_]?key/i.test(key))) {
-        throw new Error('MCP 服务地址包含凭据参数；请改用受控凭据字段')
-      }
-    }
-  }
-  for (const group of document.groups) {
-    if (!isRecord(group) || !onlyFields(group, groupFields) || typeof group.id !== 'string'
-      || !Array.isArray(group.members) || group.members.some((member: unknown) => !isRecord(member)
-        || !onlyFields(member, memberFields))) throw new Error('MCP 分组公开配置含无效字段')
-  }
-  for (const [id, value] of Object.entries(secrets.servers)) {
-    if (!document.servers.some(server => server.id === id) || !isRecord(value) || !onlyFields(value, privateFields)
-      || credentialFields.some(key => value[key] !== undefined && typeof value[key] !== 'string')
-      || value.headers !== undefined && (!isRecord(value.headers)
-        || Object.entries(value.headers).some(([name, item]) => typeof item !== 'string'
-          || !document.servers.find((server: any) => server.id === id)?.headers?.some((header: { name: string }) => header.name === name)))) {
-      throw new Error('MCP 本地凭据与服务配置不一致')
-    }
-  }
-}
-
-function merge(document: Document, secrets: Secrets): McpConfiguration {
-  return { servers: document.servers.map(server => {
-    const privateValue = secrets.servers[server.id] ?? {}
-    return { ...server,
-      ...Object.fromEntries(credentialFields.filter(key => Object.hasOwn(privateValue, key)).map(key => [key, privateValue[key]])),
-      ...(server.headers !== undefined ? { headers: server.headers.map((header: { name: string }) => ({
-        ...header, value: privateValue.headers?.[header.name] ?? '',
-      })) } : {}),
-    }
-  }), groups: document.groups, sharedToken: secrets.sharedToken }
-}
-
 const authFields = ['authType', 'authHeader', 'apiKey', 'loginUrl', 'loginUsername', 'loginPassword', 'loginTokenPath'] as const
-const canonicalServerFields = new Set([...serverFields].filter(field => !authFields.some(key => key === field)).concat('auth'))
+const canonicalServerFields = new Set([...mcpServerFields, 'auth'])
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const tokenPathPattern = /^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*$/
 
@@ -198,21 +131,9 @@ export function decode(document: any): McpConfiguration {
     }))) throw new Error('MCP Header 无效或重复')
     return { ...configuration, ...credentials, ...(headers === undefined ? {} : { headers }) }
   })
-  const sharedToken = document.publicationAuth.bearerToken
-  // Reuse the existing URL, tool and group shape checks for both disk schemas.
-  checkDocument({ schemaVersion: 1, servers: servers.map(server => {
-    const { apiKey, loginUsername, loginPassword, headers, ...fields } = server
-    return { ...fields, ...(headers === undefined ? {} : { headers: headers.map(({ name }: { name: string }) => ({ name })) }) }
-  }), groups: document.groups }, { schemaVersion: 1, sharedToken, servers: {} })
-  return { servers, groups: document.groups, sharedToken }
-}
-
-/** 仅供离线迁移读取旧的公开配置与其所属凭据。 */
-export function convertLegacyMcpDocument(document: unknown, credentials: unknown) {
-  checkDocument(document, credentials)
-  const canonical = encode(merge(document, credentials as Secrets))
-  decode(canonical)
-  return canonical
+  for (const server of servers) checkMcpServerShape(server)
+  checkMcpGroupShape(document.groups)
+  return { servers, groups: document.groups, sharedToken: document.publicationAuth.bearerToken }
 }
 
 export function mcpRuntimeCatalogPath(assetRoot: string): string {

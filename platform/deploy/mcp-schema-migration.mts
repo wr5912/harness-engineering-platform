@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { convertLegacyMcpDocument, decode, McpConfigStore, mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
+import { decode, encode, McpConfigStore, mcpRuntimeCatalogPath, type McpConfiguration } from '../plugin/src/mcp/store.ts'
+import { checkMcpGroupShape, checkMcpServerShape, isRecord, mcpServerFields, onlyFields } from '../plugin/src/mcp/configuration-shape.ts'
 import { mcpRegistryEnabled } from '../store/mcp-credentials-projection.mts'
 
 const configPath = 'mcp/manager.json'
@@ -20,6 +21,61 @@ const locks = [
 type Artifact = { path: string; bytes: Buffer } | { path: string; target: string }
 type Plan = { root: string; source: string; original: Buffer; canonical: unknown; sourceVersion: 1 | 2
   sourceDigest: string; retired: Artifact[]; rewrite: boolean }
+
+type LegacyDocument = { schemaVersion: 1; servers: any[]; groups: any[] }
+type LegacyCredentials = { schemaVersion: 1; sharedToken: string; servers: Record<string, {
+  apiKey?: string; loginUsername?: string; loginPassword?: string; headers?: Record<string, string>
+}> }
+
+const legacyServerFields = new Set([...mcpServerFields, 'authType', 'authHeader', 'loginUrl', 'loginTokenPath'])
+const headerFields = new Set(['name'])
+const privateFields = new Set(['apiKey', 'loginUsername', 'loginPassword', 'headers'])
+const credentialFields = ['apiKey', 'loginUsername', 'loginPassword'] as const
+
+function checkLegacyDocument(document: any, secrets: any): asserts document is LegacyDocument {
+  if (!isRecord(document) || !onlyFields(document, new Set(['schemaVersion', 'servers', 'groups']))
+    || document.schemaVersion !== 1 || !Array.isArray(document.servers) || !Array.isArray(document.groups)
+    || !isRecord(secrets) || secrets.schemaVersion !== 1 || typeof secrets.sharedToken !== 'string'
+    || !onlyFields(secrets, new Set(['schemaVersion', 'sharedToken', 'servers']))
+    || !isRecord(secrets.servers)) throw new Error('MCP 数据配置或本地凭据结构无效')
+  for (const server of document.servers) {
+    if (!isRecord(server) || !onlyFields(server, legacyServerFields)
+      || server.headers !== undefined && (!Array.isArray(server.headers)
+        || server.headers.some((header: unknown) => !isRecord(header) || !onlyFields(header, headerFields)
+          || typeof header.name !== 'string'))) throw new Error('MCP 服务公开配置含无效字段或凭据')
+    checkMcpServerShape(server)
+  }
+  checkMcpGroupShape(document.groups)
+  for (const [id, value] of Object.entries(secrets.servers)) {
+    if (!document.servers.some(server => server.id === id) || !isRecord(value) || !onlyFields(value, privateFields)
+      || credentialFields.some(key => value[key] !== undefined && typeof value[key] !== 'string')
+      || value.headers !== undefined && (!isRecord(value.headers)
+        || Object.entries(value.headers).some(([name, item]) => typeof item !== 'string'
+          || !document.servers.find((server: any) => server.id === id)?.headers?.some((header: { name: string }) => header.name === name)))) {
+      throw new Error('MCP 本地凭据与服务配置不一致')
+    }
+  }
+}
+
+function mergeLegacyCredentials(document: LegacyDocument, secrets: LegacyCredentials): McpConfiguration {
+  return { servers: document.servers.map(server => {
+    const privateValue = secrets.servers[server.id] ?? {}
+    return { ...server,
+      ...Object.fromEntries(credentialFields.filter(key => Object.hasOwn(privateValue, key)).map(key => [key, privateValue[key]])),
+      ...(server.headers !== undefined ? { headers: server.headers.map((header: { name: string }) => ({
+        ...header, value: privateValue.headers?.[header.name] ?? '',
+      })) } : {}),
+    }
+  }), groups: document.groups, sharedToken: secrets.sharedToken }
+}
+
+/** 仅由显式迁移读取旧公开配置及其所属凭据。 */
+export function convertLegacyMcpDocument(document: unknown, credentials: unknown) {
+  checkLegacyDocument(document, credentials)
+  const canonical = encode(mergeLegacyCredentials(document, credentials as LegacyCredentials))
+  decode(canonical)
+  return canonical
+}
 
 function lstat(path: string) {
   try { return lstatSync(path) } catch (error) {
