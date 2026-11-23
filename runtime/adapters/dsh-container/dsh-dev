@@ -1343,15 +1343,23 @@ def native_mcp_has_spec(entry) -> bool:
     return bool(spec.value)
 
 
-def native_mcp_validate_raw_source(entry):
-    fields = mcp_patch_fields(entry)
+def native_mcp_http_address(value) -> urllib.parse.SplitResult | None:
+    if not isinstance(value, yaml.ScalarNode) or value.tag != "tag:yaml.org,2002:str":
+        return None
     try:
-        address = urllib.parse.urlsplit(fields["specUrl"].value)
+        address = urllib.parse.urlsplit(value.value)
         _ = address.port
     except ValueError:
-        address = urllib.parse.urlsplit("")
-    if (not address.hostname or address.scheme not in ("http", "https")
+        return None
+    if (address.scheme not in ("http", "https") or not address.hostname
             or address.username is not None or address.password is not None or address.fragment):
+        return None
+    return address
+
+
+def native_mcp_validate_raw_source(entry):
+    fields = mcp_patch_fields(entry)
+    if native_mcp_http_address(fields.get("specUrl")) is None:
         fail("保留的 OpenAPI 来源规范地址无效")
     for name in ("url", "managementUrl", "headers"):
         value = fields.get(name)
@@ -1366,14 +1374,8 @@ def native_mcp_replacement(old, desired) -> str:
     retired = {"specUrl", "insecureSkipVerify", "apiKey", "authType", "authHeader", "loginUrl",
                "loginUsername", "loginPassword", "loginTokenPath", "url", "headers", "managementUrl"}
     replacement = mcp_patch_fields(desired)
-    url = replacement.get("url")
-    try:
-        address = urllib.parse.urlsplit(url.value if isinstance(url, yaml.ScalarNode) and url.tag == "tag:yaml.org,2002:str" else "")
-        _ = address.port
-    except ValueError:
-        address = urllib.parse.urlsplit("")
-    if (not address.hostname or address.scheme not in ("http", "https") or address.username is not None or address.password is not None
-            or address.query or address.fragment or retired.intersection(replacement) - {"url", "headers"}):
+    address = native_mcp_http_address(replacement.get("url"))
+    if address is None or address.query or retired.intersection(replacement) - {"url", "headers"}:
         fail("固定来源 seed 缺少明确匹配的普通 MCP 连接")
     headers = replacement.get("headers")
     if headers is not None:
