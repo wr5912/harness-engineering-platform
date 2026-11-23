@@ -1,7 +1,7 @@
 import { BlockList, isIP } from 'node:net'
-import { buildInspectionDocument } from '@hep-extension/inspection-report'
-import { publicErrorText, renderDocument, reportFormatting, safeProjection } from '@hep-extension/report-document'
-import { createInspectionOperations, withCompletion } from '@hep-extension/inspection-operations'
+import { artifacts } from '@hep-extension/inspection-report'
+import { publicErrorText } from '@hep-extension/report-document'
+import { withCompletion } from '@hep-extension/inspection-operations'
 import type { CompositionWorkflow, WorkflowContext } from '@harness-platform/mcp/extension'
 
 
@@ -212,26 +212,10 @@ export function summary(kind: string, items: any[], context: WorkflowContext, ex
   return { kind, run_id: context.runId, generated_at: generatedAt, execution_status: executionStatus, source, scope: shared.scope, complete, status: complete ? 'completed' : 'incomplete',
     counts: Object.fromEntries(['normal', 'abnormal', 'unknown', 'not_applicable', 'failed'].map(status => [status, items.filter(item => item.status === status).length])), items }
 }
-const inspectionReportFormatting = Object.freeze({ ...reportFormatting, safeProjection, withCompletion })
-
-export const {
-  buildInspectionOperations, renderInspectionChatMarkdown, renderInspectionMarkdown, renderInspectionMarkdownDetailed,
-  renderInspectionOperationsParts, renderInspectionOperationsHtml,
-} = createInspectionOperations({ escapeHtml: reportFormatting.escapeHtml, safeProjection })
-
-export function renderInspectionReport(result: Record<string, any>) {
-  return renderDocument(buildInspectionDocument(safeProjection(result), buildInspectionOperations(result),
-    renderInspectionOperationsParts(result), inspectionReportFormatting))
-}
-
-export function artifacts(result: Record<string, any>) {
-  const enriched = { ...result, generated_at: new Date().toISOString() }
-  const body = renderInspectionReport(enriched)
-  return [{ id: 'report', filename: 'inspection-report.html', contentType: 'text/html; charset=utf-8', body },
-    { id: 'details', filename: 'inspection-details.json', contentType: 'application/json', body: JSON.stringify(enriched, null, 2) },
-    { id: 'chat', filename: 'inspection-chat.md', contentType: 'text/markdown; charset=utf-8', body: renderInspectionChatMarkdown(enriched) },
-    { id: 'markdown', filename: 'inspection-report.md', contentType: 'text/markdown; charset=utf-8', body: renderInspectionMarkdown(enriched) }]
-}
+export {
+  artifacts, buildInspectionOperations, renderInspectionChatMarkdown, renderInspectionMarkdown, renderInspectionMarkdownDetailed,
+  renderInspectionOperationsParts, renderInspectionOperationsHtml, renderInspectionReport,
+} from '@hep-extension/inspection-report'
 
 export function base(soc: Soc, withRules = false): Pick<CompositionWorkflow, 'inputSchema' | 'connections' | 'prepare' | 'artifacts'> {
   return { inputSchema, connections: config => [...new Set(Object.values(config.connections ?? {}))], prepare: (input, config, signal, context) => tools(soc).prepare(input, config, signal, withRules, context), artifacts }
