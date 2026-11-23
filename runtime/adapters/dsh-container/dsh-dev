@@ -1757,7 +1757,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     if current is not None:
         _, manifest = current
         validate_existing_identity(args.name, manifest, contract, args.mode, args.analysis_workspace)
-    selected_native_mcp = not args.analysis_workspace and uses_native_mcp(contract.get("profile_manifest"))
+    selected_native_mcp = not (args.analysis_workspace or business_file) and uses_native_mcp(contract.get("profile_manifest"))
     saved_native_mcp = current is not None and current[1].get("native_mcp")
     if selected_native_mcp or saved_native_mcp:
         if business_file:
@@ -2852,13 +2852,14 @@ def _command_up(args: argparse.Namespace, contract: dict,
                 current: tuple[Path, dict] | None) -> None:
     if getattr(args, "analysis_workspace", None) is None:
         assert_project_workspace_origin(contract, instance_dir(args.name))
-    selected = selected_runtime_image(current)
     explicit = {key: value for key, value in {
         "local_image_tag": getattr(args, "image_tag", None),
         "image_id": getattr(args, "image_id", None),
         "build_fingerprint": getattr(args, "image_fingerprint", None),
         "platform": getattr(args, "image_platform", None),
     }.items() if value}
+    # 新直连实例的公共 MCP 入口由来源的 standalone 锁定镜像提供。
+    selected = {} if current is None and contract.get("native_mcp") else selected_runtime_image(current)
     if getattr(args, "dry_run", False):
         # 预览也展示环境默认/既有实例镜像；不在 dry-run 中调用 Docker 做身份核对。
         contract["image"] = {**contract.get("image", {}), **selected, **explicit}
@@ -2883,7 +2884,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
     else:
         check_environment(contract, args.analysis_workspace, runtime_environment)
     mcp_sync = sync_source_mcp(contract, current[1]) if getattr(args, "apply_source_mcp", False) else None
-    # 显式切换参数优先；没有显式切换时，新实例使用平台默认镜像，既有实例继续使用登记镜像。
+    # 显式镜像参数覆盖当前启动路径选出的默认值。
     override = {**selected, **explicit}
     identity = validate_image_identity(contract, current=current, replace=getattr(args, "replace", False), override=override or None)
     if args.port in reserved_instance_ports(args.name):

@@ -264,6 +264,17 @@ test('网页入口保留登记错误并隐藏配置解析细节', t => {
   assert.ok(!malformed.stderr.includes('private-secret-value'))
 })
 
+test('受管渲染将平台与旧原生入口的同槽位声明转为相同网关配置', t => {
+  const f = fixture(t), render = () => renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input)
+  const legacy = render()
+  const seed = join(f.managed, 'web-profile.seed.patch.yml')
+  const shared = readFileSync(seed, 'utf8').replace('file:///opt/dsh-managed/mcp-manager/index.mjs', 'file:///opt/harness-native-mcp/index.mjs')
+  writeFileSync(seed, shared)
+  assert.deepEqual(render(), legacy)
+  writeFileSync(seed, shared.replace('mcp-session-manager', 'unrelated-slot'))
+  assert.throws(render, /MCP manager 声明冲突或配置无效/)
+})
+
 test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保持，所有代码与策略只读装载', t => {
   const f = fixture(t), result = renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input), compose = yaml.load(result.compose), patch = yaml.load(result.patch)
   assert.equal(compose.services.dsh.image, 'standard-image')

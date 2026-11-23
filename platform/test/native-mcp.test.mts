@@ -54,6 +54,10 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
         checked(docker('volume', 'rm', volume), '清理本次隔离卷')
       }
     }
+    if (existsSync(join(data, 'workspace.json'))) {
+      rmSync(join(data, '.local/runtime-images/registry.json'), { force: true })
+      checked(instance(['runtime-image-sync']), '解除私有夹具的临时镜像引用')
+    }
     rmSync(root, { recursive: true, force: true })
   })
   const write = (file: string, content: string) => {
@@ -77,16 +81,23 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
     const fingerprint = labels['org.harness-engineering-platform.dsh.image-build-fingerprint']
     assert.ok(fingerprint && image.Os === 'linux' && image.Architecture === arch)
     assert.equal(labels['io.hep.runtime-role'], role)
-    return ['--image-tag', reference, '--image-id', image.Id,
-      '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`]
+    return {
+      args: ['--image-tag', reference, '--image-id', image.Id,
+        '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`],
+      selection: { tag: reference, id: image.Id, fingerprint, arch },
+    }
   }
   assert.ok(standaloneImage && managedImage)
-  const standalone = imageArguments(standaloneImage, 'standalone')
-  const managedRuntime = imageArguments(managedImage, 'managed')
+  const { args: standalone } = imageArguments(standaloneImage, 'standalone')
+  const { args: managedRuntime, selection: managedSelection } = imageArguments(managedImage, 'managed')
 
   json(join(data, 'workspace.json'), { schemaVersion: 1, id: workspace })
   json(join(data, 'config/repositories.json'), { schemaVersion: 1, repositories: [{ id: 'business-agents', path: business }] })
   json(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
+  const gatewayFile = join(data, 'config/business-access.json')
+  json(gatewayFile, { schemaVersion: 1, enabled: true, agents: [], gateway: {
+    publicOrigin: 'http://host.docker.internal:53190', instances: [],
+  } })
   const defaults = yaml.load(readFileSync(join(adapter, 'runtime-model.patch.yml'), 'utf8')).find((row: { id: string }) => row.id === 'agent-default-model').config
   json(join(data, 'config/business-model-default.json'), { schema_version: '1.2', default: defaults })
   write(join(business, 'manifest.yaml'), yaml.dump({ schema_version: 1, agents: [
@@ -156,6 +167,17 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const launchArguments = (source: string, instance: string) => ['up', '--source', source, '--mode', 'eval', '--name', instance,
     '--unsafe-no-auth', '--skip-testing-notice']
   const current = launchArguments(`business:${agentId}`, name)
+  json(join(data, '.local/runtime-images/registry.json'), { schemaVersion: 1, selected: managedSelection })
+  const directPlan = JSON.parse(checked(instance([...current, '--dry-run']), '新直连默认镜像预览'))
+  assert.equal(directPlan.image_tag, standaloneImage)
+  assert.ok(directPlan.mounts.some((item: { container: string }) => item.container === '/opt/harness-native-mcp'))
+
+  const gatewayArgs = ['--business-control', gatewayFile, '--business-identity-mode', 'development', '--business-access-mode', 'anonymous']
+  const gatewayPlan = JSON.parse(checked(instance([...current.filter(arg => arg !== '--unsafe-no-auth'), ...gatewayArgs, '--dry-run']), '新受管实例预览'))
+  assert.equal(gatewayPlan.image_tag, managedImage)
+  assert.ok(!gatewayPlan.mounts.some((item: { container: string }) => item.container === '/opt/harness-native-mcp'))
+  assert.match(gatewayPlan.web_base_path, /^\/agents\//)
+
   const rejected = instance([...current, ...managedRuntime], 30_000)
   assert.notEqual(rejected.status, 0)
   assert.match(rejected.stderr, /原生 MCP 分组需要 standalone Runtime/)
@@ -163,8 +185,9 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(existsSync(registration(name)), false)
   t.diagnostic('managed Runtime 拒绝原生入口，未留下实例目录或容器')
   const launch = [...current, ...standalone]
-  const initial = JSON.parse(await live(launch))
+  const initial = JSON.parse(await live(current))
   assert.equal(initial.dsh_running, true)
+  assert.equal(initial.image_tag, standaloneImage)
   assert.equal(initial.asset_status.status, 'current')
   const base = new URL(initial.base_url)
   const native = async (method: string, args: object = {}) => {
@@ -191,8 +214,8 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     assert.ok(ns, 'Cordis settings 必须保留原生槽位')
     return ns
   }
-  const groupCall = async (group: string, method: string, params: object = {}) => {
-    const response = await fetch(new URL(`mcp/groups/${group}/v2`, base), { method: 'POST',
+  const groupCall = async (group: string, method: string, params: object = {}, version = 2) => {
+    const response = await fetch(new URL(`mcp/groups/${group}${version === 2 ? '/v2' : ''}`, base), { method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
         'mcp-protocol-version': '2025-06-18' },
       body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }), signal: AbortSignal.timeout(10_000) })
@@ -220,6 +243,10 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.ok((await browser.text()).includes('dsh-web-mcp-manager'), '原生 Web 启动页必须公布客户端包')
   assert.equal((await management({ action: 'test', serverId: 'weather' })).tools[0].name, 'forecast')
   await assertGroup('weather')
+  const legacyTools = await groupCall('weather', 'tools/list', {}, 1)
+  assert.equal(legacyTools.tools[0].name, 'mcp__weather__forecast')
+  const legacyCall = await groupCall('weather', 'tools/call', { name: legacyTools.tools[0].name, arguments: {} }, 1)
+  assert.equal(legacyCall.content[0].text, '晴 22°C')
   const before = await settings()
   const savedGroup = { ...groups[0], id: 'saved-weather' }
   const saved = await native('settings/mutate', { ns: before.ns, ops: [{ op: 'set', path: ['groups'], value: [savedGroup] }],
@@ -237,7 +264,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.ok(traffic.includes('tools/call') && traffic.includes('resources/read'))
   t.diagnostic('standalone 原生分组的工具、资源和 HOME 切换重启已核验')
 
-  const gateway = instance([...launch.filter(arg => arg !== '--unsafe-no-auth'), '--replace', '--business-control', join(root, 'gateway.json')])
+  const gateway = instance([...launch.filter(arg => arg !== '--unsafe-no-auth'), '--replace', ...gatewayArgs])
   assert.notEqual(gateway.status, 0)
   assert.match(gateway.stderr, /原生 MCP 入口只用于直连 Web Profile/)
   await assertGroup('saved-weather')
