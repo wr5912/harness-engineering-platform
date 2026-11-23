@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 import { docRules } from './doc-rules.mts'
 import { sourceAssertionsCheck } from './test-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
@@ -93,6 +95,89 @@ function* nodes(node: MarkdownNode): Generator<MarkdownNode> {
 
 const markupText = (node: MarkdownNode): string => node.value ?? (node.children ?? []).map(markupText).join('')
 
+type MarkdownSource = { url: URL, commitPrefix: string, sha256: string }
+
+function pinnedMarkdownSource(value: unknown, sha256: unknown): MarkdownSource | undefined {
+  if (typeof value !== 'string' || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return
+  const url = URL.parse(value)
+  const commitPrefix = url?.pathname.match(/^\/[\w-]+\/[\w.-]+\/[0-9a-f]{40}\//)?.[0]
+  if (url?.origin !== 'https://raw.githubusercontent.com' || url.username || url.password || url.search || url.hash
+    || !commitPrefix || !markdown.test(url.pathname)) return
+  return { url, commitPrefix, sha256 }
+}
+
+function sourceDocuments(agent: string, read: Context['read']) {
+  const sources = new Map<string, MarkdownSource | undefined>()
+  const parseAsset = (path: string) => {
+    const bytes = read(path)
+    try { return bytes && parse(bytes.toString('utf8'), { logLevel: 'silent' }) }
+    catch { return undefined }
+  }
+  const asset = (value: unknown) => typeof value === 'string' && value && !posix.isAbsolute(value)
+    && !value.split('/').some(part => !part || part === '.' || part === '..') ? posix.join(agent, value) : undefined
+  const assets = parseAsset(`${agent}/harness.yaml`)?.loadable_assets
+  const workspace = asset(assets?.workspace), managed = asset(assets?.managed_root), profile = asset(assets?.profile_patch)
+  if (!workspace || !managed || !profile?.startsWith(`${managed}/`) || !/\.ya?ml$/.test(profile)) return sources
+  const operations = parseAsset(profile)
+  if (!Array.isArray(operations)) return sources
+  const entries = operations.flatMap(operation => Array.isArray(operation?.insert) ? operation.insert : [])
+  const documents = entries.flatMap(entry => entry?.name === '/opt/dsh-managed/task-runtime.mjs' && entry.config?.kind === 'research'
+    && Array.isArray(entry.config.sourceDocuments) ? entry.config.sourceDocuments : [])
+  for (const document of documents) {
+    if (typeof document?.path !== 'string' || !/^references\/[a-z0-9-]+\.md$/.test(document.path)) continue
+    const path = posix.join(workspace, document.path)
+    sources.set(path, sources.has(path) ? undefined : pinnedMarkdownSource(document.url, document.sha256))
+  }
+  return sources
+}
+
+function researchMarkdownSources(root: string, read: Context['read']) {
+  const imports = new Map<string, ReturnType<typeof sourceDocuments>>()
+  const physicalRoot = realpathSync(root)
+  // 声明和快照只能来自该智能体自己的资产位置。
+  const directFile = (path: string) => {
+    const target = join(physicalRoot, path)
+    return existsSync(target) && realpathSync(target) === target
+  }
+  const readAsset = (path: string) => directFile(path) ? read(path) : undefined
+  return (path: string, bytes: Buffer): { source?: MarkdownSource; finding?: Finding } => {
+    const agent = /^(agents\/[a-z0-9-]+)\//.exec(path)?.[1]
+    if (!agent || !/\/references\/[a-z0-9-]+\.md$/.test(path) || !directFile(path)) return {}
+    if (!imports.has(agent)) imports.set(agent, sourceDocuments(agent, readAsset))
+    const source = imports.get(agent)?.get(path)
+    if (!source || createHash('sha256').update(bytes).digest('hex') === source.sha256) return { source }
+    return { finding: { path, message: '固定上游文档 SHA-256 不符，按本地链接继续校验' } }
+  }
+}
+
+function markdownLinkFinding(root: string, path: string, node: MarkdownNode, anchorsFor: (path: string) => Set<string>, source?: MarkdownSource): Finding | undefined {
+  const url = node.url
+  if (!url || isAbsolute(url) || /^[a-z][a-z0-9+.-]*:/i.test(url)) return
+  const [pathname, fragment] = url.split('#', 2)
+  const line = node.position?.start.line
+  try {
+    const decoded = decodeURIComponent(pathname)
+    const anchor = decodeURIComponent(fragment ?? '')
+    if (pathname && source) {
+      const upstream = new URL(url, source.url)
+      const upstreamPath = posix.normalize(decodeURIComponent(upstream.pathname))
+      if (upstream.origin !== source.url.origin || !upstreamPath.startsWith(source.commitPrefix)) {
+        return { path, line, message: '相对链接超出固定上游提交根' }
+      }
+      // 其他上游文件等同普通外链；同页锚点仍可使用已核对的本地字节。
+      if (upstreamPath !== decodeURIComponent(source.url.pathname)) return
+    }
+    const target = pathname && !source ? resolve(root, dirname(path), decoded) : join(root, path)
+    if (!existsSync(target)) return { path, line, message: `修复相对链接目标 ${relative(root, target)}` }
+    if (anchor && markdown.test(target) && !/^L\d+(?:-L\d+)?$/.test(anchor) && !anchorsFor(target).has(anchor)) {
+      return { path, line, message: `修复链接的标题或锚点 ${relative(root, target)}#${anchor}` }
+    }
+  } catch (error) {
+    const message = error instanceof URIError ? '修复链接中的无效 URL 转义' : '确认链接目标可读'
+    return { path, line, message }
+  }
+}
+
 async function markdownChecks({ root, files, read }: Context) {
   const mdFiles = files.filter(path => markdown.test(path) && !/(?:^|\/)(?:test|tests)\/evidence\//.test(path))
   if (!mdFiles.length) return []
@@ -100,6 +185,7 @@ async function markdownChecks({ root, files, read }: Context) {
     import('unified'), import('remark-parse'), import('github-slugger'),
   ])
   const parser = unified().use(remarkParse)
+  const researchSource = researchMarkdownSources(root, read)
   const anchors = new Map<string, Set<string>>()
   const anchorsFor = (path: string) => {
     const cached = anchors.get(path)
@@ -115,25 +201,13 @@ async function markdownChecks({ root, files, read }: Context) {
   }
   const findings: Finding[] = []
   for (const path of mdFiles) {
-    const data = read(path)?.toString('utf8')
-    if (!data) continue
-    for (const node of nodes(parser.parse(data))) {
-      const url = node.url
-      if (!url || isAbsolute(url) || /^[a-z][a-z0-9+.-]*:/i.test(url)) continue
-      const [pathname, fragment] = url.split('#', 2)
-      const line = node.position?.start.line
-      try {
-        const target = pathname ? resolve(root, dirname(path), decodeURIComponent(pathname)) : join(root, path)
-        const anchor = decodeURIComponent(fragment ?? '')
-        if (!existsSync(target)) {
-          findings.push({ path, line, message: `修复相对链接目标 ${relative(root, target)}` })
-        } else if (anchor && markdown.test(target) && !/^L\d+(?:-L\d+)?$/.test(anchor) && !anchorsFor(target).has(anchor)) {
-          findings.push({ path, line, message: `修复链接的标题或锚点 ${relative(root, target)}#${anchor}` })
-        }
-      } catch (error) {
-        const message = error instanceof URIError ? '修复链接中的无效 URL 转义' : '确认链接目标可读'
-        findings.push({ path, line, message })
-      }
+    const bytes = read(path)
+    if (!bytes?.length) continue
+    const { source, finding: provenanceFinding } = researchSource(path, bytes)
+    if (provenanceFinding) findings.push(provenanceFinding)
+    for (const node of nodes(parser.parse(bytes.toString('utf8')))) {
+      const finding = markdownLinkFinding(root, path, node, anchorsFor, source)
+      if (finding) findings.push(finding)
     }
   }
   return findings

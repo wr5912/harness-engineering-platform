@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -139,6 +140,58 @@ test('C-DOC-02 校验缺失文件和同文件链接锚点', t => {
   const result = check('C-DOC-02')
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.map(({ line }) => line), [3, 4])
+})
+
+const researchDocument = 'agents/research/dsh/workspace/references/imported.md'
+const upstreamRef = 'a'.repeat(40)
+function researchPatch(content, ref = upstreamRef) {
+  return JSON.stringify([{ insert: [{ name: '/opt/dsh-managed/task-runtime.mjs', config: { kind: 'research', sourceDocuments: [{
+    path: 'references/imported.md', url: `https://raw.githubusercontent.com/owner/project/${ref}/guide/README.md`,
+    sha256: createHash('sha256').update(content).digest('hex'),
+  }] } }] }])
+}
+
+test('C-DOC-02 按原生绑定解释固定上游链接，摘要漂移恢复本地校验', t => {
+  const { write, check } = fixture(t)
+  const content = '# 原文\n[上游兄弟文件](../guide.md)\n[本页](#原文)\n[本页路径](README.md#原文)\n'
+  write('agents/research/harness.yaml', 'loadable_assets: { workspace: dsh/workspace, managed_root: dsh/managed, profile_patch: dsh/managed/research.patch.yml }\n')
+  const patch = 'agents/research/dsh/managed/research.patch.yml'
+  write(researchDocument, content)
+  write(patch, researchPatch(content))
+  assert.equal(check('C-DOC-02').status, 0)
+
+  write(researchDocument, content + '\n改写字节\n')
+  const changed = check('C-DOC-02').rule.findings
+  assert.equal(changed[0].path, researchDocument)
+  assert.match(changed[0].message, /SHA-256/)
+  assert.deepEqual(changed.slice(1).map(item => item.line), [2, 4])
+
+  write(researchDocument, content)
+  write(patch, researchPatch(content, 'main'))
+  assert.deepEqual(check('C-DOC-02').rule.findings.map(item => item.line), [2, 4])
+})
+
+test('C-DOC-02 固定上游保留同页锚点核对并限制提交与原生资产路径', t => {
+  const { root, write, check } = fixture(t)
+  const content = '# 原文\n[外链](https://example.invalid/guides.md)\n[越出提交](../../guide.md)\n[错误锚点](#gone)\n[错误本页锚点](README.md#gone)\n'
+  const harness = profile => `loadable_assets: { workspace: dsh/workspace, managed_root: dsh/managed, profile_patch: ${profile} }\n`
+  write('README.md', '# 本地\n[普通本地链接](missing.md)\n')
+  write(researchDocument, content)
+  write('agents/research/harness.yaml', harness('dsh/managed/research.patch.yml'))
+  write('agents/research/dsh/managed/research.patch.yml', researchPatch(content))
+  const result = check('C-DOC-02')
+  assert.deepEqual(result.rule.findings.filter(item => item.path === 'README.md').map(item => item.line), [2])
+  const snapshotFindings = result.rule.findings.filter(item => item.path === researchDocument)
+  assert.deepEqual(snapshotFindings.map(item => item.line), [3, 4, 5])
+  assert.match(snapshotFindings[0].message, /固定上游提交根/)
+  assert.match(snapshotFindings[2].message, /标题或锚点/)
+
+  write('agents/other/feed/research.patch.yml', researchPatch(content))
+  symlinkSync(join(root, 'agents/other/feed'), join(root, 'agents/research/dsh/managed/imported'), 'dir')
+  write('agents/research/harness.yaml', harness('dsh/managed/imported/research.patch.yml'))
+  const linked = check('C-DOC-02').rule.findings.filter(item => item.path === researchDocument)
+  assert.deepEqual(linked.map(item => item.line), [3, 4, 5])
+  assert.match(linked[0].message, /相对链接目标/)
 })
 
 test('C-TEST-01 拒绝套件无法到达的测试', t => {
