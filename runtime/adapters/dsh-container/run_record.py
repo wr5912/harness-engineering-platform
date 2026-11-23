@@ -155,7 +155,7 @@ def evaluation_implementation() -> dict:
     result = {name: hashlib.sha256((ADAPTER / name).read_bytes()).hexdigest()
               if (ADAPTER / name).is_file() else None for name in names}
     for name in ("platform/plugin/src/agents/asset-build.ts", "platform/plugin/src/agents/asset-build-core.ts",
-                 "platform/plugin/src/agents/asset-dependencies.ts", "platform/plugin/src/agents/plugin-dependency-reuse.ts",
+                 "platform/plugin/src/agents/asset-dependencies.ts",
                  "platform/plugin/src/agents/version-source.ts", "platform/plugin/src/agents/compute-variants.ts", "platform/plugin/src/models/harness-runtime.ts",
                  "platform/plugin/src/evaluation/jobs.ts", "platform/plugin/src/evaluation/model-usage.ts",
                  "platform/plugin/src/evaluation/model-attempts.ts", "platform/plugin/src/business-control/local-capabilities.ts",

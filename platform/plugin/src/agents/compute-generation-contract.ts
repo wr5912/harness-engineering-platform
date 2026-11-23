@@ -12,7 +12,6 @@ export function computeGenerationContract() {
       fixed_compositions: 'platform/plugin/src/workflows/fixed-composition.ts',
       plan: 'platform/plugin/src/agents/compute-variants.ts',
       build: 'platform/plugin/src/agents/compute-build.ts',
-      freeze: 'platform/plugin/src/agents/compute-freeze.ts',
     },
     generation: {
       mode: 'langgraph-aot',
