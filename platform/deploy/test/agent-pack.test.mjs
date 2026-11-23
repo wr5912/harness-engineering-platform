@@ -15,6 +15,7 @@ import { agentSeed } from '../agent/seed.mts'
 import { readBusinessDefault, BusinessDefaultError } from '../../plugin/src/models/business-default.ts'
 import { validateStandaloneConfig } from '../../plugin/src/standalone/config.ts'
 import { agentCommand } from '../agent/process.mts'
+import { preparedBuildNpm } from '../../build-env.mts'
 import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts'
 
 import { fixture, write, elf, command, catalog, exportRecord } from './agent-fixture.mjs'
@@ -29,7 +30,7 @@ test('所选版本的独立媒体从已准备的业务构建取客户端，缺�
 mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export default ' + JSON.stringify(process.env.HEP_BUSINESS_BUILD_COMMIT))
 `)
   await assert.rejects(packAgent(f.input), /业务插件构建产物尚未准备/)
-  const node = process.execPath, npm = command('sh', ['-c', 'command -v npm'], f.root)
+  const node = process.execPath, npm = preparedBuildNpm({ PATH: process.env.PATH })
   const trace = join(f.root, 'npm-trace'), npmCache = join(f.root, 'fixture-npm-cache')
   const registry = 'https://fixture-registry.invalid/', proxy = 'http://127.0.0.1:9'
   const blocked = ['HEP_PLATFORM_MODEL_API_KEY', 'HARNESS_GATEWAY_SHARED_TOKEN', 'DATABASE_URL', 'NODE_PATH', 'NODE_OPTIONS', 'npm_config_node_options']
@@ -59,7 +60,9 @@ process.exit(spawnSync(${JSON.stringify(npm)}, process.argv.slice(2), { stdio: '
       else process.env[key] = value
     }
   }
-  const npmCalls = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const [probe, ...npmCalls] = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(probe.command, '--version')
+  assert.deepEqual(probe.leaked, [])
   assert.deepEqual(npmCalls.map(call => call.command), ['ci', 'run'])
   assert.deepEqual(npmCalls.map(call => call.leaked), [[], []])
   assert.equal(npmCalls[0].env.npm_config_cache, npmCache)

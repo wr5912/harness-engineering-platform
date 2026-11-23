@@ -1,6 +1,7 @@
 import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, resolve } from 'node:path'
 import { userHome, workspaceLocalPath } from '../paths.mts'
+import { preparedBuildNpm } from '../build-env.mts'
 import { runtimeSource } from '../plugin/src/agents/business-source.ts'
 import { assertAssetPath, dataPath } from '../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
@@ -116,9 +117,11 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
     mkdirSync(home, { mode: 0o700 })
     const env = buildEnvironments(home, commit)
     hooks.onProgress?.({ stage: 'resources', message: `正在准备业务插件构建：${build.directory}` })
+    const npm = preparedBuildNpm(env.build)
     const command = { cwd: source, signal: hooks.signal, capture: false }
-    await agentCommand('npm', ['ci', '--prefer-offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], { ...command, env: env.install })
-    await agentCommand('npm', ['run', 'build'], { ...command, env: env.build })
+    const path = [dirname(process.execPath), dirname(npm), process.env.PATH ?? '/usr/bin:/bin'].join(delimiter)
+    await agentCommand(npm, ['ci', '--prefer-offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], { ...command, env: { ...env.install, PATH: path } })
+    await agentCommand(npm, ['run', 'build'], { ...command, env: { ...env.build, PATH: path } })
     for (const path of build.outputs) {
       const generated = dataPath(source, path)
       if (!lstatSync(generated, { throwIfNoEntry: false })?.isFile()) throw new Error(`业务插件构建未生成声明文件：${path}`)

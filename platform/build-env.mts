@@ -7,6 +7,19 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 
 const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare', 'lfx-prepare'])
 
+export function preparedBuildNpm(environment: NodeJS.ProcessEnv = process.env): string {
+  const nodeDirectory = dirname(environment.HEP_NODE || process.execPath)
+  const directories = new Set([nodeDirectory, ...(environment.PATH ?? '').split(delimiter).filter(Boolean)])
+  const probeEnv = { ...environment, PATH: [...directories].join(delimiter) }
+  for (const directory of directories) {
+    const candidate = resolve(directory, 'npm')
+    if (!existsSync(candidate)) continue
+    const probe = spawnSync(candidate, ['--version'], { env: probeEnv, encoding: 'utf8', timeout: 15_000 })
+    if (probe.status === 0 && /^\d+\.\d+\.\d+/.test(probe.stdout?.trim() ?? '')) return candidate
+  }
+  throw new Error('当前 Node 运行时缺少 npm；请使用包含 npm 的 Node.js 发行包准备构建工具')
+}
+
 async function execute(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, phase = '构建依赖准备'): Promise<void> {
   await new Promise<void>((done, fail) => {
     const child = spawn(command, args, { cwd, env: environment, stdio: ['ignore', 2, 2] })
@@ -61,10 +74,7 @@ export async function prepareBuildEnvironment(command: string, programRoot: stri
   if (!compatiblePnpm(selected, root, environment)) selected = compatiblePnpm(cached, root, environment) ? cached : undefined
   if (!selected) {
     if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少可用的 pnpm，请先在打包机联网准备构建依赖')
-    const npm = join(dirname(environment.HEP_NODE || process.execPath), 'npm')
-    const npmCommand = existsSync(npm) ? npm : 'npm'
-    const npmProbe = spawnSync(npmCommand, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
-    if (npmProbe.status !== 0) throw new Error('当前 Node 运行时缺少 npm；请使用包含 npm 的 Node.js 发行包准备构建工具')
+    const npmCommand = preparedBuildNpm(environment)
     const parent = dirname(cache)
     mkdirSync(parent, { recursive: true })
     const staging = mkdtempSync(join(parent, '.pnpm-'))

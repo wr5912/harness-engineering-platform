@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { prepareBuildEnvironment } from '../../build-env.mts'
+import { prepareBuildEnvironment, preparedBuildNpm } from '../../build-env.mts'
 
 const cli = new URL('../cli.mts', import.meta.url).pathname
 const write = (file, value, mode) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, value, { mode }) }
@@ -52,6 +52,14 @@ const target=path.join(process.argv[process.argv.indexOf('--prefix')+1],'node_mo
   const rows = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
   return { directory, root, plugin, bin, shim, env, rows, lock, log }
 }
+
+test('精简 Node 旁无 npm 时跳过无法运行的系统入口并使用兼容的 npm', t => {
+  const f = fixture(t), node = join(f.directory, 'portable/node'), broken = join(f.directory, 'system/npm')
+  write(node, '#!/bin/sh\nexit 99\n', 0o755)
+  write(broken, '#!/bin/sh\nexit 1\n', 0o755)
+  const environment = { HEP_NODE: node, PATH: [dirname(broken), f.bin].join(':') }
+  assert.equal(preparedBuildNpm(environment), join(f.bin, 'npm'))
+})
 
 test('全新打包机无真实 pnpm/Node依赖时自动准备，完整锁与全部声明依赖就绪后离线复用', async t => {
   const f = fixture(t)
