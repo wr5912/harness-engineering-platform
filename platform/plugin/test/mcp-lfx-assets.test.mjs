@@ -11,7 +11,7 @@ import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { businessModule, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
+import { businessModule, DIAGNOSTIC_EVIDENCE_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -353,8 +353,8 @@ test('报告模块拒绝越界导出、摘要不符以及未登记的业务文�
   assert.throws(() => loadLfxBundle(f.data, id, model), /依赖超出.*已登记业务导出/)
 })
 
-for (const [name, specifier] of [['HTML', INSPECTION_REPORT_IMPORT], ['操作', INSPECTION_OPERATIONS_IMPORT]]) {
-  test(`巡检 ${name} 叶及其相对依赖分别固定摘要`, async t => {
+for (const [name, specifier] of [['巡检 HTML', INSPECTION_REPORT_IMPORT], ['巡检操作', INSPECTION_OPERATIONS_IMPORT], ['故障证据', DIAGNOSTIC_EVIDENCE_IMPORT]]) {
+  test(`${name} 业务叶及其相对依赖分别固定摘要`, async t => {
     const f = reportModuleWorkspace(t)
     const leaf = "export { codeLabel as inspect } from './advice.mjs'\n"
     writeFileSync(join(f.packagePath, 'inspection-report.mjs'), leaf)
