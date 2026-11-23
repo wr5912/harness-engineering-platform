@@ -110,6 +110,16 @@ if (args[0] === 'ps') {
   }
 } else if (args[0] === 'up') {
   const dry = args.includes('--dry-run')
+  const modelEnvTrace = require('node:path').join(__dirname, 'model-environment.calls')
+  if (require('node:fs').existsSync(modelEnvTrace)) {
+    const key = process.env.XIAOMI_TOKEN_PLAN_CN_API_KEY
+    require('node:fs').appendFileSync(modelEnvTrace, JSON.stringify({
+      inherited: key === 'fixture-platform-key',
+      explicit: key === 'fixture-explicit-key',
+      projected: key === 'fixture-instance-key',
+      marker: Object.hasOwn(process.env, 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'),
+    }) + '\\n')
+  }
   const sourceDigest = require('node:fs').existsSync(require('node:path').join(__dirname, 'next-source-digest')) ? 'sha256:' + 'c'.repeat(64) : 'sha256:' + 'a'.repeat(64)
   const business = args.includes('--business-control')
   const name = args[args.indexOf('--name') + 1]
@@ -191,6 +201,49 @@ if __name__ == '__main__':
     rmSync(root, { recursive: true, force: true })
   } }
 }
+
+test('实例启动子进程中仅剥离平台注入别名，保留显式原生和实例投影', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture()
+  const marker = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF', key = 'XIAOMI_TOKEN_PLAN_CN_API_KEY'
+  const provider = 'HEP_LLM_API_KEY_PROVIDER'
+  const before = Object.fromEntries([marker, key, provider].map(name => [name, process.env[name]]))
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    fx.cleanup(); cleanup()
+  })
+  const observed = join(fx.root, 'runtime/adapters/dsh-container/model-environment.calls')
+  writeFileSync(observed, '')
+  let projectedEnvironment = {}
+  const model = { provider: 'deepseek-official', model: 'fixture-model' }
+  const handler = module.createInstancesHandler(fx.root, async agentId => ({
+    policy: { agent_id: agentId, allowed: [model], default: model },
+    environment: projectedEnvironment,
+  }))
+  const request = { operation: 'create', name: 'model-isolation', source: 'business:real-agent' }
+  const preview = async () => {
+    const result = await handler('preview', request, new AbortController().signal)
+    assert.equal(result.ok, true, JSON.stringify(result))
+  }
+  process.env[provider] = 'xiaomi-token-plan-cn'
+  process.env[marker] = key
+  process.env[key] = 'fixture-platform-key'
+  await preview()
+  delete process.env[marker]
+  process.env[key] = 'fixture-explicit-key'
+  await preview()
+  process.env[marker] = key
+  process.env[key] = 'fixture-platform-key'
+  projectedEnvironment = { [key]: 'fixture-instance-key' }
+  await preview()
+  assert.deepEqual(readFileSync(observed, 'utf8').trim().split('\n').map(JSON.parse), [
+    { inherited: false, explicit: false, projected: false, marker: false },
+    { inherited: false, explicit: true, projected: false, marker: false },
+    { inherited: false, explicit: false, projected: true, marker: false },
+  ])
+})
 
 test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler 查询且并发去重', async t => {
   const { module, cleanup } = await loadModule(), fx = fixture()

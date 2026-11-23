@@ -232,3 +232,62 @@ test('业务仓 SDK 入口读取当前主线并将真实资产目录交给模型
   assert.equal((await fx.rpc('list', { source: selected })).value.length, 1)
   assert.equal((await fx.rpc('list', { source: 'business:other' })).value.length, 0)
 })
+
+const platformCredentials = {
+  HEP_LLM_API_KEY_PROVIDER: 'deepseek-official',
+  HEP_PLATFORM_INJECTED_LLM_API_KEY_REF: 'DEEPSEEK_API_KEY',
+  DEEPSEEK_API_KEY: 'sdk-fixture-platform',
+  LOCAL_LLM_API_KEY: 'sdk-fixture-caller',
+}
+
+for (const scenario of [
+  { name: '移除继承的平台注入', projected: false, workerInherited: false },
+  { name: '保留实例投影的同名凭据', projected: true, workerInherited: false },
+  { name: '再次清理 Worker 自身继承的注入', projected: false, workerInherited: true },
+]) {
+  test(`SDK 子进程环境：${scenario.name}`, async t => {
+    const before = Object.fromEntries(Object.keys(platformCredentials).map(key => [key, process.env[key]]))
+    Object.assign(process.env, platformCredentials)
+    t.after(() => {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    })
+    const fx = fixture(t), worker = join(fx.root, 'probe-worker.mjs')
+    const workerReceipt = join(fx.root, 'worker-environment.json')
+    const cliReceipt = join(fx.root, 'cli-environment.json')
+    writeFileSync(worker, `import { writeFileSync } from 'node:fs'
+writeFileSync(${JSON.stringify(workerReceipt)}, JSON.stringify({
+  platform: process.env.DEEPSEEK_API_KEY === 'sdk-fixture-platform',
+  marked: 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF' in process.env,
+  instance: process.env.DEEPSEEK_API_KEY === 'sdk-fixture-instance',
+  caller: process.env.LOCAL_LLM_API_KEY === 'sdk-fixture-caller',
+}))
+if (${scenario.workerInherited}) Object.assign(process.env, ${JSON.stringify(platformCredentials)})
+await import(${JSON.stringify(`file://${join(compiled, 'worker.mjs')}`)})
+`)
+    const cliProbe = `Path(${JSON.stringify(cliReceipt)}).write_text(json.dumps({
+ 'platform': os.environ.get('DEEPSEEK_API_KEY') == 'sdk-fixture-platform',
+ 'marked': 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF' in os.environ,
+ 'instance': os.environ.get('DEEPSEEK_API_KEY') == 'sdk-fixture-instance',
+ 'caller': os.environ.get('LOCAL_LLM_API_KEY') == 'sdk-fixture-caller',
+}))
+`
+    const code = readFileSync(fx.cli, 'utf8')
+    writeFileSync(fx.cli, code.replace("reg=Path(os.environ", cliProbe + "reg=Path(os.environ"))
+    const handler = createSdkHandler(fx.root, { worker, cli: fx.cli,
+      ...(scenario.projected ? { modelPolicy: async () => ({ policy: {}, environment: { DEEPSEEK_API_KEY: 'sdk-fixture-instance' } }) } : {}) })
+    const id = 'sdk-environment'
+    const started = await handler('start', request(id), new AbortController().signal)
+    assert.equal(started.ok, true, JSON.stringify(started))
+    assert.equal((await terminal(fx.rpc, id)).status, 'completed')
+    const expected = { platform: false, marked: false, instance: scenario.projected, caller: true }
+    assert.deepEqual({
+      worker: JSON.parse(readFileSync(workerReceipt, 'utf8')),
+      cli: JSON.parse(readFileSync(cliReceipt, 'utf8')),
+    }, { worker: expected, cli: expected })
+    assert.equal(process.env.DEEPSEEK_API_KEY, platformCredentials.DEEPSEEK_API_KEY)
+    assert.equal(process.env.HEP_PLATFORM_INJECTED_LLM_API_KEY_REF, platformCredentials.HEP_PLATFORM_INJECTED_LLM_API_KEY_REF)
+  })
+}

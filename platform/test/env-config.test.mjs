@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../env/config.mts'
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../env/model-credential.mts'
-import { nativePlatformRuntimeEnvironment } from '../lifecycle.mts'
+import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment } from '../lifecycle.mts'
 import { isolatedWorkspace } from '../testkit/index.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
@@ -106,6 +106,16 @@ test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工�
   assert.equal(selected.stdout.trim(), version)
   assert.equal(environment.HEP_PNPM, native)
   assert.equal(parent.HEP_PNPM, old)
+})
+
+test('管理进程再启动会重新解析受管凭据并保留显式原生环境', () => {
+  const ref = 'XIAOMI_TOKEN_PLAN_CN_API_KEY'
+  const explicit = { HEP_LLM_API_KEY_PROVIDER: 'xiaomi-token-plan-cn', [ref]: 'fixture-explicit-key' }
+  const previouslyManaged = { ...explicit, [ref]: 'fixture-previous-key', [platformInjectedModelRefEnv]: ref }
+  assert.deepEqual(platformRuntimeEnvironment(explicit), explicit)
+  assert.deepEqual(platformRuntimeEnvironment(previouslyManaged), { HEP_LLM_API_KEY_PROVIDER: 'xiaomi-token-plan-cn' })
+  assert.deepEqual(platformRuntimeEnvironment({ ...previouslyManaged, HEP_LLM_API_KEY_PROVIDER: 'local-qwen' }),
+    { HEP_LLM_API_KEY_PROVIDER: 'local-qwen' })
 })
 
 test('explain 按 schema、安装、实例和单次命令给出来源，实例只持久化不同项', t => {

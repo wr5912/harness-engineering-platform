@@ -10,6 +10,7 @@ import { programRoot, workspaceIdentity, workspaceLocalPath, workspaceOwnsInstan
 import { redactRunText } from '../agents/run-files.ts'
 import { instanceModelSelection } from '../models/business-default.ts'
 import { readInstanceRegistration } from '../../../store/registration.mts'
+import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
 export type SdkOperation = {
   id: string; request_id: string; fingerprint: string; workspace_id: string; source: string; instance_id: string
@@ -137,7 +138,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
           const descriptor = openSync(join(directory, 'worker.log'), 'a', 0o600)
           try {
             const child = spawn(process.execPath, [worker, directory], { detached: true, stdio: ['ignore', descriptor, descriptor],
-              cwd: root, env: { ...process.env, ...projected?.environment, HARNESS_PROGRAM_ROOT: programRoot(), HARNESS_ASSET_ROOT: root } })
+              cwd: root, env: { ...withoutPlatformInjectedModelCredential(), ...projected?.environment, HARNESS_PROGRAM_ROOT: programRoot(), HARNESS_ASSET_ROOT: root } })
             await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
             child.unref()
           } finally { closeSync(descriptor) }
@@ -163,7 +164,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
         }
         else {
           // Worker 不在时仍核对并停止原容器，避免将结果未知当作已停止。
-          await stopSdkInstance(root, operation, options.cli ?? join(programRoot(), 'runtime/adapters/dsh-container/dsh-dev'), { ...process.env, HARNESS_ASSET_ROOT: root })
+          await stopSdkInstance(root, operation, options.cli ?? join(programRoot(), 'runtime/adapters/dsh-container/dsh-dev'), { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: root })
           operation.status = 'stopped'; saveSdkOperation(directory, operation)
         }
         options.onChange?.()

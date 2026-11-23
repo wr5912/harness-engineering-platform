@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
+import { withoutPlatformInjectedModelCredential } from '../../env/model-credential.mts'
 import { harnessModelPatch } from '../../plugin/src/standalone/connections.ts'
 import { bindPlatformGroupConnection, harnessMcpConnections, isPlatformGroupReference } from '../../plugin/src/mcp/connections.ts'
 import type { AgentSeed, AgentSourceSnapshot } from './types.mts'
@@ -14,7 +15,8 @@ export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {
     try { local = Object.fromEntries(Object.entries(parseEnv(readFileSync(path, 'utf8'))).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }
     catch { throw new Error('业务工作区 .env 无法解析，请检查文件格式') }
   }
-  const declared = Object.fromEntries((snapshot.source.optional_env_names ?? []).filter((name: string) => process.env[name] !== undefined).map((name: string) => [name, process.env[name]!]))
+  const ambient = withoutPlatformInjectedModelCredential()
+  const declared = Object.fromEntries((snapshot.source.optional_env_names ?? []).filter((name: string) => ambient[name] !== undefined).map((name: string) => [name, ambient[name]!]))
   const persistent = Object.fromEntries(Object.entries(runtimeEnvironment).filter(([name]) => snapshot.source.optional_env_names?.includes(name)))
   const environment = { ...snapshot.source.environment_defaults, ...declared, ...local, ...persistent, ...(supplied.environment ?? {}) }
   if (Object.keys(environment).some(name => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) || Object.values(environment).some(value => typeof value !== 'string' || value.includes('\0'))) throw new Error('业务环境配置包含无效名称或值')

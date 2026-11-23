@@ -14,7 +14,7 @@ import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
-import { nativeModelEnvironment, platformInjectedModelRefEnv } from './env/model-credential.mts'
+import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from './env/model-credential.mts'
 import { defaultProgramRoot, userHome, workspaceLocalPath } from './paths.mts'
 
 const programRoot = defaultProgramRoot()
@@ -50,9 +50,9 @@ export function platformNodeOptions(options = '', heapMb = DEFAULT_HEAP_MB): str
 }
 /** 下载阶段的代理不能进入长期运行的平台、MCP 和业务进程。 */
 export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(source).filter(([key]) => ![
+  return Object.fromEntries(Object.entries(withoutPlatformInjectedModelCredential(source)).filter(([key]) => ![
     'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY',
-    'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY', platformInjectedModelRefEnv,
+    'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY',
   ].includes(key)))
 }
 
@@ -640,7 +640,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
     const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
-    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...launchEnvironment, ...platformValues, ...nativeModelEnvironment(configuration), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
+    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...launchEnvironment, ...platformValues, ...nativeModelEnvironment(configuration, launchEnvironment), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
     if (fd !== undefined) closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })

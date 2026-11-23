@@ -250,6 +250,30 @@ test('出包保留原生模型及环境表达式，显式投影覆盖对应配�
     [replacement, { id: 'agent-default-model', config: { provider: 'other', model: 'new' } }])
 })
 
+test('命令行独立包种子只保留原生和显式业务凭据，跳过未选的平台启动注入', async t => {
+  const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
+  const managed = 'XIAOMI_TOKEN_PLAN_CN_API_KEY', marker = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'
+  const nativeRef = 'LOCAL_LLM_API_KEY', explicitRef = 'DEEPSEEK_API_KEY'
+  const selected = { provider: 'local-qwen', model: 'fixture-model' }
+  write(harness, readFileSync(harness, 'utf8').replace('[TEST_MODEL_KEY]',
+    JSON.stringify(['TEST_MODEL_KEY', managed, marker, nativeRef, explicitRef])))
+  const previous = process.env
+  process.env = { ...previous, HEP_LLM_API_KEY_PROVIDER: 'xiaomi-token-plan-cn',
+    [managed]: 'platform-only-fixture', [marker]: managed, [nativeRef]: 'native-fixture' }
+  t.after(() => { process.env = previous })
+
+  const result = await packAgent({ ...f.input, seed: { defaultModel: selected, environment: { [explicitRef]: 'explicit-business-fixture' } } })
+  const extracted = join(f.root, 'credential-ownership')
+  zipExtract(result.archive, extracted)
+  const env = JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8'))
+  assert.deepEqual(env, { TEST_MODEL_KEY: 'synthetic-fixture-value', [nativeRef]: 'native-fixture', [explicitRef]: 'explicit-business-fixture' })
+  const seed = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8'))
+  assert.deepEqual(seed.defaultModel, selected)
+  assert.equal(process.env[managed], 'platform-only-fixture')
+  assert.equal(agentSeed(inspectAgentSnapshot(f.input), { environment: { [managed]: 'business-authorized-fixture' } }).environment[managed],
+    'business-authorized-fixture')
+})
+
 test('未承接的迁移运行声明在独立包预览和打包前明确拒绝，不能静默改变行为', async t => {
   const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n')

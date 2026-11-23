@@ -27,11 +27,22 @@ const nativeModelRefs = new Map([
   ['local-qwen', 'LOCAL_LLM_API_KEY'],
   ['xiaomi-token-plan-cn', 'XIAOMI_TOKEN_PLAN_CN_API_KEY'],
 ])
+const knownNativeModelRefs = new Set(nativeModelRefs.values())
 
 /** 业务投影按实例配置读取受管文件，避免把平台进程的注入环境当作原生保存值。 */
-export function platformInjectedModelRef() {
-  const ref = nativeModelRefs.get(process.env.HEP_LLM_API_KEY_PROVIDER ?? '')
-  return ref === process.env[platformInjectedModelRefEnv] ? ref : undefined
+export function platformInjectedModelRef(environment = process.env) {
+  // 标记属于原启动进程，不能随下一次启动选中的提供方重新解释。
+  const ref = environment[platformInjectedModelRefEnv]
+  return ref && knownNativeModelRefs.has(ref) ? ref : undefined
+}
+
+/** 子进程只接收其作用域明确投影的受管凭据，保留调用者提供的原生环境。 */
+export function withoutPlatformInjectedModelCredential(environment = process.env) {
+  const inherited = { ...environment }
+  const injectedRef = platformInjectedModelRef(environment)
+  if (injectedRef) delete inherited[injectedRef]
+  delete inherited[platformInjectedModelRefEnv]
+  return inherited
 }
 
 /** 原生设置读写同一字符串引用，安装凭据仅注入所属提供方的启动环境。 */

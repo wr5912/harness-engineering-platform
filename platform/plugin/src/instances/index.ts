@@ -17,6 +17,7 @@ import { createAgentAccessManagement } from '../agent-access/index.ts'
 import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
 import { checkInstanceRegistrationAvailable, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
+import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
 const execFile = promisify(execFileCallback)
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -284,7 +285,7 @@ async function runDsh(assetRoot: string, args: string[], signal?: AbortSignal, m
   try {
     return await execFile(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', [dshDev(), ...args], {
       cwd: assetRoot,
-      env: { ...process.env, ...modelEnvironment, HARNESS_ASSET_ROOT: resolve(assetRoot), HARNESS_PROGRAM_ROOT: programRoot() },
+      env: { ...withoutPlatformInjectedModelCredential(), ...modelEnvironment, HARNESS_ASSET_ROOT: resolve(assetRoot), HARNESS_PROGRAM_ROOT: programRoot() },
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
       signal,

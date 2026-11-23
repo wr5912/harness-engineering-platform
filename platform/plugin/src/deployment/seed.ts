@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
+import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 import { McpConfigStore, mcpConfigurationSchemaVersion } from '../mcp/store.ts'
 import { assertStandaloneVersionSupported } from '../agents/version-source.ts'
 import { runtimeSource } from '../agents/business-source.ts'
@@ -20,7 +21,8 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
     const environment: Record<string, string> = {}
     const envFile = join(candidate, 'workspace/.env')
     if (existsSync(envFile)) Object.assign(environment, parseEnv(readFileSync(envFile, 'utf8')))
-    for (const name of source.optional_env_names ?? []) if (process.env[name] !== undefined) environment[name] = process.env[name]!
+    const ambient = withoutPlatformInjectedModelCredential()
+    for (const name of source.optional_env_names ?? []) if (ambient[name] !== undefined) environment[name] = ambient[name]!
     const notices: string[] = []
     let projected: Awaited<ReturnType<ModelProjection>> | undefined
     try {

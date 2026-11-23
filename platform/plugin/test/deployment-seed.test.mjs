@@ -84,6 +84,35 @@ test('模型投影失败不阻塞原生连接导出，凭据来自业务环境�
   assert.equal(result.notices.length, 1)
 })
 
+test('独立导出保留显式模型投影与原生环境，忽略平台启动注入的提供方凭据', async t => {
+  const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
+  const managed = 'XIAOMI_TOKEN_PLAN_CN_API_KEY', marker = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'
+  const nativeRef = 'LOCAL_LLM_API_KEY', selected = { provider: 'local-qwen', model: 'fixture-model' }
+  write(harness, readFileSync(harness, 'utf8').replace('[TEST_MODEL_KEY]', JSON.stringify(['TEST_MODEL_KEY', managed, marker, nativeRef])))
+  const previous = process.env
+  process.env = { ...previous, HEP_LLM_API_KEY_PROVIDER: 'xiaomi-token-plan-cn',
+    [managed]: 'platform-only-fixture', [marker]: managed, [nativeRef]: 'native-fixture' }
+  t.after(() => { process.env = previous })
+
+  const fallback = await invoke(f, async () => { throw Error('固定模型投影错误') })
+  assert.equal(fallback.seed.environment[nativeRef], 'native-fixture')
+  for (const name of [managed, marker]) assert.equal(Object.hasOwn(fallback.seed.environment, name), false)
+
+  const explicit = await invoke(f, async () => ({
+    policy: { patch: [], default: selected }, environment: { [nativeRef]: 'business-projection-fixture' },
+  }))
+  assert.deepEqual(explicit.seed.defaultModel, selected)
+  assert.equal(explicit.seed.environment[nativeRef], 'business-projection-fixture')
+  for (const name of [managed, marker]) assert.equal(Object.hasOwn(explicit.seed.environment, name), false)
+
+  const selectedManaged = await invoke(f, async () => ({
+    policy: { patch: [], default: { provider: 'xiaomi-token-plan-cn', model: 'fixture-model' } },
+    environment: { [managed]: 'business-authorized-fixture' },
+  }))
+  assert.equal(selectedManaged.seed.environment[managed], 'business-authorized-fixture')
+  assert.equal(process.env[managed], 'platform-only-fixture')
+})
+
 test('Web 角色运行声明拒绝不支持的独立部署，不提前生成投影', async t => {
   const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n')

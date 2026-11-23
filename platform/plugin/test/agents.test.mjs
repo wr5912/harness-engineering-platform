@@ -962,6 +962,46 @@ test('平台评测预览和 Job 共用当前模型投影，策略文件随任务
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
+test('评测预览和执行只沿用显式原生或本次投影的模型环境', async () => {
+  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  const key = 'XIAOMI_TOKEN_PLAN_CN_API_KEY', marker = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'
+  write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
+    `key=os.environ.get("${key}")`,
+    `print(json.dumps({"inherited":key=="fixture-platform-key","explicit":key=="fixture-explicit-key",`,
+    ` "projected":key=="fixture-evaluation-key","marker":"${marker}" in os.environ}))`,
+  ].join('\n')))
+  let projectedEnvironment = {}
+  const handler = createAgentsHandler(fx.root, undefined, {}, async agentId => ({
+    policy: { agent_id: agentId, default: { provider: 'deepseek-official', model: 'fixture-model' } },
+    environment: projectedEnvironment,
+  }))
+  const input = { source: 'business:test-agent', cases: ['U-CASE-001'] }
+  const observations = []
+  const environmentFacts = ({ inherited, explicit, projected, marker }) => ({ inherited, explicit, projected, marker })
+  const evaluate = async () => {
+    const preview = await rpc(handler, 'eval/preview', input)
+    const started = await rpc(handler, 'eval/start', { ...input, run_id: preview.run_id })
+    const final = await waitForJob(handler, started.run_id)
+    assert.equal(final.status, 'completed')
+    observations.push([environmentFacts(preview.result), environmentFacts(final.result)])
+  }
+  process.env.HEP_LLM_API_KEY_PROVIDER = 'xiaomi-token-plan-cn'
+  process.env[marker] = key
+  process.env[key] = 'fixture-platform-key'
+  await evaluate()
+  delete process.env[marker]
+  process.env[key] = 'fixture-explicit-key'
+  await evaluate()
+  process.env[marker] = key
+  process.env[key] = 'fixture-platform-key'
+  projectedEnvironment = { [key]: 'fixture-evaluation-key' }
+  await evaluate()
+  const missing = { inherited: false, explicit: false, projected: false, marker: false }
+  const explicit = { ...missing, explicit: true }
+  const projected = { ...missing, projected: true }
+  assert.deepEqual(observations, [[missing, missing], [explicit, explicit], [projected, projected]])
+})
+
 test('公开评测固定历史来源并给预览和Job传递同字节Mock映射，模型读取固定角色资产', async () => {
   const { createAgentsHandler } = await loadServer()
   const fx = fixture(), policyRoot = join(fx.root, '.local/evaluation-jobs/model-policies')

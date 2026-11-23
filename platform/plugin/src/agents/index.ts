@@ -42,6 +42,7 @@ import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/m
 import { assertVersionIdentity } from './version-source.ts'
 import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource } from './business-source.ts'
 import { inspectLegacy, readResearchReference } from './research.ts'
+import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
 type JsonMap = Record<string, unknown>
 type RpcValue = JsonMap | JsonMap[] | string | number | boolean | null
@@ -126,7 +127,7 @@ function programArgs(args: string[]) {
   return args[0]?.startsWith('runtime/') || args[0]?.startsWith('.agents/') ? [join(programRoot(), args[0]), ...args.slice(1)] : args
 }
 function programEnvironment(root: string) {
-  return { ...process.env, HARNESS_ASSET_ROOT: root, HARNESS_PROGRAM_ROOT: programRoot() }
+  return { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: root, HARNESS_PROGRAM_ROOT: programRoot() }
 }
 
 async function parseJsonCommandAsync(root: string, args: string[], message = '命令执行失败', signal?: AbortSignal, input?: string,

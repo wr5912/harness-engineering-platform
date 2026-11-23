@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { redactRunText } from '../agents/run-files.ts'
 import { readSdkOperation, saveSdkOperation, sdkInstance, stopSdkInstance } from './operations.ts'
 import { background } from '../background.ts'
+import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
 const directory = process.argv[2]
 const config = JSON.parse(readFileSync(join(directory, 'worker.json'), 'utf8')) as {
@@ -14,7 +15,7 @@ const operation = readSdkOperation(directory)
 const secrets = config.secret_env_keys.map(key => process.env[key]).filter((value): value is string => Boolean(value))
 const redact = (text: string) => secrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), redactRunText(text))
 const cli = config.cli ?? join(config.program, 'runtime/adapters/dsh-container/dsh-dev')
-const environment = { ...process.env, HARNESS_ASSET_ROOT: config.root, HARNESS_PROGRAM_ROOT: config.program,
+const environment = { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: config.root, HARNESS_PROGRAM_ROOT: config.program,
   HARNESS_SDK_OPERATION_ID: operation.id, HARNESS_SDK_STOP_FILE: join(directory, 'stop-requested') }
 let stopping = false, stderr = '', pending = '', result: Record<string, any> | undefined
 const stdoutDecoder = new StringDecoder('utf8'), stderrDecoder = new StringDecoder('utf8')
@@ -41,7 +42,6 @@ const stop = async () => {
     return false
   })
 }
-operation.worker_pid = process.pid; operation.status = 'running'; save()
 const args = [cli, '--repo', config.root, 'sdk-run', '--source', operation.source, '--instance', operation.instance_id, '--input-file', join(directory, 'input.json')]
 if (config.model_policy) args.push('--model-policy', join(directory, 'model-policy.json'))
 const child = spawn(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', args, { cwd: config.root, env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -115,4 +115,6 @@ function requestStop() {
 }
 process.on('SIGTERM', requestStop)
 process.on('SIGINT', requestStop)
+// 父进程看见 PID 后即可发停止信号，先把信号处理和子进程收尾安装完毕。
+operation.worker_pid = process.pid; operation.status = 'running'; save()
 if (existsSync(join(directory, 'stop-requested'))) requestStop()
