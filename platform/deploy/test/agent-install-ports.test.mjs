@@ -6,6 +6,9 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
+import { DEFAULT_INSTANCE_END, DEFAULT_INSTANCE_START } from '../../env/schema.mts'
+
+const portRange = Array.from({ length: DEFAULT_INSTANCE_END - DEFAULT_INSTANCE_START + 1 }, (_, index) => DEFAULT_INSTANCE_START + index)
 
 function fixture(t, mappings = '') {
   const directory = mkdtempSync(join(tmpdir(), 'agent-install-port-')), source = join(directory, 'source'), prefix = join(directory, 'installed'), bin = join(directory, 'bin'), log = join(directory, 'docker.log')
@@ -13,7 +16,7 @@ function fixture(t, mappings = '') {
   mkdirSync(join(source, 'runtime'), { recursive: true }); mkdirSync(bin)
   copyFileSync(new URL('../agent/runtime/install.sh', import.meta.url), join(source, 'install.sh'))
   copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(source, 'runtime/bootstrap-docker.sh'))
-  writeFileSync(join(source, 'runtime/bundle.env'), `AGENT_ID=port-fixture\nAGENT_ARCH=${process.arch === 'arm64' ? 'arm64' : 'amd64'}\nIMAGE_TAG=fixture\nIMAGE_ID=sha256:fixture\nIMAGE_FINGERPRINT=fixture\n`)
+  writeFileSync(join(source, 'runtime/bundle.env'), `AGENT_ID=port-fixture\nAGENT_ARCH=${process.arch === 'arm64' ? 'arm64' : 'amd64'}\nAGENT_PORT_START=${DEFAULT_INSTANCE_START}\nAGENT_PORT_END=${DEFAULT_INSTANCE_END}\nIMAGE_TAG=fixture\nIMAGE_ID=sha256:fixture\nIMAGE_FINGERPRINT=fixture\n`)
   writeFileSync(join(source, 'standalone_agent_launcher'), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PORT_TEST_AGENT_LOG"\nexit "${PORT_TEST_START_EXIT:-0}"\n')
   mkdirSync(join(source, 'images')); mkdirSync(join(source, 'offline'))
   writeFileSync(join(source, 'images/dsh-runtime.tar'), 'fixture-image')
@@ -69,7 +72,7 @@ test('显式端口识别 IPv6-only LISTEN只提醒，不依赖IPv4回环连接',
 })
 
 test('Docker TCP 映射诊断只提醒，UDP 映射不影响 TCP', t => {
-  const occupied = tcpPorts(), unbound = [...Array(10500)].map((_, index) => 18500 + index).find(value => !occupied.has(value))
+  const occupied = tcpPorts(), unbound = portRange.find(port => !occupied.has(port))
   const nat = fixture(t, `3080/tcp ${unbound}\n53/udp ${unbound + 1}\n`), result = nat.execute(['--port', String(unbound)])
   assert.equal(result.status, 0, result.stderr); assert.match(result.stderr, /提醒.*端口已被占用/)
   assert.equal(existsSync(nat.prefix), true); assert.match(readFileSync(nat.log, 'utf8'), /inspect --format/)
@@ -80,10 +83,10 @@ test('Docker TCP 映射诊断只提醒，UDP 映射不影响 TCP', t => {
 })
 
 test('自动分配跳过全部监听及 Docker 映射，保留服务并选择下一个空闲端口', async t => {
-  const occupied = tcpPorts(), first = [...Array(10500)].map((_, index) => 18500 + index).find(port => !occupied.has(port))
+  const occupied = tcpPorts(), first = portRange.find(port => !occupied.has(port))
   const bound = await listen(t, '0.0.0.0', first), dockerPort = bound + 1
   const all = tcpPorts(); all.add(dockerPort)
-  const expected = [...Array(10500)].map((_, index) => 18500 + index).find(port => !all.has(port))
+  const expected = portRange.find(port => !all.has(port))
   const f = fixture(t, `3080/tcp ${dockerPort}\n`), result = f.execute()
   assert.equal(result.status, 0, result.stderr)
   assert.match(readFileSync(join(f.prefix, 'state/deployment.env'), 'utf8'), new RegExp(`AGENT_PORT=${expected}\n`))
@@ -94,7 +97,7 @@ test('自动分配跳过全部监听及 Docker 映射，保留服务并选择下
 test('无效端口参数保留错误，Docker端口核对失败只提醒后继续', t => {
   const invalid = fixture(t), result = invalid.execute(['--port', '65536'])
   assert.equal(result.status, 2); assert.match(result.stderr, /端口无效/); assert.equal(existsSync(invalid.prefix), false)
-  const unavailable = fixture(t, '3080/tcp 18500\n'), failure = unavailable.execute([], { PORT_TEST_INSPECT_FAIL: '1' })
+  const unavailable = fixture(t, `3080/tcp ${DEFAULT_INSTANCE_START}\n`), failure = unavailable.execute([], { PORT_TEST_INSPECT_FAIL: '1' })
   assert.equal(failure.status, 0); assert.match(failure.stderr, /提醒.*Docker 已有端口映射/); assert.equal(existsSync(unavailable.prefix), true)
 })
 

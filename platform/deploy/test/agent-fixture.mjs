@@ -94,6 +94,27 @@ if (args[0] === 'image' && args[1] === 'inspect') {
   return { root, candidate, program, data, business, resources, out, id, trace, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
 }
 
+export function writeLockedDshPeers(t, program, dependencies) {
+  const runtime = join(program, 'runtime/dsh')
+  const version = '1.0.0', packageManager = 'pnpm@11.28.5', pnpmLock = 'lockfileVersion: 9.0\n'
+  write(join(runtime, 'pnpm-lock.yaml'), pnpmLock)
+  write(join(runtime, 'package.json'), JSON.stringify({ version, packageManager }))
+  write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies }))
+  for (const [name, peerVersion] of Object.entries(dependencies)) {
+    write(join(runtime, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: peerVersion }))
+  }
+  write(join(program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
+    commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: version, repository: 'https://example.invalid/dsh.git',
+    package_manager: packageManager, pnpm_lock_sha256: hash(pnpmLock),
+  }))
+  const declarations = process.env.HEP_DSH_DECLARATIONS_ROOT
+  process.env.HEP_DSH_DECLARATIONS_ROOT = runtime
+  t.after(() => {
+    if (declarations === undefined) delete process.env.HEP_DSH_DECLARATIONS_ROOT
+    else process.env.HEP_DSH_DECLARATIONS_ROOT = declarations
+  })
+}
+
 export function catalog(f, dependencies = {}, python = '') {
   write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package.json'), JSON.stringify({ dependencies }))
   write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, ...Object.fromEntries(Object.entries(dependencies).map(([name, version]) => ['node_modules/' + name, { version, integrity: 'sha512-fixture' }])) } }))

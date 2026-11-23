@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fixture, write, command, catalog, exportRecord } from './agent-fixture.mjs'
+import { fixture, write, command, catalog, exportRecord, writeLockedDshPeers } from './agent-fixture.mjs'
 import { agentCandidateDigest, inspectAgentSnapshot } from '../agent/snapshot.mts'
-import { sha256File, sha256Text } from '../manifest.mts'
+import { sha256File } from '../manifest.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { zipExtract } from '../fsutil.mts'
 import { createOfflineKnowledgeProvider } from '../../plugin/src/standalone-knowledge/index.ts'
@@ -156,23 +156,7 @@ test('SDK 外层依赖缺口提示后可导出，宿主依赖不进入包', asyn
   write(harness, readFileSync(harness, 'utf8') + '\nproject_workspace:\n  path: project\n')
   write(join(f.candidate, 'project/package.json'), JSON.stringify({ name: 'business-project', dependencies: { 'fixture-sdk-lib': '1.0.0' }, peerDependencies: { '@deepseek-ai/dsh-sdk-client': '*' } }))
   write(join(f.candidate, 'project/requirements.txt'), 'fixture_py_lib==1.0.0\n')
-  const runtime = join(f.program, 'runtime/dsh')
-  const dependency = '@deepseek-ai/dsh-sdk-client', version = '1.0.0', packageManager = 'pnpm@11.28.5'
-  const pnpmLock = 'lockfileVersion: 9.0\n'
-  write(join(runtime, 'pnpm-lock.yaml'), pnpmLock)
-  write(join(runtime, 'package.json'), JSON.stringify({ version, packageManager }))
-  write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { [dependency]: version } }))
-  write(join(runtime, 'node_modules', dependency, 'package.json'), JSON.stringify({ name: dependency, version }))
-  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
-    commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: version, repository: 'https://example.invalid/dsh.git',
-    package_manager: packageManager, pnpm_lock_sha256: sha256Text(pnpmLock),
-  }))
-  const declarations = process.env.HEP_DSH_DECLARATIONS_ROOT
-  process.env.HEP_DSH_DECLARATIONS_ROOT = runtime
-  t.after(() => {
-    if (declarations === undefined) delete process.env.HEP_DSH_DECLARATIONS_ROOT
-    else process.env.HEP_DSH_DECLARATIONS_ROOT = declarations
-  })
+  writeLockedDshPeers(t, f.program, { '@deepseek-ai/dsh-sdk-client': '1.0.0' })
   const before = previewAgentPackage(f.input)
   assert.equal(before.resourceReady, true)
   assert.ok(before.dependencyPackages.some(item => item.path === 'candidate/project' && item.dependencies.includes('fixture-sdk-lib') && !item.dependencies.includes('@deepseek-ai/dsh-sdk-client')))

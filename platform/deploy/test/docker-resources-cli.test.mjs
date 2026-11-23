@@ -16,7 +16,8 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const file of ['platform/deploy/cli.mts', 'platform/deploy/bundle-layout.mts', 'platform/build-env.mts', 'platform/deploy/docker-resources.mts', 'platform/deploy/build-host.mts',
     'platform/deploy/manifest.mts', 'platform/deploy/download.mts', 'platform/deploy/agent/process.mts', 'platform/plugin/src/redact.ts',
-    'platform/deploy/base-image-resources.mts', 'platform/deploy/image.mts', 'platform/deploy/fsutil.mts']) {
+    'platform/deploy/base-image-resources.mts', 'platform/deploy/image.mts', 'platform/deploy/fsutil.mts',
+    'platform/paths.mts', 'platform/env/schema.mts', 'runtime/adapters/dsh-container/source-lock.mts']) {
     mkdirSync(dirname(join(program, file)), { recursive: true })
     copyFileSync(join(repository, file), join(program, file))
   }
