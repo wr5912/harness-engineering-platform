@@ -17,6 +17,7 @@ import { externalChecks } from './external-checks.mts'
 import { assetContractRules } from './asset-contract-rules.mts'
 import { businessCouplingCheck } from './business-coupling.mts'
 import { mcpDependencyCheck, peerDependencyCheck, pnpmLockCheck, runtimeDependencyScopeCheck } from './dependency-rules.mts'
+import { mcpConnectionParityCheck } from './mcp-parity.mts'
 import { configRules, managedEnvName } from './config-rules.mts'
 import { composeRules } from './compose-rules.mts'
 import { sqlMigrationsCheck } from './sql-migrations.mts'
@@ -307,6 +308,7 @@ export const rules: Check[] = [
   mcpDependencyCheck,
   peerDependencyCheck,
   runtimeDependencyScopeCheck,
+  mcpConnectionParityCheck,
   pnpmLockCheck,
   ...configRules,
   ...composeRules,
