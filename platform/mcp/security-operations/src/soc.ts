@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { dependencyError } from './error.ts'
+import { dependencyError } from '@hep-extension/report-document'
 import { fromJSONSchema } from 'zod'
 type Dispatch = (request: Record<string, any>, signal?: AbortSignal) => Promise<{ status: number; value: any }>
 

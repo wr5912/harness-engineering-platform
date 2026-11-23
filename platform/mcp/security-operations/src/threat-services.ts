@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { ensureThreatSource } from './threat/source.ts'
 import type { ThreatModelRoute, ThreatServices } from './threat/types.ts'
 import { observeLlm, type CompositionExecutionContext } from '@harness-platform/mcp/extension'
-import { dependencyError } from './error.ts'
+import { dependencyError } from '@hep-extension/report-document'
 
 type Dispatch = (request: Record<string, any>, signal?: AbortSignal) => Promise<{ status: number; value: any }>
 

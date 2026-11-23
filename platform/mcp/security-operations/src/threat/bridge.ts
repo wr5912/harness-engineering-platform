@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ThreatBindings, ThreatServices } from './types.ts'
-import { publicErrorText } from '../error.ts'
+import { publicErrorText } from '@hep-extension/report-document'
 
 function decodedTool(value: any): any {
   if (Array.isArray(value?.content)) {

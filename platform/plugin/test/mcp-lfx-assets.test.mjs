@@ -388,7 +388,10 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
     encoding: 'utf8', env: { ...process.env, HARNESS_ASSET_ROOT: f.data, HARNESS_PROGRAM_ROOT: program },
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
-  const document = 'export function safeProjection(value) { return value }'
+  const document = `
+    export function publicErrorText(value) { return String(value) }
+    export function dependencyError(_stage, details) { return new Error(String(details.detail)) }
+  `
   const documentPath = join(f.packagePath, 'report-document.mjs')
   const documentBinding = { ...f.binding, export: './report-document-v1',
     sha256: createHash('sha256').update(document).digest('hex') }
