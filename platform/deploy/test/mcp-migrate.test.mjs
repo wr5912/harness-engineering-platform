@@ -40,11 +40,16 @@ test('MCP 分拆迁移保留凭据及身份，激活失败恢复旧文件与链�
 
 test('来源并行变化及目标冲突均不覆盖', async t => {
   const { root, put } = fixture(t), plan = planMcpMigration(root)
+  const workspace = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8'))
   put('workspace.json', '{}')
   await assert.rejects(applyMcpMigration(plan), /来源已变化/)
   assert.equal(existsSync(join(root, 'config/mcp-manager.json')), true)
+  put('workspace.json', { extensions: [...workspace.extensions, { ...workspace.extensions[0], id: 'fixture-mirror' }] })
+  assert.throws(() => planMcpMigration(root), /登记不唯一/)
+  assert.equal(existsSync(join(root, 'mcp/manager.json')), false)
+  put('workspace.json', workspace)
   put('mcp/compositions.json', '{}')
-  assert.throws(() => planMcpMigration(root), /来源不符|已有数据/)
+  assert.throws(() => planMcpMigration(root), /已有数据/)
 })
 
 test('旧构建缓存的 node_modules 链接不遍历，迁移失败也完整恢复', async t => {

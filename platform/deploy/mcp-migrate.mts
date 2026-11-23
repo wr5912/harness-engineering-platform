@@ -107,9 +107,10 @@ export function planMcpMigration(dataRoot: string) {
   }
   for (const part of ['src/index.ts', 'build.mjs', 'package.json']) move(`${extension}/${part}`, `mcp/.local/migration-originals/extension/${part}`)
   const workspace = json(join(root, 'workspace.json'))
-  const registration = workspace.extensions?.find((item: any) => item.id === 'security-operations-compositions')
-  if (registration?.path !== extension) throw new Error('当前业务扩展来源不符，未迁移')
-  registration.path = 'mcp'; write('workspace.json', workspace)
+  const registrations = workspace.extensions?.filter((item: any) => item?.path === extension) ?? []
+  if (registrations.length !== 1) throw new Error('当前业务扩展来源不符或登记不唯一，未迁移')
+  registrations[0].path = 'mcp'
+  write('workspace.json', workspace)
   const destinations = new Set<string>()
   for (const item of moves) {
     if (destinations.has(item.to) || existsSync(join(root, item.to))) throw new Error(`迁移目标冲突，保留两侧数据：${item.to}`)
