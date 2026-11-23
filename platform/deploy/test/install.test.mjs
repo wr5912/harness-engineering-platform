@@ -289,6 +289,19 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   const otherLocator = '{"assetRoot":"/other-workspace","managerDshHome":"/other-home"}\n'
   write(locator, otherLocator)
   const opts = { ...options(path, prefix) }
+  const canonicalManager = join(dataRoot, 'mcp/manager.json')
+  const targetCanonical = '{"schemaVersion":2,"servers":[],"groups":[],"publicationAuth":{"bearerToken":""}}'
+  write(canonicalManager, targetCanonical)
+  await assert.rejects(updateBundle({ ...opts, dryRun: true }), { message: /^MCP 新旧配置并存/ })
+  assert.equal(readFileSync(canonicalManager, 'utf8'), targetCanonical)
+  assert.equal(readFileSync(oldManager, 'utf8'), legacyManager)
+  rmSync(canonicalManager)
+  rmSync(oldManager)
+  await assert.rejects(updateBundle(opts), { message: /^仅有旧 MCP 凭据/ })
+  assert.equal(readFileSync(oldCredentials, 'utf8'), legacyCredentials)
+  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
+  assert.equal(existsSync(prefix + '.update-lock'), false)
+  write(oldManager, legacyManager)
   assert.equal((await updateBundle({ ...opts, dryRun: true })).status, 'planned')
   assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
   process.env.HEP_TEST_PREPARE_FAILURE = '3'

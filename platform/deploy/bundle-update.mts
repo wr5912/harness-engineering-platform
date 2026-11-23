@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { managedState, ownsPort } from '../lifecycle.mts'
 import { inspectBundle, install, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
 import { managerHome } from '../manager-home.mts'
+import { inspectMcpUpgradeSources } from './mcp-migrate.mts'
 import { activationSnapshot } from './remote-update.mts'
 import { readUpdateActivity } from './update.mts'
 import { deploymentFirewall, firewallRuleIdentity, prepareDeploymentFirewall, reconcileDeploymentFirewall } from './firewall.mts'
@@ -24,6 +25,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
   if (!existsSync(workspaceLocalPath(prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
   const workspace = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'))
   if (typeof workspace.id !== 'string' || !workspace.id) throw new Error('目标工作区身份无效，未更新')
+  inspectMcpUpgradeSources(dataRoot)
   const state = managedState(dataRoot, prefix)
   if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('目标受管进程尚未就绪，未更新')
   if (state && !options.start) throw new Error('目标平台正在运行；请使用 --update --start，或先通过平台启动器停止')

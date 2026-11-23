@@ -46,7 +46,7 @@ function requireRealParents(root: string, path: string) {
 }
 
 /** 只按现场路径盘点来源，随包默认值不参与判断。 */
-function originalMcpSources(root: string) {
+export function inspectMcpUpgradeSources(root: string) {
   for (const path of [canonicalManager, previousManager]) requireRealParents(root, path)
   const canonical = pathState(join(root, canonicalManager))
   const previous = pathState(join(root, previousManager))
@@ -208,7 +208,7 @@ function hasMcpHomePatch(dataRoot: string, environment = process.env) {
 
 /** 安装事务已经备份旧根。使用旧安装的配置来源，沿用新包的其他声明。 */
 export function migrateMcpForUpgrade(options: Options, previousRoot: string, environment: NodeJS.ProcessEnv) {
-  const { canonical: previousCanonical, previous: previousLegacy } = originalMcpSources(previousRoot)
+  const { canonical: previousCanonical, previous: previousLegacy } = inspectMcpUpgradeSources(previousRoot)
   const candidate = join(options.dataRoot, canonicalManager)
   const bundled = !previousCanonical && pathState(candidate)
   if (bundled && !bundled.isFile()) throw new Error('随包 MCP 管理文件必须是实体文件')
@@ -241,7 +241,7 @@ type UpgradeFileState = { uid: number; gid: number; mode: number; bytes: Buffer 
 /** 增量激活在停启前只读核对配置来源，不把随包默认视作现场配置。 */
 export function planIncrementalMcpUpgrade(options: Options, environment: NodeJS.ProcessEnv = process.env): UpgradeMigration | undefined {
   const { dataRoot, programRoot } = options
-  const { canonical, previous } = originalMcpSources(dataRoot)
+  const { canonical, previous } = inspectMcpUpgradeSources(dataRoot)
   const runtime = relative(dataRoot, mcpRuntimeCatalogPath(dataRoot))
   const dataFiles = (paths: string[]) => [...new Set([...paths, runtime])].map(path => ({ root: dataRoot, path }))
   if (hasMcpHomePatch(dataRoot, environment)) {
