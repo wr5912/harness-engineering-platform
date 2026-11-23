@@ -194,9 +194,13 @@ const args = parseArgs({ options: {
   point: { type: 'string' },
   id: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean' },
 } }).values
 
-if (args.help) {
+if (args.version) {
+  const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+  process.stdout.write(`hep-check ${version}\n`)
+} else if (args.help) {
   process.stdout.write('用法：hep check [--changed] [--strict] [--json] [--id ID]\n'
     + '仓库入口可指定 --root PATH。hooks 或阶段入口使用 --point H|L|B|I|D|R。\n'
     + '首次建立度量基线使用 --init-ratchet。之后全量检查自动下调计数。\n')

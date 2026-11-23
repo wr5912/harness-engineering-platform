@@ -11,7 +11,7 @@ platform/hep check --json
 
 打包机可预缓存已锁定的 pnpm 依赖并追加 `--offline`。gitleaks 按系统和架构验证完整制品 SHA-256 后写入 `.local/check-tools/`。现场预备的 gitleaks 可由 `HEP_GITLEAKS` 指定。
 
-`tools/hep-lab workspace init` 为包含检查配置的工作树启用 `.hep/hooks`。`pre-commit` 检查暂存文件，`commit-msg` 检查提交说明，`pre-push` 调用同一全量检查入口。单独检出的子仓通过 `HEP_CHECK_PROGRAM_ROOT` 指定匹配的程序仓，便于复用同一规则实现。
+`tools/hep-lab workspace init` 为包含检查配置的工作树启用 `.hep/hooks`。`pre-commit` 检查暂存文件，`commit-msg` 检查提交说明，`pre-push` 调用同一全量检查入口。业务仓使用离线发布包，各仓完整工作区检查仍使用同一规则实现。其他子仓单独检出时可通过 `HEP_CHECK_PROGRAM_ROOT` 指定匹配的程序仓。
 
 首批启用 H 和 L 执行点。L 检查在 2026-11-29 前报告告警，随后应用注册表规定的阻断或棘轮模式。命令或依赖错误立即返回失败。其他阶段接入时使用 `--point B|I|D|R` 选择对应规则。
 
@@ -37,3 +37,12 @@ platform/hep check --json
 平台构建从原生管理入口提取 dispatch 供工具调用复用。Stryker 9.4.0 默认 TypeScript 打印器改写原文格式，会使该提取在未激活变异时失败。重放 MCP 样本时，在隔离的工具副本根运行 `patch -p1 < "$HEP_STRYKER_FORMAT_PATCH"`，该变量指向本批次回执的 `stryker-9.4.0-format-preserving.patch`。然后使用该副本中的 Stryker 运行。补丁在本机 Babel 7.28.6 上保留原文格式，变异位置、现有测试和程序源码保持原样。
 
 Python 抽样使用 `mutmut.toml` 作为临时项目的 `pyproject.toml`，将 `workspace_paths.py` 和相应测试放入 `src/` 和 `tests/`，以 `*instance_belongs_to_workspace__mutmut_*` 抽样实例归属判断。mutmut 3.6.0 杀死 39/74 个，35 个存活。 [mutmut 配置](https://mutmut.readthedocs.io/en/latest/)
+
+## 业务仓检查包
+
+在已准备检查依赖和平台构建依赖的程序检出中运行
+`node platform/check/distribute.mts --out-dir <新目录> --archive <hep-check.tar.gz>`。
+包目录包含版本、平台来源提交、入口 `bin/hep-check` 以及用于 H、L 检查的同版规则与 Node 依赖。
+检查版本使用 `hep check --version` 或包入口的 `--version`。
+工作区同步按程序提交生成业务缓存，并将 `.local/hep-check/current` 指向已准备版本。
+独立检出的安装位置和本地检查见业务仓 README。

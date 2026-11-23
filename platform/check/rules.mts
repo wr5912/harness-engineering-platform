@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -264,6 +264,16 @@ function commitMessage({ commitMessage }: Context): Finding[] {
     ? [] : [{ path: 'COMMIT_EDITMSG', message: '标题写明动作和对象。正文说明变更原因、影响和验证' }]
 }
 
+function businessHookPaths({ root }: Context): Finding[] {
+  const entry = join(root, 'tools/hep_check.py')
+  if (!existsSync(entry) || !lstatSync(entry).isFile()) return [{ path: 'tools/hep_check.py', message: '业务检查入口必须为仓内实体文件' }]
+  const result = spawnSync(process.env.HEP_PYTHON || 'python3', [entry, '--guard-json'], {
+    cwd: root, encoding: 'utf8', timeout: 6000,
+  })
+  if (result.error || result.status !== 0) throw Error(result.stderr?.trim() || result.error?.message || '业务入口校验失败')
+  return JSON.parse(result.stdout)
+}
+
 function duplicatedRepositoryPins(context: Context): Finding[] {
   const legacy = 'locks/repositories.yaml'
   const declarations = new Set(['.hep-lab/sources.json', 'config/repositories.json'])
@@ -289,6 +299,7 @@ export const rules: Check[] = [
   { id: 'C-SSOT-01', scope: 'files', points: ['L'], mode: 'block', run: duplicatedRepositoryPins },
   pathsCheck,
   legacyMechanismsCheck,
+  { id: 'C-CON-05', scope: 'files', points: ['H'], mode: 'block', run: businessHookPaths },
   { id: 'C-COMMIT-01', scope: 'commit', points: ['H'], mode: 'block', run: commitMessage },
   { id: 'C-SEC-01', scope: 'files', points: ['H', 'L'], mode: 'block', run: scanRecords },
   { id: 'C-TS-01', scope: 'files', points: ['H'], mode: 'block', run: ({ files, added }) => files
