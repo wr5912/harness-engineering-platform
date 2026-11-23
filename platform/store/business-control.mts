@@ -15,9 +15,9 @@ import { importExternalAudit, readLegacyExternalAudit, stagedExternalAuditMatche
 import { invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection, writeBusinessAuthorityProjection } from '../plugin/src/business-control/authority.ts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
-type Issue = { kind: 'session' | 'restriction'; id: string; reason: string }
+type Issue = { kind: 'session' | 'restriction' | 'staged-receipt'; id: string; reason: string }
 type InstanceIdentity = { agent: string; generation?: string }
-type HistoricalRow = { kind: Issue['kind']; id: string; instance: string; value: SessionBinding | Restriction }
+type HistoricalRow = { kind: 'session' | 'restriction'; id: string; instance: string; value: SessionBinding | Restriction }
 type ArchivedRow = HistoricalRow | {
   kind: 'external-session' | 'external-invocation'; id: string; instance: string; value: unknown
 }
@@ -55,7 +55,7 @@ function readBusinessControlSources(dataRoot: string) {
   const digest = audit.digest
     ? createHash('sha256').update('hep:business-control:external-audit:v1\0').update(managementDigest, 'hex').update(audit.digest, 'hex').digest('hex')
     : managementDigest
-  return { state, digest, external, management, audit }
+  return { state, digest, managedDigest, accessDigest, managementDigest, external, management, audit }
 }
 
 function externalArchiveRows(source: ReturnType<typeof readLegacyExternalAccess>): ArchivedRow[] {
@@ -67,7 +67,7 @@ function externalArchiveRows(source: ReturnType<typeof readLegacyExternalAccess>
 
 function inspectBusinessControl(dataRoot: string, activeInstances: ReadonlyMap<string, InstanceIdentity>) {
   const workspace = workspaceIdentity(dataRoot)
-  const { state, digest, external, management, audit } = readBusinessControlSources(dataRoot)
+  const { state, digest, managedDigest, accessDigest, managementDigest, external, management, audit } = readBusinessControlSources(dataRoot)
   const issues: Issue[] = []
   const sessions: SessionBinding[] = []
   const restrictions: Restriction[] = []
@@ -109,7 +109,8 @@ function inspectBusinessControl(dataRoot: string, activeInstances: ReadonlyMap<s
   }
   const archived = [...historical, ...externalArchiveRows(external)]
   const rowCount = sessions.length + restrictions.length + archived.length + management.registrations.length + management.receipts.length + audit.records.length
-  return { workspace, digest, restrictionVersion: state.restrictionVersion as number, sessions, restrictions, archived, external, management, audit, rowCount, issues }
+  return { workspace, digest, managedDigest, accessDigest, managementDigest,
+    restrictionVersion: state.restrictionVersion as number, sessions, restrictions, archived, external, management, audit, rowCount, issues }
 }
 
 function summarizeBusinessControl(value: ReturnType<typeof inspectBusinessControl>) {
@@ -130,6 +131,11 @@ export function planBusinessControlImport(dataRoot: string) {
 type ControlStore = ReturnType<typeof createStore>
 type Workspace = ReturnType<typeof workspaceIdentity>
 type ActiveBinding = { id: string; name: string; agent: string; generation?: string }
+type BusinessControlImport = ReturnType<typeof inspectBusinessControl>
+type BusinessControlReceipt = ExternalImportFlags & {
+  source_digest: string; row_count: number; activated_at: Date | null
+  staged_upgrade_source_digest: string | null; staged_upgrade_row_count: number | null
+}
 
 async function insertExternalManagement(db: ControlStore, workspaceId: string, source: ReturnType<typeof readLegacyExternalManagement>) {
   for (const row of source.registrations) {
@@ -142,6 +148,13 @@ async function insertExternalManagement(db: ControlStore, workspaceId: string, s
   }
 }
 
+async function insertBusinessArchive(db: ControlStore, workspaceId: string, rows: ArchivedRow[]) {
+  for (const row of rows) {
+    await sql`insert into hep.business_control_archive (workspace_id, row_kind, legacy_id, legacy_instance_name, payload)
+      values (${workspaceId}, ${row.kind}, ${row.id}, ${row.instance}, ${JSON.stringify(row.value)}::jsonb)`.execute(db)
+  }
+}
+
 async function currentBindings(db: ControlStore, workspace: Workspace) {
   const { rows } = await sql<ActiveBinding>`
     select id, name, agent_id as agent, payload->'business_control'->>'runtime_generation' as generation from hep.instances
@@ -149,11 +162,70 @@ async function currentBindings(db: ControlStore, workspace: Workspace) {
   return new Map(rows.map(row => [row.name, row]))
 }
 
+async function businessControlReceipt(db: ControlStore, workspace: Workspace) {
+  const { rows: [receipt] } = await sql<BusinessControlReceipt>`select d.row_count, d.activated_at, d.source_digest,
+    d.external_access_imported, d.external_management_imported, d.external_audit_imported,
+    d.staged_upgrade_source_digest, d.staged_upgrade_row_count from hep.domain_imports d join hep.workspaces w on w.id=d.workspace_id
+    where w.id = ${workspace.id} and w.root = ${workspace.root} and w.host = ${hostname()}
+    and d.domain = 'business-control'`.execute(db)
+  return receipt
+}
+
+function needsExternalImport(receipt: ExternalImportFlags) {
+  return !receipt.external_access_imported || !receipt.external_management_imported || !receipt.external_audit_imported
+}
+
+function priorExternalSources(input: BusinessControlImport, receipt: BusinessControlReceipt) {
+  const { source_digest: digest } = receipt
+  if (receipt.external_audit_imported || receipt.external_management_imported && !receipt.external_access_imported) return
+  if (receipt.external_management_imported) {
+    if (digest === input.managementDigest) return { access: true, management: true }
+    return
+  }
+  if (digest === input.accessDigest && (receipt.external_access_imported || digest !== input.managedDigest)) {
+    return { access: true, management: false }
+  }
+  if (!receipt.external_access_imported && digest === input.managedDigest) return { access: false, management: false }
+}
+
+async function reconcileStagedUpgrade(db: ControlStore, workspace: Workspace, input: BusinessControlImport, receipt: BusinessControlReceipt) {
+  const imported = priorExternalSources(input, receipt)
+  if (!imported) throw new Error('旧暂存回执与原始来源摘要不一致，请保留数据库和旧文件并从备份核对')
+  const missingArchive = imported.access ? [] : externalArchiveRows(input.external)
+  const missingManagement = imported.management ? 0 : input.management.registrations.length + input.management.receipts.length
+  const originalCount = input.rowCount - missingArchive.length - missingManagement - input.audit.records.length
+  if (originalCount !== receipt.row_count || !await stagedBusinessControlMatches(db, workspace, input, imported)
+    || !await stagedExternalAuditMatches(db, workspace.id, [])) {
+    throw new Error('旧暂存回执与现有 PostgreSQL 记录不一致，请保留数据库和旧文件并从备份核对')
+  }
+  await assertStagedExternalState(db, workspace, input.restrictionVersion)
+  return { imported, missingArchive }
+}
+
+async function assertStagedExternalState(db: ControlStore, workspace: Workspace, restrictionVersion: number) {
+  const { rows: [current] } = await sql<{ restriction_version: string; dispatched: boolean }>`
+    select restriction_version, exists(select 1 from hep.external_invocations where workspace_id = ${workspace.id}) as dispatched
+    from hep.business_control_epochs where workspace_id = ${workspace.id}`.execute(db)
+  if (!current || Number(current.restriction_version) !== restrictionVersion || current.dispatched) {
+    throw new Error('旧暂存业务版本已变化或已有新的外接调用，请保留数据库和旧文件并从备份核对')
+  }
+}
+
 export function planBusinessControlPostgresImport(dataRoot: string, urlFile: string) {
-  return useInstanceDatabase(dataRoot, urlFile, async (db, workspace) => {
-    const input = inspectBusinessControl(dataRoot, await currentBindings(db, workspace))
-    return { ...summarizeBusinessControl(input), instance_authority: 'postgres', instance_issues: [] }
-  })
+  return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().setIsolationLevel('repeatable read').execute(async transaction => {
+    const input = inspectBusinessControl(dataRoot, await currentBindings(transaction, workspace))
+    const receipt = await businessControlReceipt(transaction, workspace)
+    const pending = receipt && !receipt.activated_at && needsExternalImport(receipt)
+    if (pending && !input.issues.length) {
+      try { await reconcileStagedUpgrade(transaction, workspace, input, receipt) }
+      catch (error) {
+        input.issues.push({ kind: 'staged-receipt', id: receipt.source_digest,
+          reason: error instanceof Error ? error.message : '旧暂存回执对账失败' })
+      }
+    }
+    return { ...summarizeBusinessControl(input), instance_authority: 'postgres', instance_issues: [],
+      ...(pending ? { original_source_digest: receipt.source_digest, original_row_count: receipt.row_count } : {}) }
+  }))
 }
 
 export async function importBusinessControl(dataRoot: string, urlFile: string, expectedDigest: string) {
@@ -167,11 +239,28 @@ export async function importBusinessControl(dataRoot: string, urlFile: string, e
       const bindings = await currentBindings(transaction, workspace)
       const input = inspectBusinessControl(dataRoot, bindings)
       if (input.issues.length || input.digest !== expectedDigest) throw new Error('业务控制对账有未解决的条目，或来源快照已变化')
-      const existing = (await sql<{ source_digest: string }>`select source_digest from hep.domain_imports
-        where workspace_id = ${workspace.id} and domain = 'business-control'`.execute(transaction)).rows[0]
+      const existing = await businessControlReceipt(transaction, workspace)
       if (existing) {
-        if (existing.source_digest !== expectedDigest) throw new Error('业务控制域已有不同来源的导入回执')
-        return { status: 'unchanged', ...summarizeBusinessControl(input) }
+        if ((existing.activated_at || !needsExternalImport(existing))
+          && (existing.staged_upgrade_source_digest ?? existing.source_digest) === expectedDigest) {
+          return { status: 'unchanged', ...summarizeBusinessControl(input) }
+        }
+        if (existing.activated_at || !needsExternalImport(existing)) throw new Error('业务控制域已有不同来源的导入回执')
+        const { imported, missingArchive } = await reconcileStagedUpgrade(transaction, workspace, input, existing)
+        await insertBusinessArchive(transaction, workspace.id, missingArchive)
+        if (!imported.management) await insertExternalManagement(transaction, workspace.id, input.management)
+        await importExternalAudit(transaction, workspace.id, input.audit.records)
+        if (readBusinessControlSources(dataRoot).digest !== expectedDigest) throw new Error('升级期间业务控制旧状态已变化，事务已取消')
+        const { rows: updated } = await sql`update hep.domain_imports set external_access_imported = true, external_management_imported = true,
+          external_audit_imported = true, staged_upgrade_source_digest = ${expectedDigest}, staged_upgrade_row_count = ${input.rowCount}
+          where workspace_id = ${workspace.id} and domain = 'business-control' and activated_at is null
+          and source_digest = ${existing.source_digest} and row_count = ${existing.row_count}
+          and staged_upgrade_source_digest is null returning workspace_id`.execute(transaction)
+        if (!updated.length) throw new Error('旧暂存回执已变化，升级事务已取消')
+        await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'upgrade-staged-import',
+          objectKind: 'business-control-domain', objectId: expectedDigest, outcome: 'staged',
+          detail: { originalSourceDigest: existing.source_digest } })
+        return { status: 'staged-upgraded', ...summarizeBusinessControl(input), original_source_digest: existing.source_digest }
       }
       for (const session of input.sessions) {
         await sql`insert into hep.business_sessions (instance_id, session_id, owner, created_at, payload)
@@ -185,10 +274,7 @@ export async function importBusinessControl(dataRoot: string, urlFile: string, e
             ${JSON.stringify(restriction.scope)}::jsonb, ${restriction.active ? null : new Date().toISOString()}::timestamptz,
             ${JSON.stringify(restriction)}::jsonb)`.execute(transaction)
       }
-      for (const row of input.archived) {
-        await sql`insert into hep.business_control_archive (workspace_id, row_kind, legacy_id, legacy_instance_name, payload)
-          values (${workspace.id}, ${row.kind}, ${row.id}, ${row.instance}, ${JSON.stringify(row.value)}::jsonb)`.execute(transaction)
-      }
+      await insertBusinessArchive(transaction, workspace.id, input.archived)
       await insertExternalManagement(transaction, workspace.id, input.management)
       await importExternalAudit(transaction, workspace.id, input.audit.records)
       await sql`insert into hep.business_control_epochs (workspace_id, restriction_version)
@@ -300,36 +386,41 @@ export async function activateBusinessControl(dataRoot: string, urlFile: string,
     return await db.transaction().execute(async transaction => {
       const lock = 'hep:import:business-control:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
-      const receipt = (await sql<{ row_count: number; activated_at: Date | null; source_digest: string }>`select row_count, activated_at, source_digest
-        from hep.domain_imports d join hep.workspaces w on w.id=d.workspace_id
-        where w.id = ${workspace.id} and w.root = ${workspace.root} and w.host = ${hostname()}
-        and d.domain = 'business-control'`.execute(transaction)).rows[0]
-      if (!receipt || receipt.source_digest !== expectedDigest) throw new Error('未找到符合当前来源的业务控制迁移回执')
+      const receipt = await businessControlReceipt(transaction, workspace)
+      if (!receipt || !receipt.activated_at && needsExternalImport(receipt)
+        || (receipt.staged_upgrade_source_digest ?? receipt.source_digest) !== expectedDigest) {
+        throw new Error('未找到符合当前来源的业务控制迁移回执，请先对账并应用')
+      }
+      const rowCount = receipt.staged_upgrade_row_count ?? receipt.row_count
       if (!receipt.activated_at) {
         await assertInstanceAuthority(transaction, workspace)
         const bindings = await currentBindings(transaction, workspace)
         const input = inspectBusinessControl(dataRoot, bindings)
+        if (receipt.staged_upgrade_source_digest) await assertStagedExternalState(transaction, workspace, input.restrictionVersion)
         const matches = await stagedBusinessControlMatches(transaction, workspace, input)
         const auditMatches = await stagedExternalAuditMatches(transaction, workspace.id, input.audit.records)
-        if (!matches || !auditMatches || input.issues.length || input.rowCount !== receipt.row_count
+        if (!matches || !auditMatches || input.issues.length || input.rowCount !== rowCount
           || readBusinessControlSources(dataRoot).digest !== expectedDigest) {
           throw new Error('业务控制记录数量或来源在激活前发生变化')
         }
         await sql`update hep.domain_imports set activated_at = now()
           where workspace_id = ${workspace.id} and domain = 'business-control'`.execute(transaction)
       }
-      return { status: 'activated', workspace_id: workspace.id, row_count: receipt.row_count, source_digest: expectedDigest }
+      return { status: 'activated', workspace_id: workspace.id, row_count: rowCount, source_digest: expectedDigest }
     })
   } finally { await db.destroy() }
 }
 
-async function stagedBusinessControlMatches(db: ControlStore, workspace: Workspace, input: ReturnType<typeof inspectBusinessControl>) {
+async function stagedBusinessControlMatches(db: ControlStore, workspace: Workspace, input: BusinessControlImport,
+  imported = { access: true, management: true }) {
   const expected = [
     ...input.sessions.map(payload => ({ kind: 'session', id: payload.sessionId, payload })),
     ...input.restrictions.map(payload => ({ kind: 'restriction', id: payload.id, payload })),
-    ...input.archived.map(row => ({ kind: 'archived-' + row.kind, id: row.id, payload: row.value })),
-    ...input.management.registrations.map(value => ({ kind: 'external-registration', id: value.id, payload: { revision: value.revision, value } })),
-    ...input.management.receipts.map(value => ({ kind: 'external-management-receipt', id: value.id, payload: value })),
+    ...input.archived.filter(row => imported.access || !row.kind.startsWith('external-'))
+      .map(row => ({ kind: 'archived-' + row.kind, id: row.id, payload: { instance: row.instance, value: row.value } })),
+    ...(imported.management ? input.management.registrations.map(value =>
+      ({ kind: 'external-registration', id: value.id, payload: { revision: value.revision, value } })) : []),
+    ...(imported.management ? input.management.receipts.map(value => ({ kind: 'external-management-receipt', id: value.id, payload: value })) : []),
   ]
   const { rows } = await sql<{ differences: boolean }>`
     with legacy as (select * from jsonb_to_recordset(${JSON.stringify(expected)}::jsonb) as x(kind text, id text, payload jsonb)),
@@ -337,13 +428,14 @@ async function stagedBusinessControlMatches(db: ControlStore, workspace: Workspa
       select 'session' as kind, s.session_id as id, s.payload from hep.business_sessions s
       join hep.instances i on i.id = s.instance_id where i.workspace_id = ${workspace.id}
       union all select 'restriction', id, payload from hep.restrictions where workspace_id = ${workspace.id}
-      union all select 'archived-' || row_kind, legacy_id, payload from hep.business_control_archive where workspace_id = ${workspace.id}
+      union all select 'archived-' || row_kind, legacy_id, jsonb_build_object('instance', legacy_instance_name, 'value', payload)
+        from hep.business_control_archive where workspace_id = ${workspace.id}
       union all select 'external-registration', instance_id, jsonb_build_object('revision', revision, 'value', payload)
         from hep.external_registrations where workspace_id = ${workspace.id}
       union all select 'external-management-receipt', request_id, jsonb_build_object('id', request_id, 'digest', input_digest, 'instanceId', instance_id)
         from hep.external_management_receipts where workspace_id = ${workspace.id}
     )
-    select exists(select 1 from legacy full join staged using (kind, id)
+    select (select count(*) from staged) <> ${expected.length} or exists(select 1 from legacy full join staged using (kind, id)
       where legacy.payload is distinct from staged.payload) as differences`.execute(db)
   return rows[0]?.differences === false
 }

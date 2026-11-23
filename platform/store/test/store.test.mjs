@@ -22,6 +22,7 @@ import { verifyExternalSessionCreate } from './external-session-create-fixture.m
 import { verifyExternalLegacyImport } from './external-legacy-import-fixture.mjs'
 import { verifyExternalInvocations } from './external-invocations-fixture.mjs'
 import { verifyExternalRoute } from './external-route-fixture.mjs'
+import { verifyExternalStagedImport } from './external-staged-import-fixture.mjs'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -406,6 +407,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       { timeout: 20000 }, () => verifyExternalInvocations(urlFile, appFile))
     await t.test('真实外接 RPC、HTTP 和 SSE 使用同一 PostgreSQL 会话权威',
       { timeout: 20000 }, () => verifyExternalRoute(urlFile, appFile))
+    await t.test('旧已导入未激活的业务控制回执以公开 CLI 对账升级并单独激活',
+      { timeout: 30000 }, () => verifyExternalStagedImport(urlFile, appFile))
     await app.destroy()
     app = undefined
     await admin.destroy()
