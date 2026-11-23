@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { appliedFiles, assetStatus, digest, evaluationInstance, generationDigest, sourceAssets, verifyFiles } from './instance-assets.ts'
+import { businessSourceDigest } from './business.ts'
+import { missingManagedArtifacts, prepareManagedMount } from './managed-artifacts.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-assets-'))
@@ -20,6 +23,65 @@ function fixture(t) {
   const source = () => sourceAssets(contract, manifest, root)
   return { root, put, contract, manifest, source }
 }
+
+test('托管锁定制品沿用原生路径、网关来源摘要和装载回执，缓存异常拒绝复用', t => {
+  const { root, put, contract, manifest } = fixture(t)
+  const candidate = join(root, 'source/agents/fixture'), dataRoot = join(root, 'data')
+  const assets = 'dsh/managed/voice/assets', paths = ['fixture.data', 'fixture.wasm']
+  const assetsRoot = process.env.HEP_TEST_MANAGED_ARTIFACTS
+  const files = paths.map((name, index) => {
+    const filename = assetsRoot ? `sherpa-onnx-wasm-kws-main.${index === 0 ? 'data' : 'wasm'}` : name
+    const bytes = assetsRoot ? readFileSync(join(assetsRoot, filename)) : Buffer.from(filename)
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    if (assetsRoot) assert.ok(readFileSync(join(assetsRoot, 'SHA256SUMS'), 'utf8').includes(`${sha256}  ${filename}`))
+    put(`source/agents/fixture/${assets}/${filename}`, bytes)
+    put(`data/.local/artifacts/business-assets/${sha256}`, bytes)
+    return { filename, bytes, sha256 }
+  })
+  const checksums = assets + '/SHA256SUMS'
+  put('source/agents/fixture/' + checksums, files.map(x => `${x.sha256}  ${x.filename}\n`).join(''))
+  put('source/agents/fixture/dsh/managed/artifacts.json', JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: files.map(x => x.filename) }] }))
+  put('source/agents/fixture/dsh/managed/demo.patch.yml')
+  const raw = join(candidate, 'dsh/managed')
+  Object.assign(contract, { candidate_source_root: candidate, managed: raw, asset_root: dataRoot, source_id: 'business:fixture@release' })
+  delete contract.harness_runtime
+  Object.assign(manifest, { source_id: contract.source_id, source_ref: 'git:' + 'a'.repeat(40) })
+  manifest.mounts.managed = raw
+  const hostAssets = (op, inputContract = contract, inputManifest = manifest) => {
+    const result = spawnSync(process.execPath, [new URL('./instance-assets.mts', import.meta.url).pathname, op], {
+      encoding: 'utf8', input: JSON.stringify({ contract: inputContract, manifest: inputManifest, directory: root }),
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const sourcePaths = { managed: raw, workspace: contract.workspace, presets: contract.presets }
+  const originalGateway = businessSourceDigest(sourcePaths), original = hostAssets('source')
+  assert.equal(prepareManagedMount(candidate, dataRoot).managed, raw)
+  for (const file of files) rmSync(join(candidate, assets, file.filename))
+  assert.equal(prepareManagedMount(candidate, dataRoot, true).managed, raw)
+  assert.equal(existsSync(join(dataRoot, '.local/business-sources/managed-projections')), false)
+  assert.equal(businessSourceDigest(sourcePaths, missingManagedArtifacts(candidate, dataRoot)), originalGateway)
+  assert.deepEqual(hostAssets('source'), original)
+  const { managed } = prepareManagedMount(candidate, dataRoot)
+  assert.notEqual(managed, raw)
+  assert.equal(prepareManagedMount(candidate, dataRoot).managed, managed)
+  assert.equal(businessSourceDigest({ ...sourcePaths, managed }), originalGateway)
+  assert.deepEqual(hostAssets('source', { ...contract, managed }), original)
+  const applied = hostAssets('applied', contract, { ...manifest, mounts: { ...manifest.mounts, managed } })
+  for (const file of files) {
+    assert.equal(existsSync(join(candidate, assets, file.filename)), false)
+    assert.deepEqual(readFileSync(join(managed, 'voice/assets', file.filename)), file.bytes)
+    assert.ok(applied.some(item => item.path === '/opt/dsh-managed/voice/assets/' + file.filename && item.sha256 === file.sha256))
+  }
+  const object = join(dataRoot, '.local/artifacts/business-assets', files[0].sha256)
+  rmSync(object)
+  assert.throws(() => prepareManagedMount(candidate, dataRoot), /业务制品缺失/)
+  writeFileSync(object, '损坏内容库')
+  assert.throws(() => prepareManagedMount(candidate, dataRoot), /业务制品摘要不符/)
+  writeFileSync(object, files[0].bytes)
+  writeFileSync(join(managed, 'voice/assets', files[0].filename), '损坏投影')
+  assert.throws(() => prepareManagedMount(candidate, dataRoot), /托管业务制品投影校验失败/)
+})
 
 test('实例固定镜像独立于当前默认镜像，实际切换镜像才改变装载配置', t => {
   const { manifest, contract, source } = fixture(t)

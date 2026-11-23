@@ -15,6 +15,7 @@ import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/co
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations } from './managed-mcp-seed.mts'
+import { managedProjectionExcluded, missingManagedArtifacts, prepareManagedMount } from './managed-artifacts.mts'
 export { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
 
 const programRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -113,17 +114,22 @@ export function readLocalCapabilities(managed: string): { localTools: string[]; 
 }
 
 /** 固定实际装载资产的内容身份；依赖按其锁文件纳入，安装缓存不回流资产。 */
-export function businessSourceDigest(paths: Record<string, string>): string {
+export function businessSourceDigest(paths: Record<string, string>, managedOverlay = new Map<string, { sourcePath: string }>()): string {
   const hash = createHash('sha256')
-  function visit(root: string, relative: string): void {
-    const absolute = join(root, relative), state = lstatSync(absolute)
+  function visit(root: string, relative: string, overlay?: typeof managedOverlay): void {
+    const absolute = overlay?.get(relative)?.sourcePath ?? join(root, relative), state = lstatSync(absolute)
     if (state.isSymbolicLink()) throw new Error('业务资产中存在未固定的符号链接')
     if (state.isDirectory()) {
-      for (const name of readdirSync(absolute).sort()) if (!['node_modules', '.git', '.local'].includes(name)) visit(root, join(relative, name))
+      const names = new Set(readdirSync(absolute))
+      for (const path of overlay?.keys() ?? []) {
+        const parent = dirname(path)
+        if (parent === (relative || '.')) names.add(path.slice(relative ? relative.length + 1 : 0))
+      }
+      for (const name of [...names].sort()) if (!managedProjectionExcluded.includes(name)) visit(root, join(relative, name), overlay)
     } else if (state.isFile()) hash.update(relative).update('\0').update(readFileSync(absolute)).update('\0')
     else throw new Error('业务资产类型不支持')
   }
-  for (const [kind, root] of Object.entries(paths).sort()) { hash.update(kind).update('\0'); visit(root, '') }
+  for (const [kind, root] of Object.entries(paths).sort()) { hash.update(kind).update('\0'); visit(root, '', kind === 'managed' ? managedOverlay : undefined) }
   return `sha256:${hash.digest('hex')}`
 }
 
@@ -315,6 +321,11 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    if (process.argv[2] === '--prepare-managed') {
+      const { candidate, dryRun } = JSON.parse(readFileSync(0, 'utf8'))
+      console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true)))
+      process.exit(0)
+    }
     if (process.argv[2] === '--prepare-mounts') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
       console.log(JSON.stringify(prepareRuntimeConfiguration(resolve(process.argv[3]!), input.sitesFile, input.uid, input.gid, input.business)))
@@ -370,10 +381,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const config = readBusinessLaunchConfig(resolve(process.argv[2]!), input)
     const access = readRuntimeBusinessAccess(config.assetRoot)
     const modes = businessLaunchModes(access, input)
-    if (input?.compose && input?.sourcePaths && businessSourceDigest(input.sourcePaths) !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
+    const overlay = input?.sourceCandidate && join(input.sourceCandidate, 'dsh/managed') === input.sourcePaths?.managed
+      ? missingManagedArtifacts(input.sourceCandidate, config.assetRoot) : undefined
+    const digest = input?.sourcePaths ? businessSourceDigest(input.sourcePaths, overlay) : undefined
+    if (input?.compose && input?.sourcePaths && digest !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
     console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {
       valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes,
-      ...(input?.sourcePaths ? { sourceDigest: businessSourceDigest(input.sourcePaths) } : {}),
+      ...(digest ? { sourceDigest: digest } : {}),
     }))
   } catch (error) {
     const known = new Set([
@@ -401,7 +415,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       '实例名必须是小写 kebab-case',
       '业务网关配置持续被占用或保存锁未释放；请稍后重试并核对配置锁',
     ])
-    const reason = error instanceof Error && (known.has(error.message) || ['--delete', '--prepare-mounts'].includes(process.argv[2]!)) ? error.message
+    const reason = error instanceof Error && (known.has(error.message) || ['--delete', '--prepare-mounts', '--prepare-managed'].includes(process.argv[2]!)) ? error.message
       : ['--entry', '--check-entry'].includes(process.argv[2]!) ? '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
         : '业务启动配置或来源文件解析失败'
     console.error(`BUSINESS_STARTUP_ERROR:${reason}`)

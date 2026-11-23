@@ -1949,7 +1949,7 @@ def model_policy_start_lock(repo: Path, timeout: float = 120.0):
 
 
 def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None]:
-    """解析来源并补齐确定性的实例名与端口，不修改状态。"""
+    """解析来源、核验制品并补齐实例名与端口，保留已有实例登记。"""
     require_up_arguments(args)
     args.analysis_workspace = validate_analysis_workspace(getattr(args, "analysis_workspace", None), repo=REPO)
     plugin_node_modules = getattr(args, "plugin_node_modules", None)
@@ -2033,6 +2033,17 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         assert_asset_dependencies(contract)
     if current is not None and bool(current[1].get("business_control")) != bool(business_file):
         fail("不能在既有实例上切换业务控制边界；请使用新实例名和独立 HOME")
+    managed_candidate = None
+    if not args.analysis_workspace and contract.get("candidate_source_root") and contract.get("managed") \
+            and os.path.lexists(Path(contract["managed"]) / "artifacts.json"):
+        candidate = contract["candidate_source_root"]
+        dry_run = bool(getattr(args, "dry_run", False))
+        prepared = business_command(["--prepare-managed", str(REPO)], {"candidate": candidate, "dryRun": dry_run})
+        if prepared["managed"] != contract["managed"]:
+            contract["managed_source"] = contract["managed"]
+        contract["managed"] = prepared["managed"]
+        if dry_run:
+            managed_candidate = candidate
     if business_file:
         home = instance_dir(args.name) / "dsh-home"
         previous_modes = {key: current[1]["business_control"].get(key) for key in ("access_mode", "identity_mode")} if current else {}
@@ -2041,6 +2052,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                **({"identityMode": identity_mode} if identity_mode else {}),
                                                **({"accessMode": access_mode} if access_mode else {}),
                                                **({"startupModes": recorded_modes} if recorded_modes else {}),
+                                               **({"sourceCandidate": managed_candidate} if managed_candidate else {}),
                                                "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")}})
         if launch["assetRoot"] != str(REPO):
             fail("业务启动配置的数据根必须与当前 --repo 一致")
@@ -4307,7 +4319,7 @@ def check_managed_plugin_dependencies(contract: dict, external_modules: str | No
     """核对标准镜像闭包；仅显式可选插件可在缺少依赖时停用。"""
     if external_modules:
         fail("实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules")
-    managed = Path(contract["managed"])
+    managed = Path(contract.get("managed_source", contract["managed"]))
     runtime_dependencies = None
     optional = []
     for manifest in sorted(managed.glob("*/package.json")):

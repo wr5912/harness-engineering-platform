@@ -14,6 +14,7 @@ import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstan
 import { managerHome } from '../manager-home.mts'
 import { packWorkspace } from './workspace.mts'
 import { businessArtifactStoreDirectory } from './agent/artifact-groups.mts'
+import { managedProjectionDirectory } from '../../runtime/adapters/dsh-container/managed-artifacts.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
@@ -124,6 +125,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
   copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+    managedProjectionDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)
   initializeDeploymentInstanceState(target)

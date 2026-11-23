@@ -2617,6 +2617,40 @@ class TestUpPortOwnership:
                 dev.command_up(self.args(replace=True))
         assert (order) == (["preflight", "stop"])
 
+    @pytest.mark.parametrize("digest_error", ["缺失", "摘要不符"])
+    def test_replace_rejects_unavailable_managed_artifact_before_stopping(self, digest_error):
+        data = Path(self._temp.name) / "artifact-data"
+        candidate = Path(self._temp.name) / "fixed-harness"
+        managed = candidate / "dsh/managed"
+        assets = managed / "assets"
+        assets.mkdir(parents=True)
+        patch = Path(self.contract()["patch"]).name
+        shutil.copyfile(self._managed / patch, managed / patch)
+        digest = hashlib.sha256(b"fixed object").hexdigest()
+        (assets / "SHA256SUMS").write_text(f"{digest}  fixture.wasm\n", encoding="utf-8")
+        (managed / "artifacts.json").write_text(json.dumps({"schemaVersion": 1,
+            "groups": [{"checksums": "dsh/managed/assets/SHA256SUMS", "files": ["fixture.wasm"]}]}), encoding="utf-8")
+        data.mkdir()
+        if digest_error == "摘要不符":
+            stored = data / ".local/artifacts/business-assets" / digest
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(b"damaged object")
+        contract = dict(self.contract(), candidate_source_root=str(candidate), managed=str(managed), asset_root=str(data))
+        stderr = io.StringIO()
+        with mock.patch.object(dev, "REPO", data), mock.patch.object(dev, "resolve", return_value=contract), \
+                mock.patch.object(dev, "stop_instance") as stop, mock.patch.object(dev, "write_instance") as write, \
+                contextlib.redirect_stderr(stderr):
+            self.write_existing()
+            registration = dev.STATE_ROOT / "probe/instance.json"
+            previous = registration.read_bytes()
+            with pytest.raises(SystemExit):
+                dev.command_up(self.args(replace=True))
+            assert registration.read_bytes() == previous
+        assert f"业务制品{digest_error}" in stderr.getvalue()
+        assert not (data / ".local/business-sources/managed-projections").exists()
+        stop.assert_not_called()
+        write.assert_not_called()
+
     def test_invalid_candidate_stops_before_instance_writes_and_stop(self):
         self.write_existing()
         with mock.patch.object(dev, "resolve", side_effect=ValueError('{"code":"candidate_assets_invalid","path":"dsh/workspace/.env"}')), \

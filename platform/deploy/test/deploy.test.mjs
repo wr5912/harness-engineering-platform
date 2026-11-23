@@ -454,6 +454,8 @@ if(existsSync(advance)) {
     write(join(data, '.local/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
     write(join(data, '.local/business-control/state.json'), JSON.stringify(controlState))
     write(join(data, '.local/artifacts/research/report.md'), 'historical-report')
+    write(join(data, '.local/business-sources/managed-projections/fixture/runtime.wasm'), 'source-host projection')
+    write(join(data, '.local/business-sources/retained/source.txt'), 'other source state')
     for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js',
       'program/platform/plugin/node_modules/stub', 'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assets, path), '')
     for (const path of ['node/bin/node', 'pnpm/bin/pnpm', 'python/bin/python3']) {
@@ -490,6 +492,8 @@ process.exit(result.status ?? 1)
     const [small, large] = frozenFixtures
     const bundleData = join(unpacked, 'manager-workspace/harness-engineering-platform-data')
     const packedManifest = JSON.parse(readFileSync(join(unpacked, 'install/manifest.json'), 'utf8'))
+    assert.equal(existsSync(join(bundleData, '.local/business-sources/managed-projections')), false)
+    assert.equal(readFileSync(join(bundleData, '.local/business-sources/retained/source.txt'), 'utf8'), 'other source state')
     const fileData = Buffer.from(large.bytes), rawDigest = createHash('sha256').update(fileData).digest('hex')
     assert.deepEqual(packedManifest.frozenCompositions, [{ id: large.entry.id, publishedVersionId: large.entry.publishedVersionId,
       flowDigest: large.flowDigest, sha256: rawDigest, bytes: fileData.length }])
