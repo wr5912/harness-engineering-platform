@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { applyUpdate, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, updateRemote } from '../remote-update.mts'
 import { bundlePaths } from '../bundle-layout.mts'
@@ -83,8 +84,7 @@ test('增量核对只读 Git index，即使 Git 默认会刷新同内容文件�
   assert.equal(readFileSync(file, 'utf8'), 'old')
 })
 
-test('本机安装目录复用增量工具，冻结提交、预演、应用和重试均保留现场数据', t => {
-  const { target } = fixture(t)
+function localUpdateSources(target) {
   const sources = [target.prefix, target.dataRoot].map(root => {
     const source = `${root}-source`
     execFileSync('git', ['clone', '-q', root, source])
@@ -109,6 +109,13 @@ for (const directory of ['lib','business','../../runtime/adapters/dsh-web/lib'])
   mkdirSync(join(target.prefix, 'bin')); writeFileSync(join(target.prefix, 'bin/hep-env.sh'), 'export HEP_OFFLINE=1\n')
   mkdirSync(join(target.prefix, 'runtime/node/bin'), { recursive: true })
   symlinkSync(process.execPath, join(target.prefix, 'runtime/node/bin/node'))
+  return sources
+}
+
+test('本机安装目录复用增量工具，冻结提交、预演、应用和重试均保留现场数据', t => {
+  const { target } = fixture(t)
+  const sources = localUpdateSources(target)
+  const program = sources[0]
   mkdirSync(join(target.dataRoot, 'config')); writeFileSync(join(target.dataRoot, 'config/local.json'), 'private-local')
   // 来源工作树的未提交内容不得混入冻结的安装更新。
   writeFileSync(join(program, 'asset'), 'uncommitted')
@@ -120,6 +127,164 @@ for (const directory of ['lib','business','../../runtime/adapters/dsh-web/lib'])
   assert.equal(readFileSync(join(target.prefix, 'platform/plugin/business/package.json'), 'utf8'), '{"type":"module"}')
   assert.equal(readFileSync(join(target.dataRoot, 'config/local.json'), 'utf8'), 'private-local')
   assert.equal(updateRemote(undefined, target, ...sources), 0)
+})
+
+function installedActivation(target) {
+  const { prefix, dataRoot } = target
+  mkdirSync(join(prefix, 'platform/deploy'), { recursive: true })
+  for (const path of ['lifecycle.mts', 'deploy/mcp-migrate.mts']) {
+    symlinkSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), join(prefix, 'platform', path))
+  }
+  writeFileSync(join(prefix, 'platform/deploy/verify.mts'), 'export const verifyDeployment = async () => ({ok:true,checks:[]})\n')
+  for (const path of ['.local/platform-service', '.local/credentials']) mkdirSync(join(dataRoot, path), { recursive: true })
+  writeFileSync(join(dataRoot, '.local/credentials/admin.json'), '{"username":"fixture","password":"fixed"}')
+  const state = join(dataRoot, '.local/platform-service/state.json')
+  const script = join(prefix, 'platform/dsh-platform')
+  writeFileSync(script, `#!${process.execPath}
+import { createServer } from 'node:http'
+import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { processBirth } from './lifecycle.mts'
+const prefix = ${JSON.stringify(prefix)}, dataRoot = ${JSON.stringify(dataRoot)}, state = ${JSON.stringify(state)}
+const action = process.argv[2]
+if (action !== 'serve') appendFileSync(prefix + '/actions', action + '\\n')
+if (action === 'serve') {
+  const server = createServer((req, res) => {
+    if (req.url === '/hep/login') return res.writeHead(303, { 'Set-Cookie': 'session=test' }).end()
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ result: { ok: true, value: { items: [{ sessionId: 'existing-session' }] } } }))
+  })
+  server.listen(0, '127.0.0.1', () => {
+    const { port } = server.address()
+    writeFileSync(state, JSON.stringify({ pid: process.pid, birth: processBirth(process.pid), host: '127.0.0.1', port, url: 'http://127.0.0.1:' + port + '/hep/', dataRoot, programRoot: prefix }))
+  })
+} else if (action === 'stop') {
+  process.kill(JSON.parse(readFileSync(state)).pid, 'SIGTERM'); unlinkSync(state)
+} else if (action === 'prepare') {
+  if (JSON.parse(readFileSync(dataRoot + '/mcp/manager.json')).schemaVersion !== 2) throw new Error('prepare saw v1')
+  if (existsSync(prefix + '/interrupt-prepare')) process.kill(process.pid, 'SIGTERM')
+} else if (action === 'start') {
+  spawn(process.execPath, [process.argv[1], 'serve'], { detached: true, stdio: 'ignore' }).unref()
+  for (let i = 0; !existsSync(state) && i < 500; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+  if (!existsSync(state)) throw new Error('fixture failed to start')
+}
+`, { mode: 0o755 })
+  const start = () => execFileSync(process.execPath, [script, 'start'])
+  const cleanup = () => { if (existsSync(state)) execFileSync(process.execPath, [script, 'stop']) }
+  return { start, cleanup, state }
+}
+
+test('官方增量激活预检 MCP 并存冲突，准备中断回滚现场文件，同批次重试只迁移一次', t => {
+  const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
+  const manager = join(target.dataRoot, 'mcp/manager.json')
+  const sidecar = join(target.dataRoot, 'mcp/.local/credentials/credentials.json')
+  const catalog = join(target.dataRoot, 'mcp/.local/runtime/manager.json')
+  const older = join(target.dataRoot, 'config/mcp-manager.json')
+  const pending = join(target.prefix, '.local/deploy-activation.json')
+  for (const path of ['mcp/.local/runtime', 'mcp/.local/credentials', 'config']) mkdirSync(join(target.dataRoot, path), { recursive: true })
+  const original = '{"schemaVersion":1,"servers":[],"groups":[]}\n'
+  const credentials = '{"schemaVersion":1,"sharedToken":"fixed-example","servers":{}}\n'
+  writeFileSync(manager, original, { mode: 0o640 })
+  writeFileSync(sidecar, credentials, { mode: 0o600 })
+  writeFileSync(catalog, '{"prior":"projection"}\n', { mode: 0o640 })
+  service.start()
+  try {
+    const pid = JSON.parse(readFileSync(service.state)).pid
+    assert.equal(updateRemote(undefined, { ...target, start: true, dryRun: true }, ...sources), 0)
+    assert.equal(updateRemote(undefined, target, ...sources), 0)
+    assert.equal(readFileSync(manager, 'utf8'), original)
+    writeFileSync(older, original)
+    assert.throws(() => updateRemote(undefined, { ...target, start: true }, ...sources), /MCP 新旧配置并存/)
+    assert.equal(JSON.parse(readFileSync(service.state)).pid, pid)
+    assert.equal(readFileSync(older, 'utf8'), original)
+    rmSync(older)
+
+    const interrupt = join(target.prefix, 'interrupt-prepare')
+    writeFileSync(interrupt, '')
+    assert.throws(() => updateRemote(undefined, { ...target, start: true }, ...sources), /MCP 增量升级未完成.*SIGTERM/)
+    assert.equal(readFileSync(manager, 'utf8'), original)
+    assert.equal(readFileSync(sidecar, 'utf8'), credentials)
+    assert.equal(readFileSync(catalog, 'utf8'), '{"prior":"projection"}\n')
+    assert.equal(statSync(manager).mode & 0o777, 0o640)
+    assert.equal(statSync(catalog).mode & 0o777, 0o640)
+    assert.equal(existsSync(service.state), false)
+    assert.deepEqual(JSON.parse(readFileSync(pending)).snapshot.sessions, ['existing-session'])
+    const backupRoot = join(target.prefix, '.local/deploy-updates')
+    const rollback = readdirSync(backupRoot).find(name => name.startsWith('mcp-'))
+    assert.equal(JSON.parse(readFileSync(join(backupRoot, rollback, 'receipt.json'))).status, 'rolled-back')
+    assert.equal(statSync(join(backupRoot, rollback)).mode & 0o777, 0o700)
+    rmSync(interrupt)
+
+    assert.equal(updateRemote(undefined, { ...target, start: true }, ...sources), 0)
+    const canonical = readFileSync(manager, 'utf8')
+    assert.equal(JSON.parse(canonical).schemaVersion, 2)
+    assert.equal(JSON.parse(canonical).publicationAuth.bearerToken, 'fixed-example')
+    assert.equal(existsSync(sidecar), false)
+    assert.equal(existsSync(pending), false)
+    assert.equal(updateRemote(undefined, { ...target, start: true }, ...sources), 0)
+    assert.equal(readFileSync(manager, 'utf8'), canonical)
+    assert.equal(readdirSync(backupRoot).filter(name => name.startsWith('mcp-')).length, 2)
+  } finally { service.cleanup() }
+})
+
+test('增量激活迁移仅有旧原生 HOME 的配置，准备中断恢复原生 Patch 与运行投影', t => {
+  const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
+  symlinkSync(fileURLToPath(new URL('../../dsh-platform-internal.py', import.meta.url)), join(target.prefix, 'platform/dsh-platform-internal.py'))
+  const profile = join(target.dataRoot, '.local/platform-home/profiles/harness-platform')
+  const patch = join(profile, 'cordis.patch.yml'), manager = join(target.dataRoot, 'mcp/manager.json')
+  const catalog = join(target.dataRoot, 'mcp/.local/runtime/manager.json')
+  const priorCatalog = '{"prior":"projection"}\n', remaining = '- id: existing-plugin\n  config: {enabled: true}\n'
+  const plugin = 'file://' + join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/platform-mcp-manager.js')
+  const original = `- id: mcp-session-manager\n  name: "${plugin}"\n  config:\n    servers: []\n    groups: []\n    sharedToken: '${'a'.repeat(64)}'\n${remaining}`
+  mkdirSync(profile, { recursive: true })
+  mkdirSync(join(target.dataRoot, 'mcp/.local/runtime'), { recursive: true })
+  writeFileSync(patch, original, { mode: 0o640 })
+  writeFileSync(catalog, priorCatalog)
+  const interrupt = join(target.prefix, 'interrupt-prepare')
+  writeFileSync(interrupt, '')
+  service.start()
+  try {
+    assert.throws(() => updateRemote(undefined, { ...target, start: true }, ...sources), /MCP 增量升级未完成.*SIGTERM/)
+    assert.equal(readFileSync(patch, 'utf8'), original)
+    assert.equal(statSync(patch).mode & 0o777, 0o640)
+    assert.equal(existsSync(manager), false)
+    assert.equal(readFileSync(catalog, 'utf8'), priorCatalog)
+    rmSync(interrupt)
+    assert.equal(updateRemote(undefined, { ...target, start: true }, ...sources), 0)
+    assert.equal(readFileSync(patch, 'utf8'), remaining)
+    assert.equal(JSON.parse(readFileSync(manager)).publicationAuth.bearerToken, 'a'.repeat(64))
+    assert.equal(JSON.parse(readFileSync(catalog)).schemaVersion, 'runtime')
+  } finally { service.cleanup() }
+})
+
+test('增量激活联动迁移旧 MCP 分组与编排目录，失败保留原工作区登记', t => {
+  const { target } = fixture(t), sources = localUpdateSources(target), service = installedActivation(target)
+  const root = target.dataRoot
+  const put = (path, value) => writeFileSync(join(root, path), JSON.stringify(value))
+  mkdirSync(join(root, 'config'), { recursive: true })
+  mkdirSync(join(root, '.local/credentials/mcp-manager'), { recursive: true })
+  const workspace = { extensions: [{ id: 'security-operations-compositions', path: 'extensions/security-operations' }] }
+  const draft = { kind: 'workflow', workflow: 'lookup', toolName: 'lookup', title: '查询示例', description: '查阅固定资产资料' }
+  const compositions = { schema_version: '1.0', compositions: [{ id: 'fixture', draft }] }
+  put('workspace.json', workspace)
+  put('config/mcp-manager.json', { schemaVersion: 1, servers: [], groups: [] })
+  put('config/mcp-compositions.json', compositions)
+  put('.local/credentials/mcp-manager/credentials.json', { schemaVersion: 1, sharedToken: 'fixed-example', servers: {} })
+  const interrupt = join(target.prefix, 'interrupt-prepare')
+  writeFileSync(interrupt, '')
+  service.start()
+  try {
+    assert.throws(() => updateRemote(undefined, { ...target, start: true }, ...sources), /SIGTERM/)
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'workspace.json'))), workspace)
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'config/mcp-compositions.json'))), compositions)
+    assert.equal(existsSync(join(root, 'mcp/manager.json')), false)
+    rmSync(interrupt)
+    assert.equal(updateRemote(undefined, { ...target, start: true }, ...sources), 0)
+    assert.equal(JSON.parse(readFileSync(join(root, 'workspace.json'))).extensions[0].path, 'mcp')
+    assert.equal(JSON.parse(readFileSync(join(root, 'mcp/manager.json'))).publicationAuth.bearerToken, 'fixed-example')
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/compositions/fixture/composition.json'))).draft, draft)
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'mcp/.local/migration-originals/compositions.json'))), compositions)
+  } finally { service.cleanup() }
 })
 
 test('冲突、现场配置、目录越界和符号链接在写入前拒绝', t => {

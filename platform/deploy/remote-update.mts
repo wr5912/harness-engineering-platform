@@ -20,7 +20,11 @@ const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('h
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 function run(command: string, args: string[], cwd?: string, input?: string | Buffer, environment: NodeJS.ProcessEnv = {}): Buffer {
   const result = spawnSync(command, args, { cwd, input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, HEP_OFFLINE: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', CI: 'true', pnpm_config_verify_deps_before_run: 'false', ...environment } })
-  if (result.error || result.status !== 0) throw new Error(`${command} 执行失败：${result.error?.message || result.stderr.toString().slice(-1500)}`)
+  if (result.error || result.status !== 0) {
+    const output = result.stderr?.toString().trim().slice(-1500)
+    const detail = result.error?.message || [result.signal ? `收到 ${result.signal}` : `退出码 ${result.status}`, output].filter(Boolean).join('，')
+    throw new Error(`${command} 执行失败：${detail}`)
+  }
   return result.stdout
 }
 const git = (root: string, ...args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args])
@@ -644,13 +648,27 @@ export async function activateUpdate(target: Target) {
   let before = await activationSnapshot(target, true)
   const pending = workspaceLocalPath(target.prefix, 'deploy-activation.json')
   const command = (args: string[]) => run(join(target.prefix, 'platform/dsh-platform'), args, target.prefix)
-  command(['prepare', '--offline'])
-  applyUpdate(target, { repositories: [target.prefix, target.dataRoot].map(root => ({ root, before: head(root), commit: head(root), files: [] })), artifacts: [] })
+  const prepare = () => {
+    command(['prepare', '--offline'])
+    applyUpdate(target, { repositories: [target.prefix, target.dataRoot].map(root => ({ root, before: head(root), commit: head(root), files: [] })), artifacts: [] })
+  }
   const lifecycle = await import(pathToFileURL(join(target.prefix, 'platform/lifecycle.mts')).href)
-  if (lifecycle.ownsPort(before.state.pid, before.state.host, before.state.port)) {
+  const stop = async () => {
+    if (!lifecycle.ownsPort(before.state.pid, before.state.host, before.state.port)) return
     before = await activationSnapshot(target)
     writeFileSync(pending, JSON.stringify({ prefix: target.prefix, dataRoot: target.dataRoot, commit: head(target.prefix), snapshot: before }), { mode: 0o600 })
     command(['stop'])
+  }
+  const mcp = await import(pathToFileURL(join(target.prefix, 'platform/deploy/mcp-migrate.mts')).href)
+  const migration = mcp.planIncrementalMcpUpgrade({ programRoot: target.prefix, dataRoot: target.dataRoot })
+  let mcpMigration
+  if (migration) {
+    await stop()
+    if (lifecycle.managedState(target.dataRoot, target.prefix)) throw new Error('平台仍在运行，未迁移 MCP 配置')
+    mcpMigration = await mcp.applyIncrementalMcpUpgrade(target.prefix, migration, prepare)
+  } else {
+    prepare()
+    await stop()
   }
   try { command(['start', ...platformAddressArgs(before.state)]) }
   catch (error) { throw new Error(`更新已保留，平台启动失败；可使用同一 update --start 重试：${error instanceof Error ? error.message : error}`) }
@@ -660,5 +678,5 @@ export async function activateUpdate(target: Target) {
   const verification = await verifyDeployment({ prefix: target.prefix, dataRoot: target.dataRoot, url: after.state.url })
   if (!verification.ok) console.error(`hep-deploy warning: 更新已生效，部署诊断：${JSON.stringify(verification.checks.filter((item: any) => item.status !== 'ok'))}`)
   rmSync(pending, { force: true })
-  return { status: 'active', sessionsPreserved: before.sessions.length, pid: after.state.pid, verification }
+  return { status: 'active', sessionsPreserved: before.sessions.length, pid: after.state.pid, verification, ...(mcpMigration ? { mcpMigration } : {}) }
 }

@@ -1,13 +1,13 @@
 import { workspaceLocalPath } from '../paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from '../lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
 import { managerHome } from '../manager-home.mts'
 import { readCompositions } from '../plugin/src/mcp/compositions.ts'
-import { convertLegacyMcpDocument } from '../plugin/src/mcp/store.ts'
+import { convertLegacyMcpDocument, mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
 import { applyMcpSchemaMigration, hasCanonicalMcpSchema, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
@@ -180,7 +180,8 @@ function migrateNativeMcpHome(options: Options, environment = process.env): { st
   const command = [join(options.programRoot, 'platform/dsh-platform-internal.py'), 'migrate-mcp-home', ...(options.dryRun ? ['--dry-run'] : [])]
   const result = spawnSync(python, command, { cwd: options.programRoot, encoding: 'utf8',
     env: { ...environment, HEP_ROOT: options.programRoot, HARNESS_PROGRAM_ROOT: options.programRoot,
-      HARNESS_ASSET_ROOT: options.dataRoot, HARNESS_MANAGER_DSH_HOME: managerHome(options.dataRoot, environment) } })
+      HEP_DATA_ROOT: options.dataRoot, HARNESS_ASSET_ROOT: options.dataRoot,
+      HARNESS_MANAGER_DSH_HOME: managerHome(options.dataRoot, environment) } })
   if (result.error || result.status !== 0) throw new Error(result.stderr?.trim() || '原生 MCP HOME 迁移失败', { cause: result.error })
   return JSON.parse(result.stdout)
 }
@@ -219,6 +220,134 @@ export function migrateMcpForUpgrade(options: Options, previousRoot: string, env
       if (applied) rmSync(template)
       else if (!pathState(candidate)) renameSync(template, candidate)
     }
+  }
+}
+
+type UpgradeFile = { root: string; path: string }
+type UpgradeMigration = { files: UpgradeFile[]; apply: () => string | undefined }
+  | { workspace: ReturnType<typeof planMcpMigration> }
+type UpgradeFileState = { uid: number; gid: number; mode: number; bytes: Buffer } | { uid: number; gid: number; target: string }
+
+/** 增量激活在停启前只读核对配置来源，不把随包默认视作现场配置。 */
+export function planIncrementalMcpUpgrade(options: Options, environment: NodeJS.ProcessEnv = process.env): UpgradeMigration | undefined {
+  const { dataRoot, programRoot } = options
+  for (const path of [canonicalManager, previousManager]) requireRealParents(dataRoot, path)
+  const canonical = pathState(join(dataRoot, canonicalManager)), previous = pathState(join(dataRoot, previousManager))
+  if (canonical && previous) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
+  const runtime = relative(dataRoot, mcpRuntimeCatalogPath(dataRoot))
+  const dataFiles = (paths: string[]) => [...new Set([...paths, runtime])].map(path => ({ root: dataRoot, path }))
+  if (hasMcpHomePatch(dataRoot, environment)) {
+    const home = migrateNativeMcpHome({ ...options, dryRun: true }, environment)
+    if (home.status === 'planned') return {
+      files: [...dataFiles([canonicalManager]), { root: managerHome(dataRoot, environment), path: 'profiles/harness-platform/cordis.patch.yml' }],
+      apply: () => migrateNativeMcpHome(options, environment).receipt,
+    }
+  }
+  if (!canonical && !previous || hasCanonicalMcpSchema(dataRoot)) return
+  if (previous && pathState(join(dataRoot, 'config/mcp-compositions.json'))) {
+    assertLegacyMcpUnlocked(dataRoot)
+    return { workspace: planMcpMigration(dataRoot) }
+  }
+  const schema = planMcpSchemaMigration(dataRoot)
+  return { files: dataFiles(mcpSchemaMigrationPaths(schema)), apply: () => applyMcpSchemaMigration(schema, programRoot) }
+}
+
+function upgradeFileState({ root, path }: UpgradeFile): UpgradeFileState | undefined {
+  requireRealParents(root, path)
+  const absolute = join(root, path), info = pathState(absolute)
+  if (!info) return
+  const owner = { uid: info.uid, gid: info.gid }
+  if (info.isFile()) return { ...owner, mode: info.mode & 0o777, bytes: readFileSync(absolute) }
+  if (info.isSymbolicLink()) return { ...owner, target: readlinkSync(absolute) }
+  throw new Error(`MCP 升级路径不是普通文件或受管链接：${path}`)
+}
+
+function sameUpgradeFile(left: UpgradeFileState | undefined, right: UpgradeFileState | undefined): boolean {
+  if (!left || !right) return left === right
+  if (left.uid !== right.uid || left.gid !== right.gid) return false
+  return 'bytes' in left && 'bytes' in right ? left.mode === right.mode && left.bytes.equals(right.bytes)
+    : 'target' in left && 'target' in right && left.target === right.target
+}
+
+function restoreUpgradeFile(file: UpgradeFile, before: UpgradeFileState | undefined, applied: UpgradeFileState | undefined) {
+  const current = upgradeFileState(file), path = join(file.root, file.path)
+  if (sameUpgradeFile(current, before)) return
+  if (!sameUpgradeFile(current, applied)) throw new Error(`MCP 升级后路径已变化，未覆盖：${file.path}`)
+  if (!before) { rmSync(path); return }
+  const temporary = path + '.upgrade-' + randomUUID()
+  try {
+    if ('bytes' in before) {
+      writeFileSync(temporary, before.bytes, { flag: 'wx', mode: before.mode })
+      chmodSync(temporary, before.mode)
+    } else {
+      symlinkSync(before.target, temporary)
+    }
+    const owner = lstatSync(temporary)
+    if (owner.uid !== before.uid || owner.gid !== before.gid) lchownSync(temporary, before.uid, before.gid)
+    renameSync(temporary, path)
+  } finally { rmSync(temporary, { force: true }) }
+}
+
+function restoreUpgradeFiles(files: UpgradeFile[], before: Array<UpgradeFileState | undefined>, applied?: Array<UpgradeFileState | undefined>) {
+  if (!applied) return []
+  const failures: unknown[] = []
+  for (const [index, file] of files.entries()) {
+    try { restoreUpgradeFile(file, before[index], applied[index]) }
+    catch (failure) { failures.push(failure) }
+  }
+  return failures
+}
+
+function assertLegacyMcpUnlocked(root: string) {
+  for (const path of ['config/mcp-compositions.json.lock', 'config/mcp-manager.json.lock', '.local/credentials/mcp-manager/credentials.lock']) {
+    if (pathState(join(root, path))) throw new Error('MCP 数据正在保存，未迁移')
+  }
+}
+
+async function applyWorkspaceMcpUpgrade(plan: ReturnType<typeof planMcpMigration>, prepare: () => void) {
+  const lock = workspaceLocalPath(plan.root, 'mcp-migration.lock')
+  mkdirSync(lock, { mode: 0o700 })
+  try {
+    assertLegacyMcpUnlocked(plan.root)
+    const migration = await applyMcpMigration(plan, async () => prepare())
+    return { status: 'applied', migration }
+  } finally { rmSync(lock, { recursive: true }) }
+}
+
+/** 迁移成功后才运行增量 prepare。准备失败时仅恢复本次迁移触及的文件。 */
+export async function applyIncrementalMcpUpgrade(programRoot: string, plan: UpgradeMigration, prepare: () => void) {
+  if ('workspace' in plan) return applyWorkspaceMcpUpgrade(plan.workspace, prepare)
+  requireRealParents(programRoot, '.local/deploy-updates/receipt.json')
+  const backup = workspaceLocalPath(programRoot, 'deploy-updates', 'mcp-' + randomUUID())
+  const before = plan.files.map(upgradeFileState)
+  mkdirSync(backup, { recursive: true, mode: 0o700 })
+  const manifest = plan.files.map((file, index) => {
+    const state = before[index]
+    if (!state || !('bytes' in state)) return { ...file, before: state ?? null }
+    const { bytes, ...metadata } = state, snapshot = String(index)
+    writeFileSync(join(backup, snapshot), bytes, { mode: 0o600 })
+    return { ...file, before: { ...metadata, snapshot } }
+  })
+  writeFileSync(join(backup, 'files.json'), JSON.stringify(manifest), { mode: 0o600 })
+  let applied: Array<UpgradeFileState | undefined> | undefined, migrated = false
+  const report = { status: 'applying', backup, migration: undefined as string | undefined }
+  const save = () => writeFileSync(join(backup, 'receipt.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
+  save()
+  try {
+    report.migration = plan.apply()
+    migrated = true
+    applied = plan.files.map(upgradeFileState)
+    prepare()
+    report.status = 'applied'
+    save()
+    return report
+  } catch (error) {
+    const failures = restoreUpgradeFiles(plan.files, before, applied)
+    report.status = failures.length || migrated && !applied ? 'recovery-required' : applied ? 'rolled-back' : 'migration-failed'
+    save()
+    const detail = error instanceof Error ? error.message : String(error)
+    if (report.status === 'recovery-required') throw new AggregateError(failures, `MCP 增量升级恢复不完整：${detail}；备份：${backup}`, { cause: error })
+    throw new Error(`MCP 增量升级未完成：${detail}；备份：${backup}`, { cause: error })
   }
 }
 
@@ -264,7 +393,7 @@ export async function migrateMcp(input: Options) {
   mkdirSync(lock)
   try {
     if (state) { command(['stop']); stopped = true }
-    for (const path of ['config/mcp-compositions.json.lock', 'config/mcp-manager.json.lock', '.local/credentials/mcp-manager/credentials.lock']) if (existsSync(join(options.dataRoot, path))) throw new Error('MCP 数据正在保存，未迁移')
+    assertLegacyMcpUnlocked(options.dataRoot)
     mkdirSync(recovery, { recursive: true, mode: 0o700 })
     for (const [index, path] of artifacts.entries()) if (existsSync(path)) cpSync(path, join(recovery, String(index)), { recursive: true, dereference: false })
     const receipt = await applyMcpMigration(plan, async () => {
