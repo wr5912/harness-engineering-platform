@@ -2,7 +2,9 @@ import { workspaceLocalPath } from '../paths.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { convertLegacyMcpDocument, decode, McpConfigStore, mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
+import { mcpRegistryEnabled } from '../store/mcp-credentials-projection.mts'
 
 const configPath = 'mcp/manager.json'
 const legacyConfigPath = 'config/mcp-manager.json'
@@ -52,7 +54,7 @@ function json(artifact: Artifact | undefined, label: string): any {
   } catch { throw new Error(`MCP ${label}缺失或 JSON 无效`) }
 }
 
-/** 正常准备只按现行管理文件决定是否需要迁移。 */
+/** 离线升级只按现行管理文件决定是否需要迁移。 */
 export function hasCanonicalMcpSchema(dataRoot: string): boolean {
   const manager = entry(resolve(dataRoot), configPath)
   if (!manager) return false
@@ -81,7 +83,9 @@ export function planMcpSchemaMigration(dataRoot: string): Plan {
   }
   if (document?.schemaVersion !== 1) throw new Error('MCP 配置版本不受迁移命令支持')
   const archivedSidecars = retired.filter(item => (item.path === oldSecret || item.path === alias) && 'bytes' in item)
-  if (legacy && archivedSidecars.length > 1) throw new Error('MCP 旧路径存在两份凭据文件；请核对来源后迁移')
+  if (legacy && archivedSidecars.length > 1 && !same(archivedSidecars[0], archivedSidecars[1])) {
+    throw new Error('MCP 旧路径的两份凭据文件不同；请核对来源后迁移')
+  }
   const sidecar = legacy ? archivedSidecars[0] : retired.find(item => item.path === activeSecret)
   const credentials = !sidecar && !retired.length
     ? { schemaVersion: 1, sharedToken: '', servers: {} }
@@ -167,7 +171,7 @@ function restoreArchived(root: string, recovery: string, moved: string[], restor
   return failures
 }
 
-function archivePlan(plan: Plan) {
+function archivePlan(plan: Plan, programRoot?: string) {
   const recovery = workspaceLocalPath(plan.root, 'mcp-migrations', randomUUID())
   mkdirSync(recovery, { recursive: true, mode: 0o700 })
   const manager = join(plan.root, configPath)
@@ -184,7 +188,8 @@ function archivePlan(plan: Plan) {
       published = true
     }
     archiveRetired(plan, recovery, moved)
-    new McpConfigStore(plan.root, () => {}).prepareRuntimeCatalog()
+    // PG 接管时由独立登记流程刷新投影，升级前的文件不会生成另一份授权。
+    if (!mcpRegistryEnabled(programRoot)) new McpConfigStore(plan.root, () => {}, programRoot).prepareRuntimeCatalog()
     runtimeWritten = true
     writeFileSync(join(recovery, 'receipt.json'), JSON.stringify({ status: 'applied',
       paths: [...(published ? [configPath] : []), ...moved] }, null, 2) + '\n', { mode: 0o600 })
@@ -201,7 +206,7 @@ function archivePlan(plan: Plan) {
   }
 }
 
-export function applyMcpSchemaMigration(plan: Plan) {
+export function applyMcpSchemaMigration(plan: Plan, programRoot?: string) {
   if (!plan.rewrite && !plan.retired.length) return
   const lock = workspaceLocalPath(plan.root, 'mcp-migration.lock')
   mkdirSync(dirname(lock), { recursive: true, mode: 0o700 })
@@ -214,7 +219,7 @@ export function applyMcpSchemaMigration(plan: Plan) {
       throw new Error('MCP 迁移来源已变化，未覆盖并行修改')
     }
     releaseLegacy = lockLegacyManager(plan)
-    return archivePlan(plan)
+    return archivePlan(plan, programRoot)
   } finally {
     try { releaseLegacy?.() } finally { rmSync(lock, { recursive: true, force: true }) }
   }
@@ -222,4 +227,16 @@ export function applyMcpSchemaMigration(plan: Plan) {
 
 export function mcpSchemaMigrationPaths(plan: Plan) {
   return [...(plan.rewrite ? [configPath] : []), ...plan.retired.map(item => item.path)]
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    if (process.argv[2] !== '--convert-home') throw new Error()
+    // 内部转换结果只返回给读取 stdin/stdout 的迁移父进程。
+    const { publicConfiguration, credentials } = JSON.parse(readFileSync(0, 'utf8'))
+    process.stdout.write(JSON.stringify(convertLegacyMcpDocument(publicConfiguration, credentials)))
+  } catch {
+    process.stderr.write('原生 MCP 配置无法转换；保留原配置。\n')
+    process.exitCode = 1
+  }
 }

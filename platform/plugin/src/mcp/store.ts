@@ -23,7 +23,7 @@ export function readMcpSharedToken(assetRoot: string): string {
   }
   const file = workspaceConfigPath(assetRoot, 'mcp-manager.json')
   const document = existsSync(file) ? readJson(file).value : undefined
-  if (document && document.schemaVersion !== 2) throw new Error('MCP 分组凭据不可用；请运行平台 prepare 完成版本迁移')
+  if (document && document.schemaVersion !== 2) throw new Error('MCP 分组凭据不可用；请先运行 hep mcp migrate')
   const token = document ? document.publicationAuth?.bearerToken : readMcpRuntimeCatalog(assetRoot)?.sharedToken
   if (typeof token !== 'string' || !token) throw new Error('MCP 分组凭据不可用')
   return token
@@ -33,7 +33,7 @@ function readJson(path: string): { raw: string; value: any } {
   let raw: string
   try { raw = readFileSync(path, 'utf8') }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('MCP 数据配置或本地凭据不存在；请运行平台 prepare 完成迁移')
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('MCP 数据配置或本地凭据不存在；请运行平台 prepare 初始化，旧配置使用 hep mcp migrate')
     throw error
   }
   try { return { raw, value: JSON.parse(raw) } }
@@ -258,7 +258,7 @@ export class McpConfigStore {
   private get lockFile(): string { return this.configFile + '.lock' }
   private readView(): McpConfigurationView {
     const { raw, value: document } = readJson(this.configFile)
-    if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2；请运行平台 prepare 完成版本迁移')
+    if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2；请先运行 hep mcp migrate')
     const value = decode(document)
     this.validate(value)
     return { revision: createHash('sha256').update(raw).digest('hex'), value }

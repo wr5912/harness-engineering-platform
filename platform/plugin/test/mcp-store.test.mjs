@@ -152,7 +152,7 @@ test('Runtime Store 构造和读取不修改目录权限、凭据归属或其他
   assert.deepEqual(snapshot(), before)
 })
 
-test('普通 Store 拒绝 v1，平台 prepare 使用正确 sidecar 并让已有 Store 读取 v2', t => {
+test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并投影 v2', t => {
   const { root, publicFile, secretFile, store } = fixture(t)
   const canonicalSidecar = join(root, 'mcp/.local/credentials/credentials.json')
   mkdirSync(join(root, 'mcp/.local/credentials'), { recursive: true })
@@ -160,13 +160,21 @@ test('普通 Store 拒绝 v1，平台 prepare 使用正确 sidecar 并让已有 
   const reader = new McpConfigStore(root, () => {})
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
   writeFileSync(canonicalSidecar, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-active-token', servers: {} }), { mode: 0o600 })
-  assert.throws(() => store.view(), /运行平台 prepare/)
-  assert.throws(() => readMcpSharedToken(root), /运行平台 prepare/)
-  assert.throws(() => store.mutate([], before.revision), /运行平台 prepare/)
+  assert.throws(() => store.view(), /hep mcp migrate/)
+  assert.throws(() => readMcpSharedToken(root), /hep mcp migrate/)
+  assert.throws(() => store.mutate([], before.revision), /hep mcp migrate/)
   assert.equal(existsSync(canonicalSidecar), true)
   assert.equal(existsSync(secretFile), true)
-  const result = spawnSync(process.execPath, [new URL('../../mcp-store-prepare.mts', import.meta.url).pathname, root], { encoding: 'utf8' })
+  const sources = [publicFile, secretFile, canonicalSidecar]
+  const old = sources.map(path => readFileSync(path))
+  const prepared = spawnSync(process.execPath, [new URL('../../mcp-store-prepare.mts', import.meta.url).pathname, root], { encoding: 'utf8' })
+  assert.notEqual(prepared.status, 0)
+  assert.match(prepared.stderr, /hep mcp migrate/)
+  assert.deepEqual(sources.map(path => readFileSync(path)), old)
+  const result = spawnSync(process.execPath, [new URL('../../hep.mts', import.meta.url).pathname, 'mcp', 'migrate', '--data-root', root], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).status, 'applied')
+  assert.doesNotMatch(result.stdout + result.stderr, /fixture-active-token/)
   const value = reader.view().value
   assert.equal(value.sharedToken, 'fixture-active-token')
   assert.equal(readMcpSharedToken(root), value.sharedToken)

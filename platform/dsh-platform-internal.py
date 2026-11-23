@@ -475,55 +475,10 @@ def normalized_mcp_patch(profile, source=None):
     return source
 
 
-def mcp_credential_paths():
+def mcp_retired_sidecars(root):
     layout = json.loads((PLUGIN / "assets/mcp-credential-layout.json").read_text(encoding="utf-8"))
-    root = asset_root()
-    directory = root / layout["directory"]
-    return {"directory": directory, "file": directory / layout["file"], "lock": directory / layout["lock"],
-            "legacyFile": root / layout["legacyFile"], "legacyLock": root / layout["legacyLock"]}
-
-
-def mcp_legacy_alias(path, target):
-    expected = os.path.relpath(target, path.parent)
-    if path.is_symlink():
-        if os.readlink(path) != expected:
-            raise PlatformError("MCP 旧路径不是受信迁移引用；保留现有文件。")
-        return
-    temporary = path.with_name(path.name + f".{os.getpid()}.{secrets.token_hex(6)}.link")
-    created = False
-    try:
-        temporary.symlink_to(expected)
-        created = True
-        os.replace(temporary, path)
-    finally:
-        if created:
-            temporary.unlink(missing_ok=True)
-
-
-def migrate_mcp_credentials_locked(paths):
-    for directory in (workspace_local_path(asset_root()), paths["directory"].parent, paths["directory"]):
-        if directory.is_symlink() or directory.exists() and not directory.is_dir():
-            raise PlatformError("MCP 凭据目录必须是实体目录；保留现有文件。")
-    for key, target in (("legacyFile", paths["file"]), ("legacyLock", paths["lock"])):
-        path = paths[key]
-        if path.is_symlink() and os.readlink(path) != os.path.relpath(target, path.parent):
-            raise PlatformError("MCP 旧路径不是受信迁移引用；保留现有文件。")
-    current, legacy = paths["file"], paths["legacyFile"]
-    if current.is_symlink() or current.exists() and not current.is_file() \
-            or legacy.exists() and not legacy.is_file():
-        raise PlatformError("MCP 凭据必须是实体文件或受信旧引用；保留现有文件。")
-    if current.exists() and legacy.exists() and not legacy.is_symlink() and current.read_bytes() != legacy.read_bytes():
-        raise PlatformError("MCP 新旧凭据冲突；保留两侧文件，请核对后重试。")
-    paths["directory"].mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not paths["legacyLock"].is_symlink():
-        try:
-            os.link(paths["legacyLock"], paths["lock"])
-        except FileExistsError:
-            raise PlatformError("MCP 配置正在保存；保留现有文件并稍后重试。") from None
-        mcp_legacy_alias(paths["legacyLock"], paths["lock"])
-    if not current.exists() and legacy.exists():
-        os.link(legacy, current)  # 保留原始字节与 inode，再原子替换旧入口，不产生读取缺失窗。
-    mcp_legacy_alias(legacy, current)
+    return [root / layout["directory"] / layout["file"], root / layout["legacyFile"],
+            root / "mcp/.local/credentials/credentials.json"]
 
 
 def legacy_mcp_row(source):
@@ -660,70 +615,6 @@ def check_mcp_urls(server, label):
             raise PlatformError(f"{label}地址含凭据；保留原配置并移出 URL 凭据后再迁移。")
 
 
-def read_mcp_store(path, label):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise PlatformError(f"{label} 无法读取或 JSON 无效；保留原配置。") from None
-    if not isinstance(value, dict) or value.get("schemaVersion") != 1:
-        raise PlatformError(f"{label} schemaVersion 无效；保留原配置。")
-    return value
-
-
-def check_mcp_store(public_path, private_path):
-    if public_path.is_symlink() or private_path.is_symlink():
-        raise PlatformError("MCP 配置或凭据路径不能是符号链接；保留原配置。")
-    if not public_path.is_file():
-        raise PlatformError("数据工作区尚无 config/mcp-manager.json；请运行 prepare。")
-    public = read_mcp_store(public_path, "公开 MCP 配置")
-    if set(public) != {"schemaVersion", "servers", "groups"} \
-            or not isinstance(public.get("servers"), list) or not isinstance(public.get("groups"), list):
-        raise PlatformError("公开 MCP 服务或分组格式无效；保留原配置。")
-    for server in public["servers"]:
-        if not isinstance(server, dict) or any(field in server for field in ("apiKey", "loginUsername", "loginPassword")):
-            raise PlatformError("公开 MCP 配置包含服务凭据；保留原配置。")
-        if set(server) - (MCP_SERVER_FIELDS - set(MCP_PRIVATE_FIELDS)):
-            raise PlatformError("公开 MCP 服务包含未知字段；保留原配置。")
-        check_mcp_urls(server, "公开 MCP 服务")
-        if "tools" in server and (not isinstance(server["tools"], dict)
-                                  or set(server["tools"]) - {"mode", "names"}):
-            raise PlatformError("公开 MCP 工具策略包含未知字段；保留原配置。")
-        if not isinstance(server.get("enabled"), bool) or not isinstance(server.get("tools"), dict) \
-                or server["tools"].get("mode") not in ("all", "selected") \
-                or not isinstance(server["tools"].get("names"), list) \
-                or any(not isinstance(name, str) for name in server["tools"]["names"]):
-            raise PlatformError("公开 MCP 服务缺少已生效的 enabled/tools 字段；保留原配置。")
-        if "headers" in server and (not isinstance(server["headers"], list) or any(
-                not isinstance(header, dict) or set(header) != {"name"} for header in server["headers"])):
-            raise PlatformError("公开 MCP Header 包含凭据或格式无效；保留原配置。")
-    for group in public["groups"]:
-        if not isinstance(group, dict) or set(group) - {"id", "members"} or not isinstance(group.get("members"), list):
-            raise PlatformError("公开 MCP 分组包含未知字段；保留原配置。")
-        if any(not isinstance(member, dict) or set(member) - {"serverId", "names", "resourceUris", "resourceTemplates"}
-               or not isinstance(member.get("names"), list)
-               for member in group.get("members", [])):
-            raise PlatformError("公开 MCP 分组成员包含未知字段；保留原配置。")
-    if not private_path.is_file():
-        raise PlatformError("本地 MCP 凭据缺失；请运行平台 prepare 初始化，或从备份恢复 .local/credentials/mcp-manager/credentials.json。")
-    private = read_mcp_store(private_path, "本地 MCP 凭据")
-    if set(private) != {"schemaVersion", "sharedToken", "servers"} \
-            or not isinstance(private.get("sharedToken"), str) or not isinstance(private.get("servers"), dict):
-        raise PlatformError("本地 MCP 凭据格式无效；保留原配置。")
-    for identity, value in private["servers"].items():
-        server = next((entry for entry in public["servers"] if entry.get("id") == identity), None)
-        if server is None or not isinstance(value, dict) or set(value) - {*MCP_PRIVATE_FIELDS, "headers"} \
-                or any(not isinstance(value[key], str) for key in MCP_PRIVATE_FIELDS if key in value):
-            raise PlatformError("本地 MCP 凭据与公开服务不一致；保留原配置。")
-        headers = value.get("headers", {})
-        names = {header["name"] for header in server.get("headers", [])}
-        if not isinstance(headers, dict) or any(name not in names or not isinstance(header, str)
-                                                  for name, header in headers.items()):
-            raise PlatformError("本地 MCP Header 与公开服务不一致；保留原配置。")
-    if stat.S_IMODE(private_path.stat().st_mode) & 0o077:
-        raise PlatformError("本地 MCP 凭据权限过宽；请设为 0600 后重试。")
-    return public, private
-
-
 def create_mcp_json(path, value, mode):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -764,149 +655,158 @@ def mcp_row_removed(source, row):
 def prepare_mcp_configuration(profile):
     root = asset_root()
     canonical = root / "mcp/manager.json"
-    if canonical.is_symlink() or canonical.parent.is_symlink():
+    previous = root / "config/mcp-manager.json"
+    if any(path.is_symlink() for path in (canonical, canonical.parent, previous, previous.parent)):
         raise PlatformError("MCP 配置路径必须是实体路径。")
-    migrate_patch = not canonical.exists()
-    if migrate_patch:
-        previous = root / "config/mcp-manager.json"
-        if previous.is_symlink():
-            raise PlatformError("MCP 配置路径必须是实体路径。")
-        if previous.exists():
-            try:
-                with previous.open(encoding="utf-8") as handle:
-                    document = json.load(handle)
-                if not isinstance(document, dict):
-                    raise ValueError("not an object")
-                migrate_patch = document.get("schemaVersion") != 2
-            except (ValueError, UnicodeError):
-                raise PlatformError("MCP 配置 JSON 无效。") from None
-    if migrate_patch:
-        migrate_mcp_patch(profile)
-    else:
-        patch = profile / "cordis.patch.yml"
-        if patch.is_symlink():
-            raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
-        source = patch.read_text(encoding="utf-8")
-        normalized_mcp_patch(profile, source)
-        if legacy_mcp_row(source):
-            raise PlatformError("原生 Patch 仍含 MCP 配置，与数据仓管理文件并存；保留两份配置。")
+    patch = profile / "cordis.patch.yml"
+    if patch.is_symlink():
+        raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
+    source = patch.read_text(encoding="utf-8")
+    normalized_mcp_patch(profile, source)
+    if legacy_mcp_row(source):
+        raise PlatformError("原生 Patch 仍含 MCP 配置；请先运行 hep mcp migrate。")
+    initialized = not (canonical.exists() or previous.exists())
+    if initialized:
+        sidecars = mcp_retired_sidecars(root)
+        if any(path.exists() or path.is_symlink() for path in sidecars):
+            raise PlatformError("仅有旧 MCP 凭据而无管理文件；请恢复旧配置后运行 hep mcp migrate。")
+        create_mcp_json(canonical, {"schemaVersion": 2, "servers": [], "groups": [],
+                                   "publicationAuth": {"bearerToken": ""}}, 0o600)
+    created = canonical.read_bytes() if initialized else None
+    try:
+        prepare_mcp_catalog(root)
+    except (PlatformError, OSError):
+        if created is not None and canonical.is_file() and not canonical.is_symlink() and canonical.read_bytes() == created:
+            canonical.unlink()
+        raise
+
+
+def prepare_mcp_catalog(root):
     result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
                              str(root)], capture_output=True, text=True)
     if result.returncode != 0:
         raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
 
 
-def migrate_mcp_patch(profile):
-    paths = mcp_credential_paths()
-    for directory in (workspace_local_path(asset_root()), paths["directory"].parent, paths["directory"]):
-        if directory.is_symlink() or directory.exists() and not directory.is_dir():
-            raise PlatformError("MCP 凭据目录必须是实体目录；保留现有文件。")
-    legacy_lock = paths["legacyLock"]
-    if legacy_lock.is_symlink() and os.readlink(legacy_lock) != os.path.relpath(paths["lock"], legacy_lock.parent):
-        raise PlatformError("MCP 旧锁不是受信迁移引用；保留现有文件。")
-    lock = paths["lock"] if legacy_lock.is_symlink() else legacy_lock
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        handle = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise PlatformError("MCP 配置正在保存或保存锁未释放；保留原配置并稍后重试。") from None
-    try:
-        migrate_mcp_credentials_locked(paths)
-        lock = paths["lock"]
-        migrate_mcp_patch_locked(profile, paths["file"])
-        private = paths["file"]
-        if os.geteuid() == 0:
-            for directory in (workspace_local_path(asset_root()), private.parent.parent, private.parent):
-                os.chmod(directory, stat.S_IMODE(directory.stat().st_mode) | 0o111)
-            os.chown(private, 1000, 1000)
-        os.chmod(private, 0o600)
-    finally:
-        owned = os.fstat(handle)
-        os.close(handle)
-        for candidate in (paths["lock"], paths["legacyLock"]):
-            if candidate.is_file() and not candidate.is_symlink():
-                state = candidate.stat()
-                if (state.st_dev, state.st_ino) == (owned.st_dev, owned.st_ino):
-                    candidate.unlink()
-
-
-def migrate_mcp_patch_locked(profile, private_path):
-    patch = profile / "cordis.patch.yml"
-    if patch.is_symlink():
-        raise PlatformError("原生 MCP Patch 是符号链接；保留原配置并人工核对。")
-    original = patch.read_bytes()
-    try:
-        source = original.decode("utf-8")
-    except UnicodeDecodeError:
-        raise PlatformError("原生 MCP Patch 不是 UTF-8；保留原配置。") from None
-    # 在读取旧配置前先验证插件身份；不从来源不明的 Patch 迁移凭据。
-    normalized_mcp_patch(profile, source)
-    split = split_legacy_mcp(source)
-    public_path = asset_root() / "config/mcp-manager.json"
-    expected_public, expected_private, row = split if split else (
-        {"schemaVersion": 1, "servers": [], "groups": []},
-        {"schemaVersion": 1, "sharedToken": "", "servers": {}}, None)
-    public_exists, private_exists = public_path.exists(), private_path.exists()
-    if public_exists:
-        public = read_mcp_store(public_path, "公开 MCP 配置")
-        if split and public != expected_public:
-            raise PlatformError("旧 Patch 与数据工作区 MCP 配置冲突；保留两份配置并人工核对。")
-    elif private_exists and not split:
-        raise PlatformError("仅有本地 MCP 凭据而无公开配置；请恢复 config/mcp-manager.json。")
-    if private_exists:
-        private = read_mcp_store(private_path, "本地 MCP 凭据")
-        if split and private != expected_private:
-            raise PlatformError("旧 Patch 与本地 MCP 凭据冲突；保留两份配置并人工核对。")
-    # 本地凭据由 MCP 管理页维护：缺失时初始化为空并允许先进入平台，不阻断初始化。
-    if split:
-        backups = workspace_local_path(asset_root(), "credentials", "mcp-manager-patch-backups")
-        if backups.is_symlink():
-            raise PlatformError("旧 MCP Patch 备份目录不能是符号链接；保留原配置。")
-        backups.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(backups, 0o700)
-        digest = hashlib.sha256(original).hexdigest()
-        backup = backups / f"{digest}.yml"
-        if backup.is_symlink():
-            raise PlatformError("旧 MCP Patch 备份不能是符号链接；保留原配置。")
-        if not backup.exists():
-            try:
-                fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                fd = None
-            if fd is not None:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(original)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-        if backup.read_bytes() != original or stat.S_IMODE(backup.stat().st_mode) & 0o077:
-            raise PlatformError("旧 MCP Patch 备份摘要或权限核对失败；保留原配置。")
-    if not private_exists:
-        create_mcp_json(private_path, expected_private, 0o600)
-        if not split and public_exists and (public.get("servers") or public.get("groups")):
-            print("未找到本地 MCP 凭据，已初始化为空；进入平台后可在 MCP 管理页补充服务凭据与分组 Token。", flush=True)
-    if not public_exists:
-        create_mcp_json(public_path, expected_public, 0o644)
-    current_public, current_private = check_mcp_store(public_path, private_path)
-    if split and (current_public != expected_public or current_private != expected_private):
-        raise PlatformError("MCP 数据配置在迁移期间已变化；保留旧 Patch 并人工核对。")
-    if row is None:
-        return
-    store_bytes = (public_path.read_bytes(), private_path.read_bytes())
-    migrated = mcp_row_removed(source, row).encode("utf-8")
-    if patch.read_bytes() != original:
-        raise PlatformError("原生 MCP Patch 在迁移期间已变化；保留当前内容并人工核对。")
-    fd, temporary = tempfile.mkstemp(prefix=".cordis.patch.", dir=profile)
+def replace_mcp_file(path, original, replacement, mode):
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
-            os.fchmod(handle.fileno(), stat.S_IMODE(patch.stat().st_mode))
-            handle.write(migrated)
+            os.fchmod(handle.fileno(), mode)
+            handle.write(replacement)
             handle.flush()
             os.fsync(handle.fileno())
-        if patch.read_bytes() != original or (public_path.read_bytes(), private_path.read_bytes()) != store_bytes:
-            raise PlatformError("原生 MCP Patch 在迁移期间已变化；保留当前内容并人工核对。")
-        os.replace(temporary, patch)
+        if original is None:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise PlatformError("MCP 配置在迁移期间发生修改；保留并行写入。") from None
+        else:
+            if path.is_symlink() or path.read_bytes() != original:
+                raise PlatformError("MCP 配置在迁移期间发生修改；保留并行写入。")
+            os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def migrate_mcp_home(profile, dry_run=False):
+    root = asset_root()
+    patch = profile / "cordis.patch.yml"
+    if patch.is_symlink() or patch.parent.is_symlink():
+        raise PlatformError("原生 MCP Patch 路径必须为实体路径。")
+    if not patch.is_file():
+        return {"status": "unchanged", "paths": []}
+    original = patch.read_bytes()
+    source = original.decode("utf-8")
+    if not legacy_mcp_row(source):
+        return {"status": "unchanged", "paths": []}
+    normalized_mcp_patch(profile, source)
+    public, private, row = split_legacy_mcp(source)
+    manager = root / "mcp/manager.json"
+    existing = [manager, root / "config/mcp-manager.json", *mcp_retired_sidecars(root)]
+    if any(path.exists() or path.is_symlink() for path in existing):
+        raise PlatformError("原生 HOME 与独立 MCP 配置或凭据并存；核对归属后再迁移，保留两侧文件。")
+    entries = [str(manager.relative_to(root)), "profiles/harness-platform/cordis.patch.yml"]
+    if dry_run:
+        return {"status": "planned", "paths": entries}
+    converted = subprocess.run([node_executable(), str(REPO / "platform/deploy/mcp-schema-migration.mts"), "--convert-home"],
+                               input=json.dumps({"publicConfiguration": public, "credentials": private}),
+                               capture_output=True, text=True)
+    if converted.returncode != 0:
+        raise PlatformError(converted.stderr.strip() or "原生 MCP 配置转换失败。")
+    canonical = json.loads(converted.stdout)
+    replacement = mcp_row_removed(source, row).encode("utf-8")
+    mode = stat.S_IMODE(patch.stat().st_mode)
+    receipt = publish_migrated_mcp_home(root, existing, patch, original, replacement, canonical, mode)
+    return {"status": "applied", "paths": entries, "receipt": str(receipt)}
+
+
+def mcp_runtime_snapshot(runtime):
+    if runtime.is_symlink() or (runtime.exists() and not runtime.is_file()):
+        raise PlatformError("MCP 运行视图必须是实体文件。")
+    if not runtime.exists():
+        return None, None
+    return runtime.read_bytes(), stat.S_IMODE(runtime.stat().st_mode)
+
+
+def restore_mcp_runtime(runtime, snapshot):
+    previous, mode = snapshot
+    current, _ = mcp_runtime_snapshot(runtime)
+    if current == previous:
+        return
+    if previous is None:
+        runtime.unlink()
+    else:
+        replace_mcp_file(runtime, current, previous, mode)
+
+
+def publish_migrated_mcp_home(root, existing, patch, original, replacement, canonical, mode):
+    manager = existing[0]
+    local = workspace_local_path(root)
+    runtime = root / "mcp/.local/runtime/manager.json"
+    for directory in (manager.parent, local, local / "mcp-migrations", runtime.parent.parent, runtime.parent):
+        if directory.is_symlink() or directory.exists() and not directory.is_dir():
+            raise PlatformError("MCP 迁移目录必须是实体目录。")
+    lock = local / "mcp-migration.lock"
+    local.mkdir(parents=True, exist_ok=True)
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError:
+        raise PlatformError("MCP 配置正在迁移，保留原配置并稍后重试。") from None
+    try:
+        if any(path.exists() or path.is_symlink() for path in existing):
+            raise PlatformError("迁移来源在检查后发生变化；保留原配置，请重新核对。")
+        runtime_before = mcp_runtime_snapshot(runtime)
+        recovery_root = local / "mcp-migrations"
+        recovery_root.mkdir(mode=0o700, exist_ok=True)
+        recovery = Path(tempfile.mkdtemp(prefix="home-", dir=recovery_root))
+        backup = recovery / "cordis.patch.yml"
+        manager_bytes = None
+        patched = False
+        try:
+            replace_mcp_file(backup, None, original, 0o600)
+            create_mcp_json(manager, canonical, 0o600)
+            manager_bytes = manager.read_bytes()
+            replace_mcp_file(patch, original, replacement, mode)
+            patched = True
+            prepare_mcp_catalog(root)
+            return recovery
+        except (OSError, ValueError, PlatformError):
+            try:
+                if patched:
+                    replace_mcp_file(patch, replacement, original, mode)
+                    restore_mcp_runtime(runtime, runtime_before)
+                if manager_bytes is not None:
+                    if manager.is_symlink() or manager.read_bytes() != manager_bytes:
+                        raise PlatformError("MCP 管理文件已由其他操作更新。")
+                    manager.unlink()
+            except (OSError, PlatformError) as recovery_error:
+                raise PlatformError(f"MCP 配置恢复未完成；请核对恢复目录 {recovery}。") from recovery_error
+            backup.unlink(missing_ok=True)
+            recovery.rmdir()
+            raise
+    finally:
+        lock.rmdir()
 
 
 def link_bundle(profile):
@@ -1081,7 +981,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
     user_patch = profile / "cordis.patch.yml"
     if not user_patch.exists():
         user_patch.write_text("[]\n", encoding="utf-8")
-    # 在重建 bundle 链接前核对旧 MCP 身份并迁出配置；换链后会丢失旧来源关系。
+    # 先核对 Profile 与 MCP 登记，再重建 bundle 链接。
     prepare_mcp_configuration(profile)
     link_bundle(profile)
     if versioned:
@@ -1220,6 +1120,8 @@ def main():
     preparation = prepare_parser.add_mutually_exclusive_group()
     preparation.add_argument("--build-only", action="store_true", help="仅构建平台及已声明扩展的制品，不修改 Profile 或运行配置")
     preparation.add_argument("--use-prebuilt", action="store_true", help="使用已有编译产物，只准备运行依赖、Profile 与链接")
+    migrate = commands.add_parser("migrate-mcp-home", help=argparse.SUPPRESS)
+    migrate.add_argument("--dry-run", action="store_true")
     start_parser = commands.add_parser("start", help="使用全局 DSH 前台启动平台")
     start_parser.add_argument("--port", type=port_value, help="监听端口，默认读取平台安装配置")
     start_parser.add_argument("--host", type=host_value, help="监听 IPv4，默认选择本机局域网地址")
@@ -1231,6 +1133,8 @@ def main():
         home = platform_home()
         if args.command == "prepare":
             prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only)
+        elif args.command == "migrate-mcp-home":
+            print(json.dumps(migrate_mcp_home(home / "profiles" / PROFILE_NAME, args.dry_run), ensure_ascii=False))
         else:
             port = args.port
             if port is None:

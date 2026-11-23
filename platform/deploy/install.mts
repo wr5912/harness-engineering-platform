@@ -24,6 +24,7 @@ import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { verifyWorkspaceBusinessOutputs } from './business-build.mts'
+import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -305,6 +306,7 @@ export function install(options: InstallOptions): InstallReport {
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
     } else {
+      if (options.preserveFrom) migrateMcpForUpgrade({ programRoot: prefix, dataRoot }, options.preserveFrom.dataRoot, env)
       console.error('install: 正在使用随包制品离线配置平台')
       const prepared = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
         cwd: prefix,

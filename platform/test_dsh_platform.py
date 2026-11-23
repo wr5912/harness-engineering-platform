@@ -1,7 +1,6 @@
 """启动器隔离测试；替换 DSH/pnpm 外部进程，保留真实 CLI、文件和端口路径。"""
 import pytest
 
-import hashlib
 import json
 import os
 import re
@@ -166,6 +165,17 @@ if sys.argv[1:] == ["run", "build"]:
         return subprocess.run([sys.executable, str(self.launcher), *args], cwd=self.cwd,
                               env=env or self.env, capture_output=True, text=True, timeout=10)
 
+    def run_mcp_migration(self, *args):
+        return subprocess.run([self.env["HEP_NODE"], str(PLATFORM / "hep.mts"), "mcp", "migrate",
+                               "--program-root", str(self.launcher.parents[1]), "--data-root",
+                               self.env["HARNESS_ASSET_ROOT"], *args], cwd=self.cwd, env=self.env,
+                              capture_output=True, text=True, timeout=20)
+
+    def migrate_mcp(self):
+        result = self.run_mcp_migration()
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
     def prepare(self):
         result = self.run_cli("prepare")
         assert (result.returncode) == (0), result.stderr
@@ -242,15 +252,6 @@ if sys.argv[1:] == ["run", "build"]:
 
     def mcp_store(self):
         return json.loads((self.assets / "mcp/manager.json").read_text())
-
-    def prepare_legacy_mcp_fixture(self):
-        self.prepare()
-        self.remove_mcp_store()
-        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
-            sys.modules.pop("workspace_paths", None)
-            namespace = runpy.run_path(str(self.launcher))
-            namespace["migrate_mcp_patch"](self.profile)
-        return namespace
 
     def free_port(self):
         with socket.socket() as listener:
@@ -369,7 +370,13 @@ if sys.argv[1:] == ["run", "build"]:
             built = self.run_cli("prepare", "--offline", "--build-only")
             assert built.returncode == 0, built.stderr
         result = self.run_cli("prepare", *prepare_args)
-        assert result.returncode == 0, result.stderr
+        assert result.returncode != 0
+        assert "hep mcp migrate" in result.stderr
+        assert public_path.read_bytes() == preserved[public_path]
+        # 此夹具只有独立 MCP 配置，没有旧业务组合扩展。
+        (self.assets / "config/mcp-compositions.json").unlink()
+        assert self.migrate_mcp()["status"] == "applied"
+        self.prepare()
         active = self.assets / "mcp/manager.json"
         assert not (self.assets / "mcp/.local/credentials/credentials.json").exists()
         assert not (self.assets / ".local/credentials/mcp-manager/credentials.json").exists()
@@ -544,7 +551,17 @@ if sys.argv[1:] == ["run", "build"]:
         assert blocked.returncode == 0, blocked.stderr
         assert (patch.read_text()) == (source)
         assert ("fixture-private-value") not in (blocked.stderr)
-        self.prepare()
+        ordinary = self.run_cli("prepare")
+        assert ordinary.returncode != 0
+        assert "hep mcp migrate" in ordinary.stderr
+        assert patch.read_text() == source
+        assert not (self.assets / "mcp/manager.json").exists()
+        plan = self.run_mcp_migration("--dry-run")
+        assert plan.returncode == 0, plan.stderr
+        assert json.loads(plan.stdout)["status"] == "planned"
+        assert patch.read_text() == source
+        receipt = self.migrate_mcp()
+        assert receipt["status"] == "applied"
         assert (patch.read_text()) == ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
         manager = self.mcp_store()
         assert [server["id"] for server in manager["servers"]] == ["fixture-api"]
@@ -553,13 +570,55 @@ if sys.argv[1:] == ["run", "build"]:
         assert manager["publicationAuth"]["bearerToken"] == "0" * 64
         assert stat.S_IMODE((self.assets / "mcp/manager.json").stat().st_mode) == 0o600
         assert "fixture-private-value" not in (self.assets / "mcp/.local/runtime/manager.json").read_text()
-        digest = hashlib.sha256(source.encode()).hexdigest()
-        backup = self.assets / ".local/credentials/mcp-manager-patch-backups" / f"{digest}.yml"
+        backup = Path(receipt["receipt"]) / "cordis.patch.yml"
         assert (backup.read_bytes()) == (source.encode())
         assert (stat.S_IMODE(backup.stat().st_mode)) == (0o600)
         self.prepare()
         assert (patch.read_text()) == ("- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n")
         assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
+
+    @pytest.mark.parametrize("existing_projection", [False, True])
+    def test_explicit_home_migration_rolls_back_patch_config_and_projection(self, existing_projection):
+        self.prepare()
+        self.remove_mcp_store()
+        manager = self.assets / "mcp/manager.json"
+        runtime = self.assets / "mcp/.local/runtime/manager.json"
+        old_projection = b'{"fixture":"old-projection"}\n'
+        if existing_projection:
+            runtime.write_bytes(old_projection)
+        else:
+            runtime.unlink()
+        patch = self.profile / "cordis.patch.yml"
+        name = (self.profile / "node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js").as_uri().replace("%40", "@")
+        original = ("- id: mcp-session-manager\r\n  name: " + json.dumps(name)
+                    + "\r\n  config: {servers: [], groups: []}\r\n"
+                    "- id: another-plugin\r\n  config: {language: zh}\r\n").encode()
+        patch.write_bytes(original)
+        patch.chmod(0o640)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
+            sys.modules.pop("workspace_paths", None)
+            namespace = runpy.run_path(str(self.launcher))
+            migrate = namespace["migrate_mcp_home"]
+
+            def fail_after_projection(_):
+                assert manager.is_file()
+                assert b"mcp-session-manager" not in patch.read_bytes()
+                runtime.write_bytes(b'{"fixture":"new-projection"}\n')
+                raise namespace["PlatformError"]("fixture projection failure")
+
+            with mock.patch.dict(migrate.__globals__, prepare_mcp_catalog=fail_after_projection):
+                with pytest.raises(namespace["PlatformError"], match="fixture projection failure"):
+                    migrate(self.profile)
+        assert patch.read_bytes() == original
+        assert stat.S_IMODE(patch.stat().st_mode) == 0o640
+        assert not manager.exists()
+        if existing_projection:
+            assert runtime.read_bytes() == old_projection
+        else:
+            assert not runtime.exists()
+        migrations = self.assets / ".local/mcp-migrations"
+        assert not list(migrations.glob("home-*"))
+        assert not (self.assets / ".local/mcp-migration.lock").exists()
 
     def test_native_mcp_identity_does_not_rewrite_an_unrelated_plugin(self):
         self.prepare()
@@ -590,6 +649,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.launcher = replacement / "platform/dsh-platform-internal.py"
         self.env["HARNESS_ASSET_ROOT"] = str(recovered)
         recovered_profile = recovered / ".local/platform-home/profiles/harness-platform"
+        assert self.migrate_mcp()["status"] == "applied"
         self.prepare()
         assert ((recovered_profile / "cordis.patch.yml").read_text()) == ("# 保留全部用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n")
         manager = json.loads((recovered / "mcp/manager.json").read_text())
@@ -658,7 +718,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.remove_mcp_store()
         original = source.replace('\n', newline).encode()
         patch.write_bytes(original)
-        self.prepare()
+        assert self.migrate_mcp()["status"] == "applied"
         assert patch.read_bytes() == '# 保留原生用户配置\n- id: agent-default-model\n  config: {reasoningEffort: max}\n'.replace('\n', newline).encode()
         assert self.mcp_store()['publicationAuth']['bearerToken'] == 'f' * 64
         result = self.run_cli('start', '--dry-run', '--port', str(self.free_port()))
@@ -680,7 +740,7 @@ if sys.argv[1:] == ["run", "build"]:
         blocked = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
         assert blocked.returncode == 0, blocked.stderr
         assert ("fixture-private-value") not in (blocked.stderr)
-        self.prepare()
+        assert self.migrate_mcp()["status"] == "applied"
         assert (patch.read_text()) == ("- id: other-plugin\n  config: {name: preserved}\n")
         assert (self.mcp_store()["servers"][0]["auth"]["credential"]) == ("fixture-private-value")
         assert (self.run_cli("start", "--dry-run", "--port", str(self.free_port())).returncode) == (0)
@@ -698,7 +758,7 @@ if sys.argv[1:] == ["run", "build"]:
                   "    sharedToken: '" + "a" * 64 + "'\n"
                   "- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n")
         patch.write_text(source)
-        self.prepare()
+        self.migrate_mcp()
         manager_path = self.assets / "mcp/manager.json"
         manager = manager_path.read_bytes()
         assert self.mcp_store()["servers"][0]["headers"] == [{"name": "Authorization", "value": "Bearer fixture-private-header"}]
@@ -724,7 +784,10 @@ if sys.argv[1:] == ["run", "build"]:
         before = manager.read_bytes()
         result = self.run_cli("prepare")
         assert result.returncode != 0
-        assert "并存" in result.stderr
+        assert "hep mcp migrate" in result.stderr
+        migrated = self.run_mcp_migration()
+        assert migrated.returncode != 0
+        assert "并存" in migrated.stderr
         assert patch.read_text() == original
         assert manager.read_bytes() == before
 
@@ -737,8 +800,10 @@ if sys.argv[1:] == ["run", "build"]:
                  "tools": {"mode": "all", "names": []}}], "groups": []}
         public_path.write_text(json.dumps(public))
         result = self.run_cli("prepare")
-        assert result.returncode == 0, result.stderr
-        assert "已初始化为空" in result.stdout
+        assert result.returncode != 0
+        assert "hep mcp migrate" in result.stderr
+        (self.assets / "config/mcp-compositions.json").unlink()
+        assert self.migrate_mcp()["status"] == "applied"
         manager = self.mcp_store()
         assert manager["schemaVersion"] == 2
         assert manager["publicationAuth"]["bearerToken"] == ""
@@ -758,7 +823,7 @@ if sys.argv[1:] == ["run", "build"]:
         sentinel.write_bytes(b"synthetic historical fixture\n")
         retired.symlink_to(sentinel)
         recovery = self.assets / ".local/mcp-migrations"
-        archived = set(recovery.iterdir())
+        archived = set(recovery.glob('*'))
 
         result = self.run_cli("prepare", "--offline")
         assert result.returncode == 0, result.stderr
@@ -766,92 +831,8 @@ if sys.argv[1:] == ["run", "build"]:
         assert retired.is_symlink()
         assert retired.readlink() == sentinel
         assert sentinel.read_bytes() == b"synthetic historical fixture\n"
-        assert set(recovery.iterdir()) == archived
+        assert set(recovery.glob('*')) == archived
         assert json.loads((self.assets / "mcp/.local/runtime/manager.json").read_text())["schemaVersion"] == "runtime"
-
-    def test_mcp_credentials_migrate_bytes_and_share_save_lock_with_legacy_readers(self):
-        namespace = self.prepare_legacy_mcp_fixture()
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            paths = namespace["mcp_credential_paths"]()
-            paths["legacyFile"].unlink()
-            paths["file"].rename(paths["legacyFile"])
-            paths["legacyLock"].unlink()
-            original = paths["legacyFile"].read_bytes()
-            migrate = namespace["migrate_mcp_patch"]
-            locked = migrate.__globals__["migrate_mcp_patch_locked"]
-
-            def inspect_locked(profile, private_path):
-                assert (paths["legacyLock"].exists())
-                assert (paths["legacyLock"].is_symlink())
-                assert (paths["legacyLock"].stat().st_ino) == (paths["lock"].stat().st_ino)
-                assert (paths["legacyFile"].read_bytes()) == (original)
-                locked(profile, private_path)
-
-            with mock.patch.dict(migrate.__globals__, {"migrate_mcp_patch_locked": inspect_locked}):
-                migrate(self.profile)
-            assert (os.readlink(paths["legacyFile"])) == ("mcp-manager/credentials.json")
-            assert (os.readlink(paths["legacyLock"])) == ("mcp-manager/credentials.lock")
-            assert not (paths["legacyLock"].exists())
-            assert not (paths["lock"].exists())
-            assert (paths["file"].read_bytes()) == (original)
-            assert (sorted(path.name for path in paths["directory"].iterdir())) == (["credentials.json"])
-            assert (stat.S_IMODE(paths["file"].stat().st_mode)) == (0o600)
-            if os.geteuid() == 0:
-                assert (paths["file"].stat().st_uid) == (1000)
-                assert (stat.S_IMODE(paths["directory"].stat().st_mode)) == (0o711)
-            migrate(self.profile)
-            assert (paths["file"].read_bytes()) == (original)
-            assert (paths["legacyFile"].is_symlink())
-
-    def test_mcp_credentials_converge_identical_files_and_preserve_conflicts(self):
-        namespace = self.prepare_legacy_mcp_fixture()
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            paths = namespace["mcp_credential_paths"]()
-            original = paths["file"].read_bytes()
-            paths["legacyFile"].unlink()
-            paths["legacyFile"].write_bytes(original)
-            namespace["migrate_mcp_patch"](self.profile)
-            assert (paths["legacyFile"].is_symlink())
-            paths["legacyFile"].unlink()
-            conflict = original + b" \n"
-            paths["legacyFile"].write_bytes(conflict)
-            with pytest.raises(namespace["PlatformError"], match="新旧凭据冲突"):
-                namespace["migrate_mcp_patch"](self.profile)
-            assert (paths["file"].read_bytes()) == (original)
-            assert (paths["legacyFile"].read_bytes()) == (conflict)
-            assert not (paths["lock"].exists())
-            assert (paths["legacyLock"].is_symlink())
-
-    def test_mcp_credentials_reject_untrusted_directory_before_creating_any_lock(self):
-        namespace = self.prepare_legacy_mcp_fixture()
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            paths = namespace["mcp_credential_paths"]()
-            paths["directory"].rename(paths["directory"].with_name("saved-mcp"))
-            outside = self.root / "outside-credentials"
-            outside.mkdir()
-            paths["directory"].symlink_to(outside, target_is_directory=True)
-            with pytest.raises(namespace["PlatformError"], match="实体目录"):
-                namespace["migrate_mcp_patch"](self.profile)
-            assert (list(outside.iterdir())) == ([])
-            assert (paths["legacyLock"].is_symlink())
-
-    def test_mcp_credentials_preserve_other_writer_lock_and_release_own_failed_save(self):
-        namespace = self.prepare_legacy_mcp_fixture()
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            paths = namespace["mcp_credential_paths"]()
-            paths["lock"].write_text("fixture-held-lock")
-            with pytest.raises(namespace["PlatformError"], match="正在保存"):
-                namespace["migrate_mcp_patch"](self.profile)
-            assert (paths["lock"].read_text()) == ("fixture-held-lock")
-            paths["lock"].unlink()
-            patch = self.profile / "cordis.patch.yml"
-            patch.write_text("- id: mcp-session-manager\n  name: unrelated.mjs\n")
-            with pytest.raises(namespace["PlatformError"]):
-                namespace["migrate_mcp_patch"](self.profile)
-            assert not (paths["lock"].exists())
-            assert (paths["legacyLock"].is_symlink())
-            patch.write_text("[]\n")
-            namespace["migrate_mcp_patch"](self.profile)
 
     def test_sensitive_query_in_legacy_url_is_not_written_to_public_config(self):
         self.prepare()
@@ -863,7 +844,7 @@ if sys.argv[1:] == ["run", "build"]:
                     "        specUrl: 'http://127.0.0.1:58001/openapi.json?api_key=fixture-private'\n"
                     "    groups: []\n")
         patch.write_text(original)
-        result = self.run_cli("prepare")
+        result = self.run_mcp_migration()
         assert (result.returncode) != (0)
         assert ("地址含凭据") in (result.stderr)
         assert ("fixture-private") not in (result.stderr)
@@ -880,7 +861,7 @@ if sys.argv[1:] == ["run", "build"]:
                     "      - id: fixture-api\n        specUrl: http://127.0.0.1:58001/openapi.json\n"
                     "        futureCredential: fixture-private\n    groups: []\n")
         patch.write_text(original)
-        result = self.run_cli("prepare")
+        result = self.run_mcp_migration()
         assert (result.returncode) != (0)
         assert ("未知字段") in (result.stderr)
         assert ("fixture-private") not in (result.stderr)
@@ -895,7 +876,7 @@ if sys.argv[1:] == ["run", "build"]:
         name = (self.profile / 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js').as_uri().replace('%40', '@')
         (source, marker) = tuple((('- id: mcp-session-manager\n  config: {servers: [], groups: []}\n', '缺少 name'), ('- id: mcp-session-manager\n  name: ' + json.dumps(name) + '\n  config:\n    servers: []\n    servers: []\n    groups: []\n', '重复')))[case_index_1]
         patch.write_text(source)
-        result = self.run_cli('prepare')
+        result = self.run_mcp_migration()
         assert result.returncode != 0
         assert marker in result.stderr
         assert patch.read_text() == source
@@ -910,7 +891,7 @@ if sys.argv[1:] == ["run", "build"]:
         (config, marker) = tuple((("servers: [{id: fixture, enabled: true, specUrl: 'http://127.0.0.1:58001/openapi.json'}]\n    groups: []", 'enabled/tools'), ('servers: []\n    groups: [{id: fixture}]', '分组'), ('servers: []\n    groups: [{id: fixture, members: [{serverId: fixture}]}]', '分组成员')))[case_index_1]
         source = '- id: mcp-session-manager\n  name: ' + json.dumps(name) + '\n  config:\n    ' + config + '\n'
         patch.write_text(source)
-        result = self.run_cli('prepare')
+        result = self.run_mcp_migration()
         assert result.returncode != 0
         assert marker in result.stderr
         assert patch.read_text() == source

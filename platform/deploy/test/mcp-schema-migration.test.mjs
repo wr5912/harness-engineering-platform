@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 import { McpConfigStore } from '../../plugin/src/mcp/store.ts'
+import { setEnvironment } from '../../env/config.mts'
 
 const manager = 'mcp/manager.json'
 const legacyManager = 'config/mcp-manager.json'
@@ -100,7 +101,7 @@ test('旧布局 v1 只接受所属的凭据文件，归档原始字节后生成 
   assert.equal(JSON.parse(readFileSync(join(recovery, current))).sharedToken, 'present-fixture-token')
 })
 
-test('旧布局的两份实体凭据会拒绝迁移，保持源文件原状', t => {
+test('旧布局的两份实体凭据内容不同会拒绝迁移，保持源文件原状', t => {
   const { root, write } = fixture(t)
   rmSync(join(root, manager))
   rmSync(join(root, alias))
@@ -109,6 +110,48 @@ test('旧布局的两份实体凭据会拒绝迁移，保持源文件原状', t 
   assert.throws(() => planMcpSchemaMigration(root), /两份凭据文件/)
   assert.equal(existsSync(join(root, manager)), false)
   assert.equal(JSON.parse(readFileSync(join(root, alias))).sharedToken, 'different-alias-fixture-token')
+})
+
+test('旧路径同字节的两份凭据一并归档，当前授权仍只有 v2 来源', t => {
+  const { root, write } = fixture(t)
+  rmSync(join(root, manager))
+  rmSync(join(root, alias))
+  write(legacyManager, { schemaVersion: 1, servers: [], groups: [] })
+  const original = readFileSync(join(root, old))
+  writeFileSync(join(root, alias), original, { mode: 0o600 })
+  const recovery = applyMcpSchemaMigration(planMcpSchemaMigration(root))
+  assert.equal(JSON.parse(readFileSync(join(root, manager))).publicationAuth.bearerToken, 'different-old-fixture-token')
+  for (const path of [old, alias]) {
+    assert.equal(existsSync(join(root, path)), false)
+    assert.deepEqual(readFileSync(join(recovery, path)), original)
+  }
+})
+
+test('旧凭据目录链接在规划时拒绝，保留外部目录和管理文件', t => {
+  const { root } = fixture(t)
+  const outward = join(root, 'unrelated')
+  mkdirSync(outward)
+  const oldDir = dirname(join(root, old))
+  rmSync(oldDir, { recursive: true })
+  symlinkSync(outward, oldDir, 'dir')
+  const original = readFileSync(join(root, manager))
+  assert.throws(() => planMcpSchemaMigration(root), /实体目录/)
+  assert.deepEqual(readFileSync(join(root, manager)), original)
+  assert.equal(readlinkSync(oldDir), outward)
+  assert.equal(existsSync(join(outward, 'credentials.lock')), false)
+})
+
+test('PG 已接管时只换文件格式，原投影字节由登记流程保留', t => {
+  const { root, write } = fixture(t)
+  const program = join(root, 'installed-program')
+  mkdirSync(program)
+  setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
+  const projection = 'mcp/.local/runtime/manager.json'
+  write(projection, { schemaVersion: 'runtime', authority: 'postgres', fixture: true })
+  const previous = readFileSync(join(root, projection))
+  applyMcpSchemaMigration(planMcpSchemaMigration(root), program)
+  assert.equal(JSON.parse(readFileSync(join(root, manager))).schemaVersion, 2)
+  assert.deepEqual(readFileSync(join(root, projection)), previous)
 })
 
 test('显式迁移仍可从现行 v2 旁保存已退役的凭据，现行配置按原字节保留', t => {

@@ -5,9 +5,10 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { dirname, join, relative, resolve } from 'node:path'
 import { managedState, ownsPort, restoreManagedProcess } from '../lifecycle.mts'
 import { readUpdateActivity } from './update.mts'
+import { managerHome } from '../manager-home.mts'
 import { readCompositions } from '../plugin/src/mcp/compositions.ts'
 import { convertLegacyMcpDocument } from '../plugin/src/mcp/store.ts'
-import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
+import { applyMcpSchemaMigration, hasCanonicalMcpSchema, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
@@ -28,6 +29,8 @@ function files(root: string): string[] {
 }
 const fingerprint = (path: string) => createHash('sha256').update(lstatSync(path).isSymbolicLink() ? 'link:' + readlinkSync(path) : readFileSync(path)).digest('hex')
 const originals = 'mcp/.local/migration-originals'
+const canonicalManager = 'mcp/manager.json'
+const previousManager = 'config/mcp-manager.json'
 
 function requireRealParents(root: string, path: string) {
   const parts = path.split('/')
@@ -172,9 +175,67 @@ export async function applyMcpMigration(plan: ReturnType<typeof planMcpMigration
   }
 }
 
+function migrateNativeMcpHome(options: Options, environment = process.env): { status: string; paths: string[]; receipt?: string } {
+  const python = environment.HEP_PYTHON || environment.HARNESS_PYTHON || '/usr/bin/python3.10'
+  const command = [join(options.programRoot, 'platform/dsh-platform-internal.py'), 'migrate-mcp-home', ...(options.dryRun ? ['--dry-run'] : [])]
+  const result = spawnSync(python, command, { cwd: options.programRoot, encoding: 'utf8',
+    env: { ...environment, HEP_ROOT: options.programRoot, HARNESS_PROGRAM_ROOT: options.programRoot,
+      HARNESS_ASSET_ROOT: options.dataRoot, HARNESS_MANAGER_DSH_HOME: managerHome(options.dataRoot, environment) } })
+  if (result.error || result.status !== 0) throw new Error(result.stderr?.trim() || '原生 MCP HOME 迁移失败', { cause: result.error })
+  return JSON.parse(result.stdout)
+}
+
+function hasMcpHomePatch(dataRoot: string, environment = process.env) {
+  // 安装器可预先绑定本次 HOME，首次 prepare 前目录尚未创建。
+  const installedHome = environment.HARNESS_ASSET_ROOT === dataRoot && environment.HARNESS_MANAGER_DSH_HOME
+  const home = installedHome || managerHome(dataRoot, environment)
+  return Boolean(pathState(join(home, 'profiles/harness-platform/cordis.patch.yml')))
+}
+
+/** 安装事务已经备份旧根。使用旧安装的配置来源，沿用新包的其他声明。 */
+export function migrateMcpForUpgrade(options: Options, previousRoot: string, environment: NodeJS.ProcessEnv) {
+  for (const path of [canonicalManager, previousManager]) requireRealParents(previousRoot, path)
+  const previousCanonical = pathState(join(previousRoot, canonicalManager))
+  const previousLegacy = pathState(join(previousRoot, previousManager))
+  const candidate = join(options.dataRoot, canonicalManager)
+  const bundled = !previousCanonical && pathState(candidate)
+  if (bundled && !bundled.isFile()) throw new Error('随包 MCP 管理文件必须是实体文件')
+  const template = bundled ? candidate + '.install-default-' + randomUUID() : undefined
+  if (template) renameSync(candidate, template)
+  let applied = false
+  try {
+    if (previousCanonical || previousLegacy) {
+      if (!hasCanonicalMcpSchema(options.dataRoot)) {
+        if (previousCanonical && previousLegacy) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
+        if (hasMcpHomePatch(options.dataRoot, environment)) migrateNativeMcpHome({ ...options, dryRun: true }, environment)
+        applyMcpSchemaMigration(planMcpSchemaMigration(options.dataRoot), options.programRoot)
+        applied = true
+      }
+    } else if (hasMcpHomePatch(options.dataRoot, environment)) {
+      applied = migrateNativeMcpHome(options, environment).status === 'applied'
+    }
+  } finally {
+    if (template) {
+      if (applied) rmSync(template)
+      else if (!pathState(candidate)) renameSync(template, candidate)
+    }
+  }
+}
+
 export async function migrateMcp(input: Options) {
-  const options = { ...input, programRoot: resolve(input.programRoot), dataRoot: resolve(input.dataRoot) }, plan = planMcpMigration(options.dataRoot)
-  if (plan.complete) {
+  const options = { ...input, programRoot: resolve(input.programRoot), dataRoot: resolve(input.dataRoot) }
+  const canonical = pathState(join(options.dataRoot, canonicalManager))
+  const previous = pathState(join(options.dataRoot, previousManager))
+  if (hasMcpHomePatch(options.dataRoot)) {
+    if (!canonical && !previous && !options.dryRun && managedState(options.dataRoot, options.programRoot)) {
+      throw new Error('请停止平台后运行 hep mcp migrate。')
+    }
+    const home = migrateNativeMcpHome({ ...options, dryRun: Boolean(canonical || previous || options.dryRun) })
+    if (home.status !== 'unchanged') return home
+  }
+  const previousCompositions = pathState(join(options.dataRoot, 'config/mcp-compositions.json'))
+  if (canonical && previous) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
+  if (canonical || (previous && !previousCompositions)) {
     const schema = planMcpSchemaMigration(options.dataRoot)
     const paths = mcpSchemaMigrationPaths(schema)
     if (!paths.length) return { status: 'unchanged', paths }
@@ -182,9 +243,10 @@ export async function migrateMcp(input: Options) {
     if (managedState(options.dataRoot, options.programRoot)) {
       throw new Error('平台正在使用 MCP 配置。请在停机升级期间运行 hep mcp migrate，再启动平台及托管实例。')
     }
-    const receipt = applyMcpSchemaMigration(schema)
+    const receipt = applyMcpSchemaMigration(schema, options.programRoot)
     return { status: 'applied', paths, receipt }
   }
+  const plan = planMcpMigration(options.dataRoot)
   const state = managedState(options.dataRoot, options.programRoot)
   if (state && !ownsPort(state.pid, state.host, state.port)) throw new Error('平台进程与监听不符，未迁移')
   const busy = state ? await readUpdateActivity(options, state, workspaceIdentity(options.dataRoot).id) : []

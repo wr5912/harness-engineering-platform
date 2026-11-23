@@ -62,7 +62,7 @@ test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失�
   await writeFile(path, document, { mode: 0o600 })
   const credentials = token => JSON.stringify({ schemaVersion: 1, sharedToken: fixtureToken, servers: { weather: { apiKey: token } } })
   await writeFile(sidecar, credentials(fixtureKey), { mode: 0o600 })
-  assert.throws(() => new McpConfigStore(data, () => {}).view(), /运行平台 prepare/)
+  assert.throws(() => new McpConfigStore(data, () => {}).view(), /hep mcp migrate/)
   const first = call(data, env, '--dry-run')
   assert.equal(first.status, 0, first.stderr)
   await writeFile(sidecar, credentials('fixture-rotated-before-import'))

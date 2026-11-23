@@ -41,7 +41,7 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
         const value = new McpConfigStore(assetRoot, () => {}).view().value
         platformToken = value.sharedToken
         if (!platformToken) notices.push('平台 MCP 分组 Token 尚未配置；已保留公开连接，安装后可重新配置授权。')
-      } else notices.push('平台 MCP 配置待迁移，未复制旧凭据；已保留公开连接，可在平台 prepare 后重新导出授权。')
+      } else notices.push('平台 MCP 配置待迁移，未复制旧凭据；已保留公开连接，可在运行 hep mcp migrate 后重新导出授权。')
     }
     for (const server of mcp.servers) {
       if (!server.url || server.enabled === false) continue

@@ -243,18 +243,35 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   const path = bundle('full-update-bundle'), prefix = join(root, 'full-update-program'), dataRoot = prefix + '-data'
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'source-workspace', extensions: [{ id: 'new-extension', path: 'mcp' }] }))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/site.json'), 'source-config')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/mcp/manager.json'),
+    JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'bundle-default' } }))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify({ gateway: { instances: [{ instanceId: 'source-instance' }] } }))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
   write(join(path, 'manager-workspace/harness-engineering-platform-data/agents/new-asset'), 'current-working-tree')
   const extension = { id: 'new-extension', output: 'mcp/.local/build-cache/new-compiled-extension' }
   write(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js'), 'new-compiled-extension')
-  writeLauncher(path, 'import os, sys\nroot = os.environ["HARNESS_ASSET_ROOT"]\nassert open(os.path.join(root, "mcp/.local/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
+  writeLauncher(path, 'import json, os, sys\nroot = os.environ["HARNESS_ASSET_ROOT"]\n'
+    + 'with open(os.path.join(root, "mcp/manager.json")) as manager:\n    migrated = json.load(manager)\n'
+    + 'assert migrated["schemaVersion"] == 2 and migrated["publicationAuth"]["bearerToken"] == "old-install-fixture"\n'
+    + 'assert migrated["groups"] == [{"id": "weather", "members": [{"serverId": "weather", "names": ["forecast"]}]}]\n'
+    + 'assert not os.path.exists(os.path.join(root, "config/mcp-manager.json"))\n'
+    + 'assert open(os.path.join(root, "mcp/.local/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
   manifest(path)
   const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
   m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'install/manifest.json'), JSON.stringify(m))
   write(join(prefix, 'old-program'), 'old')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
   write(join(dataRoot, 'config/site.json'), 'target-config')
+  const oldManager = join(dataRoot, 'config/mcp-manager.json')
+  const oldCredentials = join(dataRoot, '.local/credentials/mcp-manager/credentials.json')
+  const legacyManager = JSON.stringify({ schemaVersion: 1,
+    servers: [{ id: 'weather', enabled: true, tools: { mode: 'all', names: [] }, url: 'http://127.0.0.1:58001/mcp' }],
+    groups: [{ id: 'weather', members: [{ serverId: 'weather', names: ['forecast'] }] }],
+  }) + '\n'
+  const legacyCredentials = '{"schemaVersion":1,"sharedToken":"old-install-fixture","servers":{}}\n'
+  write(oldManager, legacyManager)
+  write(oldCredentials, legacyCredentials)
+  chmodSync(oldCredentials, 0o600)
   const targetAccess = { schemaVersion: 1, enabled: true, agents: [], gateway: { host: '127.0.0.1', port: 53105,
     publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.local/credentials/business-shared.key',
     instances: [{ agentId: 'agent', instanceId: 'target-instance' }] } }
@@ -291,10 +308,18 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
   assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
   assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
+  assert.equal(readFileSync(oldManager, 'utf8'), legacyManager)
+  assert.equal(readFileSync(oldCredentials, 'utf8'), legacyCredentials)
+  assert.equal(existsSync(join(dataRoot, 'mcp/manager.json')), false)
   const result = await updateBundle(opts)
   assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, dataRoot)
   assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
   assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
+  assert.equal(existsSync(oldManager), false)
+  assert.equal(existsSync(oldCredentials), false)
+  assert.equal(readFileSync(join(result.backups.dataRoot, 'config/mcp-manager.json'), 'utf8'), legacyManager)
+  assert.equal(readFileSync(join(result.backups.dataRoot, '.local/credentials/mcp-manager/credentials.json'), 'utf8'), legacyCredentials)
+  assert.equal(JSON.parse(readFileSync(join(dataRoot, 'mcp/.local/runtime/manager.json'))).publicationAuth.bearerToken, 'old-install-fixture')
   assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
   assert.equal(sha256File(join(dataRoot, extension.output, 'plugin.js')),
     sha256File(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js')))
