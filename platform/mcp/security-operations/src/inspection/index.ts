@@ -1,7 +1,9 @@
 import { BlockList, isIP } from 'node:net'
-import { renderInspectionReport } from '../reports/inspection.ts'
-import { renderInspectionChatMarkdown, renderInspectionMarkdown } from '../reports/inspection-operations.ts'
+import { buildInspectionDocument } from '@hep-extension/inspection-report'
+import { renderDocument, reportFormatting, safeProjection } from '../reports/common.ts'
+import { buildInspectionOperations, renderInspectionChatMarkdown, renderInspectionMarkdown, renderInspectionOperationsParts } from '../reports/inspection-operations.ts'
 import { publicErrorText } from '../error.ts'
+import { withCompletion } from './completion.ts'
 import type { CompositionWorkflow, WorkflowContext } from '@harness-platform/mcp/extension'
 
 
@@ -202,7 +204,6 @@ export function tools(soc: Soc) {
   }
   return { request, prepare: prepareInspection, snapshot }
 }
-import { withCompletion } from './completion.ts'
 
 export function summary(kind: string, items: any[], context: WorkflowContext, executionStatus: string = 'unknown') {
   const shared = context.shared ?? {}, generatedAt = new Date().toISOString()
@@ -213,6 +214,13 @@ export function summary(kind: string, items: any[], context: WorkflowContext, ex
   return { kind, run_id: context.runId, generated_at: generatedAt, execution_status: executionStatus, source, scope: shared.scope, complete, status: complete ? 'completed' : 'incomplete',
     counts: Object.fromEntries(['normal', 'abnormal', 'unknown', 'not_applicable', 'failed'].map(status => [status, items.filter(item => item.status === status).length])), items }
 }
+const inspectionReportFormatting = Object.freeze({ ...reportFormatting, safeProjection, withCompletion })
+
+export function renderInspectionReport(result: Record<string, any>) {
+  return renderDocument(buildInspectionDocument(safeProjection(result), buildInspectionOperations(result),
+    renderInspectionOperationsParts(result), inspectionReportFormatting))
+}
+
 export function artifacts(result: Record<string, any>) {
   const enriched = { ...result, generated_at: new Date().toISOString() }
   const body = renderInspectionReport(enriched)

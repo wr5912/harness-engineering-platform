@@ -21,10 +21,11 @@ if (process.argv.includes('--path')) {
   process.exit(0)
 }
 const data = join(assetRoot, 'mcp')
-const { businessModule, REPORT_ADVICE_IMPORT } = await import('../../extensions/business-module.mts')
-const advice = businessModule(assetRoot, REPORT_ADVICE_IMPORT)
-const adviceAlias = { [REPORT_ADVICE_IMPORT]: advice.file }
-const aliases = workflowImportAliases(programRoot, adviceAlias)
+const { assertReportModuleImports, reportModuleBindings } = await import('../../extensions/business-module.mts')
+const { modules, unresolved, aliases: reportAliases } = reportModuleBindings(assetRoot)
+const reportSources = new Map([...modules.values()].map(entry => [entry.file, 'business/' + entry.path]))
+const reportRoots = Object.fromEntries([...reportSources].map(([file, name]) => [name, file]))
+const aliases = workflowImportAliases(programRoot, reportAliases)
 const programRequire = createRequire(join(programRoot, 'platform/plugin/package.json'))
 const { sourceTreeDigest } = await import(join(programRoot, 'platform/plugin/src/mcp/source-digest.ts'))
 const { readCompositions } = await import(join(programRoot, 'platform/plugin/src/mcp/compositions.ts'))
@@ -36,9 +37,8 @@ async function digest(paths) {
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) await visit(join(path, entry.name), `${name}/${entry.name}`)
   }
   for (const path of paths) {
-    const source = path === advice.file ? 'business/' + advice.path
-      : path.startsWith(programRoot + '/') ? 'program/' + path.slice(programRoot.length + 1)
-        : 'data/' + path.slice(assetRoot.length + 1)
+    const source = reportSources.get(path) ?? (path.startsWith(programRoot + '/') ? 'program/' + path.slice(programRoot.length + 1)
+      : 'data/' + path.slice(assetRoot.length + 1))
     await visit(path, source)
   }
   return hash.digest('hex')
@@ -50,15 +50,16 @@ const { build } = programRequire('esbuild')
 const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id => {
   const compiled = await build({ absWorkingDir: data, entryPoints: [join(data, `compositions/${id}/src/index.ts`)], bundle: true,
     write: false, platform: 'node', target: 'node24', format: 'esm', packages: 'external', metafile: true, logLevel: 'silent',
-    alias: aliases })
+    alias: aliases, external: [...unresolved.keys()] })
+  assertReportModuleImports(compiled.metafile, unresolved)
   const paths = Object.keys(compiled.metafile.inputs).map(path => resolve(data, path)).sort()
-  return [id, sourceTreeDigest({ program: programRoot, data: assetRoot, business: advice.file },
+  return [id, sourceTreeDigest({ program: programRoot, data: assetRoot, ...reportRoots },
     [...paths, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
 })))
-const sourceDigest = await digest([advice.file, join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
+const sourceDigest = await digest([...reportSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
 await mkdir(output, { recursive: true })
-await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(output, 'plugin.js'), bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent', alias: adviceAlias,
+await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(output, 'plugin.js'), bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent', alias: reportAliases,
   define: { __MCP_BUILD_DIGEST__: JSON.stringify(sourceDigest), __WORKFLOW_DIGESTS__: JSON.stringify(workflowDigests) },
   plugins: [{ name: 'mcp-contract', setup(builder) {
     builder.onResolve({ filter: /^@harness-platform\/mcp\// }, args => ({ path: join(programRoot, 'platform/plugin/src/mcp', args.path.split('/').at(-1) + '.ts') }))

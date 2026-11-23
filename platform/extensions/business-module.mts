@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { Metafile } from '../plugin/node_modules/esbuild/lib/main.js'
 import { businessIdentity } from '../plugin/src/business-identity.ts'
 import { assertCandidatePath } from '../plugin/src/models/harness-runtime.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 
 export const REPORT_ADVICE_IMPORT = '@hep-extension/report-advice'
+export const INSPECTION_REPORT_IMPORT = '@hep-extension/inspection-report'
+export const reportModuleImports = [REPORT_ADVICE_IMPORT, INSPECTION_REPORT_IMPORT] as const
 
 /** 从工作区已声明的业务包导出解析一个内容固定的模块。 */
 export function businessModule(dataRoot: string, specifier: string) {
@@ -49,8 +52,27 @@ export function businessModule(dataRoot: string, specifier: string) {
   return { file, repository, path: relative(repository, file), sha256 }
 }
 
+/** 编译只接入完成摘要核验的叶；未使用的报告能力可缺省。 */
+export function reportModuleBindings(root: string) {
+  const modules = new Map<string, ReturnType<typeof businessModule>>()
+  const unresolved = new Map<string, unknown>()
+  for (const name of reportModuleImports) {
+    try { modules.set(name, businessModule(root, name)) }
+    catch (error) { unresolved.set(name, error) }
+  }
+  return { modules, unresolved, aliases: Object.fromEntries([...modules].map(([name, entry]) => [name, entry.file])) }
+}
+
+export function assertReportModuleImports(metafile: Metafile, unresolved: ReadonlyMap<string, unknown>) {
+  for (const output of Object.values(metafile.outputs)) {
+    for (const reference of output.imports) {
+      if (unresolved.has(reference.path)) throw unresolved.get(reference.path)
+    }
+  }
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [root, specifier] = process.argv.slice(2)
-  if (!root || specifier !== REPORT_ADVICE_IMPORT) throw new Error('需要数据根和已知报告模块名')
+  if (!root || !reportModuleImports.some(name => name === specifier)) throw new Error('需要数据根和已知报告模块名')
   console.log(JSON.stringify(businessModule(root, specifier)))
 }

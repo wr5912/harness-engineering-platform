@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { assetItem, summary } from '../src/inspection/index.ts'
 import { create } from '../compositions/inspection-vulnerabilities/src/index.ts'
-import { renderInspectionReport } from '../src/reports/inspection.ts'
+import { renderInspectionReport } from '../src/inspection/index.ts'
 import { create as routine } from '../compositions/inspection-routine/src/index.ts'
 import { create as deep } from '../compositions/inspection-deep/src/index.ts'
 

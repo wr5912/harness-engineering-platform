@@ -6,16 +6,17 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test, { after } from 'node:test'
-import { businessModule, REPORT_ADVICE_IMPORT } from '../../../extensions/business-module.mts'
+import { reportModuleBindings, REPORT_ADVICE_IMPORT } from '../../../extensions/business-module.mts'
 import { workflowImportAliases } from '../workflow-imports.mts'
 
 const framework = dirname(dirname(fileURLToPath(import.meta.url)))
 const assets = process.env.HARNESS_ASSET_ROOT
 const root = join(assets, 'mcp')
-const advice = businessModule(assets, REPORT_ADVICE_IMPORT)
-const alias = workflowImportAliases(process.env.HARNESS_PROGRAM_ROOT, { [REPORT_ADVICE_IMPORT]: advice.file })
+const { modules, unresolved, aliases } = reportModuleBindings(assets)
+if (unresolved.size) throw unresolved.values().next().value
+const alias = workflowImportAliases(process.env.HARNESS_PROGRAM_ROOT, aliases)
 const previousBusiness = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-process.env.HARNESS_BUSINESS_AGENTS_ROOT = advice.repository
+process.env.HARNESS_BUSINESS_AGENTS_ROOT = modules.get(REPORT_ADVICE_IMPORT).repository
 after(() => {
   if (previousBusiness === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
   else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previousBusiness

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
-import { businessModule, REPORT_ADVICE_IMPORT } from '../../../extensions/business-module.mts'
+import { assertReportModuleImports, reportModuleBindings } from '../../../extensions/business-module.mts'
 import { readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
 import { atomicWrite, dataPath } from '../tasks/files.ts'
 import { compositionCatalogPath, frozenBundlePath, frozenObjectStore, frozenStoredObject, installedFrozenSourceRefs, readFrozenObject, readFrozenSourceLock } from './lfx-source-lock.ts'
@@ -95,20 +95,17 @@ export function loadLfxBundle(root: string, id: string, config: CompositionConfi
     const source = realpathSync(resolve(base, entry))
     if (!within(own, source)) throw new Error('LFX TypeScript 入口必须属于本编排')
     // 只静态编译，不导入业务模块；发布包保存实际执行的完整依赖字节。
-    let advice: ReturnType<typeof businessModule> | undefined
-    let unavailable: unknown
-    try { advice = businessModule(root, REPORT_ADVICE_IMPORT) } catch (error) { unavailable = error }
+    const { modules, unresolved, aliases } = reportModuleBindings(root)
+    const reportFiles = new Set([...modules.values()].map(entry => entry.file))
     const compiled = buildSync({ absWorkingDir: join(root, 'mcp'), entryPoints: [source], bundle: true, write: false, format: 'esm', platform: 'node', target: 'node24', metafile: true, logLevel: 'silent',
       alias: { '@harness-platform/security-operations': shared, '@harness-platform/mcp': contracts, '@mcp/inspection': join(shared, 'inspection/index.ts'),
-        ...(advice ? { [REPORT_ADVICE_IMPORT]: advice.file } : {}) },
+        ...aliases },
       // 同步编译将未登记的能力保留到 metafile，只有实际引用它的编排才拒绝发布。
-      external: advice ? [] : [REPORT_ADVICE_IMPORT] })
-    if (!advice && Object.values(compiled.metafile!.outputs).some(output => output.imports.some(item => item.path === REPORT_ADVICE_IMPORT))) {
-      throw unavailable
-    }
+      external: [...unresolved.keys()] })
+    assertReportModuleImports(compiled.metafile!, unresolved)
     for (const path of Object.keys(compiled.metafile!.inputs)) {
       const actual = realpathSync(resolve(root, 'mcp', path))
-      if (actual !== advice?.file && !within(own, actual) && !within(shared, actual) && !within(contracts, actual)) {
+      if (!reportFiles.has(actual) && !within(own, actual) && !within(shared, actual) && !within(contracts, actual)) {
         throw new Error('LFX TypeScript 依赖超出本编排或平台 MCP 框架，业务模块只允许已登记业务导出')
       }
     }
