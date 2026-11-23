@@ -83,7 +83,7 @@ const pluginDirectory = fileURLToPath(new URL('./', import.meta.url))
 const managedEntries = [['mcp-manager.js', 'src/mcp/manager.ts'], ['business-runtime.js', 'src/business-control/runtime.ts']]
 const boundaryOptions = { bundle: true, metafile: true, platform: 'node', target: 'node24', format: 'esm',
   legalComments: 'none', plugins: [managerSources] }
-const standaloneOptions = { ...boundaryOptions, entryPoints: {
+const standaloneOptions = { ...boundaryOptions, absWorkingDir: pluginDirectory, entryPoints: {
   'standalone-bootstrap': 'src/standalone/bootstrap.ts', 'standalone-plugin': 'src/standalone/plugin.ts',
   'standalone-connection': 'src/standalone/connection.ts',
   'standalone-bridge': 'src/standalone/bridge.ts', 'standalone-knowledge': 'src/standalone-knowledge/index.ts',
@@ -98,6 +98,32 @@ export async function checkBusinessMcpDependencies() {
     write: false, logLevel: 'silent' })
   for (const entry of managedEntries) assertBusinessMcpBoundary(await build(managedOptions(entry)), { role: 'managed', cwd: pluginDirectory })
   assertBusinessMcpBoundary(await build(standaloneOptions), { role: 'standalone', cwd: pluginDirectory })
+}
+
+function stableDependencyComments(ts, file, labels) {
+  const text = file.text
+  const source = ts.createSourceFile(file.path, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)
+  const comments = source.statements.flatMap(statement => ts.getLeadingCommentRanges(text, statement.pos) ?? [])
+  const chunks = []
+  let start = 0
+  for (const { pos, end } of comments) {
+    const label = labels.get(text.slice(pos, end))
+    if (label === undefined) continue
+    chunks.push(text.slice(start, pos), label)
+    start = end
+  }
+  return chunks.length ? chunks.join('') + text.slice(start) : file.contents
+}
+
+/** 保持 pnpm 的真实模块解析，只重写指向链接外部依赖树的 esbuild 模块注释。 */
+export async function writeStandaloneBundles(result, cwd = pluginDirectory) {
+  const dependencyRoot = relative(cwd, realpathSync(join(cwd, 'node_modules')))
+  const prefix = dependencyRoot + '/'
+  const labels = new Map(dependencyRoot === 'node_modules' ? [] : Object.keys(result.metafile.inputs)
+    .filter(path => path.startsWith(prefix))
+    .map(path => [`// ${path}`, `// node_modules/${path.slice(prefix.length)}`]))
+  const ts = labels.size ? (await import('typescript')).default : undefined
+  await Promise.all(result.outputFiles.map(file => writeFile(file.path, ts ? stableDependencyComments(ts, file, labels) : file.contents)))
 }
 
 async function main() {
@@ -182,7 +208,8 @@ await build({ entryPoints: ['src/deployment/worker.ts'], outfile: 'lib/agent-dep
 await build({ entryPoints: ['src/sdk/worker.ts'], outfile: 'lib/sdk-worker.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 // 独立包复用镜像锁定的 DSH SDK；其余运行依赖随薄入口打入制品。
-assertBusinessMcpBoundary(await build({ ...standaloneOptions, define: implementationDefine }))
+const standalone = assertBusinessMcpBoundary(await build({ ...standaloneOptions, define: implementationDefine, write: false }), { cwd: pluginDirectory })
+await writeStandaloneBundles(standalone)
 // 独立业务 Host 包不声明管理客户端；薄入口继续复用同一份已构建实现。
 await build({ entryPoints: ['business/runtime.ts', 'business/mcp-manager.ts'], outdir: 'business', bundle: false,
   platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
