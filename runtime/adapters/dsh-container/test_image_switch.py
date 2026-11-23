@@ -279,10 +279,17 @@ def test_image_switch_and_rollback_keep_declared_environment(dev, instance, swit
     manifest = {**instance.manifest, "required_env_names": ["MODEL_API_KEY"],
                 "optional_env_names": ["NOTIFICATION_URL"],
                 "model_policy": {**instance.manifest["model_policy"], "credential_env_names": ["MODEL_API_KEY"]}}
+    deployment_url = "nats://deployment.fixture.invalid:4222"
+    deployment = dev.REPO / "config/deployment.yaml"
+    deployment.parent.mkdir()
+    deployment.write_text(f"runtimeEnvironment:\n  NOTIFICATION_URL: {deployment_url}\n  UNDECLARED_VALUE: fixture\n")
+    secret_path = instance.directory / dev.RUNTIME_ENV_SECRET_FILE
+    secret_bytes = None
     if configured:
         manifest["runtime_environment_secret"] = dev.RUNTIME_ENV_SECRET_FILE
         dev.write_runtime_environment(instance.directory, {"MODEL_API_KEY": "existing-key", "NOTIFICATION_URL": "nats://fixture:4222"},
                                       dev.os.getuid(), dev.os.getgid())
+        secret_bytes = secret_path.read_bytes()
     (instance.directory / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setenv("MODEL_API_KEY", "caller-key")
     monkeypatch.setenv("NOTIFICATION_URL", "nats://first-launch.test:4222")
@@ -304,10 +311,16 @@ def test_image_switch_and_rollback_keep_declared_environment(dev, instance, swit
     for row in recreates:
         environment = row[2]["env"]
         assert environment.get("MODEL_API_KEY") == (None if configured else "caller-key")
-        assert environment.get("NOTIFICATION_URL") == (None if configured else "nats://first-launch.test:4222")
+        assert environment.get("NOTIFICATION_URL") == (None if configured else deployment_url)
         assert "UNDECLARED_SECRET" not in environment
+        assert "UNDECLARED_VALUE" not in environment
+    if configured:
+        assert secret_path.read_bytes() == secret_bytes
+    else:
+        assert not secret_path.exists()
     assert all(".Config.Env" not in " ".join(row[1]) for row in switching.calls if row[0] == "command")
     assert dev.os.environ["MODEL_API_KEY"] == "caller-key"
+    assert dev.os.environ["NOTIFICATION_URL"] == "nats://first-launch.test:4222"
     output = capsys.readouterr()
     receipt = (instance.directory / "runtime-image-switch.json").read_text()
     for secret in ("caller-key", "existing-key", "not-forwarded"):

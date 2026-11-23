@@ -101,6 +101,8 @@ else:
 
 
 def test_actual_git_read_failure_still_returns_original_error(tmp_path):
+    # 空 Git 仓保证 HEAD 读取失败，即使 pytest 临时目录位于其他仓内。
+    git(tmp_path, "init", "-q")
     source = SCRIPT.read_text()
     body = f"task_source_dir={shlex.quote(str(tmp_path))}\ntask_source_commit=declared\ntask_source_tree=declared\ntask_lock_sha=declared\n" + source_recording(source)
     result = subprocess.run(["bash", "-eu", "-c", body], capture_output=True, text=True)

@@ -18,9 +18,15 @@ SPEC.loader.exec_module(dev)
 
 
 class TestSdkMode:
-    def test_sdk_forwards_template_defaults_and_explicit_empty_values(self, tmp_path):
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_sdk_projects_deployment_values_and_preserves_explicit_empty_values(self, tmp_path, configured):
         path = tmp_path / "input.json"
         path.write_text(json.dumps({"input": "test"}))
+        deployment_url = "https://deployment.fixture.invalid"
+        if configured:
+            deployment = tmp_path / "config/deployment.yaml"
+            deployment.parent.mkdir()
+            deployment.write_text(f"runtimeEnvironment:\n  SERVICE_URL: {deployment_url}\n  UNDECLARED_VALUE: fixture\n")
         contract = {"profile": "sdk", "agent_id": "sdk-example", "source_id": "business:sdk-example",
                     "source_kind": "business", "preset_id": "sdk-example", "image": {"local_image_tag": "standard"},
                     "workspace": "workspace", "presets": "presets", "managed": "managed",
@@ -29,6 +35,7 @@ class TestSdkMode:
         identity = {"image_id": "image", "image_build_fingerprint": "fingerprint"}
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.dict(dev.os.environ, {"SERVICE_URL": ""}, clear=True))
+            stack.enter_context(mock.patch.object(dev, "REPO", tmp_path))
             returns = {"resolve": contract, "instance_dir": tmp_path, "existing_instance": None,
                        "running_dsh_image_id": (None, False), "read_model_policy": {
                            "default": None, "source": "platform", "sha256": "policy",
@@ -43,8 +50,11 @@ class TestSdkMode:
             launch = stack.enter_context(mock.patch.object(dev.subprocess, "Popen"))
             launch.return_value.wait.return_value = 0
             dev.command_sdk_run(types.SimpleNamespace(source="business:sdk-example", instance="sdk-example", input_file=str(path)))
-            assert launch.call_args.kwargs["env"]["SERVICE_URL"] == ""
-            assert launch.call_args.kwargs["env"]["OPTIONAL_MODEL"] == ""
+            environment = launch.call_args.kwargs["env"]
+            assert environment["SERVICE_URL"] == (deployment_url if configured else "")
+            assert environment["OPTIONAL_MODEL"] == ""
+            assert "UNDECLARED_VALUE" not in environment
+            assert dev.os.environ["SERVICE_URL"] == ""
             assert json.loads((tmp_path / "sdk-launch.json").read_text())["environmentNames"] == ["SERVICE_URL", "OPTIONAL_MODEL"]
 
     def test_sdk_creation_is_owned_by_business_agents(self):

@@ -1,7 +1,9 @@
-"""GUI/CLI 共用持久运行参数入口；不启动 Docker。"""
+"""GUI/CLI 共用持久运行参数入口，使用隔离的实例执行边界。"""
 
+from contextlib import nullcontext
 import importlib.util
 from importlib.machinery import SourceFileLoader
+import json
 from pathlib import Path
 import os
 import sys
@@ -24,6 +26,12 @@ def configure(root, text):
     path.write_text(text, encoding="utf-8")
 
 
+def run_cli(dev, tmp_path, monkeypatch, arguments):
+    monkeypatch.setenv("HARNESS_ASSET_ROOT", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["dsh-dev", "--repo", str(tmp_path), *arguments])
+    dev.main()
+
+
 def test_runtime_environment_has_no_cwd_or_transient_shell_dependency(dev, tmp_path, monkeypatch):
     assert dev.deployment_runtime_environment(tmp_path) == {}
     configure(tmp_path, "runtimeEnvironment:\n  INSPECTION_ASSET_URL: http://host.docker.internal:53001/api/v1/assets\n")
@@ -38,27 +46,42 @@ def test_runtime_environment_requires_native_environment_string_mapping(dev, tmp
         dev.deployment_runtime_environment(tmp_path)
 
 
-@pytest.mark.parametrize("arguments,handler", [
-    (["up", "--name", "fixture", "--source", "business:test01", "--port", "18500"], "command_up"),
-    (["reload", "fixture"], "command_reload"),
-    (["sdk-run", "--source", "business:test01", "--instance", "fixture", "--input-file", "input.json"], "command_sdk_run"),
-    (["image-switch", "fixture", "--image-tag", "fixture:v1", "--image-id", "sha256:" + "1" * 64,
-      "--image-fingerprint", "sha256:" + "2" * 64, "--image-platform", "linux/amd64"], "command_image_switch"),
-])
-def test_every_instance_execution_entry_activates_persistent_environment(dev, tmp_path, monkeypatch, arguments, handler):
-    configure(tmp_path, "runtimeEnvironment:\n  INSPECTION_ASSET_URL: http://host.docker.internal:53001/api/v1/assets\n")
+@pytest.mark.parametrize("command", ["up", "reload"])
+def test_web_instance_projects_only_declared_deployment_environment(dev, tmp_path, monkeypatch, command):
+    url = "http://host.docker.internal:53001/api/v1/assets"
+    configure(tmp_path, f"runtimeEnvironment:\n  INSPECTION_ASSET_URL: {url}\n  UNDECLARED_RUNTIME_VALUE: fixture\n")
     monkeypatch.setenv("INSPECTION_ASSET_URL", "http://old-transient.invalid")
+    monkeypatch.delenv("UNDECLARED_RUNTIME_VALUE", raising=False)
+    contract = {"source_id": "business:fixture", "required_env_names": ["INSPECTION_ASSET_URL"]}
+    manifest = {"source_id": contract["source_id"], "mode": "verification", "port": 18500,
+                "asset_root": str(tmp_path), "mounts": {}}
+    asset_digest, generation_digest = ("sha256:" + digit * 64 for digit in "ab")
+    status = {"current_digest": asset_digest, "generation_digest": generation_digest}
+    current = (tmp_path, manifest) if command == "reload" else None
+    monkeypatch.setattr(dev, "reload_snapshot", lambda _name: (contract, manifest, status))
+    monkeypatch.setattr(dev, "prepare_up", lambda _args: (contract, current))
+    monkeypatch.setattr(dev, "model_policy_start_lock", lambda _repo: nullcontext())
+    monkeypatch.setattr(dev, "instance_startup_lock", nullcontext)
+    monkeypatch.setattr(dev, "warn_runtime_image_references", lambda: None)
     observed = []
-    monkeypatch.setattr(dev, handler, lambda _args: observed.append(os.environ.get("INSPECTION_ASSET_URL")))
-    monkeypatch.setattr(sys, "argv", ["dsh-dev", "--repo", str(tmp_path), *arguments])
-    dev.main()
-    assert observed == ["http://host.docker.internal:53001/api/v1/assets"]
+
+    def runtime_boundary(_args, prepared, _current):
+        observed.append(prepared["runtime_environment_values"])
+        print(json.dumps({"asset_status": {"status": "current"}}))
+
+    monkeypatch.setattr(dev, "_command_up", runtime_boundary)
+    arguments = (["reload", "fixture", "--expected-asset-digest", asset_digest,
+                  "--expected-generation-digest", generation_digest] if current else
+                 ["up", "--name", "fixture", "--source", contract["source_id"], "--mode", "eval", "--port", "18500"])
+    run_cli(dev, tmp_path, monkeypatch, arguments)
+    assert observed == [{"INSPECTION_ASSET_URL": url}]
+    assert os.environ["INSPECTION_ASSET_URL"] == "http://old-transient.invalid"
+    assert "UNDECLARED_RUNTIME_VALUE" not in os.environ
 
 
 def test_broken_public_configuration_does_not_block_stopping_or_reading_existing_instances(dev, tmp_path, monkeypatch):
     configure(tmp_path, "runtimeEnvironment: []\n")
     observed = []
     monkeypatch.setattr(dev, "command_delete", lambda args: observed.append(args.name))
-    monkeypatch.setattr(sys, "argv", ["dsh-dev", "--repo", str(tmp_path), "delete", "fixture"])
-    dev.main()
+    run_cli(dev, tmp_path, monkeypatch, ["delete", "fixture"])
     assert observed == ["fixture"]
