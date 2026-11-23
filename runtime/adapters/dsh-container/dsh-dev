@@ -1367,6 +1367,24 @@ def native_mcp_replacement(old, desired) -> str:
                           Dumper=yaml.SafeDumper, width=65536).rstrip()
 
 
+def native_mcp_home_target(contract: dict | None, source_ids: set[str]) -> tuple[Path, dict, dict]:
+    source_ref = (contract or {}).get("source_ref")
+    if not isinstance(source_ref, str) or not re.fullmatch(r"git:[a-f0-9]{40}", source_ref):
+        fail("迁移既有 OpenAPI 连接须选择固定 Git 业务来源")
+    seed = Path(contract["profile_manifest"]).with_name("web-profile.seed.patch.yml")
+    if seed.parent.resolve() != seed.parent:
+        fail("固定来源 seed 的 Profile 目录必须为实体目录")
+    seed_bytes, _ = read_native_home_file(seed)
+    try:
+        target, target_module = native_mcp_patch_slot(seed_bytes.decode("utf-8"))
+    except UnicodeError:
+        fail("固定来源 seed 无法解析")
+    desired = native_mcp_patch_servers(target)
+    if target_module.value != NATIVE_MCP_ENTRY or not source_ids <= desired.keys():
+        fail("固定来源 seed 未给所有旧 OpenAPI 来源声明同 ID 替代连接")
+    return seed, desired, {"source_ref": source_ref, "seed_digest": "sha256:" + hashlib.sha256(seed_bytes).hexdigest()}
+
+
 class NativeMcpHomeEdit(NamedTuple):
     path: Path
     before: bytes
@@ -1398,27 +1416,14 @@ def native_mcp_home_edit(name: str, current: tuple[Path, dict], contract: dict |
     raw = {key: entry for key, entry in native_mcp_patch_servers(row).items() if native_mcp_has_spec(entry)}
     seed, receipt = None, {"source_ids": sorted(raw)}
     if raw:
-        source_ref = (contract or {}).get("source_ref")
-        if not isinstance(source_ref, str) or not re.fullmatch(r"git:[a-f0-9]{40}", source_ref):
-            fail("迁移既有 OpenAPI 连接须选择固定 Git 业务来源")
-        seed = Path(contract["profile_manifest"]).with_name("web-profile.seed.patch.yml")
-        if seed.parent.resolve() != seed.parent:
-            fail("固定来源 seed 的 Profile 目录必须为实体目录")
-        seed_bytes, _ = read_native_home_file(seed)
-        try:
-            target, target_module = native_mcp_patch_slot(seed_bytes.decode("utf-8"))
-        except UnicodeError:
-            fail("固定来源 seed 无法解析")
-        desired = native_mcp_patch_servers(target)
-        if target_module.value != NATIVE_MCP_ENTRY or not raw.keys() <= desired.keys():
-            fail("固定来源 seed 未给所有旧 OpenAPI 来源声明同 ID 替代连接")
+        seed, desired, target_receipt = native_mcp_home_target(contract, set(raw))
         for source_id, entry in raw.items():
             left, right = entry.start_mark.index, entry.end_mark.index
             content = text[left:right].rstrip()
             if not content or not row.start_mark.index <= left < left + len(content) <= row.end_mark.index:
                 fail("旧 OpenAPI 连接不是可安全替换的字面配置")
             edits.append((left, left + len(content), native_mcp_replacement(entry, desired[source_id])))
-        receipt.update(source_ref=source_ref, seed_digest="sha256:" + hashlib.sha256(seed_bytes).hexdigest())
+        receipt.update(target_receipt)
     boundary = len(text)
     for left, right, replacement in sorted(edits, reverse=True):
         if right > boundary:
