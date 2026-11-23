@@ -26,7 +26,11 @@ function copyOptionalTools(root: string) {
   if (!existsSync(library)) return
   const installed = readdirSync(library).map(name => join(library, name, 'site-packages/vulture')).find(existsSync)
   if (!installed) return
-  copy(installed, join(destination, 'quality/vulture'))
+  const sitePackages = dirname(installed)
+  for (const name of ['vulture', 'tomli']) {
+    const module = join(sitePackages, name)
+    if (existsSync(module)) copy(realpathSync(module), join(destination, 'quality', name))
+  }
   const script = join(destination, 'quality/bin/vulture')
   mkdirSync(dirname(script), { recursive: true })
   writeFileSync(script, `#!/bin/sh
