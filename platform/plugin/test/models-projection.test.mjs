@@ -423,6 +423,37 @@ test('目录连接状态由原生设置和凭据解析得出，响应不包含�
   assert.equal(resolved['xiaomi-token-plan-cn'].state, 'ready')
 })
 
+test('平台启动注入的原生引用不能绕过业务实例凭据归属', async t => {
+  const installed = { HEP_LLM_API_KEY_PROVIDER: 'local-qwen', HEP_PLATFORM_INJECTED_LLM_API_KEY_REF: 'LOCAL_LLM_API_KEY' }
+  const previous = Object.fromEntries(Object.keys(installed).map(key => [key, process.env[key]]))
+  Object.assign(process.env, installed)
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  const ref = 'LOCAL_LLM_API_KEY', ids = ['local-qwen', 'second-provider']
+  const services = {
+    settingsController: { describe: () => ({ namespaces: [{ ns: 'llm-pi-ai', value: {
+      providers: Object.fromEntries(ids.map(id => [id, { apiKeyEnv: ref }])),
+    } }] }) },
+    credentials: { resolve: async () => ({ value: 'fixture-platform-value', source: 'env' }) },
+    llm: { listConfigurableProviders: () => ids.map(provider => ({ provider, settingsNs: 'llm-pi-ai' })) },
+  }
+  const state = await modelProviderReadiness(ids, services, { provider: 'local-qwen', read: () => 'fixture-instance-value' })
+  assert.deepEqual(ids.map(id => state[id].state), ['ready', 'missing_api_key'])
+
+  const saved = await modelProviderReadiness(['second-provider'], {
+    ...services, credentials: { resolve: async () => ({ value: 'fixture-native-value', source: 'file' }) },
+  })
+  assert.equal(saved['second-provider'].state, 'ready')
+
+  delete process.env.HEP_PLATFORM_INJECTED_LLM_API_KEY_REF
+  const explicit = await modelProviderReadiness(['second-provider'], services)
+  assert.equal(explicit['second-provider'].state, 'ready')
+})
+
 test('凭据解析失败返回未知状态，缺密钥时业务启动投影拒绝生成', async () => {
   const source = fixture({ allowed: [{ provider: 'deepseek-official', model: 'deepseek-flash' }], default: { provider: 'deepseek-official', model: 'deepseek-flash' } })
   try {

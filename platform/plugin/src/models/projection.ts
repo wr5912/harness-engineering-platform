@@ -10,7 +10,7 @@ import { assertCandidatePath, resolveHarnessRuntime, type HarnessRuntime } from 
 import { resolvePreparedAssetDependencies, type PreparedAssetDependencies } from '../agents/asset-dependencies.ts'
 import { parseLocalCapabilities } from '../business-control/local-capabilities.ts'
 import { businessAgentsRoot } from '../workspace.ts'
-import { managedModelCredential, managedModelKeyRef } from '../../../env/model-credential.mts'
+import { managedModelCredential, managedModelKeyRef, platformInjectedModelRef } from '../../../env/model-credential.mts'
 export { resolveHarnessRuntime } from './harness-runtime.ts'
 
 type Route = { provider: string; model: string }
@@ -21,7 +21,7 @@ export type ProviderReadiness = { state: 'ready' | 'runtime_check' | 'missing_ap
 type Services = {
   sessionController: { modelCatalog(): Promise<ModelCatalog> }
   settingsController: { describe(): { namespaces: SettingsView[] } }
-  credentials: { resolve(ref: any): Promise<{ value: string } | undefined> }
+  credentials: { resolve(ref: any): Promise<{ value: string; source?: string } | undefined> }
   llm: { listConfigurableProviders(): Array<{ provider: string; settingsNs: string; defaultBaseURL?: string; baseURLEnv?: readonly string[]; nativeAuth?: { env: readonly string[]; oauth: boolean }; error?: string }> }
 }
 type ConnectionServices = Pick<Services, 'settingsController' | 'credentials' | 'llm'>
@@ -123,12 +123,13 @@ async function providerConnection(provider: string, namespaces: SettingsView[], 
   const refs = [...new Set([...candidates, ...endpointRefs])]
   if (refs.some(ref => !/^[A-Z][A-Z0-9_]*$/.test(ref))) return unknownConnection(provider)
   const environment: Record<string, string> = {}
+  const injectedRef = platformInjectedModelRef()
   for (const ref of refs) {
     if (managedKey && ref === candidates[0]) { environment[ref] = managedKey; continue }
     if (ref === managedModelKeyRef) continue
     try {
       const resolved = await credentials.resolve(ref)
-      if (resolved?.value) environment[ref] = resolved.value
+      if (resolved?.value && !(ref === injectedRef && resolved.source === 'env')) environment[ref] = resolved.value
     } catch { return unknownConnection(provider) }
   }
   const availableAuth = candidates.filter(ref => Boolean(environment[ref]))

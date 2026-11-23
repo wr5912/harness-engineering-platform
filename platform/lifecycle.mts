@@ -14,7 +14,7 @@ import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
-import { nativeModelEnvironment } from './env/model-credential.mts'
+import { nativeModelEnvironment, platformInjectedModelRefEnv } from './env/model-credential.mts'
 import { defaultProgramRoot, userHome, workspaceLocalPath } from './paths.mts'
 
 const programRoot = defaultProgramRoot()
@@ -52,7 +52,7 @@ export function platformNodeOptions(options = '', heapMb = DEFAULT_HEAP_MB): str
 export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(source).filter(([key]) => ![
     'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY',
-    'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY',
+    'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY', platformInjectedModelRefEnv,
   ].includes(key)))
 }
 export function processHeapMb(pid: number): number | undefined {

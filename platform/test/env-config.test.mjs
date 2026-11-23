@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { ensurePlatformEnvironment, parseEnv, platformEnvPath } from '../env/config.mts'
+import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../env/config.mts'
+import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../env/model-credential.mts'
 import { isolatedWorkspace } from '../testkit/index.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
@@ -53,6 +54,34 @@ test('安装默认环境保留已有配置与注释，CLI 修改验证后原子�
   const defaults = run('defaults')
   assert.equal(defaults.status, 0, defaults.stderr)
   assert.deepEqual(JSON.parse(defaults.stdout), { platformPort: 19993, instancePortRange: [19210, 19220] })
+})
+
+test('管理进程只按所属提供方的原生字符串引用注入安装凭据', t => {
+  const { root } = workspace(t)
+  const key = join(root, 'fixture-model-key')
+  writeFileSync(key, 'fixture-model-value\n', { mode: 0o600 })
+  const path = platformEnvPath(root)
+  ensurePlatformEnvironment(root)
+  for (const [provider, ref] of [
+    ['local-qwen', 'LOCAL_LLM_API_KEY'],
+    ['xiaomi-token-plan-cn', 'XIAOMI_TOKEN_PLAN_CN_API_KEY'],
+    ['deepseek-official', 'DEEPSEEK_API_KEY'],
+  ]) {
+    // 当前选择可以与凭据所有者不同，变量仍由凭据的绑定决定。
+    writeFileSync(path, `HEP_LLM_PROVIDER=another-provider\nHEP_LLM_API_KEY_PROVIDER=${provider}\nHEP_LLM_API_KEY_FILE=${key}\n`)
+    const configuration = loadEnvironment({ root })
+    assert.deepEqual(nativeModelEnvironment(configuration, {}), {
+      [ref]: 'fixture-model-value', [platformInjectedModelRefEnv]: ref,
+    })
+    assert.deepEqual(nativeModelEnvironment(configuration, { [ref]: 'fixture-explicit-value' }), {})
+  }
+  writeFileSync(path, `HEP_LLM_API_KEY_PROVIDER=external-provider\nHEP_LLM_API_KEY_FILE=${key}\n`)
+  assert.deepEqual(nativeModelEnvironment(loadEnvironment({ root }), {}), {})
+
+  const log = t.mock.method(console, 'error', () => {})
+  writeFileSync(path, `HEP_LLM_API_KEY_PROVIDER=local-qwen\nHEP_LLM_API_KEY_FILE=${key}-missing\n`)
+  assert.deepEqual(nativeModelEnvironment(loadEnvironment({ root }), {}), {})
+  assert.equal(log.mock.callCount(), 1)
 })
 
 test('explain 按 schema、安装、实例和单次命令给出来源，实例只持久化不同项', t => {

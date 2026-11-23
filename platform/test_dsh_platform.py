@@ -165,6 +165,12 @@ if sys.argv[1:] == ["run", "build"]:
         return subprocess.run([sys.executable, str(self.launcher), *args], cwd=self.cwd,
                               env=env or self.env, capture_output=True, text=True, timeout=10)
 
+    def load_launcher(self):
+        # 每个夹具的 workspace_paths 绑定自己的程序根及工具路径。
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", sys.path.copy()):
+            sys.modules.pop("workspace_paths", None)
+            return runpy.run_path(str(self.launcher))
+
     def run_mcp_migration(self, *args):
         return subprocess.run([self.env["HEP_NODE"], str(PLATFORM / "hep.mts"), "mcp", "migrate",
                                "--program-root", str(self.launcher.parents[1]), "--data-root",
@@ -207,7 +213,7 @@ if sys.argv[1:] == ["run", "build"]:
             result = self.run_cli("prepare", env=isolated)
             assert result.returncode == 0, result.stderr
             with mock.patch.dict(os.environ, isolated, clear=True):
-                namespace = runpy.run_path(str(self.launcher))
+                namespace = self.load_launcher()
                 assert namespace["platform_home"]() == self.home
                 with mock.patch("sys.stdout"):
                     namespace["prepare"](namespace["platform_home"]())
@@ -486,7 +492,7 @@ if sys.argv[1:] == ["run", "build"]:
             "UNRELATED_VALUE": "must-not-enter-environment",
         })
         credentials.write_text(content)
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.load_launcher()
         with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "fixture-explicit-key", "HARNESS_ASSET_ROOT": str(self.assets)}, clear=True):
             environment = namespace["runtime_environment"](self.home)
             assert (dict(os.environ)) == ({"DEEPSEEK_API_KEY": "fixture-explicit-key", "HARNESS_ASSET_ROOT": str(self.assets)})
@@ -524,7 +530,7 @@ if sys.argv[1:] == ["run", "build"]:
         profile = home / "profiles/harness-platform"
         profile.mkdir(parents=True)
         (profile / "package.json").write_text('{}')
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.load_launcher()
         with mock.patch.dict(os.environ, {"HARNESS_ASSET_ROOT": str(moved), "HOME": str(self.root)}, clear=True):
             assert (namespace["platform_home"]()) == (home)
             assert (namespace["manager_workspace_root"]()) == (manager)
@@ -595,9 +601,8 @@ if sys.argv[1:] == ["run", "build"]:
                     "- id: another-plugin\r\n  config: {language: zh}\r\n").encode()
         patch.write_bytes(original)
         patch.chmod(0o640)
-        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
-            sys.modules.pop("workspace_paths", None)
-            namespace = runpy.run_path(str(self.launcher))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            namespace = self.load_launcher()
             migrate = namespace["migrate_mcp_home"]
 
             def fail_after_projection(_):
@@ -672,7 +677,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert (json.loads(result.stdout)["repository"]) == (str(replacement))
 
     def test_generated_links_restore_after_old_program_removed_but_preserve_unknown_objects(self):
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.load_launcher()
         target = self.root / "generated"
         source = self.plugin
         missing = self.root / "removed-program/platform/plugin"
@@ -898,14 +903,14 @@ if sys.argv[1:] == ["run", "build"]:
         assert not (self.assets / 'config/mcp-manager.json').exists()
 
     def test_uninstall_codex_patch_preserves_other_settings(self):
-        normalize = runpy.run_path(str(self.launcher))["without_codex_patch"]
+        normalize = self.load_launcher()["without_codex_patch"]
         source = "- id: other\n  config: !expr '{}'\n- id: llm-openai-codex\n  config: {retryPolicy: {maxRetries: 17}}\n- id: model\n  config: {provider: local-qwen}\n"
         expected = "- id: other\n  config: !expr '{}'\n- id: model\n  config: {provider: local-qwen}\n"
         assert normalize(source) == expected
         assert normalize(expected) == expected
 
     def test_uninstall_codex_connect_removes_only_plugin_state(self):
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.load_launcher()
         profile = self.home / 'profiles' / 'harness-platform'
         profile.mkdir(parents=True, exist_ok=True)
         manifest = {'dependencies': {'dsh-codex-connect': '1.0.0', '@openai/codex': '0.1.0'},
@@ -934,15 +939,157 @@ if sys.argv[1:] == ["run", "build"]:
 
     def test_missing_yaml_dependency_does_not_block_bootstrap_check(self):
         with mock.patch.dict(sys.modules, {"yaml": None}):
-            namespace = runpy.run_path(str(self.launcher))
+            namespace = self.load_launcher()
             with mock.patch.dict(os.environ, self.env, clear=True):
                 assert (namespace["bootstrap_state"]()["ready"])
             with pytest.raises(namespace["PlatformError"]) as error:
                 namespace["normalized_mcp_patch"](self.profile)
             assert ("Python 依赖 PyYAML") in (str(error.value))
 
+    @staticmethod
+    def legacy_model_key_reference(provider, key):
+        expression = (f"process.env.HEP_LLM_API_KEY_PROVIDER === '{provider}' && process.env.HEP_LLM_API_KEY_FILE "
+                      f"? 'HEP_MANAGED_LLM_API_KEY' : '{key}'")
+        return f"!!js {json.dumps(expression)}"
+
+    @pytest.mark.parametrize("action", ["prepare", "prebuilt", "start", "applied-start"])
+    def test_native_model_reference_migration_preserves_user_patch(self, action):
+        self.configure_versioned_manager_home()
+        self.prepare()
+        patch = self.profile / "cordis.patch.yml"
+        local = self.legacy_model_key_reference("local-qwen", "LOCAL_LLM_API_KEY")
+        xiaomi = self.legacy_model_key_reference("xiaomi-token-plan-cn", "XIAOMI_TOKEN_PLAN_CN_API_KEY")
+        source = (
+            "# 中文注释\r\n- id: llm-pi-ai\r\n  config:\r\n    providers:\r\n"
+            "      local-qwen:\r\n        apiKeyEnv: {local} # 保留同行注释\r\n"
+            "      xiaomi-token-plan-cn: {{apiKeyEnv: {xiaomi}, title: 固定资料}}\r\n"
+            "      custom: {{apiKeyEnv: !!js \"process.env.CUSTOM_REFERENCE\"}}\r\n"
+            "- id: other-plugin\r\n  config: {{apiKeyEnv: {same_expression}}}\r\n"
+        )
+        original = source.format(local=local, xiaomi=xiaomi, same_expression=local).encode("utf-8")
+        expected = source.format(local="LOCAL_LLM_API_KEY", xiaomi="XIAOMI_TOKEN_PLAN_CN_API_KEY",
+                                 same_expression=local).encode("utf-8")
+        patch.write_bytes(original)
+        patch.chmod(0o640)
+        owner = (patch.stat().st_uid, patch.stat().st_gid)
+        before = self.snapshot()
+        port = str(self.free_port())
+        preview = self.run_cli("start", "--dry-run", "--port", port)
+        assert preview.returncode == 0, preview.stderr
+        assert self.snapshot() == before
+        commands = {
+            "prepare": ("prepare",),
+            "prebuilt": ("prepare", "--offline", "--use-prebuilt"),
+            "start": ("start", "--port", port),
+            "applied-start": ("start", "--applied", "--port", port),
+        }
+        result = self.run_cli(*commands[action])
+        assert result.returncode == 0, result.stderr
+        assert patch.read_bytes() == expected
+        assert stat.S_IMODE(patch.stat().st_mode) == 0o640
+        assert (patch.stat().st_uid, patch.stat().st_gid) == owner
+        timestamp = patch.stat().st_mtime_ns
+        repeated = self.run_cli(*commands[action])
+        assert repeated.returncode == 0, repeated.stderr
+        assert patch.stat().st_mtime_ns == timestamp
+
+    def test_native_model_reference_migration_preserves_shared_yaml_and_custom_provider_links(self):
+        self.prepare()
+        patch = self.profile / "cordis.patch.yml"
+        local = self.legacy_model_key_reference("local-qwen", "LOCAL_LLM_API_KEY")
+        before = (
+            "- id: llm-pi-ai\n  config:\n    providers:\n"
+            f"      local-qwen: &shared {{apiKeyEnv: {local}}}\n"
+            "      xiaomi-token-plan-cn: {apiKeyEnv: CUSTOM_PROVIDER_KEY}\n"
+            "      custom: *shared\n"
+        ).encode("utf-8")
+        patch.write_bytes(before)
+        result = self.run_cli("start", "--port", str(self.free_port()))
+        assert result.returncode == 0, result.stderr
+        assert patch.read_bytes() == before
+
+    def test_native_model_reference_migration_native_wrapping_and_same_id_rows(self):
+        self.prepare()
+        patch = self.profile / "cordis.patch.yml"
+        local = self.legacy_model_key_reference("local-qwen", "LOCAL_LLM_API_KEY")
+        xiaomi = self.legacy_model_key_reference("xiaomi-token-plan-cn", "XIAOMI_TOKEN_PLAN_CN_API_KEY")
+        # yaml@2.9.0 的原生 ConfigEditor 将长带标签双引号标量折行。
+        local = local.replace(" && process.env.", " &&\n          process.env.").replace(" : 'LOCAL", " :\n          'LOCAL")
+        xiaomi = xiaomi.replace(" && process.env.", " &&\n          process.env.")
+        native = "- id: llm-pi-ai\n  name: '@deepseek-ai/dsh-llm-pi-ai'\n  config:\n    providers:\n"
+        bare = "- id: llm-pi-ai\n  config:\n    providers:\n"
+        local_field = "      local-qwen:\n        apiKeyEnv: "
+        xiaomi_field = "      xiaomi-token-plan-cn:\n        apiKeyEnv: "
+        enabled = "- id: llm-pi-ai\n  disabled: false\n"
+        other = native.replace("@deepseek-ai/dsh-llm-pi-ai", "@example.invalid/custom-fixture") + xiaomi_field + xiaomi + "\n"
+        insert = "- id: llm-pi-ai\n  insert: []\n  config:\n    providers:\n" + local_field + local + "\n"
+        source = (native + local_field + local + " # 留在原行\n" + enabled + other
+                  + bare + xiaomi_field + xiaomi + "\n" + insert)
+        expected = (native + local_field + "LOCAL_LLM_API_KEY # 留在原行\n" + enabled + other
+                    + bare + xiaomi_field + "XIAOMI_TOKEN_PLAN_CN_API_KEY\n" + insert)
+        patch.write_text(source, encoding="utf-8")
+        result = self.run_cli("start", "--applied", "--port", str(self.free_port()))
+        assert result.returncode == 0, result.stderr
+        assert patch.read_text(encoding="utf-8") == expected
+        assert not (self.profile / "package.json.lock").exists()
+
+    def test_native_model_reference_migration_preserves_occupied_native_writer_lock(self):
+        self.prepare()
+        patch = self.profile / "cordis.patch.yml"
+        legacy = self.legacy_model_key_reference("local-qwen", "LOCAL_LLM_API_KEY")
+        original = ("- id: llm-pi-ai\n  config:\n    providers:\n"
+                    f"      local-qwen: {{apiKeyEnv: {legacy}}}\n").encode("utf-8")
+        patch.write_bytes(original)
+        lock = self.profile / "package.json.lock"
+        lock.write_text(f"{os.getpid()}\n", encoding="ascii")
+        lock.chmod(0o600)
+        before = (lock.stat().st_ino, lock.stat().st_mtime_ns, lock.read_bytes())
+        port = str(self.free_port())
+        preview = self.run_cli("start", "--applied", "--dry-run", "--port", port)
+        assert preview.returncode == 0, preview.stderr
+        assert patch.read_bytes() == original
+        assert (lock.stat().st_ino, lock.stat().st_mtime_ns, lock.read_bytes()) == before
+        result = self.run_cli("start", "--applied", "--port", port)
+        assert result.returncode != 0
+        assert "原生 Profile 正在写入" in result.stderr
+        assert patch.read_bytes() == original
+        assert (lock.stat().st_ino, lock.stat().st_mtime_ns, lock.read_bytes()) == before
+        assert not self.trace.exists()
+
+    @pytest.mark.parametrize("change_mode", [False, True])
+    def test_native_model_reference_migration_preserves_concurrent_patch_write(self, change_mode):
+        self.prepare()
+        patch = self.profile / "cordis.patch.yml"
+        local = self.legacy_model_key_reference("local-qwen", "LOCAL_LLM_API_KEY")
+        original = (
+            "- id: llm-pi-ai\n  config:\n    providers:\n"
+            f"      local-qwen: {{apiKeyEnv: {local}}}\n"
+        ).encode("utf-8")
+        patch.write_bytes(original)
+        patch.chmod(0o640)
+        concurrent = original if change_mode else original + b"# parallel user edit\n"
+        real_fsync = os.fsync
+        lock = self.profile / "package.json.lock"
+
+        def finish_staging(descriptor):
+            assert lock.read_text(encoding="ascii") == f"{os.getpid()}\n"
+            assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+            real_fsync(descriptor)
+            if change_mode:
+                patch.chmod(0o600)
+            else:
+                patch.write_bytes(concurrent)
+
+        namespace = self.load_launcher()
+        with mock.patch.object(os, "fsync", side_effect=finish_staging):
+            with pytest.raises(namespace["PlatformError"], match="在迁移期间发生修改"):
+                namespace["migrate_native_model_key_references"](self.profile)
+        assert patch.read_bytes() == concurrent
+        assert stat.S_IMODE(patch.stat().st_mode) == (0o600 if change_mode else 0o640)
+        assert not lock.exists()
+
     def test_absent_model_credentials_preserve_launch_environment(self):
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.load_launcher()
         with mock.patch.dict(os.environ, {"LOCAL_LLM_API_KEY": "fixture-explicit", "HARNESS_ASSET_ROOT": str(self.assets)}, clear=True):
             environment = namespace["runtime_environment"](self.home)
         assert (environment) == ({
@@ -956,7 +1103,7 @@ if sys.argv[1:] == ["run", "build"]:
     def test_invalid_model_credentials_never_disclose_contents(self, case_index_1):
         credentials = self.assets / '.local/credentials/models.llm-api-key'
         credentials.parent.mkdir(parents=True, exist_ok=True)
-        namespace = runpy.run_path(str(self.launcher))
+        namespace = self.load_launcher()
         content = tuple(('{"DEEPSEEK_API_KEY": "fixture-sensitive"', '["fixture-sensitive"]', '{"DEEPSEEK_API_KEY": 123}'))[case_index_1]
         credentials.write_text(content)
         with mock.patch.dict(os.environ, {'HARNESS_ASSET_ROOT': str(self.assets)}, clear=True), pytest.raises(namespace['PlatformError']) as error:

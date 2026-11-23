@@ -21,16 +21,31 @@ export function configuredModelCredential(configuration: Record<string, EnvValue
 }
 
 export const managedModelKeyRef = 'HEP_MANAGED_LLM_API_KEY'
-const nativeProviders = new Set(['deepseek-official', 'local-qwen', 'xiaomi-token-plan-cn'])
+export const platformInjectedModelRefEnv = 'HEP_PLATFORM_INJECTED_LLM_API_KEY_REF'
+const nativeModelRefs = new Map([
+  ['deepseek-official', 'DEEPSEEK_API_KEY'],
+  ['local-qwen', 'LOCAL_LLM_API_KEY'],
+  ['xiaomi-token-plan-cn', 'XIAOMI_TOKEN_PLAN_CN_API_KEY'],
+])
 
-/** 已内置于管理 Profile 的提供方沿用 DSH 所有的凭据接口。 */
-export function nativeModelEnvironment(configuration: Record<string, EnvValue>): Record<string, string> {
+/** 业务投影按实例配置读取受管文件，避免把平台进程的注入环境当作原生保存值。 */
+export function platformInjectedModelRef() {
+  const ref = nativeModelRefs.get(process.env.HEP_LLM_API_KEY_PROVIDER ?? '')
+  return ref === process.env[platformInjectedModelRefEnv] ? ref : undefined
+}
+
+/** 原生设置读写同一字符串引用，安装凭据仅注入所属提供方的启动环境。 */
+export function nativeModelEnvironment(configuration: Record<string, EnvValue>, environment = process.env): Record<string, string> {
   const provider = configuration.HEP_LLM_API_KEY_PROVIDER?.value
-  if (typeof provider !== 'string' || !nativeProviders.has(provider) || configuration.HEP_LLM_API_KEY_FILE?.value === undefined) return {}
-  try { return { [managedModelKeyRef]: configuredModelCredential(configuration)?.read() ?? '' } }
+  const ref = typeof provider === 'string' ? nativeModelRefs.get(provider) : undefined
+  if (!ref || environment[ref] !== undefined || configuration.HEP_LLM_API_KEY_FILE?.value === undefined) return {}
+  try {
+    const key = configuredModelCredential(configuration)?.read()
+    return key === undefined ? {} : { [ref]: key, [platformInjectedModelRefEnv]: ref }
+  }
   catch {
-    console.error('dsh-platform: 受管模型凭据不可读取，所属模型连接未启用')
-    return { [managedModelKeyRef]: '' }
+    console.error('dsh-platform: 受管模型凭据不可读取，未加载所属提供方的启动凭据')
+    return {}
   }
 }
 

@@ -6,7 +6,7 @@
     reasoningEffort: !!js "process.env.HEP_LLM_PROVIDER ? process.env.HEP_LLM_REASONING_EFFORT : 'max'"
 - id: llm-deepseek
   config:
-    apiKeyEnv: !!js "process.env.HEP_LLM_API_KEY_PROVIDER === 'deepseek-official' && process.env.HEP_LLM_API_KEY_FILE ? 'HEP_MANAGED_LLM_API_KEY' : 'DEEPSEEK_API_KEY'"
+    apiKeyEnv: DEEPSEEK_API_KEY
     thinking: enabled
     reasoningEffort: max
 - id: directory-picker
