@@ -322,6 +322,13 @@ export function useExternalBusinessAuthority<T>(dataRoot: string, urlFile: strin
 
 type ExternalImportFlags = { external_access_imported: boolean; external_management_imported: boolean; external_audit_imported: boolean }
 
+async function readExternalImportFlags(db: ControlStore, workspaceId: string): Promise<ExternalImportFlags> {
+  const { rows: [flags] } = await sql<ExternalImportFlags>`select external_access_imported, external_management_imported, external_audit_imported
+    from hep.domain_imports where workspace_id = ${workspaceId} and domain = 'business-control' and activated_at is not null`.execute(db)
+  if (!flags) throw new Error('当前工作区的业务控制 PostgreSQL 权威尚未激活')
+  return flags
+}
+
 function externalBackfillSnapshot(dataRoot: string, flags: ExternalImportFlags) {
   const access = flags.external_access_imported ? undefined : readLegacyExternalAccess(dataRoot)
   const management = flags.external_management_imported ? undefined : readLegacyExternalManagement(dataRoot)
@@ -355,10 +362,8 @@ export function backfillExternalBusinessControl(dataRoot: string, urlFile: strin
       const lock = 'hep:import:business-control:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
     }
-    const { rows: [flags] } = await sql<ExternalImportFlags>`select external_access_imported, external_management_imported, external_audit_imported
-      from hep.domain_imports where workspace_id = ${workspace.id} and domain = 'business-control' and activated_at is not null`.execute(transaction)
-    if (!flags) throw new Error('当前工作区的业务控制 PostgreSQL 权威尚未激活')
-    if (flags.external_access_imported && flags.external_management_imported && flags.external_audit_imported) return { status: 'unchanged', workspace_id: workspace.id }
+    const flags = await readExternalImportFlags(transaction, workspace.id)
+    if (!needsExternalImport(flags)) return { status: 'unchanged', workspace_id: workspace.id }
     const source = externalBackfillSnapshot(dataRoot, flags)
     const report = { workspace_id: workspace.id, source_digest: source.digest, ...flags,
       external_sessions: source.access?.sessions.length ?? 0, external_invocations: source.access?.invocations.length ?? 0,
@@ -440,7 +445,8 @@ async function stagedBusinessControlMatches(db: ControlStore, workspace: Workspa
   return rows[0]?.differences === false
 }
 
-export function loadBusinessAuthority(dataRoot: string, urlFile: string, project = false): Promise<BusinessAuthoritySnapshot> {
+function withBusinessAuthoritySnapshot<T>(dataRoot: string, urlFile: string,
+  read: (snapshot: BusinessAuthoritySnapshot, db: ControlStore, workspace: Workspace) => T | Promise<T>): Promise<T> {
   return useBusinessAuthority(dataRoot, urlFile, (db, workspace) => db.transaction()
     .setIsolationLevel('repeatable read').execute(async transaction => {
       const epoch = (await sql<{ version: string }>`select restriction_version as version from hep.business_control_epochs
@@ -454,9 +460,15 @@ export function loadBusinessAuthority(dataRoot: string, urlFile: string, project
       const restrictions = await sql<{ payload: Restriction }>`select payload from hep.restrictions
         where workspace_id = ${workspace.id} order by id`.execute(transaction)
       const snapshot = { restrictionVersion, sessions: sessions.rows.map(row => row.payload), restrictions: restrictions.rows.map(row => row.payload) }
-      if (project) writeBusinessAuthorityProjection(dataRoot, snapshot)
-      return snapshot
+      return read(snapshot, transaction, workspace)
     }))
+}
+
+export function loadBusinessAuthority(dataRoot: string, urlFile: string, project = false): Promise<BusinessAuthoritySnapshot> {
+  return withBusinessAuthoritySnapshot(dataRoot, urlFile, snapshot => {
+    if (project) writeBusinessAuthorityProjection(dataRoot, snapshot)
+    return snapshot
+  })
 }
 
 export async function refreshBusinessProjection(dataRoot: string, urlFile: string) {
@@ -465,11 +477,17 @@ export async function refreshBusinessProjection(dataRoot: string, urlFile: strin
 }
 
 export async function reconcileBusinessAuthority(dataRoot: string, urlFile: string) {
-  const snapshot = await loadBusinessAuthority(dataRoot, urlFile)
-  const cached = readBusinessAuthorityProjection(dataRoot)
-  const issues: string[] = []
-  if (!cached || !isDeepStrictEqual(snapshot, cached)) issues.push('业务控制投影缺失或未反映当前 PostgreSQL 记录')
-  return { authority: 'postgres', sessions: snapshot.sessions.length, restrictions: snapshot.restrictions.length, issues }
+  return withBusinessAuthoritySnapshot(dataRoot, urlFile, async (snapshot, db, workspace) => {
+    const flags = await readExternalImportFlags(db, workspace.id)
+    const external = { access_imported: flags.external_access_imported, management_imported: flags.external_management_imported,
+      audit_imported: flags.external_audit_imported }
+    const issues: string[] = []
+    if (!isDeepStrictEqual(snapshot, readBusinessAuthorityProjection(dataRoot))) issues.push('业务控制投影缺失或未反映当前 PostgreSQL 记录')
+    if (!external.access_imported) issues.push('外接会话及调用记录尚未迁入 PostgreSQL')
+    if (!external.management_imported) issues.push('外接管理状态及回执尚未迁入 PostgreSQL')
+    if (!external.audit_imported) issues.push('外接审计记录尚未迁入 PostgreSQL')
+    return { authority: 'postgres' as const, sessions: snapshot.sessions.length, restrictions: snapshot.restrictions.length, external, issues }
+  })
 }
 
 export function persistBusinessRestriction(dataRoot: string, urlFile: string, value: Restriction, previous?: Restriction) {

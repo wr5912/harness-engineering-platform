@@ -9,7 +9,8 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { activateBusinessControl, backfillExternalBusinessControl, importBusinessControl, planBusinessControlPostgresImport } from '../business-control.mts'
+import { activateBusinessControl, backfillExternalBusinessControl, importBusinessControl, planBusinessControlPostgresImport,
+  reconcileBusinessAuthority, refreshBusinessProjection } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { createStore, readDatabaseUrl } from '../store.mts'
 
@@ -93,6 +94,18 @@ export async function verifyExternalRoute(adminFile, appFile) {
     await activateBusinessControl(live.data, appFile, preflight.source_digest)
     await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
       values (${old.workspace}, 'business-control', ${'a'.repeat(64)}, 0, now())`.execute(admin)
+    await sql`insert into hep.business_control_epochs (workspace_id, restriction_version) values (${old.workspace}, 0)`.execute(admin)
+    await refreshBusinessProjection(old.data, appFile)
+    const beforeBackfill = await reconcileBusinessAuthority(old.data, appFile)
+    assert.deepEqual(beforeBackfill.external, { access_imported: false, management_imported: false, audit_imported: false })
+    assert.equal(beforeBackfill.issues.length, 3, '一致的业务投影不能掩盖三类未迁入的外接记录')
+    const reconcileCommand = () => runFile(process.execPath, [fileURLToPath(new URL('../../hep.mts', import.meta.url)),
+      'data', 'reconcile', 'business-control', '--data-root', old.data, '--url-file', appFile])
+    await assert.rejects(reconcileCommand(), error => {
+      assert.equal(error.code, 1)
+      assert.deepEqual(JSON.parse(error.stdout), beforeBackfill)
+      return true
+    })
     writeFileSync(live.file, decoy)
     writeFileSync(old.file, decoy)
     const forgedAudit = { ...legacyAudit, id: 'weather-file-only-audit', requestId: 'weather-file-only-request' }
@@ -179,6 +192,10 @@ export async function verifyExternalRoute(adminFile, appFile) {
     await sql`update hep.business_control_archive set payload = ${JSON.stringify(abandoned)}::jsonb
       where workspace_id = ${old.workspace} and row_kind = 'external-session' and legacy_id = ${abandoned.id}`.execute(admin)
     assert.equal((await backfillCommand(['--apply', '--source-digest', backfill.source_digest])).status, 'imported')
+    const afterBackfill = await reconcileBusinessAuthority(old.data, appFile)
+    assert.deepEqual(afterBackfill.external, { access_imported: true, management_imported: true, audit_imported: true })
+    assert.deepEqual(afterBackfill.issues, [])
+    assert.deepEqual(JSON.parse((await reconcileCommand()).stdout), afterBackfill)
     assert.equal((await backfillExternalBusinessControl(old.data, appFile, backfill.source_digest)).status, 'unchanged')
     const { rows: [oldReceipt] } = await sql`select source_digest, row_count from hep.domain_imports
       where workspace_id = ${old.workspace} and domain = 'business-control'`.execute(admin)
