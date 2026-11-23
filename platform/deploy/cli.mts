@@ -479,19 +479,31 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const { releasePlan } = await import('./release-config.mts')
       if (command === 'release-prepare') {
         const plan = releasePlan(programRoot, dataRoot, environment)
-        const { prepareRuntimeImage, preparePlatformResources } = await import('./prepare.mts')
+        const { prepareRuntimeImage, preparePlatformResources, prepareLocalRuntimeImage } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
         try {
           const hooks = { signal: controller.signal, onProgress: (value: any) => console.error(value.message) }
-          await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, kind === 'agent' ? `business:${agentId}` : undefined, hooks, dataRoot)
+          const { imageArchive: sharedArchive, ...agent } = plan.agent
+          if (kind !== 'agent' || sharedArchive) await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, kind === 'agent' ? `business:${agentId}` : undefined, hooks, dataRoot)
           if (kind !== 'agent') await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
           if (kind !== 'platform') {
             const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
-            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: `business:${agentId}`, ...plan.agent }
+            const source = `business:${agentId}`
+            const input = { programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!, experimentId: source, ...agent }
             const resources = inspectAgentResources(input)
             for (const warning of resources.issues) console.error(`agent-prepare warning: ${warning.message}`)
-            if (resources.issues.length || !resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) await prepareAgentResources({ ...input, imageArchive: plan.platform.imageArchive }, hooks)
+            const image = resources.manifest?.image
+            if (resources.issues.length || !image?.archive) {
+              if (sharedArchive) await prepareAgentResources({ ...input, imageArchive: sharedArchive }, hooks)
+              else {
+                const standalone = await prepareLocalRuntimeImage({ programRoot, dataRoot, arch: plan.arch, role: 'standalone', source }, hooks)
+                await prepareAgentResources({ ...input, localImageId: standalone.id }, hooks)
+              }
+            } else if (!sharedArchive) {
+              const { assertStandardRuntimeImage } = await import('./standard-runtime.mts')
+              assertStandardRuntimeImage(programRoot, dataRoot, plan.arch, { archive: join(resources.directory, image.archive), id: image.id, role: 'standalone' }, source)
+            }
             const { prepareDockerResources } = await import('./docker-resources.mts')
             const hostResources = workspaceLocalPath(programRoot, 'docker-resources', plan.arch)
             await prepareDockerResources(plan.arch, hostResources, hooks)

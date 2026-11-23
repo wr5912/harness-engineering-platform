@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
@@ -120,6 +120,87 @@ test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复�
   assert.equal(plan().image.id, undefined)
   write(plan().platform.imageArchive, 'outdated archive')
   assert.equal(plan().image.id, undefined)
+})
+
+function releaseFixture(t, arch, role) {
+  const f = fixture(t, arch, 'business:alpha', { role })
+  const plugin = join(f.program, 'platform/plugin'), assets = join(f.root, 'platform-assets')
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  write(join(plugin, 'pnpm-lock.yaml'), readFileSync(join(plugin, 'node_modules/.pnpm/lock.yaml')))
+  write(join(plugin, 'build.mjs'), 'export {}')
+  write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  test:\n    arch: ${arch}\n    platform:\n      assetsDir: program:../platform-assets\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`)
+  const pnpm = join(f.root, 'bin/pnpm')
+  write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
+      ...args, '--program-root', f.program, '--data-root', f.data, '--environment', 'test'], {
+      encoding: 'utf8', env: { ...process.env, HEP_PYTHON: process.env.HEP_PYTHON || 'python3', HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  return { ...f, assets, run }
+}
+
+test('统一准备 all 分开保留 managed 归档和 standalone 独立资源，重跑只验收已归档镜像', t => {
+  // 模拟目标架构的离线平台资产已经准备，依然通过正常 CLI 和 Docker 契约进行校验。
+  const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
+  const f = releaseFixture(t, arch, 'managed'), platformArchive = join(f.resources, 'images/dsh-runtime.tar')
+  const fingerprints = { managed: 'sha256:' + 'f'.repeat(64), standalone: 'sha256:' + 'a'.repeat(64) }
+  const tags = { managed: `dsh:fixture-${arch}`, standalone: `dsh:standalone-${arch}` }
+  const digest = sha256File(platformArchive)
+  const managed = inspectImageArchive(platformArchive, tags.managed, arch)
+  for (const path of ['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules']) {
+    write(join(f.assets, path, '.fixture'), '预备平台资源')
+  }
+  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), `import json,sys\nrole='managed' if 'managed' in sys.argv else 'standalone'\nprint(json.dumps({'tag':${JSON.stringify(tags)}[role],'fingerprint':${JSON.stringify(fingerprints)}[role]}))\n`)
+  const standaloneRoot = join(f.root, 'standalone-fixture'), standaloneArchive = join(f.root, 'standalone-fixture.tar')
+  const labels = { 'io.hep.runtime-role': 'standalone', 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprints.standalone }
+  const standaloneConfig = join(standaloneRoot, 'config.json')
+  write(standaloneConfig, JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: labels } }))
+  const configFilename = `${sha256File(standaloneConfig)}.json`
+  renameSync(standaloneConfig, join(standaloneRoot, configFilename))
+  write(join(standaloneRoot, 'manifest.json'), JSON.stringify([{ Config: configFilename, RepoTags: [tags.standalone], Layers: [] }]))
+  execFileSync('tar', ['-C', standaloneRoot, '-cf', standaloneArchive, 'manifest.json', configFilename])
+  const standalone = inspectImageArchive(standaloneArchive, tags.standalone, arch)
+  const localImages = Object.fromEntries([managed, standalone].flatMap(info => [info.id, ...info.repoTags].map(ref => [ref, {
+    Id: info.id, Architecture: arch, Os: 'linux', Config: { Labels: info.labels }, RepoTags: info.repoTags,
+  }])))
+  write(join(f.root, 'audit-bin/docker'), `#!${process.execPath}
+const fs = require('node:fs'), args = process.argv.slice(2);
+const images = ${JSON.stringify(localImages)};
+fs.appendFileSync(${JSON.stringify(f.trace)}, JSON.stringify(args) + '\\n');
+if (args[0] === 'image' && args[1] === 'inspect' && images[args[2]]) console.log(JSON.stringify([images[args[2]]]));
+else if (args[0] === 'run' && args.includes('none') && args.includes('--read-only')) console.log(JSON.stringify({ status: 'passed' }));
+else if (args[0] === 'save' && args.at(-1) === ${JSON.stringify(tags.standalone)}) fs.copyFileSync(${JSON.stringify(standaloneArchive)}, args[args.indexOf('-o') + 1]);
+else process.exit(91);
+`, 0o755)
+
+  const plan = f.run('release-plan'), resources = `${f.resources}-standalone`
+  assert.equal(plan.image.role, 'managed')
+  assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: resources })
+  assert.equal(f.run('release-prepare', '--kind', 'all', '--agent-id', 'alpha').agent.resourcesDir, resources)
+  assert.equal(sha256File(platformArchive), digest)
+  assert.ok(existsSync(join(f.assets, 'node/.fixture')))
+  const manifest = JSON.parse(readFileSync(join(resources, 'resources.json'), 'utf8'))
+  assert.equal(manifest.image.id, standalone.id)
+  assert.equal(sha256File(join(resources, manifest.image.archive)), sha256File(standaloneArchive))
+  assert.equal(f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha').image.id, managed.id)
+  const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(calls.filter(args => args[0] === 'save').length, 1)
+  assert.equal(calls.filter(args => args[0] === 'run' && args.includes(standalone.id)).length, 2)
+})
+
+test('旧 standalone 环境继续共享原归档，独立准备原位刷新资源清单', t => {
+  const f = releaseFixture(t, 'amd64'), archive = join(f.resources, 'images/dsh-runtime.tar'), digest = sha256File(archive)
+  rmSync(join(f.resources, 'resources.json'))
+  const plan = f.run('release-plan')
+  assert.deepEqual(plan.agent, { mode: 'offline', resourcesDir: f.resources, imageArchive: archive })
+  assert.equal(f.run('release-prepare', '--kind', 'agent', '--agent-id', 'alpha').agent.resourcesDir, f.resources)
+  assert.equal(sha256File(archive), digest)
+  const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  assert.equal(manifest.image.id, plan.image.id)
+  assert.ok(readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).every(args => args[0] !== 'save'))
 })
 
 test('源码指纹不一致的归档不可绕过校验复用', async t => {

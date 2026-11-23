@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
-import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
+import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
 import { managerHome } from '../manager-home.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
@@ -15,12 +15,42 @@ import { downloadFile } from './download.mts'
 import { cachedBaseImage } from './base-image-resources.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
-import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 
 function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
   if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })
   else console.warn(`dsh-deploy: 提醒：${message}`)
+}
+
+/** 独立资源可直接归档已匹配当前源码的本机镜像。 */
+export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }: { programRoot: string; dataRoot: string; arch: Arch; role: RuntimeRole; source?: string }, hooks: AgentPackageHooks = {}) {
+  hooks.signal?.throwIfAborted()
+  const expected = expectedImage(programRoot, arch, process.env, role)
+  const agentSource = source?.startsWith('business:') ? source : undefined
+  assertStandardRuntimeDependencies(programRoot, dataRoot, { source: agentSource, arch, role })
+  const matches = (image?: ImageInfo): image is ImageInfo => !!image && readRuntimeRole(image.labels?.[runtimeRoleLabel]) === role && !verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length
+  const selected = selectedRuntimeImage(dataRoot)
+  const selectedForRole = selected?.arch === arch && (selected.role ?? 'standalone') === role ? selected : undefined
+  let image = selectedForRole ? findAvailableImage(selectedForRole) : undefined
+  if (selectedForRole && !image) preparationWarning(`所选镜像 ${selectedForRole.id || selectedForRole.tag} 当前不可用，继续使用已有资源`, hooks)
+  if (!matches(image)) image = findAvailableImage({ ...expected, arch })
+  if (!matches(image)) {
+    await ensureBuildHost(programRoot, hooks)
+    hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
+    const baseImage = cachedBaseImage(programRoot, arch)
+    await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
+      ...(role === 'managed' ? ['--runtime-role', role] : []),
+      ...(baseImage ? ['--base-image-archive', baseImage] : [])], {
+      signal: hooks.signal, cwd: programRoot, capture: false, env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot },
+    })
+    image = inspectImage(expected.tag)
+  }
+  const actualRole = readRuntimeRole(image.labels?.[runtimeRoleLabel])
+  if (actualRole !== role) throw new Error(`标准 Runtime 用途应为 ${role}，实际为 ${actualRole}`)
+  const problems = verifyImageInfo(image, { arch, fingerprint: expected.fingerprint })
+  if (problems.length) throw new Error(problems.join('；'))
+  return image
 }
 
 /** 打包机准备资源；目标机只使用随包文件，不拉取镜像或安装依赖。 */
@@ -44,27 +74,7 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
       for (const problem of problems) preparationWarning(problem, hooks)
     } catch (error) { throw new Error(`现有标准镜像未通过严格校验，请重新准备：${error instanceof Error ? error.message : error}`) }
   }
-  assertStandardRuntimeDependencies(programRoot, dataRoot, { source: agentSource, arch, role })
-  let image = selected ? findAvailableImage({ ...selected, arch }) : undefined
-  if (image && verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint }).length) image = undefined
-  if (selected && !image) preparationWarning(`所选镜像 ${selected.id || selected.tag} 当前不可用，继续使用已有资源`, hooks)
-  if (!image) {
-    await ensureBuildHost(programRoot, hooks)
-    image = findAvailableImage({ ...expected, arch })
-    if (image && verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length) image = undefined
-  }
-  if (!image) {
-    hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
-    const baseImage = cachedBaseImage(programRoot, arch)
-    await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
-      ...(role === 'managed' ? ['--runtime-role', role] : []),
-      ...(baseImage ? ['--base-image-archive', baseImage] : [])], {
-      signal: hooks.signal, cwd: programRoot, capture: false, env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot },
-    })
-    image = inspectImage(expected.tag)
-  }
-  const problems = verifyImageInfo(image, { arch, fingerprint: expected?.fingerprint })
-  if (problems.length) throw new Error(problems.join("；"))
+  const image = await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, role, source }, hooks)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: image.id, role }, agentSource)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })

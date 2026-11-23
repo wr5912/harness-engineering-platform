@@ -1,11 +1,30 @@
 import { dshSourceLockPath } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { createRequire } from 'node:module'
-import { existsSync, readFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+import { isSubpath } from './fsutil.mts'
 import { expectedImage, findAvailableImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File } from './manifest.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
 import { readRuntimeRole, runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+
+/** 已存在的目录链接可能指向同一份资源，沿用其真实布局判断目录交换边界。 */
+function physicalPath(path: string): string {
+  if (existsSync(path)) return realpathSync(path)
+  return join(physicalPath(dirname(path)), basename(path))
+}
+
+function standaloneResourcesDir(configured: string, assets: string, archive: string): string {
+  const within = (directory: string, file: string) => directory === file || isSubpath(directory, file)
+  const physicalAssets = physicalPath(assets), physicalArchive = physicalPath(archive)
+  for (const candidate of new Set([configured, `${configured}-standalone`, `${assets}-standalone`])) {
+    const physical = physicalPath(candidate)
+    if (!within(candidate, archive) && !within(physical, physicalArchive) &&
+        !within(candidate, assets) && !within(assets, candidate) &&
+        !within(physical, physicalAssets) && !within(physicalAssets, physical)) return candidate
+  }
+  throw new Error('请将 agent.resourcesDir 配置为独立目录，避开平台 assetsDir 与镜像归档')
+}
 
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
 export function releasePlan(programRoot: string, dataRoot: string, environment: string) {
@@ -28,8 +47,8 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     catch (error) { warnings.push(`引用摘要无法读取 ${name}：${error instanceof Error ? error.message : error}`); return { name, ref } }
   })
   const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive), ...(selected.platform.python ? { python: selected.platform.python as string } : {}) }
-  const agent = { resourcesDir: locate(selected.agent.resourcesDir), mode: selected.agent.mode ?? 'online' }
-  if (!['online', 'offline'].includes(agent.mode)) throw Error('独立包模式须为 online 或 offline')
+  const resourcesDir = locate(selected.agent.resourcesDir), mode = selected.agent.mode ?? 'online'
+  if (!['online', 'offline'].includes(mode)) throw Error('独立包模式须为 online 或 offline')
   const configured = selectedRuntimeImage(dataRoot, environment)
   const configuredRole = configured && configured.arch === selected.arch ? configured.role : undefined
   let expected: { tag?: string; fingerprint?: string } = {}
@@ -48,13 +67,16 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     catch (error) { warnings.push(`归档镜像来源信息无法读取：${error instanceof Error ? error.message : error}`) }
   }
   if (image) warnings.push(...verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }))
+  const managed = observedRole === 'managed'
+  const agent = { mode, resourcesDir: managed ? standaloneResourcesDir(resourcesDir, platform.assetsDir, platform.imageArchive) : resourcesDir,
+    imageArchive: managed ? undefined : platform.imageArchive }
   let runtimeSha256: string | undefined
   try { runtimeSha256 = sha256File(dshSourceLockPath(programRoot)) }
   catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }
   return {
     environment, arch: selected.arch, platform, agent, warnings,
     image: image ? { id: image.id, tag: image.repoTags?.find(tag => !tag.startsWith('hep-runtime-')), fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: image.arch ?? selected.arch, ...(observedRole ? { role: observedRole } : {}) }
-      : { ...expected, arch: selected.arch },
+      : { ...expected, arch: selected.arch, ...(observedRole ? { role: observedRole } : {}) },
     runtime: { ref: 'program:runtime/adapters/dsh-container/source.lock.json', sha256: runtimeSha256 },
     config: { path: relative(join(programRoot, '..'), configPath), sha256: sha256File(configPath), references },
   }

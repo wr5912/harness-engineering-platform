@@ -31,11 +31,12 @@ export function inspectAgentResources(input: AgentPackageInput): { directory: st
   } catch (error) { issues.push({ code: 'resources_missing', message: error instanceof Error ? error.message : '运行资源检查失败' }) }
   return { directory, manifest, issues }
 }
-export interface PrepareAgentInput extends AgentPackageInput { imageArchive?: string }
+export interface PrepareAgentInput extends AgentPackageInput { imageArchive?: string; localImageId?: string }
 
 /** 目标机预装 Docker；准备机只归档已含全部依赖的共享标准镜像。 */
 export async function prepareAgentResources(input: PrepareAgentInput, hooks: AgentPackageHooks = {}): Promise<{ resourcesDir: string; manifest: AgentResourceManifest }> {
   hooks.signal?.throwIfAborted()
+  if (input.imageArchive && input.localImageId) throw new Error('独立包须指定单一镜像来源')
   const target = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
   let previous: AgentResourceManifest | undefined
   if (existsSync(target)) {
@@ -61,17 +62,18 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     const imageArchive = 'images/dsh-runtime.tar'
     mkdirSync(join(staging, 'images'), { recursive: true })
     let info
-    const existingArchive = input.imageArchive ?? (existsSync(join(target, imageArchive)) ? join(target, imageArchive) : undefined)
+    const existingArchive = input.imageArchive ?? (!input.localImageId && existsSync(join(target, imageArchive)) ? join(target, imageArchive) : undefined)
     if (existingArchive) {
       info = inspectImageArchive(existingArchive, expected?.tag, input.arch)
       assertStandaloneRuntimeRole(info.labels)
       await agentCommand('/bin/cp', ['--', existingArchive, join(staging, imageArchive)], { signal: hooks.signal })
     } else {
       if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) console.error('提醒：准备资源的目标架构与宿主记录不同；继续使用所选镜像')
-      info = (previous?.image ? findAvailableImage(previous.image) : undefined) ?? (expected ? findAvailableImage(expected) : undefined)
-        ?? inspectImage(expected?.tag ?? previous?.image.id ?? previous?.image.tag ?? '')
+      info = input.localImageId ? inspectImage(input.localImageId)
+        : (previous?.image ? findAvailableImage(previous.image) : undefined) ?? (expected ? findAvailableImage(expected) : undefined)
+          ?? inspectImage(expected?.tag ?? previous?.image.id ?? previous?.image.tag ?? '')
       assertStandaloneRuntimeRole(info.labels)
-      const problems = verifyImageInfo(info, { arch: input.arch, fingerprint: expected?.fingerprint })
+      const problems = verifyImageInfo(info, { id: input.localImageId, arch: input.arch, fingerprint: expected?.fingerprint })
       if (problems.length) throw new Error(problems.join('；'))
       const reference = info.repoTags?.find(tag => tag === expected.tag) ?? info.repoTags?.[0] ?? info.id
       await agentCommand('docker', ['save', '-o', join(staging, imageArchive), reference], { signal: hooks.signal })
