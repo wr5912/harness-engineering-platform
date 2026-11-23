@@ -1,19 +1,67 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire, isBuiltin } from 'node:module'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { workspaceLocalPath } from '../paths.mts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
 const checks = 'platform/check'
+const plugin = 'platform/plugin'
+const pluginLock = `${plugin}/pnpm-lock.yaml`
 const moduleRoot = join(program, checks, 'node_modules')
 const manifest = JSON.parse(readFileSync(join(program, checks, 'package.json'), 'utf8')) as { version: string }
 
 function copy(source: string, target: string) {
   mkdirSync(dirname(target), { recursive: true })
   cpSync(source, target, { recursive: true, verbatimSymlinks: true })
+}
+
+function pluginDependencies(inputs: Record<string, { imports: { path: string; external?: boolean }[] }>): Set<string> {
+  const dependencies = new Set<string>()
+  for (const [source, input] of Object.entries(inputs)) {
+    for (const { path, external } of input.imports) {
+      if (!external || isBuiltin(path) || source.startsWith(checks + '/')) continue
+      if (!source.startsWith(plugin + '/')) throw Error(`检查器外部依赖没有发布目录：${source} → ${path}`)
+      const [scope, name] = path.split('/')
+      dependencies.add(scope.startsWith('@') ? `${scope}/${name}` : scope)
+    }
+  }
+  return dependencies
+}
+
+function pnpmLinks(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = join(directory, entry.name)
+    if (entry.isSymbolicLink()) return [path]
+    return entry.isDirectory() && entry.name.startsWith('@') ? pnpmLinks(path) : []
+  })
+}
+
+function copyPluginDependencies(root: string, dependencies: Set<string>) {
+  if (!dependencies.size) return
+  const modules = realpathSync(join(program, plugin, 'node_modules'))
+  const target = join(root, plugin, 'node_modules')
+  if (!readFileSync(join(modules, '.pnpm/lock.yaml')).equals(readFileSync(join(root, pluginLock)))) {
+    throw Error('平台插件已安装依赖与仓库锁不一致，请按仓库锁准备检查器依赖')
+  }
+  const packages = new Set<string>()
+  function visit(link: string) {
+    const raw = readlinkSync(link)
+    const resolved = resolve(dirname(link), raw)
+    const [store, locator, directory] = relative(modules, resolved).split(sep)
+    if (isAbsolute(raw) || store !== '.pnpm' || !locator || directory !== 'node_modules' || realpathSync(link) !== resolved) {
+      throw Error(`检查器依赖必须来自同一 pnpm 安装：${relative(modules, link)}`)
+    }
+    const path = join(store, locator)
+    if (packages.has(path)) return
+    packages.add(path)
+    pnpmLinks(join(modules, path, directory)).forEach(visit)
+  }
+  for (const name of dependencies) visit(join(modules, name))
+  for (const path of packages) copy(join(modules, path), join(target, path))
+  for (const name of dependencies) copy(join(modules, name), join(target, name))
 }
 
 function copyOptionalTools(root: string) {
@@ -59,11 +107,12 @@ exec "$node" "$root/platform/check/runner.mts" "$@"
 async function distribute(target: string) {
   if (existsSync(target)) throw Error(`输出目录已存在：${target}`)
   const sourceCommit = execFileSync('git', ['-C', program, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-  const { build } = createRequire(join(program, 'platform/plugin/package.json'))('esbuild')
+  const { build } = createRequire(join(program, plugin, 'package.json'))('esbuild')
   const { metafile } = await build({ absWorkingDir: program, entryPoints: [`${checks}/runner.mts`],
     bundle: true, write: false, metafile: true, packages: 'external', platform: 'node', format: 'esm' })
   const assets = readdirSync(join(program, checks)).filter(name => name.endsWith('.toml') || name.endsWith('.json') || name.endsWith('.yaml'))
-  const files = new Set([...Object.keys(metafile.inputs), ...assets.map(name => join(checks, name)), 'platform/interpreters.sh'])
+  const dependencies = pluginDependencies(metafile.inputs)
+  const files = new Set([...Object.keys(metafile.inputs), ...assets.map(name => join(checks, name)), pluginLock, 'platform/interpreters.sh'])
   // 依赖图从当前检出解析，发布字节固定取同一 Git 提交。
   const changed = execFileSync('git', ['-C', program, 'diff', '--name-only', sourceCommit, '--', ...files], { encoding: 'utf8' })
   const untracked = execFileSync('git', ['-C', program, 'ls-files', '--others', '--exclude-standard', '--', ...files], { encoding: 'utf8' })
@@ -77,10 +126,14 @@ async function distribute(target: string) {
   try {
     execFileSync('tar', ['-xf', '-', '-C', temporary], { input: source })
     copy(realpathSync(moduleRoot), join(temporary, checks, 'node_modules'))
+    copyPluginDependencies(temporary, dependencies)
     copyOptionalTools(temporary)
     writeLauncher(temporary)
     const metadata = { kind: 'hep-check', schemaVersion: 1, version: manifest.version, sourceCommit }
     writeFileSync(join(temporary, 'release.json'), JSON.stringify(metadata, null, 2) + '\n')
+    execFileSync(join(temporary, 'bin/hep-check'), ['--version'], {
+      cwd: temporary, env: { ...process.env, HEP_NODE: process.execPath, NODE_PATH: '', NODE_OPTIONS: '' },
+    })
     renameSync(temporary, target)
     return metadata
   } finally { rmSync(temporary, { recursive: true, force: true }) }
