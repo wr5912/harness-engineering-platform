@@ -31,6 +31,7 @@ platform/hep check --json
 | `store` | `store.mts` 的 PostgreSQL 连接文件类型与权限检查 | `core.test.mjs` 的独立工作区 PostgreSQL 初始化与恢复 | 2 / 2 / 0 |
 | `installation-engine` | 已有安装的非交互覆盖确认 | `install.test.mjs` 的非交互拒绝和备份回滚 | 8 / 4 / 0 |
 | `mcp-client-core` | MCP 服务身份与名称重复检验 | `mcp-group-v2.test.mjs` 从源码构建并连接本机模拟服务 | 5 / 5 / 0 |
+| `mcp-target-identity` | MCP v2 分组目标摘要的重复服务拒绝 | `mcp-group-v2.test.mjs` 的正常分组和旧 v1/新 v2 兼容边界 | 8 / 0 / 0 |
 
 安装组使用 `HEP_PYTHON` 指定已选定的解释器。Store 组须设置 `HEP_TEST_POSTGRES_IMAGE` 为本机已缓存的 PostgreSQL 17 镜像，Compose 不拉取镜像，测试使用独立工作区与环回端口。Store 和 MCP 组复用按锁准备的插件依赖，`platform/plugin/node_modules` 使用实体目录供 Stryker 链接到沙箱。JSON 回执位于 `reports/mutation/`，缺省组写入 `mutation.json`，其余以样本名称命名。
 

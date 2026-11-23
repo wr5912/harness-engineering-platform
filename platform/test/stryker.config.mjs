@@ -25,6 +25,10 @@ const samples = {
     ranges: [['plugins/mcp-manager/mcp-client-core.ts', 'if (!namePattern.test(server.id)', 'ids.has(server.id) || names.has(serverName)']],
     command: 'cd platform/plugin && node --test --test-name-pattern="业务 Session 跳过" test/mcp-group-v2.test.mjs',
   },
+  'mcp-target-identity': {
+    ranges: [['plugins/mcp-manager/mcp-client-core.ts', 'if (version === 2 && new Set(target.group.members']],
+    command: 'cd platform/plugin && node --test --test-name-pattern="旧分组可继续读取|v2 分组名称与显示名解耦" test/mcp-group-v2.test.mjs',
+  },
 }
 const sample = process.env.HEP_MUTATION_SAMPLE ?? 'paths-env'
 if (!Object.hasOwn(samples, sample)) throw new Error(`未知变异样本 ${sample}`)
