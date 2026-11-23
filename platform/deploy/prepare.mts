@@ -32,7 +32,7 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, ro
   const matches = (image?: ImageInfo): image is ImageInfo => !!image && readRuntimeRole(image.labels?.[runtimeRoleLabel]) === role && !verifyImageInfo(image, { arch, fingerprint: expected.fingerprint }).length
   const selected = selectedRuntimeImage(dataRoot)
   const selectedForRole = selected?.arch === arch && (selected.role ?? 'standalone') === role ? selected : undefined
-  let image = selectedForRole ? findAvailableImage(selectedForRole) : undefined
+  let image = selectedForRole ? findAvailableImage({ ...selectedForRole, arch }) : undefined
   if (selectedForRole && !image) preparationWarning(`所选镜像 ${selectedForRole.id || selectedForRole.tag} 当前不可用，继续使用已有资源`, hooks)
   if (!matches(image)) image = findAvailableImage({ ...expected, arch })
   if (!matches(image)) {
