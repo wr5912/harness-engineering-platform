@@ -29,7 +29,7 @@ function observer(t) {
     setInterval(fn) { tick = fn; return 1 }, clearInterval() { disposed = true },
   })
   const ctx = {
-    loader: { entries: () => [local, { options: { name: 'external-mcp' }, fiber: { state: 5 } }] },
+    loader: { getTasks: () => [], entries: () => [local, { options: { name: 'external-mcp' }, fiber: { state: 5 } }] },
     agentPresets: {
       async readDocument() { return { content: 'plugins: []' } },
       inspectCompositions() { return active ? [{ id: 'demo' }] : [] },

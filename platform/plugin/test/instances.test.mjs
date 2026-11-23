@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 
 async function loadModule() {
   const temp = mkdtempSync(join(tmpdir(), 'harness-platform-instances-build-'))
@@ -26,7 +27,7 @@ async function loadModule() {
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'harness-platform-instances-'))
-  process.env.HARNESS_PROGRAM_ROOT = root
+  const restoreProgram = overrideProgramRoot(root)
   const state = join(root, 'state')
   const adapter = join(root, 'runtime/adapters/dsh-container')
   const business = join(root, 'business-agents'), candidate = join(business, 'agents/real-agent')
@@ -184,6 +185,7 @@ if __name__ == '__main__':
 `)
   chmodSync(join(adapter, 'dsh-dev'), 0o755)
   return { root, state, business, candidate, git, cleanup: () => {
+    restoreProgram()
     if (priorBusinessRoot === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
     else process.env.HARNESS_BUSINESS_AGENTS_ROOT = priorBusinessRoot
     rmSync(root, { recursive: true, force: true })

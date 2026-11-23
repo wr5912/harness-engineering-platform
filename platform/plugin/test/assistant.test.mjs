@@ -10,6 +10,7 @@ import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { apply as applyNativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
 import { build } from 'esbuild'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 import { createAssistant, redactAssistant } from '../src/assistant/index.ts'
 import { managementSkills } from '../src/assistant/business-assets.ts'
 import { assistantMcp } from '../src/assistant/mcp.ts'
@@ -562,19 +563,14 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   let handler
   const f = fixture(t, (endpoint, input, signal) => endpoint.startsWith('instances/')
     ? handler(endpoint.slice('instances/'.length), input, signal) : undefined)
-  const previousHepRoot = process.env.HEP_ROOT
-  const previousProgram = process.env.HARNESS_PROGRAM_ROOT
   const previousHepPython = process.env.HEP_PYTHON
   const previousPython = process.env.HARNESS_PYTHON
   const previousState = process.env.HARNESS_INSTANCE_STATE_ROOT
-  process.env.HEP_ROOT = f.root
-  process.env.HARNESS_PROGRAM_ROOT = f.root
+  t.after(overrideProgramRoot(f.root))
   process.env.HEP_PYTHON = process.execPath
   process.env.HARNESS_PYTHON = process.execPath
   process.env.HARNESS_INSTANCE_STATE_ROOT = join(f.root, '.local/instances')
   t.after(() => {
-    if (previousHepRoot === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previousHepRoot
-    if (previousProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = previousProgram
     if (previousHepPython === undefined) delete process.env.HEP_PYTHON; else process.env.HEP_PYTHON = previousHepPython
     if (previousPython === undefined) delete process.env.HARNESS_PYTHON; else process.env.HARNESS_PYTHON = previousPython
     if (previousState === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT; else process.env.HARNESS_INSTANCE_STATE_ROOT = previousState

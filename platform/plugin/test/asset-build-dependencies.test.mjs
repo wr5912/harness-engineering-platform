@@ -9,6 +9,7 @@ import test from 'node:test'
 import { build } from 'esbuild'
 import { dump, load } from 'js-yaml'
 import { standardNodeModulesRoot } from '../../deploy/standard-dependencies.mts'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 
 process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname
 const built = mkdtempSync(join(tmpdir(), 'asset-build-module-'))
@@ -382,8 +383,7 @@ test('标准编译资源缺失或错版明确pending，不回退平台自身不�
     write(program, path, readFileSync(join(originalProgram, path)))
   }
   symlinkSync(join(originalProgram, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'), 'dir')
-  process.env.HARNESS_PROGRAM_ROOT = program
-  t.after(() => { process.env.HARNESS_PROGRAM_ROOT = originalProgram })
+  t.after(overrideProgramRoot(program))
   write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
   write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")
   const handler = createAssetBuildHandler(f.data)

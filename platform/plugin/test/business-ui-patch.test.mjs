@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { load } from 'js-yaml'
+import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
 import { createBusinessRuntimePatch } from '../lib/business-runtime.js'
 
 const require = createRequire(import.meta.url)
 const profile = readFileSync(require.resolve('@deepseek-ai/dsh-web-app/cordis.patch.yml'), 'utf8')
 const profileIds = new Set([...profile.matchAll(/^\s+- id: ([a-z][\w-]+)\s*$/gm)].map(match => match[1]))
+const patchSchema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
 const binding = { workspaceId: 'workspace-test', agentId: 'daily-inspection-assistant', instanceId: 'tt', runtimeGeneration: 'generation', sourceDigest: 'digest' }
 
 test('平台 Bundle 关闭工作区添加界面，保留原生目录服务供会话导航使用', () => {
-  const patch = load(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'))
+  const patch = load(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'), { schema: patchSchema })
   assert.ok(profileIds.has('directory-picker'))
   assert.equal(patch.find(item => item.id === 'directory-picker').disabled, true)
   assert.equal(patch.flatMap(item => item.insert ?? []).find(item => item.id === 'platform-directory-picker').name, '@deepseek-ai/dsh-host-directory-picker-browse')

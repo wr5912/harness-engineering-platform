@@ -9,14 +9,11 @@ import test from 'node:test'
 import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
 import { createDeployments } from '../src/deployment/index.ts'
 import { writeMcpFixture } from '../../testkit/mcp.mts'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 import { createDeploymentSeed } from '../src/deployment/seed.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
 
-function withProgram(t, program) {
-  const previous = process.env.HARNESS_PROGRAM_ROOT
-  process.env.HARNESS_PROGRAM_ROOT = program
-  t.after(() => { if (previous === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = previous })
-}
+const withProgram = (t, program) => t.after(overrideProgramRoot(program))
 const signal = () => new AbortController().signal
 
 function controlledWorker(t, seed = {}) {

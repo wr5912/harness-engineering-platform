@@ -74,7 +74,7 @@ def delete_instance(name,manifest):
   const result = JSON.parse(execFileSync(process.execPath, ['--experimental-strip-types',
     '../runtime/adapters/dsh-container/business.ts', '--delete', root, 'probe'], {
     cwd: new URL('../../', import.meta.url), encoding: 'utf8',
-    env: { ...process.env, HARNESS_PROGRAM_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: '', XDG_STATE_HOME: '' },
+    env: { ...process.env, HEP_ROOT: root, HARNESS_PROGRAM_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: '', XDG_STATE_HOME: '' },
   }))
   assert.equal(result.deleted, true)
   assert.equal(readFileSync(join(directory, 'home-marker'), 'utf8'), 'retained')

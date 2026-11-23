@@ -6,6 +6,18 @@ import { join } from 'node:path'
 
 type Cleanup = { after(callback: () => void | Promise<void>): unknown }
 
+export function overrideProgramRoot(program: string) {
+  const keys = ['HEP_ROOT', 'HARNESS_PROGRAM_ROOT'] as const
+  const previous = keys.map(key => [key, process.env[key]] as const)
+  for (const key of keys) process.env[key] = program
+  return () => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 export function temporaryDirectory(test: Cleanup, prefix: string) {
   const path = mkdtempSync(join(tmpdir(), prefix))
   test.after(() => rmSync(path, { recursive: true, force: true }))
