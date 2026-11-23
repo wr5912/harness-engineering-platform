@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { compareCatalog, contractDigest, type ContractCatalog, type ContractError, type ContractObservation, type ContractService, type ContractStatus } from '../mcp/contracts.mts'
 import { workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
+import { appendAuditEvent } from './audit.mts'
 import { createStore, databaseUrlFile, readDatabaseUrl } from './store.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
@@ -177,9 +178,9 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           lkg_tools_digest = ${digest}, lkg_spec_digest = ${service.kind === 'openapi' ? digest : null},
           contract_artifact_id = ${artifact}, drifted_tools = ${removed}::text[] where id = ${id}
           returning observed_at, status, lkg_tools_digest, drifted_tools, protocol_version`.execute(transaction)).rows[0]!
-        const detail = JSON.stringify({ previous: row.lkg_tools_digest, current: digest, verified: expected, changedTools: row.drifted_tools, removedTools: removed })
-        await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
-          values (${randomUUID()}, ${actor}, 'mcp_contract_accepted', 'mcp_service', ${id}, 'applied', ${detail}::jsonb)`.execute(transaction)
+        await appendAuditEvent(transaction, workspace.id, { actor, action: 'mcp_contract_accepted', objectKind: 'mcp_service', objectId: id,
+          outcome: 'applied', detail: { previous: row.lkg_tools_digest, current: digest, verified: expected,
+            changedTools: row.drifted_tools, removedTools: removed } })
         return statusOf(result)!
       }))
     },
@@ -209,9 +210,8 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
         if (comparison && lkgDigest !== row.lkg_tools_digest) {
           artifactId = await persistCatalog(transaction, id, comparison.lkg, lkgDigest!)
           if (row.lkg_tools_digest) {
-            const detail = JSON.stringify({ previous: row.lkg_tools_digest, current: lkgDigest })
-            await sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, outcome, detail)
-              values (${randomUUID()}, 'mcp-contract-probe', 'compatible_catalog_update', 'mcp_service', ${id}, 'applied', ${detail}::jsonb)`.execute(transaction)
+            await appendAuditEvent(transaction, workspace.id, { actor: 'mcp-contract-probe', action: 'compatible_catalog_update',
+              objectKind: 'mcp_service', objectId: id, outcome: 'applied', detail: { previous: row.lkg_tools_digest, current: lkgDigest } })
           }
         }
         const stage = 'stage' in observation ? observation.stage : service.kind === 'openapi' ? 'specification' : 'catalog'

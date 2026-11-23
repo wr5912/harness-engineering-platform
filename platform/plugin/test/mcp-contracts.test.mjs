@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { mkdir, readFile, rename, rmdir, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -10,6 +10,7 @@ import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { build } from 'esbuild'
 import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
+import { importAudit, planAuditImport, reconcileAudit } from '../../store/audit.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
 import { activateMcpRegistry, importMcpRegistry, planMcpRegistryImport, refreshMcpRegistry } from '../../store/mcp-credentials.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
@@ -176,6 +177,52 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
 
 const postgresFile = process.env.HEP_TEST_MCP_POSTGRES_FILE
 
+test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新和确认', { skip: !postgresFile }, async t => {
+  const workspaces = [isolatedWorkspace(t, 'hep-mcp-audit-first-'), isolatedWorkspace(t, 'hep-mcp-audit-second-')]
+  const { openapi, replies } = await fixture(t)
+  const service = contractService(openapi)
+  const stores = workspaces.map(({ data }) => createMcpContractStore(data, postgresFile))
+  const observe = async () => {
+    const result = await probeMcpContract(openapi)
+    return Promise.all(stores.map(store => store.observe(service, result)))
+  }
+  assert.deepEqual((await observe()).map(result => result.state), ['ready', 'ready'])
+  replies.units = false
+  assert.deepEqual((await observe()).map(result => result.state), ['ready', 'ready'])
+  replies.units = true
+  const pending = await observe()
+  assert.deepEqual(pending.map(result => result.state), ['spec_drift', 'spec_drift'])
+  const verified = await probeMcpContract(openapi)
+  await Promise.all(stores.map(async (store, index) => {
+    assert.equal((await store.accept(service, verified, pending[index].pendingDigest, 'owner')).state, 'ready')
+  }))
+
+  const command = fileURLToPath(new URL('../../hep.mts', import.meta.url))
+  for (const { data, program, env } of workspaces) {
+    const result = spawnSync(process.execPath, [command, 'db', 'audit', '--root', program, '--data-root', data,
+      '--url-file', postgresFile, '--json'], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 })
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+    const objectId = workspaceIdentity(data).id + ':' + service.id
+    const { events } = JSON.parse(result.stdout)
+    assert.deepEqual(events.map(row => [row.action, row.actor, row.object_kind, row.object_id, row.outcome]), [
+      ['mcp_contract_accepted', 'owner', 'mcp_service', objectId, 'applied'],
+      ['compatible_catalog_update', 'mcp-contract-probe', 'mcp_service', objectId, 'applied'],
+    ])
+  }
+
+  const { data } = workspaces[0]
+  const legacy = join(data, '.local', 'business-control')
+  await mkdir(legacy, { recursive: true })
+  await writeFile(join(legacy, 'state.json'), JSON.stringify({ events: [
+    { id: 'sample-audit', at: '2026-01-01T00:00:00Z', action: 'read', outcome: 'completed' },
+  ] }))
+  await importAudit(data, postgresFile, planAuditImport(data).source_digest)
+  const reconciled = await reconcileAudit(data, postgresFile)
+  assert.equal(reconciled.active, true)
+  assert.equal(reconciled.database_count, 1)
+  assert.deepEqual(reconciled.issues, [])
+})
+
 test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制组合发布', { skip: !postgresFile }, async t => {
   const { data, root } = isolatedWorkspace(t, 'hep-mcp-confirm-')
   const { openapi, replies } = await fixture(t)
@@ -263,9 +310,9 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   try {
     const { rows } = await sql`select actor, outcome, detail from hep.audit_events where action = 'mcp_contract_accepted'
       and object_id = ${listed.value.workspace_id + ':weather'} order by at`.execute(db)
-    assert.deepEqual(rows.map(row => [row.actor, row.outcome, row.detail.verified, row.detail.removedTools]), [
-      ['owner', 'applied', renamed.pendingDigest, ['get_asset']],
-      ['owner', 'applied', restored.pendingDigest, ['forecast_v2']],
+    assert.deepEqual(rows.map(row => [row.actor, row.outcome, row.detail.verified, row.detail.removedTools, row.detail.workspaceId]), [
+      ['owner', 'applied', renamed.pendingDigest, ['get_asset'], listed.value.workspace_id],
+      ['owner', 'applied', restored.pendingDigest, ['forecast_v2'], listed.value.workspace_id],
     ])
   } finally { await db.destroy() }
 })
@@ -317,8 +364,10 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
     const compatible = await cli()
     assert.equal(compatible.state, 'ready')
     assert.notEqual(compatible.lkgDigest, baseline.lkgDigest)
-    const changes = await sql`select detail from hep.audit_events where action = 'compatible_catalog_update' and detail->>'previous' = ${baseline.lkgDigest}`.execute(db)
-    assert.deepEqual(changes.rows, [{ detail: { previous: baseline.lkgDigest, current: compatible.lkgDigest } }])
+    const workspace = workspaceIdentity(data).id
+    const changes = await sql`select detail from hep.audit_events where action = 'compatible_catalog_update'
+      and object_id = ${workspace + ':weather'}`.execute(db)
+    assert.deepEqual(changes.rows, [{ detail: { previous: baseline.lkgDigest, current: compatible.lkgDigest, workspaceId: workspace } }])
   } finally { await db.destroy() }
   replies.units = false
   replies.token = 'fixture-weather-key'

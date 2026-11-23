@@ -21,7 +21,7 @@ type AuditEvent = {
   objectId: string
   outcome: string
   requestId?: string
-  detail?: Record<string, string | number | boolean | null>
+  detail?: Record<string, string | number | boolean | readonly string[] | null>
 }
 
 export function appendAuditEvent(db: AuditStore, workspaceId: string, event: AuditEvent) {
