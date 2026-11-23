@@ -70,16 +70,18 @@ function fileRuns(root: string): RunAsset[] {
 }
 
 async function readInventory(assetRoot: string) {
+  let runs: RunAsset[] | undefined
   try {
     const owner = await evaluationRunOwner()
-    if (!owner) return inventory(assetRoot)
-    const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
-    const store: typeof import('../../store/evaluation.mts') = await import(url)
-    const runs = await store.evaluationInventory(assetRoot, owner.database)
-    return inventory(assetRoot, runs)
+    if (owner) {
+      const url = pathToFileURL(join(owner.program, 'platform/store/evaluation.mts')).href
+      const store: typeof import('../../store/evaluation.mts') = await import(url)
+      runs = await store.evaluationInventory(assetRoot, owner.database)
+    }
   } catch {
     return { ...inventory(assetRoot, []), evaluation_error: '评测数据服务不可用' }
   }
+  return inventory(assetRoot, runs)
 }
 
 export function createInventoryHandler(assetRoot: string): ConnectionRpcHandler {
