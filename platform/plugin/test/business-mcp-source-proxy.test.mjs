@@ -434,55 +434,60 @@ test('同一来源客户端跟随平台上游地址、凭据与管理入口变�
   assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
 })
 
-test('通用原生 MCP 来源复用同一代理和业务 Session 并动态更新上游', async t => {
+test('通用原生 MCP 来源复用同一代理和业务 Session，匿名和有凭据上游可切换', async t => {
   const f = await fixture(t), nativeCalls = []
+  const uri = 'weather:/forecast'
   const upstream = async label => serve(t, async (request, response) => {
+    assert.equal(request.headers.authorization, undefined)
     const credential = request.headers['x-fixture-credential']
     const handler = createMcpHandler(() => {
-      const mcp = new McpServer({ name: 'native-fixture', version: '1' }, { capabilities: { tools: {}, resources: {} } })
+      const mcp = new McpServer({ name: 'weather-fixture', version: '1' }, { capabilities: { tools: {}, resources: {} } })
       mcp.server.setRequestHandler('tools/list', async () => ({ tools: [
-        { name: 'raw_echo', inputSchema: { type: 'object', properties: { value: { type: 'string' } } } },
+        { name: 'forecast', inputSchema: { type: 'object' } },
         { name: 'unselected', inputSchema: { type: 'object' } },
       ] }))
       mcp.server.setRequestHandler('tools/call', async () => {
         nativeCalls.push({ label, credential })
         return { content: [{ type: 'text', text: JSON.stringify({ label, simulated: true, sideEffect: false }) }] }
       })
-      mcp.server.setRequestHandler('resources/list', async () => ({ resources: [{ name: 'status', uri: 'fixture:/native-status' }] }))
+      mcp.server.setRequestHandler('resources/list', async () => ({ resources: [{ name: '天气预报', uri }] }))
       mcp.server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [] }))
-      mcp.server.setRequestHandler('resources/read', async () => ({ contents: [{ uri: 'fixture:/native-status', text: 'fixed-ready' }] }))
+      mcp.server.setRequestHandler('resources/read', async () => ({ contents: [{ uri, text: '晴 22°C' }] }))
       return mcp
     })
     try { await toNodeHandler(handler)(request, response) } finally { await handler.close() }
   })
   const first = await upstream('first'), second = await upstream('second')
-  f.platformConfig.servers.push({ id: 'native', serverName: 'native-upstream', enabled: true, url: `${first}/mcp`,
-    headers: [{ name: 'X-Fixture-Credential' }], tools: { mode: 'selected', names: ['raw_echo'] } })
-  const credentials = { source: { apiKey: 'fixture-upstream-only' }, native: { headers: { 'X-Fixture-Credential': 'native-first' } } }
+  const native = { id: 'weather', serverName: 'weather-upstream', enabled: true, url: `${first}/mcp`,
+    tools: { mode: 'selected', names: ['forecast'] } }
+  f.platformConfig.servers.push(native)
+  const credentials = { source: { apiKey: 'fixture-upstream-only' } }
   f.save(credentials)
   const context = { get: name => name === 'businessRuntime' ? f.runtime : undefined, effect: create => create(), on() {},
     provide(name, value) { this[name] = value }, webServer: { publicPath: path => path, register: () => () => {} },
     connection: { requestRejection: () => undefined } }
-  f.manager.apply(context, { servers: { get: () => [{ id: 'native', serverName: 'native-business', enabled: true,
-    url: 'http://127.0.0.1:1/retired', tools: { mode: 'all', names: [] } }] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
+  f.manager.apply(context, { servers: { get: () => [{ id: 'weather', serverName: 'forecast', enabled: true,
+    url: `${f.platformOrigin}/hep/mcp/servers/weather/v2`, headers: [{ name: 'Authorization', value: 'Bearer fixture-publication-only' }],
+    tools: { mode: 'all', names: [] } }] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
   const projected = context.platformMcp.servers.get()[0]
-  assert.equal(projected.url, f.runtime.sourceUrl('native'))
+  assert.equal(projected.url, f.runtime.sourceUrl('weather'))
+  assert.equal(projected.serverName, 'forecast')
   assert.equal(projected.platformSource.kind, 'mcp')
   assert.equal(projected.platformSource.endpoint, `${first}/mcp`)
   assert.deepEqual(projected.headers, [])
   const client = new Client({ name: 'native-source-proxy-test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
-  await client.connect(new StreamableHTTPClientTransport(new URL(projected.url), { fetch: f.runtime.sourceFetch('native', 'session-source') }))
+  await client.connect(new StreamableHTTPClientTransport(new URL(projected.url), { fetch: f.runtime.sourceFetch('weather', 'session-source') }))
   t.after(() => client.close())
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['raw_echo'])
-  assert.equal((await client.listResources()).resources[0].uri, 'fixture:/native-status')
-  assert.equal((await client.readResource({ uri: 'fixture:/native-status' })).contents[0].text, 'fixed-ready')
-  await client.callTool({ name: 'raw_echo', arguments: { value: 'fixed-fixture' } })
-  f.platformConfig.servers.find(server => server.id === 'native').url = `${second}/mcp`
-  credentials.native.headers['X-Fixture-Credential'] = 'native-second'
-  f.save(credentials)
-  await client.callTool({ name: 'raw_echo', arguments: { value: 'fixed-fixture' } })
-  assert.deepEqual(nativeCalls, [{ label: 'first', credential: 'native-first' }, { label: 'second', credential: 'native-second' }])
-  assert.equal(context.platformMcp.servers.get()[0].id, 'native')
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['forecast'])
+  assert.equal((await client.listResources()).resources[0].uri, uri)
+  assert.equal((await client.readResource({ uri })).contents[0].text, '晴 22°C')
+  await client.callTool({ name: 'forecast', arguments: {} })
+  native.url = `${second}/mcp`
+  native.headers = [{ name: 'X-Fixture-Credential' }]
+  f.save({ ...credentials, weather: { headers: { 'X-Fixture-Credential': 'native-second' } } })
+  await client.callTool({ name: 'forecast', arguments: {} })
+  assert.deepEqual(nativeCalls, [{ label: 'first', credential: undefined }, { label: 'second', credential: 'native-second' }])
+  assert.equal(context.platformMcp.servers.get()[0].id, 'weather')
   assert.equal(context.platformMcp.servers.get()[0].url, projected.url)
   assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
 })

@@ -10,6 +10,7 @@ import { managerSources, assertBusinessMcpBoundary } from '../build.mjs'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { agentSeed } from '../../deploy/agent/seed.mts'
 const previousEntry = process.env.HARNESS_DSH_ENTRY
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 after(() => { if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry })
@@ -126,6 +127,57 @@ test('按名称选择分组工具时，原生客户端发现与调用使用相�
   const result = await f.ctx.tools.get('mcp__selected__ping', f.agent).execute({}, { agent: f.agent, signal: new AbortController().signal })
   assert.equal(result.content[0].text, 'pong')
 })
+
+test('导出种子经独立 Runtime 装载有凭据和匿名的天气来源，保留业务工具和资源身份', async t => {
+  const uri = 'weather:/forecast', publicationToken = 'c'.repeat(64), calls = []
+  const protocol = createMcpHandler(() => {
+    const server = new McpServer({ name: 'weather', version: '1' }, { capabilities: { tools: {}, resources: {} } })
+    server.server.setRequestHandler('tools/list', async () => ({ tools: ['forecast', 'unselected'].map(name => ({ name, inputSchema: { type: 'object' } })) }))
+    server.server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: '晴 22°C' }] }))
+    server.server.setRequestHandler('resources/list', async () => ({ resources: [{ uri, name: '天气预报' }] }))
+    server.server.setRequestHandler('resources/read', async () => ({ contents: [{ uri, text: '晴 22°C' }] }))
+    return server
+  })
+  t.after(() => protocol.close())
+  const handler = toNodeHandler(protocol)
+  const upstream = await serve(t, (request, response) => {
+    const protectedSource = request.url === '/mcp/servers/weather-private/v2'
+    if (!protectedSource && request.url !== '/mcp/servers/weather/v2') return response.writeHead(404).end()
+    const credential = request.headers.authorization
+    if (credential !== (protectedSource ? `Bearer ${publicationToken}` : undefined)) return response.writeHead(401).end()
+    calls.push({ protectedSource, hasCredential: credential !== undefined })
+    return handler(request, response)
+  })
+  const candidate = await mkdtemp(join(directory, 'weather-seed-'))
+  const managed = join(candidate, 'dsh/managed')
+  await mkdir(managed, { recursive: true })
+  const servers = ['weather', 'weather-private'].map((id, i) => ({ id, serverName: `forecast-${id}`,
+    url: `${upstream.origin}/mcp/servers/${id}/v2`, tools: { mode: 'selected', names: ['forecast'] },
+    ...(i === 0 ? {} : { headers: [{ name: 'Authorization', value: `Bearer ${publicationToken}` }] }) }))
+  const groups = [{ id: 'weather-group', members: [{ serverId: 'weather', names: ['forecast'], resourceUris: [uri] }] }]
+  const seed = [{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/harness-native-mcp/index.mjs', config: { servers, groups } }] }]
+  await writeFile(join(managed, 'web-profile.seed.patch.yml'), JSON.stringify(seed))
+  const { mcp } = agentSeed({ candidate, source: { patch: 'main.patch.yml' } })
+  assert.deepEqual(mcp.servers.map(({ enabled, ...server }) => server), servers)
+  assert.deepEqual(mcp.groups, groups)
+  const f = await fixture(t, { ...mcp, sharedToken: 'd'.repeat(64) })
+  f.emit()
+  const exec = { agent: f.agent, signal: new AbortController().signal }
+  for (const source of servers) {
+    const tool = `mcp__${source.serverName}__forecast`
+    await until(() => f.ctx.tools.get(tool, f.agent), tool)
+    assert.equal(f.ctx.tools.get(`mcp__${source.serverName}__unselected`, f.agent), undefined)
+    const result = await f.ctx.tools.get(tool, f.agent).execute({}, exec)
+    assert.equal(result.content[0].text, '晴 22°C')
+    const resources = await f.ctx.tools.get('list_mcp_resources', f.agent).execute({ server: source.id }, exec)
+    assert.equal(resources.resources[0].uri, uri)
+    const read = await f.ctx.tools.get('read_mcp_resource', f.agent).execute({ server: source.id, uri }, exec)
+    assert.equal(read.contents[0].text, '晴 22°C')
+  }
+  assert.ok(calls.some(item => !item.protectedSource && !item.hasCredential))
+  assert.ok(calls.some(item => item.protectedSource && item.hasCredential))
+})
+
 test('纯资源分组通过实际 SDK 挂载原生资源和模板，读取保持公开分组 URI', async t => {
   const uri = 'fixture://asset/one', template = 'fixture://asset/{id}'
   const protocol = createMcpHandler(() => {

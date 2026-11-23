@@ -114,15 +114,23 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   ]))
   write(join(managed, 'web-profile.package.json'), readFileSync(join(adapter, 'verification-home-controls/web-profile.package.json'), 'utf8'))
   const token = '1'.repeat(64)
+  const publicationToken = '2'.repeat(64)
   const uri = 'weather:/forecast'
-  const traffic: string[] = []
+  const traffic: { method: string; source: string; hasCredential: boolean }[] = []
   const upstream = createServer((req, res) => {
     if (req.method !== 'POST') { res.writeHead(405).end(); return }
+    const source = req.url === '/mcp/servers/more-weather/v2' ? 'more-weather'
+      : req.url === '/mcp/servers/weather/v2' ? 'weather' : undefined
+    if (!source) { res.writeHead(404).end(); return }
+    const credential = req.headers.authorization
+    if (credential !== (source === 'more-weather' ? `Bearer ${publicationToken}` : undefined)) {
+      res.writeHead(401).end(); return
+    }
     const chunks: Buffer[] = []
     req.on('data', chunk => chunks.push(chunk))
     req.on('end', () => {
       const request = JSON.parse(Buffer.concat(chunks).toString())
-      traffic.push(request.method)
+      traffic.push({ method: request.method, source, hasCredential: credential !== undefined })
       if (request.id === undefined) { res.writeHead(202).end(); return }
       const messages: Record<string, unknown> = {
         initialize: { protocolVersion: request.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {}, resources: {} },
@@ -142,8 +150,9 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   t.after(async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())) })
   const address = upstream.address()
   assert.ok(address && typeof address === 'object')
-  const server = { id: 'weather', url: `http://127.0.0.1:${address.port}/mcp`, enabled: true }
-  const groups = [{ id: 'weather', members: [{ serverId: 'weather', names: ['forecast'], resourceUris: [uri] }] }]
+  const sourceOrigin = `http://127.0.0.1:${address.port}`
+  const server = { id: 'weather', url: `${sourceOrigin}/mcp/servers/weather/v2`, enabled: true }
+  const groups = ['weather', 'more-weather'].map(id => ({ id, members: [{ serverId: id, names: ['forecast'], resourceUris: [uri] }] }))
   write(join(managed, 'main.patch.yml'), yaml.dump([
     { id: 'agent-preset-registry', config: { default: agentId } },
     { insert: [{ id: 'fixture-preset', name: '@deepseek-ai/dsh-agent-preset', config: { id: agentId, plugins: [
@@ -152,7 +161,8 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   ]))
   const seedFile = join(managed, 'web-profile.seed.patch.yml')
   const legacyEntry = join(managed, 'mcp-manager/index.mjs')
-  const otherWeather = { ...server, id: 'more-weather' }
+  const otherWeather = { ...server, id: 'more-weather', serverName: 'weather-private', url: `${sourceOrigin}/mcp/servers/more-weather/v2`,
+    headers: [{ name: 'Authorization', value: `Bearer ${publicationToken}` }] }
   const obsoleteSources = [server, otherWeather].map(({ id }) => ({ id,
     specUrl: `http://127.0.0.1:${address.port}/fixture-openapi-not-used`, authType: 'credential', apiKey: 'fixture-old-only' }))
   write(legacyEntry, `export const name = 'mcp-session-manager'; export const inject = ['connection'];
@@ -252,8 +262,10 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.ok((await browser.text()).includes('dsh-web-mcp-manager'), '原生 Web 启动页必须公布客户端包')
   assert.equal((await management({ action: 'test', serverId: 'weather' })).tools[0].name, 'forecast')
   await assertGroup('weather')
+  await assertGroup('more-weather')
   const legacyTools = await groupCall('weather', 'tools/list', {}, 1)
   assert.equal(legacyTools.tools[0].name, 'mcp__weather__forecast')
+  assert.equal((await groupCall('more-weather', 'tools/list', {}, 1)).tools[0].name, 'mcp__weather-private__forecast')
   const legacyCall = await groupCall('weather', 'tools/call', { name: legacyTools.tools[0].name, arguments: {} }, 1)
   assert.equal(legacyCall.content[0].text, '晴 22°C')
   const before = await settings()
@@ -270,7 +282,10 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(readFileSync(homeSeed, 'utf8'), seedBefore, '重启须保留 HOME 原生 Profile 种子')
   assert.equal((await settings()).value.groups[0].id, 'saved-weather')
   await assertGroup('saved-weather')
-  assert.ok(traffic.includes('tools/call') && traffic.includes('resources/read'))
+  for (const method of ['tools/call', 'resources/read']) {
+    assert.ok(traffic.some(item => item.method === method && item.source === 'weather' && !item.hasCredential))
+    assert.ok(traffic.some(item => item.method === method && item.source === 'more-weather' && item.hasCredential))
+  }
   t.diagnostic('standalone 原生分组的工具、资源和 HOME 切换重启已核验')
 
   const gateway = instance([...launch.filter(arg => arg !== '--unsafe-no-auth'), '--replace', ...gatewayArgs])
@@ -345,7 +360,8 @@ exec "${dockerPath}" "$@"
   const savedProfile = readFileSync(oldSeed, 'utf8')
   assert.ok(savedProfile.startsWith('# 保留已有 HOME 的原生设置\n'))
   assert.equal(profile(savedProfile).name, 'file:///opt/harness-native-mcp/index.mjs')
-  assert.deepEqual(profile(savedProfile).config, { ...profile(original).config, servers: [server, otherWeather].map(({ id, url }) => ({ id, url })) })
+  assert.deepEqual(profile(savedProfile).config, { ...profile(original).config,
+    servers: [{ id: server.id, url: server.url }, { id: otherWeather.id, url: otherWeather.url, headers: otherWeather.headers }] })
   const existingTools = await groupCall('existing-weather', 'tools/list', {}, 2, new URL(migrated.base_url))
   assert.equal(existingTools.tools[0].name, 'forecast')
   t.diagnostic(`固定 Git HOME 转换两条连接，原组和端口保留。现行构建计划指纹 ${locked.fingerprint}。实跑镜像 ${migrated.image_id}，指纹 ${migrated.image_build_fingerprint}`)

@@ -266,11 +266,27 @@ test('网页入口保留登记错误并隐藏配置解析细节', t => {
 
 test('受管渲染将平台与旧原生入口的同槽位声明转为相同网关配置', t => {
   const f = fixture(t), render = () => renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input)
-  const legacy = render()
   const seed = join(f.managed, 'web-profile.seed.patch.yml')
-  const shared = readFileSync(seed, 'utf8').replace('file:///opt/dsh-managed/mcp-manager/index.mjs', 'file:///opt/harness-native-mcp/index.mjs')
+  const rows = yaml.load(readFileSync(seed, 'utf8'))
+  const config = rows[0].insert[0].config
+  config.servers = [
+    { id: 'weather', serverName: 'forecast', url: 'http://127.0.0.1:53190/hep/mcp/servers/weather/v2',
+      headers: [{ name: 'Authorization', value: 'Bearer fixture-only' }], tools: { mode: 'selected', names: ['forecast'] } },
+    { id: 'more-weather', serverName: '', url: 'http://127.0.0.1:53190/hep/mcp/servers/more-weather/v2' },
+  ]
+  config.groups = [{ id: 'weather-summary', members: [{ serverId: 'weather', names: ['forecast'], resourceUris: ['weather:/forecast'] }] }]
+  writeFileSync(seed, yaml.dump(rows))
+  const legacy = render()
+  const shared = yaml.dump(rows).replace('file:///opt/dsh-managed/mcp-manager/index.mjs', 'file:///opt/harness-native-mcp/index.mjs')
   writeFileSync(seed, shared)
-  assert.deepEqual(render(), legacy)
+  const current = render()
+  assert.deepEqual(current, legacy)
+  const manager = yaml.load(current.patch).flatMap(row => row.insert ?? []).find(row => row.id === 'business-mcp-manager')
+  assert.deepEqual(manager.config.servers, [
+    { id: 'weather', serverName: 'forecast', tools: { mode: 'selected', names: ['forecast'] } },
+    { id: 'more-weather', tools: { mode: 'all', names: [] } },
+  ])
+  assert.deepEqual(manager.config.groups, config.groups)
   writeFileSync(seed, shared.replace('mcp-session-manager', 'unrelated-slot'))
   assert.throws(render, /MCP manager 声明冲突或配置无效/)
 })

@@ -227,8 +227,10 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const managerConfig = manager && {
     servers: (manager.config.servers ?? []).map((server: any) => {
       const group = bindPlatformGroupConnection(server, id => platformGroupUrl(config.assetRoot, id))
-      return { id: server.id, enabled: server.enabled, tools: server.tools ?? { mode: 'all', names: [] },
-        ...(group ? { url: group.url } : {}) }
+      const selected = { id: server.id, enabled: server.enabled, tools: server.tools ?? { mode: 'all', names: [] } }
+      if (group) return { ...selected, url: group.url }
+      return typeof server.serverName === 'string' && server.serverName
+        ? { ...selected, serverName: server.serverName } : selected
     }),
     groups,
   }
