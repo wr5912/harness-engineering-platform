@@ -264,7 +264,15 @@ function commitMessage({ commitMessage }: Context): Finding[] {
     ? [] : [{ path: 'COMMIT_EDITMSG', message: '标题写明动作和对象。正文说明变更原因、影响和验证' }]
 }
 
-function businessHookPaths({ root }: Context): Finding[] {
+function businessHookPaths({ root, read }: Context): Finding[] {
+  const config = JSON.parse(read('.hep/checks.json')?.toString('utf8') ?? '{}')
+  const active = (point: 'H' | 'L', scope: 'files' | 'commit') => config.checks.filter((id: string) =>
+    id !== 'C-CON-05' && rules.some(item => item.id === id && item.points.includes(point) && item.scope === scope))
+  const expected = { 'pre-commit': active('H', 'files'), 'commit-msg': active('H', 'commit'), 'pre-push': active('L', 'files') }
+  const deferred = config.hook_deferred
+  if (!deferred || Object.entries(expected).some(([hook, ids]) => JSON.stringify(deferred[hook]) !== JSON.stringify(ids))) {
+    return [{ path: '.hep/checks.json', message: '按实际执行点更新业务 hook 的延期检查列表' }]
+  }
   const entry = join(root, 'tools/hep_check.py')
   if (!existsSync(entry) || !lstatSync(entry).isFile()) return [{ path: 'tools/hep_check.py', message: '业务检查入口必须为仓内实体文件' }]
   const result = spawnSync(process.env.HEP_PYTHON || 'python3', [entry, '--guard-json'], {
