@@ -19,13 +19,14 @@ import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
 import { copyBrowserTools } from './browser-image.mts'
-import { publishFrozenCompositions } from './frozen-compositions.mts'
+import { frozenCompositionSourceDirectory, materializeFrozenCompositionSources, publishFrozenCompositions } from './frozen-compositions.mts'
 
 export interface PackOptions {
   programRoot: string
   out: string
   dataRoot?: string
   assetsDir?: string
+  artifactsDir?: string
   knowledgeDir?: string
   imageArchive?: string
   imageTag?: string
@@ -121,7 +122,8 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const target = join(staging, bundlePaths.data)
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
-  copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', ...deploymentInstanceStatePaths], true)
+  copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+    ...deploymentInstanceStatePaths], true)
   initializeDeploymentInstanceState(target)
   for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
     if (existsSync(path)) chmodSync(path, 0o600)
@@ -256,6 +258,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   if (dataRoot) {
     dataRepository = copyData(dataRoot, staging, options.assetsDir!, options.includeWorkingTree, Boolean(workspace))
     if (!workspace) copyDataDependencies(join(staging, bundlePaths.data), options.assetsDir!)
+    materializeFrozenCompositionSources(join(staging, bundlePaths.data), dataRoot, options.artifactsDir)
     const knowledge = collectPlatformKnowledge(staging, options.knowledgeDir ?? join(options.assetsDir!, 'knowledge'))
     if (knowledge) runtime.knowledge = knowledge
   }

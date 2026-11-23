@@ -21,7 +21,7 @@ import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
-import { inspectFrozenCompositions, restoreFrozenCompositions } from './frozen-compositions.mts'
+import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -186,6 +186,7 @@ export function install(options: InstallOptions): InstallReport {
       workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? [])])]
       writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
     }
+    retainFrozenCompositionSources(dataRoot, frozenCompositions)
     for (const extension of manifest.extensions ?? []) {
       const output = safeRelative(extension.output)
       if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)

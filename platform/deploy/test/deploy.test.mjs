@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
@@ -411,7 +411,8 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), 'from pathlib import Path\nprint((Path(__file__).parents[3] / "runtime-identity.json").read_text())\n')
         write(join(program, 'platform/plugin/build.mjs'), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {dirname} from 'node:path';
+import {dirname,join} from 'node:path';
+if(!existsSync(join(process.env.HARNESS_ASSET_ROOT,${JSON.stringify(frozenFixtures[1].path)})))throw new Error('构建前未物化固定源版本');
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
 for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
@@ -511,6 +512,55 @@ process.exit(result.status ?? 1)
     const { catalog } = readCompositions(join(installation.dataRoot, 'mcp/compositions.json'))
     const deployed = versionConfig(catalog, large.entry.id, large.entry.publishedVersionId)
     assert.equal(lfxDigest(loadLfxBundle(installation.dataRoot, large.entry.id, deployed, catalog)), large.flowDigest)
+
+    const stagedSource = join(root, 'artifact-source'), cleanCheckout = join(root, 'artifact-checkout')
+    const durableStore = join(root, 'durable-artifacts')
+    run('git', ['clone', '--quiet', '--no-local', data, stagedSource])
+    const exportArgs = ['lfx-artifact-export', '--composition', large.entry.id, '--data-root', stagedSource, '--artifacts-dir', durableStore]
+    const deployCli = new URL('../cli.mts', import.meta.url).pathname
+    const exported = JSON.parse(run(process.execPath, [deployCli, ...exportArgs]))
+    assert.deepEqual(JSON.parse(run(process.execPath, [deployCli, ...exportArgs])), exported)
+    assert.equal(exported.asset.sha256, rawDigest)
+    assert.equal(sha256File(exported.object), rawDigest)
+    assert.equal(statSync(exported.object).mode & 0o777, 0o400)
+    const oldBlob = run('git', ['-C', stagedSource, 'rev-parse', `HEAD:${large.path}`]).trim()
+    run('git', ['-C', stagedSource, 'add', exported.lock])
+    run('git', ['-C', stagedSource, 'rm', large.path])
+    run('git', ['-C', stagedSource, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', '锁定源制品'])
+    run('git', ['clone', '--quiet', '--no-tags', '--depth', '1', pathToFileURL(stagedSource).href, cleanCheckout])
+    assert.notEqual(spawnSync('git', ['-C', cleanCheckout, 'cat-file', '-e', oldBlob]).status, 0)
+    const cleanOptions = { ...options, dataRoot: cleanCheckout, artifactsDir: durableStore }
+    const movedObject = exported.object + '.moved'
+    renameSync(exported.object, movedObject)
+    try {
+      assert.throws(() => pack({ ...cleanOptions, out: join(root, 'missing-source-out') }), /冻结组合源制品缺失或字节摘要不符/)
+      write(exported.object, large.bytes + '\n')
+      assert.throws(() => pack({ ...cleanOptions, out: join(root, 'bad-source-out') }), /冻结组合源制品缺失或字节摘要不符/)
+    } finally { renameSync(movedObject, exported.object) }
+    const pointerArchive = pack({ ...cleanOptions, out: join(root, 'pointer-out') })
+    const pointerMedia = join(root, 'pointer-unpacked')
+    zipExtract(pointerArchive.archive, pointerMedia)
+    assert.equal(run('git', ['-C', cleanCheckout, 'status', '--porcelain']).trim(), '')
+    assert.equal(existsSync(join(cleanCheckout, large.path)), false)
+    const pointerInstall = { ...installation, bundleRoot: pointerMedia, prefix: join(root, 'pointer-program'), dataRoot: join(root, 'pointer-data') }
+    const mediaLock = join(pointerMedia, 'manager-workspace/harness-engineering-platform-data', dirname(large.path), 'bundle.asset.json')
+    const originalLock = readFileSync(mediaLock)
+    writeFileSync(mediaLock, Buffer.concat([originalLock, Buffer.from('\n')]))
+    assert.throws(() => install(pointerInstall), /安装包冻结组合源制品锁缺失或摘要不符/)
+    assert.equal(existsSync(pointerInstall.prefix), false)
+    writeFileSync(mediaLock, originalLock)
+    assert.equal(install(pointerInstall).status, 'installed')
+    const installedCatalog = readCompositions(join(pointerInstall.dataRoot, 'mcp/compositions.json')).catalog
+    assert.equal(lfxDigest(loadLfxBundle(pointerInstall.dataRoot, large.entry.id,
+      versionConfig(installedCatalog, large.entry.id, large.entry.publishedVersionId), installedCatalog)), large.flowDigest)
+    const installedObject = join(pointerInstall.dataRoot, '.local/artifacts/lfx-compositions', rawDigest + '.json')
+    assert.equal(sha256File(installedObject), rawDigest)
+    // 安装后的默认制品根就能重打给离线现场，重复包中只保留一份实体对象。
+    const packagedAgain = pack({ ...options, dataRoot: pointerInstall.dataRoot, keepStaging: true, out: join(root, 'repack') })
+    const repacked = join(root, 'repack-unpacked')
+    zipExtract(packagedAgain.archive, repacked)
+    assert.equal(sha256File(join(repacked, objectPath)), rawDigest)
+    assert.equal(existsSync(join(repacked, 'manager-workspace/harness-engineering-platform-data/.local/artifacts/lfx-compositions')), false)
     assert.equal(readFileSync(join(unpacked, 'harness-engineering-platform/platform/plugin/lib/index.js'), 'utf8'), 'export default "{}";\n')
     assert.ok(existsSync(join(unpacked, 'harness-engineering-platform/platform/plugin/business/runtime.js')))
     assert.equal(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data', patch), 'utf8'), readFileSync(join(data, patch), 'utf8'))

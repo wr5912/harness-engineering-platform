@@ -46,7 +46,8 @@ function validateOptions(command: string, options: Options): void {
     'agent-preview': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'prefix'],
     'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'expected-candidate-sha256', 'evidence-dir'],
     'agent-prepare': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive'],
-    pack: ['out', 'program-root', 'data-root', 'assets-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
+    pack: ['out', 'program-root', 'data-root', 'assets-dir', 'artifacts-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
+    'lfx-artifact-export': ['data-root', 'composition', 'artifacts-dir'],
     'release-plan': ['program-root', 'data-root', 'environment'],
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id'],
     'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory', 'base-image-out', 'base-image-source-directory'],
@@ -130,6 +131,9 @@ function usage(): string {
 
   dsh-deploy mcp-migrate [--program-root <目录>] [--data-root <目录>] [--dry-run] [--json]
     将当前 MCP 配置、组合与运行数据归拢到数据根 mcp；核对空闲后激活，失败恢复。
+
+  dsh-deploy lfx-artifact-export --composition <已发布组合ID> [--data-root <目录>] [--artifacts-dir <目录>]
+    写入已发布的冻结编排源制品和数据工作区内容锁。pack 可用同一 --artifacts-dir 读取。
 
   dsh-deploy runtime-image-{list|inspect|validate|import|select|sync|usage|update-instance|rollback|prune}
     管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改五仓源码。
@@ -519,6 +523,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment), null, 2))
       return 0
     }
+    if (command === 'lfx-artifact-export') {
+      const id = text(options, 'composition')
+      if (!id) throw new Error('lfx-artifact-export 需要 --composition')
+      const { exportFrozenCompositionSource } = await import('./frozen-compositions.mts')
+      const artifacts = text(options, 'artifacts-dir')
+      const result = exportFrozenCompositionSource(resolve(text(options, 'data-root', defaultAssetRoot())!), id, artifacts && resolve(artifacts))
+      console.log(JSON.stringify(result, null, 2))
+      return 0
+    }
     if (command === 'pack') {
       archOf(text(options, 'arch'))
       await prepareBuildEnvironment(command, resolve(text(options, 'program-root', REPO)!))
@@ -528,6 +541,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         out: resolve(text(options, 'out', join(REPO, 'dist')) as string),
         dataRoot: text(options, 'data-root', defaultAssetRoot()),
         assetsDir: text(options, 'assets-dir'),
+        artifactsDir: text(options, 'artifacts-dir'),
         knowledgeDir: text(options, 'knowledge-dir'),
         imageArchive: text(options, 'image-archive'),
         imageTag: text(options, 'image-tag'),
