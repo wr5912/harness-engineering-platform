@@ -68,6 +68,8 @@ test('固定资产读取核对来源身份并保持只读，不受后续工作�
       assert.equal((await readFixedAsset(root, { ...payload, ...input })).error.code, 'invalid_request')
     }
     assert.equal((await readFixedAsset(root, { ...payload, path: 'missing.md' })).error.code, 'not_found')
+    const tree = git(root, ['rev-parse', `${commit}^{tree}`])
+    assert.equal((await readFixedAsset(root, { ...payload, ref: `git:${tree}` })).error?.code, 'invalid_request')
     assert.equal((await readFixedAsset(root, { ...payload, ref: `git:${'f'.repeat(40)}` })).error.code, 'baseline_unavailable')
     assert.equal((await readFixedAsset(root, payload, AbortSignal.abort())).error.code, 'aborted')
     write(join(root, `evolution/experiments/${first}/change.yaml`), 'agent_id: other-agent\n')

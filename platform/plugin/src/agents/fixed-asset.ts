@@ -42,8 +42,7 @@ async function git(root: string, args: string[], signal?: AbortSignal) {
     throw new AssetReadError('baseline_unavailable', '无法读取固定 Git 来源，请核对提交和父研究版本')
   }
 }
-async function fixedFiles(root: string, commit: string, id: string, signal?: AbortSignal) {
-  const prefix = `evolution/experiments/${id}/candidate/`
+async function fixedFiles(root: string, commit: string, prefix: string, signal?: AbortSignal) {
   const listing = await git(root, ['ls-tree', '-r', '-z', '--long', commit, '--', prefix], signal)
   const files: Entry[] = []
   for (const record of listing.toString('utf8').split('\0').filter(Boolean)) {
@@ -85,10 +84,12 @@ export async function readFixedAsset(rootPath: string, payload: JsonMap, signal?
     if (typeof payload.ref !== 'string' || !/^git:[a-f0-9]{40}$/i.test(payload.ref)) fail('ref 必须是 git:<40 位固定提交>')
     if (payload.path !== undefined && (typeof payload.path !== 'string' || payload.path.includes('\\') || payload.path.split('/').some(part => !part || part === '.' || part === '..') || excluded(payload.path))) fail('path 必须是 Candidate 内未被排除的相对文件路径')
     const commit = payload.ref.slice(4).toLowerCase()
-    const rawChange = await git(root, ['show', `${commit}:evolution/experiments/${id}/change.yaml`], signal)
+    if ((await git(root, ['cat-file', '-t', commit], signal)).toString('utf8').trim() !== 'commit') fail('ref 对象必须是 Git 提交')
+    const base = `evolution/experiments/${id}`
+    const rawChange = await git(root, ['show', `${commit}:${base}/change.yaml`], signal)
     const fixedChange = loadYaml(rawChange.toString('utf8')) as JsonMap
     if (!fixedChange || fixedChange.agent_id !== agentId || fixedChange.experiment_id !== undefined && fixedChange.experiment_id !== id) fail('固定提交的 Agent 或 Experiment 身份不一致')
-    const files = await fixedFiles(root, commit, id, signal)
+    const files = await fixedFiles(root, commit, `${base}/candidate/`, signal)
     if (files.length > 10_000) throw new AssetReadError('limit_exceeded', '固定 Candidate 超出 10000 文件读取范围')
     const value: FixedAssetView = {
       agent_id: agentId, experiment_id: id, ref: `git:${commit}`, commit, candidate_digest: digest(files), files,
