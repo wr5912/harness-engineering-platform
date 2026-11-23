@@ -147,13 +147,15 @@ function directoryEntries(directory: string): string[] {
   return readdirSync(directory).filter(file => file !== '.gitkeep').sort()
 }
 
-function readDecision(path: string, id: string): EvaluationDecision {
+export function readEvaluationDecisionSource(path: string, expectedId?: string): EvaluationDecision {
   const { sha256 } = regularDigest(path)
   const content = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
   if (createHash('sha256').update(content).digest('hex') !== sha256) throw new Error('Decision 在导入读取时变化')
   const value = object(JSON.parse(content.toString('utf8')), 'Decision')
+  const id = value.decision_id
   const runs = value.run_ids
-  if (!decisionId.test(id) || value.decision_id !== id || !Array.isArray(runs) || !runs.length || new Set(runs).size !== runs.length
+  if (typeof id !== 'string' || !decisionId.test(id) || expectedId !== undefined && expectedId !== id
+    || !Array.isArray(runs) || !runs.length || new Set(runs).size !== runs.length
     || runs.some(run => typeof run !== 'string' || !runIdPattern.test(run)) || value.conclusion === undefined) throw new Error('Decision 身份、结论或 Run 引用无效')
   const exported = value.exported_commit ?? null
   if (exported !== null && (typeof exported !== 'string' || !/^[a-f0-9]{40}$/.test(exported))) throw new Error('Decision 导出提交无效')
@@ -173,7 +175,7 @@ export function evaluationSource(dataRoot: string) {
   for (const file of directoryEntries(join(legacy, 'decisions'))) {
     try {
       if (!file.endsWith('.json')) throw new Error('需要具备 Run 引用和结论的 Decision JSON')
-      const decision = readDecision(join(legacy, 'decisions', file), file.slice(0, -5))
+      const decision = readEvaluationDecisionSource(join(legacy, 'decisions', file), file.slice(0, -5))
       if (decision.runs.some(id => !runs.some(run => run.id === id))) throw new Error('Decision 引用了无法导入的 Run')
       decisions.push(decision)
     } catch (error) { issues.push({ path: 'evolution/decisions/' + file, reason: error instanceof SyntaxError ? 'Decision 无法解析' : (error as Error).message }) }

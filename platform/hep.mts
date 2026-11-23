@@ -92,9 +92,9 @@ try {
     }
     args.unshift('doctor', '--help')
   }
-  if (command === 'eval' && args[0] === 'export-decision') {
+  if (command === 'eval' && (args[0] === 'record-decision' || args[0] === 'export-decision')) {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'store/evaluation-import-cli.mts')]
-    args[0] = '--export-decision'
+    args[0] = '--' + args[0]
   }
   if (command === 'mcp' && args[0] === 'migrate') {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts'), 'mcp-migrate']

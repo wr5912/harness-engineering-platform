@@ -17,6 +17,7 @@ type Workspace = ReturnType<typeof workspaceIdentity>
 export type EvaluationArtifactRow = { path: string; rel_path: string; sha256: string; bytes: string; mode: number }
 type EvaluationRow = { run_key: string; agent_id: string; status: string; harness_commit: string | null; started_at: Date | null; finished_at: Date | null;
   pinned: boolean; manifest: EvaluationJson; dataset_ref: EvaluationJson; summary: EvaluationJson }
+type DecisionRow = { decision_key: string; conclusion: EvaluationJson; exported_commit: string | null; runs: (string | null)[] }
 type ImportReceipt = { source_digest: string; row_count: number; activated_at: Date | null }
 
 function key(workspace: Workspace, name: string): string {
@@ -124,6 +125,37 @@ async function storeDecision(db: Store, workspace: Workspace, decision: Evaluati
   for (const run of decision.runs) await sql`insert into hep.decision_runs (decision_id, run_id) values (${id}, ${key(workspace, run)})`.execute(db)
 }
 
+function decisionRow(decision: EvaluationDecision): DecisionRow {
+  return { decision_key: decision.id, conclusion: decision.value, exported_commit: decision.exported, runs: [...decision.runs].sort() }
+}
+
+async function selectedDecisions(db: Store, workspace: Workspace, ids?: string[]) {
+  const scope = ids ? sql`and decision.decision_key = any(${ids}::text[])` : sql``
+  return (await sql<DecisionRow>`select decision.decision_key, decision.conclusion, decision.exported_commit,
+      array(select case when runs.workspace_id = decision.workspace_id then runs.run_key end
+        from hep.decision_runs linked join hep.runs runs on runs.id = linked.run_id
+        where linked.decision_id = decision.id order by runs.run_key) as runs
+    from hep.decisions decision where decision.workspace_id = ${workspace.id} ${scope} order by decision.decision_key`.execute(db)).rows
+}
+
+export async function recordEvaluationDecision(dataRoot: string, file: string, decision: EvaluationDecision) {
+  const workspace = workspaceIdentity(dataRoot)
+  return withStore(file, db => db.transaction().execute(async transaction => {
+    await assertActive(transaction, workspace)
+    await sql`select pg_advisory_xact_lock(hashtextextended(${key(workspace, 'decision:' + decision.id)},0))`.execute(transaction)
+    const [existing] = await selectedDecisions(transaction, workspace, [decision.id])
+    if (existing) {
+      if (!equivalent(decisionRow(decision), existing)) throw new Error('该 Decision 已登记且内容不同')
+    } else {
+      const { rows } = await sql`select run_key from hep.runs where workspace_id = ${workspace.id}
+        and run_key = any(${decision.runs}::text[]) and status in ('completed', 'failed', 'cancelled')`.execute(transaction)
+      if (rows.length !== decision.runs.length) throw new Error('Decision 引用的 Run 未封存或不属于当前工作区')
+      await storeDecision(transaction, workspace, decision)
+    }
+    return { status: existing ? 'unchanged' : 'recorded', decision_id: decision.id, run_ids: decision.runs }
+  }))
+}
+
 export async function importEvaluation(dataRoot: string, urlFile: string, expectedDigest: string) {
   const { workspace, issues, digest, runs, decisions } = evaluationSource(dataRoot)
   if (issues.length || digest !== expectedDigest) throw new Error('评测预览包含错误或输入已变化，请重新对账')
@@ -201,12 +233,8 @@ async function reconcile(db: Store, source: ReturnType<typeof evaluationSource>)
   const rows = new Map((await selectedRuns(db, workspace)).map(row => [row.run_key, row]))
   for (const run of runs) issues.push(...await reconcileRun(db, workspace, run, rows.get(run.id)))
   if (!previous?.activated_at && rows.size !== runs.length) issues.push({ path: 'evolution/runs', reason: '迁移前后 Run 数量不一致' })
-  const actual = (await sql<{ decision_key: string; conclusion: unknown; exported_commit: string | null; runs: string[] }>`
-    select decision.decision_key, decision.conclusion, decision.exported_commit,
-      array(select runs.run_key from hep.decision_runs linked join hep.runs runs on runs.id = linked.run_id
-        where linked.decision_id = decision.id order by runs.run_key) as runs
-    from hep.decisions decision where decision.workspace_id = ${workspace.id} order by decision.decision_key`.execute(db)).rows
-  const expected = decisions.map(decision => ({ decision_key: decision.id, conclusion: decision.value, exported_commit: decision.exported, runs: [...decision.runs].sort() }))
+  const actual = await selectedDecisions(db, workspace, previous?.activated_at ? decisions.map(decision => decision.id) : undefined)
+  const expected = decisions.map(decisionRow)
   if (!equivalent(expected, actual)) issues.push({ path: 'evolution/decisions', reason: 'Decision 结论、导出提交或 Run 关联不符' })
   return { workspace_id: workspace.id, source_digest: digest, runs: runs.length, decisions: decisions.length,
     artifacts: runs.reduce((count, run) => count + run.files.length, 0), active: Boolean(previous?.activated_at), issues }
