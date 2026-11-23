@@ -56,6 +56,12 @@ async function copy(source: string, target: string, hooks: AgentPackageHooks): P
   await agentCommand('/bin/cp', ['-a', '--no-preserve=ownership', '--', source, target], { signal: hooks.signal })
 }
 
+function imageArchiveIdentity(path: string): bigint[] {
+  const stat = statSync(path, { bigint: true })
+  if (!stat.isFile()) throw new Error('标准运行镜像归档必须是普通文件')
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs]
+}
+
 /** 一次生成单个固定 Agent 的敏感安装包，不复制全数据根和历史仓库。 */
 export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
   const resourcesDir = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
@@ -69,6 +75,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   if (problems.length) throw new Error(problems.join('；'))
   const resourceManifest = resources.manifest ?? JSON.parse(readFileSync(join(resourcesDir, 'resources.json'), 'utf8'))
   const imagePath = join(resourcesDir, safeRelative(resourceManifest.image.archive))
+  const imageIdentity = imageArchiveIdentity(imagePath)
   const image = inspectImageArchive(imagePath, resourceManifest.image.tag!)
   const imageProblems = verifyImageInfo(image, { id: resourceManifest.image.id, arch: input.arch, fingerprint: resourceManifest.image.fingerprint })
   if (imageProblems.length) throw new Error(imageProblems.join('；'))
@@ -129,8 +136,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     verifyDockerResourceFiles(hostResources, input.arch)
     await copy(hostResources, join(staging, 'host-resources'), hooks)
     await copy(join(input.programRoot, 'platform/deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
-    hooks.onProgress?.({ stage: 'image', message: '正在归档标准运行镜像' })
-    await copy(imagePath, join(staging, 'images/dsh-runtime.tar'), hooks)
+    hooks.onProgress?.({ stage: 'image', message: '已核对标准镜像，归档时直接读取镜像文件' })
     const manifest: AgentPackageManifest = {
       schemaVersion: 2, kind: 'standalone-agent', package: { name, arch: input.arch, mode: input.mode, createdAt: new Date().toISOString(), sensitive: true },
       source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
@@ -147,7 +153,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     writeFileSync(partial, '', { mode: 0o600 })
     chmodSync(partial, 0o600)
     if (!process.env.HEP_PYTHON) throw new Error('ZIP 打包需要先通过统一环境入口选择 HEP_PYTHON')
-    await agentCommand(process.env.HEP_PYTHON, zipArguments('create', staging, partial), { signal: hooks.signal })
+    await agentCommand(process.env.HEP_PYTHON, zipArguments('create', staging, partial, { source: imagePath, path: manifest.image.archive }), { signal: hooks.signal })
+    if (imageArchiveIdentity(imagePath).some((value, index) => value !== imageIdentity[index])) throw new Error('镜像归档在出包期间发生变化')
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     renameSync(partial, archive)

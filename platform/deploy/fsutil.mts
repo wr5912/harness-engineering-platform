@@ -108,29 +108,37 @@ export function tarExtract(archive: string, directory: string): void {
 // 使用既有 Python 标准库流式处理 ZIP64，保留原生 Harness 和运行依赖中的 Unix 权限与链接。
 const ZIP_SCRIPT = String.raw`
 import os, shutil, stat, sys, time, zipfile
-operation, source, destination = sys.argv[1:]
+operation, source, destination, *external = sys.argv[1:]
 if operation == "create":
+    def write_entry(archive, path, relative, details):
+        is_directory = stat.S_ISDIR(details.st_mode)
+        entry = zipfile.ZipInfo(relative + ("/" if is_directory else ""), time.localtime(max(315532800, min(details.st_mtime, 4354819198)))[:6])
+        entry.create_system = 3
+        entry.external_attr = (details.st_mode & 0xffff) << 16 | (0x10 if is_directory else 0)
+        if stat.S_ISLNK(details.st_mode):
+            archive.writestr(entry, os.readlink(path).encode("utf-8"))
+        elif is_directory:
+            archive.writestr(entry, b"")
+        elif stat.S_ISREG(details.st_mode):
+            entry.compress_type = zipfile.ZIP_STORED if relative.endswith((".tar", ".gz", ".xz", ".zip", ".png", ".jpg", ".woff2", ".br")) else zipfile.ZIP_DEFLATED
+            entry.file_size = details.st_size
+            with open(path, "rb") as content, archive.open(entry, "w", force_zip64=details.st_size >= zipfile.ZIP64_LIMIT) as output:
+                shutil.copyfileobj(content, output, 1024 * 1024)
+
     root = os.path.abspath(source)
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
         for current, directories, files in os.walk(root, followlinks=False):
             directories.sort()
             for name in sorted(directories + files):
                 path = os.path.join(current, name)
-                details = os.lstat(path)
                 relative = os.path.relpath(path, root).replace(os.sep, "/")
-                is_directory = stat.S_ISDIR(details.st_mode)
-                entry = zipfile.ZipInfo(relative + ("/" if is_directory else ""), time.localtime(max(315532800, min(details.st_mtime, 4354819198)))[:6])
-                entry.create_system = 3
-                entry.external_attr = (details.st_mode & 0xffff) << 16 | (0x10 if is_directory else 0)
-                if stat.S_ISLNK(details.st_mode):
-                    archive.writestr(entry, os.readlink(path).encode("utf-8"))
-                elif is_directory:
-                    archive.writestr(entry, b"")
-                elif stat.S_ISREG(details.st_mode):
-                    entry.compress_type = zipfile.ZIP_STORED if path.endswith((".tar", ".gz", ".xz", ".zip", ".png", ".jpg", ".woff2", ".br")) else zipfile.ZIP_DEFLATED
-                    entry.file_size = details.st_size
-                    with open(path, "rb") as content, archive.open(entry, "w", force_zip64=details.st_size >= zipfile.ZIP64_LIMIT) as output:
-                        shutil.copyfileobj(content, output, 1024 * 1024)
+                write_entry(archive, path, relative, os.lstat(path))
+        if external:
+            path, relative = external
+            details = os.stat(path)
+            if not stat.S_ISREG(details.st_mode) or relative in archive.NameToInfo:
+                raise ValueError("ZIP 外部文件不是普通文件或目标已经存在：" + relative)
+            write_entry(archive, path, relative, details)
 else:
     root = os.path.realpath(destination)
     os.makedirs(root, exist_ok=True)
@@ -169,8 +177,10 @@ else:
                 os.chmod(path, mode)
 `
 
-export function zipArguments(operation: 'create' | 'extract', source: string, destination: string): string[] {
-  return ['-c', ZIP_SCRIPT, operation, source, destination]
+export function zipArguments(operation: 'create' | 'extract', source: string, destination: string,
+  external?: { source: string; path: string }): string[] {
+  if (external && (operation !== 'create' || external.path.includes('\\'))) throw new Error('ZIP 外部文件只支持包内相对路径')
+  return ['-c', ZIP_SCRIPT, operation, source, destination, ...(external ? [external.source, safeRelative(external.path)] : [])]
 }
 
 export function zipCreate(directory: string, archive: string): void {
