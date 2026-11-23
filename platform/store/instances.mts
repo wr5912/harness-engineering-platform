@@ -221,24 +221,24 @@ export function checkInstanceDatabase(dataRoot: string, urlFile: string) {
   return useInstanceDatabase(dataRoot, urlFile, async () => undefined)
 }
 
-export async function reconcileInstanceRegistrations(dataRoot: string, urlFile?: string) {
+export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: string) {
   const { workspace, records, issues, digest } = legacyInstances(dataRoot)
   const legacyPresent = records.length > 0 || issues.length > 0
   const report = { workspace_id: workspace.id, source_digest: digest, legacy_count: records.length,
-    legacy_source: legacyPresent ? 'present' : 'absent', database_count: 0, authority: 'filesystem', issues }
-  if (!urlFile) return report
+    legacy_source: legacyPresent ? 'present' : 'absent', database_count: null as number | null, authority: 'filesystem', issues }
   const db = createStore(readDatabaseUrl(urlFile))
   try {
     const configuration = (await sql<{ root: string; host: string; source_digest: string; activated_at: Date | null }>`
       select w.root, w.host, d.source_digest, d.activated_at from hep.workspaces w
       join hep.domain_imports d on d.workspace_id = w.id where w.id = ${workspace.id} and d.domain = 'instances'`.execute(db)).rows[0]
     if (!configuration) return report
-    const active = configuration.activated_at !== null
-    report.authority = active ? 'postgres' : 'staged'
     if (configuration.root !== workspace.root || configuration.host !== hostname()) {
+      report.authority = 'unverified'
       issues.push({ path: 'hep.workspaces', reason: '数据库登记的工作区根或主机不归属本次检查' })
       return report
     }
+    const active = configuration.activated_at !== null
+    report.authority = active ? 'postgres' : 'staged'
     if (active && !legacyPresent) report.source_digest = configuration.source_digest
     else if (digest !== configuration.source_digest) {
       issues.push({ path: instanceStateRoot(dataRoot), reason: '现场旧登记与已导入的来源摘要不一致' })

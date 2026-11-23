@@ -20,9 +20,12 @@ try {
     const modes = [values.apply, values.activate, values['refresh-projection'], values['dry-run'], values.reconcile].filter(Boolean)
     if (modes.length > 1) throw new Error('对账、导入、激活、刷新与预览只能选择一项')
     if (values.reconcile) {
-      const report = await reconcileInstanceRegistrations(data, values['url-file'] ?? databaseUrlFile(resolve(values.root ?? defaultProgramRoot())))
-      receipt = { status: report.issues.length ? 'discrepancy' : 'reconciled', ...report }
-      if (report.issues.length) process.exitCode = 1
+      const owner = values['url-file'] ?? databaseUrlFile(resolve(values.root ?? defaultProgramRoot()))
+      if (!owner) throw new Error('缺少实例域 PostgreSQL 连接文件')
+      const report = await reconcileInstanceRegistrations(data, owner)
+      const status = report.issues.length ? 'discrepancy' : report.authority === 'filesystem' ? 'not_imported' : 'reconciled'
+      receipt = { status, ...report }
+      if (status !== 'reconciled') process.exitCode = 1
     } else if (values.apply || values.activate || values['refresh-projection']) {
       const digest = values['source-digest']
       const owner = values['url-file'] ?? databaseUrlFile(resolve(values.root ?? defaultProgramRoot()))

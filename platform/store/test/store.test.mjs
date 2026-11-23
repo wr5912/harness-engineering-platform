@@ -22,6 +22,36 @@ import { restoreAuthoritativePostgres } from '../restore-authorities.mts'
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 
+test('实例域缺少数据库连接时仅能预览文件登记', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-instance-reconcile-'))
+  try {
+    const data = join(root, 'data')
+    const directory = join(instanceStateRoot(data), 'fixture-instance')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-no-database' }))
+    const registration = join(directory, 'instance.json')
+    const source = JSON.stringify({ name: 'fixture-instance', asset_root: data, agent_id: 'demo-agent', port: 18001 })
+    writeFileSync(registration, source)
+    const env = { ...process.env, HEP_ROOT: root }
+    delete env.HEP_DATABASE_URL_FILE
+    const command = (...args) => spawnSync(process.execPath, [new URL('../../hep.mts', import.meta.url).pathname,
+      'data', ...args, '--data-root', data, '--json'], { env, timeout: 10000, encoding: 'utf8' })
+
+    const withoutConnection = command('reconcile', 'instances')
+    assert.equal(withoutConnection.status, 1, withoutConnection.stdout)
+    assert.match(withoutConnection.stderr, /缺少实例域 PostgreSQL 连接文件/)
+    assert.equal(withoutConnection.stdout, '')
+    const preview = command('migrate-domain', 'instances', '--dry-run')
+    assert.equal(preview.status, 0, preview.stderr)
+    const report = JSON.parse(preview.stdout)
+    assert.equal(report.status, 'planned')
+    assert.deepEqual(report.issues, [])
+    assert.equal(readFileSync(registration, 'utf8'), source)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { skip: !image }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-store-'))
   const container = 'hep-store-test-' + process.pid + '-' + Date.now()
@@ -95,12 +125,22 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     unlinkSync(duplicate)
     const preview = planInstanceImport(data)
     assert.deepEqual(preview.instances, [{ name: 'saved-instance', port: 18001, mode: 'explicit', status: 'unknown' }])
+    const beforeImport = dataCommand('reconcile', 'instances', '--url-file', appFile)
+    assert.equal(beforeImport.status, 1, beforeImport.stderr || JSON.stringify(beforeImport.json))
+    assert.equal(beforeImport.json.status, 'not_imported')
+    assert.equal(beforeImport.json.database_count, null)
+    const pending = await sql`select domain from hep.domain_imports where workspace_id = ${workspace}`.execute(app)
+    assert.deepEqual(pending.rows, [])
     await assert.rejects(importInstances(data, appFile, '0'.repeat(64)), /已变化/)
     assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'imported')
     assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'unchanged')
     const imported = await sql`select payload from hep.instances where workspace_id = ${workspace}`.execute(app)
     assert.deepEqual(imported.rows[0].payload.model_policy, { source: 'fixture' })
     assert.deepEqual((await reconcileInstanceRegistrations(data, appFile)).issues, [])
+    const staged = dataCommand('reconcile', 'instances', '--url-file', appFile)
+    assert.equal(staged.status, 0, staged.stderr || JSON.stringify(staged.json))
+    assert.equal(staged.json.authority, 'staged')
+    assert.equal(staged.json.database_count, 1)
     await sql`update hep.instances set payload = payload || '{"status":"staged-change"}'::jsonb where workspace_id = ${workspace}`.execute(app)
     assert.match((await reconcileInstanceRegistrations(data, appFile)).issues[0].reason, /暂存内容不一致/)
     await assert.rejects(activateInstanceDatabase(data, appFile, preview.source_digest), /暂存内容与旧登记不一致/)
