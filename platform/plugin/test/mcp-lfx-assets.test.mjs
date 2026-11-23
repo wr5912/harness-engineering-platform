@@ -219,7 +219,7 @@ function reportModuleWorkspace(t) {
   const packageJson = join(packagePath, 'package.json')
   const binding = { source: 'business:sample-agent', package: 'dsh/managed/report-package', export: './advice', sha256 }
   const register = value => writeFileSync(registry, JSON.stringify({ extensions: [
-    { id: 'security-operations-compositions', path: 'mcp', imports: { [REPORT_ADVICE_IMPORT]: value } },
+    { id: 'report-advice-test', path: 'mcp', imports: { [REPORT_ADVICE_IMPORT]: value } },
   ] }))
   const expose = path => writeFileSync(packageJson, JSON.stringify({ exports: { './advice': path } }))
   mkdirSync(data)

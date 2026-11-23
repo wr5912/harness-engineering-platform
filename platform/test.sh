@@ -130,7 +130,7 @@ case "${1:-help}" in
     ;;
   test-unit)
     cd "$ROOT"
-    run_node_suite test-unit --import "$ROOT/platform/mcp/security-operations/tests/fixtures/report-advice-loader.mjs"
+    run_node_suite test-unit --import "$ROOT/platform/testkit/report-advice-loader.mjs"
     ;;
   test-composition-contract)
     cd "$ROOT"
@@ -146,7 +146,7 @@ case "${1:-help}" in
     ;;
   test-report-browser)
     cd "$ROOT"
-    run_node_suite test-report-browser --import "$ROOT/platform/mcp/security-operations/tests/fixtures/report-advice-loader.mjs"
+    run_node_suite test-report-browser --import "$ROOT/platform/testkit/report-advice-loader.mjs"
     ;;
   test-store)
     cd "$ROOT"
@@ -186,14 +186,14 @@ case "${1:-help}" in
     run_node --test ../../runtime/adapters/dsh-container/test_business.mjs
     ;;
   test-fast)
-    run_node_suite test-unit --import "$ROOT/platform/mcp/security-operations/tests/fixtures/report-advice-loader.mjs"
+    run_node_suite test-unit --import "$ROOT/platform/testkit/report-advice-loader.mjs"
     test_python
     test_deploy
     test_runtime
     test_research
     ;;
   test)
-    run_node_suite test-unit --import "$ROOT/platform/mcp/security-operations/tests/fixtures/report-advice-loader.mjs"
+    run_node_suite test-unit --import "$ROOT/platform/testkit/report-advice-loader.mjs"
     test_python
     test_deploy
     test_runtime
