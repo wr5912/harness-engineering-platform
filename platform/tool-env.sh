@@ -93,6 +93,7 @@ fi
 HEP_PNPM=$(hep_env_absolute "${HEP_PNPM:-}")
 hash -r 2>/dev/null || true
 export HEP_NODE HARNESS_NODE="$HEP_NODE" HEP_PYTHON HARNESS_PYTHON="$HEP_PYTHON" HEP_PNPM HEP_ENV_ACTIVE=1 HEP_ENV_VERSION=1
-PATH="$(dirname -- "$HEP_NODE"):$(dirname -- "$HEP_PYTHON")${HEP_PNPM:+:$(dirname -- "$HEP_PNPM")}:$HEP_ROOT/bin:${PATH:-}"
+# pnpm 会按 PATH 委托 npm。先保留所选 Node 和 pnpm 的工具目录，再加入 Python 目录。
+PATH="$(dirname -- "$HEP_NODE")${HEP_PNPM:+:$(dirname -- "$HEP_PNPM")}:$(dirname -- "$HEP_PYTHON"):$HEP_ROOT/bin:${PATH:-}"
 export PATH
 . "$HEP_ROOT/platform/runtime-env.sh" || { return 2 2>/dev/null || exit 2; }
