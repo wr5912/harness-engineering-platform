@@ -90,6 +90,8 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
     for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts", "prepare-verification-home.mjs", "runtime-packages.mjs"):
         paths[name] = adapter / name
     program = adapter.parent.parent.parent
+    if runtime_role == "managed":
+        paths["platform/build-env.mts"] = program / "platform/build-env.mts"
     runtime_files = ["model-binding-runtime.js"]
     if runtime_role == "standalone":
         runtime_files.extend(("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js"))

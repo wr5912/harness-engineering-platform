@@ -1,7 +1,8 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { preparedBuildNpm } from '../../../platform/build-env.mts'
 import { readRuntimeRole, runtimeDependenciesForRole } from './runtime-role.mts'
 import type { RuntimeRole } from './runtime-role.mts'
 
@@ -35,8 +36,9 @@ function projectManagedLock(directory: string) {
   const sourceLock = JSON.parse(readFileSync(lockPath, 'utf8'))
   manifest.dependencies = runtimeDependenciesForRole(manifest.dependencies, 'managed')
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
-  execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--omit=dev'], {
-    cwd: directory, stdio: ['ignore', 'ignore', 'inherit'],
+  const env = { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter) }
+  execFileSync(preparedBuildNpm(env), ['install', '--package-lock-only', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--omit=dev'], {
+    cwd: directory, env, stdio: ['ignore', 'ignore', 'inherit'],
   })
   const projected = JSON.parse(readFileSync(lockPath, 'utf8'))
   for (const [path, item] of Object.entries(projected.packages)) {
