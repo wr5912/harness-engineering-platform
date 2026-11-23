@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { candidateDigest, candidateFiles, dataPath, sourceInfo as experimentSource } from '../tasks/files.ts'
-import { businessSource, businessSourceSelector } from './business-source.ts'
+import { candidateDigest, candidateFiles, dataPath } from '../tasks/files.ts'
+import { businessSourceSelector, runtimeSource } from './business-source.ts'
 import { programRoot } from '../workspace.ts'
 import { assertRuntimeCandidateOrigin } from '../models/harness-runtime.ts'
 import { standardDependencies } from '../../../../runtime/adapters/dsh-container/standard-dependencies.mts'
@@ -17,9 +17,9 @@ type Declaration = { kind: 'node' | 'python'; path: string; directory: string; f
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const omitted = ['.venv', 'venv', '.local', '.env']
 function sourceInfo(root: string, id: string) {
-  if (!id?.startsWith('business:')) return experimentSource(root, id)
-  const source = businessSource(root, id)
-  return { id: source.source_id as string, source: source.source_id as string, agent_id: source.agent_id as string,
+  if (typeof id !== 'string' || !id) throw new Error('业务来源不能为空')
+  const source = runtimeSource(root, id)
+  return { id: source.source_id as string,
     candidate: resolve(source.repository_root, source.candidate_root, '..') }
 }
 class DependencyError extends Error {
@@ -72,8 +72,9 @@ function declarationHash(items: Declaration[]) { return hash(JSON.stringify(item
 export function resolvePreparedAssetDependencies(assetRoot: string, experimentId: string, _expected: { image?: string; image_id?: string } = {}, candidatePath?: string): PreparedAssetDependencies {
   try {
     const sourceId = candidatePath && experimentId.startsWith('business:') ? businessSourceSelector(assetRoot, experimentId, candidatePath) : experimentId
-    const source = candidatePath ? { id: sourceId, candidate: assertRuntimeCandidateOrigin(assetRoot, candidatePath) } : sourceInfo(assetRoot, sourceId)
-    if (candidatePath && resolve(sourceInfo(assetRoot, sourceId).candidate) !== resolve(source.candidate)) throw new Error('依赖来源版本不一致')
+    const candidate = candidatePath && assertRuntimeCandidateOrigin(assetRoot, candidatePath)
+    const source = sourceInfo(assetRoot, sourceId)
+    if (candidate && resolve(source.candidate) !== resolve(candidate)) throw new Error('依赖来源版本不一致')
     const items = declarations(source.candidate)
     if (!items.length) return { status: 'ready', reasons: [], mounts: [], environment: {} }
     const standard = standardDependencies(programRoot())

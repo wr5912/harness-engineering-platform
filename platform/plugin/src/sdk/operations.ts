@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { runtimeSource } from '../agents/business-source.ts'
-import { dataPath, sourceInfo } from '../tasks/files.ts'
+import { dataPath } from '../tasks/files.ts'
 import { programRoot, workspaceIdentity, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
 import { redactRunText } from '../agents/run-files.ts'
 import { instanceModelSelection } from '../models/business-default.ts'
@@ -95,9 +95,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
       if (endpoint === 'list') return { ok: true, value: list().filter(item => !body.source || item.source === (/^(business|experiment):/.test(String(body.source)) ? String(body.source) : `experiment:${body.source}`)) }
       if (endpoint === 'guide' || endpoint === 'start') {
         const selector = text(body, 'source'), contract = runtimeSource(root, selector)
-        const source = selector.startsWith('business:')
-          ? { id: selector, source: selector, agent_id: contract.agent_id as string, candidate: join(contract.repository_root, 'agents', contract.agent_id) }
-          : sourceInfo(root, selector)
+        const source = { source: selector, agent_id: contract.agent_id as string, candidate: join(contract.repository_root, 'agents', contract.agent_id) }
         if (contract.profile !== 'sdk') throw new Error('该版本使用 Web 方式，请选择 TypeScript SDK 版本')
         if (endpoint === 'guide') {
           const readAsset = (file: string) => readFileSync(dataPath(source.candidate, file), 'utf8')

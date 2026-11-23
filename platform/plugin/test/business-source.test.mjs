@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
-import { candidateDigest, sourceInfo } from '../src/tasks/files.ts'
+import { candidateDigest } from '../src/tasks/files.ts'
 import { resolveHarnessRuntime } from '../src/models/harness-runtime.ts'
 import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from './fixtures/business-workspace.mjs'
 
@@ -36,9 +36,8 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   assert.equal(pinned.source_id, `business:test-agent@${commit}`)
   assert.equal(pinned.source_commit, commit)
   assert.equal(pinned.candidate_root, 'agents/test-agent/dsh')
+  assert.notEqual(pinned.repository_root, business)
   assert.equal(businessSource(data, 'test-agent').repository_root, business)
-  assert.equal(sourceInfo(data, `business:test-agent@${commit}`).candidate, agent)
-  assert.equal(sourceInfo(data, `business:test-agent@${commit}`).source, `business:test-agent@${commit}`)
   assert.equal(businessRead(data, 'test-agent', 'harness.yaml').content, harness)
   writeFileSync(join(agent, 'harness.yaml'), harness.replace('当前业务', '工作树修改'))
   const changed = businessList(data).agents[0]

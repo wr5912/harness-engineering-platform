@@ -66,6 +66,23 @@ test('固定业务 Candidate 不能因调用方省略版本而回退到当前工
   assert.equal(result.status, 'ready', result.reasons.join(';'))
 })
 
+test('依赖核对拒绝已退役的可变研究来源', async t => {
+  const f = fixture(t)
+  const id = 'EXP-demo-001'
+  const experiment = join(f.data, 'evolution/experiments', id)
+  f.put(join(experiment, 'change.yaml'), `agent_id: demo\nexperiment_id: ${id}\n`)
+  f.put(join(experiment, 'candidate', 'README.md'), '旧研究资产')
+
+  const source = `experiment:${id}`
+  const dependencies = resolvePreparedAssetDependencies(f.data, source)
+  assert.equal(dependencies.status, 'pending')
+  assert.match(dependencies.reasons[0], /研究版本已停用/)
+  const result = await createAssetDependenciesHandler(f.data)({ experiment_id: source })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'dependency_pending')
+  assert.match(result.error.message, /研究版本已停用/)
+})
+
 for (const manifest of [{ dependencies: { 'pinyin-pro': '^99.0.0' } }, { optionalDependencies: { 'not-in-standard-runtime': '1.0.0' } }]) {
   test(`镜像缺少兼容依赖时两条路径均拒绝，旧回执不能绕过：${JSON.stringify(manifest)}`, async t => {
     const f = fixture(t, manifest)
