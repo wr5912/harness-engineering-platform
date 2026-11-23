@@ -90,6 +90,7 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
         paths[name] = adapter / name
     program = adapter.parent.parent.parent
     if runtime_role == "managed":
+        paths["prune-managed-playwright.mts"] = adapter / "prune-managed-playwright.mts"
         paths["platform/build-env.mts"] = program / "platform/build-env.mts"
     runtime_files = ["model-binding-runtime.js"]
     if runtime_role == "standalone":

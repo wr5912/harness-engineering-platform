@@ -45,12 +45,15 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && test -s apps/cli/lib/bin.js \
     && rm -rf /opt/dsh/.git /opt/dsh/.npmrc
 
+FROM build AS managed-build
+COPY prune-managed-playwright.mts /tmp/prune-managed-playwright.mts
+RUN node /tmp/prune-managed-playwright.mts && rm /tmp/prune-managed-playwright.mts
+
 ARG DSH_NODE_BASE
 FROM ${DSH_NODE_BASE} AS runtime-common
 
 ENV COREPACK_HOME=/opt/corepack
 COPY --from=build --chown=node:node /opt/corepack /opt/corepack
-COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh
 
 # 两种 Runtime 均支持中文报告、Python 和时区数据。
@@ -63,8 +66,6 @@ RUN sh /opt/dsh-adapter/apt-mirror.sh "$DSH_APT_MIRROR" \
     && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::ForceIPv4=true \
       install -y --no-install-recommends fontconfig fonts-noto-cjk python3 python3-venv tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && cd /opt/dsh/apps/web \
-    && node --input-type=module -e "await import('fflate')" \
     && fc-cache -f \
     && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK'
 
@@ -104,9 +105,12 @@ ENTRYPOINT ["node", "/opt/dsh/apps/cli/lib/bin.js"]
 
 FROM runtime-common AS managed
 LABEL io.hep.runtime-role=managed
+COPY --from=managed-build --chown=node:node /opt/dsh /opt/dsh
+RUN cd /opt/dsh/apps/web && node --input-type=module -e "await import('fflate')"
 
 FROM runtime-common AS standalone
 LABEL io.hep.runtime-role=standalone
+COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 USER root
 COPY apt-mirror.sh /tmp/hep-apt-mirror.sh
 RUN sh /tmp/hep-apt-mirror.sh "$DSH_APT_MIRROR" \
@@ -114,6 +118,6 @@ RUN sh /tmp/hep-apt-mirror.sh "$DSH_APT_MIRROR" \
       install -y --no-install-recommends chromium \
     && rm -rf /var/lib/apt/lists/* /tmp/hep-apt-mirror.sh \
     && cd /opt/dsh/apps/web \
-    && node --input-type=module -e "await import('playwright')" \
+    && node --input-type=module -e "await import('fflate'); await import('playwright')" \
     && chromium --version >/dev/null
 USER node

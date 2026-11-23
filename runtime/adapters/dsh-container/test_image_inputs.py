@@ -18,11 +18,14 @@ class TestImageInputs:
         self.pytest_request.addfinalizer(self.directory.cleanup)
         self.program = Path(self.directory.name) / "program"
         self.adapter = self.program / "runtime/adapters/dsh-container"
-        for name in source_contract.image_build_input_digests():
+        inputs = source_contract.image_build_input_digests() | source_contract.image_build_input_digests(runtime_role="managed")
+        for name in inputs:
             if name.startswith("web/"):
                 relative = "runtime/adapters/dsh-web/lib/" + name.removeprefix("web/")
             elif name.startswith("standalone/"):
                 relative = "platform/plugin/lib/" + name.removeprefix("standalone/")
+            elif name.startswith("platform/"):
+                relative = name
             else:
                 relative = "runtime/adapters/dsh-container/" + name
             target = self.program / relative
@@ -75,4 +78,8 @@ class TestImageInputs:
         assert managed != standalone
         (self.program / "platform/plugin/lib/standalone-plugin.js").write_text("standalone-specific change")
         assert fingerprint("managed") == managed
-        assert fingerprint("standalone") != standalone
+        updated_standalone = fingerprint("standalone")
+        assert updated_standalone != standalone
+        (self.adapter / "prune-managed-playwright.mts").write_text("managed-specific change")
+        assert fingerprint("managed") != managed
+        assert fingerprint("standalone") == updated_standalone
