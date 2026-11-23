@@ -52,6 +52,41 @@ async function serve(t, handler, state) {
   return `http://127.0.0.1:${server.address().port}`
 }
 
+test('共享 OpenAPI 入口保留工具成功和失败的 HTTP 状态', async t => {
+  const upstreamAuthorization = []
+  let base
+  base = await serve(t, (request, response) => {
+    upstreamAuthorization.push(request.headers.authorization)
+    response.setHeader('content-type', 'application/json')
+    if (request.url === '/spec.json') return response.end(JSON.stringify({
+      openapi: '3.0.0', servers: [{ url: base }],
+      paths: {
+        '/accepted': { post: { operationId: 'accept_fixture', responses: { 201: { description: 'Created' } } } },
+        '/busy': { post: { operationId: 'claim_fixture', responses: { 409: { description: 'Busy' } } } },
+      },
+    }))
+    const status = request.url === '/accepted' ? 201 : 409
+    response.writeHead(status).end(JSON.stringify({ receipt: status }))
+  })
+  const manager = await managerModule(t)
+  const servers = [{ id: 'local-status', enabled: true, specUrl: base + '/spec.json', authType: 'credential', tools: { mode: 'all', names: [] } }]
+  const { origin, token } = await groupServer(t, manager, servers, [])
+  const source = new Client({ name: 'openapi-status-fixture', version: '1' })
+  t.after(() => source.close())
+  await source.connect(new StreamableHTTPClientTransport(new URL('/mcp/servers/local-status/v2', origin), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  }))
+  assert.deepEqual((await source.listTools()).tools.map(item => item.name).sort(), ['accept_fixture', 'claim_fixture'])
+  for (const [name, status] of [['accept_fixture', 201], ['claim_fixture', 409]]) {
+    const result = await source.callTool({ name, arguments: {} })
+    assert.equal(result.isError, status >= 400)
+    assert.equal(result.content[0].text, JSON.stringify({ receipt: status }))
+    assert.deepEqual(result._meta?.['io.deepseek.dsh/openapi-response'], { status })
+  }
+  assert.ok(upstreamAuthorization.length >= 3)
+  assert.ok(upstreamAuthorization.every(value => value === undefined), '平台入口的认证信息不能转发给匿名 OpenAPI 服务')
+})
+
 async function fixtureMcp(t, id, reads, resourceOnly = false, duplicateTools = false, state = {}) {
   return serve(t, async (req, res) => {
     if (state.hanging) return

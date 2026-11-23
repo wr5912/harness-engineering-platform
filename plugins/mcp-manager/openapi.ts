@@ -7,6 +7,7 @@ import { serviceFetch, openApiError, type OpenApiStage } from '../../platform/pl
 
 const MAX_DOCUMENT = 2 * 1024 * 1024
 const MAX_RESULT = 1024 * 1024
+const OPENAPI_RESPONSE_META_KEY = 'io.deepseek.dsh/openapi-response'
 
 function requestSignal(server: any): AbortSignal {
   const timeout = AbortSignal.timeout(server.platformTimeoutMs ?? 20_000)
@@ -185,7 +186,8 @@ export async function callOpenApiTool(source: any, name: string, args: any): Pro
   const { response, text, uri } = await execute(source, item, args)
   return { content: [{ type: 'text', text: text || `HTTP ${response.status}` },
     ...(!response.ok ? [{ type: 'text', text: openApiError(new Error(`HTTP ${response.status} ${response.statusText}`),
-      { stage: 'operation', url: uri, method: item.method.toUpperCase(), httpStatus: response.status }).message }] : [])], isError: !response.ok }
+      { stage: 'operation', url: uri, method: item.method.toUpperCase(), httpStatus: response.status }).message }] : [])],
+    isError: !response.ok, _meta: { [OPENAPI_RESPONSE_META_KEY]: { status: response.status } } }
 }
 
 async function readResourceOperation(source: any, item: any, args: any, uri: string): Promise<any> {
