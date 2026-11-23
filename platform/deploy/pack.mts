@@ -8,7 +8,7 @@ import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, ty
 import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
 import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImageInfo } from './image.mts'
-import { inspectDataRoot, copyDataDependencies } from './data.mts'
+import { inspectDataRoot } from './data.mts'
 import { snapshotRepository } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
 import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
@@ -265,7 +265,6 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
   if (dataRoot) {
     dataRepository = copyData(dataRoot, staging, options.assetsDir!, options.includeWorkingTree, Boolean(workspace))
-    if (!workspace) copyDataDependencies(join(staging, bundlePaths.data), options.assetsDir!)
     materializeFrozenCompositionSources(join(staging, bundlePaths.data), dataRoot, options.artifactsDir)
     const knowledge = collectPlatformKnowledge(staging, options.knowledgeDir ?? join(options.assetsDir!, 'knowledge'))
     if (knowledge) runtime.knowledge = knowledge

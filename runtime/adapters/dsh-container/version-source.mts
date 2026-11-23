@@ -1,13 +1,14 @@
-import { versionSource, versionSources } from '../../../platform/plugin/src/agents/version-source.ts'
+import { versionSource } from '../../../platform/plugin/src/agents/version-source.ts'
 import { businessSource } from '../../../platform/plugin/src/agents/business-source.ts'
 
 try {
   const [root, id, commit] = process.argv.slice(2)
   if (!root) throw new Error('缺少数据工作区')
+  if (!id) throw new Error('请指定业务来源或旧版本 ID')
   const checked = commit === '--check-assets' || commit === '--analysis-assets'
-  const source = id?.startsWith('business:') ? businessSource(root, id.slice(9))
+  const source = id.startsWith('business:') ? businessSource(root, id.slice(9))
     : checked ? (await import('../../../platform/plugin/src/agents/candidate-assets.ts')).assertCandidateAssets(root, id, commit !== '--analysis-assets')
-    : id ? versionSource(root, id, commit) : versionSources(root)
+    : versionSource(root, id, commit)
   process.stdout.write(JSON.stringify(source))
 } catch (error) {
   const failed = error as Error & { code?: string; details?: Record<string, unknown> }

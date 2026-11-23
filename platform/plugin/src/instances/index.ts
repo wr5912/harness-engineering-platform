@@ -1,4 +1,4 @@
-import { instanceDesiredSource, versionSources, VERSION_ID } from '../agents/version-source.ts'
+import { instanceDesiredSource } from '../agents/version-source.ts'
 import { businessIdentity, businessSources, businessVersionCatalogAsync, runtimeSource } from '../agents/business-source.ts'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
@@ -7,7 +7,7 @@ import { instanceState as normalizeInstanceState } from './state.ts'
 import { createInstanceOperationStore, InstanceOperationError } from './operations.ts'
 import { execFile as execFileCallback } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -20,7 +20,6 @@ import { checkInstanceRegistrationAvailable, postgresInstanceRegistry, readInsta
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
 const execFile = promisify(execFileCallback)
-const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SECRET_RE = /(Bearer\s+)[^\s,)"']+|(token=)[^\s&)"']+|("(?:api[_-]?key|token|password|secret)"\s*:\s*")[^"]+(")|((?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,)"']+/gi
 const LOG_LIMIT = 20000
@@ -746,31 +745,14 @@ async function detail(assetRoot: string, name: string, signal?: AbortSignal) {
   const listing = await listInstances(assetRoot, signal)
   const instance = listing.instances.find(item => item.name === name)
   if (!instance) throw new Error(`未找到实例 ${name}`)
-  const sourceId = typeof instance.source_id === 'string' ? instance.source_id : ''
-  const experiment = sourceId.startsWith('experiment:') ? sourceId.slice('experiment:'.length) : null
-  const runs = experiment ? await listRuns(assetRoot, experiment) : []
   return {
     instance,
-    runs,
+    runs: [],
     session_scope: {
       home_volume: instance.home_volume,
       preserved: instance.home_preserved,
       note: '会话数据位于实例 HOME；平台不读取会话内容或凭据。',
     },
-  }
-}
-
-async function listRuns(assetRoot: string, experiment: string) {
-  try {
-    const base = join(assetRoot, 'evolution/experiments', experiment, 'runs')
-    const entries = await readdir(base, { withFileTypes: true })
-    return entries
-      .filter(entry => entry.isDirectory() && RUN_ID.test(entry.name))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(entry => ({ id: entry.name, experiment_id: experiment, path: `evolution/experiments/${experiment}/runs/${entry.name}` }))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw error
   }
 }
 

@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { instanceDesiredSource, versionSource, versionSources } from '../src/agents/version-source.ts'
+import { fileURLToPath } from 'node:url'
+import { instanceDesiredSource, versionSource } from '../src/agents/version-source.ts'
 import { assetText } from '../src/agents/asset-text.ts'
 import { VERSION_ID, isVariantIdentity, validVersionId, versionRole } from '../src/version-id.ts'
 
@@ -76,7 +77,10 @@ test('EXP与VAR共享来源读取并保留Agent捕获，VAR必须声明变体计
   assert.throws(() => versionSource(root, variant), /必须声明 compute_variant/)
   writeFileSync(join(exp, 'change.yaml'), identity + 'compute_variant: {strategy: 保留查询}\n')
   assert.equal(versionSource(root, variant).agent_id, 'test-agent')
-  assert.ok(versionSources(root).sources[variant])
+  const bridge = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/version-source.mts', import.meta.url))
+  const listing = spawnSync(process.execPath, [bridge, root], { encoding: 'utf8' })
+  assert.equal(listing.status, 1)
+  assert.match(listing.stderr, /请指定业务来源或旧版本 ID/)
   assert.equal(isVariantIdentity(variant), true)
   assert.equal(isVariantIdentity(id), false)
   for (const metadata of [{ compute_variant: {} }, { variant_kind: 'exploratory' }, { variant_kind: 'end' }, { kind: 'end' }, { variant: 'end' }]) assert.equal(isVariantIdentity(id, metadata), true)
@@ -109,7 +113,6 @@ test('版本当前解析不依赖登记，固定提交不借用工作树，历�
   const old = git(['rev-parse', 'HEAD'])
   assert.equal(versionSource(root, id, old).patch, 'old.patch.yml')
   assert.throws(() => versionSource(root, id), /缺少.*装载声明/)
-  assert.ok(versionSources(root).errors[id])
   writeFileSync(join(exp, 'candidate/harness.yaml'), manifest.replace('dsh/managed/test.patch.yml', '../outside'))
   assert.throws(() => versionSource(root, id), /相对路径/)
   writeFileSync(join(exp, 'change.yaml'), 'agent_id: wrong-agent\nexperiment_id: wrong\n')

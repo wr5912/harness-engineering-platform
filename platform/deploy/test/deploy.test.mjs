@@ -411,6 +411,10 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
   try {
     const program = join(root, 'program'), data = join(root, 'data'), assets = join(root, 'assets')
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
+    const legacy = 'evolution/experiments/EXP-fixture-001'
+    const plugin = legacy + '/candidate/dsh/managed/voice'
+    const oldModule = plugin + '/node_modules/fixture-runtime/index.js'
+    const oldRun = legacy + '/runs/run-archived/observations.md'
     const identityA = { tag: 'hep:frozen-a', fingerprint: `sha256:${'a'.repeat(64)}` }
     const identityB = { tag: 'hep:advanced-b', fingerprint: `sha256:${'b'.repeat(64)}` }
     const manager = { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'same-batch-mcp-token' } }
@@ -443,6 +447,10 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         for (const row of frozenFixtures) write(join(data, row.path), row.bytes)
         write(join(data, 'manifest.yaml'), 'agents:\n- {agent_id: fixture, path: agents/fixture, status: active}\n')
         write(join(data, 'agents/fixture/harness.yaml'), 'agent: {id: fixture}\n')
+        write(join(data, legacy, 'change.yaml'), 'experiment_id: EXP-fixture-001\nagent_id: fixture\n')
+        write(join(data, legacy, 'candidate/harness.yaml'), 'loadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: fixture\n  profile_patch: dsh/managed/fixture.patch.yml\n')
+        write(join(data, plugin, 'package.json'), '{"dependencies":{"fixture-runtime":"1.0.0"}}')
+        write(join(data, oldRun), '固定历史运行\n')
       } else {
         const standalone = join(program, 'runtime/adapters/dsh-container/standalone-deps')
         write(join(standalone, '../source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
@@ -546,6 +554,7 @@ process.exit(result.status ?? 1)
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'stale lock\n')
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
     write(join(assets, 'data', profile, 'node_modules/dsh-example/index.js'), 'export default true\n')
+    write(join(assets, 'data', oldModule), 'export default "retired-runtime"\n')
     const platformLink = join(assets, 'data', profile, 'node_modules/@harness-engineering-platform/harness-platform')
     mkdirSync(join(platformLink, '..'), { recursive: true }); symlinkSync(program, platformLink)
     const result = pack(options)
@@ -554,6 +563,10 @@ process.exit(result.status ?? 1)
     const [small, large] = frozenFixtures
     const bundleData = join(unpacked, 'manager-workspace/harness-engineering-platform-data')
     const packedManifest = JSON.parse(readFileSync(join(unpacked, 'install/manifest.json'), 'utf8'))
+    assert.equal(existsSync(join(bundleData, oldModule)), false)
+    assert.equal(readFileSync(join(bundleData, oldRun), 'utf8'), '固定历史运行\n')
+    assert.equal(readFileSync(join(bundleData, plugin, 'package.json'), 'utf8'), '{"dependencies":{"fixture-runtime":"1.0.0"}}')
+    assert.match(run('git', ['bundle', 'list-heads', join(unpacked, 'install/repositories/data.bundle')]), /[a-f0-9]{40} HEAD/)
     assert.equal(existsSync(join(bundleData, '.local/business-sources/managed-projections')), false)
     assert.equal(readFileSync(join(bundleData, '.local/business-sources/retained/source.txt'), 'utf8'), 'other source state')
     const fileData = Buffer.from(large.bytes), rawDigest = createHash('sha256').update(fileData).digest('hex')

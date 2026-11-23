@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
@@ -126,19 +126,4 @@ export function harnessSource(agentId: string, base: string, harness: MapValue |
     environment_defaults: defaults,
     ...(profile ? { profile_manifest: `${base}/${relative(profile)}` } : {}),
   }
-}
-
-export function versionSources(root: string) {
-  const directory = join(root, 'evolution/experiments')
-  const sources: Record<string, MapValue> = {}, errors: Record<string, string> = {}
-  if (existsSync(directory)) for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!VERSION_ID.test(entry.name)) continue
-    try {
-      const identity = versionIdentity(root, entry.name)
-      if (identity.current_version_id || identity.assets_retired) continue
-      sources[entry.name] = versionSource(root, entry.name)
-    }
-    catch (error) { errors[entry.name] = (error as Error).message }
-  }
-  return { sources, errors }
 }

@@ -25,7 +25,7 @@ async function loadModule() {
   return { module, cleanup: () => rmSync(temp, { recursive: true, force: true }) }
 }
 
-function fixture() {
+function fixture({ legacyInstance } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-platform-instances-'))
   const restoreProgram = overrideProgramRoot(root)
   const state = join(root, 'state')
@@ -88,7 +88,8 @@ if (args[0] === 'ps') {
     {name:'running-one', state:observedStates['running-one']??'running', source_id:'business:real-agent', source_kind:'business', image_tag:'dsh:locked', agent_id:'real-agent', port:3181, home_volume:'home-running', home_preserved:true, container_name:'running-one', observed_at:'2026-10-13T00:00:00.000Z', mounts:{workspace:'/x'}, mount_modes:{workspace:'ro'}},
     {name:'unknown-one', state:'unknown', source_id:'business:real-agent', image_tag:'dsh:locked', agent_id:'real-agent', port:3182, home_volume:null, home_preserved:null, container_name:'unknown-one', observed_at:'2026-10-13T00:00:00.000Z'},
     {name:'absent-one', state:'absent', source_id:'business:real-agent', home_volume:'home-absent', home_preserved:true},
-    ...newBusiness
+    ...newBusiness,
+    ...${JSON.stringify(legacyInstance ? [legacyInstance] : [])}
   ]})
 } else if (args[0] === 'reload') {
   const fs = require('node:fs'), path = require('node:path'), name = args[1]
@@ -400,6 +401,24 @@ test('实例列表保留真实状态，业务实例详情不混入旧 Experiment
     fx.cleanup()
     cleanupModule()
   }
+})
+
+test('实例详情沿用 runs 响应字段，旧来源的本地 Run 留在历史目录', async t => {
+  const { module, cleanup } = await loadModule()
+  const experiment = 'EXP-real-agent-001'
+  const name = 'legacy-one'
+  const fx = fixture({ legacyInstance: { name, state: 'stopped', source_id: `experiment:${experiment}` } })
+  t.after(() => { fx.cleanup(); cleanup() })
+  const run = join(fx.root, 'evolution/experiments', experiment, 'runs/run-12345678-abcd-4123-8123-123456789abc')
+  mkdirSync(run, { recursive: true })
+  const observations = join(run, 'observations.md')
+  writeFileSync(observations, '历史观察\n')
+
+  const detail = await module.createInstancesHandler(fx.root)('detail', { name }, new AbortController().signal)
+  assert.equal(detail.ok, true)
+  assert.equal(detail.value.instance.source_id, `experiment:${experiment}`)
+  assert.deepEqual(detail.value.runs, [])
+  assert.equal(readFileSync(observations, 'utf8'), '历史观察\n')
 })
 
 test('直接地址和操作预览在调用 CLI 前拒绝其它工作区的实例登记', async t => {
