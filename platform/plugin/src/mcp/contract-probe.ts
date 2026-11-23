@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks'
 import { loadOpenApi } from '../../../../plugins/mcp-manager/openapi.ts'
 import { discover } from '../../../../plugins/mcp-manager/discovery.ts'
-import { classifyContractError, mcpContract, openApiContract, type ContractObservation, type ContractService } from '../../../mcp/contracts.mts'
+import { classifyContractError, mcpContract, openApiContract, type ContractObservation, type ContractService, type ContractStage } from '../../../mcp/contracts.mts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 import { listCatalog, withHttpClient } from './client-http.ts'
 import { McpConfigStore } from './store.ts'
@@ -11,24 +11,39 @@ export function contractService(server: any): ContractService {
     authKind: server.authType ?? (server.headers?.length ? 'header' : server.apiKey ? 'openapi_security' : 'anonymous') }
 }
 
+function probeFailure(error: unknown, stage: ContractStage) {
+  const classified = classifyContractError(error, 'protocol_incompatible')
+  return { error: classified.error, stage: classified.stage === 'transport' ? classified.stage : stage }
+}
+
+async function probeNativeCatalog(server: any) {
+  let stage: 'initialize' | 'catalog' = 'initialize'
+  try {
+    const catalog = await withHttpClient(server, async (client, transport) => {
+      stage = 'catalog'
+      const tools = await listCatalog(client, 'tools', server.platformSignal)
+      return mcpContract(tools, transport.protocolVersion)
+    })
+    return { catalog }
+  } catch (error) {
+    server.platformSignal?.throwIfAborted()
+    return probeFailure(error, stage)
+  }
+}
+
 export async function probeMcpContract(server: any, signal?: AbortSignal): Promise<ContractObservation> {
   const at = new Date().toISOString()
   const started = performance.now()
-  let stage: 'specification' | 'initialize' | 'catalog' = server.specUrl ? 'specification' : 'initialize'
   const elapsed = () => ({ at, latencyMs: Math.round(performance.now() - started) })
   try {
-    const catalog = server.specUrl
-      ? await loadOpenApi({ ...server, platformSignal: signal, platformContractProbe: true }).then(source => openApiContract(source.operations.values(), source.version))
-      : await discover({ ...server, platformSignal: signal }, 'native:contract', active => withHttpClient(active, async (client, transport) => {
-        stage = 'catalog'
-        const tools = await listCatalog(client, 'tools', active.platformSignal)
-        return mcpContract(tools, transport.protocolVersion)
-      }))
-    return { ...elapsed(), catalog }
+    const result = server.specUrl
+      ? await loadOpenApi({ ...server, platformSignal: signal, platformContractProbe: true })
+        .then(source => ({ catalog: openApiContract(source.operations.values(), source.version) }))
+      : await discover({ ...server, platformSignal: signal }, 'native:contract', probeNativeCatalog)
+    return { ...elapsed(), ...result }
   } catch (error) {
     signal?.throwIfAborted()
-    const result = classifyContractError(error, 'protocol_incompatible')
-    return { ...elapsed(), ...result, stage: result.stage === 'transport' ? 'transport' : stage }
+    return { ...elapsed(), ...probeFailure(error, server.specUrl ? 'specification' : 'initialize') }
   }
 }
 

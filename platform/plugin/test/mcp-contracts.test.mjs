@@ -67,7 +67,8 @@ async function fixture(t) {
     if (message.method === 'tools/list') await replies.beforeNativeList?.()
     if (response.destroyed) return
     response.writeHead(200, { 'Content-Type': 'application/json', ...(replies.listChanged ? { 'Mcp-Session-Id': 'weather-fixture' } : {}) })
-      .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+      .end(JSON.stringify({ jsonrpc: '2.0', id: message.id,
+        result: message.method === 'tools/list' && replies.nativeInvalidList ? { tools: null } : result }))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   base = 'http://127.0.0.1:' + server.address().port
@@ -122,6 +123,54 @@ test('合同探测区分授权、超时、HTTP 500 和 MCP 协议错误，健康
   const previous = mcpContract([{ name: 'forecast', inputSchema: { type: 'object', properties: { city: { type: 'string' } } } }])
   const current = mcpContract([{ name: 'forecast', inputSchema: { type: 'object', required: ['city'], properties: { city: { type: 'string' } } } }])
   assert.deepEqual(compareCatalog(previous, current).drift, ['forecast'])
+})
+
+test('共用原生发现的探测都记录目录失败阶段，其他来源保有健康状态', { timeout: 10000 }, async t => {
+  const { data } = isolatedWorkspace(t, 'hep-mcp-probe-stage-')
+  const { replies, mcp } = await fixture(t)
+  const healthy = { ...(await fixture(t)).mcp, id: 'healthy-weather' }
+  const baseline = await probeMcpContract(mcp)
+  assert.ok(baseline.catalog)
+  const durable = postgresFile ? createMcpContractStore(data, postgresFile) : undefined
+  const previous = await durable?.observe(contractService(mcp), baseline)
+  const events = new EventEmitter()
+  const requested = once(events, 'requested')
+  let release, listCount = 0
+  const held = new Promise(resolve => { release = resolve })
+  replies.nativeInvalidList = true
+  replies.beforeNativeList = async () => {
+    listCount++
+    events.emit('requested')
+    await held
+  }
+  const first = probeMcpContract(mcp)
+  try {
+    await requested
+    await wait(5)
+    const second = probeMcpContract(mcp)
+    const other = await probeMcpContract(healthy)
+    assert.ok(other.catalog)
+    release()
+    const failures = await Promise.all([first, second])
+    assert.equal(listCount, 1)
+    if (durable) {
+      for (const failure of failures) await durable.observe(contractService(mcp), failure)
+      await durable.observe(contractService(healthy), other)
+      const statuses = await durable.status([mcp.id, healthy.id])
+      assert.equal(statuses.get(mcp.id).lkgDigest, previous.lkgDigest)
+      assert.equal(statuses.get(healthy.id).state, 'ready')
+      const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+      const db = createStore(readDatabaseUrl(postgresFile))
+      try {
+        const serviceId = workspaceIdentity(data).id + ':' + mcp.id
+        const recorded = await sql`select stage from hep.contract_probes where service_id = ${serviceId}
+          and error_class = 'protocol_incompatible' order by at`.execute(db)
+        assert.deepEqual(recorded.rows, [{ stage: 'catalog' }, { stage: 'catalog' }])
+      } finally { await db.destroy() }
+    }
+    assert.deepEqual(failures.map(({ error, stage }) => [error, stage]),
+      [['protocol_incompatible', 'catalog'], ['protocol_incompatible', 'catalog']])
+  } finally { release() }
 })
 
 test('C-EXT-03 MCP 工具变更通知触发真实目录拉取并发现 schema 漂移', async t => {
@@ -364,8 +413,10 @@ test('数据库审计按所属工作区读取未标注归属的旧 MCP 事件', 
 test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制组合发布', { skip: !postgresFile }, async t => {
   const { data, root } = isolatedWorkspace(t, 'hep-mcp-confirm-')
   const { openapi, replies } = await fixture(t)
+  const { openapi: calendar, replies: independentReplies } = await fixture(t)
+  const independent = { ...calendar, id: 'calendar' }
   // 组合沿用固定操作 ID；测试上游只返回本机天气占位数据。
-  replies.operation = 'get_asset'
+  replies.operation = independentReplies.operation = 'get_asset'
   const plugin = fileURLToPath(new URL('../', import.meta.url))
   const outfile = join(root, 'build', 'mcp.mjs')
   await symlink(join(plugin, 'node_modules'), join(root, 'node_modules'))
@@ -379,8 +430,12 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   writeCompositions(compositionsFile, { schema_version: '1.0', compositions: [make('forecast', 'weather'), make('calendar', 'calendar')] }, readCompositions(compositionsFile).revision)
   const observe = async () => store.observe(contractService(openapi), await probeMcpContract(openapi))
   const baseline = await observe()
+  assert.notEqual(independent.specUrl, openapi.specUrl)
+  const independentBaseline = await store.observe(contractService(independent), await probeMcpContract(independent))
+  assert.equal(independentBaseline.state, 'ready')
+  assert.equal(independentBaseline.lkgDigest, baseline.lkgDigest)
   const original = await store.retainedCatalog(openapi.id, baseline.lkgDigest)
-  const compositionHandler = createMcpHandler(data, { compositionsFile, servers: () => [openapi, { ...openapi, id: 'calendar' }], contracts: store })
+  const compositionHandler = createMcpHandler(data, { compositionsFile, servers: () => [openapi, independent], contracts: store })
   const { acceptContract, assertContract } = contractTools(store)
   let route
   registerMcpRoutes({
@@ -409,10 +464,12 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.match(first.pendingDigest, /^[a-f0-9]{64}$/)
   assert.equal((await accept(first.pendingDigest, { principal: { kind: 'external' } })).error.code, 'forbidden')
   assert.equal((await publish('forecast')).error.code, 'spec_drift')
-  assert.equal((await publish('calendar', beforeIndependent)).ok, true)
   const listed = await call('list', {})
   assert.equal(listed.value.connections.find(item => item.id === openapi.id).contract.pendingDigest, first.pendingDigest)
+  assert.equal(listed.value.connections.find(item => item.id === independent.id).contract.state, 'ready')
   assert.deepEqual(listed.value.compositions.find(item => item.id === 'forecast').reviewTools, [{ service: 'weather', tool: 'get_asset' }])
+  assert.deepEqual(listed.value.compositions.find(item => item.id === 'calendar').reviewTools, [])
+  assert.equal((await publish('calendar', beforeIndependent)).ok, true)
 
   replies.renamed = true
   assert.equal((await accept(first.pendingDigest)).error.code, 'contract_conflict')
