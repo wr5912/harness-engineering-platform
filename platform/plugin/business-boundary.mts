@@ -29,7 +29,7 @@ const roleInputs = {
     'platform/plugin/assets/mcp-credential-layout.json',
     'platform/plugin/src/background.ts',
     'platform/plugin/src/platform-entry.ts',
-    ...['compositions', 'control', 'credential-path', 'definition', 'draft-bindings', 'manager', 'store']
+    ...['compositions', 'configuration-shape', 'control', 'credential-path', 'definition', 'draft-bindings', 'manager', 'store']
       .map(name => `platform/plugin/src/mcp/${name}.ts`),
   ],
   standalone: [
