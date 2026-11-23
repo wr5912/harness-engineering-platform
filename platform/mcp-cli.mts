@@ -56,7 +56,7 @@ function usage(jsonOutput = false, dataDoctor = false) {
   if (dataDoctor) {
     const usage = 'platform/hep data doctor [--data-root <数据根>] [--request-id <id>] [--json]'
     if (jsonOutput) return emit({ schema_version: 1, name: 'hep-data', status: 'succeeded', usage }, { json: true })
-    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录与已启用的 PostgreSQL 实例登记。\n`)
+    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录、已启用的数据域及 PostgreSQL 审计导入。\n`)
     return
   }
   const value = {
@@ -176,9 +176,24 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
         return 1
       }
     }
+    let audit
+    const auditDatabase = environment.HEP_DATABASE_URL_FILE.value
+    if (typeof auditDatabase === 'string' && auditDatabase) {
+      try {
+        const { reconcileAudit } = await import('./store/audit.mts')
+        audit = await reconcileAudit(root, auditDatabase)
+      } catch {
+        emit(receipt('failed', options, undefined, { code: 'postgres_unavailable', message: '数据服务不可用，无法核对审计域' }), options)
+        return 1
+      }
+      if (audit.issues.length) {
+        emit({ ...receipt('failed', options, undefined, { code: 'audit_reconcile_failed', message: 'PostgreSQL 审计域未通过对账' }), audit }, options)
+        return 1
+      }
+    }
     return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans,
-      ...(instances ? { instances } : {}), ...(evaluation ? { evaluation } : {}),
-      ...(business_control ? { business_control } : {}), ...(mcp ? { mcp } : {}) }), options)
+      ...(instances ? { instances } : {}), ...(evaluation ? { evaluation } : {}), ...(business_control ? { business_control } : {}),
+      ...(mcp ? { mcp } : {}), ...(audit ? { audit } : {}) }), options)
   }
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []

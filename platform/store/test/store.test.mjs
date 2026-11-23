@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +16,7 @@ import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, 
 import { setEnvironment } from '../../env/config.mts'
 import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
-import { importAudit, listWorkspaceAudit, planAuditImport } from '../audit.mts'
+import { importAudit, listWorkspaceAudit, planAuditImport, recordWorkspaceAudit } from '../audit.mts'
 import { restoreAuthoritativePostgres } from '../restore-authorities.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
@@ -163,9 +163,58 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(readFileSync(businessPath, 'utf8'), before)
     const auditPreview = planAuditImport(data)
     assert.equal(auditPreview.count, 1)
+    setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile] })
+    mkdirSync(join(data, 'mcp'))
+    writeFileSync(join(data, 'mcp', 'manager.json'), '{"schemaVersion":2,"servers":[],"groups":[]}')
+    writeFileSync(join(data, 'mcp', 'validate_catalog.py'), 'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+    const dataCommand = (...args) => {
+      const result = spawnSync(process.execPath, [new URL('../../hep.mts', import.meta.url).pathname, 'data',
+        ...args, '--data-root', data, '--json'], { env: { ...process.env, HEP_ROOT: root }, timeout: 10000, encoding: 'utf8' })
+      return { status: result.status, json: result.stdout ? JSON.parse(result.stdout) : null, stderr: result.stderr }
+    }
+    const pendingAudit = dataCommand('reconcile', 'audit')
+    assert.equal(pendingAudit.status, 1)
+    assert.equal(pendingAudit.json?.status, 'not_imported', pendingAudit.stderr)
+    const pendingDoctor = dataCommand('doctor')
+    assert.equal(pendingDoctor.status, 0, pendingDoctor.stderr)
+    assert.equal(pendingDoctor.json?.value.audit.active, false)
     await assert.rejects(importAudit(data, appFile, '0'.repeat(64)), /摘要已变化/)
     assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'imported')
     assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'unchanged')
+    await recordWorkspaceAudit(data, appFile, { actor: 'fixture', action: 'read', objectKind: 'workspace',
+      objectId: workspace, outcome: 'succeeded' })
+    const importedAudit = dataCommand('reconcile', 'audit')
+    assert.equal(importedAudit.status, 0, importedAudit.stderr)
+    assert.deepEqual(importedAudit.json, { status: 'reconciled', workspace_id: workspace, active: true,
+      source_digest: auditPreview.source_digest, imported_count: 1, database_count: 1, legacy_source: 'matched', issues: [] })
+    const healthyDoctor = dataCommand('doctor')
+    assert.equal(healthyDoctor.status, 0, healthyDoctor.stderr)
+    assert.deepEqual(healthyDoctor.json.value.audit.issues, [])
+    writeFileSync(businessPath, before + '\n')
+    const changedSource = dataCommand('doctor')
+    assert.equal(changedSource.status, 1)
+    assert.equal(changedSource.json.error.code, 'audit_reconcile_failed')
+    assert.deepEqual(changedSource.json.audit.issues.map(issue => issue.code), ['audit_source_changed'])
+    writeFileSync(businessPath, before)
+    await sql`update hep.audit_events set outcome = 'modified-fixture' where detail->>'workspaceId' = ${workspace}
+      and object_id = 'legacy-read'`.execute(admin)
+    const changedEvent = dataCommand('reconcile', 'audit')
+    assert.equal(changedEvent.status, 1)
+    assert.deepEqual(changedEvent.json.issues.map(issue => issue.code), ['audit_event_mismatch'])
+    await sql`update hep.audit_events set outcome = 'completed' where detail->>'workspaceId' = ${workspace}
+      and object_id = 'legacy-read'`.execute(admin)
+    await sql`update hep.domain_imports set row_count = 2 where workspace_id = ${workspace} and domain = 'audit'`.execute(admin)
+    const changedCount = dataCommand('reconcile', 'audit')
+    assert.equal(changedCount.status, 1)
+    assert.deepEqual(changedCount.json.issues.map(issue => issue.code), ['audit_count_mismatch'])
+    await sql`update hep.domain_imports set row_count = 1 where workspace_id = ${workspace} and domain = 'audit'`.execute(admin)
+    const testArchive = businessPath + '.fixture-archive'
+    renameSync(businessPath, testArchive)
+    const archivedAudit = dataCommand('reconcile', 'audit')
+    assert.equal(archivedAudit.status, 0, archivedAudit.stderr)
+    assert.equal(archivedAudit.json.legacy_source, 'absent')
+    assert.deepEqual(archivedAudit.json.issues, [])
+    renameSync(testArchive, businessPath)
     const raw = readFileSync(savedFile, 'utf8')
     await saveInstance(data, appFile, { ...JSON.parse(raw), status: 'running' })
     assert.equal(readFileSync(savedFile, 'utf8'), raw)
@@ -254,6 +303,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, scopedAudit.length + 1)
     assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
     assert.deepEqual((await reconcileInstanceRegistrations(data, appFile)).issues, [])
+    assert.deepEqual(dataCommand('reconcile', 'audit').json, importedAudit.json)
     appendFileSync(backup.archive, 'changed fixture')
     assert.throws(() => restoreDatabase(urlFile, backup.archive, image), /校验和不一致/)
     const beforeBadRestore = readFileSync(routeCache, 'utf8')
@@ -265,6 +315,9 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     admin = undefined
     run('stop', container)
     assert.equal((await inspectStore(appFile)).state, 'unreachable')
+    const offlineAudit = dataCommand('reconcile', 'audit')
+    assert.equal(offlineAudit.status, 1)
+    assert.equal(offlineAudit.json, null)
     assert.equal(readFileSync(savedFile, 'utf8'), raw)
     await assert.rejects(readInstanceRegistration(root, data, 'saved-instance'))
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')

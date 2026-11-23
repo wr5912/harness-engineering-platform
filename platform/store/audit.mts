@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { workspaceLocalPath } from '../paths.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
@@ -9,6 +10,10 @@ import { createStore, readDatabaseUrl } from './store.mts'
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 type AuditStore = ReturnType<typeof createStore>
 type LegacyEvent = { id: string; at: string; action: string; outcome: string; subjectId?: string; requestId?: string }
+type ImportedEvent = {
+  id: string; at: Date; actor: string; action: string; object_kind: string; object_id: string
+  request_id: string | null; outcome: string; legacy: unknown
+}
 type AuditEvent = {
   actor: string
   action: string
@@ -53,10 +58,27 @@ export function listWorkspaceAudit(root: string, urlFile: string, limit = 100) {
   })
 }
 
+function validLegacyEvent(value: unknown): value is LegacyEvent {
+  if (!value || typeof value !== 'object') return false
+  const event = value as Partial<LegacyEvent>
+  return typeof event.id === 'string' && /^[A-Za-z0-9_:-]{1,128}$/.test(event.id)
+    && typeof event.at === 'string' && Number.isFinite(Date.parse(event.at))
+    && typeof event.action === 'string' && event.action.length > 0
+    && typeof event.outcome === 'string' && event.outcome.length > 0
+    && (event.subjectId === undefined || typeof event.subjectId === 'string')
+    && (event.requestId === undefined || typeof event.requestId === 'string')
+}
+
+function legacyEventKey(workspace: string, event: string) {
+  return createHash('sha256').update(workspace + '\0' + event).digest('hex')
+}
+
 function legacyAudit(root: string) {
   const path = workspaceLocalPath(root, 'business-control', 'state.json')
   let bytes: Buffer | undefined
   try {
+    const directories = [workspaceLocalPath(root), workspaceLocalPath(root, 'business-control')]
+    if (!directories.every(directory => lstatSync(directory).isDirectory())) throw new Error('旧审计源目录必须位于当前工作区')
     if (!lstatSync(path).isFile()) throw new Error('旧审计源必须是普通文件')
     bytes = readFileSync(path)
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -64,23 +86,67 @@ function legacyAudit(root: string) {
   if (!Array.isArray(input)) throw new Error('旧审计源缺少事件列表')
   const known = new Set<string>(), events: LegacyEvent[] = [], issues: number[] = []
   input.forEach((event, index) => {
-    if (!event || typeof event.id !== 'string' || !/^[A-Za-z0-9_:-]{1,128}$/.test(event.id) || known.has(event.id)
-      || !Number.isFinite(Date.parse(event.at)) || typeof event.action !== 'string' || !event.action
-      || typeof event.outcome !== 'string' || !event.outcome
-      || event.subjectId !== undefined && typeof event.subjectId !== 'string'
-      || event.requestId !== undefined && typeof event.requestId !== 'string') {
+    if (!validLegacyEvent(event) || known.has(event.id)) {
       issues.push(index)
       return
     }
     known.add(event.id)
     events.push(event)
   })
-  return { workspace_id: workspaceIdentity(root).id, source_digest: createHash('sha256').update(bytes ?? '').digest('hex'), events, issues }
+  return { workspace_id: workspaceIdentity(root).id, source_digest: createHash('sha256').update(bytes ?? '').digest('hex'),
+    present: bytes !== undefined, events, issues }
 }
 
 export function planAuditImport(root: string) {
-  const { events, ...report } = legacyAudit(root)
-  return { ...report, count: events.length }
+  const { workspace_id, source_digest, events, issues } = legacyAudit(root)
+  return { workspace_id, source_digest, issues, count: events.length }
+}
+
+function matchesImportedEvent(workspace: string, row: ImportedEvent): boolean {
+  const event = row.legacy
+  return validLegacyEvent(event) && row.id === legacyEventKey(workspace, event.id)
+    && row.object_kind === 'business-control' && row.object_id === event.id
+    && row.at.getTime() === Date.parse(event.at) && row.actor === (event.subjectId ?? 'legacy-coordinator')
+    && row.action === event.action && row.outcome === event.outcome && row.request_id === (event.requestId ?? null)
+}
+
+function auditSourceCheck(root: string, workspace: string, digest: string, rows: ImportedEvent[]) {
+  try {
+    const source = legacyAudit(root)
+    if (!source.present) return { state: 'absent' } as const
+    if (source.issues.length) return { state: 'invalid' } as const
+    if (source.source_digest !== digest) return { state: 'changed' } as const
+    const recorded = new Map(rows.map(row => [row.id, row.legacy]))
+    const differences = source.events.filter(event => !isDeepStrictEqual(event, recorded.get(legacyEventKey(workspace, event.id)))).length
+    return { state: 'matched', differences } as const
+  } catch {
+    return { state: 'invalid' } as const
+  }
+}
+
+export function reconcileAudit(root: string, urlFile: string) {
+  return workspaceAudit(root, urlFile, async (db, workspace) => {
+    const issues: { code: string; reason: string; count?: number }[] = []
+    const { rows: [receipt] } = await sql<{ source_digest: string; row_count: number; active: boolean }>`
+      select source_digest, row_count, activated_at is not null as active from hep.domain_imports
+      where workspace_id = ${workspace} and domain = 'audit'`.execute(db)
+    if (!receipt) return { workspace_id: workspace, active: false, imported_count: 0, database_count: 0, issues }
+    if (!receipt.active) issues.push({ code: 'audit_not_activated', reason: '审计导入回执尚未激活' })
+    const { rows } = await sql<ImportedEvent>`
+      select id, at, actor, action, object_kind, object_id, request_id, outcome, detail->'legacy' as legacy
+      from hep.audit_events where detail->>'workspaceId' = ${workspace} and detail ? 'legacy'`.execute(db)
+    if (rows.length !== receipt.row_count) issues.push({ code: 'audit_count_mismatch', reason: '已导入审计数量与回执不一致' })
+    const invalid = rows.filter(row => !matchesImportedEvent(workspace, row)).length
+    if (invalid) issues.push({ code: 'audit_event_mismatch', reason: '已导入审计与原始记录不一致', count: invalid })
+    const legacy = auditSourceCheck(root, workspace, receipt.source_digest, rows)
+    if (legacy.state === 'changed') issues.push({ code: 'audit_source_changed', reason: '仍留存的旧审计源与导入摘要不一致' })
+    if (legacy.state === 'invalid') issues.push({ code: 'audit_source_invalid', reason: '仍留存的旧审计源无法校验' })
+    if (legacy.state === 'matched' && legacy.differences) {
+      issues.push({ code: 'audit_source_event_mismatch', reason: '数据库审计内容与旧审计源不一致', count: legacy.differences })
+    }
+    return { workspace_id: workspace, active: receipt.active, source_digest: receipt.source_digest,
+      imported_count: receipt.row_count, database_count: rows.length, legacy_source: legacy.state, issues }
+  })
 }
 
 export async function importAudit(root: string, urlFile: string, expectedDigest: string) {
@@ -98,7 +164,7 @@ export async function importAudit(root: string, urlFile: string, expectedDigest:
       return { status: 'unchanged', count: old.count, source_digest: expectedDigest }
     }
     for (const event of input.events) {
-      const key = createHash('sha256').update(workspace + '\0' + event.id).digest('hex')
+      const key = legacyEventKey(workspace, event.id)
       await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, request_id, outcome, detail)
         values (${key}, ${event.at}::timestamptz, ${event.subjectId ?? 'legacy-coordinator'}, ${event.action}, 'business-control',
           ${event.id}, ${event.requestId ?? null}, ${event.outcome}, ${JSON.stringify({ workspaceId: workspace, legacy: event })}::jsonb)`
