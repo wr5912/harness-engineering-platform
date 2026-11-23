@@ -2367,9 +2367,12 @@ class TestUpPortOwnership:
     """端口归属决定出路：本实例自身占用可重载，其他占用者只能换端口。"""
 
     @pytest.fixture(autouse=True)
-    def setup(self, request):
+    def setup(self, request, monkeypatch):
         self.pytest_request = request
         isolate_registration_guard(self)
+        # 端口归属用例预置 Docker 名称检查通过，隔离启动后的镜像引用维护。
+        monkeypatch.setattr(dev, "require_unused_docker_name", mock.Mock())
+        monkeypatch.setattr(dev, "warn_runtime_image_references", mock.Mock())
         observer = mock.patch.object(dev, "prepare_load_expectation", return_value=None)
         observer.start()
         self.pytest_request.addfinalizer(observer.stop)
@@ -2622,15 +2625,16 @@ class TestUpPortOwnership:
     def test_auto_port_race_fails_without_silent_reselection(self):
         args = self.args(name="new-probe", port=None)
         stdout = io.StringIO()
+        stderr = io.StringIO()
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
                 mock.patch.object(dev, "port_in_use", side_effect=[False, True]), \
                 mock.patch.object(dev, "preflight_new_instance"), \
-                mock.patch.object(dev, "project_containers", return_value=[]), \
                 mock.patch.object(dev, "running_instance_service", return_value=None), \
                 mock.patch.object(dev, "write_instance") as writer, \
-                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             with pytest.raises(SystemExit):
                 dev.command_up(args)
+        assert "端口 18500 已被占用" in stderr.getvalue()
         assert (args.port) == (18500)
         assert (stdout.getvalue()) == ("")
         writer.assert_not_called()
@@ -2656,7 +2660,6 @@ class TestUpPortOwnership:
         with mock.patch.object(dev, "resolve", return_value=self.contract()), \
                 mock.patch.object(dev, "port_in_use", return_value=True), \
                 mock.patch.object(dev, "preflight_new_instance"), \
-                mock.patch.object(dev, "project_containers", return_value=[]), \
                 mock.patch.object(dev, "running_instance_service", return_value=None), \
                 contextlib.redirect_stderr(stderr):
             with pytest.raises(SystemExit):
