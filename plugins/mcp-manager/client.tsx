@@ -608,7 +608,8 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       const currentServerIndex = selectedServerId ? visibleServers.findIndex(server => server.id === selectedServerId) : activeServer
       const editingServer = visibleServers[currentServerIndex]
       const currentCheck = checkOf(editingServer)
-      const contractLabels = { unreachable: '上游不可达', auth_failed: '授权失效', protocol_incompatible: '协议不兼容', spec_drift: '规范漂移', tool_error: '工具调用失败' }
+      const contractLabels = { ready: '合同探测通过', unreachable: '上游不可达', auth_failed: '授权失效',
+        protocol_incompatible: '协议不兼容', spec_drift: '规范漂移', tool_error: '工具调用失败' }
       const contractOf = server => server && !serverDraftChanged(server) ? state.contractStatuses?.[server.id] : undefined
       const currentContract = contractOf(editingServer)
       const acceptCurrentContract = async () => {
@@ -702,11 +703,12 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                   <span className="mcp-service-count">服务 · {visibleServers.length}</span>
                   {filteredServers.map(({ server, index }) => {
                     const check = checkOf(server)
+                    const contract = contractOf(server)
                     const badge = serverDraftChanged(server) ? ['修改未保存', 'changed']
                       : server.enabled === false ? ['已停用', 'neutral']
                       : check?.pending ? ['检查中', 'neutral']
                       : connectionIssue(server) ? [connectionIssue(server), 'changed']
-                      : contractLabels[contractOf(server)?.state] ? [contractLabels[contractOf(server).state], 'failed']
+                      : contract && contractLabels[contract.state] ? [contractLabels[contract.state], contract.state === 'ready' ? 'verified' : 'failed']
                       : check?.failed ? ['检查失败', 'failed']
                       : check?.empty ? ['无可用接口', 'changed']
                       : check?.partial ? ['部分可用', 'changed']
@@ -743,8 +745,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                   <p className="mcp-service-scope">{checks[editingServer.id]?.at ? `最近检查 ${checks[editingServer.id].at}。${!currentCheck ? '配置已变化，旧结果已过期，请重新检查。' : ''}` : ''}{serverDraftChanged(editingServer) ? '当前配置未保存，连接测试使用已保存配置；保存后可检查新配置。' : '连接检查只确认接口读取与工具枚举；实际调用和业务结果待验证。'}{currentCheck?.reason && <span role="alert">{currentCheck.reason}</span>}</p>
                   {openApiDiagnostics(currentCheck?.openapiDiscovery)}
                   {currentContract && (contractLabels[currentContract.state] || currentContract.drift?.length > 0) && <div>
-                    <p role="status">{contractLabels[currentContract.state] || '合同已确认'}
+                    <p role="status">{currentContract.state === 'ready' && currentContract.drift?.length ? '合同已确认' : contractLabels[currentContract.state]}
                       {currentContract.drift?.length > 0 && <> · {currentContract.state === 'ready' ? '已移除工具' : '待复核工具'} {currentContract.drift.join('、')}</>}
+                      {currentContract.at && <> · 最近合同探测 <time dateTime={currentContract.at}>{currentContract.at}</time></>}
                     </p>
                     {currentContract.state === 'auth_failed' && servicePane !== 'connection' && <button type="button" onClick={() => setServicePane('connection')}>更新凭据</button>}
                     {currentContract.pendingDigest && state.writable && form.acceptContract && <button type="button" disabled={acceptingContract || editingServer.enabled === false}
