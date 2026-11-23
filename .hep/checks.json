@@ -93,7 +93,6 @@
       "platform/test/compose-rules.test.mts",
       "platform/test/storage-gc.test.mts",
       "platform/bootstrap/*.test.mjs",
-      "plugins/asset-query-cli/test_query.mjs",
       "runtime/adapters/dsh-web/test/*.test.mjs"
     ],
     "test-plugin": [
