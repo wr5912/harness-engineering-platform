@@ -1,5 +1,5 @@
 {
-  "entry": ["build.mjs", "src/index.ts", "src/client.tsx", "test/**/*.test.mjs"],
+  "entry": ["build.mjs", "src/index.ts", "src/client.tsx", "src/standalone/native-mcp.ts", "test/**/*.test.mjs"],
   "project": ["src/**/*.{ts,tsx}", "*.mjs"],
   "include": ["files", "exports", "dependencies", "devDependencies"]
 }
