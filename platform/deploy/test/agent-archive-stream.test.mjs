@@ -44,3 +44,16 @@ test('独立出包拒绝校验后被替换的归档，并清除本次半包', as
   assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
   assert.deepEqual(readdirSync(f.out), ['.staging'])
 })
+
+test('独立包从链接的资源缓存收录实际 Docker 文件', async t => {
+  const f = fixture(t)
+  const resources = join(f.program, '.local/docker-resources', f.input.arch)
+  const retained = join(f.root, 'retained-docker-resources')
+  renameSync(resources, retained)
+  symlinkSync(retained, resources, 'dir')
+  const result = await packAgent(f.input)
+  const extracted = join(f.root, 'portable')
+  zipExtract(result.archive, extracted)
+  assert.ok(lstatSync(join(extracted, 'host-resources')).isDirectory())
+  assert.equal(sha256File(join(extracted, 'host-resources/docker-compose')), sha256File(join(retained, 'docker-compose')))
+})

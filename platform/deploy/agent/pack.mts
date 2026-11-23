@@ -1,6 +1,6 @@
 import { workspaceLocalPath } from '../../paths.mts'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
@@ -132,9 +132,11 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
       profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
       profilePatch: snapshot.source.patch })
-    const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
+    const hostResources = realpathSync(workspaceLocalPath(input.programRoot, 'docker-resources', input.arch))
     verifyDockerResourceFiles(hostResources, input.arch)
-    await copy(hostResources, join(staging, 'host-resources'), hooks)
+    const bundledHostResources = join(staging, 'host-resources')
+    await copy(hostResources, bundledHostResources, hooks)
+    verifyDockerResourceFiles(bundledHostResources, input.arch)
     await copy(join(input.programRoot, 'platform/deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
     hooks.onProgress?.({ stage: 'image', message: '已核对标准镜像，归档时直接读取镜像文件' })
     const manifest: AgentPackageManifest = {
