@@ -21,6 +21,7 @@ import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
+import { inspectFrozenCompositions, restoreFrozenCompositions } from './frozen-compositions.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -106,7 +107,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     const sourceData = join(bundleRoot, bundlePaths.data)
     if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
   }
-  return { manifest, report }
+  return { manifest, report, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest) }
 }
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
@@ -116,7 +117,7 @@ export function writeDeploymentLocator(dataRoot: string, managerDshHome: string)
 
 export function install(options: InstallOptions): InstallReport {
   console.error('install: 正在核对安装包文件与目标架构')
-  const { manifest, report } = inspectBundle(options)
+  const { manifest, report, frozenCompositions } = inspectBundle(options)
   const { prefix, dataRoot } = report
   const bundleRoot = resolve(options.bundleRoot), warnings = report.warnings
   if (options.dryRun) return report
@@ -137,6 +138,7 @@ export function install(options: InstallOptions): InstallReport {
     }
     let dataCheck: ReturnType<typeof inspectDataRoot> | undefined
     if (manifest.data) {
+      restoreFrozenCompositions(dataRoot, frozenCompositions)
       initializeDeploymentInstanceState(dataRoot)
       dataCheck = inspectDataRoot(dataRoot)
       if (dataCheck.workspaceId && !options.preserveFrom) {

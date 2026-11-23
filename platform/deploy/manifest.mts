@@ -38,6 +38,14 @@ export interface DataEntry {
   skills?: number
 }
 
+export interface FrozenCompositionAsset {
+  id: string
+  publishedVersionId: string
+  flowDigest: string
+  sha256: string
+  bytes: number
+}
+
 export interface Manifest {
   schemaVersion: 1
   package: {
@@ -63,6 +71,7 @@ export interface Manifest {
   files: FileEntry[]
   runtime: Record<string, RuntimeEntry>
   extensions?: Array<{ id: string; output: string }>
+  frozenCompositions?: FrozenCompositionAsset[]
   image?: ImageEntry
   browserTools?: ImageEntry
   postgres?: ImageEntry

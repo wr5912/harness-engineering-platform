@@ -18,6 +18,8 @@ import { install } from '../install.mts'
 import { copyDataState } from '../state.mts'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
 import { writeRuntimeProjection } from './agent-fixture.mjs'
+import { lfxDigest, loadLfxBundle } from '../../plugin/src/mcp/lfx-assets.ts'
+import { publishCompositionVersion, readCompositions, versionConfig } from '../../plugin/src/mcp/compositions.ts'
 
 test('链接发布目录中的扩展编译使用一致的真实程序和数据根', async () => {
   const { root, close } = workspace()
@@ -368,6 +370,16 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     const manager = { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'same-batch-mcp-token' } }
     const sourceAccess = { enabled: true, policy: 'keep-policy', gateway: { host: '127.0.0.1', port: 53105,
       sharedSecretFile: '.local/credentials/business-shared.key', instances: [{ agentId: 'agent', instanceId: 'source-instance' }] } }
+    const fixtureFlow = { data: { edges: [], nodes: [{ id: 'fixed', position: { x: 0, y: 0 },
+      data: { id: 'fixed', node: { is_output: true, template: { code: { value: '# 固定结果' } } } } }] } }
+    const frozenFixtures = [0, 1024 * 1024].map((size, index) => {
+      const bundle = { engine: 'lfx==1.13.1', flow: fixtureFlow, children: {}, modules: { 'fixed.py': '#' + ' '.repeat(size) } }
+      const entry = { id: `fixture-flow-${index}` }, flowDigest = lfxDigest(bundle)
+      publishCompositionVersion(entry, { workflow: entry.id, kind: 'workflow', engine: 'lfx', flowDigest,
+        toolName: entry.id, title: '固定流程', description: '离线测试流程', connectionId: 'platform-compositions' })
+      const path = `mcp/compositions/${entry.id}/versions/${flowDigest}/bundle.json`
+      return { entry, path, bytes: JSON.stringify(bundle, null, 2) + '\n', flowDigest }
+    })
     const controlState = { schemaVersion: 1, restrictionVersion: 7, instances: { source: {} }, sessions: { session: {} },
       resources: { report: {} }, riskFacts: { risk: { scope: { instanceId: 'source-instance' } }, portable: { scope: { agentId: 'agent' } } },
       localRiskFacts: { local: { scope: { runtimeGeneration: 'source-generation' } } }, restrictions: {
@@ -381,6 +393,8 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
       if (repo === data) {
         write(join(data, 'config/business-access.json'), JSON.stringify(sourceAccess))
         write(join(data, 'mcp/manager.json'), JSON.stringify(manager))
+        write(join(data, 'mcp/compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: frozenFixtures.map(row => row.entry) }))
+        for (const row of frozenFixtures) write(join(data, row.path), row.bytes)
         write(join(data, 'manifest.yaml'), 'agents:\n- {agent_id: fixture, path: agents/fixture, status: active}\n')
         write(join(data, 'agents/fixture/harness.yaml'), 'agent: {id: fixture}\n')
       } else {
@@ -435,7 +449,17 @@ if(existsSync(advance)) {
     write(join(data, '.local/artifacts/research/report.md'), 'historical-report')
     for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js',
       'program/platform/plugin/node_modules/stub', 'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assets, path), '')
-    write(join(assets, 'git/git'), '#!/bin/sh\necho git-fixture\n'); chmodSync(join(assets, 'git/git'), 0o755)
+    for (const path of ['node/bin/node', 'pnpm/bin/pnpm', 'python/bin/python3']) {
+      write(join(assets, path), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n')
+      chmodSync(join(assets, path), 0o755)
+    }
+    const gitExecutable = run('/bin/sh', ['-c', 'command -v git']).trim()
+    write(join(assets, 'git/git'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process')
+const result = spawnSync(${JSON.stringify(gitExecutable)}, process.argv.slice(2), { stdio: 'inherit' })
+process.exit(result.status ?? 1)
+`)
+    chmodSync(join(assets, 'git/git'), 0o755)
     const profile = '.local/platform-home/profiles/harness-platform'
     const manifest = JSON.stringify({ dependencies: { 'dsh-example': '1.0.0' }, dsh: { profile: { bundles: ['dsh-example'] } } })
     write(join(data, profile, 'package.json'), manifest)
@@ -456,6 +480,37 @@ if(existsSync(advance)) {
     const result = pack(options)
     const unpacked = join(root, 'unpacked')
     zipExtract(result.archive, unpacked)
+    const [small, large] = frozenFixtures
+    const bundleData = join(unpacked, 'manager-workspace/harness-engineering-platform-data')
+    const packedManifest = JSON.parse(readFileSync(join(unpacked, 'install/manifest.json'), 'utf8'))
+    const fileData = Buffer.from(large.bytes), rawDigest = createHash('sha256').update(fileData).digest('hex')
+    assert.deepEqual(packedManifest.frozenCompositions, [{ id: large.entry.id, publishedVersionId: large.entry.publishedVersionId,
+      flowDigest: large.flowDigest, sha256: rawDigest, bytes: fileData.length }])
+    assert.equal(existsSync(join(bundleData, large.path)), false)
+    assert.equal(readFileSync(join(bundleData, small.path), 'utf8'), small.bytes)
+    const objectPath = `install/offline/lfx-artifacts/${rawDigest}.json`
+    assert.equal(packedManifest.files.find(entry => entry.path === objectPath).sha256, rawDigest)
+    assert.equal(readFileSync(join(data, large.path), 'utf8'), large.bytes)
+    const installation = { bundleRoot: unpacked, prefix: join(root, 'installed'), dataRoot: join(root, 'installed-data'),
+      port: 18120, skipImage: true, skipPrepare: true, start: false, dryRun: false, json: true, deferLocator: true }
+    const artifact = join(unpacked, objectPath)
+    const manifestFile = join(unpacked, 'install/manifest.json')
+    const unmodifiedManifest = readFileSync(manifestFile)
+    packedManifest.frozenCompositions[0].publishedVersionId = '0'.repeat(64)
+    writeFileSync(manifestFile, JSON.stringify(packedManifest))
+    assert.throws(() => install(installation), /冻结组合制品与当前发布版本不符/)
+    writeFileSync(manifestFile, unmodifiedManifest)
+    writeFileSync(artifact, large.bytes + '\n')
+    assert.throws(() => install(installation), /冻结组合制品校验失败：摘要不符/)
+    assert.equal(existsSync(installation.prefix), false)
+    assert.equal(existsSync(installation.dataRoot), false)
+    writeFileSync(artifact, large.bytes)
+    assert.equal(install(installation).status, 'installed')
+    assert.equal(readFileSync(join(installation.dataRoot, large.path), 'utf8'), large.bytes)
+    assert.equal(statSync(join(installation.dataRoot, large.path)).mode, statSync(artifact).mode)
+    const { catalog } = readCompositions(join(installation.dataRoot, 'mcp/compositions.json'))
+    const deployed = versionConfig(catalog, large.entry.id, large.entry.publishedVersionId)
+    assert.equal(lfxDigest(loadLfxBundle(installation.dataRoot, large.entry.id, deployed, catalog)), large.flowDigest)
     assert.equal(readFileSync(join(unpacked, 'harness-engineering-platform/platform/plugin/lib/index.js'), 'utf8'), 'export default "{}";\n')
     assert.ok(existsSync(join(unpacked, 'harness-engineering-platform/platform/plugin/business/runtime.js')))
     assert.equal(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data', patch), 'utf8'), readFileSync(join(data, patch), 'utf8'))

@@ -19,6 +19,7 @@ import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
 import { copyBrowserTools } from './browser-image.mts'
+import { publishFrozenCompositions } from './frozen-compositions.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -260,6 +261,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   }
   console.error('pack: 正在打包机编译已冻结的程序快照')
   const extensions = compileProgramArtifacts(join(staging, bundlePaths.program), dataRoot ? join(staging, bundlePaths.data) : undefined)
+  const frozenCompositions = dataRoot ? publishFrozenCompositions(staging) : []
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
   const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
@@ -298,6 +300,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     workspace,
     runtime,
     extensions,
+    ...(frozenCompositions.length ? { frozenCompositions } : {}),
     image,
     browserTools,
     postgres,
