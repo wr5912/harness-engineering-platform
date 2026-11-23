@@ -9,13 +9,14 @@ import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 
 export const REPORT_ADVICE_IMPORT = '@hep-extension/report-advice'
 export const REPORT_DOCUMENT_IMPORT = '@hep-extension/report-document'
+export const FAULT_REPORT_IMPORT = '@hep-extension/fault-report'
 export const INSPECTION_REPORT_IMPORT = '@hep-extension/inspection-report'
 export const INSPECTION_OPERATIONS_IMPORT = '@hep-extension/inspection-operations'
 export const DIAGNOSTIC_EVIDENCE_IMPORT = '@hep-extension/diagnostic-evidence'
 export const ASSET_ALERTS_IMPORT = '@hep-extension/asset-alerts'
 export const COMPOSITION_TEMPLATES_IMPORT = '@hep-extension/composition-templates'
 export const reportModuleImports = [
-  REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
+  REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
 ] as const
 
 /** 从工作区已声明的业务包导出解析一个内容固定的模块。 */
