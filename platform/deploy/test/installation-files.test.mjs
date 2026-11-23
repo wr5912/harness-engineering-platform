@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { archiveDirectory, backupCapacity, installedLocation, restoreDirectories, verifiedArchive } from '../installation-files.mts'
+import { sha256File } from '../manifest.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { exportFrozenCompositionSource } from '../frozen-compositions.mts'
 import { lfxDigest, loadLfxBundle } from '../../plugin/src/mcp/lfx-assets.ts'
@@ -49,6 +50,19 @@ test('归档摘要不符时预检中止，恢复目标保持原状', t => {
   archives[1].sha256 = '0'.repeat(64)
   assert.throws(() => restoreDirectories(f.location, f.backup, archives), /摘要或大小不符/)
   assert.equal(lstatSync(f.prefix).mode & 0o777, 0o711)
+  assert.equal(existsSync(f.dataRoot), false)
+})
+
+test('归档大小回执不符时不改动恢复目标', t => {
+  const f = fixture(t)
+  const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
+  assert.equal(archives[1].sha256, sha256File(join(f.backup, archives[1].file)))
+  archives[1].bytes++
+  for (const root of f.location.roots) rmSync(root.path, { recursive: true })
+  mkdirSync(f.prefix, { mode: 0o711 })
+  assert.throws(() => restoreDirectories(f.location, f.backup, archives), /摘要或大小不符/)
+  assert.equal(lstatSync(f.prefix).mode & 0o777, 0o711)
+  assert.deepEqual(readdirSync(f.prefix), [])
   assert.equal(existsSync(f.dataRoot), false)
 })
 
