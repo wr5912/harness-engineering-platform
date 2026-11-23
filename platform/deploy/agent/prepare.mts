@@ -8,6 +8,7 @@ import { runtimeDependencies } from './dependencies.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
 import { assertStandaloneRuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
+import { prepareSelectedBusinessBuilds } from '../business-build.mts'
 
 export function defaultAgentResourcesDir(input: Pick<AgentPackageInput, 'programRoot' | 'arch'>): string {
   return workspaceLocalPath(resolve(input.programRoot), 'deploy-assets', input.arch)
@@ -51,6 +52,7 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     catch (error) { console.error(`提醒：运行资源清单尚未生成或无法读取；继续按实际归档或镜像准备：${error instanceof Error ? error.message : error}`) }
     if (previous && (![1, 2].includes(previous.schemaVersion ?? 0) || previous.arch !== input.arch)) console.error('提醒：目标运行资源缓存的版本或架构记录不同；按当前资源准备')
   }
+  await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks)
   const snapshot = inspectAgentSnapshot(input)
   const missing = runtimeDependencies(input, snapshot).filter(item => !item.ready)
   if (missing.length) throw new Error(missing.map(item => `${item.name}：${item.reason}`).join('；'))

@@ -10,6 +10,7 @@ import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { harnessDigest } from '../agent/layout.mts'
+import { prepareSelectedBusinessBuilds } from '../business-build.mts'
 import { agentSeed } from '../agent/seed.mts'
 import { readBusinessDefault, BusinessDefaultError } from '../../plugin/src/models/business-default.ts'
 import { validateStandaloneConfig } from '../../plugin/src/standalone/config.ts'
@@ -17,6 +18,31 @@ import { agentCommand } from '../agent/process.mts'
 import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts'
 
 import { fixture, write, elf, command, catalog, exportRecord } from './agent-fixture.mjs'
+
+test('所选版本的独立媒体从已准备的业务构建取客户端，缺件与损坏缓存拒绝出包', async t => {
+  const f = fixture(t), directory = 'dsh/managed/voice'
+  const packages = { name: 'fixture-voice', version: '1.0.0' }
+  write(join(f.candidate, directory, 'package.json'), JSON.stringify({ ...packages, scripts: { build: 'node build.mjs' },
+    hep: { build: { inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'] } } }))
+  write(join(f.candidate, directory, 'package-lock.json'), JSON.stringify({ ...packages, lockfileVersion: 3, packages: { '': packages } }))
+  write(join(f.candidate, directory, 'build.mjs'), `import {mkdirSync, writeFileSync} from 'node:fs';
+mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export default ' + JSON.stringify(process.env.HEP_BUSINESS_BUILD_COMMIT))
+`)
+  await assert.rejects(packAgent(f.input), /业务插件构建产物尚未准备/)
+  await prepareSelectedBusinessBuilds(f.data, f.id)
+  await prepareSelectedBusinessBuilds(f.data, f.id)
+  const output = `${directory}/lib/client.js`
+  const stale = 'import "fixture-unlocked-dependency"'
+  write(join(f.candidate, output), stale)
+  const prepared = inspectAgentSnapshot(f.input)
+  const { archive, manifest } = await packAgent(f.input), extracted = join(f.root, 'prebuilt-standalone')
+  zipExtract(archive, extracted)
+  assert.equal(harnessDigest(join(extracted, 'harness')), manifest.source.harnessSha256)
+  assert.equal(readFileSync(join(extracted, 'harness', output), 'utf8'), 'export default ' + JSON.stringify(command('git', ['rev-parse', 'HEAD'], f.business)))
+  assert.equal(readFileSync(join(f.candidate, output), 'utf8'), stale)
+  write(prepared.artifacts.get(output).sourcePath, 'fixture corruption')
+  await assert.rejects(packAgent(f.input), /业务插件构建缓存校验失败/)
+})
 
 test('业务制品组按相同内容锁发布、恢复工作区和装入独立 ZIP', async t => {
   const f = fixture(t), assets = 'dsh/managed/voice/assets'

@@ -23,6 +23,7 @@ import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
+import { verifyWorkspaceBusinessOutputs } from './business-build.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -108,6 +109,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     const sourceData = join(bundleRoot, bundlePaths.data)
     if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
   }
+  verifyWorkspaceBusinessOutputs(bundleRoot, manifest)
   return { manifest, report, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
     businessArtifacts: inspectWorkspaceBusinessArtifacts(bundleRoot, manifest) }
 }

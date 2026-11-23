@@ -521,9 +521,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
                 const standalone = await prepareLocalRuntimeImage({ programRoot, dataRoot, arch: plan.arch, role: 'standalone', source }, hooks)
                 await prepareAgentResources({ ...input, localImageId: standalone.id }, hooks)
               }
-            } else if (!sharedArchive) {
-              const { assertStandardRuntimeImage } = await import('./standard-runtime.mts')
-              assertStandardRuntimeImage(programRoot, dataRoot, plan.arch, { archive: join(resources.directory, image.archive), id: image.id, role: 'standalone' }, source)
+            } else {
+              const { prepareSelectedBusinessBuilds } = await import('./business-build.mts')
+              await prepareSelectedBusinessBuilds(dataRoot, source, hooks)
+              if (!sharedArchive) {
+                const { assertStandardRuntimeImage } = await import('./standard-runtime.mts')
+                assertStandardRuntimeImage(programRoot, dataRoot, plan.arch, { archive: join(resources.directory, image.archive), id: image.id, role: 'standalone' }, source)
+              }
             }
             const { prepareDockerResources } = await import('./docker-resources.mts')
             const hostResources = workspaceLocalPath(programRoot, 'docker-resources', plan.arch)

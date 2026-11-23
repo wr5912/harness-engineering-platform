@@ -17,6 +17,7 @@ import { selectedRuntimeImage } from './runtime-image.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { preparePlatformBusinessBuilds } from './business-build.mts'
 
 function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
   if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })
@@ -314,6 +315,7 @@ export function replacePlatformResources(assetsDir: string, staging: string): vo
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
 export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string }, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
+  await preparePlatformBusinessBuilds(dataRoot, hooks)
   await prepareDockerResources(input.arch, workspaceLocalPath(programRoot, 'docker-resources', input.arch), hooks)
   if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
     if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {

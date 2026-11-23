@@ -12,6 +12,7 @@ import { isReplaceableMcpDeclaration, managedMcpDeclarations } from '../../../ru
 import { sha256File } from '../manifest.mts'
 import { runtimePeerDependencyFindings } from './peer-dependencies.mts'
 import { modulePackage } from '../../plugin/business-boundary.mts'
+import { runtimeBusinessOutputs } from '../business-build.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
 import type { Arch } from '../manifest.mts'
 
@@ -73,12 +74,13 @@ function runtimeCandidates(programRoot: string, assetRoot: string, scope: Runtim
     const id = businessIdentity(entry.agent_id).id
     if (entry.path !== `agents/${id}`) throw new Error(`业务仓索引路径与智能体 ID 不一致：${id}`)
     const source = requested ?? `business:${id}`
-    const root = selected?.tag ? businessSource(assetRoot, source).repository_root : repository
+    const fixed = selected?.tag ? businessSource(assetRoot, source) : undefined
+    const root = fixed?.repository_root ?? repository
     const candidate = join(root, entry.path)
     const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
     if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
     const extra = harness?.project_workspace?.path
-    return { id, source, candidate, extra, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
+    return { id, source, candidate, repository, fixedCommit: fixed?.source_commit, extra, profileManifest: harness.loadable_assets?.profile_manifest as string | undefined }
   })
 }
 
@@ -142,7 +144,7 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
   const agentReports: Array<{ agent: string; source: string; imports: string[]; python: string[]; problems: string[] }> = []
   const imports = new Set<string>()
   const python = new Set<string>()
-  for (const { id, source, candidate, extra, profileManifest } of candidates) {
+  for (const { id, source, candidate, repository, fixedCommit, extra, profileManifest } of candidates) {
     const input = { programRoot, assetRoot, arch: options.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64') } as AgentPackageInput
     const agentImports = new Set<string>()
     const agentPython = new Set<string>()
@@ -154,11 +156,12 @@ function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scop
       else for (const name of dependency.dependencies) agentImports.add(name)
     }
     // 无 package.json 的业务脚本也必须声明可装载的第三方模块；不能只检查清单。
-    for (const file of candidateFiles(candidate, ['.venv', 'venv'])) {
+    const generated = runtimeBusinessOutputs(candidate, assetRoot, repository, fixedCommit)
+    for (const file of new Set([...candidateFiles(candidate, ['.venv', 'venv']), ...generated.files.keys()])) {
       if (!/\.(?:[cm]?js|ts)$/.test(file) || /(?:^|\/)(?:test|tests|__tests__)(?:\/)|\.(?:test|spec)\./.test(file)) continue
-      if (replaced.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
+      if (replaced.has(file) || generated.missing.has(file) || /(?:^|\/)(?:smoke-client|build)\.m?js$/.test(file)) continue
       if (!['dsh/managed/', 'dsh/workspace/', ...(extra ? [extra + '/'] : [])].some(root => file.startsWith(root))) continue
-      for (const specifier of specifiers(join(candidate, file))) {
+      for (const specifier of specifiers(generated.files.get(file)?.sourcePath ?? join(candidate, file))) {
         agentImports.add(specifier)
         const name = modulePackage(specifier)
         if (!Object.hasOwn(lockedNode, name)) agentProblems.push(`${id}/${file}: 未锁定第三方导入 ${specifier}`)

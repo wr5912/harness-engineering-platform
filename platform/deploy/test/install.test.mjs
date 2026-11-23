@@ -19,6 +19,7 @@ import { bundlePaths } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
 import { writeRuntimeProjection } from './agent-fixture.mjs'
+import { preparePlatformBusinessBuilds } from '../business-build.mts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
 const previousConfigHome = process.env.XDG_CONFIG_HOME
@@ -505,7 +506,10 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
   const oldPaths = Object.fromEntries(names.map((name, index) => [`${candidate}/${assets}/${name}`, older[index]]))
   repository(business, {
     'manifest.yaml': 'agents:\n- {agent_id: fixture, path: agents/fixture, status: active}\n',
-    [candidate + '/harness.yaml']: 'agent: {id: fixture}\n',
+    [candidate + '/harness.yaml']: 'agent: {id: fixture}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: fixture\n  profile_patch: dsh/managed/fixture.patch.yml\n',
+    [candidate + '/dsh/workspace/AGENTS.md']: '中性的测试角色\n',
+    [candidate + '/dsh/presets/fixture/agent.cordis.yml']: '[]\n',
+    [candidate + '/dsh/managed/fixture.patch.yml']: '[]\n',
     [candidate + '/' + declaration]: JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: names }] }),
     [candidate + '/' + checksums]: checksumData(older), ...oldPaths,
   })
@@ -528,10 +532,20 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
   const oldWorkspaceId = JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id
 
   git(business, 'rm', ...Object.keys(oldPaths))
-  write(join(business, '.gitignore'), Object.keys(oldPaths).map(path => '/' + path).join('\n') + '\n')
+  write(join(business, '.gitignore'), Object.keys(oldPaths).map(path => '/' + path).join('\n') + '\nlib/\n')
   write(join(business, candidate, checksums), checksumData(newer))
+  const plugin = join(business, candidate, 'dsh/managed/client')
+  const pluginPackage = { name: 'fixture-client', version: '1.0.0' }
+  write(join(plugin, 'package.json'), JSON.stringify({ ...pluginPackage, scripts: { build: 'node build.mjs' },
+    hep: { build: { inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'] } } }))
+  write(join(plugin, 'package-lock.json'), JSON.stringify({ ...pluginPackage, lockfileVersion: 3, packages: { '': pluginPackage } }))
+  write(join(plugin, 'build.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs';
+mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export default ' + JSON.stringify(process.env.HEP_BUSINESS_BUILD_COMMIT))
+`)
   git(business, 'add', '.'); git(business, 'commit', '-m', 'fixture locked release')
   const lockedCommit = git(business, 'rev-parse', 'HEAD'), locked = hashes(newer)
+  const generatedBody = 'export default ' + JSON.stringify(lockedCommit)
+  await preparePlatformBusinessBuilds(data)
   for (const [index, sha] of locked.entries()) write(join(data, store, sha), newer[index])
   write(join(data, store, 'unreferenced'), '其他制品不要入包')
   write(join(business, candidate, checksums), '打包前未提交的校验清单改动\n')
@@ -543,6 +557,10 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
   assert.equal(readFileSync(join(current.media, bundlePaths.business, candidate, checksums), 'utf8'), checksumData(newer))
   assert.equal(current.manifest.schemaVersion, 1)
   assert.deepEqual(verifyEntries(current.media, current.manifest.files, [bundlePaths.manifest]), [])
+  const generated = join(candidate, 'dsh/managed/client/lib/client.js')
+  assert.equal(readFileSync(join(current.media, bundlePaths.business, generated), 'utf8'), generatedBody)
+  assert.equal(existsSync(join(business, generated)), false)
+  assert.equal(existsSync(join(current.media, bundlePaths.data, '.local/build-cache/business-plugins')), false)
   assert.equal(existsSync(join(current.media, bundlePaths.data, store)), false)
   assert.deepEqual(readdirSync(join(current.media, medium)).sort(), locked.toSorted())
   for (const [index, sha] of locked.entries()) {
@@ -550,6 +568,10 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
     assert.equal(sha256File(join(current.media, medium, sha)), sha)
   }
   const bad = deploy(current.media, 'artifact-denied')
+  const client = join(current.media, bundlePaths.business, generated)
+  write(client, '损坏生成文件')
+  assert.throws(() => install(bad), /业务插件生成文件缺失或摘要不符/)
+  write(client, generatedBody)
   const firstObject = join(current.media, medium, locked[0]), hidden = firstObject + '.missing'
   const mediaManifest = join(current.media, bundlePaths.manifest)
   const originalManifest = readFileSync(mediaManifest)
@@ -581,6 +603,7 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
     assert.equal(git(installedBusiness, 'rev-parse', 'HEAD'), lockedCommit)
     assert.equal(git(installedBusiness, 'tag', '--list'), 'inline-v1')
     assert.equal(git(installedBusiness, 'status', '--porcelain'), '')
+    assert.equal(readFileSync(join(installedBusiness, generated), 'utf8'), generatedBody)
     for (const [index, sha] of locked.entries()) {
       assert.equal(sha256File(join(installedBusiness, candidate, assets, names[index])), sha)
       assert.equal(sha256File(join(target.dataRoot, store, sha)), sha)

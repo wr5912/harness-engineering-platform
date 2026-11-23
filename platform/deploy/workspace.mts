@@ -6,6 +6,7 @@ import type { Manifest } from './manifest.mts'
 import { managerHome } from '../manager-home.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
+import { copyWorkspaceBusinessOutputs } from './business-build.mts'
 
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
 export function copyManagerState(source: string, target: string): void {
@@ -33,6 +34,7 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') copyManagerState(source, target)
+    if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit)
     repositories.push({ name, source, path, ...repository })
   }
   packWorkspaceBusinessArtifacts(staging, data)

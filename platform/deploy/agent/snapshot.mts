@@ -8,6 +8,7 @@ import { assertStandaloneVersionSupported } from '../../plugin/src/agents/versio
 import { collectEntries, sha256File } from '../manifest.mts'
 import { isGlibcLibrary } from '../fsutil.mts'
 import { businessArtifacts, type BusinessArtifact } from './artifact-groups.mts'
+import { preparedBusinessOutputs } from '../business-build.mts'
 import type { AgentPackageInput, AgentSourceSnapshot, DependencyPackage } from './types.mts'
 
 const allowedRoots = new Map([['dsh/workspace', 'workspace'], ['dsh/presets', 'presets'], ['dsh/managed', 'managed']])
@@ -202,7 +203,12 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (!Array.isArray(bundles) || JSON.stringify(bundles) !== JSON.stringify(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'])) throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
     if (Object.keys(profile.dependencies ?? {}).some(name => !['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'].includes(name))) throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
   }
-  const artifacts = businessArtifacts(candidate, input.assetRoot)
+  const git = source.source_commit ? { commit: source.source_commit, dirty: false } : gitState(source.business_repository)
+  const artifacts = new Map(businessArtifacts(candidate, input.assetRoot))
+  for (const [path, file] of preparedBusinessOutputs(candidate, input.assetRoot, git.commit, !source.source_commit)) {
+    if (artifacts.has(path)) throw new Error(`业务插件构建输出不能同时是锁定制品：${path}`)
+    artifacts.set(path, file)
+  }
   const entries = candidateEntries(candidate, artifacts)
   const digest = entriesDigest(entries)
   if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
@@ -234,7 +240,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     dependency.ready = false; dependency.reason = '已准备业务依赖对应另一标准镜像，需要针对当前运行资源重新准备'
   }
   return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted, artifacts,
-    dependencies, git: { ...gitState(source.business_repository), ...(source.source_commit ? { commit: source.source_commit, dirty: false } : {}) } }
+    dependencies, git }
 }
 
 export function copyAgentSnapshot(snapshot: AgentSourceSnapshot, staging: string, signal?: AbortSignal): void {
