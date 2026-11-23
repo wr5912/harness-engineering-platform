@@ -1,26 +1,28 @@
 import { seedThreatCompositions } from '../src/templates.ts'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import test, { after } from 'node:test'
 import { build } from 'esbuild'
 
 const incident = 'INC-20261015-000001'
 const runId = 'run-12345678-1234-4234-8234-123456789012'
-const root = process.env.HARNESS_ASSET_ROOT
+const pluginRoot = fileURLToPath(new URL('../../../plugin', import.meta.url))
+const fixtures = await mkdtemp(join(tmpdir(), 'nested-composition-'))
+after(() => rm(fixtures, { recursive: true, force: true }))
 const bindings = { socConnectionId: 'soc-test', reportConnectionId: 'report-test', model: { provider: 'test-provider', model: 'original-model', reasoningEffort: 'off' } }
 const modulePromise = (async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'nested-composition-module-'))
-  await symlink(join(process.cwd(), 'node_modules'), join(dir, 'node_modules'), 'dir')
-  const outfile = join(dir, 'index.mjs')
-  await build({ stdin: { contents: "export * from './src/mcp/index.ts'; export * from './src/mcp/compositions.ts'; export * from './src/mcp/nested.ts'", resolveDir: process.cwd(), loader: 'ts' }, outfile, bundle: true, packages: 'external', platform: 'node', format: 'esm' })
+  await symlink(join(pluginRoot, 'node_modules'), join(fixtures, 'node_modules'), 'dir')
+  const outfile = join(fixtures, 'index.mjs')
+  await build({ stdin: { contents: "export * from './src/mcp/index.ts'; export * from './src/mcp/compositions.ts'; export * from './src/mcp/nested.ts'", resolveDir: pluginRoot, loader: 'ts' }, outfile, bundle: true, packages: 'external', platform: 'node', format: 'esm' })
   return import(outfile)
 })()
 
 async function setup(overrides = {}) {
   const module = await modulePromise
-  const dir = await mkdtemp(join(tmpdir(), 'nested-composition-'))
+  const dir = await mkdtemp(join(fixtures, 'catalog-'))
   const file = join(dir, 'compositions.json')
   await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [] }))
   const calls = []

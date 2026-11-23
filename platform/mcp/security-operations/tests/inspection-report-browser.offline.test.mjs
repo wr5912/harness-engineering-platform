@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 const { chromium } = await import(process.env.HARNESS_BROWSER_MODULE || 'playwright-core')
 import { renderInspectionReport } from '../src/reports/inspection.ts'
 import { renderDocument } from '../src/reports/common.ts'
@@ -23,9 +25,12 @@ const otherReport = renderDocument({
 })
 
 test('inspection in-browser defaults, filtering, explicit evidence and independent detail groups', async () => {
-  const browser = await chromium.launch({ executablePath: process.env.HARNESS_BROWSER_EXECUTABLE || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] })
+  const browser = await chromium.launch({ executablePath: process.env.HARNESS_BROWSER_EXECUTABLE || '/usr/bin/google-chrome', headless: true, args: [
+    '--no-sandbox', '--disable-background-networking', '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND',
+  ] })
   try {
-    const page = await browser.newPage()
+    const context = await browser.newContext({ offline: true, serviceWorkers: 'block' })
+    const page = await context.newPage()
     await page.setContent(renderInspectionReport(inspection), { waitUntil: 'load' })
     assert.equal(await page.locator('[data-evidence-panel][hidden]').count(), await page.locator('[data-evidence-panel]').count())
     assert.equal(await page.locator('tr[data-record].selected').count(), 0)
@@ -65,18 +70,17 @@ test('inspection in-browser defaults, filtering, explicit evidence and independe
     for (const id of ['inspection-device-details', 'inspection-rule-details', 'inspection-vulnerability-details']) assert.equal(await page.locator(`#${id}`).evaluate(node => node.open), false)
     assert.equal(await page.locator('#inspection-evidence-details').evaluate(node => node.open), true)
 
-    const other = await browser.newPage()
+    const other = await context.newPage()
     await other.setContent(otherReport, { waitUntil: 'load' })
     assert.equal(await other.locator('[data-evidence-panel]:visible').count(), 1)
     assert.equal(await other.locator('[data-evidence-panel]:visible').getAttribute('data-evidence-panel'), 'fault-1')
   } finally { await browser.close() }
 })
 
-test('read-only saved Run rendering creates distinct review HTML files with byte digests', async () => {
-  const output = '/tmp/inspection-review-fixtures-20261112'
-  const { mkdirSync, writeFileSync, readFileSync: readExisting } = await import('node:fs')
+test('read-only saved Run rendering creates distinct review HTML files with byte digests', async t => {
+  const output = mkdtempSync(join(tmpdir(), 'inspection-review-'))
+  t.after(() => rmSync(output, { recursive: true, force: true }))
   const { createHash } = await import('node:crypto')
-  mkdirSync(output, { recursive: true })
   const cases = [
     ['routine', { ...inspection, kind: 'routine', run_id: 'routine-fixture' }],
     ['deep', inspection],
@@ -94,8 +98,8 @@ test('read-only saved Run rendering creates distinct review HTML files with byte
     const bytes = Buffer.from(html, 'utf8')
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     const path = `${output}/${name}-review-${sha256.slice(0, 12)}.html`
-    try { assert.deepEqual(readExisting(path), bytes, '同摘要测试产物必须保持原字节') } catch (error) { if (error.code !== 'ENOENT') throw error; writeFileSync(path, bytes) }
-    assert.equal(createHash('sha256').update(readExisting(path)).digest('hex'), sha256)
+    writeFileSync(path, bytes, { flag: 'wx' })
+    assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), sha256)
     reports.push({ path, bytes: bytes.byteLength, sha256 })
   }
   assert.equal(reports.length, 2)

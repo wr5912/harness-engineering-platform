@@ -45,11 +45,15 @@
     "test-composition-contract": [
       "platform/extensions/task-examples/test/runtime.test.mjs",
       "platform/mcp/security-operations/tests/asset-alerts.test.mjs",
+      "platform/mcp/security-operations/tests/composition-nested.test.mjs",
       "platform/mcp/security-operations/tests/evaluation-source.test.mjs",
       "platform/mcp/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
       "platform/mcp/security-operations/tests/inspection-rule-matching.test.mjs",
       "platform/mcp/security-operations/tests/native-lifecycle.test.mjs",
       "platform/mcp/security-operations/tests/threat-services.test.mjs"
+    ],
+    "test-report-browser": [
+      "platform/mcp/security-operations/tests/inspection-report-browser.offline.test.mjs"
     ],
     "test-store": [
       "platform/store/test/core.test.mjs",
