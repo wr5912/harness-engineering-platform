@@ -1,14 +1,4 @@
 {
   "schemaVersion": 1,
-  "copies": [
-    {
-      "path": "agents/security-operations-expert/dsh/managed/mcp-manager/connection.ts",
-      "expires": "2026-12-07",
-      "reason": "无业务网关的原生 Web Profile 仍装载该副本，等待平台公共入口完成装载验证",
-      "differences": [
-        { "case": "openapi-empty-credential", "platform": "ready", "business": "blocked" },
-        { "case": "openapi-login-default-token-path", "platform": "ready", "business": "blocked" }
-      ]
-    }
-  ]
+  "copies": []
 }
