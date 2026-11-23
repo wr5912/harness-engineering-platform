@@ -2123,7 +2123,8 @@ class TestUpCommandState:
     ])
     def test_up_projects_platform_group_seed_and_keeps_home(self, isolated_workspace, capsys, entry, existing_home):
         root, business = isolated_workspace
-        candidate = business / "agents/security-operations-expert"
+        agent, = yaml.safe_load((business / "manifest.yaml").read_text())["agents"]
+        candidate = business / agent["path"]
         harness = candidate / "harness.yaml"
         declaration = yaml.safe_load(harness.read_text())
         declaration["loadable_assets"]["profile_manifest"] = "dsh/managed/web-profile.package.json"
