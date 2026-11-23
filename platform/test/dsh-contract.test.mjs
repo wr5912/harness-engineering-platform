@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { inspectDshInternals } from '../dsh/boundary.mts'
+import { installedBusinessBuildDirectory, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../deploy/business-build.mts'
+import { bundlePaths } from '../deploy/bundle-layout.mts'
+import { collectEntries } from '../deploy/manifest.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
 const lockPath = 'runtime/adapters/dsh-container/source.lock.json'
@@ -15,7 +18,8 @@ const cli = join(project, 'platform/dsh/upgrade.mts')
 function testSources(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-dsh-contract-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
-  const program = join(root, 'program'), business = join(root, 'business'), native = join(root, 'upstream')
+  const program = join(root, 'program'), business = join(root, 'business-agents'), native = join(root, 'upstream')
+  const data = join(root, 'data')
   const write = (dir, name, contents) => {
     const file = join(dir, name)
     mkdirSync(dirname(file), { recursive: true })
@@ -59,13 +63,14 @@ function testSources(t) {
     name: '@deepseek-ai/dsh-contract-fixture', exports: { '.': { types: './index.d.ts' } },
   })
   write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: string): string\n')
-  const run = (...args) => {
+  const invoke = (bound, ...args) => {
     const result = spawnSync(process.execPath, [cli, ...args, '--program-root', program, '--business-root', business, '--json'],
-      { encoding: 'utf8', timeout: 30000 })
+      { encoding: 'utf8', timeout: 30000, env: { ...process.env, ...(bound ? { HARNESS_ASSET_ROOT: data, HARNESS_BUSINESS_AGENTS_ROOT: business } : {}) } })
     assert.ok(result.stdout, result.stderr)
     return { code: result.status, receipt: JSON.parse(result.stdout) }
   }
-  return { root, program, business, native, version, candidate, write, run }
+  return { root, program, business, native, version, candidate, write, git, data,
+    run: invoke.bind(undefined, false), runBound: invoke.bind(undefined, true) }
 }
 
 test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插件文件和行', t => {
@@ -80,6 +85,73 @@ test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插�
   assert.ok(diagnostic)
   assert.equal(diagnostic.line, 2)
   assert.match(diagnostic.message, /TS2345/)
+})
+
+test('C-EXT-02 从当前业务回执装载声明并保留真实源码诊断', t => {
+  const { root, business, native, version, data, write, git, runBound } = testSources(t)
+  const plugin = 'agents/sample/dsh/managed/label'
+  const declaration = 'lib/label.d.ts'
+  const outputs = ['lib/label.js', declaration]
+  const inputs = ['package.json', 'package-lock.json', 'src']
+  write(business, '.gitignore', 'lib/\n')
+  write(business, 'agents/sample/harness.yaml', 'fixture\n')
+  write(business, join(plugin, 'package.json'), { name: 'fixture-label', scripts: { build: 'node build.mjs' }, hep: { build: { inputs, outputs } } })
+  write(business, join(plugin, 'package-lock.json'), { lockfileVersion: 3 })
+  const source = join(plugin, 'src/index.ts')
+  write(business, source, 'import { text } from "../lib/label.js"\nimport { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel(text)\n')
+  git(business, 'init', '-q')
+  git(business, 'config', 'user.name', 'fixture')
+  git(business, 'config', 'user.email', 'fixture@example.invalid')
+  git(business, 'add', '.')
+  git(business, 'commit', '-qm', '固定业务插件夹具')
+  const commit = git(business, 'rev-parse', 'HEAD')
+
+  const check = () => runBound('check', '--declarations', native)
+  const missing = check()
+  assert.equal(missing.code, 1)
+  assert.ok(missing.receipt.findings.some(item => /业务插件构建产物尚未准备/.test(item.message)))
+
+  const media = join(root, 'media')
+  for (const path of ['agents/sample/harness.yaml', source, ...inputs.slice(0, 2).map(file => join(plugin, file))]) {
+    write(media, join(bundlePaths.business, path), readFileSync(join(business, path), 'utf8'))
+  }
+  const text = 'export declare const text: string\n'
+  write(media, join(bundlePaths.business, plugin, declaration), text)
+  write(media, join(bundlePaths.business, plugin, outputs[0]), 'export const text = "sample"\n')
+  const manifest = { workspace: { repositories: [{ name: 'business' }] }, files: collectEntries(media) }
+  restoreWorkspaceBusinessOutputs(data, commit, verifyWorkspaceBusinessOutputs(media, manifest))
+  assert.equal(existsSync(join(business, plugin, 'lib')), false)
+  const ready = check()
+  assert.equal(ready.code, 0, JSON.stringify(ready.receipt))
+  assert.equal(existsSync(join(business, plugin, 'lib')), false)
+
+  const stale = 'export declare const text: number\n'
+  write(business, join(plugin, declaration), stale)
+  write(business, join(plugin, outputs[0]), 'export const text = 1\n')
+  const shadowed = check()
+  assert.equal(shadowed.code, 0, JSON.stringify(shadowed.receipt))
+  assert.equal(readFileSync(join(business, plugin, declaration), 'utf8'), stale)
+  assert.equal(git(business, 'status', '--porcelain'), '')
+
+  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: boolean): string\n')
+  const upgrade = runBound('upgrade', '--to', 'v' + version, '--source', native, '--declarations', native, '--dry-run')
+  assert.equal(upgrade.code, 1)
+  const finding = upgrade.receipt.api.findings.find(item => item.path === join(business, source))
+  assert.equal(finding?.line, 3)
+  assert.match(finding.message, /TS2345/)
+  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: string): string\n')
+
+  const cache = join(data, installedBusinessBuildDirectory)
+  const entry = join(cache, readdirSync(cache)[0], 'files', declaration)
+  writeFileSync(entry, stale)
+  const damaged = check()
+  assert.equal(damaged.code, 1)
+  assert.ok(damaged.receipt.findings.some(item => /业务插件构建缓存校验失败/.test(item.message)))
+  writeFileSync(entry, text)
+  git(business, 'commit', '--allow-empty', '-qm', '仅变化来源提交')
+  const mismatched = check()
+  assert.equal(mismatched.code, 1)
+  assert.ok(mismatched.receipt.findings.some(item => /业务插件构建产物尚未准备/.test(item.message)))
 })
 
 test('C-EXT-01 拦截非公开导入、闭包解析和哈希 CSS 类名', () => {

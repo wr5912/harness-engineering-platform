@@ -38,6 +38,8 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, ro
   if (selectedForRole && !image) preparationWarning(`所选镜像 ${selectedForRole.id || selectedForRole.tag} 当前不可用，继续使用已有资源`, hooks)
   if (!matches(image)) image = findAvailableImage({ ...expected, arch })
   if (!matches(image)) {
+    // 镜像脚本先检查全部业务插件的 DSH 类型，冷构建需要同版本生成文件。
+    await preparePlatformBusinessBuilds(dataRoot, hooks)
     await ensureBuildHost(programRoot, hooks)
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机构建当前架构的标准 Runtime 镜像' })
     const baseImage = cachedBaseImage(programRoot, arch)

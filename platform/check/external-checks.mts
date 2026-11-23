@@ -20,7 +20,7 @@ export const externalChecks: Check[] = [
     const data = process.env.HARNESS_ASSET_ROOT
     const business = process.env.HARNESS_BUSINESS_AGENTS_ROOT || (data ? businessAgentsRoot(data) : undefined)
     if (!business) throw Error('构建前请用五仓环境或 HARNESS_BUSINESS_AGENTS_ROOT 明确业务仓')
-    return checkDshApi(context.root, resolve(business)).findings
+    return checkDshApi(context.root, resolve(business), undefined, undefined, data).findings
   } },
   { id: 'C-EXT-03', mode: 'block', scope: 'files', points: ['L'], run(context) {
     const path = 'platform/plugin/test/mcp-contracts.test.mjs'

@@ -56,7 +56,7 @@ export function sourceAtTag(from: DshLock, tag: string, source?: string): DshLoc
 const sameLock = (left: DshLock, right: DshLock) => Object.keys(left).length === Object.keys(right).length
   && Object.keys(left).every(key => left[key as keyof DshLock] === right[key as keyof DshLock])
 
-function prepareUpgrade(root: string, business: string | undefined, options: { to: string, source?: string, declarations?: string }): CandidatePlan {
+function prepareUpgrade(root: string, business: string | undefined, options: { to: string, source?: string, declarations?: string, dataRoot?: string }): CandidatePlan {
   const previous = readDshLock(root)
   const candidate = sourceAtTag(previous, options.to, options.source)
   const plan: CandidatePlan = {
@@ -73,7 +73,7 @@ function prepareUpgrade(root: string, business: string | undefined, options: { t
   }
   const hasDeclarations = options.declarations || process.env.HEP_DSH_DECLARATIONS_ROOT
   if (business && (hasDeclarations || sameLock(candidate, previous))) {
-    plan.api = checkDshApi(root, business, candidate, options.declarations)
+    plan.api = checkDshApi(root, business, candidate, options.declarations, options.dataRoot)
     plan.phases[1].state = plan.api.findings.length ? 'fail' : 'pass'
   }
   return plan
@@ -122,12 +122,12 @@ try {
     const business = options['business-root'] ?? process.env.HARNESS_BUSINESS_AGENTS_ROOT ?? (data ? businessAgentsRoot(data) : undefined)
     if (command === 'check') {
       if (!business) throw Error('需要 --business-root 或五仓运行环境')
-      const result = checkDshApi(root, resolve(business), readDshLock(root), options.declarations)
+      const result = checkDshApi(root, resolve(business), readDshLock(root), options.declarations, data)
       output({ id: 'C-EXT-02', ok: !result.findings.length, ...result })
       process.exitCode = result.findings.length ? 1 : 0
     } else if (command === 'upgrade') {
       if (!options.to || options.from || options.apply || options['dry-run'] && options['stage-lock']) throw Error('upgrade 以 --to TAG 预演。只在通过 API 检查后用 --stage-lock 将候选锁写到新文件')
-      const plan = prepareUpgrade(root, business && resolve(business), { to: options.to, source: options.source, declarations: options.declarations })
+      const plan = prepareUpgrade(root, business && resolve(business), { to: options.to, source: options.source, declarations: options.declarations, dataRoot: data })
       if (options['stage-lock']) {
         const path = resolve(options['stage-lock'])
         if (plan.phases[1].state !== 'pass' || path === join(root, sourceLockPath) || existsSync(path)) throw Error('只接受通过 API 检查的候选版本和不存在的新文件')

@@ -12,5 +12,5 @@
       "typescript": ["../plugin/node_modules/typescript/lib/typescript.d.ts"]
     }
   },
-  "include": ["*.mts", "../check/external-checks.mts"]
+  "include": ["*.mts", "../check/external-checks.mts", "../plugin/src/agents/yaml.d.ts"]
 }

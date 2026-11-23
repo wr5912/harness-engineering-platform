@@ -1,9 +1,12 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { standardNodeModulesRoot } from '../deploy/standard-dependencies.mts'
+import { managedBusinessOutputs } from '../deploy/business-build.mts'
+import { sha256File } from '../deploy/manifest.mts'
+import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 import { declarationsRoot, readDshLock, sourceLockPath } from './source.mts'
 import type { Finding } from '../check/types.mts'
 import { inspectDshInternals } from './boundary.mts'
@@ -121,7 +124,67 @@ function compileProject(compiler: string, config: object, name: string, diagnost
   } finally { rmSync(temporary, { force: true, recursive: true }) }
 }
 
-export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshLock(programRoot), explicit?: string) {
+/** 只替换已生成包的 lib，源码及跨包引用使用原有相对布局。 */
+function linkBusinessSources(root: string, target: string, outputs: Iterable<string>) {
+  const replaced = new Set<string>(), directories = new Set(['.'])
+  for (const path of outputs) {
+    const lib = path.split('/').slice(0, 6).join('/')
+    replaced.add(lib)
+    for (let parent = dirname(lib); parent !== '.'; parent = dirname(parent)) directories.add(parent)
+  }
+  for (const directory of directories) {
+    mkdirSync(join(target, directory), { recursive: true })
+    for (const name of readdirSync(join(root, directory))) {
+      if (name === '.git' || name === '.local') continue
+      const path = join(directory, name)
+      if (!directories.has(path) && !replaced.has(path)) symlinkSync(join(root, path), join(target, path))
+    }
+  }
+}
+
+function projectBusinessOutputs(root: string, dataRoot: string, target: string): boolean {
+  const outputs = new Map<string, { sourcePath: string; sha256: string }>()
+  for (const path of globSync('agents/*/dsh/managed', { cwd: root })) {
+    const candidate = dirname(dirname(path))
+    for (const [file, entry] of managedBusinessOutputs(join(root, candidate), dataRoot)) {
+      outputs.set(join(candidate, file), entry)
+    }
+  }
+  if (!outputs.size) return false
+  linkBusinessSources(root, target, outputs.keys())
+  for (const [path, { sourcePath, sha256 }] of outputs) {
+    const file = join(target, path)
+    mkdirSync(dirname(file), { recursive: true })
+    copyFileSync(sourcePath, file)
+    if (sha256File(file) !== sha256) throw Error(`业务插件生成文件在投影期间变化：${path}`)
+  }
+  return true
+}
+
+function compileBusiness(
+  compiler: string, root: string, files: string[], compilerOptions: object, dataRoot?: string,
+): Finding[] {
+  const binding = dataRoot && businessAgentsRoot(dataRoot)
+  const temporary = binding && existsSync(binding) && realpathSync(binding) === realpathSync(root)
+    ? mkdtempSync(join(tmpdir(), 'hep-dsh-business-api-')) : undefined
+  try {
+    let source = root
+    if (temporary && dataRoot) {
+      try { source = projectBusinessOutputs(root, dataRoot, temporary) ? temporary : root }
+      catch (error) {
+        return [{ path: root, message: error instanceof Error ? error.message : String(error) }]
+      }
+    }
+    const options = source === root ? compilerOptions : { ...compilerOptions, preserveSymlinks: true }
+    return compileProject(compiler, { files: files.map(path => join(source, path)), compilerOptions: options }, '业务插件', source)
+      .map(item => {
+        const absolute = resolve(source, item.path), path = relative(source, absolute)
+        return { ...item, path: path === '..' || path.startsWith('../') || isAbsolute(path) ? absolute : join(root, path) }
+      })
+  } finally { if (temporary) rmSync(temporary, { recursive: true, force: true }) }
+}
+
+export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshLock(programRoot), explicit?: string, dataRoot?: string) {
   const dsh = declarationsRoot(programRoot, lock, explicit)
   const paths = publicDeclarationPaths(dsh)
   const { require, mapped, modules } = typeMap(programRoot, paths)
@@ -158,11 +221,7 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   }, '平台通用插件和适配器', programRoot))
   // 业务插件使用各自的 React 声明。只有 DSH 公开 API 统一覆盖全部项目。
   const { react: _react, 'react-dom': _reactDom, ...businessPaths } = mapped
-  const business = compileProject(compiler, {
-    files: businessFiles.map(path => join(businessRoot, path)), compilerOptions: { ...projectOptions, paths: businessPaths },
-  }, '业务插件', businessRoot).map(item => ({
-    ...item, path: isAbsolute(item.path) ? item.path : join(businessRoot, item.path),
-  }))
+  const business = compileBusiness(compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
   return { declarationsRoot: dsh, version: lock.cli_version, commit: lock.commit, publicExports: Object.keys(paths).length,
     sources: { platform: platformFiles.length, business: businessFiles.length }, findings: [...findings, ...platform, ...business] }
 }

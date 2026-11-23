@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -7,7 +7,7 @@ import test from 'node:test'
 import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { bundledGlibcWarnings } from '../fsutil.mts'
-import { fixture, write } from './agent-fixture.mjs'
+import { command, fixture, write } from './agent-fixture.mjs'
 import { sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
@@ -120,6 +120,54 @@ test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复�
   assert.equal(plan().image.id, undefined)
   write(plan().platform.imageArchive, 'outdated archive')
   assert.equal(plan().image.id, undefined)
+})
+
+test('冷构建标准 Runtime 在进入构建主机前已准备同提交的业务生成文件', async t => {
+  const f = fixture(t)
+  const plugin = join(f.candidate, 'dsh/managed/label')
+  const metadata = { name: 'fixture-label', version: '1.0.0' }
+  write(join(plugin, 'package.json'), JSON.stringify({ ...metadata, scripts: { build: 'node build.mjs' },
+    hep: { build: { inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/revision.js'] } } }))
+  write(join(plugin, 'package-lock.json'), JSON.stringify({ ...metadata, lockfileVersion: 3, packages: { '': metadata } }))
+  write(join(plugin, 'build.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs'
+mkdirSync('lib')
+writeFileSync('lib/revision.js', 'export default ' + JSON.stringify(process.env.HEP_BUSINESS_BUILD_COMMIT))
+`)
+  command('git', ['add', '.'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '固定镜像插件输入'], f.business)
+  const commit = command('git', ['rev-parse', 'HEAD'], f.business)
+  write(join(f.root, 'audit-bin/docker'), '#!/bin/sh\nexit 1\n', 0o755)
+  const user = join(f.root, 'user.npmrc'), global = join(f.root, 'global.npmrc')
+  write(user, '')
+  write(global, '')
+  const npm = { npm_config_cache: join(f.root, 'npm-cache'), npm_config_offline: 'true',
+    npm_config_userconfig: user, npm_config_globalconfig: global }
+  const previous = Object.fromEntries(Object.keys(npm).map(name => [name, process.env[name]]))
+  Object.assign(process.env, npm)
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+
+  const controller = new AbortController(), stopped = Error('固定构建主机边界')
+  const cache = join(f.data, '.local/build-cache/business-plugins')
+  let host
+  assert.equal(existsSync(cache), false)
+  await assert.rejects(prepareRuntimeImage(f.program, 'amd64', join(f.root, 'cold-runtime.tar'), undefined, {
+    signal: controller.signal,
+    command: async (executable, args) => {
+      host = { executable, args, ready: existsSync(cache) }
+      controller.abort(stopped)
+      throw stopped
+    },
+  }, f.data), error => error === stopped)
+  assert.deepEqual(host, { executable: 'docker', args: ['info'], ready: true })
+  const build = join(cache, readdirSync(cache)[0])
+  assert.equal(JSON.parse(readFileSync(join(build, 'receipt.json'), 'utf8')).commit, commit)
+  assert.equal(readFileSync(join(build, 'files/lib/revision.js'), 'utf8'), 'export default ' + JSON.stringify(commit))
+  assert.equal(existsSync(join(plugin, 'lib')), false)
 })
 
 function releaseFixture(t, arch, role) {
