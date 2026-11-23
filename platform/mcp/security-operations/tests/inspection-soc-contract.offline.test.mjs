@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyStatus } from '../src/inspection/status.ts'
+import { classifyStatus } from '@hep-extension/inspection-operations'
 import { classify } from '../compositions/inspection-baseline/src/index.ts'
 import { create } from '../compositions/inspection-vulnerabilities/src/index.ts'
 import { summary, artifacts } from '../src/inspection/index.ts'
