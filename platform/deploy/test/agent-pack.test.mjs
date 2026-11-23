@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { parseEnv } from 'node:util'
 import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
@@ -29,8 +29,45 @@ test('所选版本的独立媒体从已准备的业务构建取客户端，缺�
 mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export default ' + JSON.stringify(process.env.HEP_BUSINESS_BUILD_COMMIT))
 `)
   await assert.rejects(packAgent(f.input), /业务插件构建产物尚未准备/)
-  await prepareSelectedBusinessBuilds(f.data, f.id)
-  await prepareSelectedBusinessBuilds(f.data, f.id)
+  const node = process.execPath, npm = command('sh', ['-c', 'command -v npm'], f.root)
+  const trace = join(f.root, 'npm-trace'), npmCache = join(f.root, 'fixture-npm-cache')
+  const registry = 'https://fixture-registry.invalid/', proxy = 'http://127.0.0.1:9'
+  const blocked = ['HEP_PLATFORM_MODEL_API_KEY', 'HARNESS_GATEWAY_SHARED_TOKEN', 'DATABASE_URL', 'NODE_PATH', 'NODE_OPTIONS', 'npm_config_node_options']
+  write(join(f.root, 'tools/npm'), `#!${node}
+const { appendFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const config = ['npm_config_cache', 'npm_config_offline', 'npm_config_registry', 'HTTPS_PROXY', 'HOME'];
+const env = Object.fromEntries(config.map(key => [key, process.env[key]]));
+const leaked = ${JSON.stringify(blocked)}.filter(key => Object.hasOwn(process.env, key));
+const [command] = process.argv.slice(2);
+appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ command, env, leaked }) + '\\n');
+process.exit(spawnSync(${JSON.stringify(npm)}, process.argv.slice(2), { stdio: 'inherit' }).status ?? 1);
+`, 0o755)
+  symlinkSync(node, join(f.root, 'tools/node'))
+  const buildEnv = { ...Object.fromEntries(blocked.map(key => [key, 'fixture-platform-secret'])), npm_config_cache: npmCache,
+    npm_config_offline: 'true', npm_config_registry: registry, HTTPS_PROXY: proxy }
+  const previous = Object.fromEntries(Object.keys(buildEnv).map(key => [key, process.env[key]]))
+  Object.assign(process.env, buildEnv)
+  process.execPath = join(f.root, 'tools/node')
+  try {
+    await prepareSelectedBusinessBuilds(f.data, f.id)
+    await prepareSelectedBusinessBuilds(f.data, f.id)
+  } finally {
+    process.execPath = node
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  const npmCalls = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(npmCalls.map(call => call.command), ['ci', 'run'])
+  assert.deepEqual(npmCalls.map(call => call.leaked), [[], []])
+  assert.equal(npmCalls[0].env.npm_config_cache, npmCache)
+  assert.equal(npmCalls[0].env.npm_config_registry, registry)
+  assert.equal(npmCalls[0].env.npm_config_offline, 'true')
+  assert.equal(npmCalls[0].env.HTTPS_PROXY, proxy)
+  assert.deepEqual(npmCalls[1].env, { npm_config_offline: 'true', HOME: npmCalls[0].env.HOME })
+  assert.notEqual(npmCalls[1].env.HOME, process.env.HOME)
   const output = `${directory}/lib/client.js`
   const stale = 'import "fixture-unlocked-dependency"'
   write(join(f.candidate, output), stale)
@@ -40,7 +77,13 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(harnessDigest(join(extracted, 'harness')), manifest.source.harnessSha256)
   assert.equal(readFileSync(join(extracted, 'harness', output), 'utf8'), 'export default ' + JSON.stringify(command('git', ['rev-parse', 'HEAD'], f.business)))
   assert.equal(readFileSync(join(f.candidate, output), 'utf8'), stale)
-  write(prepared.artifacts.get(output).sourcePath, 'fixture corruption')
+  const source = prepared.artifacts.get(output).sourcePath
+  const receiptPath = join(dirname(source), '../../receipt.json'), receipt = JSON.parse(readFileSync(receiptPath, 'utf8'))
+  assert.deepEqual([receipt.node, receipt.platform, receipt.arch], [process.version, process.platform, process.arch])
+  write(receiptPath, JSON.stringify({ ...receipt, node: 'v1.0.0' }))
+  await assert.rejects(packAgent(f.input), /业务插件构建缓存清单不完整/)
+  write(receiptPath, JSON.stringify(receipt))
+  write(source, 'fixture corruption')
   await assert.rejects(packAgent(f.input), /业务插件构建缓存校验失败/)
 })
 

@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, resolve } from 'node:path'
-import { workspaceLocalPath } from '../paths.mts'
+import { userHome, workspaceLocalPath } from '../paths.mts'
 import { runtimeSource } from '../plugin/src/agents/business-source.ts'
 import { assertAssetPath, dataPath } from '../plugin/src/tasks/files.ts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
@@ -9,6 +9,13 @@ import { collectEntries, sha256File, sha256Text, verifyEntries, type FileEntry, 
 import { bundlePaths } from './bundle-layout.mts'
 import { agentCommand } from './agent/process.mts'
 import type { AgentPackageHooks } from './agent/types.mts'
+
+const buildToolchain = { node: process.version, platform: process.platform, arch: process.arch }
+const buildCacheSchema = 2
+const npmNetworkEnv = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR']
+const npmInstallConfig = ['cache', 'offline', 'prefer_offline', 'prefer_online', 'registry', 'ca', 'cafile', 'strict_ssl', 'proxy',
+  'https_proxy', 'noproxy', 'userconfig', 'globalconfig', 'logs_max']
 
 interface BusinessBuild {
   directory: string
@@ -58,15 +65,16 @@ function businessBuilds(candidate: string): BusinessBuild[] {
 
 function cachePath(dataRoot: string, build: BusinessBuild, commit: string): string {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('无法取得业务插件明确的完整 Git 提交')
-  const key = sha256Text(JSON.stringify({ schemaVersion: 1, commit, inputs: build.inputs }))
+  const key = sha256Text(JSON.stringify({ schemaVersion: buildCacheSchema, commit, ...buildToolchain, inputs: build.inputs }))
   return workspaceLocalPath(dataRoot, 'build-cache', 'business-plugins', key)
 }
 
 function cachedFiles(root: string, build: BusinessBuild): FileEntry[] | undefined {
   if (!existsSync(root)) return
   if (!lstatSync(root).isDirectory()) throw new Error('业务插件构建缓存不是普通目录')
-  const { schemaVersion, key, files } = JSON.parse(readFileSync(dataPath(root, 'receipt.json'), 'utf8'))
-  if (schemaVersion !== 1 || key !== basename(root) || !Array.isArray(files)
+  const { schemaVersion, key, node, platform, arch, files } = JSON.parse(readFileSync(dataPath(root, 'receipt.json'), 'utf8'))
+  if (schemaVersion !== buildCacheSchema || key !== basename(root) || node !== buildToolchain.node
+    || platform !== buildToolchain.platform || arch !== buildToolchain.arch || !Array.isArray(files)
     || JSON.stringify(files.map(entry => entry.path).sort()) !== JSON.stringify(build.outputs)
     || files.some(entry => entry.type !== 'file' || !/^[a-f0-9]{64}$/.test(entry.sha256))) throw new Error('业务插件构建缓存清单不完整')
   const problems = verifyEntries(dataPath(root, 'files'), files)
@@ -82,20 +90,35 @@ function copyEntry(source: string, target: string, entry: FileEntry): void {
   if (sha256File(destination) !== entry.sha256) throw new Error(`业务插件构建文件在复制期间变化：${entry.path}`)
 }
 
+function buildEnvironments(home: string, commit: string) {
+  const base = { HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
+  const hostHome = userHome()
+  const install: NodeJS.ProcessEnv = { ...base, npm_config_cache: join(hostHome, '.npm'), npm_config_userconfig: join(hostHome, '.npmrc') }
+  for (const name of npmNetworkEnv) if (process.env[name] !== undefined) install[name] = process.env[name]
+  for (const setting of npmInstallConfig) {
+    const key = `npm_config_${setting}`, value = process.env[key] ?? process.env[key.toUpperCase()]
+    if (value !== undefined) install[key] = value
+  }
+  // 仅取包进程可读取打包机的 npm 设置。配方用私有 HOME 和自身已锁定的依赖。
+  const build = { ...base, HEP_BUSINESS_BUILD_COMMIT: commit, npm_config_offline: 'true',
+    npm_config_userconfig: join(home, 'npm-userrc'), npm_config_globalconfig: join(home, 'npm-globalrc') }
+  return { install, build }
+}
+
 async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: string, hooks: AgentPackageHooks): Promise<void> {
   const target = cachePath(dataRoot, build, commit)
   if (cachedFiles(target, build)) return
   mkdirSync(dirname(target), { recursive: true })
   const temporary = mkdtempSync(join(dirname(target), 'prepare-'))
-  const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files')
+  const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
   try {
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
-    const env = { ...process.env, NODE_PATH: undefined, PATH: dirname(process.execPath) + delimiter + (process.env.PATH ?? ''),
-      HEP_BUSINESS_BUILD_COMMIT: commit }
+    mkdirSync(home, { mode: 0o700 })
+    const env = buildEnvironments(home, commit)
     hooks.onProgress?.({ stage: 'resources', message: `正在准备业务插件构建：${build.directory}` })
-    const command = { cwd: source, env, signal: hooks.signal, capture: false }
-    await agentCommand('npm', ['ci', '--prefer-offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], command)
-    await agentCommand('npm', ['run', 'build'], command)
+    const command = { cwd: source, signal: hooks.signal, capture: false }
+    await agentCommand('npm', ['ci', '--prefer-offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], { ...command, env: env.install })
+    await agentCommand('npm', ['run', 'build'], { ...command, env: env.build })
     for (const path of build.outputs) {
       const generated = dataPath(source, path)
       if (!lstatSync(generated, { throwIfNoEntry: false })?.isFile()) throw new Error(`业务插件构建未生成声明文件：${path}`)
@@ -103,8 +126,8 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
       mkdirSync(dirname(output), { recursive: true })
       copyFileSync(generated, output)
     }
-    writeFileSync(join(staged, 'receipt.json'), JSON.stringify({ schemaVersion: 1, key: basename(target), commit,
-      node: process.version, files: collectEntries(files) }) + '\n')
+    writeFileSync(join(staged, 'receipt.json'), JSON.stringify({ schemaVersion: buildCacheSchema, key: basename(target), commit,
+      ...buildToolchain, files: collectEntries(files) }) + '\n')
     hooks.signal?.throwIfAborted()
     try { renameSync(staged, target) }
     catch (error) { if (!cachedFiles(target, build)) throw error }
