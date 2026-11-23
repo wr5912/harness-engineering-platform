@@ -27,7 +27,7 @@ import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
 import { caseBlockRange, caseSourceReferences, createCaseManagementHandler, type RunCaseSource } from '../evaluation/cases.ts'
 import { caseObservation } from '../evaluation/case-observation.ts'
-import { readAssetDiff, readFixedAsset } from './asset-diff.ts'
+import { readFixedAsset } from './fixed-asset.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { createSdkHandler } from '../sdk/operations.ts'
 import { VERSION_ID } from '../version-id.ts'
@@ -633,7 +633,6 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'list': return await list(root, signal)
         case 'description': return await agentDescription(root, body, signal)
         case 'detail': return await businessManagementDetail(root, body, signal)
-        case 'assets/diff': return await readAssetDiff(root, body, signal)
         case 'assets/read-fixed': return await readFixedAsset(root, body, signal)
         case 'cases/list': return await cases(root, body, signal)
         case 'cases/read': return await readCase(root, body, signal)

@@ -47,7 +47,7 @@ export interface AssistantServices {
 }
 
 
-const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/diff', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'fusion/status', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
+const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'fusion/status', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
 for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/usage', 'runtime-images/prune']) readActions.add(action)
 for (const action of ['control/status', 'compositionDetails']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
@@ -167,7 +167,7 @@ export function redactAssistant(value: any): any {
 function wireValue(value: any) {
   // 资产端点已标明脱敏/截断状态；二次日志脱敏不能改写可编辑源码。
   const document = value?.domain === 'agents' && value.action === 'documents/read'
-  const source = document || value?.domain === 'agents' && ['edit/read', 'edit/preview', 'assets/read-fixed', 'assets/diff', 'features/read-source'].includes(value.action)
+  const source = document || value?.domain === 'agents' && ['edit/read', 'edit/preview', 'assets/read-fixed', 'features/read-source'].includes(value.action)
   const decisionFragment = value?.domain === 'agents' && value.action === 'datasets/source' && value.result?.value?.kind === 'decision_fragment'
   const view = (item: any, key = ''): any => {
     if (document && item && typeof item === 'object' && ['page', 'paragraph'].includes(item.kind) && typeof item.text === 'string') {
@@ -847,7 +847,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
         // 缺省目标沿用任务上下文；显式参数始终保留，原生会话不按任务身份限制动作。
         if (domain === 'agents' && state.task_context.skill === 'decision-sample-extraction' && args.action.startsWith('datasets/') && input.run_id === undefined) input.run_id = state.task_context.run_id
         if (domain === 'agents' && state.task_context.skill === 'agent-maintenance' && state.task_context.workflow === 'features') {
-          if (['detail', 'edit/read', 'assets/diff', 'features/read-source', 'features/preview', 'features/proposal'].includes(args.action) && input.experiment_id === undefined) input.experiment_id = state.task_context.experiment_id
+          if (['detail', 'edit/read', 'features/read-source', 'features/preview', 'features/proposal'].includes(args.action) && input.experiment_id === undefined) input.experiment_id = state.task_context.experiment_id
           if (['detail', 'runs/index'].includes(args.action) && input.agent_id === undefined && state.task_context.agent_id) input.agent_id = state.task_context.agent_id
         }
         if (domain === 'agents' && automaticWorkflow(state, args.action, input)) {

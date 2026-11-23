@@ -9,10 +9,10 @@ import { build } from 'esbuild'
 const repo = new URL('../../../', import.meta.url).pathname
 const plugin = new URL('../', import.meta.url).pathname
 const temporaryBuild = mkdtempSync(join(tmpdir(), 'agent-assets-build-'))
-for (const entry of ['asset-diff', 'index']) await build({ entryPoints: [join(plugin, `src/agents/${entry}.ts`)], outfile: join(temporaryBuild, `${entry}.mjs`), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
-const { readAssetDiff, readFixedAsset } = await import(`file://${temporaryBuild}/asset-diff.mjs`)
+for (const entry of ['fixed-asset', 'index']) await build({ entryPoints: [join(plugin, `src/agents/${entry}.ts`)], outfile: join(temporaryBuild, `${entry}.mjs`), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
+const { readFixedAsset } = await import(`file://${temporaryBuild}/fixed-asset.mjs`)
 const { createAgentsHandler } = await import(`file://${temporaryBuild}/index.mjs`)
-const first = 'EXP-first-agent-001-r111111111111', second = 'EXP-first-agent-002-r222222222222'
+const first = 'EXP-first-agent-001-r111111111111'
 function write(file, body) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body) }
 function git(root, args) { const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
 function fixture() {
@@ -23,90 +23,28 @@ function fixture() {
   write(join(root, `evolution/experiments/${first}/candidate/remove.md`), 'removed\n')
   git(root, ['init']); git(root, ['config', 'user.name', 'Test']); git(root, ['config', 'user.email', 'test@example.invalid']); git(root, ['add', '.']); git(root, ['commit', '-m', 'fixture'])
   const commit = git(root, ['rev-parse', 'HEAD'])
-  write(join(root, `evolution/experiments/${second}/change.yaml`), `agent_id: first-agent\nbaseline_ref: git:${commit}\nparent_experiment_id: ${first}\n`)
-  write(join(root, `evolution/experiments/${second}/candidate/keep.md`), 'same\n')
-  write(join(root, `evolution/experiments/${second}/candidate/change.md`), 'new\n')
-  write(join(root, `evolution/experiments/${second}/candidate/add.md`), 'added\n')
   return { root, commit }
 }
 function success(result) { assert.equal(result.ok, true, JSON.stringify(result)); return result.value }
 
-test('固定 Baseline 的增删改和单文件补丁来自实际 Git，比较保持只读', async () => {
+test('智能体 RPC 停用可变 Candidate 比较，仍可回读固定 Git 资产', async () => {
   const { root, commit } = fixture()
   try {
+    const handler = createAgentsHandler(root, undefined, {}, undefined, undefined, 'business')
+    const signal = new AbortController().signal
+    const path = 'change.md'
+    const tracked = join(root, `evolution/experiments/${first}/candidate/${path}`)
+    write(tracked, '仅工作树中的新内容\n')
     const before = git(root, ['status', '--porcelain'])
-    const value = success(await readAssetDiff(root, { experiment_id: second, path: 'change.md' }))
-    assert.equal(value.left.source, `git:${commit}`)
-    assert.deepEqual(value.summary, { added: 1, removed: 1, modified: 1, unchanged: 1 })
-    assert.match(value.selected.diff, /-old\n\+new/)
+    const compared = await handler('assets/diff', { experiment_id: first, path }, signal)
+    assert.equal(compared.error?.code, 'retired')
+    assert.match(compared.error.message, /business-agents.*Git tag/)
+    const fixed = success(await handler('assets/read-fixed', {
+      agent_id: 'first-agent', experiment_id: first, ref: `git:${commit}`, path,
+    }, signal))
+    assert.equal(fixed.selected.content, 'old\n')
+    assert.equal(readFileSync(tracked, 'utf8'), '仅工作树中的新内容\n')
     assert.equal(git(root, ['status', '--porcelain']), before)
-    write(join(root, `evolution/experiments/${first}/candidate/change.md`), 'later working change\n')
-    const fixed = success(await readAssetDiff(root, { experiment_id: second, path: 'change.md' }))
-    assert.equal(fixed.selected.before, 'old\n')
-    const working = success(await readAssetDiff(root, { experiment_id: second, against: first, path: 'change.md' }))
-    assert.equal(working.selected.before, 'later working change\n')
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-test('同 Agent 比较排除环境凭据与依赖，首版空 Baseline 和二进制可说明', async () => {
-  const { root } = fixture()
-  try {
-    write(join(root, `evolution/experiments/${second}/candidate/.env`), 'private-environment')
-    write(join(root, `evolution/experiments/${second}/candidate/local.llm-api-key`), 'private')
-    write(join(root, `evolution/experiments/${second}/candidate/node_modules/package.js`), 'dependency')
-    write(join(root, `evolution/experiments/${second}/candidate/icon.bin`), Buffer.from([0, 1, 2]))
-    const value = success(await readAssetDiff(root, { experiment_id: second, against: first, path: 'icon.bin' }))
-    assert.equal(value.selected.kind, 'binary')
-    assert.equal(value.files.some(file => /\.env|llm-api-key|node_modules/.test(file.path)), false)
-    assert.equal(success(await readAssetDiff(root, { experiment_id: first })).summary.added, 3)
-    write(join(root, 'evolution/experiments/EXP-other-agent-001-r333333333333/change.yaml'), 'agent_id: other-agent\n')
-    assert.equal((await readAssetDiff(root, { experiment_id: second, against: 'EXP-other-agent-001-r333333333333' })).ok, false)
-    assert.equal((await readAssetDiff(root, { experiment_id: second, path: '../../outside' })).ok, false)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-test('差异预览脱敏、符号链接与取消边界', async () => {
-  const { root } = fixture()
-  try {
-    const secret = ['sk', 'a'.repeat(32)].join('-')
-    write(join(root, `evolution/experiments/${second}/candidate/change.md`), `new\nAPI_KEY=${secret}\n`)
-    const value = success(await readAssetDiff(root, { experiment_id: second, path: 'change.md' }))
-    assert.equal(JSON.stringify(value).includes(secret), false)
-    symlinkSync('/etc/passwd', join(root, `evolution/experiments/${second}/candidate/link.txt`))
-    assert.equal((await readAssetDiff(root, { experiment_id: second })).error.code, 'path_rejected')
-    const signal = AbortSignal.abort()
-    assert.equal((await readAssetDiff(root, { experiment_id: second }, signal)).error.code, 'aborted')
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-test('同一资产树在 Git 和目录递归顺序不同时仍具有相同来源摘要', async () => {
-  const { root } = fixture()
-  try {
-    write(join(root, `evolution/experiments/${first}/candidate/a/z.md`), 'nested\n')
-    write(join(root, `evolution/experiments/${first}/candidate/a-b.md`), 'sibling\n')
-    git(root, ['add', `evolution/experiments/${first}`]); git(root, ['commit', '-m', 'ordered assets'])
-    const commit = git(root, ['rev-parse', 'HEAD'])
-    write(join(root, `evolution/experiments/${first}/change.yaml`), `agent_id: first-agent\nbaseline_ref: git:${commit}\nparent_experiment_id: ${first}\n`)
-    const value = success(await readAssetDiff(root, { experiment_id: first }))
-    assert.deepEqual(value.summary, { added: 0, removed: 0, modified: 0, unchanged: 5 })
-    assert.equal(value.left.digest, value.right.digest)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-test('中文与 emoji 按 UTF-8 字节预算完整截断，截断标记依据脱敏后文本', async () => {
-  const { root } = fixture()
-  try {
-    write(join(root, `evolution/experiments/${second}/candidate/change.md`), '中文🙂'.repeat(30000))
-    const value = success(await readAssetDiff(root, { experiment_id: second, path: 'change.md' }))
-    assert.equal(value.selected.truncated, true)
-    assert.ok(Buffer.byteLength(value.selected.after, 'utf8') <= 128 * 1024)
-    assert.equal(value.selected.after.includes('\uFFFD'), false)
-    assert.ok('中文🙂'.repeat(30000).startsWith(value.selected.after))
-    write(join(root, `evolution/experiments/${second}/candidate/large.json`), JSON.stringify({ api_key: '仅用于测试脱敏后的长度'.repeat(10000) }))
-    const redacted = success(await readAssetDiff(root, { experiment_id: second, path: 'large.json' }))
-    assert.equal(redacted.selected.truncated, false)
-    assert.match(redacted.selected.after, /已隐藏/)
-    assert.ok(Buffer.byteLength(redacted.selected.after) < 100)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

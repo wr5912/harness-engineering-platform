@@ -999,6 +999,23 @@ test('全新原生子会话、fork 和普通会话不需要平台激活记录即
   assert.equal((await f.execute('ordinary', 'mcp', 'list')).state, 'completed')
 })
 
+test('管理工具不再公开或执行可变 Candidate 比较，固定历史回读仍可执行', async t => {
+  const f = fixture(t)
+  const id = (await f.rpc('session', {})).value.session_id
+  const action = 'assets/diff'
+  const input = { agent_id: 'basic', experiment_id: 'EXP-basic-001', ref: `git:${'a'.repeat(40)}` }
+  await assert.rejects(f.execute(id, 'agents', action, input), /未知的领域操作/)
+  await assert.rejects(f.execute(id, 'agents', 'describe', { action }), /未知的领域操作/)
+  const allowed = f.tools.get('platform_agents').parameters.properties.action.enum
+  assert.equal(allowed.includes(action), false)
+  assert.equal(allowed.includes('assets/read-fixed'), true)
+  assert.equal(f.calls.some(call => call.endpoint === 'agents/assets/diff'), false)
+  assert.equal((await f.execute(id, 'agents', 'assets/read-fixed', input)).state, 'completed')
+  assert.deepEqual(f.calls.filter(call => call.endpoint === 'agents/assets/read-fixed'), [
+    { endpoint: 'agents/assets/read-fixed', input },
+  ])
+})
+
 test('业务用例更新与业务样例创建可达，写操作经原生许可后只执行一次', async t => {
   const f = fixture(t)
   const id = (await f.rpc('session', { context: { skill: 'agent-maintenance', workflow: 'research' } })).value.session_id
