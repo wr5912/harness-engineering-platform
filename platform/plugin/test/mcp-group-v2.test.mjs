@@ -11,6 +11,7 @@ import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding, withDraftInstance } from '../src/mcp/draft-bindings.ts'
+import { listCatalog } from '../src/mcp/client-http.ts'
 import { migrateServiceOrigins } from '../../../plugins/mcp-manager/resource-address.ts'
 
 async function waitFor(check) {
@@ -51,6 +52,16 @@ async function serve(t, handler, state) {
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   return `http://127.0.0.1:${server.address().port}`
 }
+
+test('来源重复返回同一个发现游标时终止分页', async () => {
+  const cursors = []
+  const source = { async listTools(page) {
+    cursors.push(page?.cursor)
+    return { tools: [], nextCursor: 'weather-fixture-page' }
+  } }
+  await assert.rejects(listCatalog(source, 'tools'), /MCP 发现分页游标重复/)
+  assert.deepEqual(cursors, [undefined, 'weather-fixture-page'])
+})
 
 test('共享 OpenAPI 入口保留工具成功和失败的 HTTP 状态', async t => {
   const upstreamAuthorization = []

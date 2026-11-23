@@ -185,6 +185,42 @@ class TestInstanceReload:
             dev.native_mcp_home_edit("exact-one", current, contract)
         assert patch.read_bytes() == original
 
+    def test_native_mcp_home_retains_same_kind_source_from_fixed_seed_byte_for_byte(self):
+        home = self.target / "dsh-home"
+        patch = home / "profiles/web/cordis.patch.yml"
+        patch.parent.mkdir(parents=True)
+        self.manifest["home_directory"] = str(home)
+        self.manifest.pop("business_control")
+        self.save()
+        original = (f"# 实例私有配置\n- insert:\n  - id: mcp-session-manager\n"
+                    f"    name: '{dev.LEGACY_MCP_ENTRY}'\n    config:\n      servers:\n"
+                    "        - id: weather\n          specUrl: http://127.0.0.1:38108/openapi.json\n"
+                    "          authType: credential\n          apiKey: fixture-home-weather\n"
+                    "          headers: []\n          tools: {mode: all, names: []}\n").encode()
+        fixed = original.decode().replace(dev.LEGACY_MCP_ENTRY, dev.NATIVE_MCP_ENTRY)
+        fixed = fixed.replace("http://127.0.0.1:38108/openapi.json", "https://weather.invalid/source.json")
+        fixed = fixed.replace("fixture-home-weather", "fixture-seed-weather")
+        seed = self.target / "web-profile.seed.patch.yml"
+        current = self.target, self.manifest
+        contract = {"source_ref": "git:" + "c" * 40, "profile_manifest": str(seed.with_name("web-profile.package.json"))}
+        patch.write_bytes(original)
+        patch.chmod(0o640)
+        seed.write_text(fixed.replace("headers: []", "url: https://weather.invalid/mcp"), encoding="utf-8")
+        with pytest.raises(SystemExit):
+            dev.native_mcp_home_edit("exact-one", current, contract)
+        assert patch.read_bytes() == original
+
+        seed.write_text(fixed, encoding="utf-8")
+        edit = dev.native_mcp_home_edit("exact-one", current, contract)
+        assert edit.after == original.replace(dev.LEGACY_MCP_ENTRY.encode(), dev.NATIVE_MCP_ENTRY.encode(), 1)
+        assert edit.receipt["source_ids"] == edit.receipt["retained_source_ids"] == ["weather"]
+        receipt = json.dumps(edit.receipt)
+        assert all(value not in receipt for value in ("fixture-home-weather", "fixture-seed-weather", "weather.invalid"))
+        with dev.apply_native_mcp_home(self.args(native_mcp_home_edit=edit), current) as apply:
+            apply()
+        assert patch.read_bytes() == edit.after
+        assert patch.stat().st_mode & 0o777 == 0o640
+
     @pytest.mark.parametrize("selected,agent,mode", [
         ("business:other-agent", "other-agent", "eval"),
         ("business:fixture@v2", "other-agent", "eval"),

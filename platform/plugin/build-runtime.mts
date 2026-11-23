@@ -100,7 +100,7 @@ export async function checkBusinessMcpDependencies() {
   const build = (options: BuildOptions & { metafile: true }) => esbuild({ ...bundleDefaults, ...options, write: false, logLevel: 'silent' })
   for (const entry of managedEntries) assertBusinessMcpBoundary(await build(managedOptions(entry)), { role: 'managed', cwd: pluginDirectory })
   assertBusinessMcpBoundary(await build(standaloneOptions), { role: 'standalone', cwd: pluginDirectory })
-  assertBusinessMcpBoundary(await build(nativeMcpOptions), { role: 'standalone', cwd: pluginDirectory })
+  assertBusinessMcpBoundary(await build(nativeMcpOptions), { role: 'native-mcp', cwd: pluginDirectory })
 }
 
 function stableDependencyComments(ts: typeof import('typescript'), file: OutputFile, labels: ReadonlyMap<string, string>) {

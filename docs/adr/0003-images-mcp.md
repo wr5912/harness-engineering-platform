@@ -12,4 +12,6 @@
 
 `mcp-client-core` 提供业务侧客户端和通用协议装配。`mcp-group-server` 在独立包提供分组服务。`mcp-platform-gateway` 在平台侧处理上游规范、HTTP 请求、认证、凭据和治理。依赖由 C-DEP-01 白名单检查，构建前检查闭包，构建后在无网络的目标镜像中验证装载、SBOM 和体积。
 
+平台提供的 DSH 原生直连 Web 插件也可在当前进程装配 `mcp-platform-gateway`。此入口使用本实例 HOME 中的来源声明与凭据，可在平台发布服务不可用时直接处理其 OpenAPI 来源。它使用 C-DEP-01 中仅适用于该入口的闭包。托管业务和独立业务包继续按各自的 MCP 依赖白名单构建。
+
 平台单来源发布入口 `/mcp/servers/<id>/v2` 可在 MCP PostgreSQL 登记启用后接受独立的来源 Bearer。调用方将自己持有的随机凭据作为原生 MCP 的 `Authorization: Bearer …` Header，凭据为 64 个小写十六进制字符。平台管理配置保存接口通过修改路径 `["sourceTokenDigests", "<id>"]` 登记或移除凭据的 SHA-256，摘要进入该来源已有的凭据记录和平台私有权威投影。来源许可仅覆盖该来源当前发布的工具和资源。公共分组、管理接入和带业务签名的会话仍使用各自的授权。

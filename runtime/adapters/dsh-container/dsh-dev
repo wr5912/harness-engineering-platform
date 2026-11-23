@@ -1343,6 +1343,25 @@ def native_mcp_has_spec(entry) -> bool:
     return bool(spec.value)
 
 
+def native_mcp_validate_raw_source(entry):
+    fields = mcp_patch_fields(entry)
+    try:
+        address = urllib.parse.urlsplit(fields["specUrl"].value)
+        _ = address.port
+    except ValueError:
+        address = urllib.parse.urlsplit("")
+    if (not address.hostname or address.scheme not in ("http", "https")
+            or address.username is not None or address.password is not None or address.fragment):
+        fail("保留的 OpenAPI 来源规范地址无效")
+    for name in ("url", "managementUrl", "headers"):
+        value = fields.get(name)
+        if value is None or isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:null":
+            continue
+        kind = yaml.SequenceNode if name == "headers" else yaml.ScalarNode
+        if not isinstance(value, kind) or value.value:
+            fail("保留的 OpenAPI 来源包含混用的 MCP 连接")
+
+
 def native_mcp_replacement(old, desired) -> str:
     retired = {"specUrl", "insecureSkipVerify", "apiKey", "authType", "authHeader", "loginUrl",
                "loginUsername", "loginPassword", "loginTokenPath", "url", "headers", "managementUrl"}
@@ -1390,7 +1409,7 @@ def native_mcp_home_target(contract: dict | None, source_ids: set[str]) -> tuple
         fail("固定来源 seed 无法解析")
     desired = native_mcp_patch_servers(target)
     if target_module.value != NATIVE_MCP_ENTRY or not source_ids <= desired.keys():
-        fail("固定来源 seed 未给所有旧 OpenAPI 来源声明同 ID 替代连接")
+        fail("固定来源 seed 须声明同 ID OpenAPI 来源或 MCP 替代连接")
     return seed, desired, {"source_ref": source_ref, "seed_digest": "sha256:" + hashlib.sha256(seed_bytes).hexdigest()}
 
 
@@ -1423,6 +1442,7 @@ def native_mcp_home_edit(name: str, current: tuple[Path, dict], contract: dict |
         fail("原生 MCP 槽位的模块名不是可安全替换的字面路径")
     edits = [(start, end, literal.replace(LEGACY_MCP_ENTRY, NATIVE_MCP_ENTRY))]
     raw = {key: entry for key, entry in native_mcp_patch_servers(row).items() if native_mcp_has_spec(entry)}
+    retained = set()
     seed, receipt = None, {"source_ids": sorted(raw)}
     if raw:
         seed, desired, target_receipt = native_mcp_home_target(contract, set(raw))
@@ -1431,8 +1451,15 @@ def native_mcp_home_edit(name: str, current: tuple[Path, dict], contract: dict |
             content = text[left:right].rstrip()
             if not content or not row.start_mark.index <= left < left + len(content) <= row.end_mark.index:
                 fail("旧 OpenAPI 连接不是可安全替换的字面配置")
+            if native_mcp_has_spec(desired[source_id]):
+                native_mcp_validate_raw_source(entry)
+                native_mcp_validate_raw_source(desired[source_id])
+                retained.add(source_id)
+                continue
             edits.append((left, left + len(content), native_mcp_replacement(entry, desired[source_id])))
         receipt.update(target_receipt)
+        if retained:
+            receipt["retained_source_ids"] = sorted(retained)
     boundary = len(text)
     for left, right, replacement in sorted(edits, reverse=True):
         if right > boundary:
@@ -1441,8 +1468,9 @@ def native_mcp_home_edit(name: str, current: tuple[Path, dict], contract: dict |
         boundary = left
     if raw:
         candidate, _ = native_mcp_patch_slot(text)
-        if any(native_mcp_has_spec(entry) for entry in native_mcp_patch_servers(candidate).values()):
-            fail("迁移后仍存在旧 OpenAPI 连接")
+        installed = {key for key, entry in native_mcp_patch_servers(candidate).items() if native_mcp_has_spec(entry)}
+        if installed != retained:
+            fail("切换后的 OpenAPI 来源与预览范围不一致")
     after = text.encode("utf-8")
     receipt.update(before_digest="sha256:" + hashlib.sha256(before).hexdigest(),
                    after_digest="sha256:" + hashlib.sha256(after).hexdigest())

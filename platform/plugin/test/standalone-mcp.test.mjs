@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { managerSources, assertBusinessMcpBoundary } from '../build.mjs'
+import { nativeMcpOptions } from '../build-runtime.mts'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
@@ -33,6 +34,16 @@ test('业务构建边界拒绝真实平台 OpenAPI 入口，不能靠外置依�
     assert.throws(() => assertBusinessMcpBoundary(library), /C-DEP-01.*undici/)
   }
   assert.throws(() => standalone.validateConfiguration({ servers: [{ id: 'old', specUrl: 'https://upstream.test/swagger.json' }], groups: [] }), /业务 Runtime 仅接受 MCP 服务链接/)
+})
+test('平台原生直连入口内置 OpenAPI 并保留独立业务制品边界', async () => {
+  const cwd = nativeMcpOptions.absWorkingDir
+  const native = await build({ ...nativeMcpOptions, nodePaths: [join(cwd, 'node_modules')], write: false })
+  assertBusinessMcpBoundary(native, { role: 'native-mcp', cwd })
+  for (const role of ['managed', 'standalone']) {
+    assert.throws(() => assertBusinessMcpBoundary(native, { role, cwd }), /C-DEP-01.*mcp-platform-gateway\.ts/)
+  }
+  const external = await build({ ...nativeMcpOptions, packages: 'external', write: false })
+  assert.throws(() => assertBusinessMcpBoundary(external, { role: 'native-mcp', cwd }), /C-DEP-01.*undici/)
 })
 async function serve(t, handler, host = '127.0.0.1') {
   const server = createServer((request, response) => { Promise.resolve(handler(request, response)).catch(() => response.destroy()) })

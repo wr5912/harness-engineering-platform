@@ -3,7 +3,7 @@ import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Metafile } from 'esbuild'
 
-type Role = 'managed' | 'standalone'
+type Role = 'managed' | 'standalone' | 'native-mcp'
 type BuildGraph = { metafile: Metafile }
 
 const programRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -41,15 +41,37 @@ const roleInputs = {
     'platform/plugin/src/redact.ts',
     'runtime/adapters/dsh-container/runtime-packages.mjs',
   ],
+  'native-mcp': [
+    'manager-source:mcp-group-server.ts',
+    'manager-source:mcp-platform-gateway.ts',
+    'manager-source:openapi.ts',
+    'platform/plugin/src/mcp/openapi-client.ts',
+    'platform/plugin/src/mcp/openapi-http.ts',
+    'platform/plugin/src/standalone/native-mcp.ts',
+  ],
 }
 const adapterDirectories = {
   managed: ['agent-access', 'business-control', 'instances/external'],
   standalone: ['standalone', 'standalone-knowledge'],
+  'native-mcp': [],
 }
 const sharedPackages = ['@modelcontextprotocol/client', 'jose', 'js-yaml', 'zod']
 const standalonePackages = [
   '@hono/node-server', '@modelcontextprotocol/core', '@modelcontextprotocol/node', '@modelcontextprotocol/server',
   'eventsource-parser', 'eventsource', 'fflate', 'pkce-challenge',
+]
+// 仅平台提供给原生直连 Web 的入口包含 OpenAPI 解析与 HTTP 传输。
+const nativeOpenApiPackages = [
+  '@apidevtools/json-schema-ref-parser', '@babel/runtime-corejs3',
+  '@swagger-api/apidom-ast', '@swagger-api/apidom-core', '@swagger-api/apidom-error',
+  '@swagger-api/apidom-json-pointer', '@swagger-api/apidom-ns-json-schema-2019-09',
+  '@swagger-api/apidom-ns-json-schema-2020-12', '@swagger-api/apidom-ns-json-schema-draft-4',
+  '@swagger-api/apidom-ns-json-schema-draft-6', '@swagger-api/apidom-ns-json-schema-draft-7',
+  '@swagger-api/apidom-ns-openapi-3-0', '@swagger-api/apidom-ns-openapi-3-1', '@swagger-api/apidom-ns-openapi-3-2',
+  '@swagger-api/apidom-reference', '@swaggerexpert/cookie', '@swaggerexpert/json-pointer', 'core-js-pure',
+  'deepmerge', 'fast-json-patch', 'lodash', 'minim', 'neotraverse', 'node-abort-controller',
+  'openapi-path-templating', 'openapi-server-url-templating', 'ramda', 'ramda-adjunct',
+  'short-unique-id', 'swagger-client', 'swagger-converter', 'ts-mixer', 'undici', 'unraw', 'urijs',
 ]
 export const modulePackage = (name: string): string => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]
 
@@ -69,16 +91,20 @@ export function runtimeImports(result: BuildGraph): string[] {
 /** C-DEP-01 对实际进入制品的源码和依赖逐项判定。 */
 export function assertBusinessMcpBoundary<T extends BuildGraph>(result: T,
   { role = 'standalone', cwd = process.cwd() }: { role?: Role; cwd?: string } = {}): T {
-  const packages = new Set([...sharedPackages, ...(role === 'standalone' ? standalonePackages : [])])
+  const bundled = role !== 'managed'
+  const packages = new Set([...sharedPackages, ...(bundled ? standalonePackages : [])])
+  if (role === 'native-mcp') for (const name of nativeOpenApiPackages) packages.add(name)
   const files = new Set([...sharedInputs, ...roleInputs[role]])
   const directories = adapterDirectories[role].map(name => `platform/plugin/src/${name}/`)
   const invalid = Object.keys(result.metafile.inputs).filter(input => {
     const { dependency, source } = fileIdentity(input, cwd)
-    if (dependency) return role !== 'standalone' || !packages.has(dependency)
+    if (dependency) return !bundled || !packages.has(dependency)
     return source === undefined || !files.has(source) && !directories.some(directory => source.startsWith(directory))
   })
   for (const name of runtimeImports(result)) {
-    if (!name.startsWith('@deepseek-ai/') && !packages.has(modulePackage(name))) invalid.push(name)
+    const packageName = modulePackage(name)
+    if (!name.startsWith('@deepseek-ai/') &&
+      (!packages.has(packageName) || role === 'native-mcp' && nativeOpenApiPackages.includes(packageName))) invalid.push(name)
   }
   if (invalid.length) throw new Error(`C-DEP-01 业务 MCP 制品超出 ${role} 白名单：${[...new Set(invalid)].join(', ')}`)
   return result

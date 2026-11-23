@@ -85,7 +85,9 @@ await build({ entryPoints: ['src/deployment/worker.ts'], outfile: 'lib/agent-dep
 await build({ entryPoints: ['src/sdk/worker.ts'], outfile: 'lib/sdk-worker.js', bundle: true,
   platform: 'node', target: 'node24', format: 'esm', packages: 'external', legalComments: 'none' })
 // 原生 Web Profile 由程序挂载这组制品；独立 Runtime 镜像中的引导入口保持固定。
-const nativeMcp = assertBusinessMcpBoundary(await build({ ...nativeMcpOptions, write: false }))
+const nativeMcp = assertBusinessMcpBoundary(await build({ ...nativeMcpOptions, write: false }), {
+  role: 'native-mcp', cwd: nativeMcpOptions.absWorkingDir,
+})
 await build({ entryPoints: ['../../plugins/mcp-manager/client.tsx'], outfile: 'lib/native-mcp/client.js', bundle: true,
   platform: 'browser', target: 'es2022', format: 'iife', legalComments: 'none' })
 await writeStandaloneBundles(nativeMcp)

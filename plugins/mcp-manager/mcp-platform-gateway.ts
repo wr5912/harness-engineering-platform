@@ -1,4 +1,4 @@
-// OpenAPI 解析与上游 HTTPS 调用只由平台管理端装配；业务 Runtime 直接复用纯 MCP core。
+// 平台管理端与平台提供的原生直连 Web 装配本地 OpenAPI；其他业务 Runtime 复用纯 MCP core。
 export * from './mcp-client-core.ts'
 import * as core from './mcp-client-core.ts'
 import { registerGroupServer } from './mcp-group-server.ts'
