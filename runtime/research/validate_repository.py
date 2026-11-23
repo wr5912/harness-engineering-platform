@@ -5,12 +5,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import re
 import stat
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -62,7 +60,7 @@ KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 ADAPTER = Path(__file__).resolve().parents[1] / "adapters/dsh-container"
 if str(ADAPTER) not in sys.path:
     sys.path.insert(0, str(ADAPTER))
-from source_contract import EXPERIMENT as EXPERIMENT_RE, resolve as resolve_version
+from source_contract import EXPERIMENT as EXPERIMENT_RE
 from workspace_paths import PROGRAM_ROOT, workspace_id
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$")
 RELEASE_RE = re.compile(r"^([a-z0-9]+(?:-[a-z0-9]+)*)-v(.+)$")
@@ -275,14 +273,14 @@ def validate_jsonl(path: Path, errors: list[dict[str, str]]) -> None:
         errors.append(issue("JSONL", str(exc), path))
 
 
-def validate_agents(root: Path, errors: list[dict[str, str]], agent_id: str | None = None) -> None:
+def validate_agents(root: Path, errors: list[dict[str, str]]) -> None:
     agents = root / "agents"
-    if not agents.exists() and agent_id is None:
+    if not agents.exists():
         return
     if not agents.is_dir() or agents.is_symlink():
         errors.append(issue("AGENTS_ROOT", "agents 必须是实体目录"))
         return
-    for agent in [agents / agent_id] if agent_id else sorted(agents.iterdir()):
+    for agent in sorted(agents.iterdir()):
         if not agent.is_dir() or agent.is_symlink() or not KEBAB_RE.fullmatch(agent.name):
             errors.append(issue("AGENT_DIR", "Agent 必须是小写 kebab-case 实体目录", relative(agent, root)))
             continue
@@ -303,12 +301,6 @@ def validate_agents(root: Path, errors: list[dict[str, str]], agent_id: str | No
         definition = agent / "definition.md"
         if definition.exists() or definition.is_symlink():
             errors.append(issue("AGENT_SOURCE_DUPLICATE", "Agent 当前业务测试只维护 evaluation.md", relative(definition, root)))
-        active = manifest.get("active_experiment")
-        if active:
-            match = EXPERIMENT_RE.fullmatch(str(active))
-            target = root / "evolution/experiments" / str(active)
-            if not match or match.group(1) != agent.name or not target.is_dir():
-                errors.append(issue("ACTIVE_EXPERIMENT", "active_experiment 必须指向同一 Agent 的现有 Experiment", relative(manifest_path, root)))
         for path in agent.rglob("*"):
             if path.is_symlink():
                 errors.append(issue("AGENT_SYMLINK", "Agent 研究资产不得使用符号链接", relative(path, root)))
@@ -319,69 +311,6 @@ def validate_agents(root: Path, errors: list[dict[str, str]], agent_id: str | No
                     errors.append(issue("AGENT_YAML", str(exc), relative(path, root)))
             elif path.is_file() and path.suffix == ".jsonl":
                 validate_jsonl(path, errors)
-
-
-def load_research_validator(root: Path):
-    program = PROGRAM_ROOT if (root / "workspace.json").is_file() else root
-    path = program / "runtime/research/validate_experiment.py"
-    spec = importlib.util.spec_from_file_location("research_eval_validator", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("无法加载 research-eval 校验器")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def validate_experiments(root: Path, errors: list[dict[str, str]], warnings: list[dict[str, str]],
-                         experiment_id: str | None = None) -> None:
-    experiments = root / "evolution/experiments"
-    if not experiments.exists() and experiment_id is None:
-        return
-    if not experiments.is_dir() or experiments.is_symlink():
-        errors.append(issue("EXPERIMENTS_ROOT", "evolution/experiments 必须是实体目录"))
-        return
-    try:
-        validator = load_research_validator(root)
-    except Exception as exc:  # noqa: BLE001 - 转为稳定 JSON 合同
-        errors.append(issue("RESEARCH_VALIDATOR", str(exc)))
-        return
-    for experiment in [experiments / experiment_id] if experiment_id else sorted(experiments.iterdir()):
-        if not experiment.is_dir() or experiment.is_symlink():
-            errors.append(issue("EXPERIMENT_DIR", "experiments/ 只能包含实体目录", relative(experiment, root)))
-            continue
-        if experiment_id is None and not (experiment / "change.yaml").exists() and EXPERIMENT_RE.fullmatch(experiment.name):
-            try:
-                visible = subprocess.run(
-                    ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-                     experiment.relative_to(root).as_posix()],
-                    cwd=root, capture_output=True, check=False, timeout=5,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                visible = None
-            if visible is not None and visible.returncode == 0 and not visible.stdout:
-                continue
-        try:
-            identity = load_yaml(experiment / "change.yaml")
-            archived_ref = identity.get("archived_ref") if identity.get("current_version_id") or identity.get("assets_retired") else None
-            source = resolve_version(experiment.name, repo=root, source_ref=archived_ref)
-        except (OSError, ValueError) as exc:
-            errors.append(issue("EXPERIMENT_LOAD", str(exc), relative(experiment / "candidate/harness.yaml", root)))
-            source = None
-        # 迁移只保留一份当前 Candidate；旧身份按迁移前固定来源校验，不补造历史资产。
-        validation_path = Path(source["change_path"]).parent if source and archived_ref else experiment.resolve()
-        payload, _ = validator.validate(validation_path)
-        for item in payload.get("errors", []):
-            copied = dict(item)
-            copied["code"] = "EXPERIMENT_" + copied.get("code", "INVALID")
-            if "path" in copied:
-                copied["path"] = relative(Path(copied["path"]), root)
-            errors.append(copied)
-        for item in payload.get("warnings", []):
-            copied = dict(item)
-            copied["code"] = "EXPERIMENT_" + copied.get("code", "WARNING")
-            if "path" in copied:
-                copied["path"] = relative(Path(copied["path"]), root)
-            warnings.append(copied)
 
 
 def safe_release_path(release: Path, value: object) -> Path | None:
@@ -459,8 +388,8 @@ def validate_releases(root: Path, errors: list[dict[str, str]]) -> None:
                 errors.append(issue("RELEASE_IDENTITY", f"{key} 必须是 {value}", relative(release / "manifest.yaml", root)))
         source_experiment = manifest.get("source_experiment")
         exp_match = EXPERIMENT_RE.fullmatch(str(source_experiment)) if source_experiment else None
-        if not exp_match or exp_match.group(1) != agent_id or not (root / "evolution/experiments" / str(source_experiment)).is_dir():
-            errors.append(issue("RELEASE_SOURCE", "source_experiment 必须指向同一 Agent 的现有 Experiment", relative(release / "manifest.yaml", root)))
+        if not exp_match or exp_match.group(1) != agent_id:
+            errors.append(issue("RELEASE_SOURCE", "source_experiment 必须声明同一 Agent 的历史 Experiment 身份", relative(release / "manifest.yaml", root)))
         if not isinstance(manifest.get("source_commit"), str) or not COMMIT_RE.fullmatch(manifest["source_commit"]):
             errors.append(issue("RELEASE_COMMIT", "source_commit 必须是 40 位 Git commit", relative(release / "manifest.yaml", root)))
         if safe_release_path(release, manifest.get("evaluation_ref")) is None:
@@ -488,13 +417,17 @@ def validate_retired_topology(root: Path, errors: list[dict[str, str]]) -> None:
         errors.append(issue("BASELINES_FORBIDDEN", "项目不维护 evolution/baselines", relative(baseline, root)))
 
 
-def validate_asset_nodes(root: Path, errors: list[dict[str, str]], paths: tuple[str, ...] | None = None) -> None:
-    for name in paths if paths is not None else ("agents", "evolution", "extensions", "plugins", "platform", "releases"):
+def validate_asset_nodes(root: Path, errors: list[dict[str, str]]) -> None:
+    runtime_entries = {"README.md", "decisions", "evidence", "runs"}
+    for name in ("agents", "evolution", "extensions", "plugins", "platform", "releases"):
         base = root / name
         if not base.exists() or not base.is_dir():
             continue
         count = 0
         for directory, directories, files in os.walk(base, followlinks=False):
+            if name == "evolution" and Path(directory) == base:
+                directories[:] = [entry for entry in directories if entry in runtime_entries]
+                files = [entry for entry in files if entry in runtime_entries]
             # 本地依赖不属于研究资产；仓库自有插件的编译输出也不参与校验。
             directories[:] = [entry for entry in directories if entry != "node_modules"
                               and not (name == "plugins" and Path(directory).parent == base and entry == "lib")
@@ -516,14 +449,8 @@ def validate_asset_nodes(root: Path, errors: list[dict[str, str]], paths: tuple[
                     errors.append(issue("ASSET_SPECIAL", "研究资产只能是普通文件或目录", relative(path, root)))
 
 
-def run(root: Path, experiment_id: str | None = None) -> tuple[dict[str, Any], int]:
+def run(root: Path) -> tuple[dict[str, Any], int]:
     errors: list[dict[str, str]] = []
-    warnings: list[dict[str, str]] = []
-    selected = EXPERIMENT_RE.fullmatch(experiment_id) if isinstance(experiment_id, str) else None
-    if experiment_id is not None and selected is None:
-        return {"schema_version": SCHEMA_VERSION, "valid": False,
-                "errors": [issue("EXPERIMENT_SELECTION", "--experiment 必须是有效的 EXP/VAR 身份")],
-                "warnings": [], "scope": "指定 Experiment 的项目与资产合同"}, 1
     split_workspace = (root / "workspace.json").exists()
     program = PROGRAM_ROOT if split_workspace else root
     validate_required_files(program, errors)
@@ -536,21 +463,15 @@ def run(root: Path, experiment_id: str | None = None) -> tuple[dict[str, Any], i
         except (OSError, ValueError, TypeError) as exc:
             errors.append(issue("WORKSPACE", str(exc), root / "workspace.json"))
     validate_retired_topology(root, errors)
-    agent_id = selected.group(1) if selected else None
-    paths = ("extensions", "plugins", "platform", f"agents/{agent_id}", f"evolution/experiments/{experiment_id}") \
-        if experiment_id else None
-    validate_asset_nodes(root, errors, paths)
-    validate_agents(root, errors, agent_id)
-    validate_experiments(root, errors, warnings, experiment_id)
-    if experiment_id is None:
-        validate_releases(root, errors)
+    validate_asset_nodes(root, errors)
+    validate_agents(root, errors)
+    validate_releases(root, errors)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "valid": not errors,
         "errors": errors,
-        "warnings": warnings,
-        "scope": (f"校验项目、共享资产及 {experiment_id} 与所属 Agent；不校验其他版本或 Release" if experiment_id else
-                  "仅校验项目与 Harness 资产合同；不代表 Experiment 结果或生产验收"),
+        "warnings": [],
+        "scope": "校验项目与当前 Harness 资产合同",
     }
     return payload, 0 if not errors else 1
 
@@ -558,14 +479,13 @@ def run(root: Path, experiment_id: str | None = None) -> tuple[dict[str, Any], i
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", nargs="?", type=Path, default=Path.cwd())
-    parser.add_argument("--experiment", help="只核对指定 Experiment、所属 Agent、项目与共享资产；默认核对全库")
     args = parser.parse_args(argv)
     root = args.repo.resolve()
     if not root.is_dir():
         print(json.dumps({"schema_version": SCHEMA_VERSION, "valid": False, "errors": [issue("REPO", "仓库目录不存在", root)], "warnings": []}, ensure_ascii=False, indent=2))
         return 2
     try:
-        payload, code = run(root, args.experiment)
+        payload, code = run(root)
     except Exception as exc:  # noqa: BLE001 - 顶层始终维持 JSON 输出
         payload = {"schema_version": SCHEMA_VERSION, "valid": False, "errors": [issue("VALIDATOR", str(exc))], "warnings": []}
         code = 2
