@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
+import { McpConfigStore } from '../../plugin/src/mcp/store.ts'
 
 const manager = 'mcp/manager.json'
 const legacyManager = 'config/mcp-manager.json'
@@ -109,3 +110,31 @@ test('旧布局的两份实体凭据会拒绝迁移，保持源文件原状', t 
   assert.equal(existsSync(join(root, manager)), false)
   assert.equal(JSON.parse(readFileSync(join(root, alias))).sharedToken, 'different-alias-fixture-token')
 })
+
+test('显式迁移仍可从现行 v2 旁保存已退役的凭据，现行配置按原字节保留', t => {
+  const { root, write } = fixture(t)
+  write(manager, { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'canonical-fixture' } })
+  const original = readFileSync(join(root, manager)), retired = readFileSync(join(root, old))
+  const recovery = applyMcpSchemaMigration(planMcpSchemaMigration(root))
+  assert.deepEqual(readFileSync(join(root, manager)), original)
+  assert.deepEqual(readFileSync(join(recovery, old)), retired)
+  assert.equal(existsSync(join(root, old)), false)
+})
+
+for (const source of [manager, legacyManager]) {
+  test(`投影失败恢复 ${source} 的 v1 原文及其凭据`, t => {
+    const { root, write } = fixture(t)
+    if (source !== manager) {
+      rmSync(join(root, manager))
+      write(source, { schemaVersion: 1, servers: [], groups: [] })
+    }
+    const snapshot = [source, current, old].map(path => [path, readFileSync(join(root, path))])
+    const plan = planMcpSchemaMigration(root)
+    t.mock.method(McpConfigStore.prototype, 'prepareRuntimeCatalog', () => { throw new Error('固定投影失败') })
+
+    assert.throws(() => applyMcpSchemaMigration(plan), /^Error: 固定投影失败$/)
+    for (const [path, bytes] of snapshot) assert.deepEqual(readFileSync(join(root, path)), bytes)
+    assert.equal(readlinkSync(join(root, alias)), 'mcp-manager/credentials.json')
+    if (source !== manager) assert.equal(existsSync(join(root, manager)), false)
+  })
+}

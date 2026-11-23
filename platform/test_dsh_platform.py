@@ -748,6 +748,27 @@ if sys.argv[1:] == ["run", "build"]:
         started = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
         assert started.returncode == 0, started.stderr
 
+    def test_v2_prepare_does_not_read_or_relocate_retired_mcp_credentials(self):
+        self.configure_versioned_manager_home()
+        self.prepare()
+        canonical = self.assets / "mcp/manager.json"
+        original = canonical.read_bytes()
+        retired = self.assets / ".local/credentials/mcp-manager.json"
+        sentinel = self.root / "outside-fixture.json"
+        sentinel.write_bytes(b"synthetic historical fixture\n")
+        retired.symlink_to(sentinel)
+        recovery = self.assets / ".local/mcp-migrations"
+        archived = set(recovery.iterdir())
+
+        result = self.run_cli("prepare", "--offline")
+        assert result.returncode == 0, result.stderr
+        assert canonical.read_bytes() == original
+        assert retired.is_symlink()
+        assert retired.readlink() == sentinel
+        assert sentinel.read_bytes() == b"synthetic historical fixture\n"
+        assert set(recovery.iterdir()) == archived
+        assert json.loads((self.assets / "mcp/.local/runtime/manager.json").read_text())["schemaVersion"] == "runtime"
+
     def test_mcp_credentials_migrate_bytes_and_share_save_lock_with_legacy_readers(self):
         namespace = self.prepare_legacy_mcp_fixture()
         with mock.patch.dict(os.environ, self.env, clear=True):
@@ -759,12 +780,12 @@ if sys.argv[1:] == ["run", "build"]:
             migrate = namespace["migrate_mcp_patch"]
             locked = migrate.__globals__["migrate_mcp_patch_locked"]
 
-            def inspect_locked(profile):
+            def inspect_locked(profile, private_path):
                 assert (paths["legacyLock"].exists())
                 assert (paths["legacyLock"].is_symlink())
                 assert (paths["legacyLock"].stat().st_ino) == (paths["lock"].stat().st_ino)
                 assert (paths["legacyFile"].read_bytes()) == (original)
-                locked(profile)
+                locked(profile, private_path)
 
             with mock.patch.dict(migrate.__globals__, {"migrate_mcp_patch_locked": inspect_locked}):
                 migrate(self.profile)

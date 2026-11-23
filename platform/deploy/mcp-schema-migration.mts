@@ -52,6 +52,15 @@ function json(artifact: Artifact | undefined, label: string): any {
   } catch { throw new Error(`MCP ${label}缺失或 JSON 无效`) }
 }
 
+/** 正常准备只按现行管理文件决定是否需要迁移。 */
+export function hasCanonicalMcpSchema(dataRoot: string): boolean {
+  const manager = entry(resolve(dataRoot), configPath)
+  if (!manager) return false
+  const version = json(manager, '配置')?.schemaVersion
+  if (version !== 1 && version !== 2) throw new Error('MCP 配置版本不受迁移命令支持')
+  return version === 2
+}
+
 /** 新路径的 v1 配置只关联同一布局的凭据。其他已知旧路径登记为待归档对象。 */
 export function planMcpSchemaMigration(dataRoot: string): Plan {
   const root = resolve(dataRoot)
@@ -99,16 +108,19 @@ function replace(path: string, payload: string | Buffer, mode = 0o600, create = 
   } finally { rmSync(temporary, { force: true }) }
 }
 
+function managerPayload(plan: Plan): Buffer {
+  return plan.sourceVersion === 2 ? plan.original : Buffer.from(JSON.stringify(plan.canonical, null, 2) + '\n')
+}
+
 function publishManager(plan: Plan, manager: string, recovery: string) {
   if (plan.source === configPath) {
     const backup = join(recovery, configPath)
     mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
     writeFileSync(backup, plan.original, { flag: 'wx', mode: 0o600 })
-    replace(manager, JSON.stringify(plan.canonical, null, 2) + '\n')
+    replace(manager, managerPayload(plan))
   } else {
     mkdirSync(dirname(manager), { recursive: true, mode: 0o700 })
-    const content = plan.sourceVersion === 2 ? plan.original : JSON.stringify(plan.canonical, null, 2) + '\n'
-    replace(manager, content, 0o600, true)
+    replace(manager, managerPayload(plan), 0o600, true)
   }
 }
 
@@ -124,11 +136,12 @@ function lockLegacyManager(plan: Plan) {
 }
 
 function restoreManager(plan: Plan, manager: string, managerMode: number) {
-  if (plan.source === configPath) replace(manager, plan.original, managerMode)
-  else {
-    if (!readFileSync(manager).equals(plan.original)) throw new Error('新配置已被并行更新，未覆盖')
-    rmSync(manager)
+  const current = entry(plan.root, configPath)
+  if (!current || !('bytes' in current) || !current.bytes.equals(managerPayload(plan))) {
+    throw new Error('新配置已被并行更新，未覆盖')
   }
+  if (plan.source === configPath) replace(manager, plan.original, managerMode)
+  else rmSync(manager)
 }
 
 function archiveRetired(plan: Plan, recovery: string, moved: string[]) {

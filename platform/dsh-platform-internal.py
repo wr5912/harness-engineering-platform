@@ -478,14 +478,9 @@ def normalized_mcp_patch(profile, source=None):
 def mcp_credential_paths():
     layout = json.loads((PLUGIN / "assets/mcp-credential-layout.json").read_text(encoding="utf-8"))
     root = asset_root()
-    directory = root / ("mcp/.local/credentials" if (root / "mcp/manager.json").is_file() else layout["directory"])
+    directory = root / layout["directory"]
     return {"directory": directory, "file": directory / layout["file"], "lock": directory / layout["lock"],
             "legacyFile": root / layout["legacyFile"], "legacyLock": root / layout["legacyLock"]}
-
-
-def mcp_store_paths():
-    root = asset_root()
-    return root / ("mcp/manager.json" if (root / "mcp/manager.json").is_file() else "config/mcp-manager.json"), mcp_credential_paths()["file"]
 
 
 def mcp_legacy_alias(path, target):
@@ -675,8 +670,7 @@ def read_mcp_store(path, label):
     return value
 
 
-def check_mcp_store():
-    public_path, private_path = mcp_store_paths()
+def check_mcp_store(public_path, private_path):
     if public_path.is_symlink() or private_path.is_symlink():
         raise PlatformError("MCP 配置或凭据路径不能是符号链接；保留原配置。")
     if not public_path.is_file():
@@ -768,24 +762,25 @@ def mcp_row_removed(source, row):
 
 
 def prepare_mcp_configuration(profile):
-    canonical = asset_root() / "mcp/manager.json"
+    root = asset_root()
+    canonical = root / "mcp/manager.json"
     if canonical.is_symlink() or canonical.parent.is_symlink():
         raise PlatformError("MCP 配置路径必须是实体路径。")
-    selected = mcp_store_paths()[0]
-    if selected.is_symlink():
-        raise PlatformError("MCP 配置路径必须是实体路径。")
-    if selected.exists():
-        try:
-            with selected.open(encoding="utf-8") as handle:
-                document = json.load(handle)
-            if not isinstance(document, dict):
-                raise ValueError("not an object")
-            schema = document.get("schemaVersion")
-        except (ValueError, UnicodeError):
-            raise PlatformError("MCP 配置 JSON 无效。") from None
-    else:
-        schema = None
-    if selected != canonical and schema != 2:
+    migrate_patch = not canonical.exists()
+    if migrate_patch:
+        previous = root / "config/mcp-manager.json"
+        if previous.is_symlink():
+            raise PlatformError("MCP 配置路径必须是实体路径。")
+        if previous.exists():
+            try:
+                with previous.open(encoding="utf-8") as handle:
+                    document = json.load(handle)
+                if not isinstance(document, dict):
+                    raise ValueError("not an object")
+                migrate_patch = document.get("schemaVersion") != 2
+            except (ValueError, UnicodeError):
+                raise PlatformError("MCP 配置 JSON 无效。") from None
+    if migrate_patch:
         migrate_mcp_patch(profile)
     else:
         patch = profile / "cordis.patch.yml"
@@ -793,10 +788,10 @@ def prepare_mcp_configuration(profile):
             raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
         source = patch.read_text(encoding="utf-8")
         normalized_mcp_patch(profile, source)
-        if split_legacy_mcp(source):
+        if legacy_mcp_row(source):
             raise PlatformError("原生 Patch 仍含 MCP 配置，与数据仓管理文件并存；保留两份配置。")
     result = subprocess.run([node_executable(), str(REPO / "platform/mcp-store-prepare.mts"),
-                             str(asset_root())], capture_output=True, text=True)
+                             str(root)], capture_output=True, text=True)
     if result.returncode != 0:
         raise PlatformError(result.stderr.strip() or "MCP 单文件配置准备失败。")
 
@@ -818,7 +813,7 @@ def migrate_mcp_patch(profile):
     try:
         migrate_mcp_credentials_locked(paths)
         lock = paths["lock"]
-        migrate_mcp_patch_locked(profile)
+        migrate_mcp_patch_locked(profile, paths["file"])
         private = paths["file"]
         if os.geteuid() == 0:
             for directory in (workspace_local_path(asset_root()), private.parent.parent, private.parent):
@@ -835,7 +830,7 @@ def migrate_mcp_patch(profile):
                     candidate.unlink()
 
 
-def migrate_mcp_patch_locked(profile):
+def migrate_mcp_patch_locked(profile, private_path):
     patch = profile / "cordis.patch.yml"
     if patch.is_symlink():
         raise PlatformError("原生 MCP Patch 是符号链接；保留原配置并人工核对。")
@@ -847,7 +842,7 @@ def migrate_mcp_patch_locked(profile):
     # 在读取旧配置前先验证插件身份；不从来源不明的 Patch 迁移凭据。
     normalized_mcp_patch(profile, source)
     split = split_legacy_mcp(source)
-    public_path, private_path = mcp_store_paths()
+    public_path = asset_root() / "config/mcp-manager.json"
     expected_public, expected_private, row = split if split else (
         {"schemaVersion": 1, "servers": [], "groups": []},
         {"schemaVersion": 1, "sharedToken": "", "servers": {}}, None)
@@ -891,7 +886,7 @@ def migrate_mcp_patch_locked(profile):
             print("未找到本地 MCP 凭据，已初始化为空；进入平台后可在 MCP 管理页补充服务凭据与分组 Token。", flush=True)
     if not public_exists:
         create_mcp_json(public_path, expected_public, 0o644)
-    current_public, current_private = check_mcp_store()
+    current_public, current_private = check_mcp_store(public_path, private_path)
     if split and (current_public != expected_public or current_private != expected_private):
         raise PlatformError("MCP 数据配置在迁移期间已变化；保留旧 Patch 并人工核对。")
     if row is None:
