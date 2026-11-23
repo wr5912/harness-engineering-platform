@@ -57,7 +57,7 @@ export function replaceDescriptionField(text: string, key: string, value: string
 }
 
 export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAsset, onDirtyChange, onAssistant, active = true }: {
-  active?: boolean; rpc: PlatformPageProps['rpc']; detail: any; agentId: string; onSaved(): void; onEditAsset(path: string): void
+  active?: boolean; rpc: PlatformPageProps['rpc']; detail: { source_id: string; candidate_sha256: string; editable_files: string[] }; agentId: string; onSaved(): void; onEditAsset(path: string): void
   onDirtyChange(dirty: boolean): void; onAssistant?(task: string, context: Record<string, unknown>): Promise<void>
 }) {
   const [value, setValue] = useState<Description | null>(null)
@@ -81,8 +81,8 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
   const sequence = useRef(0)
   const dialog = useRef<HTMLDialogElement>(null)
   const opener = useRef<HTMLElement | null>(null)
-  const experimentId = detail.source_id ?? detail.experiment.id
-  const base = detail.source_id?.startsWith('business:') ? `agents/${agentId}` : `evolution/experiments/${experimentId}/candidate`
+  const sourceId = detail.source_id
+  const base = `agents/${agentId}`
   async function call(method: string, body: Record<string, unknown>) {
     const result = await rpc.call(CHANNEL, 'agents/' + method, body)
     if (!result.ok) throw new Error(result.error.message)
@@ -93,7 +93,11 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
     if (editorRef.current) { setSourceChanged(true); return }
     setSourceChanged(false)
     setValue(null); setError(''); setFailedPaths([])
-    const read = (path: string) => call('edit/read', { experiment_id: experimentId, path }).then(value => {
+    if (typeof sourceId !== 'string' || !sourceId.startsWith('business:')) {
+      setError('请选择业务仓来源查看版本资料')
+      return
+    }
+    const read = (path: string) => call('edit/read', { experiment_id: sourceId, path }).then(value => {
       if (value.kind !== 'text') throw new Error('资料不是可读取的文本：' + path)
       return value as Asset
     })
@@ -113,7 +117,7 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
       setFailedPaths(results.flatMap(result => result.status === 'rejected' ? [String(result.reason?.message ?? result.reason)] : []))
     })().catch(error => { if (request === sequence.current) setError(error instanceof Error ? error.message : '读取失败') })
     return () => { sequence.current++ }
-  }, [rpc, experimentId, detail.candidate_sha256, retry])
+  }, [rpc, sourceId, base, detail.candidate_sha256, retry])
   const initial = editor?.kind === 'skill' ? editor.skill : value
   const dirty = Boolean(editor && (editor.kind === 'new-skill' ? editor.skillId || editor.name || editor.description || editor.body : editor.name !== initial?.name || editor.description !== initial?.description || editor.kind === 'profile' && editor.notes !== value?.notes || editor.kind === 'skill' && editor.body !== editor.skill?.body))
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false) }, [dirty, onDirtyChange])
@@ -136,12 +140,12 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
     void rpc.call(CHANNEL, 'instances/list', {}).then(result => {
       if (request !== instanceRequest.current) return
       if (!result.ok) throw new Error(result.error.message)
-      const rows = ((result.value as any).instances ?? []).filter((item: any) => item.source_id === (detail.source_id ?? `experiment:${experimentId}`))
+      const rows = ((result.value as any).instances ?? []).filter((item: any) => item.source_id === sourceId)
       setInstances(rows); setInstanceName(rows.length === 1 ? rows[0].name : ''); setInstanceMessage(rows.length ? '选择实例可预览其当前接入信息。' : '此版本尚无已登记实例。')
     }).catch(error => { if (request === instanceRequest.current) setInstanceMessage(`关联实例读取失败：${error instanceof Error ? error.message : '请稍后重试'}`) })
       .finally(() => { if (request === instanceRequest.current) setInstancesLoading(false) })
     return () => { instanceRequest.current++ }
-  }, [exportOpen, experimentId, rpc])
+  }, [exportOpen, sourceId, rpc])
   useEffect(() => {
     if (!exportOpen || !instanceName) { setInstanceUrl(''); setInstanceUrlLoading(false); return }
     let current = true
@@ -204,21 +208,21 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
     try {
       const rows = edits()
       if (!rows.length) { setMessage('没有需要保存的修改。'); return }
-      await call('edit/apply', { experiment_id: experimentId, edits: rows })
+      await call('edit/apply', { experiment_id: sourceId, edits: rows })
       if (request !== sequence.current) return
       setEditor(null); setRetry(value => value + 1); setMessage('版本资料已保存；运行实例的装载状态请到实例管理核对。'); onSaved()
     } catch (error) { if (request === sequence.current) setMessage(`${error instanceof Error ? error.message : '请求失败'}；草稿已保留，请核对最新文件后重试。`) }
     finally { setBusy(false) }
   }
   const selectedInstance = instances.find(item => item.name === instanceName)
-  const exported = value ? { agent_id: agentId, experiment_id: experimentId, name: value.name, description: value.description, notes: value.notes, skills: value.skills.map(skill => ({ name: skill.name, description: skill.description, asset: skill.path })), ...(selectedInstance ? { instance: { name: selectedInstance.name, state: selectedInstance.state, url: instanceUrl || null } } : {}) } : null
+  const exported = value ? { agent_id: agentId, experiment_id: sourceId, name: value.name, description: value.description, notes: value.notes, skills: value.skills.map(skill => ({ name: skill.name, description: skill.description, asset: skill.path })), ...(selectedInstance ? { instance: { name: selectedInstance.name, state: selectedInstance.state, url: instanceUrl || null } } : {}) } : null
   function downloadProfile() {
     if (!exported) return
     const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2) + '\n'], { type: 'application/json' }))
-    const link = document.createElement('a'); link.href = url; link.download = `${agentId}-${experimentId}-profile.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+    const link = document.createElement('a'); link.href = url; link.download = `${agentId}-${sourceId}-profile.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   return <div className="agent-description">
-    <div className="agent-description-toolbar"><div className="agent-actions"><button type="button" disabled={!value} onClick={() => { setExportOpen(true); setMessage('') }}>预览与导出</button><button type="button" disabled={!value || !onAssistant} onClick={() => { background('agents/description-client/onAssistant', () => onAssistant?.('请核对当前选中版本的描述与技能资产，列出资料缺项与可补充内容；先只读核对，不创建额外声明来源。', { page: 'agents', agent_id: agentId, experiment_id: experimentId, candidate_sha256: detail.candidate_sha256 })) }}>请 AI 补齐资料</button></div></div>
+    <div className="agent-description-toolbar"><div className="agent-actions"><button type="button" disabled={!value} onClick={() => { setExportOpen(true); setMessage('') }}>预览与导出</button><button type="button" disabled={!value || !onAssistant} onClick={() => { background('agents/description-client/onAssistant', () => onAssistant?.('请核对当前选中版本的描述与技能资产，列出资料缺项与可补充内容；先只读核对，不创建额外声明来源。', { page: 'agents', agent_id: agentId, experiment_id: sourceId, candidate_sha256: detail.candidate_sha256 })) }}>请 AI 补齐资料</button></div></div>
     {sourceChanged && <p role="alert">已保存资产发生变化，当前草稿仍保留。请复制需要保留的输入，取消后重新读取最新资料再编辑。</p>}
     {error && <p role="alert">资料读取失败：{error} <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button><button type="button" onClick={() => onEditAsset(base + '/harness.yaml')}>查看资产来源</button></p>}
     {!value && !error && <LoadingIndicator label="读取版本资料与技能" block />}

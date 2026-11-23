@@ -19,9 +19,10 @@ test('表单只替换目标 YAML 字段，保留其他属性、注释及换行',
   assert.throws(() => replaceDescriptionField('agent: {name: old, id: inspection}\n', 'name', 'new', 'agent'), /资产编辑器/)
 })
 
-function mount({ failApply = false, delay, readOnly = () => false } = {}) {
+function mount({ failApply = false, delay, readOnly = () => false, legacySource = false } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], dirty = [], listeners = new Map()
-  const base = 'evolution/experiments/EXP-inspection-002/candidate'
+  const sourceId = 'business:inspection'
+  const base = 'agents/inspection'
   const files = new Map([
     [base + '/harness.yaml', '# 保留\nagent:\n  id: inspection\n  name: 第二版本\nloadable_assets:\n  preset_root: custom/presets\n  preset_id: inspection-v2\n  workspace: custom/workspace\n'],
     [base + '/custom/presets/inspection-v2/preset.yml', 'description: 第二版本简介\nmodel: original\n'],
@@ -37,11 +38,11 @@ function mount({ failApply = false, delay, readOnly = () => false } = {}) {
   }
   const module = { exports: {} }
   vm.runInNewContext(source, { module, exports: module.exports, require: name => name === 'react' ? react : require(name), URL, document: { activeElement: { focus() {} } }, window: { location: { hostname: 'preview.example' }, confirm: () => confirm, addEventListener: (name, listener) => listeners.set(name, listener), removeEventListener: name => listeners.delete(name) } })
-  const props = { agentId: 'inspection', detail: { experiment: { id: 'EXP-inspection-002' }, candidate_sha256: 'digest-v2', editable_files: [...files.keys()], features: [] }, onSaved() {}, onEditAsset() {}, onDirtyChange: value => dirty.push(value),
+  const props = { agentId: 'inspection', detail: { ...(legacySource ? { experiment: { id: 'EXP-inspection-002' } } : { source_id: sourceId }), candidate_sha256: 'digest-v2', editable_files: [...files.keys()] }, onSaved() {}, onEditAsset() {}, onDirtyChange: value => dirty.push(value),
     rpc: { call: async (_channel, endpoint, body) => {
       calls.push({ endpoint, body })
       if (delay) await delay(endpoint, body)
-      if (endpoint === 'instances/list') return { ok: true, value: { instances: [{ name: 'selected-version', state: 'running', source_id: 'experiment:EXP-inspection-002' }, { name: 'other-version', state: 'running', source_id: 'experiment:EXP-inspection-001' }] } }
+      if (endpoint === 'instances/list') return { ok: true, value: { instances: [{ name: 'selected-version', state: 'running', source_id: sourceId }, { name: 'other-version', state: 'running', source_id: 'business:inspection@release-v1' }] } }
       if (endpoint === 'instances/url') return { ok: true, value: { url: 'http://127.0.0.1:18501/assistant/', lan_access: true } }
       if (endpoint === 'agents/edit/read') return { ok: true, value: { path: body.path, kind: 'text', sha256: 'original-digest', content: files.get(body.path), ...(readOnly(body.path) ? { editable: false, reason: '内容已脱敏，仅提供只读预览。' } : {}) } }
       if (endpoint === 'agents/edit/preview') return { ok: true, value: { edits: body.edits.map(edit => ({ ...edit, diff: '真实差异预览' })), dry_run: {} } }
@@ -63,13 +64,22 @@ function mount({ failApply = false, delay, readOnly = () => false } = {}) {
   return { settle, render, button, fields, calls, dirty, listeners, files, modal, modalEvents, text: () => text(tree), nodes: () => nodes(tree), setConfirm(value) { confirm = value }, cleanup() { cleanups.forEach(fn => fn?.()) }, props, base }
 }
 
+test('非业务来源不向资产编辑接口请求资料', async () => {
+  const ui = mount({ legacySource: true })
+  try {
+    await ui.settle()
+    assert.equal(ui.calls.length, 0)
+    assert.match(ui.text(), /请选择业务仓来源/)
+  } finally { ui.cleanup() }
+})
+
 test('描述读取选中版本自定义资产路径，已有字段直接保存回同一文件', async () => {
   const ui = mount()
   try {
     await ui.settle()
     assert.match(ui.text(), /第二版本简介/)
     assert.equal(ui.calls.some(call => call.endpoint === 'agents/description'), false)
-    assert.ok(ui.calls.every(call => call.body.experiment_id === 'EXP-inspection-002'))
+    assert.ok(ui.calls.every(call => call.body.experiment_id === 'business:inspection'))
     ui.button('编辑资料').props.onClick(); ui.render()
     ui.fields()[0].props.onChange({ target: { value: '表单新名称' } }); ui.render()
     ui.fields()[1].props.onChange({ target: { value: '表单新简介' } }); ui.render()
@@ -79,7 +89,7 @@ test('描述读取选中版本自定义资产路径，已有字段直接保存�
     assert.equal(ui.button('保存修改').props.disabled, false)
     ui.button('保存修改').props.onClick(); await ui.settle()
     const saved = ui.calls.find(call => call.endpoint === 'agents/edit/apply').body
-    assert.equal(saved.experiment_id, 'EXP-inspection-002')
+    assert.equal(saved.experiment_id, 'business:inspection')
     assert.equal(saved.edits.length, 2)
     assert.ok(saved.edits.every(edit => edit.expected_sha256 === 'original-digest'))
     assert.match(ui.files.get(ui.base + '/harness.yaml'), /# 保留\nagent:\n  id: inspection\n  name: "表单新名称"/)

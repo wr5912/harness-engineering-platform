@@ -47,7 +47,7 @@ export interface AssistantServices {
 }
 
 
-const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'fusion/status', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
+const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
 for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/usage', 'runtime-images/prune']) readActions.add(action)
 for (const action of ['control/status', 'compositionDetails']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
@@ -588,27 +588,6 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       return checkedSave
     })
   }
-  async function confirmedFusion(id: string, action: string, input: MapValue, signal: AbortSignal) {
-    if (!['edit/apply', 'fusion/verify', 'fusion/finalize', 'eval/start'].includes(action)) return false
-    const target = action === 'eval/start'
-      ? typeof input.source === 'string' && input.source.startsWith('experiment:') ? input.source.slice(11) : undefined
-      : input.experiment_id
-    if (!target) return false
-    if (action === 'edit/apply' && (!Array.isArray(input.edits) || input.edits.some((edit: any) => typeof edit.path !== 'string' || !(edit.path.startsWith('candidate/') || edit.path.startsWith(`evolution/experiments/${target}/candidate/`))))) return false
-    const status = await dispatch('agents', 'fusion/status', { experiment_id: target }, signal)
-    if (!status.ok || status.value?.creation?.status !== 'integrating' || status.value?.creation?.assistant_session_id !== id) return false
-    if (action === 'eval/start') {
-      const cases = status.value.creation.plan?.evaluation_case_ids
-      if (!Array.isArray(cases) || !cases.length) return false
-      if (input.cases === undefined) {
-        // 新评测的预留已绑定参数，不能在启动前隐式改变用例范围。
-        if (input.run_id) return false
-        input.cases = [...cases]
-      }
-      if (!Array.isArray(input.cases) || !input.cases.length || input.cases.some((value: unknown) => !cases.includes(value))) return false
-    }
-    return true
-  }
   async function confirm(id: string, proposalId: string, signal: AbortSignal) {
     const { state } = await inspect(id, signal)
     const proposal = state.proposals.find((item: any) => item.id === proposalId)
@@ -880,7 +859,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
           }
         }
         if (domain === 'agents' && ['features/preview', 'fusion/preview', 'fusion/prepare'].includes(args.action)) input.assistant_session_id = id
-        if (!readActions.has(args.action) && !(domain === 'agents' && await confirmedFusion(id, args.action, input, exec.signal))) {
+        if (!readActions.has(args.action)) {
           return executeOperation(id, domain, args.action, input, exec.signal)
         }
         let receipt = await dispatch(domain, args.action, input, exec.signal)

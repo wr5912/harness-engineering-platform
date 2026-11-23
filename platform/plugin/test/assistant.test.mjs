@@ -784,24 +784,25 @@ test('源码变量式凭据引用可以编辑，读回正文和摘要保持一�
   const content = 'export const auth = options => `Bearer ${options.token}`;\n'
   const f = fixture(t, endpoint => endpoint === 'agents/edit/read' ? { ok: true, value: { content, sha256: sha256(content), content_sha256: sha256(content), editable: true, redacted: false } } : undefined)
   const id = (await f.rpc('session', {})).value.session_id
-  const read = await f.execute(id, 'agents', 'edit/read', { experiment_id: 'EXP-test-agent-001', path: 'candidate/dsh/managed/bridge.ts' })
+  const read = await f.execute(id, 'agents', 'edit/read', { source_id: 'business:test-agent', path: 'agents/test-agent/dsh/managed/bridge.ts' })
   assert.equal(read.result.value.content, content)
   assert.equal(read.result.value.sha256, sha256(content))
-  const saved = await f.execute(id, 'agents', 'edit/apply', { experiment_id: 'EXP-test-agent-001', edits: [{ path: 'candidate/dsh/managed/bridge.ts', content, expected_sha256: sha256(content) }] })
+  const saved = await f.execute(id, 'agents', 'edit/apply', { source_id: 'business:test-agent', edits: [{ path: 'agents/test-agent/dsh/managed/bridge.ts', content, expected_sha256: sha256(content) }] })
   assert.equal(saved.state, 'completed')
   assert.equal(f.calls.find(call => call.endpoint === 'agents/edit/apply').input.edits[0].content, content)
 })
 
-test('融合续办与其他编辑分别校验真实预览', async t => {
-  const f = fixture(t, endpoint => endpoint === 'agents/fusion/status' ? { ok: true, value: { creation: { status: 'integrating', assistant_session_id: 'session-1' } } } : undefined)
+test('资产编辑经业务预览拒绝旧来源，原生业务编辑照常执行', async t => {
+  const f = fixture(t, (endpoint, input) => {
+    if (endpoint === 'agents/fusion/status') return { ok: true, value: { creation: { status: 'integrating', assistant_session_id: 'session-1' } } }
+    if (endpoint === 'agents/edit/preview' && input.experiment_id) return { ok: false, error: { code: 'retired', message: '请选择 business-agents 中的 Harness 资产', details: {} } }
+  })
   const id = (await f.rpc('session', {})).value.session_id
-  const allowed = await f.execute(id, 'agents', 'edit/apply', { experiment_id: 'EXP-a-002', edits: [{ path: 'candidate/dsh/workspace/AGENTS.md', content: '融合' }] })
-  assert.equal(allowed.state, 'completed')
-  const protectedEdit = f.execute(id, 'agents', 'edit/apply', { experiment_id: 'EXP-a-002', edits: [{ path: 'agents/a/evaluation.md', content: '不同口径' }] })
-  assert.equal((await f.operation(id)).state, 'completed')
-  assert.equal(f.calls.filter(call => call.endpoint === 'agents/edit/apply').length, 2)
-  await f.rpc('cancel', { session_id: id })
-  await protectedEdit
+  const legacy = await f.execute(id, 'agents', 'edit/apply', { experiment_id: 'EXP-a-002', edits: [{ path: 'candidate/dsh/workspace/AGENTS.md', content: '旧来源' }] })
+  assert.equal(legacy.error?.code, 'retired')
+  const native = await f.execute(id, 'agents', 'edit/apply', { source_id: 'business:a', edits: [{ path: 'agents/a/dsh/workspace/AGENTS.md', content: '业务来源' }] })
+  assert.equal(native.state, 'completed')
+  assert.deepEqual(f.calls.map(call => call.endpoint), ['agents/edit/preview', 'agents/edit/preview', 'agents/edit/apply'])
   await assert.rejects(f.execute(id, 'mcp', 'saveConfiguration', { revision: 1, ops: [{ op: 'set', path: ['servers', '0', 'apiKey'], value: 'fixture-secret' }] }), /凭据/)
   assert.ok(!JSON.stringify(f.sessions.get(id).events).includes('fixture-secret'))
 })
@@ -1060,27 +1061,13 @@ test('任务目标只补齐缺省参数，显式目标和其他领域动作不�
   assert.equal((await f.execute(id, 'agents', 'edit/preview', { experiment_id: 'EXP-basic-002', edits: [] })).state, 'completed')
 })
 
-test('融合继续评测保留已预留的目标与Case，不隐式重新预览或替换Run身份', async t => {
-  const f = fixture(t, (endpoint, input) => endpoint === 'agents/fusion/status'
-    ? { ok: true, value: { creation: { status: 'integrating', assistant_session_id: input.experiment_id === 'EXP-basic-002' ? 'session-1' : 'another-session', plan: { evaluation_case_ids: ['U-BASIC-001'] } } } }
-    : undefined)
+test('业务评测启动保留用例与预留 Run', async t => {
+  const f = fixture(t)
   const id = (await f.rpc('session', {})).value.session_id
-  const runId = 'run-11111111-1111-4111-8111-111111111111'
-  const allowed = await f.execute(id, 'agents', 'eval/start', { source: 'experiment:EXP-basic-002', cases: ['U-BASIC-001'], run_id: runId })
-  assert.equal(allowed.state, 'completed')
-  assert.deepEqual(f.calls.find(call => call.endpoint === 'agents/eval/start').input.cases, ['U-BASIC-001'])
-  for (const input of [
-    { source: 'experiment:EXP-other-001', experiment_id: 'EXP-basic-002', cases: ['U-BASIC-001'] },
-    { source: 'experiment:EXP-basic-002', cases: ['U-UNCONFIRMED-001'] },
-  ]) {
-    const operation = f.execute(id, 'agents', 'eval/start', input)
-    const proposed = await f.operation(id)
-    assert.equal(proposed.action, 'eval/start')
-    assert.equal(f.calls.filter(call => call.endpoint === 'agents/eval/start').length, input.source.includes('other') ? 2 : 3)
-    assert.equal(f.calls.some(call => call.endpoint === 'agents/eval/preview'), false, '启动不隐式分配第二个预留编号')
-    await f.rpc('cancel', { session_id: id })
-    await operation
-  }
+  const input = { source: 'business:basic', cases: ['U-BASIC-001'], run_id: 'run-11111111-1111-4111-8111-111111111111' }
+  const started = await f.execute(id, 'agents', 'eval/start', input)
+  assert.equal(started.state, 'completed')
+  assert.deepEqual(f.calls, [{ endpoint: 'agents/eval/start', input: { ...input, confirmed: true } }])
 })
 
 test('资产写入保留预览，评测直接由启动接口核对原Run预留而不自动补号', async t => {
