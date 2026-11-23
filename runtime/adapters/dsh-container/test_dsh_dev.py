@@ -1377,6 +1377,51 @@ class TestStandardRuntimeDependency:
 
 
 class TestImageIdentityAndPsState:
+    @pytest.mark.parametrize("missing", [[], ["@modelcontextprotocol/server（MODULE_NOT_FOUND）"]])
+    def test_frozen_legacy_mcp_probes_selected_immutable_runtime(self, tmp_path, missing):
+        seed = tmp_path / "web-profile.seed.patch.yml"
+        profile = seed.with_name("web-profile.package.json")
+        seed.write_text("- id: fixture-provider\n  config: {apiKeyEnv: !!js 'process.env.FIXTURE_ENV_NAME'}\n"
+                        f"- insert: [{{id: mcp-session-manager, name: {dev.LEGACY_MCP_ENTRY}}}]\n")
+        entry = tmp_path / "mcp-manager/index.mjs"
+        entry.parent.mkdir()
+        entry.write_text("// " + "a" * (1024 * 1024) + "\n"
+                         "const { McpServer } = runtimeRequire('@modelcontextprotocol/server');\n")
+        (entry.parent / "package.json").write_text('{"private":true}')
+        source_ref = "git:" + "1" * 40
+        contract = {"source_kind": "business", "source_ref": source_ref, "profile_manifest": str(profile),
+                    "managed": str(tmp_path), "image": {"local_image_tag": "mutable:default"}}
+        selected = "sha256:" + "2" * 64
+        reply = subprocess.CompletedProcess([], 0, json.dumps(missing), "")
+        with mock.patch.object(dev, "run", return_value=reply) as probe, contextlib.redirect_stderr(io.StringIO()) as error:
+            if missing:
+                with pytest.raises(SystemExit):
+                    dev.assert_legacy_mcp_image(contract, selected)
+                assert all(value in error.getvalue() for value in (source_ref, selected, missing[0], "请选择已验证兼容"))
+            else:
+                dev.assert_legacy_mcp_image(contract, selected)
+                assert error.getvalue() == ""
+        command = probe.call_args.args[0]
+        assert command[command.index("--entrypoint") + 2] == selected
+        assert command[-1] == "@modelcontextprotocol/server"
+        assert "mutable:default" not in command
+
+    @pytest.mark.parametrize("slot,entry,fixed", [
+        (dev.NATIVE_MCP_ENTRY, "const { McpServer } = runtimeRequire('@modelcontextprotocol/server');", True),
+        (dev.LEGACY_MCP_ENTRY, "export function apply() {}", True),
+        (dev.LEGACY_MCP_ENTRY, "const { McpServer } = runtimeRequire('@modelcontextprotocol/server');", False),
+    ])
+    def test_native_mcp_skips_image_probe_without_frozen_legacy_sdk(self, tmp_path, slot, entry, fixed):
+        (tmp_path / "web-profile.seed.patch.yml").write_text(f"- {{id: mcp-session-manager, name: {slot}}}\n")
+        plugin = tmp_path / "mcp-manager/index.mjs"
+        plugin.parent.mkdir()
+        plugin.write_text(entry)
+        contract = {"source_kind": "business", "source_ref": "git:" + "1" * 40 if fixed else None,
+                    "profile_manifest": str(tmp_path / "web-profile.package.json"), "managed": str(tmp_path)}
+        with mock.patch.object(dev, "run") as probe:
+            dev.assert_legacy_mcp_image(contract, "sha256:" + "2" * 64)
+        probe.assert_not_called()
+
     def test_failed_docker_probe_does_not_claim_image_is_missing(self):
         contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG, "build_fingerprint": "sha256:" + "2" * 64}}
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 1, "", "permission denied connecting to Docker socket")), \

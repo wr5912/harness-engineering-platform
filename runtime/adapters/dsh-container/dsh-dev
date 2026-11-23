@@ -1254,26 +1254,90 @@ def runtime_mounts(contract: dict, analysis_workspace: str | None = None,
     return mounts + json.loads(prepared.stdout)
 
 
-def uses_native_mcp(profile_manifest: str | None) -> bool:
+def profile_uses_mcp_entry(profile_manifest: str | None, entry_url: str) -> bool:
     if not profile_manifest:
         return False
     seed = Path(profile_manifest).with_name("web-profile.seed.patch.yml")
     if not seed.is_file():
         return False
     text = seed.read_text(encoding="utf-8")
-    if NATIVE_MCP_ENTRY not in text:
+    if entry_url not in text:
         return False
-    rows = yaml.safe_load(text)
-    if not isinstance(rows, list):
-        return False
-    for row in rows:
-        entries = row.get("insert") if isinstance(row, dict) else None
-        for entry in entries if isinstance(entries, list) else []:
-            if isinstance(entry, dict) and entry.get("name") == NATIVE_MCP_ENTRY:
-                if entry.get("id") != "mcp-session-manager":
-                    fail("原生 MCP 入口必须使用 mcp-session-manager 槽位")
-                return True
+    document = yaml.compose(text, Loader=yaml.SafeLoader)
+    for row in mcp_patch_rows(document):
+        if not isinstance(row, yaml.MappingNode):
+            continue
+        literals = {key.value: value.value for key, value in row.value
+                    if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode)
+                    and value.tag == "tag:yaml.org,2002:str"}
+        if literals.get("name") == entry_url:
+            if literals.get("id") != "mcp-session-manager":
+                fail("原生 MCP 入口必须使用 mcp-session-manager 槽位")
+            return True
     return False
+
+
+def legacy_mcp_sdk_packages(contract: dict) -> list[str]:
+    """旧入口的运行加载使用已冻结制品的字面导入，补足它未在 package.json 声明的 SDK。"""
+    if contract.get("source_kind") != "business" or not re.fullmatch(r"git:[a-f0-9]{40}", contract.get("source_ref") or ""):
+        return []
+    if not profile_uses_mcp_entry(contract.get("profile_manifest"), LEGACY_MCP_ENTRY):
+        return []
+    managed = Path(contract.get("managed_source", contract["managed"]))
+    entry = Path(LEGACY_MCP_ENTRY.removeprefix("file://")).relative_to("/opt/dsh-managed")
+    if not real_file_below(managed, entry):
+        fail("固定业务来源声明的原生 MCP 入口缺失或不是实体文件")
+    content = (managed / entry).read_bytes()
+    imports = re.findall(rb"""\bruntimeRequire\(\s*['"](@modelcontextprotocol/(?:node|server))['"]\s*\)""", content)
+    return sorted({package.decode("ascii") for package in imports})
+
+
+def assert_legacy_mcp_image(contract: dict, image_id: str) -> None:
+    packages = legacy_mcp_sdk_packages(contract)
+    if not packages:
+        return
+    # 通过锁定原生 CLI 闭包找公开包的实际入口。旧入口在该包上下文解析服务端 SDK。
+    script = """
+        import { createRequire } from 'node:module';
+        import { installationClosure } from '/opt/dsh-adapter/runtime-packages.mjs';
+        const anchor = installationClosure('/opt/dsh/apps/cli/package.json').get('@deepseek-ai/dsh-mcp-client');
+        if (!anchor) throw new Error('缺少原生 @deepseek-ai/dsh-mcp-client');
+        const load = createRequire(anchor + '/package.json');
+        const exports = {
+            '@modelcontextprotocol/node': ['toNodeHandler'],
+            '@modelcontextprotocol/server': ['McpServer', 'createMcpHandler'],
+        };
+        const missing = [];
+        for (const name of process.argv.slice(1)) {
+            try {
+                const imported = load(name);
+                for (const symbol of exports[name]) if (typeof imported[symbol] !== 'function') missing.push(name + ':' + symbol);
+            } catch (error) {
+                missing.push(name + '（' + (error.code || '加载失败') + '）');
+            }
+        }
+        console.log(JSON.stringify(missing));
+    """
+    try:
+        result = run([
+            "docker", "run", "--pull", "never", "--rm", "--network", "none", "--read-only",
+            "--mount", f"type=bind,source={ADAPTER},target=/opt/dsh-adapter,readonly",
+            "--entrypoint", "node", image_id, "--input-type=module", "-e", script, *packages,
+        ], check=False, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        fail(f"无法完成 Runtime {image_id} 的旧原生 MCP SDK 检查；请确认 Docker 可用后重试")
+    if result.returncode:
+        detail = redact_secrets((result.stderr or "").strip())[-400:]
+        fail(f"无法核对 Runtime {image_id} 的旧原生 MCP SDK：{detail}")
+    try:
+        missing = json.loads(result.stdout)
+        if not isinstance(missing, list) or any(not isinstance(entry, str) for entry in missing):
+            raise ValueError()
+    except (ValueError, TypeError):
+        fail(f"Runtime {image_id} 的旧原生 MCP SDK 检查回执无效")
+    if missing:
+        fail(f"Runtime {image_id} 无法加载固定来源 {contract['source_ref']} 所需的旧原生 MCP SDK："
+             f"{'、'.join(missing)}；请选择已验证兼容的标准 Runtime 镜像")
 
 
 def read_native_home_file(path: Path, *, limit: int = 65536, allow_empty: bool = False) -> tuple[bytes, os.stat_result]:
@@ -1298,20 +1362,26 @@ def mcp_patch_fields(node) -> dict:
     return dict(pairs)
 
 
+def mcp_patch_rows(document):
+    for root in document.value if isinstance(document, yaml.SequenceNode) else []:
+        yield root
+        if isinstance(root, yaml.MappingNode):
+            for key, value in root.value:
+                if isinstance(key, yaml.ScalarNode) and key.value == "insert" and isinstance(value, yaml.SequenceNode):
+                    yield from value.value
+
+
 def native_mcp_patch_slot(text: str) -> tuple:
     try:
         document = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError:
         fail("原生 MCP HOME 配置无法解析，已保留当前实例")
     modules = []
-    for root in document.value if isinstance(document, yaml.SequenceNode) else []:
-        inserted = mcp_patch_fields(root).get("insert")
-        entries = [root, *inserted.value] if isinstance(inserted, yaml.SequenceNode) else [root]
-        for row in entries:
-            data = mcp_patch_fields(row)
-            plugin_id, module = data.get("id"), data.get("name")
-            if isinstance(plugin_id, yaml.ScalarNode) and plugin_id.value == "mcp-session-manager" and isinstance(module, yaml.ScalarNode):
-                modules.append((row, module))
+    for row in mcp_patch_rows(document):
+        data = mcp_patch_fields(row)
+        plugin_id, module = data.get("id"), data.get("name")
+        if isinstance(plugin_id, yaml.ScalarNode) and plugin_id.value == "mcp-session-manager" and isinstance(module, yaml.ScalarNode):
+            modules.append((row, module))
     if len(modules) != 1:
         fail("原生 MCP 配置须有一处完整的 mcp-session-manager 模块声明")
     return modules[0]
@@ -2057,7 +2127,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     if current is not None:
         _, manifest = current
         validate_existing_identity(args.name, manifest, contract, args.mode, args.analysis_workspace)
-    selected_native_mcp = not (args.analysis_workspace or business_file) and uses_native_mcp(contract.get("profile_manifest"))
+    selected_native_mcp = not (args.analysis_workspace or business_file) and profile_uses_mcp_entry(contract.get("profile_manifest"), NATIVE_MCP_ENTRY)
     saved_native_mcp = current is not None and current[1].get("native_mcp")
     expected_mcp_home = getattr(args, "expected_native_mcp_home_digest", None)
     if selected_native_mcp or saved_native_mcp:
@@ -3105,9 +3175,11 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     saved_environment = existing_runtime_environment(environment_args, runtime_contract, (target, manifest))
     runtime_environment = declared_runtime_environment(runtime_contract, analysis_workspace, saved_environment)
     check_environment(runtime_contract, analysis_workspace, runtime_environment)
+    contract = asset_contract(manifest)
+    if not analysis_workspace and not manifest.get("business_control"):
+        assert_legacy_mcp_image(contract, identity["image_id"])
     activity = image_switch_activity(manifest) if running_id else {"running_sessions": 0}
     home_snapshot = recovery_snapshot or image_switch_home_snapshot(manifest)
-    asset_contract(manifest)  # 在落切换回执前核对所选来源本身可解析。
     previous = {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")}
     receipt = {"name": args.name, "status": "switching", "previous": previous, "image": identity,
                "previous_manifest": manifest, "home_snapshot": home_snapshot, "activity": activity, "started_at": datetime.now(timezone.utc).isoformat()}
@@ -3219,6 +3291,8 @@ def _command_up(args: argparse.Namespace, contract: dict,
     contract["image"] = {**contract.get("image", {}), **override, "local_image_tag": identity["image_tag"], "build_fingerprint": identity["image_build_fingerprint"], "platform": identity["platform"]}
     if args.analysis_workspace is None:
         assert_asset_dependencies(contract, identity["image_id"])
+        if not contract.get("business_control"):
+            assert_legacy_mcp_image(contract, identity["image_id"])
     # Compose 插值与模板结构都可以在停旧实例前检查；明显无效的新配置不得先触发停机。
     preflight_new_instance(args, contract)
     interrupted_reload = current and current[1].get("asset_reload_attempt", {}).get("status") in ("running", "unknown")

@@ -343,6 +343,29 @@ def test_image_switch_missing_credential_preserves_running_instance(dev, instanc
     assert not any(row[0] == "command" and "up" in row[1] for row in switching.calls)
 
 
+def test_image_switch_checks_legacy_mcp_before_snapshot(dev, instance, switching, monkeypatch, capsys):
+    path = instance.directory / "instance.json"
+    manifest = {**instance.manifest}
+    manifest.pop("business_control")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    before = path.read_bytes()
+    fixed = {"source_id": "business:fixture@legacy", "source_ref": "git:" + "1" * 40}
+    monkeypatch.setattr(dev, "asset_contract", lambda _manifest: fixed)
+    monkeypatch.setattr(dev, "image_switch_home_snapshot", lambda _manifest: pytest.fail("不兼容镜像不应生成 HOME 快照"))
+
+    def incompatible(contract, selected):
+        assert contract == fixed and selected == NEW_ID
+        dev.fail("旧原生 MCP SDK 无法加载")
+
+    monkeypatch.setattr(dev, "assert_legacy_mcp_image", incompatible)
+    with pytest.raises(SystemExit):
+        dev._command_image_switch(image_args())
+    assert "旧原生 MCP SDK" in capsys.readouterr().err
+    assert switching.runtime["id"] == OLD_ID
+    assert path.read_bytes() == before
+    assert not (instance.directory / "runtime-image-switch.json").exists()
+
+
 def test_switch_verifies_fresh_runtime_and_preserves_home_sessions_and_nonimage_configuration(dev, instance, switching, capsys):
     compose_before = (instance.directory / "compose.yaml").read_bytes()
     session_before = (instance.home / "sessions" / "session.json").read_bytes()
