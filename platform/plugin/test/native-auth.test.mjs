@@ -4,20 +4,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
 import test from 'node:test'
-import { Context, Service } from '@deepseek-ai/cordis'
-import * as Connection from '@deepseek-ai/dsh-client-connection'
-import WebServer from '../../../runtime/adapters/dsh-web/lib/platform-webserver.mjs'
-import * as WebApp from '@deepseek-ai/dsh-web-app'
-import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
-import * as plugin from '../lib/index.js'
-import * as evaluation from '../lib/hep-evaluation.js'
-import * as business from '../lib/hep-business-control.js'
-import { registerMcpRoutes } from '../lib/platform-mcp-manager.js'
 
+// 固定 Runtime 的 CJS 和 ESM 包共享依赖，顺序装载避免同一依赖并行初始化。
+const { Context, Service } = await import('@deepseek-ai/cordis')
+const Connection = await import('@deepseek-ai/dsh-client-connection')
+const WebApp = await import('@deepseek-ai/dsh-web-app')
+const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
+const plugin = await import('../lib/index.js')
+const evaluation = await import('../lib/hep-evaluation.js')
+const business = await import('../lib/hep-business-control.js')
+const { registerMcpRoutes } = await import('../lib/platform-mcp-manager.js')
 const { WorkingDirectoryService } = await runtimeModule('@deepseek-ai/dsh-working-directory')
+const { default: WebServer } = await import('../../../runtime/adapters/dsh-web/lib/platform-webserver.mjs')
 
 test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie 被拒绝且退出可撤销会话', async t => {
   const root = new Context()

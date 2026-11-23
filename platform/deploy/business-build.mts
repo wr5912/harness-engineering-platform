@@ -60,7 +60,7 @@ function businessBuilds(candidate: string): BusinessBuild[] {
       || outputs.some(file => !/^lib\/(?:[A-Za-z0-9][A-Za-z0-9_.-]*\/)*[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file))) {
       throw new Error(`业务插件构建需要 npm build、锁文件及明确的 lib 输出：${directory}`)
     }
-    return [{ directory, root, inputs: declaredInputs(root, inputs), outputs: outputs.toSorted() }]
+    return [{ directory, root, inputs: declaredInputs(root, inputs), outputs: [...outputs].sort() }]
   })
 }
 

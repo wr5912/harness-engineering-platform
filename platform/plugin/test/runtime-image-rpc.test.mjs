@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import test from 'node:test'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-runtime-rpc-'))
-  const prior = process.env.HARNESS_PROGRAM_ROOT
-  process.env.HARNESS_PROGRAM_ROOT = root
-  t.after(() => { prior === undefined ? delete process.env.HARNESS_PROGRAM_ROOT : process.env.HARNESS_PROGRAM_ROOT = prior; rmSync(root, { recursive: true, force: true }) })
+  t.after(overrideProgramRoot(root))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   symlinkSync(new URL('../node_modules', import.meta.url), join(root, 'node_modules'), 'dir')
   mkdirSync(join(root, 'platform/deploy'), { recursive: true })
   writeFileSync(join(root, 'platform/deploy/cli.mts'), `await new Promise(resolve => setTimeout(resolve, 120)); console.log(JSON.stringify({ args: process.argv.slice(2) }))`)

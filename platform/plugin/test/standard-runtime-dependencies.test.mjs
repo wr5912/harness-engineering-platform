@@ -19,9 +19,13 @@ function fixture(t, manifest = { dependencies: { 'pinyin-pro': '^3.29.0' } }) {
   put(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: demo, path: agents/demo, status: active}\n')
   put(join(candidate, 'harness.yaml'), 'agent: {id: demo}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: demo\n  profile_patch: dsh/managed/demo.patch.yml\n')
   put(join(candidate, 'dsh/managed/voice/package.json'), JSON.stringify(manifest))
-  const git = spawnSync('git', ['init', '-b', 'main'], { cwd: business, encoding: 'utf8' })
-  assert.equal(git.status, 0, git.stderr)
-  return { data, candidate, put, snapshot: { candidate, dependencies: [{ kind: 'node', path: 'managed/voice', dependencies: Object.keys(manifest.dependencies ?? manifest.optionalDependencies ?? {}) }] } }
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: business, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  git('init', '-b', 'main'); git('add', '.'); git('commit', '-m', '固定业务合同')
+  return { data, candidate, put, git, snapshot: { candidate, dependencies: [{ kind: 'node', path: 'managed/voice', dependencies: Object.keys(manifest.dependencies ?? manifest.optionalDependencies ?? {}) }] } }
 }
 
 test('实例和独立包使用相同标准依赖，无宿主回执时也可运行', async t => {
@@ -54,13 +58,8 @@ test('修改业务 Harness 后两条路径继续复用标准 Runtime，不要求
 
 test('固定业务 Candidate 不能因调用方省略版本而回退到当前工作树', t => {
   const f = fixture(t)
-  const commit = spawnSync('git', ['add', '.'], { cwd: join(f.data, '..', 'business'), encoding: 'utf8' })
-  assert.equal(commit.status, 0, commit.stderr)
-  const saved = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture'], { cwd: join(f.data, '..', 'business'), encoding: 'utf8' })
-  assert.equal(saved.status, 0, saved.stderr)
-  const hash = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: join(f.data, '..', 'business'), encoding: 'utf8' })
-  assert.equal(hash.status, 0, hash.stderr)
-  const source = businessSource(f.data, 'business:demo'), cached = join(f.data, '.local/business-sources', hash.stdout.trim(), 'demo', 'agents', 'demo')
+  const commit = f.git('rev-parse', 'HEAD')
+  const source = businessSource(f.data, 'business:demo'), cached = join(f.data, '.local/business-sources', commit, 'demo', 'agents', 'demo')
   assert.ok(source.repository_root)
   cpSync(f.candidate, cached, { recursive: true })
   const result = resolvePreparedAssetDependencies(f.data, 'business:demo', {}, cached)
