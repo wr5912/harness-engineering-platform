@@ -45,10 +45,6 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && test -s apps/cli/lib/bin.js \
     && rm -rf /opt/dsh/.git /opt/dsh/.npmrc
 
-FROM build AS managed-build
-COPY prune-managed-playwright.mts /tmp/prune-managed-playwright.mts
-RUN node /tmp/prune-managed-playwright.mts && rm /tmp/prune-managed-playwright.mts
-
 ARG DSH_NODE_BASE
 FROM ${DSH_NODE_BASE} AS runtime-common
 
@@ -105,7 +101,13 @@ ENTRYPOINT ["node", "/opt/dsh/apps/cli/lib/bin.js"]
 
 FROM runtime-common AS managed
 LABEL io.hep.runtime-role=managed
-COPY --from=managed-build --chown=node:node /opt/dsh /opt/dsh
+# 只读消费上游原生完整构建。目标首次写入时略过验证过的开发依赖实体和入口。
+USER root
+RUN --mount=type=bind,from=build,source=/opt/dsh,target=/dsh-build,ro \
+    --mount=type=bind,source=managed-dsh-projection.mts,target=/tmp/managed-dsh-projection.mts,ro \
+    node /tmp/managed-dsh-projection.mts /dsh-build /opt/dsh \
+    && chown -hR node:node /opt/dsh
+USER node
 RUN cd /opt/dsh/apps/web && node --input-type=module -e "await import('fflate')"
 
 FROM runtime-common AS standalone

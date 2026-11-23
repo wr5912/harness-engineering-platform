@@ -82,12 +82,12 @@ class TestImageInputs:
         assert fingerprint("managed") == managed
         updated_standalone = fingerprint("standalone")
         assert updated_standalone != standalone
-        (self.adapter / "prune-managed-playwright.mts").write_text("managed-specific change")
+        (self.adapter / "managed-dsh-projection.mts").write_text("managed-specific change")
         assert fingerprint("managed") != managed
         assert fingerprint("standalone") == updated_standalone
 
 
-class TestManagedDevelopmentPrune:
+class TestManagedDshProjection:
     @pytest.fixture(params=["x64", "arm64"])
     def installed_dsh(self, request, tmp_path):
         root = tmp_path / "dsh"
@@ -117,7 +117,7 @@ class TestManagedDevelopmentPrune:
             link = alias(root / folder / "playwright", stable)
             command = link.parent / ".bin/playwright"
             command.parent.mkdir(exist_ok=True)
-            command.write_text(f"#!/bin/sh\n# cmd-shim-target={link / 'cli.js'}\n")
+            command.write_text(f"#!/bin/sh\n# cmd-shim-target=/opt/dsh/{link.relative_to(root)}/cli.js\n")
             playwright_links.extend((link, command))
 
         vite = package("vite", "5.4.21", "_@types+node@22.20.1_lightningcss@1.33.0")
@@ -132,35 +132,80 @@ class TestManagedDevelopmentPrune:
         docs_link = alias(vite.parent / "esbuild", old_esbuild)
         hoisted = alias(store / "node_modules/esbuild", newer[-1])
         hoisted_native = alias(store / f"node_modules/@esbuild/linux-{arch}", newer_native[-1])
+        server = package("@modelcontextprotocol/server", "2.2.0")
+        adapter = package("@modelcontextprotocol/node", "2.0.0", "_@modelcontextprotocol+server@2.2.0_hono@4.13.7")
+        v1 = package("@modelcontextprotocol/sdk", "1.31.0", "_supports-color@9.4.0_zod@4.6.6")
+        hono = package("hono", "4.13.7")
+        hono_node = package("@hono/node-server", "1.19.17", "_hono@4.13.7")
+        retained_sdk = [v1, hono, hono_node, alias(v1.parents[1] / "@hono/node-server", hono_node),
+                        alias(hono_node.parents[1] / "hono", hono)]
+        importer = root / "packages/mcp/mcp-client"
+        importer.mkdir(parents=True)
+        (importer / "package.json").write_text(json.dumps({
+            "devDependencies": {"@modelcontextprotocol/server": "2.2.0", "@modelcontextprotocol/node": "2.0.0"},
+        }))
+        sdk_links = [alias(base / name, target)
+                     for base in (importer / "node_modules", store / "node_modules")
+                     for name, target in (("@modelcontextprotocol/server", server), ("@modelcontextprotocol/node", adapter))]
+        sdk_links.append(alias(adapter.parents[1] / "@modelcontextprotocol/server", server))
+        cli = root / "apps/cli/lib/bin.js"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("#!/usr/bin/env node\n")
+        cli.chmod(0o755)
+        linked_cli = cli.with_name("bin-copy.js")
+        os.link(cli, linked_cli)
         return {
             "root": root, "arch": arch, "docs_link": docs_link, "native_link": native_link,
-            "newest": newer[-1],
-            "removed": [stable, stable_core, *playwright_links, old_esbuild, old_native, docs_link, native_link],
+            "destination": tmp_path / "managed", "newest": newer[-1], "sdk_link": sdk_links[0],
+            "server": server, "cli": cli, "linked_cli": linked_cli,
+            "removed": [stable, stable_core, *playwright_links, old_esbuild, old_native, docs_link, native_link,
+                        server.parents[2], adapter.parents[2], *sdk_links],
             "retained": [alpha, alpha_core, docs_vite, other_native, other_native_link, hoisted,
-                         hoisted_native, *newer, *newer_native],
+                         hoisted_native, *newer, *newer_native, *retained_sdk],
         }
 
-    def prune(self, installed_dsh):
-        pruner = source_contract.ADAPTER / "prune-managed-playwright.mts"
+    def project(self, installed_dsh):
+        projection = source_contract.ADAPTER / "managed-dsh-projection.mts"
         return subprocess.run([
             os.environ.get("HEP_NODE") or "node", "--input-type=module", "-e",
-            "const { pruneManagedDevelopmentPackages } = await import(process.argv[1]); "
-            "pruneManagedDevelopmentPackages(process.argv[2], process.argv[3]);",
-            pruner.as_uri(), str(installed_dsh["root"]), installed_dsh["arch"],
+            "const { projectManagedDsh } = await import(process.argv[1]); "
+            "projectManagedDsh(process.argv[2], process.argv[3], process.argv[4]);",
+            projection.as_uri(), str(installed_dsh["root"]), str(installed_dsh["destination"]), installed_dsh["arch"],
         ], capture_output=True, text=True, timeout=15)
 
-    def test_removes_only_locked_development_entities_and_links(self, installed_dsh):
-        result = self.prune(installed_dsh)
+    def test_writes_only_runtime_content_and_preserves_input_links_and_modes(self, installed_dsh):
+        result = self.project(installed_dsh)
         assert result.returncode == 0, result.stderr
-        assert all(not (path.exists() or path.is_symlink()) for path in installed_dsh["removed"])
-        assert all(path.exists() for path in installed_dsh["retained"])
+        root, destination = installed_dsh["root"], installed_dsh["destination"]
+        for path in installed_dsh["removed"]:
+            assert path.exists() or path.is_symlink()
+            projected = destination / path.relative_to(root)
+            assert not (projected.exists() or projected.is_symlink())
+        for path in installed_dsh["retained"]:
+            projected = destination / path.relative_to(root)
+            assert projected.exists()
+            if path.is_symlink():
+                assert projected.readlink() == path.readlink()
+        cli, linked_cli = [destination / installed_dsh[name].relative_to(root) for name in ("cli", "linked_cli")]
+        assert cli.stat().st_ino == linked_cli.stat().st_ino
+        assert cli.stat().st_mode & 0o777 == 0o755
 
-    @pytest.mark.parametrize("alias", ["docs_link", "native_link"])
-    def test_changed_link_fails_before_removing_either_dependency(self, installed_dsh, alias):
+    @pytest.mark.parametrize("alias", ["docs_link", "native_link", "sdk_link"])
+    def test_changed_link_fails_before_writing(self, installed_dsh, alias):
         link = installed_dsh[alias]
         link.unlink()
         link.symlink_to(installed_dsh["newest"])
-        result = self.prune(installed_dsh)
+        result = self.project(installed_dsh)
         assert result.returncode != 0
         assert str(link) in result.stderr
+        assert not installed_dsh["destination"].exists()
         assert all(path.exists() for path in installed_dsh["removed"])
+
+    def test_new_sdk_consumer_fails_before_writing(self, installed_dsh):
+        unexpected = installed_dsh["root"] / "apps/cli/node_modules/@modelcontextprotocol/server"
+        unexpected.parent.mkdir(parents=True)
+        unexpected.symlink_to(os.path.relpath(installed_dsh["server"], unexpected.parent))
+        result = self.project(installed_dsh)
+        assert result.returncode != 0
+        assert str(unexpected) in result.stderr
+        assert not installed_dsh["destination"].exists()
