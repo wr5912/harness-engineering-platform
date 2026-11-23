@@ -50,6 +50,7 @@ test('MCP 迁移预览只公开登记元数据，源配置字节保持一致', a
 })
 
 const urlFile = process.env.HEP_TEST_MCP_REGISTRY_POSTGRES_FILE
+const postgresImage = process.env.HEP_TEST_POSTGRES_IMAGE
 
 test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失效', { skip: !urlFile }, async t => {
   const { data, env } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
@@ -216,4 +217,70 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   await writeFile(join(other.data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceIdentity(data).id }))
   assert.throws(() => otherStore.view(), /PostgreSQL MCP 投影缺失或无效/)
   await assert.rejects(refreshMcpRegistry(other.data, urlFile), /工作区与 PostgreSQL 归属不一致/)
+})
+
+test('MCP 旧运行源归档后，正式数据库恢复及刷新均重建运行目录', { skip: !urlFile || !postgresImage }, async t => {
+  const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-registry-restore-')
+  const { program: implicit } = isolatedWorkspace(t, 'hep-mcp-registry-disabled-')
+  const explicitRoot = { ...env, HEP_ROOT: implicit, HARNESS_PROGRAM_ROOT: implicit }
+  const path = await configure(data)
+  const plan = call(data, env, '--dry-run')
+  assert.equal(plan.status, 0, plan.stderr)
+  const digest = JSON.parse(plan.stdout).source_digest
+  for (const action of ['--apply', '--activate']) {
+    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile)
+    assert.equal(result.status, 0, result.stderr)
+  }
+  const runtime = mcpRuntimeCatalogPath(data)
+  await assert.rejects(stat(runtime), { code: 'ENOENT' }, '激活开关关闭时只准备私有切换投影')
+  for (const root of [installed, implicit]) {
+    await mkdir(join(root, 'platform/plugin'), { recursive: true })
+    await symlink(join(program, 'platform/plugin/node_modules'), join(root, 'platform/plugin/node_modules'))
+  }
+  setEnvironment({ root: installed, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + urlFile] })
+  const groups = [{ id: 'weather-group', members: [{ serverId: 'weather', names: ['forecast'] }] }]
+  const git = JSON.stringify({ schemaVersion: 2, groups }, null, 2) + '\n'
+  await rename(path, join(data, '.local', 'archived-legacy-mcp.json'))
+  await writeFile(path, git)
+  const prepare = spawnSync(process.execPath, [join(program, 'platform/mcp-store-prepare.mts'), data], {
+    cwd: data, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000,
+  })
+  assert.equal(prepare.status, 0, prepare.stderr)
+  const previous = process.env.HEP_ROOT
+  process.env.HEP_ROOT = installed
+  t.after(() => { if (previous === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previous })
+  const store = new McpConfigStore(data, () => {})
+  const originalRuntime = await readFile(runtime, 'utf8')
+  assert.deepEqual(JSON.parse(originalRuntime).groups, groups)
+  const db = (action, archive) => spawnSync(process.execPath, [join(program, 'platform/hep.mts'), 'db', action,
+    '--data-root', data, '--root', installed, '--file', archive, '--url-file', urlFile, '--postgres-image', postgresImage, '--json'], {
+    cwd: data, env: { ...process.env, ...explicitRoot }, encoding: 'utf8', timeout: 30000,
+  })
+  const archive = join(data, '.local', 'registry.dump')
+  const backup = db('backup', archive)
+  assert.equal(backup.status, 0, backup.stderr)
+  const nextToken = 'f'.repeat(64)
+  await store.save([{ op: 'set', path: ['sharedToken'], value: nextToken }], store.view().revision,
+    (revision, value) => saveMcpRegistry(data, urlFile, revision, value))
+  assert.equal(JSON.parse(await readFile(runtime, 'utf8')).publicationAuth.bearerToken, nextToken)
+  const restored = db('restore', archive)
+  assert.equal(restored.status, 0, restored.stderr)
+  assert.equal(JSON.parse(restored.stdout).sha256, JSON.parse(backup.stdout).sha256)
+  assert.equal(readMcpSharedToken(data), fixtureToken)
+  assert.equal(await readFile(runtime, 'utf8'), originalRuntime)
+  const document = JSON.parse(originalRuntime)
+  assert.equal(document.authority, 'postgres')
+  assert.equal(document.servers.some(row => row.id === 'weather'), true)
+  assert.equal(originalRuntime.includes(fixtureKey), false)
+  assert.equal((await stat(runtime)).mode & 0o777, 0o600)
+  assert.equal(await readFile(path, 'utf8'), git)
+  assert.doesNotMatch(restored.stdout + restored.stderr, new RegExp(fixtureKey + '|' + fixtureToken + '|' + nextToken))
+
+  await rename(runtime, runtime + '.fixture-archive')
+  const refreshed = call(data, explicitRoot, '--root', installed, '--refresh-projection', '--url-file', urlFile)
+  assert.equal(refreshed.status, 0, refreshed.stderr)
+  assert.equal(await readFile(runtime, 'utf8'), originalRuntime)
+  assert.equal(await readFile(path, 'utf8'), git)
+  const { issues } = await reconcileMcpRegistry(data, urlFile)
+  assert.deepEqual(issues, [])
 })

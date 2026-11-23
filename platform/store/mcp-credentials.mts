@@ -3,8 +3,8 @@ import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
-import { decode, encode, sourceTokenDigests, type McpConfiguration } from '../plugin/src/mcp/store.ts'
-import { readMcpAuthorityProjection, writeMcpAuthorityProjection, type McpCredentialProjection } from './mcp-credentials-projection.mts'
+import { decode, encode, McpConfigStore, sourceTokenDigests, type McpConfiguration } from '../plugin/src/mcp/store.ts'
+import { mcpRegistryEnabled, readMcpAuthorityProjection, writeMcpAuthorityProjection, type McpCredentialProjection } from './mcp-credentials-projection.mts'
 import { planMcpSchemaMigration } from '../deploy/mcp-schema-migration.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 
@@ -190,6 +190,12 @@ export async function refreshMcpRegistry(root: string, file: string) {
     writeMcpAuthorityProjection(root, data)
     return { status: 'projected', workspace_id: workspace.id, services: data.servers.length, revision: data.revision }
   }))
+}
+
+export async function refreshMcpProjections(root: string, file: string, program: string) {
+  const result = await refreshMcpRegistry(root, file)
+  if (mcpRegistryEnabled(program)) new McpConfigStore(root, () => {}, program).prepareRuntimeCatalog()
+  return result
 }
 
 export async function saveMcpRegistry(root: string, file: string, expectedRevision: string, value: McpConfiguration) {

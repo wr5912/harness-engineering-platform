@@ -1,9 +1,7 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot } from '../paths.mts'
-import { McpConfigStore } from '../plugin/src/mcp/store.ts'
-import { mcpRegistryEnabled } from './mcp-credentials-projection.mts'
-import { activateMcpRegistry, planMcpRegistryImport, importMcpRegistry, reconcileMcpRegistry, refreshMcpRegistry } from './mcp-credentials.mts'
+import { activateMcpRegistry, planMcpRegistryImport, importMcpRegistry, reconcileMcpRegistry, refreshMcpProjections } from './mcp-credentials.mts'
 import { databaseUrlFile } from './store.mts'
 
 try {
@@ -30,8 +28,7 @@ try {
         console.log(JSON.stringify({ status: result.issues.length ? 'discrepancy' : 'reconciled', ...result }, null, 2))
         if (result.issues.length) process.exitCode = 1
       } else if (values['refresh-projection']) {
-        const result = await refreshMcpRegistry(root, file)
-        if (mcpRegistryEnabled(program)) new McpConfigStore(root, () => {}).prepareRuntimeCatalog()
+        const result = await refreshMcpProjections(root, file, program)
         console.log(JSON.stringify(result, null, 2))
       } else {
         const digest = values['source-digest']
@@ -39,7 +36,7 @@ try {
         if (values.apply) console.log(JSON.stringify(await importMcpRegistry(root, file, digest), null, 2))
         else {
           const result = await activateMcpRegistry(root, file, digest)
-          await refreshMcpRegistry(root, file)
+          await refreshMcpProjections(root, file, program)
           console.log(JSON.stringify(result, null, 2))
         }
       }

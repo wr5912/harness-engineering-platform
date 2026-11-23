@@ -248,10 +248,11 @@ function atomicReplace(path: string, content: string, mode: number, business = f
 export class McpConfigStore {
   private readonly assetRoot: string
   private readonly validate: (value: McpConfiguration) => void
-  private readonly authority = mcpRegistryEnabled()
-  constructor(assetRoot: string, validate: (value: McpConfiguration) => void) {
+  private readonly authority: boolean
+  constructor(assetRoot: string, validate: (value: McpConfiguration) => void, program?: string) {
     this.assetRoot = assetRoot
     this.validate = validate
+    this.authority = mcpRegistryEnabled(program)
   }
   private get configFile(): string { return workspaceConfigPath(this.assetRoot, 'mcp-manager.json') }
   private get lockFile(): string { return this.configFile + '.lock' }
