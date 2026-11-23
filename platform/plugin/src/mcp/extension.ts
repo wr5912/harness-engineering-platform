@@ -47,7 +47,7 @@ export type CompositionCall = { ok: boolean; status: number; json: any; receipt:
 export type CompositionFlow = {
   steps(config: CompositionConfig): { step: string; title: string; connectionId?: string; operationId: string; input: Record<string, unknown>; output: string }[]
   assetArguments(input: Record<string, any>): Record<string, any>
-  assetResult(reply: CompositionCall, input: Record<string, any>): { asset: any; assetId: string | number; error?: { code: string; message: string } }
+  assetResult(reply: CompositionCall, input: Record<string, any>): { asset: any; assetId?: string | number; error?: { code: string; message: string } }
   alertsArguments(input: Record<string, any>, assetId: string | number): Record<string, any>
   alertsResult(reply: CompositionCall): { items: unknown; summary?: any; error?: { code: string; message: string } }
   succeeded(reply: CompositionCall): boolean

@@ -11,7 +11,7 @@ import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { businessModule, DIAGNOSTIC_EVIDENCE_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
+import { ASSET_ALERTS_IMPORT, businessModule, DIAGNOSTIC_EVIDENCE_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -385,12 +385,34 @@ test('生产扩展构建把固定报告导出编进独立插件', async t => {
   const builder = join(program, 'platform/mcp/security-operations/build.mjs')
   const build = () => execFileSync(process.execPath, [builder], {
     encoding: 'utf8', env: { ...process.env, HARNESS_ASSET_ROOT: f.data, HARNESS_PROGRAM_ROOT: program },
+    stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
+  const register = (advice, source) => {
+    const assetFile = join(f.packagePath, 'asset-alerts.mjs')
+    writeFileSync(assetFile, source)
+    f.register(advice, { [ASSET_ALERTS_IMPORT]: {
+      ...f.binding, export: './asset-alerts-v1', sha256: createHash('sha256').update(source).digest('hex'),
+    } })
+  }
+  writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({
+    exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs' },
+  }))
+  const asset = 'export const assetAlertsFlow = { steps: () => ["固定资产查询"] }'
+  assert.throws(build, /资产告警|唯一的工作区导入登记/)
+  register(f.binding, asset)
   const output = build()
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
   writeFileSync(f.file, updated)
-  f.register({ ...f.binding, sha256: createHash('sha256').update(updated).digest('hex') })
-  assert.notEqual(build(), output)
+  const updatedBinding = { ...f.binding, sha256: createHash('sha256').update(updated).digest('hex') }
+  register(updatedBinding, asset)
+  const updatedReportBuild = build()
+  assert.notEqual(updatedReportBuild, output)
+  register(updatedBinding, asset.replace('固定资产查询', '更新资产查询'))
+  assert.notEqual(build(), updatedReportBuild)
+  register(updatedBinding, 'import { codeLabel } from "./advice.mjs"; export const assetAlertsFlow = { steps: () => [codeLabel()] }')
+  assert.throws(build, /资产告警业务模块必须为无依赖的固定导出/)
+  writeFileSync(join(f.packagePath, 'asset-alerts.mjs'), asset)
+  assert.throws(build, /内容摘要不一致/)
   rmSync(f.file)
   const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
   const extension = {}
@@ -400,7 +422,10 @@ test('生产扩展构建把固定报告导出编进独立插件', async t => {
     let stop
     plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
       effect: apply => { stop = apply() } })
-    try { assert.equal(extension.workflows['build-report'].inputSchema.description, '固定报告摘要') }
+    try {
+      assert.equal(extension.workflows['build-report'].inputSchema.description, '固定报告摘要')
+      assert.deepEqual(extension.flow.steps(), ['固定资产查询'])
+    }
     finally { stop?.() }
   } finally {
     if (previousData === undefined) delete process.env.HARNESS_ASSET_ROOT

@@ -1,4 +1,4 @@
-import { assetAlertsFlow } from './asset-alerts.ts'
+import { assetAlertsFlow } from '@hep-extension/asset-alerts'
 import { createThreatRuntime } from './threat/index.ts'
 import { createNativeThreatServices } from './threat-services.ts'
 import { seedThreatCompositions } from './templates.ts'

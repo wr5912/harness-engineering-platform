@@ -1,11 +1,11 @@
-import { assetAlertsFlow } from '../src/asset-alerts.ts'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 
@@ -32,6 +32,13 @@ function listen(server) {
 }
 
 test('SOC 双服务编排在独立与原生适配器中正确编码、校验业务结果并保留已发布版本', async t => {
+  const builder = fileURLToPath(new URL('../build.mjs', import.meta.url))
+  const output = execFileSync(process.execPath, [builder], { encoding: 'utf8' }).trim()
+  const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
+  const extension = {}
+  plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
+    effect: apply => t.after(apply()) })
+  assert.ok(extension.flow, '生产编译扩展应登记资产告警运行合同')
   for (const native of [false, true]) {
     const module = await loadMcpModule(t, native)
     const temp = await mkdtemp(join(tmpdir(), 'soc-composition-'))
@@ -40,6 +47,12 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
     let baseUrl, alertsMethod = 'get'
     const spec = kind => ({ openapi: '3.0.0', info: { title: kind, version: '1' }, servers: [{ url: baseUrl }], paths: kind === 'master' ? {
       '/soc/asset/{assetId}': { get: { operationId: 'get_soc_asset_by_asset_id', parameters: [{ name: 'assetId', in: 'path', required: true, schema: { type: 'integer' } }] } },
+    } : kind === 'old-api' ? {
+      '/legacy/asset': { get: { operationId: 'get_asset', parameters: [{ name: 'asset', in: 'query', required: true, schema: { type: 'string' } }] } },
+      '/legacy/alerts': { get: { operationId: 'list_alerts', parameters: [
+        { name: 'assetId', in: 'query', required: true, schema: { type: 'string' } },
+        { name: 'limit', in: 'query', schema: { type: 'integer' } },
+      ] } },
     } : {
       '/detect/alert/list': { [alertsMethod]: { operationId: 'list_detect_alert', parameters: [{ name: 'req', in: 'query', required: true, schema: { type: 'object', properties: { assetId: { type: 'string' }, pageNum: { type: 'integer' }, pageSize: { type: 'integer' }, windowSeconds: { type: 'integer' } } } }] } },
     } })
@@ -49,7 +62,10 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
       const reply = (data, status = 200) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data))
       if (url.pathname === '/master-spec') return reply(spec('master'))
       if (url.pathname === '/detect-spec') return reply(spec('detect'))
+      if (url.pathname === '/old-api-spec') return reply(spec('old-api'))
       if (req.headers['x-api-key'] !== 'fixture-soc-key') return reply({ code: 403 }, 403)
+      if (url.pathname === '/legacy/asset') return reply({ id: 'saved-asset', name: url.searchParams.get('asset') })
+      if (url.pathname === '/legacy/alerts') return reply({ alerts: [{ assetId: url.searchParams.get('assetId'), description: '历史告警' }] })
       if (url.pathname.startsWith('/soc/asset/')) {
         const assetId = Number(url.pathname.split('/').at(-1))
         return reply(assetId === 9107 ? { code: 500 } : { code: 200, data: assetId === 9108 ? {} : { assetId: assetId === 9109 ? 1 : assetId, hostname: '联试资产', credential: 'fixture-soc-key' } })
@@ -70,8 +86,8 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
       const compositionsFile = join(temp, native ? 'platform/mcp-compositions.json' : 'compositions.json')
       await mkdir(join(temp, 'platform'), { recursive: true })
       await writeFile(compositionsFile, JSON.stringify({ schema_version: '1.0', compositions: [{ id: 'asset-alerts', published, draft }] }))
-      const servers = ['master', 'detect'].map(id => ({ id, enabled: true, specUrl: `${baseUrl}/${id}-spec`, authType: 'credential', authHeader: 'X-API-Key', apiKey: 'fixture-soc-key' }))
-      const rpc = native ? module.createManagedMcpHandler(temp, () => servers, { extension: { id: 'fixture-security', flow: assetAlertsFlow } }) : module.createMcpHandler(temp, { stateFile: join(temp, 'state.json'), compositionsFile, extension: { id: 'fixture-security', flow: assetAlertsFlow } })
+      const servers = ['master', 'detect', 'old-api'].map(id => ({ id, enabled: true, specUrl: `${baseUrl}/${id}-spec`, authType: 'credential', authHeader: 'X-API-Key', apiKey: 'fixture-soc-key' }))
+      const rpc = native ? module.createManagedMcpHandler(temp, () => servers, { extension }) : module.createMcpHandler(temp, { stateFile: join(temp, 'state.json'), compositionsFile, extension })
       if (!native) {
         const path = join(temp, 'credential.txt')
         await writeFile(path, 'fixture-soc-key')
@@ -109,6 +125,15 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
       assert.equal(empty.ok, true)
       assert.deepEqual(empty.result.alerts, [])
       assert.equal(empty.result.alertSummary.totalAlerts, 0)
+      const versionId = listed.compositions[0].publishedVersionId
+      assert.ok(versionId)
+      const history = await rpc('callPublishedComposition', { compositionId: 'asset-alerts', versionId,
+        toolName: published.toolName, input: { asset: '历史资产', limit: 1 } })
+      assert.equal(history.ok, true, JSON.stringify(history))
+      assert.equal(history.value.ok, true)
+      assert.deepEqual(history.value.result.asset, { id: 'saved-asset', name: '历史资产' })
+      assert.deepEqual(history.value.result.alerts, [{ assetId: 'saved-asset', description: '历史告警' }])
+      assert.deepEqual(history.value.receipts.map(receipt => [receipt.connectionId, receipt.method]), [['old-api', 'GET'], ['old-api', 'GET']])
       calls.length = 0
       alertsMethod = 'post'
       assert.equal((await query('executeComposition', '9106')).ok, false)
