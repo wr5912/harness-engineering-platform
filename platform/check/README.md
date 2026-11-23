@@ -21,4 +21,19 @@ platform/hep check --json
 
 检查回归由平台 `hep test test-runtime` 发现，也可单独执行 `node --test platform/test/governance-check.test.mjs`。
 
-变异检查使用隔离副本。`platform/test/stryker.config.mjs` 抽样路径优先级和 env 端口范围，使用 `node:test` 执行现有测试。Stryker 9.4.0 本机样本杀死 14/19 个变异体，路径 3/3，env 11/16。用 `mutmut.toml` 作为临时项目的 `pyproject.toml`，将 `workspace_paths.py` 和相应测试放入 `src/` 和 `tests/`，以 `*instance_belongs_to_workspace__mutmut_*` 抽样 Python 实例归属判断。mutmut 3.6.0 杀死 39/74 个，35 个存活。保持存活样本作为后续用例的覆盖线索。 [Stryker 配置](https://stryker-mutator.io/docs/stryker-js/configuration/) · [mutmut 配置](https://mutmut.readthedocs.io/en/latest/)
+## 变异抽样
+
+从隔离检出的程序仓根目录，用本机已准备的 Stryker 9.4.0 运行 `stryker run platform/test/stryker.config.mjs`。`HEP_MUTATION_SAMPLE` 选择样本，缺省使用 `paths-env`。每组先运行所选原版测试，再变异指定源码范围。确认原版用例实际执行且通过，记录 JSON 中的杀死、存活、超时与异常。 [Stryker 配置](https://stryker-mutator.io/docs/stryker-js/configuration/)
+
+| 样本 | 变异范围 | 现有测试 | 杀死 / 存活 / 超时 |
+| --- | --- | --- | --- |
+| `paths-env` | 路径优先级、env 端口范围 | `paths.test.mjs`、`env-config.test.mjs` | 14 / 5 / 0 |
+| `store` | `store.mts` 的 PostgreSQL 连接文件类型与权限检查 | `core.test.mjs` 的独立工作区 PostgreSQL 初始化与恢复 | 2 / 2 / 0 |
+| `installation-engine` | 已有安装的非交互覆盖确认 | `install.test.mjs` 的非交互拒绝和备份回滚 | 8 / 4 / 0 |
+| `mcp-client-core` | MCP 服务身份与名称重复检验 | `mcp-group-v2.test.mjs` 从源码构建并连接本机模拟服务 | 5 / 5 / 0 |
+
+安装组使用 `HEP_PYTHON` 指定已选定的解释器。Store 组须设置 `HEP_TEST_POSTGRES_IMAGE` 为本机已缓存的 PostgreSQL 17 镜像，Compose 不拉取镜像，测试使用独立工作区与环回端口。Store 和 MCP 组复用按锁准备的插件依赖，`platform/plugin/node_modules` 使用实体目录供 Stryker 链接到沙箱。JSON 回执位于 `reports/mutation/`，缺省组写入 `mutation.json`，其余以样本名称命名。
+
+平台构建从原生管理入口提取 dispatch 供工具调用复用。Stryker 9.4.0 默认 TypeScript 打印器改写原文格式，会使该提取在未激活变异时失败。重放 MCP 样本时，在隔离的工具副本根运行 `patch -p1 < "$HEP_STRYKER_FORMAT_PATCH"`，该变量指向本批次回执的 `stryker-9.4.0-format-preserving.patch`。然后使用该副本中的 Stryker 运行。补丁在本机 Babel 7.28.6 上保留原文格式，变异位置、现有测试和程序源码保持原样。
+
+Python 抽样使用 `mutmut.toml` 作为临时项目的 `pyproject.toml`，将 `workspace_paths.py` 和相应测试放入 `src/` 和 `tests/`，以 `*instance_belongs_to_workspace__mutmut_*` 抽样实例归属判断。mutmut 3.6.0 杀死 39/74 个，35 个存活。 [mutmut 配置](https://mutmut.readthedocs.io/en/latest/)
