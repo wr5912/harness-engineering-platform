@@ -1,6 +1,6 @@
 # 任务智能体样例工具
 
-源码在 `src/runtime.ts`；三个 Candidate 中的 `task-example-tools.mjs` 由 `build.mjs` 生成，不直接编辑。在程序根设置 `HARNESS_PROGRAM_ROOT` 与 `HARNESS_ASSET_ROOT`，执行 `node platform/extensions/task-examples/build.mjs`。可追加 Experiment ID 只重生选定 Candidate，并从管理助手 HOME 的 `.agents/skills/user-facing-output/SKILL.md` 正文更新其表达原则后缀；未选择的制品保持原 Git 版本，不能由当前共用源码推断它们已同步更新。
+旧 Experiment 样例构建入口已退役。现行任务运行源码由业务仓 `business-agents/shared/task-runtime.mjs` 维护。业务仓的 `tools/build-task-runtime.mjs` 从共享源码生成四个业务 Harness 的 `dsh/managed/task-runtime.mjs`。在业务仓执行 `node tools/build-task-runtime.mjs --check` 核对制品。
 
 基础台账巡检助手的派生 Experiment 也可显式选择构建。代码变体通过 `workflowTool` 绑定一个工作流工具名，与原子业务工具一并通过同一 Preset 的工具限制；未配置时沿用原限制。
 
