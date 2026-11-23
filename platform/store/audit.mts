@@ -31,7 +31,8 @@ export function appendAuditEvent(db: AuditStore, workspaceId: string, event: Aud
       ${event.outcome}, ${detail}::jsonb)`.execute(db)
 }
 
-async function workspaceAudit<T>(root: string, urlFile: string, operation: (db: AuditStore, workspace: string) => Promise<T>) {
+async function workspaceAudit<T>(root: string, urlFile: string,
+  operation: (db: AuditStore, workspace: string, registered: boolean) => Promise<T>) {
   const workspace = workspaceIdentity(root)
   const db = createStore(readDatabaseUrl(urlFile))
   try {
@@ -39,7 +40,7 @@ async function workspaceAudit<T>(root: string, urlFile: string, operation: (db: 
       const owner = (await sql<{ root: string; host: string }>`select root, host from hep.workspaces
         where id = ${workspace.id}`.execute(transaction)).rows[0]
       if (owner && (owner.root !== workspace.root || owner.host !== hostname())) throw new Error('审计工作区与当前宿主或数据根不一致')
-      return await operation(transaction, workspace.id)
+      return await operation(transaction, workspace.id, owner !== undefined)
     })
   } finally { await db.destroy() }
 }
@@ -50,9 +51,14 @@ export function recordWorkspaceAudit(root: string, urlFile: string, event: Audit
 
 export function listWorkspaceAudit(root: string, urlFile: string, limit = 100) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('审计读取数量必须在 1–1000 之间')
-  return workspaceAudit(root, urlFile, async (db, workspace) => {
+  return workspaceAudit(root, urlFile, async (db, workspace, registered) => {
+    // 旧 MCP 事件在 object_id 保存工作区和服务 ID，审计归属无需查当前服务。
     const { rows } = await sql`select id, at, actor, action, object_kind, object_id, request_id, outcome
-      from hep.audit_events where detail->>'workspaceId' = ${workspace}
+      from hep.audit_events
+      where detail->>'workspaceId' = ${workspace}
+        or (${registered} and object_kind = 'mcp_service' and action in ('mcp_contract_accepted', 'compatible_catalog_update')
+          and jsonb_typeof(detail) = 'object' and not (detail ? 'workspaceId')
+          and split_part(object_id, ':', 1) = ${workspace} and object_id ~ '^[^:]+:[A-Za-z0-9_-]{1,64}$')
       order by at desc, id desc limit ${limit}`.execute(db)
     return rows
   })

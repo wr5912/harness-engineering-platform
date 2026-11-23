@@ -177,6 +177,14 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
 
 const postgresFile = process.env.HEP_TEST_MCP_POSTGRES_FILE
 
+function readAudit({ data, program, env }) {
+  const command = fileURLToPath(new URL('../../hep.mts', import.meta.url))
+  const result = spawnSync(process.execPath, [command, 'db', 'audit', '--root', program, '--data-root', data,
+    '--url-file', postgresFile, '--json'], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 })
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+  return JSON.parse(result.stdout).events
+}
+
 test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新和确认', { skip: !postgresFile }, async t => {
   const workspaces = [isolatedWorkspace(t, 'hep-mcp-audit-first-'), isolatedWorkspace(t, 'hep-mcp-audit-second-')]
   const { openapi, replies } = await fixture(t)
@@ -197,13 +205,9 @@ test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新
     assert.equal((await store.accept(service, verified, pending[index].pendingDigest, 'owner')).state, 'ready')
   }))
 
-  const command = fileURLToPath(new URL('../../hep.mts', import.meta.url))
-  for (const { data, program, env } of workspaces) {
-    const result = spawnSync(process.execPath, [command, 'db', 'audit', '--root', program, '--data-root', data,
-      '--url-file', postgresFile, '--json'], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 })
-    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-    const objectId = workspaceIdentity(data).id + ':' + service.id
-    const { events } = JSON.parse(result.stdout)
+  for (const workspace of workspaces) {
+    const objectId = workspaceIdentity(workspace.data).id + ':' + service.id
+    const events = readAudit(workspace)
     assert.deepEqual(events.map(row => [row.action, row.actor, row.object_kind, row.object_id, row.outcome]), [
       ['mcp_contract_accepted', 'owner', 'mcp_service', objectId, 'applied'],
       ['compatible_catalog_update', 'mcp-contract-probe', 'mcp_service', objectId, 'applied'],
@@ -221,6 +225,47 @@ test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新
   assert.equal(reconciled.active, true)
   assert.equal(reconciled.database_count, 1)
   assert.deepEqual(reconciled.issues, [])
+})
+
+test('数据库审计按所属工作区读取未标注归属的旧 MCP 事件', { skip: !postgresFile }, async t => {
+  const workspaces = [isolatedWorkspace(t, 'hep-mcp-old-audit-first-'), isolatedWorkspace(t, 'hep-mcp-old-audit-second-')]
+  const unregistered = isolatedWorkspace(t, 'hep-mcp-old-audit-unregistered-')
+  const { openapi } = await fixture(t)
+  const service = contractService(openapi)
+  const observation = await probeMcpContract(openapi)
+  await Promise.all(workspaces.map(({ data }) => createMcpContractStore(data, postgresFile).observe(service, observation)))
+  const scopeIds = workspaces.map(({ data }) => workspaceIdentity(data).id)
+  const objectIds = scopeIds.map(id => id + ':' + service.id)
+  const [first, second] = objectIds
+  const rowPrefix = scopeIds[0] + ':fixture-mcp-history:'
+  const accepted = 'mcp_contract_accepted', updated = 'compatible_catalog_update', kind = 'mcp_service'
+  const oldDetail = JSON.stringify({ previous: 'sample-old', current: 'sample-new' })
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const db = createStore(readDatabaseUrl(postgresFile))
+  try {
+    const rows = [
+      ['first-accepted', accepted, kind, first, oldDetail], ['first-updated', updated, kind, first, oldDetail],
+      ['second-accepted', accepted, kind, second, oldDetail], ['second-updated', updated, kind, second, oldDetail],
+      ['wrong-action', 'other', kind, first, oldDetail], ['wrong-kind', accepted, 'instance', first, oldDetail],
+      ['bad-suffix', accepted, kind, first + ':extra', oldDetail], ['empty-suffix', accepted, kind, scopeIds[0] + ':', oldDetail],
+      ['invalid-service', accepted, kind, first + '/invalid', oldDetail],
+      ['has-workspace', updated, kind, first, JSON.stringify({ workspaceId: null })],
+      ['unregistered-owner', accepted, kind, workspaceIdentity(unregistered.data).id + ':' + service.id, oldDetail],
+    ]
+    for (const [id, action, objectKind, objectId, detail] of rows) {
+      await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, outcome, detail)
+        values (${rowPrefix + id}, '2000-01-01T00:00:00Z', 'fixture', ${action}, ${objectKind}, ${objectId}, 'applied', ${detail}::jsonb)`.execute(db)
+    }
+    for (const [index, prefix] of ['first', 'second'].entries()) {
+      const events = readAudit(workspaces[index])
+      assert.deepEqual(events.map(({ id, action, object_id }) => [id, action, object_id]), [
+        [rowPrefix + prefix + '-updated', updated, objectIds[index]], [rowPrefix + prefix + '-accepted', accepted, objectIds[index]],
+      ])
+    }
+    assert.deepEqual(readAudit(unregistered), [])
+    const persisted = await sql`select detail from hep.audit_events where id = ${rowPrefix + 'first-accepted'}`.execute(db)
+    assert.deepEqual(persisted.rows, [{ detail: JSON.parse(oldDetail) }])
+  } finally { await db.destroy() }
 })
 
 test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制组合发布', { skip: !postgresFile }, async t => {
