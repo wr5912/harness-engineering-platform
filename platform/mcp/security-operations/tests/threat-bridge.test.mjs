@@ -3,7 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { createThreatBridge } from '../src/threat/bridge.ts'
+import '../composition-fixtures.mjs'
+
+const { createThreatBridge } = await import('../src/threat/bridge.ts')
 
 test('原生网关仅接受本轮授权、catalog工具和指定报告入口，并传递取消', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threat-bridge-'))
