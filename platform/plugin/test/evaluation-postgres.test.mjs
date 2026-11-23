@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -189,6 +189,38 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await sql`update hep.decisions set conclusion = ${JSON.stringify(decision)}::jsonb
     where decision_key = ${decision.decision_id} and workspace_id = (select workspace_id from hep.runs where id = ${row.id})`.execute(db)
   assert.equal(reconcile().status, 0)
+  const legacy = join(data, 'evolution'), archived = join(data, '.local', 'archived-evaluation')
+  await mkdir(archived)
+  await rename(join(legacy, 'runs'), join(archived, 'runs'))
+  assert.equal(reconcile().status, 1, '只归档其中一种旧输入时继续检查原始迁移摘要')
+  await rename(join(legacy, 'decisions'), join(archived, 'decisions'))
+  const afterArchive = reconcile()
+  assert.equal(afterArchive.status, 0, afterArchive.stderr || afterArchive.stdout)
+  const stored = JSON.parse(afterArchive.stdout)
+  assert.equal(stored.legacy_source, 'absent')
+  assert.deepEqual([stored.runs, stored.decisions, stored.artifacts], [3, 2, 18])
+  const archivedDoctor = doctor()
+  assert.equal(archivedDoctor.status, 0, archivedDoctor.stderr || archivedDoctor.stdout)
+  assert.equal(JSON.parse(archivedDoctor.stdout).value.evaluation.legacy_source, 'absent')
+  assert.match((await readRunReport(data, run)).content, /天气样例/)
+  assert.deepEqual(JSON.parse(execute('eval', 'export-decision', 'weather-release').stdout), decision)
+
+  await writeFile(path, '雨天\n')
+  assert.match(reconcile().stdout, /评测证据文件 SHA256 不符/)
+  assert.equal(doctor().status, 1)
+  await writeFile(path, '晴天\n')
+  await sql`delete from hep.run_case_artifacts where run_id = ${row.id}`.execute(db)
+  assert.match(reconcile().stdout, /Case 证据索引关联不符/)
+  await sql`insert into hep.run_case_artifacts (run_id, case_id, attempt, artifact_id)
+    values (${row.id}, ${link.case_id}, ${link.attempt}, ${link.artifact_id})`.execute(db)
+  await sql`delete from hep.decision_runs where decision_id = (select id from hep.decisions
+    where decision_key = ${decision.decision_id} and workspace_id = (select workspace_id from hep.runs where id = ${row.id}))`.execute(db)
+  assert.match(reconcile().stdout, /Decision 结论、导出提交或 Run 关联不符/)
+  await sql`insert into hep.decision_runs (decision_id, run_id) select id, ${row.id} from hep.decisions
+    where decision_key = ${decision.decision_id} and workspace_id = (select workspace_id from hep.runs where id = ${row.id})`.execute(db)
+  assert.equal(reconcile().status, 0)
+  await rename(join(archived, 'runs'), join(legacy, 'runs'))
+  await rename(join(archived, 'decisions'), join(legacy, 'decisions'))
   const unavailable = join(installed, '.closed.url')
   await writeFile(unavailable, 'postgresql://fixture:fixture@127.0.0.1:1/postgres\n', { mode: 0o600 })
   setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + unavailable] })

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs'
+import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
@@ -112,7 +112,11 @@ function parseCases(text: string, id: string, dataset: EvaluationJson, fileKeys:
 
 export function readEvaluationRun(directory: string, id: string): EvaluationRun {
   if (!runIdPattern.test(id)) throw new Error('Run ID 无效')
-  const files = artifactTree(directory)
+  return readEvaluationRunFiles(artifactTree(directory), id)
+}
+
+export function readEvaluationRunFiles(files: RunArtifact[], id: string): EvaluationRun {
+  if (!runIdPattern.test(id)) throw new Error('Run ID 无效')
   const paths = new Map(files.map(file => [file.path, file]))
   const yaml = read(paths, 'run.yaml')
   const manifest = yaml === undefined ? json(paths, 'run.json') : object(load(yaml), 'Run 清单')
@@ -142,16 +146,14 @@ export function readEvaluationRun(directory: string, id: string): EvaluationRun 
 }
 
 function directoryEntries(directory: string): string[] {
-  if (!existsSync(directory)) return []
-  if (!lstatSync(directory).isDirectory()) throw new Error('评测目录必须是普通目录')
+  const stat = lstatSync(directory, { throwIfNoEntry: false })
+  if (!stat) return []
+  if (!stat.isDirectory()) throw new Error('评测目录必须是普通目录')
   return readdirSync(directory).filter(file => file !== '.gitkeep').sort()
 }
 
-export function readEvaluationDecisionSource(path: string, expectedId?: string): EvaluationDecision {
-  const { sha256 } = regularDigest(path)
-  const content = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
-  if (createHash('sha256').update(content).digest('hex') !== sha256) throw new Error('Decision 在导入读取时变化')
-  const value = object(JSON.parse(content.toString('utf8')), 'Decision')
+export function parseEvaluationDecision(input: unknown, expectedId?: string): Omit<EvaluationDecision, 'sha256'> {
+  const value = object(input, 'Decision')
   const id = value.decision_id
   const runs = value.run_ids
   if (typeof id !== 'string' || !decisionId.test(id) || expectedId !== undefined && expectedId !== id
@@ -159,20 +161,30 @@ export function readEvaluationDecisionSource(path: string, expectedId?: string):
     || runs.some(run => typeof run !== 'string' || !runIdPattern.test(run)) || value.conclusion === undefined) throw new Error('Decision 身份、结论或 Run 引用无效')
   const exported = value.exported_commit ?? null
   if (exported !== null && (typeof exported !== 'string' || !/^[a-f0-9]{40}$/.test(exported))) throw new Error('Decision 导出提交无效')
-  return { id, value, runs, exported, sha256 }
+  return { id, value, runs, exported }
+}
+
+export function readEvaluationDecisionSource(path: string, expectedId?: string): EvaluationDecision {
+  const { sha256 } = regularDigest(path)
+  const content = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+  if (createHash('sha256').update(content).digest('hex') !== sha256) throw new Error('Decision 在导入读取时变化')
+  return { ...parseEvaluationDecision(JSON.parse(content.toString('utf8')), expectedId), sha256 }
 }
 
 export function evaluationSource(dataRoot: string) {
   const workspace = workspaceIdentity(dataRoot)
   const legacy = join(workspace.root, 'evolution')
-  if (existsSync(legacy) && !lstatSync(legacy).isDirectory()) throw new Error('evolution 必须是普通目录')
+  const stat = lstatSync(legacy, { throwIfNoEntry: false })
+  if (stat && !stat.isDirectory()) throw new Error('evolution 必须是普通目录')
+  const runEntries = directoryEntries(join(legacy, 'runs'))
+  const decisionEntries = directoryEntries(join(legacy, 'decisions'))
   const runs: EvaluationRun[] = [], decisions: EvaluationDecision[] = []
   const issues: { path: string; reason: string }[] = []
-  for (const id of directoryEntries(join(legacy, 'runs'))) {
+  for (const id of runEntries) {
     try { runs.push(readEvaluationRun(join(legacy, 'runs', id), id)) }
     catch (error) { issues.push({ path: 'evolution/runs/' + id, reason: error instanceof SyntaxError ? '运行文件无法解析' : (error as Error).message }) }
   }
-  for (const file of directoryEntries(join(legacy, 'decisions'))) {
+  for (const file of decisionEntries) {
     try {
       if (!file.endsWith('.json')) throw new Error('需要具备 Run 引用和结论的 Decision JSON')
       const decision = readEvaluationDecisionSource(join(legacy, 'decisions', file), file.slice(0, -5))
@@ -183,7 +195,7 @@ export function evaluationSource(dataRoot: string) {
   const hash = createHash('sha256').update(workspace.id + '\n')
   for (const run of runs) hash.update(JSON.stringify([run.id, run.files.map(({ path, mode, bytes, sha256 }) => [path, mode, bytes, sha256])]) + '\n')
   for (const decision of decisions) hash.update(JSON.stringify([decision.id, decision.sha256]) + '\n')
-  return { workspace, runs, decisions, issues, digest: hash.digest('hex') }
+  return { workspace, runs, decisions, issues, digest: hash.digest('hex'), present: runEntries.length + decisionEntries.length > 0 }
 }
 
 export function planEvaluationImport(dataRoot: string) {

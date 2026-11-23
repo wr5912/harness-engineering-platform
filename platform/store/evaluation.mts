@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
-import { evaluationPath, evaluationSource, readEvaluationRun, regularDigest, runIdPattern, shaPattern,
+import { evaluationPath, evaluationSource, parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles, regularDigest, runIdPattern, shaPattern,
   type EvaluationDecision, type EvaluationJson, type EvaluationRun, type RunArtifact } from './evaluation-source.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 
@@ -125,7 +125,7 @@ async function storeDecision(db: Store, workspace: Workspace, decision: Evaluati
   for (const run of decision.runs) await sql`insert into hep.decision_runs (decision_id, run_id) values (${id}, ${key(workspace, run)})`.execute(db)
 }
 
-function decisionRow(decision: EvaluationDecision): DecisionRow {
+function decisionRow(decision: Omit<EvaluationDecision, 'sha256'>): DecisionRow {
   return { decision_key: decision.id, conclusion: decision.value, exported_commit: decision.exported, runs: [...decision.runs].sort() }
 }
 
@@ -191,7 +191,7 @@ function equivalent(before: unknown, after: unknown): boolean {
   return isDeepStrictEqual(JSON.parse(JSON.stringify(before)), JSON.parse(JSON.stringify(after)))
 }
 
-async function reconcileRun(db: Store, workspace: Workspace, run: EvaluationRun, row?: EvaluationRow) {
+async function reconcileRun(db: Store, workspace: Workspace, run: EvaluationRun, row?: EvaluationRow, verifiedFiles?: EvaluationArtifactRow[]) {
   const issues: { path: string; reason: string }[] = []
   const path = 'evolution/runs/' + run.id
   const expected = { run_key: run.id, agent_id: run.agent, status: run.status, harness_commit: run.commit, started_at: run.started,
@@ -202,13 +202,13 @@ async function reconcileRun(db: Store, workspace: Workspace, run: EvaluationRun,
   const expectedCases = run.cases.map(item => ({ case_id: item.id, attempt: item.attempt, verdict: item.verdict, score: item.score, payload: item.payload }))
   const compare = (a: { case_id: string; attempt: number }, b: { case_id: string; attempt: number }) => a.case_id.localeCompare(b.case_id) || a.attempt - b.attempt
   if (!equivalent(cases.sort(compare), expectedCases.sort(compare))) issues.push({ path: path + '/results.jsonl', reason: 'Case 行、结论、得分或尝试序号不符' })
-  const files = new Map((await listedArtifacts(db, workspace, run.id)).map(entry => [entry.path, entry]))
+  const files = new Map((verifiedFiles ?? await listedArtifacts(db, workspace, run.id)).map(entry => [entry.path, entry]))
   if (files.size !== run.files.length) issues.push({ path, reason: '证据登记数量不一致' })
   for (const file of run.files) {
     const stored = files.get(file.path)
     try {
       if (!stored || stored.sha256 !== file.sha256 || Number(stored.bytes) !== file.bytes || stored.mode !== file.mode) throw new Error('证据登记不符')
-      await verifiedArtifact(workspace, stored)
+      if (!verifiedFiles) await verifiedArtifact(workspace, stored)
     } catch (error) { issues.push({ path: path + '/' + file.path, reason: (error as Error).message }) }
   }
   const links = (await sql<{ case_id: string; attempt: number; sha256: string }>`
@@ -241,7 +241,53 @@ async function reconcile(db: Store, source: ReturnType<typeof evaluationSource>)
 }
 
 export async function reconcileEvaluation(dataRoot: string, file: string) {
-  return withStore(file, db => reconcile(db, evaluationSource(dataRoot)))
+  return withStore(file, db => db.transaction().setIsolationLevel('repeatable read').execute(async transaction => {
+    const source = evaluationSource(dataRoot)
+    if (source.present) return reconcile(transaction, source)
+    const imported = await receipt(transaction, source.workspace)
+    if (!imported?.activated_at) return reconcile(transaction, source)
+    await assertOwner(transaction, source.workspace)
+    return reconcileArchivedEvaluation(transaction, source.workspace, imported)
+  }))
+}
+
+async function reconcileArchivedEvaluation(db: Store, workspace: Workspace, imported: ImportReceipt) {
+  const runs = await selectedRuns(db, workspace)
+  const decisions = await selectedDecisions(db, workspace)
+  const issues: { path: string; reason: string }[] = []
+  if (runs.length + decisions.length < imported.row_count) {
+    issues.push({ path: 'hep.domain_imports', reason: '当前评测登记数量少于导入回执' })
+  }
+  const verifiedRuns = new Set<string>()
+  let artifacts = 0
+  for (const row of runs) {
+    const indexed = await listedArtifacts(db, workspace, row.run_key)
+    artifacts += indexed.length
+    let run: EvaluationRun
+    try {
+      const files: RunArtifact[] = []
+      for (const item of indexed) {
+        const path = evaluationPath(item.path)
+        files.push({ path, absolute: await verifiedArtifact(workspace, item), sha256: item.sha256, bytes: Number(item.bytes), mode: item.mode })
+      }
+      run = readEvaluationRunFiles(files, row.run_key)
+    } catch (error) {
+      issues.push({ path: 'evolution/runs/' + row.run_key, reason: (error as Error).message })
+      continue
+    }
+    const differences = await reconcileRun(db, workspace, run, row, indexed)
+    if (differences.length) issues.push(...differences)
+    else verifiedRuns.add(run.id)
+  }
+  for (const row of decisions) {
+    try {
+      const decision = parseEvaluationDecision(row.conclusion, row.decision_key)
+      if (equivalent(decisionRow(decision), row) && decision.runs.every(run => verifiedRuns.has(run))) continue
+    } catch { /* 已登记的 Decision 必须符合可从 PostgreSQL 独立核对的结构。 */ }
+    issues.push({ path: 'evolution/decisions/' + row.decision_key, reason: 'Decision 结论、导出提交或 Run 关联不符' })
+  }
+  return { workspace_id: workspace.id, source_digest: imported.source_digest, runs: runs.length, decisions: decisions.length,
+    artifacts, active: true, legacy_source: 'absent', issues }
 }
 
 export async function activateEvaluation(dataRoot: string, file: string, digest: string) {
