@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { sha256File } from '../manifest.mts'
 import { readUpdateActivity, updatePlatform } from '../update.mts'
 import { managedState, processBirth, restoreManagedProcess } from '../../lifecycle.mts'
 import { createCompositionExecutionStore } from '../../plugin/src/mcp/execution-receipts.ts'
@@ -205,9 +206,14 @@ test('原地构建与stage相同但尚未激活时仍定向重载；在途任务
 
 test('应用后核验失败恢复旧制品和原启动参数，不改源码或数据', async t => {
   const f = fixture(t, { failVerify: true })
+  const programSource = join(f.programRoot, 'platform/plugin/src/index.ts')
+  const sourceDigest = sha256File(programSource)
+  const workspace = join(f.options.dataRoot, 'workspace.json')
+  const workspaceDigest = sha256File(workspace)
   await assert.rejects(updatePlatform(f.options, f.services), /旧制品已恢复并核验/)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
-  assert.equal(readFileSync(join(f.programRoot, 'platform/plugin/src/index.ts'), 'utf8'), 'source')
+  assert.equal(sha256File(programSource), sourceDigest)
+  assert.equal(sha256File(workspace), workspaceDigest)
   assert.deepEqual(f.events, ['build', 'stop', 'start', 'verify', 'stop', 'restore', 'verify'])
 })
 

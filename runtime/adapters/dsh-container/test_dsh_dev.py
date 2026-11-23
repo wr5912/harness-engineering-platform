@@ -1018,12 +1018,20 @@ class TestEvaluationModeContract:
                    for service in yaml.safe_load(rendered)["services"].values())
         assert ("COPY --chown=node:node verify-load.mjs") not in (rendered)
 
-    def test_dsh_command_preserves_required_node_flag(self):
-        """会话内 dsh 命令必须与主服务一样开放 Loader 所需的 Node internals。"""
+    def test_dsh_command_preserves_required_node_flag(self, tmp_path):
+        """会话内 dsh 命令保留 Loader 参数、调用参数和子进程退出状态。"""
         dockerfile = (ADAPTER / "Dockerfile").read_text(encoding="utf-8")
-        launcher = (ADAPTER / "dsh-cli.sh").read_text(encoding="utf-8")
-        assert ("COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh") in (dockerfile)
-        assert (launcher) == ('#!/bin/sh\nexec node --expose-internals /opt/dsh/apps/cli/lib/bin.js "$@"\n')
+        assert "COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh" in dockerfile
+        node = tmp_path / "node"
+        node.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n', encoding="utf-8")
+        node.chmod(0o755)
+        args = ["web", "--profile", "固定 测试配置"]
+        result = subprocess.run(
+            ["/bin/sh", str(ADAPTER / "dsh-cli.sh"), *args],
+            env={**os.environ, "PATH": str(tmp_path)}, capture_output=True, text=True,
+        )
+        assert result.returncode == 7, result.stderr
+        assert result.stdout.splitlines() == ["--expose-internals", "/opt/dsh/apps/cli/lib/bin.js", *args]
 
     def test_verification_instance_has_no_development_fields(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -3,7 +3,8 @@ import test from 'node:test'
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { sha256File } from '../manifest.mts'
 import { refreshLinkedAgentAssets } from '../agent/runtime/linked-assets.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -29,14 +30,17 @@ function fixture(t) {
   ] } } }))
   return { root, harness }
 }
-test('软链接资产更新刷新投影、保留源字节与镜像、纠正迁移后的挂载来源', t => {
+test('软链接资产更新刷新投影、保留源字节与镜像、纠正迁移后的挂载来源', async t => {
   const { root, harness } = fixture(t)
+  const sourceDigest = sha256File(join(harness, 'dsh/managed/index.mjs'))
   const result = refreshLinkedAgentAssets(root, program)
   assert.equal(result.harnessRoot, realpathSync(harness))
   assert.equal(result.projected, 1)
   assert.equal(readFileSync(join(result.backup, 'projection/previous'), 'utf8'), 'previous')
-  assert.match(readFileSync(join(harness, 'dsh/managed/index.mjs'), 'utf8'), /businessRuntime/)
-  assert.doesNotMatch(readFileSync(join(root, 'runtime/projections/managed/index.mjs'), 'utf8'), /businessRuntime/)
+  assert.equal(sha256File(join(harness, 'dsh/managed/index.mjs')), sourceDigest)
+  const projected = await import(pathToFileURL(join(root, 'runtime/projections/managed/index.mjs')).href)
+  assert.deepEqual(projected.inject, [])
+  assert.equal(typeof projected.apply, 'function')
   const m = JSON.parse(readFileSync(join(root, 'manifest.json')))
   assert.equal(m.image.tag, 'keep-this-image')
   assert(m.files.some(entry => entry.path === 'assets/managed' && entry.type === 'symlink'))
@@ -67,7 +71,7 @@ test('生成失败恢复原投影与运行元数据', t => {
   assert.equal(readFileSync(join(root, 'runtime/compose.yaml'), 'utf8'), before)
   assert.equal(readFileSync(join(root, 'runtime/projections/managed/previous'), 'utf8'), 'previous')
 })
-test('保留仅安装在旧投影中的插件依赖，且不写入 Harness 源', t => {
+test('保留仅安装在旧投影中的插件依赖，且不写入 Harness 源', async t => {
   const { root, harness } = fixture(t)
   writeFileSync(join(harness, 'dsh/managed/index.mjs'), 'export function apply() {}')
   mkdirSync(join(harness, 'dsh/managed/plugin'), { recursive: true })
@@ -75,11 +79,12 @@ test('保留仅安装在旧投影中的插件依赖，且不写入 Harness 源',
   mkdirSync(join(root, 'runtime/projections/managed/plugin/node_modules/dependency'), { recursive: true })
   writeFileSync(join(root, 'runtime/projections/managed/plugin/node_modules/dependency/index.js'), 'export default 1')
   refreshLinkedAgentAssets(root, program)
-  assert.equal(readFileSync(join(root, 'state/managed-dependencies/plugin/node_modules/dependency/index.js'), 'utf8'), 'export default 1')
+  const dependency = await import(pathToFileURL(join(root, 'state/managed-dependencies/plugin/node_modules/dependency/index.js')).href)
+  assert.equal(dependency.default, 1)
   const mounts = JSON.parse(readFileSync(join(root, 'runtime/compose.yaml'))).services.dsh.volumes
   assert(mounts.some(m => m.target === '/opt/dsh-managed/plugin/node_modules' && m.read_only))
   assert(mounts.some(m => m.target === '/opt/dsh-managed' && m.source === './runtime/projections/managed'))
   assert.equal(realpathSync(join(root, 'runtime/projections/managed/plugin/node_modules')), join(root, 'runtime/projections/managed/plugin/node_modules'))
   refreshLinkedAgentAssets(root, program)
-  assert.equal(readFileSync(join(root, 'runtime/projections/managed/index.mjs'), 'utf8'), 'export function apply() {}')
+  assert.equal(sha256File(join(root, 'runtime/projections/managed/index.mjs')), sha256File(join(harness, 'dsh/managed/index.mjs')))
 })

@@ -88,6 +88,11 @@ else:
         assert report["dsh_cli_version"] == "1.0"
     runs = list(map(json.loads, calls.read_text().splitlines()))
     assert any("/usr/bin/chromium" in args[-1] for args in runs) == (role == "standalone")
+    font_probe, = [args for args in runs if args[0] == "run" and args[args.index("--entrypoint") + 1] == "fc-match"]
+    assert font_probe[-3:] == ["-f", r"%{family}\n", "sans-serif:lang=zh-cn"]
+    expected_family = {"mismatch": "DejaVu Sans", "run-failure": "unknown"}.get(mode, "Noto Sans CJK SC")
+    assert report["chinese_font_family"] == expected_family
+    assert any(warning.startswith("中文字体探测结果") for warning in report["warnings"]) == (mode in {"mismatch", "run-failure"})
     for args in runs:
         if args[0] == "run":
             assert "--pull" in args and args[args.index("--pull") + 1] == "never"

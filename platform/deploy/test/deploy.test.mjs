@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { collectEntries, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
@@ -18,7 +19,7 @@ import { copyDataState } from '../state.mts'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
 import { writeRuntimeProjection } from './agent-fixture.mjs'
 
-test('链接发布目录中的扩展编译使用一致的真实程序和数据根', () => {
+test('链接发布目录中的扩展编译使用一致的真实程序和数据根', async () => {
   const { root, close } = workspace()
   try {
     const staging = join(root, 'real'), linked = join(root, 'linked')
@@ -39,11 +40,12 @@ import {join} from 'node:path';
 import {sourceTreeDigest} from ${JSON.stringify(digestModule)};
 const data=process.env.HARNESS_ASSET_ROOT;
 sourceTreeDigest({data},[realpathSync(join(data,'input.ts'))]);
-const output=join(data,'.local/build-cache/example');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),'built');console.log(output);`)
+const output=join(data,'.local/build-cache/example');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),'export default "built";');console.log(output);`)
     symlinkSync(staging, linked, 'dir')
     const extensions = compileProgramArtifacts(join(linked, 'harness-engineering-platform'), join(linked, 'manager-workspace/harness-engineering-platform-data'))
     assert.deepEqual(extensions, [{ id: 'example', output: '.local/build-cache/example' }])
-    assert.equal(readFileSync(join(data, extensions[0].output, 'plugin.js'), 'utf8'), 'built')
+    const extension = await import(pathToFileURL(join(data, extensions[0].output, 'plugin.js')).href)
+    assert.equal(extension.default, 'built')
   } finally { close() }
 })
 
@@ -62,6 +64,7 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
     git('remote', 'add', 'origin', 'https://example.invalid/program.git')
     writeFileSync(join(source, '.gitignore'), 'runtime/adapters/dsh-web/lib/\n')
     writeFileSync(join(source, 'source.mjs'), 'committed')
+    const committedDigest = sha256File(join(source, 'source.mjs'))
     git('add', '.'); git('commit', '-m', 'fixture')
     writeFileSync(join(source, 'source.mjs'), 'uncommitted')
     const web = join(source, 'runtime/adapters/dsh-web/lib')
@@ -69,7 +72,7 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
     writeFileSync(join(web, 'index.mjs'), 'entry')
     writeFileSync(join(web, 'chunk-existing.mjs'), 'existing image input')
     copyProgram(source, staging)
-    assert.equal(readFileSync(join(staging, 'harness-engineering-platform/source.mjs'), 'utf8'), 'committed')
+    assert.equal(sha256File(join(staging, 'harness-engineering-platform/source.mjs')), committedDigest)
     assert.deepEqual(collectEntries(join(staging, 'harness-engineering-platform/runtime/adapters/dsh-web/lib')), collectEntries(web))
     assert.equal(existsSync(join(staging, 'harness-engineering-platform/.git')), false)
     assert.ok(existsSync(join(staging, 'install/repositories/program.bundle')))
@@ -478,7 +481,8 @@ if(existsSync(advance)) {
     const current = pack({ ...options, out: join(root, 'working-tree-out'), includeWorkingTree: true })
     const currentRoot = join(root, 'working-tree-unpacked')
     zipExtract(current.archive, currentRoot)
-    assert.equal(readFileSync(join(currentRoot, 'harness-engineering-platform/platform/deploy/install.sh'), 'utf8'), '# current installer\n')
+    assert.equal(sha256File(join(currentRoot, 'harness-engineering-platform/platform/deploy/install.sh')),
+      sha256File(join(program, 'platform/deploy/install.sh')))
     assert.equal(readFileSync(join(currentRoot, 'harness-engineering-platform/platform/plugin/lib/index.js'), 'utf8'), 'export default "# current installer\\n";\n')
     assert.equal(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/agents/new-agent.txt'), 'utf8'), 'uncommitted-agent')
     assert.equal(JSON.parse(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/workspace.json'), 'utf8')).id, 'current-workspace')

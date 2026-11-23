@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { collectEntries, verifyEntries } from '../manifest.mts'
+import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
 import { execFileSync } from 'node:child_process'
 const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const { build } = createRequire(join(programRoot, 'platform/plugin/package.json'))('esbuild')
@@ -20,14 +20,18 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
   const { writeLegacyRuntimeBundle, refreshAgentPreview } = await import(pathToFileURL(outfile).href)
   const staging = join(root, 'bundle')
   mkdirSync(join(staging, 'assets/managed'), { recursive: true })
-  writeFileSync(join(staging, 'assets/managed/probe.mjs'), 'export const name="source-companion";\n')
+  const companion = join(staging, 'assets/managed/probe.mjs')
+  writeFileSync(companion, 'export const name="source-companion";\n')
+  const companionDigest = sha256File(companion)
   const options = { programRoot, imageTag: 'fixture/runtime:amd64', imageId, imageFingerprint, arch: 'amd64', agentId: 'demo', experimentId: 'EXP-demo-001', presetId: 'demo', profilePatch: 'demo.patch.yml' }
   await writeLegacyRuntimeBundle(staging, options)
   for (const name of ['install.sh', 'standalone_agent_launcher', 'README.md']) assert.deepEqual(readFileSync(join(staging, name)), readFileSync(join(programRoot, 'platform/deploy/agent/runtime', name)))
   assert.equal(JSON.parse(readFileSync(join(staging, 'runtime/compose.yaml'))).services.dsh.image, imageId)
   const mounts = JSON.parse(readFileSync(join(staging, 'runtime/compose.yaml'))).services.dsh.volumes
   assert.ok(mounts.some(mount => mount.source === './state/home/profiles/node_modules' && mount.target === '/opt/node_modules' && mount.read_only))
-  assert.ok(readFileSync(join(staging, 'runtime/standalone-bootstrap.js')).byteLength > 0)
+  const bootstrap = join(staging, 'runtime/standalone-bootstrap.js')
+  execFileSync(process.execPath, ['--check', bootstrap])
+  assert.equal(sha256File(bootstrap), sha256File(join(programRoot, 'platform/plugin/lib/standalone-bootstrap.js')))
   mkdirSync(join(staging, 'config-seed'))
   mkdirSync(join(staging, 'state/home'), { recursive: true })
   writeFileSync(join(staging, 'state/home/retained'), 'session-and-config')
@@ -45,7 +49,7 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
   await refreshAgentPreview(staging, programRoot, preview)
   for (const path of ['runtime/lfx', 'runtime/extensions', 'mcp/compositions']) assert.equal(existsSync(join(staging, path)), false)
   assert.equal(readFileSync(join(staging, 'state/home/retained'), 'utf8'), 'session-and-config')
-  assert.equal(readFileSync(join(staging, 'assets/managed/probe.mjs'), 'utf8'), 'export const name="source-companion";\n')
+  assert.equal(sha256File(companion), companionDigest)
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))
   assert.equal(JSON.parse(readFileSync(join(staging, 'runtime/compose.yaml'))).services.dsh.environment.HOME, '/var/lib/dsh')
   assert.deepEqual(verifyEntries(staging, manifest.files, ['manifest.json', 'SHA256SUMS', 'state/home/retained']), [])

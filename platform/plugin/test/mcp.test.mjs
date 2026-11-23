@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
+import { sha256File } from '../../deploy/manifest.mts'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { execFileSync } from 'node:child_process'
@@ -1282,9 +1283,10 @@ test('目录清理失败不报成功，释放锁后可使用原 ID 继续清理'
 
 test('登记保存失败保留完整资产目录，且释放写锁', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mcp-delete-index-failure-')), file = join(root, 'compositions.json')
-  const target = join(root, 'compositions/probe')
+  const target = join(root, 'compositions/probe'), asset = join(target, 'source.ts')
   await mkdir(target, { recursive: true })
-  await writeFile(join(target, 'source.ts'), 'source')
+  await writeFile(asset, 'source')
+  const assetDigest = sha256File(asset)
   await writeFile(file, JSON.stringify({ schema_version: '2.0', compositions: [] }))
   const state = readCompositions(file)
   const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('index save failed') })
@@ -1292,7 +1294,7 @@ test('登记保存失败保留完整资产目录，且释放写锁', async t => 
   try { assert.throws(() => writeCompositions(file, state.catalog, state.revision, 'probe'), /index save failed/) }
   finally { rename.mock.restore(); syncBuiltinESMExports() }
   assert.equal(fs.existsSync(`${file}.lock`), false)
-  assert.equal(await readFile(join(target, 'source.ts'), 'utf8'), 'source')
+  assert.equal(sha256File(asset), assetDigest)
   assert.equal(readCompositions(file).revision, state.revision)
 })
 

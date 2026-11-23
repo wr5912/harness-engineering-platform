@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { sha256File } from '../../deploy/manifest.mts'
 import { load as loadYaml } from 'js-yaml'
 
 const repo = new URL('../../../', import.meta.url).pathname
@@ -743,7 +744,9 @@ test('JS 草稿只做语法检查，不执行顶层写入或解析未编辑 vend
     const experiment_id = 'business:test-agent'
     const base = join(fx.agent, 'candidate')
     const marker = join(fx.root, 'must-not-execute')
-    write(join(base, 'dsh/managed/vendor/bundle.mjs'), 'export const broken = ;\n')
+    const untouchedVendor = join(base, 'dsh/managed/vendor/bundle.mjs')
+    write(untouchedVendor, 'export const broken = ;\n')
+    const vendorDigest = sha256File(untouchedVendor)
     write(join(base, 'dsh/managed/old-guard.js'), 'const broken = ;\n')
     write(join(base, 'history/old-guard.cjs'), 'const broken = ;\n')
     const edits = ['.js', '.mjs', '.cjs'].map(extension => ({
@@ -761,7 +764,7 @@ test('JS 草稿只做语法检查，不执行顶层写入或解析未编辑 vend
     assert.equal(saved.dry_run, false)
     assert.equal(existsSync(marker), false)
     for (const edit of edits) assert.equal(readFileSync(join(fx.agent, edit.path), 'utf8'), edit.content)
-    assert.equal(readFileSync(join(base, 'dsh/managed/vendor/bundle.mjs'), 'utf8'), 'export const broken = ;\n')
+    assert.equal(sha256File(untouchedVendor), vendorDigest)
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 

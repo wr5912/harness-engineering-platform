@@ -2,9 +2,6 @@
 from pathlib import Path
 import subprocess
 
-import pytest
-
-
 ADAPTER = Path(__file__).resolve().parent
 
 
@@ -23,29 +20,6 @@ def test_runtime_installs_chinese_fonts_and_fontconfig_in_final_image():
     assert "grep -Eq 'Noto.*CJK'" in runtime
     # 系统包声明只属于 Dockerfile；目标安装传递完整镜像，不依赖宿主字体挂载。
     assert "/usr/share/fonts" not in runtime
-
-
-@pytest.mark.parametrize("family", ["Noto Sans CJK SC", "DejaVu Sans"])
-def test_build_font_diagnostic_uses_the_actual_image_offline(tmp_path, family):
-    source = (ADAPTER / "build-image.sh").read_text()
-    start = source.index('task_zh_font_family="$(')
-    end = source.index('\n\n', start)
-    diagnostic = source[start:end]
-    helper = source[source.index('task_diagnostic_probe() {'):source.index('\ntask_image_id=')]
-    reference = next(line for line in source.splitlines() if line.startswith('task_image_ref='))
-    image_id = 'sha256:' + '1' * 64
-    fake = tmp_path / "docker"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$FONT_ARGS"\nprintf "%s\\n" "$FONT_FAMILY"\n')
-    fake.chmod(0o755)
-    import os
-    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FONT_ARGS": str(tmp_path / "args"), "FONT_FAMILY": family}
-    result = subprocess.run(["bash", "-eu", "-c", f'task_platform=linux/amd64\ntask_image_tag=fixture\ntask_image_id={image_id}\n' + helper + '\n' + reference + '\n' + diagnostic], env=env, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    args = (tmp_path / "args").read_text()
-    assert "run --pull never" in args
-    assert f"--network none --entrypoint fc-match {image_id}" in args
-    assert "sans-serif:lang=zh-cn" in args
-    assert '"chinese_font_family": sys.argv[21]' in source
 
 
 def test_verification_compose_uses_the_actual_image_id():

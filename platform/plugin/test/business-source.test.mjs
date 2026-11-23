@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, runtimeSource, businessAsset, businessEdit } from '../src/agents/business-source.ts'
@@ -151,12 +152,12 @@ test('固定来源从同一业务 Git tag 恢复角色与 Case，当前工作树
   assert.deepEqual(workspaceSnapshot(f.business), sourceBefore)
 })
 
-test('固定业务来源保留自身依赖锁，不混入当前工作树安装物或漂移后的锁', t => {
+test('固定业务来源保留自身依赖锁，不混入当前工作树安装物或漂移后的锁', async t => {
   for (const drift of [false, true]) {
     const f = businessFixture(t), folder = 'dsh/managed/business-plugin'
     write(f.candidate, folder + '/package.json', JSON.stringify({ dependencies: { 'fixture-lib': '1.0.0' }, packageManager: 'npm@10.0.0' }))
     write(f.candidate, folder + '/package-lock.json', '{"lockfileVersion":3,"packages":{}}\n')
-    write(f.candidate, folder + '/node_modules/fixture-lib/index.js', 'export const value = 24\n')
+    write(f.candidate, folder + '/node_modules/fixture-lib/index.js', 'exports.value = 24\n')
     f.git(['add', '.']); f.git(['commit', '-m', '固定插件锁'])
     const commit = f.git(['rev-parse', 'HEAD'])
     if (drift) write(f.candidate, folder + '/package-lock.json', '{"lockfileVersion":2}\n')
@@ -164,7 +165,8 @@ test('固定业务来源保留自身依赖锁，不混入当前工作树安装�
     assert.equal(fixed.source_commit, commit)
     assert.equal(readFileSync(join(frozen, 'package-lock.json'), 'utf8'), '{"lockfileVersion":3,"packages":{}}\n')
     assert.equal(existsSync(join(frozen, 'node_modules')), false)
-    assert.match(readFileSync(join(f.candidate, folder, 'node_modules/fixture-lib/index.js'), 'utf8'), /24/)
+    const { value } = await import(pathToFileURL(join(f.candidate, folder, 'node_modules/fixture-lib/index.js')).href)
+    assert.equal(value, 24)
     assert.equal(readFileSync(join(f.candidate, folder, 'package-lock.json'), 'utf8'), drift ? '{"lockfileVersion":2}\n' : '{"lockfileVersion":3,"packages":{}}\n')
   }
 })

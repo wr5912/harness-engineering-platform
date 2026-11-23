@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
@@ -13,7 +14,7 @@ function fixture(t) {
   return { root, program, data, home, write }
 }
 
-test('打包端从冻结源码生成插件和扩展，记录相对输出且不携带准备机依赖链接', t => {
+test('打包端从冻结源码生成插件和扩展，记录相对输出且不携带准备机依赖链接', async t => {
   const f = fixture(t)
   f.write(join(f.program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';import {dirname} from 'node:path';
 for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js',
@@ -28,14 +29,16 @@ const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-
   const outputs = compileProgramArtifacts(f.program, f.data)
   assert.deepEqual(outputs, [{ id: 'fixture-extension', output: 'mcp/.local/build-cache/frozen-output' }])
   const output = join(f.data, outputs[0].output)
-  assert.equal(readFileSync(join(output, 'plugin.js'), 'utf8'), 'export default "冻结的数据源码";\n')
+  const extension = await import(pathToFileURL(join(output, 'plugin.js')).href)
+  assert.equal(extension.default, '冻结的数据源码')
   assert.equal(existsSync(join(output, 'node_modules')), false)
   assert.ok(existsSync(join(f.program, 'platform/plugin/node_modules')))
 })
 
 test('真实SOC扩展的路径查询只读启用记录，不需要编译器或源码依赖', t => {
   const f = fixture(t), source = new URL('../../../', import.meta.url)
-  for (const file of ['platform/mcp/security-operations/build.mjs', 'platform/manager-home.mts',
+  for (const file of ['platform/mcp/security-operations/build.mjs', 'platform/mcp/security-operations/workflow-imports.mts',
+    'platform/manager-home.mts',
     'platform/plugin/src/manager-home.ts', 'platform/paths.mts']) {
     const target = join(f.program, file)
     mkdirSync(dirname(target), { recursive: true })

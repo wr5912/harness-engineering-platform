@@ -3,7 +3,7 @@ import test from 'node:test'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { agentCandidateDigest } from '../agent/snapshot.mts'
 import { refreshAgentAssets } from '../agent/runtime/assets.mts'
@@ -38,8 +38,9 @@ function fixture(t) {
   return { root, candidate, put, snapshot, update: () => refreshAgentAssets(root, programRoot, snapshot(), 'amd64', 'runtime:fixed') }
 }
 
-test('更新资产和投影、增删文件及清单，同时保留连接、会话和旧版备份', t => {
+test('更新资产和投影、增删文件及清单，同时保留连接、会话和旧版备份', async t => {
   const f = fixture(t)
+  const originalDigest = sha256File(join(f.root, 'assets/managed/ui/index.js'))
   f.put(join(f.candidate, 'dsh/managed/ui/index.js'), "export const inject=['webServer','businessRuntime']; export const value='new';")
   f.put(join(f.candidate, 'dsh/managed/ui/package.json'), '{"dependencies":{},"scripts":{"build":"new"}}')
   f.put(join(f.candidate, 'dsh/managed/ui/added.txt'), 'new asset')
@@ -48,10 +49,11 @@ test('更新资产和投影、增删文件及清单，同时保留连接、会�
   assert.equal(result.changed, 4)
   assert.equal(readFileSync(join(f.root, 'state/home/session'), 'utf8'), 'keep conversation')
   assert.equal(readFileSync(join(f.root, 'state/standalone.json'), 'utf8'), 'keep local connection and port')
-  assert.match(readFileSync(join(f.root, 'runtime/projections/managed/ui/index.js'), 'utf8'), /value='new'/)
-  assert.doesNotMatch(readFileSync(join(f.root, 'runtime/projections/managed/ui/index.js'), 'utf8'), /businessRuntime/)
+  const { inject, value } = await import(pathToFileURL(join(f.root, 'runtime/projections/managed/ui/index.js')).href)
+  assert.deepEqual(inject, ['webServer'])
+  assert.equal(value, 'new')
   assert.equal(existsSync(join(f.root, 'assets/managed/ui/removed.txt')), false)
-  assert.match(readFileSync(join(result.backup, 'original/assets/managed/ui/index.js'), 'utf8'), /value='old'/)
+  assert.equal(sha256File(join(result.backup, 'original/assets/managed/ui/index.js')), originalDigest)
   const manifest = JSON.parse(readFileSync(join(f.root, 'manifest.json')))
   assert.equal(manifest.source.candidateSha256, f.snapshot().candidateSha256)
   for (const entry of manifest.files.filter(entry => entry.type === 'file')) assert.equal(sha256File(join(f.root, entry.path)), entry.sha256)
@@ -71,12 +73,13 @@ test('现场修改、依赖或运行身份变化均拒绝覆盖', t => {
 
 test('挂载方式变化时恢复资产、原投影和清单，不留下半次更新', t => {
   const f = fixture(t), oldManifest = readFileSync(join(f.root, 'manifest.json'))
-  const oldProjection = readFileSync(join(f.root, 'runtime/projections/managed/ui/index.js'))
+  const oldProjection = sha256File(join(f.root, 'runtime/projections/managed/ui/index.js'))
+  const oldAsset = sha256File(join(f.root, 'assets/managed/ui/index.js'))
   f.put(join(f.candidate, 'dsh/managed/ui/index.js'), "export const value='native';")
   assert.throws(f.update, /挂载方式变化/)
   assert.deepEqual(readFileSync(join(f.root, 'manifest.json')), oldManifest)
-  assert.deepEqual(readFileSync(join(f.root, 'runtime/projections/managed/ui/index.js')), oldProjection)
-  assert.match(readFileSync(join(f.root, 'assets/managed/ui/index.js'), 'utf8'), /value='old'/)
+  assert.equal(sha256File(join(f.root, 'runtime/projections/managed/ui/index.js')), oldProjection)
+  assert.equal(sha256File(join(f.root, 'assets/managed/ui/index.js')), oldAsset)
   assert.equal(readFileSync(join(f.root, 'SHA256SUMS'), 'utf8'), 'original checksums')
 })
 

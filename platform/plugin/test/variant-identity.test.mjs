@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { sha256File } from '../../deploy/manifest.mts'
 import { build } from 'esbuild'
 import { dump, load } from 'js-yaml'
 
@@ -84,11 +85,12 @@ test('创建当前VAR身份只迁移当前资产和计划，原Run/Git/Session�
 test('关联已有VAR优先保留其更新资产，不复制覆盖，后续当前计划变化不破坏历史跳转', async t => {
   const fx = fixture(t); fx.variant(current, 'export const answer = "new current implementation"\n')
   const revised = readChange(fx.root, current); revised.compute_variant.case_hashes['U-QUERY-001'] = 'e'.repeat(64); writeChange(fx.root, current, revised)
-  const before = readFileSync(join(fx.root, relative(current), 'candidate/dsh/managed/workflow.ts'))
+  const workflow = join(fx.root, relative(current), 'candidate/dsh/managed/workflow.ts')
+  const before = sha256File(workflow)
   const preview = success(await fx.handler('identity-preview', { experiment_id: legacy, current_variant_id: current }))
   assert.equal(preview.mode, 'associate')
   assert.equal(success(await fx.handler('identity-apply', preview.apply_input)).current_variant_id, current)
-  assert.deepEqual(readFileSync(join(fx.root, relative(current), 'candidate/dsh/managed/workflow.ts')), before)
+  assert.equal(sha256File(workflow), before)
   assert.equal(readChange(fx.root, current).variant_kind, 'end', '关联不修改已有VAR状态')
   const updated = readChange(fx.root, current); updated.compute_variant.case_hashes['U-NEW-002'] = 'd'.repeat(64); writeChange(fx.root, current, updated)
   assert.equal(currentVariantProjection(fx.root, legacy, readChange(fx.root, legacy)).current_variant_id, current)

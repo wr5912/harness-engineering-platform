@@ -13,7 +13,7 @@ import { updateBundle } from '../bundle-update.mts'
 import { backupInstallation, installDeployment, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
 import { copyTree, run, writeZipInstaller, zipCreate } from '../fsutil.mts'
 import { snapshotRepository } from '../repository.mts'
-import { collectEntries } from '../manifest.mts'
+import { collectEntries, sha256File } from '../manifest.mts'
 import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
@@ -291,7 +291,8 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
   assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
   assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
-  assert.equal(readFileSync(join(dataRoot, extension.output, 'plugin.js'), 'utf8'), 'new-compiled-extension')
+  assert.equal(sha256File(join(dataRoot, extension.output, 'plugin.js')),
+    sha256File(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js')))
   assert.equal(existsSync(join(dataRoot, 'agents/removed-asset')), false)
   assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'target-workspace')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions, [{ id: 'new-extension', path: 'mcp' }])

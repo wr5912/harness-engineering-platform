@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { sha256File, sha256Text } from '../manifest.mts'
 import { fstabForBind, planRelocation, relocate, relocationSource } from '../relocate.mts'
 
 function fixture(t, managedConfiguration = false) {
@@ -141,7 +143,7 @@ test('迁移计划拒绝覆盖、嵌套和缺失安装身份，dry-run 不修改
   assert.equal(planRelocation(options).mode, 'rename')
   assert.equal((await relocate({ ...options, dryRun: true })).status, 'planned')
   assert.equal(existsSync(options.dataRoot), false)
-  assert.equal(readFileSync(join(options.prefix, 'bin/hep-env.sh'), 'utf8'), original)
+  assert.equal(sha256File(join(options.prefix, 'bin/hep-env.sh')), sha256Text(original))
   assert.equal(existsSync(join(options.prefix, '.local/deploy-relocations')), false)
   writeFileSync(join(options.prefix, 'bin/hep-env.sh'), "export HARNESS_ASSET_ROOT=wrong\n")
   await assert.rejects(relocate({ ...options, dryRun: true }), /启动定位不一致/)
@@ -167,9 +169,9 @@ test('prepare 失败恢复原目录、启动定位和工作区历史，私有回
   const options = fixture(t)
   writeFileSync(join(options.prefix, 'platform/dsh-platform'), '#!/bin/sh\nexit 9\n', { mode: 0o755 })
   const workspace = readFileSync(join(options.fromDataRoot, 'workspace.json'), 'utf8')
-  const env = readFileSync(join(options.prefix, 'bin/hep-env.sh'), 'utf8')
+  const environmentFile = join(options.prefix, 'bin/hep-env.sh')
+  const originalEnvironment = sha256File(environmentFile)
   // 以独立子进程 HOME 避免触碰开发用户的真实定位文件。
-  const { execFileSync } = await import('node:child_process')
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   const code = `import {relocate} from ${JSON.stringify(module)}; try {await relocate(${JSON.stringify(options)})} catch (e) {console.log(e.message)}`
@@ -178,7 +180,7 @@ test('prepare 失败恢复原目录、启动定位和工作区历史，私有回
   assert.equal(realpathSync(options.fromDataRoot), options.fromDataRoot)
   assert.equal(existsSync(options.dataRoot), false)
   assert.equal(readFileSync(join(options.fromDataRoot, 'workspace.json'), 'utf8'), workspace)
-  assert.equal(readFileSync(join(options.prefix, 'bin/hep-env.sh'), 'utf8'), env)
+  assert.equal(sha256File(environmentFile), originalEnvironment)
   const { readdirSync } = await import('node:fs')
   const backup = join(options.prefix, '.local/deploy-relocations', readdirSync(join(options.prefix, '.local/deploy-relocations'))[0])
   assert.equal(JSON.parse(readFileSync(join(backup, 'receipt.json'))).status, 'rolled-back')
@@ -194,7 +196,6 @@ test('同文件系统迁移保留 inode、历史 Session 和挂载别名，重�
   const header = '{"type":"session/header","cwd":"/historical/data"}\n'
   writeFileSync(join(options.fromDataRoot, 'session-history'), header)
   const inode = statSync(options.fromDataRoot).ino
-  const { execFileSync } = await import('node:child_process')
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   const code = `import {relocate} from ${JSON.stringify(module)}; console.log(JSON.stringify(await relocate(${JSON.stringify(options)}))); console.log(JSON.stringify(await relocate(${JSON.stringify(options)})))`
@@ -211,7 +212,6 @@ test('同文件系统迁移保留 inode、历史 Session 和挂载别名，重�
 
 test('远端工具源码可由安装器 Node 以 TypeScript stdin 执行，参数含空格不改变路径', async t => {
   const options = fixture(t)
-  const { execFileSync } = await import('node:child_process')
   const source = relocationSource()
   const input = source + '\nconsole.log(JSON.stringify(await relocate(JSON.parse(process.argv[2]))))\n'
   const result = execFileSync(process.execPath, ['--input-type=module-typescript', '-', JSON.stringify({ ...options, dryRun: true })], { input, encoding: 'utf8' })
@@ -222,7 +222,6 @@ test('远端工具源码可由安装器 Node 以 TypeScript stdin 执行，参�
 
 test('中断迁移按匹配回执恢复平台，核对原生工作区和会话后才标记完成', async t => {
   const options = fixture(t)
-  const { execFileSync } = await import('node:child_process')
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   writeFileSync(join(options.prefix, 'platform/dsh-platform'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
@@ -257,7 +256,6 @@ test('中断迁移按匹配回执恢复平台，核对原生工作区和会话�
 
 test('启动后的连接错误保留新数据与平台，按回执继续核对而不回滚', async t => {
   const options = fixture(t)
-  const { execFileSync } = await import('node:child_process')
   const { fileURLToPath } = await import('node:url')
   const module = fileURLToPath(new URL('../relocate.mts', import.meta.url))
   writeFileSync(join(options.prefix, 'platform/lifecycle.mts'), 'export const managedState=()=>({pid:123,host:"127.0.0.1",port:18121,url:"http://fixture.invalid/"}); export const ownsPort=()=>true')

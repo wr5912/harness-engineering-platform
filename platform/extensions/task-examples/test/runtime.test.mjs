@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -151,7 +152,10 @@ function trainingFixture(t) {
     `else if(args[0]==='--version')console.log('uv-test-fixture');\n` +
     `else if(args.includes('train.py')){const text=fs.readFileSync('train.py','utf8');if(text.includes('change-fixed'))fs.appendFileSync('prepare.py','夹具变更');if(text.includes('fail')){console.log('partial fixture output');console.error('token=fixture-placeholder');process.exitCode=1}else console.log('val_bpb: '+(/metric: ([0-9.]+)/.exec(text)||[])[1]);}\n`
   for (const command of ['nvidia-smi', 'git', 'uv']) chmodSync(write(root, 'bin/' + command, runner), 0o700)
-  return { root, home, dsh, ctx: toolContext({ kind: 'training' }) }
+  const currentMetric = () => execFileSync(join(bin, 'uv'), ['run', 'train.py'], {
+    cwd: join(dsh, 'autoresearch'), encoding: 'utf8',
+  }).trim()
+  return { root, home, dsh, currentMetric, ctx: toolContext({ kind: 'training' }) }
 }
 
 test('没有GPU和依赖时真实预检明确拒绝，不能返回训练指标', async t => {
@@ -163,7 +167,7 @@ test('没有GPU和依赖时真实预检明确拒绝，不能返回训练指标',
 })
 
 test('训练真实runtime在外部命令夹具下验证一次基线、三个候选、失败回退和日志；不能重开基线绕预算', async t => {
-  const { ctx, dsh } = trainingFixture(t), baseline = await ctx.execute({ action: 'baseline' })
+  const { ctx, dsh, currentMetric } = trainingFixture(t), baseline = await ctx.execute({ action: 'baseline' })
   assert.equal(baseline.attempt.status, 'keep')
   for (const [field, file] of [['results_url', 'results.tsv'], ['best_code_url', 'best-train.py']]) {
     const url = new URL(baseline[field])
@@ -176,10 +180,11 @@ test('训练真实runtime在外部命令夹具下验证一次基线、三个候�
   const first = await ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture metric: 1.2\n' })
   assert.equal(first.attempt.status, 'keep')
   const second = await ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture metric: 1.7\n' })
-  assert.equal(second.attempt.status, 'discard'); assert.match(readFileSync(join(dsh, 'autoresearch/train.py'), 'utf8'), /metric: 1.2/)
+  assert.equal(second.attempt.status, 'discard')
+  assert.equal(currentMetric(), 'val_bpb: 1.2')
   const failed = await ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture fail\n' })
   assert.equal(failed.attempt.status, 'failed'); assert.equal(failed.candidates_used, 3)
-  assert.match(readFileSync(join(dsh, 'autoresearch/train.py'), 'utf8'), /metric: 1.2/)
+  assert.equal(currentMetric(), 'val_bpb: 1.2')
   assert.match(readFileSync(join(dsh, 'task-example-artifacts', baseline.run_id, 'attempt-3/stdout.log'), 'utf8'), /partial fixture output/)
   assert.doesNotMatch(readFileSync(join(dsh, 'task-example-artifacts', baseline.run_id, 'attempt-3/stderr.log'), 'utf8'), /fixture-placeholder/)
   await assert.rejects(ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture metric: 0.1\n' }), /最多三次/)
@@ -187,14 +192,14 @@ test('训练真实runtime在外部命令夹具下验证一次基线、三个候�
 })
 
 test('跨attempt数据与固定评估不能重新取摘要放宽；候选篡改固定输入不接受指标', async t => {
-  const { ctx, home, dsh } = trainingFixture(t), baseline = await ctx.execute({ action: 'baseline' })
+  const { ctx, home, currentMetric } = trainingFixture(t), baseline = await ctx.execute({ action: 'baseline' })
   const file = join(home, '.cache/autoresearch/tokenizer/tokenizer.pkl'), original = readFileSync(file)
   writeFileSync(file, '已改变的夹具')
   await assert.rejects(ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture metric: 1.0\n' }), /与基线不一致/)
   writeFileSync(file, original)
   const result = await ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture change-fixed metric: 1.0\n' })
   assert.equal(result.attempt.status, 'failed'); assert.equal(result.attempt.val_bpb, undefined); assert.equal(result.fixed_inputs_changed, true)
-  assert.match(readFileSync(join(dsh, 'autoresearch/train.py'), 'utf8'), /metric: 1.5/)
+  assert.equal(currentMetric(), 'val_bpb: 1.5')
   await assert.rejects(ctx.execute({ action: 'candidate', run_id: baseline.run_id, train_py: '# fixture metric: 0.5\n' }), /状态未确认/)
 })
 
@@ -221,7 +226,7 @@ test('训练执行器timeout与cancel清理子进程组并保留部分输出', a
 })
 
 test('中断恢复保留已消耗候选次数，恢复最佳代码而不重复发起训练', async t => {
-  const { ctx, dsh } = trainingFixture(t), baseline = await ctx.execute({ action: 'baseline' })
+  const { ctx, dsh, currentMetric } = trainingFixture(t), baseline = await ctx.execute({ action: 'baseline' })
   const base = join(dsh, 'task-example-artifacts'), path = join(base, baseline.run_id, 'state.json'), value = JSON.parse(readFileSync(path, 'utf8'))
   value.candidates_used = 1
   value.attempts.push({ index: 1, kind: 'candidate', status: 'running', owner_pid: 2147483000, process_id: 2147483000, script_sha256: 'unknown-interrupted-code' })
@@ -229,17 +234,17 @@ test('中断恢复保留已消耗候选次数，恢复最佳代码而不重复�
   write(base, 'training.lock', JSON.stringify({ run_id: baseline.run_id, owner_pid: 2147483000 }))
   const status = await ctx.execute({ action: 'status', run_id: baseline.run_id })
   assert.equal(status.candidates_used, 1); assert.equal(status.attempts[1].status, 'interrupted'); assert.equal(status.attempts[1].rollback, 'restored')
-  assert.match(readFileSync(join(dsh, 'autoresearch/train.py'), 'utf8'), /metric: 1.5/)
+  assert.equal(currentMetric(), 'val_bpb: 1.5')
   assert.equal(existsSync(join(base, 'training.lock')), false)
   assert.match(readFileSync(join(base, baseline.run_id, 'results.tsv'), 'utf8'), /interrupted/)
   await assert.rejects(ctx.execute({ action: 'baseline' }), /已使用一次基线/)
 })
 
 test('共享训练目录的独占锁避免两个Session同时覆盖train.py', async t => {
-  const { ctx, dsh } = trainingFixture(t), lock = write(dsh, 'task-example-artifacts/training.lock', JSON.stringify({ run_id: 'other-task', owner_pid: process.pid }))
+  const { ctx, dsh, currentMetric } = trainingFixture(t), lock = write(dsh, 'task-example-artifacts/training.lock', JSON.stringify({ run_id: 'other-task', owner_pid: process.pid }))
   await assert.rejects(ctx.execute({ action: 'baseline' }), /工作区已占用/)
   assert.equal(JSON.parse(readFileSync(lock, 'utf8')).run_id, 'other-task')
-  assert.match(readFileSync(join(dsh, 'autoresearch/train.py'), 'utf8'), /metric: 1.5/)
+  assert.equal(currentMetric(), 'val_bpb: 1.5')
 })
 
 

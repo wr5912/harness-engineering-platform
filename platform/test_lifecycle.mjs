@@ -171,14 +171,19 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
     handoffService(from, to, program)
     assert.equal(managedState(to, program).dataRoot, to)
     assert.equal(managedState(from, program), undefined)
-    assert.ok(readFileSync(join(program, 'bin/hep-env.sh'), 'utf8').includes(to))
+    const environment = { ...process.env }
+    delete environment.HARNESS_ASSET_ROOT
+    const result = spawnSync('bash', ['-c', 'source "$1" && printf "%s" "$HARNESS_ASSET_ROOT"', 'hep-env', join(program, 'bin/hep-env.sh')],
+      { encoding: 'utf8', env: environment })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, to)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 test('统一入口后台启停、重复启动、重启、只读预检与端口冲突', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/paths-cli.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/env/file-lock.mts', 'platform/env/model-credential.mts', 'platform/store/registration.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
+  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/paths-cli.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/env/file-lock.mts', 'platform/env/model-credential.mts', 'platform/store/registration.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'route-projection.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
     const target = join(repo, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL('../' + file, import.meta.url), target)

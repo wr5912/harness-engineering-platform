@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { updateAgentRuntime } from '../agent/runtime/update.mts'
-import { collectEntries, verifyEntries } from '../manifest.mts'
+import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
 
 const program = new URL('../../../', import.meta.url).pathname
 const image = { tag: 'dsh:current', id: 'sha256:' + 'a'.repeat(64), fingerprint: 'sha256:' + 'b'.repeat(64) }
@@ -35,9 +35,11 @@ function fixture(t) {
 }
 
 test('旧真实安装布局迁移为平台 MCP 客户端，共用镜像且保留连接、端口、模型、会话与可恢复备份', async t => {
-  const f = fixture(t), result = await updateAgentRuntime(f.root, program, image)
+  const f = fixture(t)
+  const oldExecutor = sha256File(join(f.root, 'runtime/lfx/server.py'))
+  const result = await updateAgentRuntime(f.root, program, image)
   for (const path of ['runtime', 'mcp', 'assets', 'config-seed']) assert.equal(existsSync(join(f.root, path)), false)
-  assert.equal(readFileSync(join(result.backup, 'runtime/lfx/server.py'), 'utf8'), 'legacy local executor')
+  assert.equal(sha256File(join(result.backup, 'runtime/lfx/server.py')), oldExecutor)
   const config = JSON.parse(readFileSync(join(f.root, 'state/home/standalone/config.json')))
   for (const key of ['compositions', 'extensions', 'fixedBindings']) assert.equal(key in config, false)
   assert.deepEqual(config.mcp.servers.map(server => server.id), ['own', 'platform'])
@@ -70,11 +72,12 @@ test('旧真实安装布局迁移为平台 MCP 客户端，共用镜像且保留
 
 test('升级失败恢复安装文件与现场连接，业务 Harness 不受影响', async t => {
   const f = fixture(t), before = readFileSync(join(f.root, 'manifest.json'))
+  const oldExecutor = sha256File(join(f.root, 'runtime/lfx/server.py'))
   f.put(join(f.root, 'state/home/standalone/config.json'), '{invalid current config')
   await assert.rejects(updateAgentRuntime(f.root, program, image), /JSON/)
   assert.deepEqual(readFileSync(join(f.root, 'manifest.json')), before)
   assert.equal(readFileSync(join(f.root, 'agent'), 'utf8'), 'old launcher')
-  assert.equal(readFileSync(join(f.root, 'runtime/lfx/server.py'), 'utf8'), 'legacy local executor')
+  assert.equal(sha256File(join(f.root, 'runtime/lfx/server.py')), oldExecutor)
   assert.equal(readFileSync(join(f.root, 'state/home/standalone/config.json'), 'utf8'), '{invalid current config')
   assert.equal(existsSync(join(f.root, 'harness')), false)
   assert.equal(existsSync(join(f.harness, 'harness.yaml')), true)

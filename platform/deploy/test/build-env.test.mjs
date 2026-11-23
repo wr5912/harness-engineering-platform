@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { prepareBuildEnvironment } from '../../build-env.mts'
 
@@ -105,7 +106,7 @@ test('真实部署 CLI 的帮助、错误参数和缺必填参数不触发依赖
   }
 })
 
-test('真实 release-plan 先正常构建再读取镜像身份，安装和构建进度进入 stderr 且 stdout 保持 JSON', t => {
+test('真实 release-plan 先正常构建再读取镜像身份，安装和构建进度进入 stderr 且 stdout 保持 JSON', async t => {
   const f = fixture(t), data = join(f.directory, 'data')
   write(join(data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'arm64',
     platform: { assetsDir: 'program:.local/assets', imageArchive: 'program:.local/image.tar' }, agent: { resourcesDir: 'program:.local/agent', mode: 'offline' } } } }))
@@ -123,7 +124,8 @@ test('真实 release-plan 先正常构建再读取镜像身份，安装和构建
   assert.equal(repeated.status, 0, repeated.stderr)
   assert.equal(JSON.parse(repeated.stdout).arch, 'arm64')
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'identity', 'build', 'identity'])
-  assert.equal(readFileSync(join(f.plugin, 'lib/standalone-bootstrap.js'), 'utf8'), 'export const source = 2;\n')
+  const { source } = await import(pathToFileURL(join(f.plugin, 'lib/standalone-bootstrap.js')).href)
+  assert.equal(source, 2)
 })
 
 test('release-prepare、pack及直接agent入口均正常构建当前源码，不因旧制品存在跳过', async t => {

@@ -3,6 +3,7 @@ import re
 import pytest
 import yaml
 
+import hashlib
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import json
@@ -19,6 +20,15 @@ ADAPTER = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_loader("dsh_dev_harness_runtime", SourceFileLoader("dsh_dev_harness_runtime", str(ADAPTER / "dsh-dev")))
 dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
+
+
+def project_total(source):
+    result = subprocess.run(
+        [dev.NODE_EXECUTABLE, "--input-type=module", "-e",
+         "console.log((await import(process.argv[1])).total)", source.as_uri()],
+        capture_output=True, text=True, check=True,
+    )
+    return int(result.stdout)
 
 
 class TestHarnessRuntime:
@@ -71,8 +81,8 @@ class TestHarnessRuntime:
         assert (os.access(project / "source.ts", os.W_OK))
         (project / "source.ts").write_text("export const total = 2\n")
         dev.prepare_harness_projection(self.contract, self.target)
-        assert ((project / "source.ts").read_text()) == ("export const total = 2\n")
-        assert (seed.read_text()) == ("export const total = 1\n")
+        assert project_total(project / "source.ts") == 2
+        assert project_total(seed) == 1
 
     @pytest.mark.parametrize('case_index_1', range(2))
     def test_standard_runtime_rejects_host_dependencies_and_keeps_project_mounts(self, case_index_1):
@@ -114,7 +124,7 @@ class TestHarnessRuntime:
     def test_preserved_project_cannot_be_adopted_by_different_agent_or_project(self):
         projected = dev.prepare_harness_projection(self.contract, self.target)
         project = Path(projected["project_workspace_host"])
-        (project / "source.ts").write_text("operator edit\n")
+        (project / "source.ts").write_text("export const total = 9\n")
         other = {**self.contract, "agent_id": "other-agent", "candidate_source_root": str(self.root / "other-candidate")}
         with pytest.raises(SystemExit):
             dev.assert_project_workspace_origin(other, self.target)
@@ -123,7 +133,7 @@ class TestHarnessRuntime:
         with pytest.raises(SystemExit):
             dev.assert_project_workspace_origin({**self.contract, "harness_runtime": {
                 **self.runtime, "project_workspace": {"path": "different-project"}}}, self.target)
-        assert ((project / "source.ts").read_text()) == ("operator edit\n")
+        assert project_total(project / "source.ts") == 9
         (self.target / "project-workspace-source.json").unlink()
         with pytest.raises(SystemExit):
             dev.assert_project_workspace_origin(self.contract, self.target)
@@ -132,7 +142,7 @@ class TestHarnessRuntime:
     def test_current_fixed_current_keeps_user_project_files_and_seed_origin(self, legacy_receipt):
         projected = dev.prepare_harness_projection(self.contract, self.target)
         project = Path(projected["project_workspace_host"])
-        (project / "source.ts").write_text("operator edit\n")
+        (project / "source.ts").write_text("export const total = 9\n")
         (project / ".user-data").write_bytes(b"\x00saved user data\xff")
         origin_file = self.target / "project-workspace-source.json"
         origin = json.loads(origin_file.read_text())
@@ -145,13 +155,15 @@ class TestHarnessRuntime:
             }))
         fixed = self.root / "business-sources/fixed/agents/sample"
         shutil.copytree(self.candidate, fixed)
-        (fixed / "dsh/workspace/project/source.ts").write_text("different version seed\n")
+        fixed_seed = fixed / "dsh/workspace/project/source.ts"
+        fixed_seed.write_text("export const total = 3\n")
+        fixed_digest = hashlib.sha256(fixed_seed.read_bytes()).hexdigest()
         for candidate in [fixed, self.candidate]:
             dev.prepare_harness_projection({**self.contract, "candidate_source_root": str(candidate)}, self.target)
-            assert (project / "source.ts").read_text() == "operator edit\n"
+            assert project_total(project / "source.ts") == 9
             assert (project / ".user-data").read_bytes() == b"\x00saved user data\xff"
             assert json.loads(origin_file.read_text()) == {**origin, "agent_id": "sample"}
-        assert (fixed / "dsh/workspace/project/source.ts").read_text() == "different version seed\n"
+        assert hashlib.sha256(fixed_seed.read_bytes()).hexdigest() == fixed_digest
 
     def test_legacy_project_origin_requires_real_matching_instance_registration(self):
         dev.prepare_harness_projection(self.contract, self.target)
@@ -164,7 +176,7 @@ class TestHarnessRuntime:
             with pytest.raises(SystemExit):
                 dev.assert_project_workspace_origin(self.contract, self.target)
         assert json.loads(origin_file.read_text()) == origin
-        assert (self.target / "project-workspace/source.ts").read_text() == "export const total = 1\n"
+        assert project_total(self.target / "project-workspace/source.ts") == 1
 
     def test_interrupted_project_copy_does_not_publish_partial_workspace(self):
         def interrupted(source, destination):
@@ -178,7 +190,7 @@ class TestHarnessRuntime:
         assert not ((self.target / "project-workspace.pending").exists())
         assert ((self.target / "project-workspace-source.json").is_file())
         dev.prepare_harness_projection(self.contract, self.target)
-        assert ((self.target / "project-workspace/source.ts").read_text()) == ("export const total = 1\n")
+        assert project_total(self.target / "project-workspace/source.ts") == 1
 
     def test_node_dependency_probe_runs_without_bundling_or_type_transform(self):
         business = self.root / "business"

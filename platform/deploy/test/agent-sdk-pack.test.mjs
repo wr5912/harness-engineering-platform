@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fixture, write, command, catalog, exportRecord } from './agent-fixture.mjs'
 import { agentCandidateDigest, inspectAgentSnapshot } from '../agent/snapshot.mts'
-import { sha256File } from '../manifest.mts'
+import { sha256File, sha256Text } from '../manifest.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { zipExtract } from '../fsutil.mts'
 import { createOfflineKnowledgeProvider } from '../../plugin/src/standalone-knowledge/index.ts'
@@ -37,7 +37,8 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   assert.deepEqual(compose.services.dsh.command, ['sdk-run', '/var/lib/dsh/standalone/input.json'])
   assert.equal(existsSync(join(root, 'runtime/web')), false)
   assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
-  assert.match(readFileSync(join(root, 'harness/sdk/example.ts'), 'utf8'), /from '@deepseek-ai\/dsh-sdk-client'/)
+  const example = 'sdk/example.ts'
+  assert.equal(sha256File(join(root, 'harness', example)), sha256File(join(f.candidate, example)))
   assert.match(readFileSync(join(root, 'config/README.md'), 'utf8'), /SDK/)
   assert.equal(JSON.parse(readFileSync(join(root, 'config/seed/standalone.json'), 'utf8')).profile, 'sdk')
   command('bash', ['-n', join(root, 'standalone_agent_launcher')])
@@ -55,8 +56,6 @@ test('SDK 版本修改后的示例与指南原字节进入包及来源摘要，�
   assert.ok((await packAgent({ ...f.input, expectedCandidateSha256: before.candidateSha256 })).archive)
   const result = await packAgent(f.input), root = join(f.root, 'sdk-source-bytes')
   zipExtract(result.archive, root)
-  assert.equal(readFileSync(join(root, 'harness/sdk/example.ts'), 'utf8'), example)
-  assert.equal(readFileSync(join(root, 'harness/sdk/README.md'), 'utf8'), guide)
   assert.equal(result.manifest.source.candidateSha256, agentCandidateDigest(f.candidate))
   for (const path of ['sdk/example.ts', 'sdk/README.md']) {
     assert.equal(exportRecord(f, result).sourceFiles.find(file => file.sourcePath === path)?.sha256, sha256File(join(f.candidate, path)))
@@ -157,6 +156,23 @@ test('SDK 外层依赖缺口提示后可导出，宿主依赖不进入包', asyn
   write(harness, readFileSync(harness, 'utf8') + '\nproject_workspace:\n  path: project\n')
   write(join(f.candidate, 'project/package.json'), JSON.stringify({ name: 'business-project', dependencies: { 'fixture-sdk-lib': '1.0.0' }, peerDependencies: { '@deepseek-ai/dsh-sdk-client': '*' } }))
   write(join(f.candidate, 'project/requirements.txt'), 'fixture_py_lib==1.0.0\n')
+  const runtime = join(f.program, 'runtime/dsh')
+  const dependency = '@deepseek-ai/dsh-sdk-client', version = '1.0.0', packageManager = 'pnpm@11.28.5'
+  const pnpmLock = 'lockfileVersion: 9.0\n'
+  write(join(runtime, 'pnpm-lock.yaml'), pnpmLock)
+  write(join(runtime, 'package.json'), JSON.stringify({ version, packageManager }))
+  write(join(runtime, 'apps/cli/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', dependencies: { [dependency]: version } }))
+  write(join(runtime, 'node_modules', dependency, 'package.json'), JSON.stringify({ name: dependency, version }))
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({
+    commit: 'a'.repeat(40), tree: 'b'.repeat(40), cli_version: version, repository: 'https://example.invalid/dsh.git',
+    package_manager: packageManager, pnpm_lock_sha256: sha256Text(pnpmLock),
+  }))
+  const declarations = process.env.HEP_DSH_DECLARATIONS_ROOT
+  process.env.HEP_DSH_DECLARATIONS_ROOT = runtime
+  t.after(() => {
+    if (declarations === undefined) delete process.env.HEP_DSH_DECLARATIONS_ROOT
+    else process.env.HEP_DSH_DECLARATIONS_ROOT = declarations
+  })
   const before = previewAgentPackage(f.input)
   assert.equal(before.resourceReady, true)
   assert.ok(before.dependencyPackages.some(item => item.path === 'candidate/project' && item.dependencies.includes('fixture-sdk-lib') && !item.dependencies.includes('@deepseek-ai/dsh-sdk-client')))

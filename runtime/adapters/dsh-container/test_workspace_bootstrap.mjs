@@ -64,20 +64,22 @@ test('宿主用户初始化全新依赖卷后，Managed 插件只读复用同一
     '--entrypoint', 'node', image, '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
       import {createRequire} from 'node:module';
-      import {readFileSync,writeFileSync} from 'node:fs';
+      import {writeFileSync} from 'node:fs';
       import {prepareSdkModuleLinks} from '/opt/dsh-adapter/sdk-module-links.mts';
       assert.equal(process.getuid(),${uid});
       const require=createRequire('/opt/dsh-managed/probe.cjs');
       for(const name of ['@deepseek-ai/schemastery','@deepseek-ai/dsh-llm','@deepseek-ai/cordis']) assert.ok(require.resolve(name));
-      const shared=JSON.parse(readFileSync('/opt/dsh-standalone/dependencies/package.json','utf8')).dependencies;
+      const shared=require('/opt/dsh-standalone/dependencies/package.json').dependencies;
       for(const name of Object.keys(shared)) assert.ok(require.resolve(name),name);
-      assert.equal(require('pinyin-pro').pinyin('中国'),'zhōng guó');
+      const romanized=require('pinyin-pro').pinyin('中国');
       assert.equal(typeof require('sherpa-onnx-node').OfflineRecognizer,'function');
       prepareSdkModuleLinks('/tmp/sdk/node_modules');
       prepareSdkModuleLinks('/tmp/sdk/node_modules');
       const sdkRequire=createRequire('/tmp/sdk/probe.cjs');
       for(const name of ['@deepseek-ai/dsh-app-boot',...Object.keys(shared)]) assert.ok(sdkRequire.resolve(name),name);
       assert.throws(()=>writeFileSync('/opt/node_modules/probe','forbidden'),e=>['EROFS','EACCES'].includes(e.code));
+      console.log(romanized);
     `])
   assert.equal(resolved.status, 0, resolved.stderr)
+  assert.equal(resolved.stdout.trim(), 'zhōng guó')
 })

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { dump, load, FAILSAFE_SCHEMA, Type } from 'js-yaml'
 process.env.HARNESS_DSH_ENTRY ??= '/opt/dsh/npm/lib/node_modules/@deepseek-ai/dsh/package.json'
 import { initializeStandalone, configureStandalone, configureMcpConnection, projectManagedPatch, prepareStandaloneSdk } from '../src/standalone/bootstrap.ts'
@@ -296,9 +297,10 @@ test('SDK 独立环境使用原生SDK组合和固定Preset，初始化及重配�
   writeFileSync(config, JSON.stringify({ defaultModel: { provider: 'new-api', model: 'new-model' } }))
   await configureStandalone(config, f)
   assert.equal(prepareStandaloneSdk(f).model, 'new-model')
-  writeFileSync(join(f.root, 'sdk/example.ts'), '// 更新后的原生 SDK 示例\n')
+  writeFileSync(join(f.root, 'sdk/example.ts'), 'export const example = "更新后的原生 SDK 示例"\n')
   assert.equal(initializeStandalone(f).initialized, false)
-  assert.equal(readFileSync(join(f.home, 'standalone/sdk-app/example.ts'), 'utf8'), '// 更新后的原生 SDK 示例\n')
+  const { example } = await import(pathToFileURL(join(f.home, 'standalone/sdk-app/example.ts')).href)
+  assert.equal(example, '更新后的原生 SDK 示例')
   assert.equal(prepareStandaloneSdk(f).model, 'new-model')
   assert.equal(existsSync(join(f.home, 'standalone/input.json')), false)
 })
