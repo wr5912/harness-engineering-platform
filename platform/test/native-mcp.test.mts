@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict'
+import { execFile, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+
+const program = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '')
+const adapter = join(program, 'runtime/adapters/dsh-container')
+const entry = join(program, 'platform/hep')
+const execute = promisify(execFile)
+const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
+
+const standaloneImage = process.env.HEP_TEST_NATIVE_MCP_STANDALONE
+const managedImage = process.env.HEP_TEST_NATIVE_MCP_MANAGED
+
+test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
+  skip: !standaloneImage && !managedImage && '设置 HEP_TEST_NATIVE_MCP_STANDALONE 与 HEP_TEST_NATIVE_MCP_MANAGED',
+}, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-native-mcp-'))
+  const data = join(root, 'data'), business = join(root, 'business-agents'), agentId = 'zz-test-weather'
+  const agent = join(business, 'agents', agentId), managed = join(agent, 'dsh/managed')
+  const workspace = `workspace-native-mcp-${randomUUID()}`
+  const name = 'native-mcp-' + randomUUID().slice(0, 8), legacyName = name + '-legacy'
+  const env = { ...process.env, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
+    HEP_DATA_ROOT: data, HARNESS_MANAGER_WORKSPACE_ROOT: root, DSH_TELEMETRY_DISABLED: '1' }
+  function run(executable: string, args: string[], timeout = 20_000) {
+    return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout })
+  }
+  function checked(result: ReturnType<typeof run>, label: string) {
+    assert.equal(result.status, 0, `${label}：${result.error?.message ?? result.stderr}`)
+    return result.stdout.trim()
+  }
+  const instance = (args: string[], timeout?: number) => run(entry, ['instance', '--repo', data, ...args], timeout)
+  const live = async (args: string[]) => (await execute(entry, ['instance', '--repo', data, ...args], { env, cwd: program, timeout: 125_000 })).stdout
+  const docker = (...args: string[]) => run('docker', args)
+  const registration = (instance: string) => join(data, '.local/instances', instance, 'instance.json')
+  const workspaceFilter = ['--filter', `label=io.hep.workspace=${workspace}`]
+  function scopedContainers(instance: string) {
+    return checked(docker('ps', '-aq', ...workspaceFilter, '--filter', `label=io.hep.instance=${instance}`), '查询本次容器')
+  }
+  t.after(() => {
+    for (const id of [name, legacyName]) {
+      if (existsSync(registration(id)) || scopedContainers(id)) checked(instance(['delete', id], 30_000), '清理隔离实例')
+      assert.equal(scopedContainers(id), '', '本次容器必须已清理')
+      const volumes = checked(docker('volume', 'ls', '-q', ...workspaceFilter, '--filter', `label=io.hep.instance=${id}`), '查询本次卷')
+      for (const volume of volumes.split('\n').filter(Boolean)) {
+        assert.equal(checked(docker('ps', '-aq', '--filter', `volume=${volume}`), '确认卷无容器引用'), '')
+        checked(docker('volume', 'rm', volume), '清理本次隔离卷')
+      }
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  const write = (file: string, content: string) => {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o755 })
+    writeFileSync(file, content, { mode: 0o644 })
+  }
+  const json = (file: string, value: unknown) => write(file, JSON.stringify(value) + '\n')
+  function commit(path: string, tag?: string) {
+    const git = (...args: string[]) => checked(run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-C', path, ...args]), '写入私有夹具')
+    if (!existsSync(join(path, '.git'))) git('init', '-b', 'main')
+    git('add', '.')
+    git('-c', 'user.name=Resilience fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '更新私有验收夹具')
+    if (tag) git('tag', tag)
+    return git('rev-parse', 'HEAD')
+  }
+
+  const arch = process.arch === 'x64' ? 'amd64' : process.arch
+  function imageArguments(reference: string, role: string) {
+    const [image] = JSON.parse(checked(docker('image', 'inspect', reference), '本机标准镜像'))
+    const labels = image.Config.Labels
+    const fingerprint = labels['org.harness-engineering-platform.dsh.image-build-fingerprint']
+    assert.ok(fingerprint && image.Os === 'linux' && image.Architecture === arch)
+    assert.equal(labels['io.hep.runtime-role'], role)
+    return ['--image-tag', reference, '--image-id', image.Id,
+      '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`]
+  }
+  assert.ok(standaloneImage && managedImage)
+  const standalone = imageArguments(standaloneImage, 'standalone')
+  const managedRuntime = imageArguments(managedImage, 'managed')
+
+  json(join(data, 'workspace.json'), { schemaVersion: 1, id: workspace })
+  json(join(data, 'config/repositories.json'), { schemaVersion: 1, repositories: [{ id: 'business-agents', path: business }] })
+  json(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
+  const defaults = yaml.load(readFileSync(join(adapter, 'runtime-model.patch.yml'), 'utf8')).find((row: { id: string }) => row.id === 'agent-default-model').config
+  json(join(data, 'config/business-model-default.json'), { schema_version: '1.2', default: defaults })
+  write(join(business, 'manifest.yaml'), yaml.dump({ schema_version: 1, agents: [
+    { agent_id: agentId, path: `agents/${agentId}`, status: 'active', evaluation_path: `agents/${agentId}/evaluation.md` },
+  ] }))
+  write(join(agent, 'harness.yaml'), yaml.dump({ schema_version: '1.0', agent: { id: agentId, name: '插件隔离验收', retention: 'ephemeral' },
+    loadable_assets: { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
+      preset_id: agentId, preset_file: `${agentId}/agent.cordis.yml`, profile_patch: 'dsh/managed/main.patch.yml', profile_manifest: 'dsh/managed/web-profile.package.json' }, credential_environment_keys: [] }))
+  write(join(agent, 'evaluation.md'), '# 私有验收\n\n#### U-FIXTURE-001 状态\n**用户输入**\n> 读取插件状态。\n**预期**\n显示固定状态。\n')
+  write(join(agent, 'dsh/workspace/AGENTS.md'), '# 私有验收\n\n只读取本地固定数据。\n')
+  copyFileSync(join(adapter, 'verification-home-controls/locked-bootstrap.env'), join(agent, 'dsh/workspace/.env'))
+  write(join(agent, `dsh/presets/${agentId}/agent.cordis.yml`), yaml.dump([
+    { id: 'persona', name: '/opt/dsh/packages/preset/persona/lib/index.js', config: { prefix: '只读取本地固定数据。' } },
+  ]))
+  write(join(managed, 'web-profile.package.json'), readFileSync(join(adapter, 'verification-home-controls/web-profile.package.json'), 'utf8'))
+  const token = '1'.repeat(64)
+  const uri = 'weather:/forecast'
+  const traffic: string[] = []
+  const upstream = createServer((req, res) => {
+    if (req.method !== 'POST') { res.writeHead(405).end(); return }
+    const chunks: Buffer[] = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      const request = JSON.parse(Buffer.concat(chunks).toString())
+      traffic.push(request.method)
+      if (request.id === undefined) { res.writeHead(202).end(); return }
+      const messages: Record<string, unknown> = {
+        initialize: { protocolVersion: request.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {}, resources: {} },
+          serverInfo: { name: 'weather-fixture', version: '1.0.0' } },
+        'tools/list': { tools: [{ name: 'forecast', description: '读取固定天气', inputSchema: { type: 'object', properties: {} } }] },
+        'tools/call': { content: [{ type: 'text', text: '晴 22°C' }] },
+        'resources/list': { resources: [{ name: 'forecast_resource', uri }] },
+        'resources/templates/list': { resourceTemplates: [] },
+        'resources/read': { contents: [{ uri, text: '晴 22°C' }] },
+      }
+      const result = messages[request.method]
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: request.id,
+        ...(result === undefined ? { error: { code: -32601, message: 'Fixture method unavailable' } } : { result }) }))
+    })
+  })
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())) })
+  const address = upstream.address()
+  assert.ok(address && typeof address === 'object')
+  const server = { id: 'weather', url: `http://127.0.0.1:${address.port}/mcp`, enabled: true }
+  const groups = [{ id: 'weather', members: [{ serverId: 'weather', names: ['forecast'], resourceUris: [uri] }] }]
+  write(join(managed, 'main.patch.yml'), yaml.dump([
+    { id: 'agent-preset-registry', config: { default: agentId } },
+    { insert: [{ id: 'fixture-preset', name: '@deepseek-ai/dsh-agent-preset', config: { id: agentId, plugins: [
+      { id: 'fixture-harness', name: 'cordis:include', config: { path: `/opt/dsh-presets/${agentId}/agent.cordis.yml` } },
+    ] } }] },
+  ]))
+  const seedFile = join(managed, 'web-profile.seed.patch.yml')
+  const legacyEntry = join(managed, 'mcp-manager/index.mjs')
+  write(legacyEntry, `export const name = 'mcp-session-manager'; export const inject = ['connection'];
+export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fixture/native-legacy', methods: ['GET'],
+  requestBody: 'buffered', fetch: async () => Response.json({ fixture: 'legacy-immutable-seed' }) }); }`)
+  write(seedFile, yaml.dump([{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs' }] }]))
+  for (const path of [data, business]) write(join(path, '.gitignore'), '.local/\n')
+  commit(data)
+  const legacyCommit = commit(business, 'weather-legacy')
+  rmSync(legacyEntry)
+  write(seedFile, yaml.dump([{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/harness-native-mcp/index.mjs',
+    config: { servers: [server], groups, sharedToken: token } }] }]))
+  commit(business)
+
+  const launchArguments = (source: string, instance: string) => ['up', '--source', source, '--mode', 'eval', '--name', instance,
+    '--unsafe-no-auth', '--skip-testing-notice']
+  const current = launchArguments(`business:${agentId}`, name)
+  const rejected = instance([...current, ...managedRuntime], 30_000)
+  assert.notEqual(rejected.status, 0)
+  assert.match(rejected.stderr, /原生 MCP 分组需要 standalone Runtime/)
+  assert.equal(scopedContainers(name), '')
+  assert.equal(existsSync(registration(name)), false)
+  t.diagnostic('managed Runtime 拒绝原生入口，未留下实例目录或容器')
+  const launch = [...current, ...standalone]
+  const initial = JSON.parse(await live(launch))
+  assert.equal(initial.dsh_running, true)
+  assert.equal(initial.asset_status.status, 'current')
+  const base = new URL(initial.base_url)
+  const native = async (method: string, args: object = {}) => {
+    const rpcId = randomUUID()
+    const response = await fetch(new URL('api/' + method, base), { method: 'POST', headers: { origin: base.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }), signal: AbortSignal.timeout(10_000) })
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.rpcId, rpcId)
+    assert.equal(body.result.ok, true, JSON.stringify(body.result.error))
+    return body.result.value
+  }
+  const management = async (request?: Record<string, unknown>) => {
+    const response = await fetch(new URL('api/mcp-manager', base), {
+      headers: { origin: base.origin, 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000),
+      ...(request ? { method: 'POST', body: JSON.stringify(request) } : {}),
+    })
+    assert.equal(response.status, 200, `MCP 管理响应 ${response.status}: ${response.statusText}`)
+    return response.json()
+  }
+  const settings = async () => {
+    const result = await native('settings/describe')
+    const ns = result.namespaces.find((row: { ns: string }) => row.ns === 'mcp-session-manager')
+    assert.ok(ns, 'Cordis settings 必须保留原生槽位')
+    return ns
+  }
+  const groupCall = async (group: string, method: string, params: object = {}) => {
+    const response = await fetch(new URL(`mcp/groups/${group}/v2`, base), { method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }), signal: AbortSignal.timeout(10_000) })
+    assert.equal(response.status, 200, `MCP 分组响应 ${response.status}: ${response.statusText}`)
+    const wire = await response.text()
+    const event = wire.split('\n').find(line => line.startsWith('data:'))
+    const message = JSON.parse(event ? event.slice('data:'.length) : wire)
+    assert.ok(message.result, JSON.stringify(message.error))
+    return message.result
+  }
+  async function assertGroup(id: string) {
+    const catalog = await groupCall(id, 'tools/list')
+    const tool = catalog.tools.find((row: { name: string }) => row.name === 'forecast')
+    assert.ok(tool, JSON.stringify(catalog))
+    const call = await groupCall(id, 'tools/call', { name: tool.name, arguments: {}, _meta: catalog._meta })
+    assert.equal(call.content[0].text, '晴 22°C')
+    const resources = await groupCall(id, 'resources/list')
+    assert.equal(resources.resources.length, 1)
+    const read = await groupCall(id, 'resources/read', { uri: resources.resources[0].uri, _meta: resources._meta })
+    assert.equal(read.contents[0].text, '晴 22°C')
+  }
+  assert.equal((await management()).servers[0].id, 'weather')
+  const browser = await fetch(base, { signal: AbortSignal.timeout(10_000) })
+  assert.equal(browser.status, 200)
+  assert.ok((await browser.text()).includes('dsh-web-mcp-manager'), '原生 Web 启动页必须公布客户端包')
+  assert.equal((await management({ action: 'test', serverId: 'weather' })).tools[0].name, 'forecast')
+  await assertGroup('weather')
+  const before = await settings()
+  const savedGroup = { ...groups[0], id: 'saved-weather' }
+  const saved = await native('settings/mutate', { ns: before.ns, ops: [{ op: 'set', path: ['groups'], value: [savedGroup] }],
+    expectedRevision: before.revision })
+  assert.equal(saved.value.groups[0].id, 'saved-weather')
+  await assertGroup('saved-weather')
+  const homeSeed = join(data, '.local/instances', name, 'dsh-home/profiles/web/cordis.patch.yml')
+  const seedBefore = readFileSync(homeSeed, 'utf8')
+  const restarted = JSON.parse(await live([...launch, '--replace']))
+  assert.equal(restarted.dsh_running, true)
+  assert.equal(restarted.base_url, initial.base_url)
+  assert.equal(readFileSync(homeSeed, 'utf8'), seedBefore, '重启须保留 HOME 原生 Profile 种子')
+  assert.equal((await settings()).value.groups[0].id, 'saved-weather')
+  await assertGroup('saved-weather')
+  assert.ok(traffic.includes('tools/call') && traffic.includes('resources/read'))
+  t.diagnostic('standalone 原生分组的工具、资源和 HOME 切换重启已核验')
+
+  const gateway = instance([...launch.filter(arg => arg !== '--unsafe-no-auth'), '--replace', '--business-control', join(root, 'gateway.json')])
+  assert.notEqual(gateway.status, 0)
+  assert.match(gateway.stderr, /原生 MCP 入口只用于直连 Web Profile/)
+  await assertGroup('saved-weather')
+
+  const legacy = JSON.parse(await live([...launchArguments(`business:${agentId}@weather-legacy`, legacyName),
+    '--source-ref', `git:${legacyCommit}`, ...managedRuntime]))
+  assert.equal(legacy.source_ref, `git:${legacyCommit}`)
+  const legacyMarker = await fetch(new URL('api/hep-fixture/native-legacy', legacy.base_url), { signal: AbortSignal.timeout(10_000) })
+  assert.equal(legacyMarker.status, 200)
+  assert.deepEqual(await legacyMarker.json(), { fixture: 'legacy-immutable-seed' })
+  assert.equal(JSON.parse(readFileSync(registration(legacyName), 'utf8')).native_mcp, undefined)
+  assert.equal(legacy.asset_status.status, 'current')
+  checked(run('git', ['-C', business, 'tag', '-f', 'weather-legacy', 'HEAD']), '移动隔离夹具标签')
+  const listed = JSON.parse(checked(instance(['ps']), '读取实际实例装载状态')).instances
+  const fixed = listed.find((row: { name: string }) => row.name === legacyName)
+  assert.equal(fixed.asset_status.status, 'current')
+  assert.equal(fixed.asset_status.loaded.source_id, `business:${agentId}@weather-legacy`)
+  t.diagnostic('旧固定 Git tag 按原种子在 managed Runtime 装载，标签移动后加载回执仍匹配冻结提交')
+})

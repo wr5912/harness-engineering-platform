@@ -81,6 +81,9 @@ INSTANCE_SCHEMA_VERSION = "2.8"
 ANALYSIS_PRESET = "scenario-analysis"
 MODEL_RUNTIME_HOST = ADAPTER.parents[2] / "platform/plugin/lib/model-runtime.js"
 MODEL_RUNTIME_CONTAINER = "/opt/harness-model-runtime/model-runtime.mjs"
+NATIVE_MCP_HOST = ADAPTER.parents[2] / "platform/plugin/lib/native-mcp"
+NATIVE_MCP_CONTAINER = "/opt/harness-native-mcp"
+NATIVE_MCP_ENTRY = f"file://{NATIVE_MCP_CONTAINER}/index.mjs"
 MODEL_BINDING_HOST = ADAPTER.parents[2] / "platform/plugin/lib/model-binding-runtime.js"
 MODEL_BINDING_CONTAINER = "/opt/harness-model-runtime/model-binding-runtime.mjs"
 EVALUATION_WAIT_HOST = ADAPTER.parents[2] / "platform/plugin/lib/evaluation-wait.mjs"
@@ -1224,12 +1227,39 @@ def asset_dependency_mounts(contract: dict) -> list[dict]:
 def runtime_mounts(contract: dict, analysis_workspace: str | None = None,
                    private_directory: Path | None = None) -> list[dict]:
     mounts = asset_dependency_mounts(contract)
+    if contract.get("native_mcp"):
+        if NATIVE_MCP_HOST.is_symlink() or any(not (NATIVE_MCP_HOST / file).is_file() or (NATIVE_MCP_HOST / file).is_symlink()
+                                                for file in ("index.mjs", "client.js", "package.json")):
+            fail("原生 MCP 入口尚未构建；请先运行 platform/plugin 的 pnpm run build")
+        mounts.append({"source": str(NATIVE_MCP_HOST), "target": NATIVE_MCP_CONTAINER})
     if (analysis_workspace or not contract.get("experiment_id")
             or contract.get("business_control") and private_directory is not None and private_directory.exists()):
         return mounts
     prepared = run([NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), "--private-files",
                     str(REPO), contract["experiment_id"]])
     return mounts + json.loads(prepared.stdout)
+
+
+def uses_native_mcp(profile_manifest: str | None) -> bool:
+    if not profile_manifest:
+        return False
+    seed = Path(profile_manifest).with_name("web-profile.seed.patch.yml")
+    if not seed.is_file():
+        return False
+    text = seed.read_text(encoding="utf-8")
+    if NATIVE_MCP_ENTRY not in text:
+        return False
+    rows = yaml.safe_load(text)
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        entries = row.get("insert") if isinstance(row, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and entry.get("name") == NATIVE_MCP_ENTRY:
+                if entry.get("id") != "mcp-session-manager":
+                    fail("原生 MCP 入口必须使用 mcp-session-manager 槽位")
+                return True
+    return False
 
 
 def write_instance(name: str, *, mode: str, contract: dict, port: int,
@@ -1403,6 +1433,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         }),
         "context_mounts": [],
         **({"asset_dependencies": contract["asset_dependencies"]} if contract.get("asset_dependencies") and not analysis_workspace else {}),
+        **({"native_mcp": True} if contract.get("native_mcp") else {}),
         **({"harness_runtime": contract["harness_runtime"], "candidate_source_root": contract["candidate_source_root"],
             "workspace_path": contract.get("workspace_path", CONTAINER_WORKSPACE),
             "project_workspace_host": contract.get("project_workspace_host")} if contract.get("harness_runtime") and not analysis_workspace else {}),
@@ -1726,6 +1757,14 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     if current is not None:
         _, manifest = current
         validate_existing_identity(args.name, manifest, contract, args.mode, args.analysis_workspace)
+    selected_native_mcp = not args.analysis_workspace and uses_native_mcp(contract.get("profile_manifest"))
+    saved_native_mcp = current is not None and current[1].get("native_mcp")
+    if selected_native_mcp or saved_native_mcp:
+        if business_file:
+            fail("原生 MCP 入口只用于直连 Web Profile，业务网关使用平台 MCP 入口")
+        if current is not None and not saved_native_mcp:
+            fail("原生 MCP 种子只初始化新实例；请为它选择新的实例名和独立 HOME")
+        contract["native_mcp"] = True
     if args.analysis_workspace:
         policy_file = getattr(args, "model_policy", None)
         projected = read_model_policy(policy_file, contract["agent_id"], repo=REPO, contract=contract) if policy_file else None
@@ -1837,6 +1876,7 @@ def build_plan(args: argparse.Namespace, contract: dict) -> dict:
             {"container": "/work/harness/workspace", "mode": "ro"},
             {"container": "/opt/dsh-presets", "mode": "ro"},
             {"container": "/opt/dsh-managed", "mode": "ro"},
+            *([{"container": NATIVE_MCP_CONTAINER, "mode": "ro"}] if contract.get("native_mcp") else []),
             *([{"container": "/opt/harness-candidate", "mode": "ro"}] if contract.get("harness_runtime") else []),
             *([{"container": "/work/project", "mode": "rw"}] if contract.get("harness_runtime", {}).get("project_workspace") else []),
             *([{"container": "/opt/node_modules", "mode": "ro"}]
@@ -1984,6 +2024,9 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
     labels = config.get("Labels") if isinstance(config, dict) else {}
     if not isinstance(labels, dict):
         labels = {}
+    if (contract.get("native_mcp") or (current is not None and current[1].get("native_mcp"))) \
+            and labels.get("io.hep.runtime-role") != "standalone":
+        fail("原生 MCP 分组需要 standalone Runtime；请选择 hep image build --runtime-role standalone 构建的镜像")
     actual_fingerprint = labels.get(IMAGE_LABEL_KEY)
     platform = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
     if not IMAGE_ID_RE.fullmatch(str(image_id or "")):
@@ -2073,10 +2116,14 @@ def asset_command(operation: str, contract: dict, manifest: dict, **extra):
 
 def asset_contract(manifest: dict) -> dict:
     source = instance_desired_source(manifest, repo=REPO)
-    if manifest.get("source_ref") and source.startswith("business:"):
-        source = source.split("@", 1)[0] + "@" + manifest["source_ref"].removeprefix("git:")
-    contract = resolve(source, repo=REPO,
-                       **({"source_ref": manifest["source_ref"]} if manifest.get("source_ref") and str(manifest.get("source_id", "")).startswith("business:") else {}))
+    source_ref = manifest.get("source_ref")
+    if source_ref:
+        selector = source.split("@", 1)[0] + "@" + source_ref.removeprefix("git:")
+        contract = resolve(selector, repo=REPO, source_ref=source_ref)
+        # 固定提交确定文件内容，原来源 ID 仍用于比较实际装载回执。
+        contract["source_id"] = source
+    else:
+        contract = resolve(source, repo=REPO)
     assert_asset_dependencies(contract)
     return contract
 

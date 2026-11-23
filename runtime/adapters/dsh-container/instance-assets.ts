@@ -71,6 +71,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       }
     }
     if (manifest.model_policy) filesAt(join(plugin, 'lib/model-runtime.js'), '/opt/harness-model-runtime/model-runtime.mjs', files, cache)
+    if (manifest.native_mcp) filesAt(join(plugin, 'lib/native-mcp'), '/opt/harness-native-mcp', files, cache)
     if (contract.harness_runtime) filesAt(join(plugin, 'lib/model-binding-runtime.js'), '/opt/harness-model-runtime/model-binding-runtime.mjs', files, cache)
     if (manifest.business_control) {
       const saved = JSON.parse(readFileSync(manifest.business_control.launch_config_file, 'utf8'))

@@ -89,6 +89,7 @@
       "platform/test_lifecycle.mjs",
       "platform/test/*.test.mjs",
       "platform/test/mcp-parity.test.mts",
+      "platform/test/native-mcp.test.mts",
       "platform/test/compose-rules.test.mts",
       "platform/test/storage-gc.test.mts",
       "platform/bootstrap/*.test.mjs",

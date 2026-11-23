@@ -1,5 +1,5 @@
 import { build as esbuild } from 'esbuild'
-import { readFile, writeFile } from 'node:fs/promises'
+import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import { resolve, join, relative } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -91,6 +91,8 @@ const standaloneOptions = { ...boundaryOptions, absWorkingDir: pluginDirectory, 
   external: ['@deepseek-ai/*'],
   banner: { js: "import { createRequire as __standaloneCreateRequire } from 'node:module'; const require = __standaloneCreateRequire(import.meta.url);" } }
 const managedOptions = ([artifact, source]) => ({ ...boundaryOptions, entryPoints: [source], outfile: `lib/${artifact}`, packages: 'external' })
+const nativeMcpOptions = { ...standaloneOptions, entryPoints: ['src/standalone/native-mcp.ts'],
+  outdir: undefined, outfile: 'lib/native-mcp/index.mjs' }
 
 /** 构建前校验复用实际入口，纯内存读取 esbuild 依赖图。 */
 export async function checkBusinessMcpDependencies() {
@@ -98,6 +100,7 @@ export async function checkBusinessMcpDependencies() {
     write: false, logLevel: 'silent' })
   for (const entry of managedEntries) assertBusinessMcpBoundary(await build(managedOptions(entry)), { role: 'managed', cwd: pluginDirectory })
   assertBusinessMcpBoundary(await build(standaloneOptions), { role: 'standalone', cwd: pluginDirectory })
+  assertBusinessMcpBoundary(await build(nativeMcpOptions), { role: 'standalone', cwd: pluginDirectory })
 }
 
 function stableDependencyComments(ts, file, labels) {
@@ -210,6 +213,14 @@ await build({ entryPoints: ['src/sdk/worker.ts'], outfile: 'lib/sdk-worker.js', 
 // 独立包复用镜像锁定的 DSH SDK；其余运行依赖随薄入口打入制品。
 const standalone = assertBusinessMcpBoundary(await build({ ...standaloneOptions, define: implementationDefine, write: false }), { cwd: pluginDirectory })
 await writeStandaloneBundles(standalone)
+// 原生 Web Profile 由程序挂载这组制品；独立 Runtime 镜像中的引导入口保持固定。
+const nativeMcp = assertBusinessMcpBoundary(await build({ ...nativeMcpOptions, write: false }))
+await build({ entryPoints: ['../../plugins/mcp-manager/client.tsx'], outfile: 'lib/native-mcp/client.js', bundle: true,
+  platform: 'browser', target: 'es2022', format: 'iife', legalComments: 'none' })
+await writeStandaloneBundles(nativeMcp)
+await writeFile(outputPath('lib/native-mcp/package.json'), await readFile(new URL('./native-mcp/package.json', import.meta.url)))
+await chmod(outputPath('lib/native-mcp'), 0o755)
+await Promise.all(['index.mjs', 'client.js', 'package.json'].map(file => chmod(outputPath(`lib/native-mcp/${file}`), 0o644)))
 // 独立业务 Host 包不声明管理客户端；薄入口继续复用同一份已构建实现。
 await build({ entryPoints: ['business/runtime.ts', 'business/mcp-manager.ts'], outdir: 'business', bundle: false,
   platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })

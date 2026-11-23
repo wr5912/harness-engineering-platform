@@ -28,7 +28,7 @@ test('链接发布目录中的扩展编译使用一致的真实程序和数据�
     const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
     write(join(program, 'platform/plugin/build.mjs'), `import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
-for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const path=new URL(file,import.meta.url);mkdirSync(dirname(path.pathname),{recursive:true});writeFileSync(path,'built');
 }`)
     write(join(data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'example' }] }))
@@ -399,7 +399,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
 import {execFileSync} from 'node:child_process';
 import {dirname} from 'node:path';
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
-for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
+for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
 }
 const advance=${JSON.stringify(join(program, '.local/advance-source'))};
