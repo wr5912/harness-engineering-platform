@@ -1066,7 +1066,13 @@ def build_artifacts(home, offline=False):
     return outputs
 
 
-def prepare(home, offline=False, use_prebuilt=False, build_only=False):
+def native_pnpm_environment(pnpm, environment):
+    tools = str(REPO / "platform/bin")
+    path = (entry for entry in environment.get("PATH", "").split(os.pathsep) if entry and entry != tools)
+    return {"HEP_PNPM": pnpm, "PATH": os.pathsep.join((tools, *path))}
+
+
+def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pnpm=None):
     if use_prebuilt and build_only:
         raise PlatformError("--use-prebuilt 和 --build-only 不能同时使用。")
     if offline:
@@ -1094,12 +1100,14 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
         if offline:
             print("离线模式：使用已安装的 Profile 依赖。", flush=True)
         else:
-            pnpm = os.environ.get("HEP_PNPM") or shutil.which("pnpm")
+            pnpm = native_pnpm or os.environ.get("HEP_PNPM") or shutil.which("pnpm")
             if not pnpm:
                 raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
             print("安装管理助手 Profile 依赖…", flush=True)
+            environment = {**runtime_environment(home), **native_pnpm_environment(pnpm, os.environ),
+                           "npm_config_manage_package_manager_versions": "false"}
             build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--no-frozen-lockfile"],
-                          cwd=profile, env=runtime_environment(home))
+                          cwd=profile, env=environment)
     if use_prebuilt:
         installation = workspace_local_path(REPO, "installation.json")
         try:
@@ -1185,6 +1193,26 @@ def initialize_from_browser(host, port):
         asset_root.cache_clear()
 
 
+def use_pnpm_prepared_by_browser():
+    # 浏览器内的 prepare 可能刚安装锁定的 pnpm，重新发现它后再接续原生 DSH。
+    script = """
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const root = process.argv[1];
+const { nativePlatformRuntimeEnvironment } = await import(pathToFileURL(join(root, 'platform/lifecycle.mts')));
+try { process.stdout.write((await nativePlatformRuntimeEnvironment(root)).HEP_PNPM); }
+catch (error) { console.error(error.message); process.exitCode = 1; }
+"""
+    try:
+        result = subprocess.run([node_executable(), "--input-type=module", "-e", script, str(REPO)],
+                                capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        raise PlatformError("初始化完成后检查原生 DSH 锁定的 pnpm 超时。") from None
+    if result.returncode or not result.stdout:
+        raise PlatformError(result.stderr.strip() or "初始化完成后未找到原生 DSH 锁定的 pnpm。")
+    os.environ.update(native_pnpm_environment(result.stdout, os.environ))
+
+
 def start(home, host, port, dry_run, public_url=None, applied=False):
     state = {"ready": True} if applied or (asset_root() / "workspace.json").is_file() else bootstrap_state()
     if not state["ready"]:
@@ -1197,6 +1225,8 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         home = platform_home()
     workspace = check_workspace()
     executable, version = runtime_dsh(home)
+    if not state["ready"]:
+        use_pnpm_prepared_by_browser()
     profile = home / "profiles" / PROFILE_NAME
     # 启动直接使用现场 Profile 和编译产物，源码、配置及依赖记录的调整不作门禁。
     check_artifacts(applied=True)
@@ -1258,6 +1288,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare", help="安装插件构建依赖、构建并生成独立平台 Profile")
     prepare_parser.add_argument("--offline", action="store_true", help="跳过 pnpm install，使用安装包内的 node_modules")
+    prepare_parser.add_argument("--native-pnpm", help=argparse.SUPPRESS)
     preparation = prepare_parser.add_mutually_exclusive_group()
     preparation.add_argument("--build-only", action="store_true", help="仅构建平台及已声明扩展的制品，不修改 Profile 或运行配置")
     preparation.add_argument("--use-prebuilt", action="store_true", help="使用已有编译产物，只准备运行依赖、Profile 与链接")
@@ -1273,7 +1304,8 @@ def main():
     try:
         home = platform_home()
         if args.command == "prepare":
-            prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only)
+            prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only,
+                    native_pnpm=args.native_pnpm)
         elif args.command == "migrate-mcp-home":
             print(json.dumps(migrate_mcp_home(home / "profiles" / PROFILE_NAME, args.dry_run), ensure_ascii=False))
         else:

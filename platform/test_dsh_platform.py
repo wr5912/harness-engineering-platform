@@ -95,7 +95,8 @@ else:
     with open(os.environ["FAKE_DSH_TRACE"], "a") as handle:
         handle.write(json.dumps({"args": sys.argv[1:], "home": os.environ["DSH_HOME"],
                                  "repository": os.environ["HARNESS_ASSET_ROOT"], "cwd": os.getcwd(),
-                                 "runtime_entry": os.environ["HARNESS_DSH_ENTRY"]}) + "\n")
+                                 "runtime_entry": os.environ["HARNESS_DSH_ENTRY"],
+                                 "pnpm": os.environ.get("HEP_PNPM")}) + "\n")
     if os.environ.get("FAKE_DSH_WELCOME"):
         patch = pathlib.Path(os.environ["DSH_HOME"]) / "profiles/harness-platform/cordis.patch.yml"
         if "ui-settings-general" not in patch.read_text():
@@ -108,8 +109,12 @@ else:
 ''')
         self.write_executable("pnpm", r'''
 import json, os, pathlib, sys
+if sys.argv[1:] == ["--version"]:
+    print(os.environ.get("FAKE_PNPM_VERSION", "11.28.5"))
+    sys.exit(0)
 with open(os.environ["FAKE_PNPM_TRACE"], "a") as handle:
     handle.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd(),
+                            "executable": sys.argv[0], "pnpm": os.environ.get("HEP_PNPM"),
                             "verify_deps": os.environ.get("pnpm_config_verify_deps_before_run")}) + "\n")
 if os.environ.get("FAKE_PNPM_FAIL") == "build" and sys.argv[1:] == ["run", "build"]:
     print("[ERR_PNPM_TEST_BUILD] fixture build failed", file=sys.stderr)
@@ -160,6 +165,28 @@ if sys.argv[1:] == ["run", "build"]:
         path = self.bin / name
         path.write_text(f"#!{sys.executable}\n" + code)
         path.chmod(0o755)
+
+    def provide_compatible_pnpm_and_native_download(self):
+        adapter = self.repo / "runtime/adapters/dsh-container"
+        for name in ("source-lock.mts", "source.lock.json"):
+            shutil.copyfile(PLATFORM.parent / "runtime/adapters/dsh-container" / name, adapter / name)
+        self.env["FAKE_PNPM_VERSION"] = "10.30.3"
+        native = (self.bin / "pnpm").read_text().replace(
+            'print(os.environ.get("FAKE_PNPM_VERSION", "11.28.5"))', 'print("11.28.5")')
+        self.write_executable("npm", f'''
+import json, pathlib, sys
+if sys.argv[1:] == ["--version"]:
+    print("11.9.0")
+    sys.exit(0)
+assert sys.argv[-1] == "pnpm@11.28.5" and "--ignore-scripts" in sys.argv
+root = pathlib.Path(sys.argv[sys.argv.index("--prefix") + 1]) / "node_modules/pnpm"
+entry = root / "bin/pnpm.cjs"
+entry.parent.mkdir(parents=True)
+(root / "package.json").write_text(json.dumps({{"name": "pnpm", "version": "11.28.5", "bin": "bin/pnpm.cjs"}}))
+entry.write_text({native!r})
+entry.chmod(0o755)
+''')
+        return self.repo / ".local/toolchain/pnpm/11.28.5/node_modules/pnpm/bin/pnpm.cjs"
 
     def run_cli(self, *args, env=None):
         return subprocess.run([sys.executable, str(self.launcher), *args], cwd=self.cwd,
@@ -344,7 +371,10 @@ if sys.argv[1:] == ["run", "build"]:
         manifest = self.configure_versioned_manager_home()
         shutil.rmtree(self.profile / "node_modules/dsh-think-zh")
         self.env["FAKE_PROFILE_INSTALL"] = "1"
-        self.prepare()
+        native = self.provide_compatible_pnpm_and_native_download()
+        result = subprocess.run([self.repo / "platform/dsh-platform", "prepare"], cwd=self.cwd,
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
         assert ([call["args"] for call in calls]) == ([
             ["install", "--no-frozen-lockfile"],
@@ -353,6 +383,10 @@ if sys.argv[1:] == ["run", "build"]:
         ])
         assert (calls[0]["cwd"]) == (str(self.profile))
         assert (calls[1]["cwd"]) == (str(self.plugin))
+        assert [(call["executable"], call["pnpm"]) for call in calls] == [
+            (str(native), str(native)), (str(self.bin / "pnpm"), str(self.bin / "pnpm")),
+            (str(self.bin / "pnpm"), str(self.bin / "pnpm")),
+        ]
         assert (json.loads((self.profile / "package.json").read_text())) == (manifest)
         assert ((self.profile / "node_modules/dsh-think-zh/package.json").is_file())
         bundle = self.profile / "node_modules/@harness-engineering-platform/harness-platform"
@@ -1142,6 +1176,7 @@ if sys.argv[1:] == ["run", "build"]:
         assert not (self.trace.exists())
 
     def test_browser_initialization_hands_selected_root_to_real_launcher_and_next_start(self):
+        locked_pnpm = self.provide_compatible_pnpm_and_native_download()
         selected = self.root / "new selected data"
         missing = str(self.root / "missing")
         port = self.free_port()
@@ -1186,6 +1221,7 @@ if sys.argv[1:] == ["run", "build"]:
         trace = json.loads(self.trace.read_text().splitlines()[-1])
         assert (trace["repository"]) == (str(selected))
         assert (trace["home"]) == (str(selected / ".local/platform-home"))
+        assert trace["pnpm"] == str(locked_pnpm)
         later_env = dict(self.env)
         del later_env["HARNESS_ASSET_ROOT"]
         later = self.run_cli("start", "--dry-run", "--port", str(self.free_port()), env=later_env)

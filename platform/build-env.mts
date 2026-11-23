@@ -39,7 +39,7 @@ function compatiblePnpm(candidate: string | undefined, root: string, environment
   return candidate !== undefined && Number(/^(\d+)\./.exec(pnpmVersion(candidate, root, environment) ?? '')?.[1]) >= 9
 }
 
-function lockedPnpmVersion(root: string): string {
+export function lockedPnpmVersion(root: string): string {
   const lock = readDshSourceLock(root)
   const version = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')?.[1]
   if (!version) throw new Error('Runtime 来源锁必须声明固定 pnpm 版本')
@@ -113,11 +113,14 @@ function findNativePnpm(root: string, version: string, environment: NodeJS.Proce
   const selected = environment.HEP_PNPM
   const explicit = selected && isAbsolute(selected) ? (collect ? collectablePnpm(selected, version) : selected) : undefined
   const corepackHome = environment.COREPACK_HOME || join(environment.XDG_CACHE_HOME || join(userHome(environment), '.cache'), 'node/corepack')
+  const discovered = (environment.PATH ?? '').split(delimiter).filter(isAbsolute)
+    .map(directory => join(directory, 'pnpm')).filter(existsSync)
   const candidates = new Set([
     installedPnpm(join(root, 'runtime/pnpm/lib/node_modules/pnpm'), version),
     privatePnpm(root, version),
     explicit,
     installedPnpm(join(corepackHome, 'v1/pnpm', version), version),
+    ...discovered.map(path => collect ? collectablePnpm(path, version) : path),
   ])
   const probe = offlinePnpmEnvironment(environment)
   for (const candidate of candidates) {

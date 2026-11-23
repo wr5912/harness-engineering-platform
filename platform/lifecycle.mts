@@ -57,16 +57,18 @@ export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.e
 }
 
 /** 只有启动原生管理进程时才加载包管理器发现逻辑。 */
-export async function nativePlatformRuntimeEnvironment(root: string, source: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
+export async function nativePlatformRuntimeEnvironment(root: string, source: NodeJS.ProcessEnv = process.env, initializing = false): Promise<NodeJS.ProcessEnv> {
   const environment = platformRuntimeEnvironment(source)
-  const { preparedNativePnpm } = await import('./build-env.mts')
+  const { lockedPnpmVersion, preparedNativePnpm } = await import('./build-env.mts')
   const nativePnpm = preparedNativePnpm(root, environment)
-  if (nativePnpm) {
-    // 原生 PluginManager 按字面命令 pnpm 从 PATH 启动，缓存的发行入口可能叫 pnpm.mjs。
-    const tools = join(root, 'platform/bin')
-    environment.HEP_PNPM = nativePnpm
-    environment.PATH = [tools, ...(environment.PATH ?? '').split(delimiter).filter(path => path && path !== tools)].join(delimiter)
+  if (!nativePnpm) {
+    if (initializing) return environment
+    throw new ConfigurationError(`原生 DSH 缺少锁定的 pnpm@${lockedPnpmVersion(root)}；请运行 ./platform/dsh-platform prepare 准备工具`)
   }
+  // 原生 PluginManager 按字面命令 pnpm 从 PATH 启动，缓存的发行入口可能叫 pnpm.mjs。
+  const tools = join(root, 'platform/bin')
+  environment.HEP_PNPM = nativePnpm
+  environment.PATH = [tools, ...(environment.PATH ?? '').split(delimiter).filter(path => path && path !== tools)].join(delimiter)
   return environment
 }
 export function processHeapMb(pid: number): number | undefined {
@@ -212,6 +214,12 @@ function runStartPreflight(args: string[]): string {
   const output = stripLauncherPrefix(`${result.stderr ?? ''}${result.stdout ?? ''}`).trim()
   if (result.status !== 0) throw new ConfigurationError(output || '启动预检未通过')
   return `${result.stdout ?? ''}`.trim()
+}
+async function checkStart(args: string[]) {
+  const checked = runStartPreflight(args)
+  const initializing = JSON.parse(checked).mode === 'initialization'
+  const environment = await nativePlatformRuntimeEnvironment(programRoot, process.env, initializing)
+  return { checked, environment }
 }
 function preflightSummary(output: string, dataRoot: string): string {
   try {
@@ -510,8 +518,16 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     return manageAutostart(subcommand, dataRoot, autostartArgs.includes('--json'))
   }
   if (command === 'prepare') {
-    const result = spawnSync(python(), privateArgs(['prepare', ...(flags.has('--offline') || process.env.HEP_OFFLINE === '1' ? ['--offline'] : []),
-      ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]), { stdio: 'inherit' })
+    const offline = flags.has('--offline') || process.env.HEP_OFFLINE === '1'
+    const args = ['prepare', ...(offline ? ['--offline'] : []), ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]
+    let env = process.env
+    if (!flags.has('--build-only')) {
+      const { preparedNativePnpm, prepareNativePnpm } = await import('./build-env.mts')
+      const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
+      if (!env.HEP_PNPM) env = { ...env, HEP_PNPM: nativePnpm }
+      if (!offline) args.push('--native-pnpm', nativePnpm)
+    }
+    const result = spawnSync(python(), privateArgs(args), { stdio: 'inherit', env })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')
     return result.status ?? 1
   }
@@ -557,12 +573,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const explicitHeap = defined('HEP_PLATFORM_HEAP_MB') !== undefined
   const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address, explicitPublicUrl)] : []
   if (flags.has('--dry-run')) {
-    console.log(JSON.stringify({ ...JSON.parse(runStartPreflight(startArgs)), node_heap_mb: nodeHeapMb }, null, 2))
+    const { checked } = await checkStart(startArgs)
+    console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: nodeHeapMb }, null, 2))
     return 0
   }
   if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
   if (serviceOwner(dataRoot) && !insideService(autostartService)) {
-    if (command === 'restart' || command === 'start' && !managedState(dataRoot)) runStartPreflight(startArgs)
+    if (command === 'restart' || command === 'start' && !managedState(dataRoot)) await checkStart(startArgs)
     if (command === 'stop') {
       mkdirSync(service, { recursive: true })
       writeFileSync(join(service, 'explicit-stop'), new Date().toISOString(), { mode: 0o600 })
@@ -594,10 +611,11 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   }
   const unlock = await lock(join(service, 'operation.lock'))
   try {
+    let startup: Awaited<ReturnType<typeof checkStart>> | undefined
     if (command === 'restart') {
       try {
-        const checked = runStartPreflight(startArgs)
-        console.log(preflightSummary(checked, dataRoot))
+        startup = await checkStart(startArgs)
+        console.log(preflightSummary(startup.checked, dataRoot))
       } catch (error) {
         throw new Error(`${error instanceof Error ? error.message : String(error)}；原平台进程已保留`)
       }
@@ -619,8 +637,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       }
       return 0
     }
-    const checked = runStartPreflight(startArgs)
-    const launchEnvironment = await nativePlatformRuntimeEnvironment(programRoot)
+    const { checked, environment: launchEnvironment } = startup ?? await checkStart(startArgs)
     await reportBusinessRuntimeImages(programRoot, dataRoot)
     rmSync(join(service, 'explicit-stop'), { force: true })
     console.log(preflightSummary(checked, dataRoot))
