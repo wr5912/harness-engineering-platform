@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { projectProfile } from './profile-compat.ts'
+import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mjs'
 import { ensureTarget, migrateVerificationMcpClient } from './prepare-verification-home.mjs'
 import { clockForAgent } from './schedule-compat/root-scope.ts'
 
@@ -33,6 +34,39 @@ test('legacy Schedule profile projects without changing its fixed source and per
     writeFileSync(settings, '# user settings\n')
     ensureTarget(settings, source, false, true)
     assert.equal(readFileSync(settings, 'utf8'), '# user settings\n')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('selected vendored Bundle projects offline and migrates only its controlled profile entries', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-vendored-bundle-'))
+  try {
+    const pin = 'github:example/repo#0123456789012345678901234567890123456789'
+    const earlier = { name: 'dsh-profile-web', dependencies: {}, dsh: { profile: {
+      bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-experimental-schedule-bundle'],
+      patchReload: 'startup',
+    } } }
+    const profile = structuredClone(earlier)
+    profile.dependencies['example-bundle'] = pin
+    profile.dsh.profile.bundles.push('example-bundle')
+    const names = managedProfileBundles(profile)
+    assert.deepEqual(names, ['example-bundle'])
+    const modules = join(dir, 'modules')
+    linkManagedProfileBundles(modules, names)
+    linkManagedProfileBundles(modules, names)
+    assert.equal(readlinkSync(join(modules, 'example-bundle')), '/opt/dsh-managed/example-bundle')
+    assert.deepEqual(managedProfileBundles({ ...profile, dependencies: { 'example-bundle': '^1.0.0', 'unselected': pin } }), [])
+
+    const source = join(dir, 'source.json')
+    const projected = join(dir, 'projected/package.json')
+    const home = join(dir, 'home-package.json')
+    writeFileSync(source, JSON.stringify(profile))
+    projectProfile(source, projected)
+    writeFileSync(home, JSON.stringify(earlier))
+    ensureTarget(home, projected, false, false, source)
+    assert.deepEqual(JSON.parse(readFileSync(home)).dependencies, { 'example-bundle': pin })
+    earlier.dsh.profile.patchReload = 'watch'
+    writeFileSync(home, JSON.stringify(earlier))
+    assert.throws(() => ensureTarget(home, projected, false, false, source), /differs from controlled/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

@@ -808,7 +808,7 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                    managed_patch_compat: bool = False, harness_runtime: bool = False,
                    project_workspace: bool = False, dependency_mounts: list[dict] = (),
                    asset_load_directory: str | None = None, workspace_env: bool = False,
-                   evaluation_wait: bool = False) -> str:
+                   evaluation_wait: bool = False, profile_modules: str | None = None) -> str:
     """把受控 Compose 模板渲染为隔离的业务或归因实例配置。"""
     if mode not in MODES:
         fail("mode 只能是 verification")
@@ -826,7 +826,9 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_fingerprint):
             fail("镜像构建指纹格式无效，不能确定只读安装 fallback 卷")
         fallback_suffix = "-" + image_fingerprint[7:19]
-    text = template
+    profile_modules_host = profile_modules or str(ADAPTER / "verification-home-controls/module-deny")
+    text = template.replace("${DSH_WEB_PROFILE_MODULES_HOST:-./verification-home-controls/module-deny}",
+                            json.dumps(profile_modules_host).replace('$', '$$'))
     evaluation_mount = ("      - type: bind\n"
                         "        source: ${DSH_EVALUATION_WAIT_HOST:?评测等待制品由正常 prepare 准备}\n"
                         f"        target: {EVALUATION_WAIT_CONTAINER}\n        read_only: true\n")
@@ -1204,6 +1206,16 @@ def runtime_mounts(contract: dict, analysis_workspace: str | None = None,
     return mounts + json.loads(prepared.stdout)
 
 
+def project_profile_modules(profile: str | None, target: Path) -> dict:
+    if not profile or not Path(profile).is_file():
+        return {}
+    if not json.loads(Path(profile).read_text(encoding="utf-8")).get("dependencies"):
+        return {}
+    projected = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--profile-bundles",
+                     profile, str(target / "profile-compat/modules")])
+    return json.loads(projected.stdout)
+
+
 def write_instance(name: str, *, mode: str, contract: dict, port: int,
                    image_id: str | None = None, lan_access: bool = False,
                    analysis_workspace: str | None = None,
@@ -1283,6 +1295,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         asset_load_directory=str(target / "asset-load") if not analysis_workspace else None,
         workspace_env=Path(contract["workspace"], ".env").is_file() if not analysis_workspace else False,
         evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
+        profile_modules=project_profile_modules(runtime_profile, target).get("directory") if not analysis_workspace else None,
     )
     business = None
     if contract.get("business_control"):
@@ -3808,11 +3821,13 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             fail(f"Web 基址适配器缺少构建产物：{filename}")
     if not MODEL_RUNTIME_HOST.is_file() or MODEL_RUNTIME_HOST.is_symlink():
         fail("模型授权插件尚未构建；请先运行 platform/plugin 的 pnpm run build")
-    if analysis_workspace is None:
-        check_managed_plugin_dependencies(contract, getattr(args, "plugin_node_modules", None))
     with tempfile.TemporaryDirectory(prefix="dsh-dev-preflight-") as location:
         root = Path(location)
+        profile_modules = {}
         if not analysis_workspace:
+            profile_modules = project_profile_modules(contract.get("profile_manifest"), root)
+            check_managed_plugin_dependencies(contract, getattr(args, "plugin_node_modules", None),
+                                              optional_bundles=profile_modules.get("names", ()))
             contract = prepare_harness_projection(contract, root, copy_workspace=False)
         rendered = render_compose(
             (ADAPTER / f"{args.mode}.compose.yaml").read_text(encoding="utf-8"),
@@ -3834,6 +3849,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             project_workspace=bool(contract.get("project_workspace_host")) and not analysis_workspace,
             dependency_mounts=runtime_mounts(contract, analysis_workspace, instance_dir(args.name) / "dsh-home/private"),
             workspace_env=Path(contract["workspace"], ".env").is_file() if not analysis_workspace else False,
+            profile_modules=profile_modules.get("directory"),
         )
         business = None
         if contract.get("business_control"):
@@ -3854,13 +3870,16 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
         run(compose_command(root, args.name, "config", "--quiet"), env=environment)
 
 
-def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None) -> None:
+def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None,
+                                      *, optional_bundles: tuple | list = ()) -> None:
     """核对标准镜像内的实际安装闭包，不接受宿主目录补偿。"""
     if external_modules:
         fail("实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules")
     managed = Path(contract["managed"])
     runtime_dependencies = None
     for manifest in managed.glob("*/package.json"):
+        if manifest.parent.name in optional_bundles:
+            continue
         package = json.loads(manifest.read_text(encoding="utf-8"))
         dependencies = set((package.get("dependencies") or {}).keys()) | set((package.get("optionalDependencies") or {}).keys())
         if any(path.exists() or path.is_symlink() for path in (manifest.parent / "node_modules", managed / "node_modules")):

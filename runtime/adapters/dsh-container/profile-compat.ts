@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mjs'
 
 const legacyBundle = '@deepseek-ai/dsh-experimental-schedule-bundle'
 
@@ -53,7 +54,17 @@ export function projectManagedPatch(source: string, target: string): string {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log(process.argv[2] === '--managed'
-    ? projectManagedPatch(process.argv[3], process.argv[4])
-    : projectProfile(process.argv[2], process.argv[3]))
+  if (process.argv[2] === '--profile-bundles') {
+    const names = managedProfileBundles(JSON.parse(readFileSync(process.argv[3], 'utf8')))
+    if (names.length) {
+      const key = createHash('sha256').update(JSON.stringify(names)).digest('hex').slice(0, 16)
+      const directory = join(process.argv[4], key)
+      linkManagedProfileBundles(directory, names)
+      console.log(JSON.stringify({ directory: existsSync(directory) ? directory : undefined, names }))
+    } else console.log('{}')
+  } else {
+    console.log(process.argv[2] === '--managed'
+      ? projectManagedPatch(process.argv[3], process.argv[4])
+      : projectProfile(process.argv[2], process.argv[3]))
+  }
 }

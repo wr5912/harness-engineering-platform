@@ -90,7 +90,8 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
         for path in sorted(directory.rglob("*")):
             if path.is_file() and "node_modules" not in path.parts and path.name != ".gitignore":
                 paths[str(path.relative_to(adapter))] = path
-    for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts", "prepare-verification-home.mjs", "runtime-packages.mjs"):
+    for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts",
+                 "prepare-verification-home.mjs", "runtime-packages.mjs", "profile-bundles.mjs"):
         paths[name] = adapter / name
     program = adapter.parent.parent.parent
     for name in ("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js", "model-binding-runtime.js", "mcp-client-manager.js"):
