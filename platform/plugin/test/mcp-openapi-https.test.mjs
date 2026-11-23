@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { createServer as httpServer } from 'node:http'
 import { createServer as httpsServer } from 'node:https'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test, { after } from 'node:test'
+import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { loadOpenApi as loadPlatform, callOpenApiOperation } from '../src/mcp/openapi.ts'
@@ -170,6 +171,60 @@ test('默认忽略证书，显式严格模式展示真实原因且服务级变�
   await assert.rejects(serviceFetch(config('independent', server.specUrl, { insecureSkipVerify: false }), server.specUrl), /DEPTH_ZERO_SELF_SIGNED_CERT/)
 })
 
+test('合同探测区分 TLS 证书、协议协商、TCP 不可达和 HTTP 授权失败', async t => {
+  const f = await fixture(t, ({ url, json }) => {
+    if (url.pathname === '/auth/missing-token') { json(200, {}); return true }
+    const match = /^\/auth\/(401|403)$/.exec(url.pathname)
+    if (!match) return false
+    json(Number(match[1]), {})
+    return true
+  })
+  const tls12 = await serve(t, httpsServer({ ...tls, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' }))
+  const plain = await serve(t, httpServer())
+  const refused = httpServer()
+  await new Promise(resolve => refused.listen(0, '127.0.0.1', resolve))
+  const closed = 'https://127.0.0.1:' + refused.address().port
+  await new Promise(resolve => refused.close(resolve))
+  const scenarios = [
+    ['certificate', f.origin + '/docs/3.0.3.json', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'auth_failed'],
+    ['version', tls12, 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'protocol_incompatible'],
+    ['non-tls', plain.replace(/^http:/, 'https:'), 'ERR_SSL_WRONG_VERSION_NUMBER', 'protocol_incompatible'],
+    ['tcp', closed, 'ECONNREFUSED', 'unreachable'],
+  ]
+  const script = `import assert from 'node:assert/strict';
+    import {probeMcpContract} from ${JSON.stringify(new URL('../src/mcp/contract-probe.ts', import.meta.url).href)};
+    import {serviceFetch,closeOpenApiTransports} from ${JSON.stringify(new URL('../src/mcp/openapi-http.ts', import.meta.url).href)};
+    try {
+      for (const [id, specUrl, code, expected] of ${JSON.stringify(scenarios)}) {
+        const server = {id, specUrl, insecureSkipVerify:false};
+        await assert.rejects(serviceFetch(server,specUrl), error => {
+          assert.equal(error.details.code, code, id);
+          assert.equal(error.cause?.cause?.code, code, id);
+          return true;
+        });
+        const {error,stage} = await probeMcpContract(server);
+        assert.deepEqual({error,stage}, {error:expected,stage:'transport'}, id);
+      }
+      for (const status of [401,403]) {
+        const {error,stage} = await probeMcpContract({id:'https-auth-'+status,
+          specUrl:${JSON.stringify(f.origin)}+'/auth/'+status,insecureSkipVerify:true});
+        assert.deepEqual({error,stage}, {error:'auth_failed',stage:'transport'}, String(status));
+      }
+      for (const [id,loginUrl,expected] of ${JSON.stringify([
+        ['login-version', tls12, 'protocol_incompatible'],
+        ['login-tcp', closed, 'unreachable'],
+        ['login-response', f.origin + '/auth/missing-token', 'auth_failed'],
+      ])}) {
+        const {error,stage} = await probeMcpContract({id,specUrl:${JSON.stringify(f.origin)}+'/auth/401',loginUrl,
+          authType:'login',loginUsername:'fixture',loginPassword:'fixture-password',insecureSkipVerify:true});
+        assert.deepEqual({error,stage}, {error:expected,stage:'transport'}, id);
+      }
+    } finally { await closeOpenApiTransports(); }`
+  // 用两个不重叠的现行版本触发真实协商失败。
+  const env = { ...process.env }; delete env.NODE_TLS_REJECT_UNAUTHORIZED
+  await promisify(execFile)(process.execPath, ['--tls-min-v1.3', '--input-type=module', '-e', script], { env, timeout: 10_000 })
+})
+
 test('私有 CA 通过 NODE_EXTRA_CA_CERTS 在启动时加载，严格模式完成规范与实际调用', async t => {
   const f = await fixture(t)
   await writeFile(join(directory, 'fixture.credential'), 'fixture-key', { mode: 0o600 })
@@ -201,10 +256,13 @@ test('显式严格模式保留过期与主机名错误码，恢复默认后均�
       ...(name === 'expired' ? ['-startdate', '20200101000000Z', '-enddate', '20200102000000Z'] : ['-days', '1'])])
     const origin = await serve(t, httpsServer({ key: await readFile(key), cert: await readFile(cert) }, (req, res) => res.end('{}')))
     const script = `import assert from 'node:assert/strict';
+      import {probeMcpContract} from ${JSON.stringify(new URL('../src/mcp/contract-probe.ts', import.meta.url).href)};
       import {serviceFetch,closeOpenApiTransports} from ${JSON.stringify(new URL('../src/mcp/openapi-http.ts', import.meta.url).href)};
       await assert.rejects(serviceFetch({id:${JSON.stringify(name)},insecureSkipVerify:false},${JSON.stringify(origin)}),error=>{
         assert.equal(error.details.code,${JSON.stringify(expected)}); assert.equal(error.details.stage,'operation'); return true;
       });
+      const {error,stage}=await probeMcpContract({id:${JSON.stringify(name)},specUrl:${JSON.stringify(origin)},insecureSkipVerify:false});
+      assert.deepEqual({error,stage},{error:'auth_failed',stage:'transport'});
       const response=await serviceFetch({id:${JSON.stringify(name)}},${JSON.stringify(origin)});
       assert.equal(response.status,200); assert.equal(await response.text(),'{}');
       await closeOpenApiTransports();`

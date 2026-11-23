@@ -115,11 +115,13 @@ type ErrorInfo = { cause?: unknown; code?: unknown; name?: string; status?: numb
 
 function transportError(failure: ErrorInfo, metadata: boolean): ContractError | undefined {
   const status = failure.details?.httpStatus ?? failure.status ?? failure.code
-  if (status === 401 || status === 403 || failure.name === 'UnauthorizedError' || failure.details?.stage === 'authentication') return 'auth_failed'
-  if (metadata && (status === 404 || typeof status === 'number' && status >= 500 && status < 600)) return 'unreachable'
+  if (status === 401 || status === 403 || failure.name === 'UnauthorizedError') return 'auth_failed'
   const code = String(failure.details?.code ?? failure.code ?? '')
-  if (/^(?:ERR_TLS|CERT_|DEPTH_|UNABLE_TO_VERIFY|SELF_SIGNED|UNABLE_TO_GET_ISSUER)/.test(code)) return 'auth_failed'
+  if (code === 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION' || code === 'ERR_SSL_WRONG_VERSION_NUMBER') return 'protocol_incompatible'
   if (/^(?:ECONN|ENET|EHOST|ENOTFOUND|ETIMEDOUT|EAI_|UND_ERR_(?:CONNECT|SOCKET))/.test(code) || failure.name === 'TimeoutError') return 'unreachable'
+  if (failure.details?.stage === 'authentication') return 'auth_failed'
+  if (metadata && (status === 404 || typeof status === 'number' && status >= 500 && status < 600)) return 'unreachable'
+  if (code === 'ERR_TLS_CERT_ALTNAME_INVALID' || /^(?:CERT_|DEPTH_|UNABLE_TO_VERIFY|SELF_SIGNED|UNABLE_TO_GET_ISSUER)/.test(code)) return 'auth_failed'
 }
 
 export function classifyContractError(error: unknown, fallback: ContractError): { error: ContractError; stage: ContractStage } {
