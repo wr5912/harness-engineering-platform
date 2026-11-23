@@ -1,7 +1,8 @@
 import { assetAlertsFlow } from '@hep-extension/asset-alerts'
+import { seedThreatCompositions } from '@hep-extension/composition-templates'
+import { COMPOSITION_SERVICE_ID } from '@harness-platform/mcp/compositions'
 import { createThreatRuntime } from './threat/index.ts'
 import { createNativeThreatServices } from './threat-services.ts'
-import { seedThreatCompositions } from './templates.ts'
 import { createSoc } from './soc.ts'
 import { diagnosticProposalService } from './diagnostic-services.ts'
 import workflowFactories from '@mcp/workflows'
@@ -27,7 +28,8 @@ export function apply(ctx: any) {
   const threat = createThreatRuntime(root, createNativeThreatServices(root, dispatch, ctx.llm,
     () => ctx.settingsController.describe().namespaces.find((item: any) => item.ns === 'agent-default-model')?.value, servers))
   ctx.effect(() => {
-    Object.assign(extension, { id: name, sourceDigest: __MCP_BUILD_DIGEST__, threat, workflows, flow: assetAlertsFlow, seed: seedThreatCompositions })
+    Object.assign(extension, { id: name, sourceDigest: __MCP_BUILD_DIGEST__, threat, workflows, flow: assetAlertsFlow,
+      seed: seedThreatCompositions.bind(undefined, COMPOSITION_SERVICE_ID) })
     return () => { for (const key of ['id', 'sourceDigest', 'threat', 'workflows', 'flow', 'seed'] as const) delete extension[key] }
   })
 }

@@ -1,9 +1,9 @@
-import { seedThreatCompositions } from '../src/templates.ts'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test, { after } from 'node:test'
 import { build } from 'esbuild'
 
@@ -18,6 +18,19 @@ const modulePromise = (async () => {
   const outfile = join(fixtures, 'index.mjs')
   await build({ stdin: { contents: "export * from './src/mcp/index.ts'; export * from './src/mcp/compositions.ts'; export * from './src/mcp/nested.ts'", resolveDir: pluginRoot, loader: 'ts' }, outfile, bundle: true, packages: 'external', platform: 'node', format: 'esm' })
   return import(outfile)
+})()
+const seedPromise = (async () => {
+  const builder = fileURLToPath(new URL('../build.mjs', import.meta.url))
+  const output = execFileSync(process.execPath, [builder], { encoding: 'utf8' }).trim()
+  const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
+  const extension = {}
+  let dispose
+  plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
+    effect: apply => { dispose = apply() } })
+  try {
+    assert.equal(typeof extension.seed, 'function')
+    return extension.seed
+  } finally { dispose?.() }
 })()
 
 async function setup(overrides = {}) {
@@ -41,7 +54,7 @@ async function setup(overrides = {}) {
     async inspect(id) { assert.equal(id, runId); return result },
     async artifact(id, artifactId) { assert.equal(id, runId); assert.equal(artifactId, 'report.html'); return { filename: 'report.html', contentType: 'text/html', body: '<h1>基本模拟报告</h1>' } },
   }
-  const handler = module.createMcpHandler(dir, { compositionsFile: file, servers: () => [{ id: 'soc-test', url: 'http://127.0.0.1:1/soc', enabled: true }, { id: 'report-test', url: 'http://127.0.0.1:1/report', enabled: true }], extension: { id: 'fixture-security', threat: runtime, seed: seedThreatCompositions } })
+  const handler = module.createMcpHandler(dir, { compositionsFile: file, servers: () => [{ id: 'soc-test', url: 'http://127.0.0.1:1/soc', enabled: true }, { id: 'report-test', url: 'http://127.0.0.1:1/report', enabled: true }], extension: { id: 'fixture-security', threat: runtime, seed: await seedPromise } })
   const rpc = (endpoint, payload, signal = new AbortController().signal) => handler(endpoint, payload, signal, undefined)
   const listed = await rpc('list', {})
   const seeded = await rpc('seedThreatCompositions', { revision: listed.value.revision, bindings })
@@ -78,6 +91,10 @@ test('模板仅创建五个草稿，父发布要求具体子版本，图来自�
   for (const entry of f.seeded.compositions.filter(entry => entry.draft.kind === 'threat-stage')) {
     assert.deepEqual(entry.draft.bindings, entry.draft.stage === 'infer' ? originalBindings : { socConnectionId: bindings.socConnectionId, reportConnectionId: bindings.reportConnectionId })
   }
+  const saved = await readFile(f.file)
+  assert.equal((await f.rpc('seedThreatCompositions', { revision: f.seeded.revision, bindings })).ok, true)
+  assert.deepEqual(await readFile(f.file), saved)
+  assert.deepEqual(f.calls, [])
   assert.deepEqual(bindings, originalBindings, '模板不得修改调用方传入的公共绑定对象')
   const early = await f.rpc('publishComposition', { compositionId: 'threat-analysis', version: 'draft', revision: f.seeded.revision, input: { incident_id: incident } })
   assert.equal(early.ok, false)
