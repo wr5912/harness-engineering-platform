@@ -1064,7 +1064,8 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False):
             if not pnpm:
                 raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
             print("安装管理助手 Profile 依赖…", flush=True)
-            build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--no-frozen-lockfile"],
+            lock_mode = "--frozen-lockfile" if (profile / "pnpm-lock.yaml").is_file() else "--no-frozen-lockfile"
+            build_command("管理助手 Profile 依赖安装", [pnpm, "install", lock_mode],
                           cwd=profile, env=runtime_environment(home))
     if use_prebuilt:
         installation = REPO / ".local/installation.json"

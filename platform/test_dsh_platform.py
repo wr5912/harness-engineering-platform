@@ -117,7 +117,7 @@ if os.environ.get("FAKE_PNPM_FAIL") == "build" and sys.argv[1:] == ["run", "buil
     sys.exit(1)
 if os.environ.get("FAKE_PNPM_FAIL") not in (None, "", "build"):
     sys.exit(1)
-if sys.argv[1:] == ["install", "--no-frozen-lockfile"] and os.environ.get("FAKE_PROFILE_INSTALL"):
+if sys.argv[1:] == ["install", "--frozen-lockfile"] and os.environ.get("FAKE_PROFILE_INSTALL"):
     manifest = json.loads(pathlib.Path("package.json").read_text())
     if manifest.get("name") == "dsh-profile-harness-platform":
         for name in manifest.get("dependencies", {}):
@@ -333,7 +333,7 @@ if sys.argv[1:] == ["run", "build"]:
         self.prepare()
         calls = [json.loads(line) for line in self.pnpm_trace.read_text().splitlines()]
         assert ([call["args"] for call in calls]) == ([
-            ["install", "--no-frozen-lockfile"],
+            ["install", "--frozen-lockfile"],
             ["install", "--no-frozen-lockfile"],
             ["run", "build"],
         ])

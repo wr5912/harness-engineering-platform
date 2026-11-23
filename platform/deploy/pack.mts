@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { bundledGlibcWarnings, copyTree, ensureEmptyDir, isGlibcLibrary, removeTree, run, safeRelative, zipCreate, writeZipInstaller, tarList } from './fsutil.mts'
 import { collectEntries, sha256File, writeManifest, type Arch, type Manifest, type RuntimeEntry } from './manifest.mts'
 import { assertGitBundle, collectSystemGit } from './git.mts'
@@ -128,30 +128,32 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
     if (existsSync(path)) chmodSync(path, 0o600)
   }
-  const profile = externalHome ? relative(target, join(staging, bundlePaths.managerHome, 'profiles/harness-platform')) : '.local/platform-home/profiles/harness-platform'
-  const resourceProfile = '.local/platform-home/profiles/harness-platform'
-  const sourceProfile = join(managerHome(dataRoot), 'profiles/harness-platform')
-  const manifest = join(sourceProfile, 'package.json')
+  const targetHome = externalHome ? join(staging, bundlePaths.managerHome) : join(target, '.local/platform-home')
+  const targetProfile = join(targetHome, 'profiles/harness-platform')
+  const manifest = join(targetProfile, 'package.json')
   if (existsSync(manifest)) {
-    const dependencies = Object.keys(JSON.parse(readFileSync(manifest, 'utf8')).dependencies || {})
+    const metadata = JSON.parse(readFileSync(manifest, 'utf8'))
+    const dependencies = Object.keys({ ...metadata.dependencies, ...metadata.optionalDependencies })
     if (dependencies.length) {
-      const prepared = join(assets, 'data', resourceProfile)
+      const prepared = join(assets, 'data/.local/platform-home/profiles/harness-platform')
       for (const name of ['package.json', 'pnpm-lock.yaml']) {
-        const source = join(sourceProfile, name), resource = join(prepared, name)
+        const source = join(targetProfile, name), resource = join(prepared, name)
         if (!existsSync(source) || !existsSync(resource) || !readFileSync(source).equals(readFileSync(resource))) {
           console.warn(`pack warning: 管理助手插件离线资源与当前配置不同：${resource}；保留已冻结配置`)
         }
       }
+      const modules = join(prepared, 'node_modules')
       for (const dependency of dependencies) {
-        if (!existsSync(join(prepared, 'node_modules', safeRelative(dependency)))) {
+        if (!existsSync(join(modules, safeRelative(dependency), 'package.json'))) {
           console.warn(`pack warning: 离线资源未登记管理助手插件依赖：${dependency}`)
         }
       }
-      copyAsset(join(prepared, 'node_modules'), join(target, profile, 'node_modules'))
+      const required = Object.keys(metadata.dependencies ?? {}).some(name => !Object.hasOwn(metadata.optionalDependencies ?? {}, name))
+      if (existsSync(modules) || required) copyAsset(modules, join(targetProfile, 'node_modules'))
     }
   }
   // prepare 在目标机重建平台链接。
-  removeTree(join(target, profile, 'node_modules/@harness-engineering-platform/harness-platform'))
+  removeTree(join(targetProfile, 'node_modules/@harness-engineering-platform/harness-platform'))
   return repository
 }
 

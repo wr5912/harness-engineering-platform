@@ -435,19 +435,20 @@ if(existsSync(advance)) {
       'program/platform/plugin/node_modules/stub', 'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assets, path), '')
     write(join(assets, 'git/git'), '#!/bin/sh\necho git-fixture\n'); chmodSync(join(assets, 'git/git'), 0o755)
     const profile = '.local/platform-home/profiles/harness-platform'
-    const manifest = JSON.stringify({ dependencies: { 'dsh-example': '1.0.0' }, dsh: { profile: { bundles: ['dsh-example'] } } })
+    const manifest = JSON.stringify({ optionalDependencies: { 'dsh-example': '1.0.0' }, dsh: { profile: { bundles: ['dsh-example'] } } })
     write(join(data, profile, 'package.json'), manifest)
     write(join(data, profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
     const options = { programRoot: program, dataRoot: data, assetsDir: assets, out: join(root, 'out'), arch: 'amd64',
       includeImage: false, includeData: true, allowDirty: true, keepStaging: false }
-    mkdirSync(join(assets, 'data', profile, 'node_modules'), { recursive: true })
     const withoutMatchingMetadata = pack({ ...options, out: join(root, 'metadata-warning-out') })
     const warningRoot = join(root, 'metadata-warning-unpacked')
     zipExtract(withoutMatchingMetadata.archive, warningRoot)
     assert.equal(readFileSync(join(warningRoot, 'manager-workspace/harness-engineering-platform-data', profile, 'package.json'), 'utf8'), manifest)
+    assert.equal(existsSync(join(warningRoot, 'manager-workspace/harness-engineering-platform-data', profile, 'node_modules/dsh-example')), false)
     write(join(assets, 'data', profile, 'package.json'), manifest)
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'stale lock\n')
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+    write(join(assets, 'data', profile, 'node_modules/dsh-example/package.json'), '{"name":"dsh-example","version":"1.0.0"}\n')
     write(join(assets, 'data', profile, 'node_modules/dsh-example/index.js'), 'export default true\n')
     const platformLink = join(assets, 'data', profile, 'node_modules/@harness-engineering-platform/harness-platform')
     mkdirSync(join(platformLink, '..'), { recursive: true }); symlinkSync(program, platformLink)

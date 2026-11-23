@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
-import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
+import { copyTree, isGlibcLibrary, isSubpath, run, safeRelative } from './fsutil.mts'
 import { expectedImage, findAvailableImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
 import { managerHome } from '../manager-home.mts'
@@ -305,14 +305,21 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot }, hooks)
   const requirements = join(programRoot, 'platform/mcp/lfx/requirements.txt')
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
+  const profileSource = join(home, profile)
+  const profileResource = join('data/.local/platform-home', profile)
+  const profileManifest = join(profileSource, 'package.json')
+  const optionalDependencies = existsSync(profileManifest)
+    ? Object.keys(JSON.parse(readFileSync(profileManifest, 'utf8')).optionalDependencies ?? {}).map(safeRelative)
+    : []
   const packageFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']
-  const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...['platform/plugin', 'runtime/adapters/dsh-web'].flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
+  const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...['platform/plugin', 'runtime/adapters/dsh-web'].flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(profileSource, file))].filter(existsSync)
   const pnpm = process.env.HEP_PNPM
   if (!pnpm) throw new Error('统一环境入口尚未提供 HEP_PNPM')
   const digest = () => JSON.stringify({ format: 3, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: sha256File(join(packageRoot(pnpm, 'pnpm'), 'package.json')), contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
-  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) return
+  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()
+    && optionalDependencies.every(name => existsSync(join(assetsDir, profileResource, 'node_modules', name, 'package.json')))) return
   mkdirSync(dirname(assetsDir), { recursive: true })
   const staging = mkdtempSync(join(dirname(assetsDir), '.platform-resources-'))
   try {
@@ -332,10 +339,11 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
     for (const [source, target] of [
       ...['platform/plugin', 'runtime/adapters/dsh-web'].map(directory => [join(programRoot, directory), join(staging, 'program', directory)]),
-      [join(home, profile), join(staging, 'data/.local/platform-home', profile)],
+      [profileSource, join(staging, profileResource)],
     ]) {
       for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
-      await agentCommand(pnpm, ['install', '--no-frozen-lockfile'], { signal: hooks.signal, cwd: target, capture: false })
+      const lockMode = source === profileSource && existsSync(join(target, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile'
+      await agentCommand(pnpm, ['install', lockMode], { signal: hooks.signal, cwd: target, capture: false })
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
     writeFileSync(join(staging, 'prepared.json'), digest())

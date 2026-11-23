@@ -241,10 +241,11 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   assert.equal(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
 })
 
-test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采用新 Harness', async () => {
+test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订阅授权并采用新 Harness', async () => {
   const path = bundle('five-repo-no-system-git'), workspace = join(root, 'five repo target with spaces')
   const prefix = join(workspace, 'harness-engineering-platform'), dataRoot = join(workspace, 'manager-workspace/harness-engineering-platform-data')
   const home = join(workspace, 'platform-manager-dsh-home'), origin = 'https://example.invalid/fixture.git'
+  const homeIgnore = 'sessions/\n.credentials.yaml\nnode_modules/\n/plugins/subscriptions/\n'
   const gitPath = run('which', ['git']).trim()
   const git = (directory, ...args) => run(gitPath, ['-C', directory, ...args]).trim()
   const repository = (directory, files) => {
@@ -264,7 +265,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
   const repositories = []
   for (const [name, relative, files] of [
     ['control', '.', { '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\n' }],
-    ['manager-home', 'platform-manager-dsh-home', { 'AGENTS.md': 'new-harness', '.gitignore': 'sessions/\n.credentials.yaml\nnode_modules/\n' }],
+    ['manager-home', 'platform-manager-dsh-home', { 'AGENTS.md': 'new-harness', '.gitignore': homeIgnore }],
     ['business', 'manager-workspace/business-agents', { 'agents/example/harness.yaml': 'new-business-harness' }],
   ]) {
     const source = join(root, 'five-repo-source-' + name), target = join(path, relative)
@@ -273,9 +274,12 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
     rmSync(join(target, '.git'), { recursive: true })
     repositories.push({ name, path: relative, source, ...snapshot })
   }
-  repository(home, { 'AGENTS.md': 'old-harness', '.gitignore': 'sessions/\n.credentials.yaml\nnode_modules/\n' })
+  repository(home, { 'AGENTS.md': 'old-harness', '.gitignore': homeIgnore })
   write(join(home, 'sessions/saved.json'), '{"saved":true}')
   write(join(home, '.credentials.yaml'), 'fixture-secret')
+  const subscriptionAuth = join(home, 'plugins/subscriptions/auth.json')
+  write(subscriptionAuth, '{"fixture":true}')
+  chmodSync(subscriptionAuth, 0o600)
   chmodSync(join(home, '.credentials.yaml'), 0o644)
   write(join(home, 'node_modules/cache'), 'discard')
   write(join(prefix, '.local/installation.json'), '{}')
@@ -312,6 +316,8 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
     assert.equal(readFileSync(join(home, '.credentials.yaml'), 'utf8'), 'fixture-secret')
     assert.equal(statSync(join(home, '.credentials.yaml')).mode & 0o777, 0o600)
     assert.equal(readFileSync(join(home, 'sessions/saved.json'), 'utf8'), '{"saved":true}')
+    assert.equal(readFileSync(subscriptionAuth, 'utf8'), '{"fixture":true}')
+    assert.equal(statSync(subscriptionAuth).mode & 0o777, 0o600)
     assert.equal(existsSync(join(home, 'node_modules')), false)
     for (const relative of ['.', 'harness-engineering-platform', 'manager-workspace/harness-engineering-platform-data', 'platform-manager-dsh-home', 'manager-workspace/business-agents']) {
       assert.equal(git(join(workspace, relative), 'branch', '--show-current'), 'main')
