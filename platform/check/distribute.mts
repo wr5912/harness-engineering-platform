@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { workspaceLocalPath } from '../paths.mts'
@@ -64,14 +64,18 @@ async function distribute(target: string) {
     bundle: true, write: false, metafile: true, packages: 'external', platform: 'node', format: 'esm' })
   const assets = readdirSync(join(program, checks)).filter(name => name.endsWith('.toml') || name.endsWith('.json') || name.endsWith('.yaml'))
   const files = new Set([...Object.keys(metafile.inputs), ...assets.map(name => join(checks, name)), 'platform/interpreters.sh'])
+  // 依赖图从当前检出解析，发布字节固定取同一 Git 提交。
+  const changed = execFileSync('git', ['-C', program, 'diff', '--name-only', sourceCommit, '--', ...files], { encoding: 'utf8' })
+  const untracked = execFileSync('git', ['-C', program, 'ls-files', '--others', '--exclude-standard', '--', ...files], { encoding: 'utf8' })
+  if (changed.trim() || untracked.trim()) throw Error('检查器输入有未提交改动，无法与版本来源对应')
+  for (const file of files) {
+    if (!lstatSync(join(program, file)).isFile()) throw Error(`检查器源码须为 Git 普通文件：${file}`)
+  }
+  const source = execFileSync('git', ['-C', program, 'archive', sourceCommit, '--', ...files], { maxBuffer: 32 * 1024 * 1024 })
   mkdirSync(dirname(target), { recursive: true })
   const temporary = mkdtempSync(join(dirname(target), '.hep-check-'))
   try {
-    for (const file of files) {
-      const source = realpathSync(join(program, file))
-      if (relative(program, source).startsWith('..')) throw Error(`检查器源码越过程序根：${file}`)
-      copy(source, join(temporary, file))
-    }
+    execFileSync('tar', ['-xf', '-', '-C', temporary], { input: source })
     copy(realpathSync(moduleRoot), join(temporary, checks, 'node_modules'))
     copyOptionalTools(temporary)
     writeLauncher(temporary)
