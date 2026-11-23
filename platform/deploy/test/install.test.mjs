@@ -17,6 +17,7 @@ import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums
 import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
+import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
 import { writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
@@ -487,6 +488,17 @@ assert len([path for path in assets.iterdir() if path.suffix in (".wasm", ".data
     'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
     'business/runtime.js', 'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']
   const standalone = 'runtime/adapters/dsh-container/standalone-deps/'
+  const lock = 'lockfileVersion: 9\n'
+  write(join(program, 'runtime/adapters/dsh-web/package.json'), '{}')
+  for (const project of programDependencyProjects) {
+    const offlineProject = join(assetsDir, 'program', project)
+    write(join(program, project, 'pnpm-lock.yaml'), lock)
+    write(join(offlineProject, 'package.json'), readFileSync(join(program, project, 'package.json')))
+    write(join(offlineProject, 'pnpm-lock.yaml'), lock)
+    write(join(offlineProject, 'node_modules/.pnpm/lock.yaml'), lock)
+  }
+  write(join(assetsDir, 'program/platform/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: '0.2.2-rc.2' }))
   repository(program, { '.gitignore': '.local/\nnode_modules/\n', 'platform/deploy/install.sh': '#!/bin/sh\n',
     [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
     [standalone + 'requirements.txt']: '',
@@ -498,8 +510,7 @@ const path = new URL(name,import.meta.url); mkdirSync(new URL('./',path),{recurs
   writeRuntimeProjection(program)
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(assetsDir, 'git/git'), `#!/bin/sh\nexec '${archivedGit}' "$@"\n`, true)
-  for (const path of ['standard-node/node_modules/stub', 'program/platform/plugin/node_modules/stub',
-    'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assetsDir, path), '')
+  write(join(assetsDir, 'standard-node/node_modules/stub'), '')
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const hostResources = join(program, '.local/docker-resources', arch)
   write(join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`), 'fixture')
