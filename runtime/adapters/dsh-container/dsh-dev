@@ -729,6 +729,15 @@ def source_optional_env_names(contract: dict) -> list[str]:
     return optional
 
 
+def ambient_runtime_environment() -> dict[str, str]:
+    """直接启动时剥离上游平台进程标记的受管模型凭据。"""
+    environment = os.environ.copy()
+    injected = environment.pop("HEP_PLATFORM_INJECTED_LLM_API_KEY_REF", None)
+    if injected in ("DEEPSEEK_API_KEY", "LOCAL_LLM_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY"):
+        environment.pop(injected, None)
+    return environment
+
+
 def runtime_env_names(contract: dict, analysis_workspace: str | None = None) -> list[str]:
     required = required_env_names(contract, analysis_workspace)
     if analysis_workspace:
@@ -737,8 +746,9 @@ def runtime_env_names(contract: dict, analysis_workspace: str | None = None) -> 
     if values is not None:
         return list(dict.fromkeys(required + list(values)))
     configured = deployment_runtime_environment(REPO)
+    ambient = ambient_runtime_environment()
     optional = [name for name in source_optional_env_names(contract)
-                if name in configured or name in os.environ or name in contract.get("environment_defaults", {})]
+                if name in configured or name in ambient or name in contract.get("environment_defaults", {})]
     return list(dict.fromkeys(required + optional + list(contract.get("asset_dependencies", {}).get("environment", {}))))
 
 
@@ -749,7 +759,7 @@ def docker_process_env(values: dict | None = None) -> dict:
 
 def declared_runtime_environment(contract: dict, analysis_workspace: str | None = None,
                                  source: dict | None = None) -> dict[str, str]:
-    explicit = os.environ if source is None else source
+    explicit = ambient_runtime_environment() if source is None else source
     configured = deployment_runtime_environment(REPO) if source is None else {}
     defaults = contract.get("environment_defaults", {})
     assets = {} if analysis_workspace else contract.get("asset_dependencies", {}).get("environment", {})

@@ -484,6 +484,44 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         assert (dev.required_env_names(contract, "/tmp/analysis-run")) == (["DEEPSEEK_API_KEY"])
         assert (dev.runtime_env_names(contract, "/tmp/analysis-run")) == (["DEEPSEEK_API_KEY"])
 
+    @pytest.mark.parametrize("key", [
+        "DEEPSEEK_API_KEY", "LOCAL_LLM_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+    ])
+    def test_direct_runtime_env_excludes_only_tagged_platform_values(self, monkeypatch, key):
+        marker = "HEP_PLATFORM_INJECTED_LLM_API_KEY_REF"
+        contract = {"optional_env_names": [key, marker]}
+        monkeypatch.setenv("HEP_LLM_API_KEY_PROVIDER", "other-fixture-provider")
+        monkeypatch.setenv(marker, key)
+        monkeypatch.setenv(key, "fixed-platform-value")
+
+        assert dev.declared_runtime_environment(contract) == {}
+        assert dev.runtime_env_names(contract) == []
+        assert os.environ[key] == "fixed-platform-value" and os.environ[marker] == key
+        assert dev.declared_runtime_environment(contract, source={key: "fixed-instance-value"}) == {key: "fixed-instance-value"}
+        assert dev.declared_runtime_environment({**contract, "environment_defaults": {key: "fixed-local-value"}}) == {
+            key: "fixed-local-value",
+        }
+        assert dev.declared_runtime_environment({**contract, "asset_dependencies": {"environment": {key: "fixed-asset-value"}}}) == {
+            key: "fixed-asset-value",
+        }
+
+        monkeypatch.delenv(marker)
+        monkeypatch.setenv(key, "fixed-explicit-value")
+        assert dev.declared_runtime_environment(contract) == {key: "fixed-explicit-value"}
+        unrelated = "UNRELATED_FIXTURE_REF"
+        monkeypatch.setenv(marker, unrelated)
+        monkeypatch.setenv(unrelated, "fixed-unrelated-value")
+        other_contract = {"optional_env_names": [key, marker, unrelated]}
+        assert dev.declared_runtime_environment(other_contract) == {
+            key: "fixed-explicit-value", unrelated: "fixed-unrelated-value",
+        }
+        assert dev.runtime_env_names(other_contract) == [key, unrelated]
+
+        monkeypatch.setenv(marker, key)
+        (dev.REPO / "config/deployment.yaml").write_text(json.dumps({"runtimeEnvironment": {key: "fixed-deployment-value"}}))
+        assert dev.declared_runtime_environment(contract) == {key: "fixed-deployment-value"}
+        assert dev.runtime_env_names(contract) == [key]
+
     def test_direct_default_requires_source_or_adapter_model_connection(self):
         with tempfile.TemporaryDirectory() as temporary:
             managed = Path(temporary)
