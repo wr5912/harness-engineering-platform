@@ -19,7 +19,7 @@ import { bundlePaths } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
-import { writeRuntimeProjection } from './agent-fixture.mjs'
+import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
 import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 import { managedPayloads, prepareManagedMount } from '../../../runtime/adapters/dsh-container/managed-artifacts.mts'
@@ -464,6 +464,7 @@ function fiveRepoArtifactSource() {
   const source = bundle('five-repo-artifact-source'), program = join(source, bundlePaths.program)
   const business = join(source, bundlePaths.business), data = join(source, bundlePaths.data), home = join(source, bundlePaths.managerHome)
   const assetsDir = join(source, bundlePaths.offline)
+  writePlatformPnpmFixture(assetsDir, '11.28.5')
   const archivedGit = run('which', ['git']).trim()
   const git = (repo, ...args) => run(archivedGit, ['-C', repo, ...args]).trim()
   const repository = (path, files) => {
@@ -500,6 +501,7 @@ assert len([path for path in assets.iterdir() if path.suffix in (".wasm", ".data
   write(join(assetsDir, 'program/platform/plugin/node_modules/@deepseek-ai/dsh-client-connection/package.json'),
     JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', version: '0.2.2-rc.2' }))
   repository(program, { '.gitignore': '.local/\nnode_modules/\n', 'platform/deploy/install.sh': '#!/bin/sh\n',
+    'runtime/adapters/dsh-container/source.lock.json': '{"package_manager":"pnpm@11.28.5"}',
     [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
     [standalone + 'requirements.txt']: '',
     'platform/plugin/build.mjs': `import {mkdirSync,writeFileSync} from 'node:fs';

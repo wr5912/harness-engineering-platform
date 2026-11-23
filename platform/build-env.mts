@@ -67,7 +67,8 @@ function installedPnpm(directory: string, version: string): string | undefined {
 /** 异架构资产复用只读取已收集发行包，避免执行目标机工具。 */
 export function assertPackagedNativePnpm(programRoot: string, prefix: string): void {
   const version = lockedPnpmVersion(programRoot)
-  if (!installedPnpm(join(prefix, 'lib/node_modules/pnpm'), version)) {
+  const launcher = statSync(join(prefix, 'bin/pnpm'), { throwIfNoEntry: false })
+  if (!launcher?.isFile() || !(launcher.mode & 0o111) || !installedPnpm(join(prefix, 'lib/node_modules/pnpm'), version)) {
     throw new Error(`已准备平台资源的 pnpm 缺失或与来源锁 pnpm@${version} 不一致，请在目标架构重新准备`)
   }
 }

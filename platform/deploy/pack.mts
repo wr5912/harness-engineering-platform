@@ -1,4 +1,5 @@
 import { userHome, workspaceLocalPath } from '../paths.mts'
+import { assertPackagedNativePnpm } from '../build-env.mts'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -255,6 +256,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   if (!existsSync(join(offline, 'standard-node/node_modules'))) throw new Error('安装包缺少标准 Runtime 的 Node 依赖与类型，请通过统一打包入口重新准备')
   console.error('pack: 正在生成程序和数据仓库快照')
   const programRepository = copyProgram(programRoot, staging, options.assetsDir, options.includeWorkingTree)
+  assertPackagedNativePnpm(join(staging, bundlePaths.program), join(offline, 'pnpm'))
   commit = programRepository.commit
   dirty = programRepository.dirty
   const version = versionOf(join(staging, bundlePaths.program))

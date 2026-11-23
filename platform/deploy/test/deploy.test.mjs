@@ -17,7 +17,7 @@ import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
 import { copyDataState } from '../state.mts'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
-import { writeRuntimeProjection } from './agent-fixture.mjs'
+import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { lfxDigest, loadLfxBundle } from '../../plugin/src/mcp/lfx-assets.ts'
 import { publishCompositionVersion, readCompositions, versionConfig } from '../../plugin/src/mcp/compositions.ts'
 
@@ -445,6 +445,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(data, 'agents/fixture/harness.yaml'), 'agent: {id: fixture}\n')
       } else {
         const standalone = join(program, 'runtime/adapters/dsh-container/standalone-deps')
+        write(join(standalone, '../source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
         write(join(standalone, 'package.json'), '{"dependencies":{}}')
         write(join(standalone, 'package-lock.json'), '{"packages":{"":{"dependencies":{}}}}')
         write(join(standalone, 'requirements.txt'), '')
@@ -511,7 +512,7 @@ if(existsSync(advance)) {
       write(join(assets, 'program', directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
       write(join(assets, 'program', directory, 'node_modules/.pnpm/lock.yaml'), 'lockfileVersion: 9\n')
     }
-    for (const path of ['node/bin/node', 'pnpm/bin/pnpm', 'python/bin/python3']) {
+    for (const path of ['node/bin/node', 'python/bin/python3']) {
       write(join(assets, path), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n')
       chmodSync(join(assets, path), 0o755)
     }
@@ -529,6 +530,14 @@ process.exit(result.status ?? 1)
     const options = { programRoot: program, dataRoot: data, assetsDir: assets, out: join(root, 'out'), arch: 'amd64',
       includeImage: false, includeData: true, allowDirty: true, keepStaging: false }
     mkdirSync(join(assets, 'data', profile, 'node_modules'), { recursive: true })
+    writePlatformPnpmFixture(assets, '10.30.3')
+    assert.throws(() => pack({ ...options, out: join(root, 'old-pnpm-out') }), /与来源锁 pnpm@11\.28\.5 不一致/)
+    const sourceLock = join(program, 'runtime/adapters/dsh-container/source.lock.json')
+    const originalDshLock = readFileSync(sourceLock)
+    write(sourceLock, '{"package_manager":"pnpm@10.30.3"}')
+    assert.throws(() => pack({ ...options, out: join(root, 'old-pnpm-live-lock-out') }), /与来源锁 pnpm@11\.28\.5 不一致/)
+    write(sourceLock, originalDshLock)
+    writePlatformPnpmFixture(assets, '11.28.5')
     const withoutMatchingMetadata = pack({ ...options, out: join(root, 'metadata-warning-out') })
     const warningRoot = join(root, 'metadata-warning-unpacked')
     zipExtract(withoutMatchingMetadata.archive, warningRoot)

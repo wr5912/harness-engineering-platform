@@ -15,6 +15,12 @@ export function writeRuntimeProjection(program, artifacts = { 'mcp-manager.js': 
     artifacts: Object.entries(artifacts).map(([artifact, imports]) => ({ artifact, imports, sha256: hash(readFileSync(join(library, artifact))) })),
   }))
 }
+export function writePlatformPnpmFixture(assets, version) {
+  const distribution = join(assets, 'pnpm/lib/node_modules/pnpm')
+  write(join(distribution, 'package.json'), JSON.stringify({ name: 'pnpm', version, bin: { pnpm: 'bin/pnpm.cjs' } }))
+  write(join(distribution, 'bin/pnpm.cjs'), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(version)})\n`, 0o755)
+  write(join(assets, 'pnpm/bin/pnpm'), '#!/bin/sh\nexec node "$(dirname -- "$0")/../lib/node_modules/pnpm/bin/pnpm.cjs" "$@"\n', 0o755)
+}
 export function command(name, args, cwd) { const result = spawnSync(name, args, { cwd, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
 export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {}) {
