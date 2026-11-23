@@ -79,7 +79,15 @@ test('数据 doctor 报告未登记的 MCP 组合并传播请求标识', t => {
   write([])
   const pass = run(hep, args)
   assert.equal(pass.status, 0, pass.stderr)
-  assert.deepEqual(JSON.parse(pass.stdout).value.orphans, [])
+  const { domains, orphans } = JSON.parse(pass.stdout).value
+  assert.deepEqual(orphans, [])
+  assert.deepEqual(domains, {
+    instances: { authority: 'filesystem', status: 'pending' },
+    business_control: { authority: 'filesystem', status: 'pending' },
+    evaluation: { authority: 'filesystem', status: 'pending' },
+    mcp: { authority: 'filesystem', status: 'pending' },
+    audit: { authority: 'unverified', status: 'unconfigured' },
+  })
   write([{ id: 'fixture-unregistered', status: 'unregistered' }])
   const fail = run(hep, args)
   assert.equal(fail.status, 1, fail.stderr)

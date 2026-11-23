@@ -56,7 +56,7 @@ function usage(jsonOutput = false, dataDoctor = false) {
   if (dataDoctor) {
     const usage = 'platform/hep data doctor [--data-root <数据根>] [--request-id <id>] [--json]'
     if (jsonOutput) return emit({ schema_version: 1, name: 'hep-data', status: 'succeeded', usage }, { json: true })
-    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录、已启用的数据域及 PostgreSQL 审计导入。\n`)
+    process.stdout.write(`用法：${usage}\n核对现行 MCP 组合目录并报告各数据域的权威与对账状态。\n`)
     return
   }
   const value = {
@@ -114,86 +114,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
       return 1
     }
     const { registered_count, published_count, draft_count, unregistered_count } = manifest
-    const environment = loadEnvironment({ root: defaultProgramRoot() })
-    let instances
-    if (environment.HEP_INSTANCE_PG_ENABLED.value === true) {
-      const file = environment.HEP_DATABASE_URL_FILE.value
-      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少实例登记数据库连接文件'), { code: 'postgres_unavailable' })
-      try {
-        const { reconcileInstanceRegistrations } = await import('./store/instances.mts')
-        instances = await reconcileInstanceRegistrations(root, file)
-      } catch (error) {
-        throw Object.assign(new Error('数据服务不可用，无法核对实例登记', { cause: error }), { code: 'postgres_unavailable' })
-      }
-      if (instances.authority !== 'postgres' || instances.issues.length) {
-        emit({ ...receipt('failed', options, undefined, { code: 'instance_reconcile_failed', message: 'PostgreSQL 实例登记未通过对账' }), instances }, options)
-        return 1
-      }
-    }
-    let evaluation
-    if (environment.HEP_EVALUATION_PG_ENABLED.value === true) {
-      const file = environment.HEP_DATABASE_URL_FILE.value
-      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少评测域数据库连接文件'), { code: 'postgres_unavailable' })
-      try {
-        const { reconcileEvaluation } = await import('./store/evaluation.mts')
-        evaluation = await reconcileEvaluation(root, file)
-      } catch (error) {
-        throw Object.assign(new Error('数据服务不可用，无法核对评测登记', { cause: error }), { code: 'postgres_unavailable' })
-      }
-      if (!evaluation.active || evaluation.issues.length) {
-        emit({ ...receipt('failed', options, undefined, { code: 'evaluation_reconcile_failed', message: 'PostgreSQL 评测登记未通过对账' }), evaluation }, options)
-        return 1
-      }
-    }
-    let business_control
-    if (environment.HEP_BUSINESS_CONTROL_PG_ENABLED.value === true) {
-      const file = environment.HEP_DATABASE_URL_FILE.value
-      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少业务控制 PostgreSQL 连接文件'), { code: 'postgres_unavailable' })
-      try {
-        const { reconcileBusinessAuthority } = await import('./store/business-control.mts')
-        business_control = await reconcileBusinessAuthority(root, file)
-      } catch (error) {
-        throw Object.assign(new Error('数据服务不可用，无法核对业务控制登记'), { cause: error, code: 'postgres_unavailable' })
-      }
-      if (business_control.issues.length) {
-        emit({ ...receipt('failed', options, undefined, { code: 'business_control_reconcile_failed', message: 'PostgreSQL 业务控制登记未通过对账' }),
-          business_control }, options)
-        return 1
-      }
-    }
-    let mcp
-    if (environment.HEP_MCP_PG_ENABLED.value === true) {
-      const file = environment.HEP_DATABASE_URL_FILE.value
-      if (typeof file !== 'string' || !file) throw Object.assign(new Error('缺少 MCP PostgreSQL 连接文件'), { code: 'postgres_unavailable' })
-      try {
-        const { reconcileMcpRegistry } = await import('./store/mcp-credentials.mts')
-        mcp = await reconcileMcpRegistry(root, file)
-      } catch (error) {
-        throw Object.assign(new Error('数据服务不可用，无法核对 MCP 服务登记'), { cause: error, code: 'postgres_unavailable' })
-      }
-      if (!mcp.active || mcp.issues.length) {
-        emit({ ...receipt('failed', options, undefined, { code: 'mcp_reconcile_failed', message: 'PostgreSQL MCP 登记未通过对账' }), mcp }, options)
-        return 1
-      }
-    }
-    let audit
-    const auditDatabase = environment.HEP_DATABASE_URL_FILE.value
-    if (typeof auditDatabase === 'string' && auditDatabase) {
-      try {
-        const { reconcileAudit } = await import('./store/audit.mts')
-        audit = await reconcileAudit(root, auditDatabase)
-      } catch {
-        emit(receipt('failed', options, undefined, { code: 'postgres_unavailable', message: '数据服务不可用，无法核对审计域' }), options)
-        return 1
-      }
-      if (audit.issues.length) {
-        emit({ ...receipt('failed', options, undefined, { code: 'audit_reconcile_failed', message: 'PostgreSQL 审计域未通过对账' }), audit }, options)
-        return 1
-      }
-    }
-    return emit(receipt('succeeded', options, { registered_count, published_count, draft_count, unregistered_count, orphans,
-      ...(instances ? { instances } : {}), ...(evaluation ? { evaluation } : {}), ...(business_control ? { business_control } : {}),
-      ...(mcp ? { mcp } : {}), ...(audit ? { audit } : {}) }), options)
+    return dataDoctor(root, options, { registered_count, published_count, draft_count, unregistered_count, orphans })
   }
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []
@@ -205,6 +126,96 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     return emit(receipt('succeeded', options, { summary: { registered_count: manifest.registered_count, published_count: manifest.published_count, draft_count: manifest.draft_count, unregistered_count: manifest.unregistered_count }, manager: await managerSummary(root) }), options)
   }
   return emit(receipt('succeeded', options, { ...manifest, manager: await managerSummary(root) }), options)
+}
+
+type DomainReport = { authority?: string; active?: boolean; issues: readonly unknown[] }
+type DomainStatus = {
+  authority: 'filesystem' | 'postgres' | 'unverified'
+  status: 'pending' | 'unconfigured' | 'reconciled' | 'discrepancy' | 'unavailable'
+}
+type DoctorCheck = {
+  domain: string
+  enabled: boolean
+  optional?: boolean
+  reconcile: (urlFile: string) => Promise<DomainReport>
+  unavailable: string
+  discrepancy: { code: string; message: string }
+}
+
+async function dataDoctor(root: string, options: Options, catalog: Record<string, unknown>): Promise<number> {
+  const environment = loadEnvironment({ root: defaultProgramRoot() })
+  const database = environment.HEP_DATABASE_URL_FILE.value
+  const urlFile = typeof database === 'string' && database ? database : undefined
+  const checks: DoctorCheck[] = [
+    {
+      domain: 'instances',
+      enabled: environment.HEP_INSTANCE_PG_ENABLED.value === true,
+      reconcile: async file => (await import('./store/instances.mts')).reconcileInstanceRegistrations(root, file),
+      unavailable: '无法核对实例登记',
+      discrepancy: { code: 'instance_reconcile_failed', message: 'PostgreSQL 实例登记未通过对账' },
+    },
+    {
+      domain: 'evaluation',
+      enabled: environment.HEP_EVALUATION_PG_ENABLED.value === true,
+      reconcile: async file => (await import('./store/evaluation.mts')).reconcileEvaluation(root, file),
+      unavailable: '无法核对评测登记',
+      discrepancy: { code: 'evaluation_reconcile_failed', message: 'PostgreSQL 评测登记未通过对账' },
+    },
+    {
+      domain: 'business_control',
+      enabled: environment.HEP_BUSINESS_CONTROL_PG_ENABLED.value === true,
+      reconcile: async file => (await import('./store/business-control.mts')).reconcileBusinessAuthority(root, file),
+      unavailable: '无法核对业务控制登记',
+      discrepancy: { code: 'business_control_reconcile_failed', message: 'PostgreSQL 业务控制登记未通过对账' },
+    },
+    {
+      domain: 'mcp',
+      enabled: environment.HEP_MCP_PG_ENABLED.value === true,
+      reconcile: async file => (await import('./store/mcp-credentials.mts')).reconcileMcpRegistry(root, file),
+      unavailable: '无法核对 MCP 服务登记',
+      discrepancy: { code: 'mcp_reconcile_failed', message: 'PostgreSQL MCP 登记未通过对账' },
+    },
+    {
+      domain: 'audit',
+      enabled: Boolean(urlFile),
+      optional: true,
+      reconcile: async file => (await import('./store/audit.mts')).reconcileAudit(root, file),
+      unavailable: '无法核对审计域',
+      discrepancy: { code: 'audit_reconcile_failed', message: 'PostgreSQL 审计域未通过对账' },
+    },
+  ]
+  const results = await Promise.all(checks.map(async check => ({
+    domain: check.domain, ...await checkDoctorDomain(check, urlFile),
+  })))
+  const domains = Object.fromEntries(results.map(({ domain, state }) => [domain, state]))
+  const reports = Object.fromEntries(results.filter(item => item.report).map(({ domain, report }) => [domain, report]))
+  const error = results.find(item => item.error)?.error
+  if (error) {
+    emit({ ...receipt('failed', options, undefined, error), domains, ...reports }, options)
+    return 1
+  }
+  return emit(receipt('succeeded', options, { ...catalog, ...reports, domains }), options)
+}
+
+async function checkDoctorDomain(check: DoctorCheck, urlFile?: string): Promise<{
+  state: DomainStatus; report?: DomainReport; error?: { code: string; message: string }
+}> {
+  if (!check.enabled) {
+    return { state: check.optional ? { authority: 'unverified', status: 'unconfigured' } : { authority: 'filesystem', status: 'pending' } }
+  }
+  if (urlFile) {
+    let report: DomainReport | undefined
+    try { report = await check.reconcile(urlFile) } catch { /* 保留其他域的回执。 */ }
+    if (report) {
+      const active = report.authority === 'postgres' || report.active === true
+      const authority = active ? 'postgres' : report.authority === 'filesystem' ? 'filesystem' : 'unverified'
+      if (report.issues.length) return { state: { authority, status: 'discrepancy' }, report, error: check.discrepancy }
+      if (active) return { state: { authority, status: 'reconciled' }, report }
+      return { state: { authority, status: 'pending' }, report, ...(!check.optional ? { error: check.discrepancy } : {}) }
+    }
+  }
+  const message = urlFile ? '数据服务不可用，' : '缺少 PostgreSQL 连接文件，'
+  return { state: { authority: 'unverified', status: 'unavailable' }, error: { code: 'postgres_unavailable', message: message + check.unavailable } }
 }
 
 function emit(value: unknown, options: Options): number {

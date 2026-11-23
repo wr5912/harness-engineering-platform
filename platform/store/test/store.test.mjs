@@ -201,6 +201,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const pendingDoctor = dataCommand('doctor')
     assert.equal(pendingDoctor.status, 0, pendingDoctor.stderr)
     assert.equal(pendingDoctor.json?.value.audit.active, false)
+    assert.deepEqual(pendingDoctor.json.value.domains.audit, { authority: 'unverified', status: 'pending' })
     await assert.rejects(importAudit(data, appFile, '0'.repeat(64)), /摘要已变化/)
     assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'imported')
     assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'unchanged')
@@ -218,6 +219,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(changedSource.status, 1)
     assert.equal(changedSource.json.error.code, 'audit_reconcile_failed')
     assert.deepEqual(changedSource.json.audit.issues.map(issue => issue.code), ['audit_source_changed'])
+    assert.deepEqual(changedSource.json.domains.audit, { authority: 'postgres', status: 'discrepancy' })
     writeFileSync(businessPath, before)
     await sql`update hep.audit_events set outcome = 'modified-fixture' where detail->>'workspaceId' = ${workspace}
       and object_id = 'legacy-read'`.execute(admin)
@@ -340,6 +342,13 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const restoredDoctor = dataCommand('doctor')
     assert.equal(restoredDoctor.status, 0, restoredDoctor.stderr || JSON.stringify(restoredDoctor.json))
     assert.equal(restoredDoctor.json.value?.instances.legacy_source, 'absent')
+    assert.deepEqual(restoredDoctor.json.value.domains, {
+      instances: { authority: 'postgres', status: 'reconciled' },
+      business_control: { authority: 'postgres', status: 'reconciled' },
+      evaluation: { authority: 'filesystem', status: 'pending' },
+      mcp: { authority: 'filesystem', status: 'pending' },
+      audit: { authority: 'postgres', status: 'reconciled' },
+    })
     appendFileSync(backup.archive, 'changed fixture')
     assert.throws(() => restoreDatabase(urlFile, backup.archive, image), /校验和不一致/)
     const beforeBadRestore = readFileSync(routeCache, 'utf8')
@@ -351,6 +360,12 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     admin = undefined
     run('stop', container)
     assert.equal((await inspectStore(appFile)).state, 'unreachable')
+    const offlineDoctor = dataCommand('doctor')
+    assert.equal(offlineDoctor.status, 1, offlineDoctor.stderr)
+    assert.equal(offlineDoctor.json.error.code, 'postgres_unavailable')
+    for (const domain of ['instances', 'business_control', 'audit']) {
+      assert.deepEqual(offlineDoctor.json.domains[domain], { authority: 'unverified', status: 'unavailable' })
+    }
     const offlineAudit = dataCommand('reconcile', 'audit')
     assert.equal(offlineAudit.status, 1)
     assert.equal(offlineAudit.json, null)
