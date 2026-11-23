@@ -1042,7 +1042,8 @@ def initialize_from_browser(host, port):
         selected = json.loads(result_file.read_text(encoding="utf-8"))["root"]
         if not isinstance(selected, str) or not Path(selected).is_absolute():
             raise PlatformError("初始化返回的数据根无效。")
-        os.environ["HARNESS_ASSET_ROOT"] = selected
+        os.environ.update(HEP_DATA_ROOT=selected, HARNESS_ASSET_ROOT=selected)
+        asset_root.cache_clear()
 
 
 def start(home, host, port, dry_run, public_url=None, applied=False):

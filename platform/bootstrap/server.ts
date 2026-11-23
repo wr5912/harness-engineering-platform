@@ -47,7 +47,8 @@ export async function createBootstrapServer(options: BootstrapOptions) {
   const prepare = options.prepare ?? (async (assetRoot: string) => {
     try {
       await execute(join(options.programRoot, 'platform/dsh-platform'), ['prepare', ...(process.env.HEP_OFFLINE === '1' ? ['--offline'] : [])], {
-        cwd: options.programRoot, env: { ...process.env, HARNESS_ASSET_ROOT: assetRoot }, timeout: 300_000, maxBuffer: 2 * 1024 * 1024,
+        cwd: options.programRoot, env: { ...process.env, HEP_DATA_ROOT: assetRoot, HARNESS_ASSET_ROOT: assetRoot },
+        timeout: 300_000, maxBuffer: 2 * 1024 * 1024,
       })
     } catch (failure) {
       const message = String((failure as { stderr?: string }).stderr || '')

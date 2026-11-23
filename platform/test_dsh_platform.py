@@ -996,11 +996,12 @@ if sys.argv[1:] == ["run", "build"]:
 
     def test_browser_initialization_hands_selected_root_to_real_launcher_and_next_start(self):
         selected = self.root / "new selected data"
+        missing = str(self.root / "missing")
         port = self.free_port()
         log = self.root / "bootstrap.log"
         with log.open("w") as output:
             process = subprocess.Popen([sys.executable, str(self.launcher), "start", "--host", "127.0.0.1", "--port", str(port)],
-                                       cwd=self.cwd, env={**self.env, "HARNESS_ASSET_ROOT": str(self.root / "missing")},
+                                       cwd=self.cwd, env={**self.env, "HEP_DATA_ROOT": missing, "HARNESS_ASSET_ROOT": missing},
                                        stdout=output, stderr=output, text=True, start_new_session=True)
             try:
                 deadline = time.monotonic() + 10
