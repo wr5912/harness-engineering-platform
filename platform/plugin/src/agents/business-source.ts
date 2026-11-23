@@ -9,7 +9,7 @@ import { harnessSource } from './version-source.ts'
 import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
-import { readBusinessAssetContract, validateBusinessAsset } from './business-asset-contract.ts'
+import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from './business-asset-contract.ts'
 
 import { businessIdentity, BUSINESS_AGENT_ID as AGENT_ID } from '../business-identity.ts'
 export { businessIdentity } from '../business-identity.ts'
@@ -94,10 +94,7 @@ export function runtimeSource(root: string, selector: string, commit?: string): 
 
 export function businessSources(root: string) {
   const repository = businessAgentsRoot(root)
-  const file = join(repository, 'manifest.yaml')
-  const contract = readBusinessAssetContract(repository)
-  const manifest = existsSync(file) ? load(readFileSync(file, 'utf8')) as Record<string, any> : undefined
-  validateBusinessAsset(contract, 'manifest', manifest, 'manifest.yaml')
+  const manifest = readBusinessManifest(repository)
   const sources: Record<string, Record<string, any>> = {}, errors: Record<string, string> = {}
   for (const entry of manifest?.agents ?? []) {
     if (entry.status !== 'active') continue

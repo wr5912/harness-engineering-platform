@@ -44,6 +44,21 @@ export interface RunAsset extends Asset {
   experiment_id: string
 }
 
+export interface HomeExample {
+  agent_id: string
+  case_id: string
+  plugin_id: string
+  source_kind: string
+  label: string
+  title: string
+  description: string
+  version_label: string
+  unavailable_message: string
+  missing_case_message: string
+  run_prompt: string
+  build_prompt: string
+}
+
 export interface Inventory {
   schema_version: '1.0'
   root: string
@@ -52,4 +67,5 @@ export interface Inventory {
   agents: Asset[]
   experiments: Asset[]
   runs: RunAsset[]
+  home_example?: HomeExample
 }

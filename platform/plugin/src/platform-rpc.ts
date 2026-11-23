@@ -7,16 +7,28 @@ import { currentAccount } from './auth.ts'
 import { failure } from './rpc-failure.ts'
 import { DOMAIN_PREFIXES, isEvaluationAction, type Inventory, type RunAsset } from './protocol.ts'
 import { businessAgentsRoot, managementSessionRoots, workspaceIdentity } from './workspace.ts'
+import { readBusinessAssetContract, readBusinessManifest } from './agents/business-asset-contract.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
 import type { PlatformModules, PlatformRoute } from './modules/service.ts'
 import { evaluationRunOwner } from './agents/run-files.ts'
 
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
+function homeExample(repository: string): Inventory['home_example'] {
+  try {
+    const contract = readBusinessAssetContract(repository)
+    if (!contract) return
+    const manifest = readBusinessManifest(repository, contract)
+    const example = manifest?.home_example
+    if (example && manifest?.agents?.some(agent => agent.agent_id === example.agent_id && agent.status === 'active')) return example
+  } catch { /* 可选展示资产有误时，原来的工作区清单仍可使用。 */ }
+}
+
 export function inventory(assetRoot: string, databaseRuns?: RunAsset[]): Inventory {
   const root = resolve(assetRoot)
   if (!statSync(root).isDirectory()) throw Object.assign(new Error('数据根不是目录'), { code: 'ENOTDIR' })
-  const agentsRoot = join(businessAgentsRoot(root), 'agents')
+  const business = businessAgentsRoot(root)
+  const agentsRoot = join(business, 'agents')
   let agentEntries: Dirent<string>[] = []
   try { agentEntries = readdirSync(agentsRoot, { withFileTypes: true, encoding: 'utf8' }) }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -24,12 +36,14 @@ export function inventory(assetRoot: string, databaseRuns?: RunAsset[]): Invento
     .filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(entry => ({ id: entry.name, path: `business-agents/agents/${entry.name}` }))
+  const example = homeExample(business)
   return {
     schema_version: '1.0',
     root,
     workspace: { ...workspaceIdentity(root), managementRoots: managementSessionRoots(root) },
     observed_at: new Date().toISOString(),
     agents,
+    ...(example ? { home_example: example } : {}),
     // 旧 Experiment 资产已停用；该字段保留协议形状但永远不扫描旧目录。
     experiments: [],
     runs: databaseRuns ?? fileRuns(root),

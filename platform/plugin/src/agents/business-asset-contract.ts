@@ -6,6 +6,7 @@ import { load } from 'js-yaml'
 import { satisfies, valid } from 'semver'
 import metadata from '../../package.json' with { type: 'json' }
 import { dataPath, sha256 } from '../tasks/files.ts'
+import type { HomeExample } from '../protocol.ts'
 
 export const assetContractPath = 'contract/asset-contract.v1.schema.json'
 const definitions = ['harness', 'manifest', 'releaseManifest'] as const
@@ -15,6 +16,10 @@ type Contract = {
   range: string
   sha256: string
   validators: Record<Definition, ValidateFunction>
+}
+type BusinessManifest = {
+  agents?: Array<{ agent_id: string; status: string; path: string }>
+  home_example?: HomeExample
 }
 
 const compiled = new Map<string, Contract>()
@@ -76,6 +81,13 @@ export function validateBusinessAsset(contract: Contract | undefined, definition
     return `${error.instancePath || '/'} ${error.message}${property ? ` (${property})` : ''}`
   }).join('；')
   throw Error(`${path} 与业务资产合同 ${contract.version} 不符：${details}`)
+}
+
+export function readBusinessManifest(repository: string, contract = readBusinessAssetContract(repository)): BusinessManifest | undefined {
+  const file = dataPath(repository, 'manifest.yaml')
+  const manifest = existsSync(file) ? load(readFileSync(file, 'utf8')) as BusinessManifest | undefined : undefined
+  validateBusinessAsset(contract, 'manifest', manifest, 'manifest.yaml')
+  return manifest
 }
 
 export function verifyBusinessAssetCatalog(repository: string): Omit<Contract, 'validators'> {

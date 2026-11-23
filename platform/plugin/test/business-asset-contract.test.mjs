@@ -20,6 +20,7 @@ for (const [definition, name, invalid] of [
   ['harness', 'harness-invalid-type.yaml', /must be/],
   ['harness', 'harness-invalid-unknown-field.yaml', /undeclared_label/],
   ['manifest', 'manifest.yaml'],
+  ['manifest', 'manifest-home-example.yaml'],
   ['manifest', 'manifest-invalid-status.yaml', /status/],
   ['releaseManifest', 'release-manifest.yaml'],
   ['releaseManifest', 'release-manifest-invalid-path.yaml', /include/],
@@ -74,18 +75,21 @@ test('仅修改业务仓扩展兼容字段，固定提交继承自己的合同',
   f.git(['commit', '-m', '引入资产合同'])
   const pinned = f.git(['rev-parse', 'HEAD'])
   const schema = JSON.parse(readFileSync(f.schema, 'utf8'))
-  schema.$id = schema.$id.replace('/1.0.0/', '/1.1.0/')
+  const current = readBusinessAssetContract(f.business).version
+  const [major, minor] = current.split('.')
+  const compatible = `${major}.${Number(minor) + 1}.0`
+  schema.$id = schema.$id.replace(`/${current}/`, `/${compatible}/`)
   schema.$defs.agent.properties.display_hint = { type: 'string' }
   writeFileSync(f.schema, JSON.stringify(schema))
   const harness = load(sample('harness.yaml'))
   harness.agent.display_hint = '业务仓新增的展示信息'
   writeFileSync(f.harness, dump(harness))
   assert.equal(businessDetail(f.root, f.source).harness.agent.display_hint, harness.agent.display_hint)
-  assert.equal(readBusinessAssetContract(f.business).version, '1.1.0')
+  assert.equal(readBusinessAssetContract(f.business).version, compatible)
   assert.equal(businessDetail(f.root, `${f.source}@${pinned}`).harness.agent.display_hint, undefined)
   assert.equal(businessSource(f.root, `${f.source}@${f.commit}`).source_commit, f.commit)
 
-  schema.$id = schema.$id.replace('/1.1.0/', '/2.0.0/')
+  schema.$id = schema.$id.replace(`/${compatible}/`, `/${Number(major) + 1}.0.0/`)
   writeFileSync(f.schema, JSON.stringify(schema))
   assert.throws(() => businessSource(f.root, f.source), /合同版本不兼容/)
   assert.equal(businessDetail(f.root, `${f.source}@${pinned}`).name, '示例助手')

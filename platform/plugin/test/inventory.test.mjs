@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { dump, load } from 'js-yaml'
 import { managerSources } from '../build.mjs'
 import { createBusinessRepository, isolateBusinessEnvironment, runManifest } from './fixtures/business-workspace.mjs'
 
@@ -14,6 +15,7 @@ await build({ entryPoints: [new URL('../src/index.ts', import.meta.url).pathname
 const { createInventoryHandler, inventory } = await import(`file://${join(compiled, 'inventory.mjs')}`)
 test.after(() => rmSync(compiled, { recursive: true, force: true }))
 const runId = 'run-29a07c38-49b2-4c98-ae83-dc41e0cdd2ad'
+const contractRoot = new URL('contract/', `file://${process.env.HARNESS_BUSINESS_AGENTS_ROOT ?? new URL('../../../../manager-workspace/business-agents', import.meta.url).pathname}/`)
 function fixture(t, business = true) {
   const root = mkdtempSync(join(tmpdir(), 'inventory-data-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -64,6 +66,34 @@ test('RPC固定数据根，每次刷新读取当前business目录，拒绝任意
   assert.equal((await handler('inventory', [], signal)).error.code, 'invalid_request')
   const cancelled = new AbortController(); cancelled.abort()
   assert.equal((await handler('inventory', {}, cancelled.signal)).error.code, 'aborted')
+})
+
+test('资产 RPC 从已绑定业务合同提供可选体验声明，旧清单与无效声明保持普通资产可用', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'inventory-example-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const f = createBusinessRepository(root, { id: 'sample-agent' })
+  const handler = createInventoryHandler(f.root)
+  const read = () => handler('inventory', {}, new AbortController().signal)
+  const manifestPath = join(f.business, 'manifest.yaml')
+  const schemaPath = 'asset-contract.v1.schema.json'
+  put(f.business, `contract/${schemaPath}`, readFileSync(new URL(schemaPath, contractRoot)))
+  const legacy = await read()
+  assert.equal(legacy.ok, true)
+  assert.equal(Object.hasOwn(legacy.value, 'home_example'), false)
+
+  const manifest = load(readFileSync(new URL('fixtures/manifest-home-example.yaml', contractRoot), 'utf8'))
+  writeFileSync(manifestPath, dump(manifest))
+  const declared = await read()
+  assert.deepEqual(declared.value.home_example, manifest.home_example)
+  assert.deepEqual(declared.value.agents, legacy.value.agents)
+
+  for (const invalid of [{ agent_id: 'another-agent' }, { case_id: 0 }]) {
+    writeFileSync(manifestPath, dump({ ...manifest, home_example: { ...manifest.home_example, ...invalid } }))
+    const ignored = await read()
+    assert.equal(ignored.ok, true)
+    assert.equal(Object.hasOwn(ignored.value, 'home_example'), false)
+    assert.deepEqual(ignored.value.agents, legacy.value.agents)
+  }
 })
 
 test('清单解析支持引号YAML及JSON，冲突、缺失、链接与冻结输入串用均保留未知', t => {
