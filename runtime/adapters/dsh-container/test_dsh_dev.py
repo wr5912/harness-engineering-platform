@@ -1028,8 +1028,25 @@ class TestEvaluationModeContract:
         assert dev.validate_analysis_workspace(str(run), repo=dev.REPO) == str(run)
         legacy = dev.REPO / "evolution/experiments/EXP-probe-001/runs/run-00000000-0000-4000-8000-000000000000"
         legacy.mkdir(parents=True)
-        with pytest.raises(SystemExit):
-            dev.validate_analysis_workspace(str(legacy), repo=dev.REPO)
+        staging = dev.workspace_local_path(dev.REPO, "evaluation-staging") / run.name
+        staging.mkdir(parents=True)
+        assert dev.validate_analysis_workspace(str(staging), repo=dev.REPO) == str(staging)
+        alias = tmp_path / "data-alias"
+        alias.symlink_to(dev.REPO, target_is_directory=True)
+        assert dev.validate_analysis_workspace(str(staging), repo=alias) == str(staging)
+        previous = tmp_path / "previous-data"
+        before_move = previous / "evolution/runs" / run.name
+        descriptor = dev.REPO / "workspace.json"
+        identity = json.loads(descriptor.read_text())
+        identity["legacyRoots"] = [str(previous)]
+        descriptor.write_text(json.dumps(identity))
+        nested = run / "nested" / run.name
+        invalid_id = run.with_name("run-invalid")
+        for denied in (before_move, nested, invalid_id):
+            denied.mkdir(parents=True)
+        for denied in (legacy, before_move, nested, invalid_id, alias / run.relative_to(dev.REPO)):
+            with pytest.raises(SystemExit):
+                dev.validate_analysis_workspace(str(denied), repo=dev.REPO)
         output = io.StringIO()
         with contextlib.redirect_stderr(output), pytest.raises(SystemExit):
             dev.require_up_arguments(types.SimpleNamespace(source=None, mode="eval"))
@@ -2704,6 +2721,29 @@ class TestUpPortOwnership:
             flag = tuple(('lan_access', 'unsafe_no_auth'))[case_index_1]
             with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.prepare_up(self.args(analysis_workspace=workspace, **{flag: True}))
+
+    @pytest.mark.parametrize("staged", (False, True))
+    def test_registered_analysis_restarts_with_its_current_run_mount(self, staged, tmp_path):
+        run_root = dev.workspace_local_path(dev.REPO, "evaluation-staging") if staged else dev.REPO / "evolution/runs"
+        workspace = run_root / "run-00000000-0000-4000-8000-000000000000"
+        workspace.mkdir(parents=True)
+        previous = tmp_path / "recorded-data-root"
+        previous.symlink_to(dev.REPO, target_is_directory=True)
+        descriptor = dev.REPO / "workspace.json"
+        identity = json.loads(descriptor.read_text())
+        identity["legacyRoots"] = [str(previous)]
+        descriptor.write_text(json.dumps(identity))
+        for mount in (workspace, previous / workspace.relative_to(dev.REPO)):
+            self.write_existing(mounts={"analysis_workspace": str(mount)})
+            with mock.patch.object(dev, "resolve", return_value=self.contract()):
+                args = self.args(analysis_workspace=str(mount), replace=True)
+                contract, current = dev.prepare_up(args)
+            assert current[1]["mounts"]["analysis_workspace"] == args.analysis_workspace == str(mount)
+            assert contract["model_policy"]["source"] == "analysis-runtime"
+            assert not args.lan_access and not args.unsafe_no_auth
+        (workspace / "alias").symlink_to("missing")
+        with pytest.raises(SystemExit):
+            dev.validate_analysis_workspace(str(previous / workspace.relative_to(dev.REPO)), repo=dev.REPO)
 
     def test_auto_port_race_fails_without_silent_reselection(self):
         args = self.args(name="new-probe", port=None)

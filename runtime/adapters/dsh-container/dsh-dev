@@ -569,8 +569,27 @@ def normalize_mode(value: str) -> str:
     return mode
 
 
+def relocated_analysis_workspace(path: Path, resolved: Path, repo: Path, run_roots: tuple[Path, Path]) -> bool:
+    """保留已登记的搬迁别名，且只接受原路径与新路径上同一个 Run。"""
+    for raw_root in (workspace_descriptor(repo) or {}).get("legacyRoots", []):
+        previous_root = Path(raw_root)
+        if not path.is_relative_to(previous_root):
+            continue
+        relative = path.relative_to(previous_root)
+        current = repo / relative
+        if current.parent not in run_roots:
+            continue
+        try:
+            if (previous_root.samefile(repo) and current.samefile(path)
+                    and current.resolve(strict=True) == current and resolved == previous_root.resolve(strict=True) / relative):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def validate_analysis_workspace(value: str | None, *, repo: Path = REPO) -> str | None:
-    """评测归因工作区不再接受 evolution/experiments 下的旧资产。"""
+    """评测归因只挂载当前数据工作区的 Run。"""
     if value is None:
         return None
     path = Path(value)
@@ -578,16 +597,19 @@ def validate_analysis_workspace(value: str | None, *, repo: Path = REPO) -> str 
         resolved = path.resolve(strict=True)
     except OSError:
         fail("--analysis-workspace 必须是已存在的 Run 目录")
-    if not path.is_absolute() or path != resolved or not resolved.is_dir():
+    if not path.is_absolute() or not resolved.is_dir():
         fail("--analysis-workspace 必须是规范化的绝对 Run 目录")
-    if (repo / "evolution/experiments").resolve() in resolved.parents:
-        fail("--analysis-workspace 不得位于已停用的 evolution/experiments 目录")
+    root = repo.resolve()
+    run_roots = root / "evolution/runs", workspace_local_path(root, "evaluation-staging")
+    direct = path == resolved and path.parent in run_roots
+    if not RUN_ID_RE.fullmatch(path.name) or not (direct or relocated_analysis_workspace(path, resolved, root, run_roots)):
+        fail("--analysis-workspace 必须指向当前工作区评测目录直属的 run-UUID")
     try:
         if any(item.is_symlink() for item in resolved.rglob("*")):
             fail("--analysis-workspace 内不得包含符号链接")
     except OSError:
         fail("无法完整检查 --analysis-workspace")
-    return str(resolved)
+    return str(path)
 
 
 def workspace_to_register(mode: str, analysis_workspace: str | None = None, contract: dict | None = None) -> str:
