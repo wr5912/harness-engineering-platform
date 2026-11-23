@@ -23,7 +23,7 @@ import { workspaceIdentity } from '../src/workspace.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
-async function fixture(t) {
+async function fixture(t, customize) {
   const replies = { specStatus: 200, units: undefined, renamed: false, version: '2025-06-18', token: undefined,
     listChanged: false, nativeRequired: false, nativeStatus: 200 }
   let nativeStream
@@ -33,6 +33,7 @@ async function fixture(t) {
   const get = operationId => ({ operationId, parameters: [{ name: 'city', in: 'query', required: false, schema: { type: 'string' } }],
     responses: { 200: { description: '预测结果', content: { 'application/json': { schema: { type: 'object' } } } } } })
   const server = createServer(async (request, response) => {
+    if (customize && await customize(request, response, base)) return
     if (request.url === '/spec') {
       if (replies.specStatus === 0) return
       if (replies.specStatus !== 200) return response.writeHead(replies.specStatus).end()
@@ -102,6 +103,52 @@ test('C-EXT-03 只降级受必填字段或接口改名影响的操作，旧目�
   const result = await callOpenApiTool(source, 'forecast', { city: 'Demo' })
   assert.equal(result.isError, false)
   assert.deepEqual(JSON.parse(result.content[0].text), { summary: 'sunny' })
+})
+
+test('C-EXT-03 回放 Springfox Swagger 2 逐操作隔离与 JSON 请求媒体类型', async t => {
+  // 73415ed5 的真实 Springfox 2.9.2 规范录制，仅移除原回环端口。
+  // platform/plugin/test/evidence/mcp-openapi-partial-20261118/springfox/generated-swagger.json
+  const recorded = JSON.parse(await readFile(new URL('./fixtures/springfox-2.9.2/recorded-swagger.json', import.meta.url), 'utf8'))
+  const body = { name: '固定测试条目', count: 2 }
+  const sent = []
+  let required = false
+  const { openapi } = await fixture(t, async (request, response, base) => {
+    if (request.url === '/spec') {
+      const doc = structuredClone(recorded)
+      doc.host = new URL(base).host
+      if (required) doc.paths['/items/{id}'].get.parameters.push({ name: 'edition', in: 'query', type: 'string', required: true })
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(doc))
+      return true
+    }
+    if (request.url !== '/fixture/items' || request.method !== 'POST') return false
+    const media = request.rawHeaders.filter((_, index, headers) => index % 2 === 1 && headers[index - 1].toLowerCase() === 'content-type')
+    let input = ''
+    for await (const part of request) input += part
+    sent.push({ media, input })
+    if (media.length !== 1 || media[0] !== 'application/json') {
+      response.writeHead(415).end()
+      return true
+    }
+    response.setHeader('Content-Type', ['application/json', 'application/json'])
+    response.writeHead(201).end(JSON.stringify(body))
+    return true
+  })
+  const source = await loadOpenApi(openapi)
+  assert.equal(source.discovery.totalOperations, 4)
+  assert.equal(source.discovery.availableOperations, 2)
+  assert.deepEqual(source.discovery.skippedOperations.map(({ method, path }) => method + ' ' + path).sort(),
+    ['POST /items/form', 'POST /items/upload'])
+  const baseline = (await probeMcpContract(openapi)).catalog
+  assert.deepEqual(baseline.tools.map(tool => tool.name), ['springfox_create', 'springfox_get'])
+
+  required = true
+  const changed = compareCatalog(baseline, (await probeMcpContract(openapi)).catalog)
+  assert.deepEqual(changed.drift, ['springfox_get'])
+  assert.deepEqual(changed.lkg, baseline)
+  const result = await callOpenApiTool(await loadOpenApi(openapi), 'springfox_create', { body })
+  assert.equal(result.isError, false, JSON.stringify(result))
+  assert.deepEqual(JSON.parse(result.content[0].text), body)
+  assert.deepEqual(sent.map(({ media, input }) => ({ media, input: JSON.parse(input) })), [{ media: ['application/json'], input: body }])
 })
 
 test('合同探测区分授权、超时、HTTP 500 和 MCP 协议错误，健康服务仍可探测', async t => {
