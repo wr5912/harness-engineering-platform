@@ -1,4 +1,4 @@
-# ADR-0004 保留 dsh-dev 执行器并收敛运行事实入口
+# ADR-0008 保留 dsh-dev 执行器并收敛运行事实入口
 
 选方案 C。保留 Python 的 Docker 生命周期、实例装载、端口监听核对和 SDK 启动流程。TS 的 `@hep/store` 承担运行事实的读写，Python 经 `hep instance state ... --json` 调用。统一路由直接把 `instance state` 交给 TS，其余实例子命令仍交给现有执行器。T20 提供迁移与事务，T21 实施分域切换。DSH 原生 HOME、会话及 Docker 卷按 ADR-0001 管理。
 

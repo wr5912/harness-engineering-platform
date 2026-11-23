@@ -17,7 +17,7 @@
 
 ### 平台设计输入的适用关系
 
-平台设计的维护入口为 [platform-design/README.md](../platform-design/README.md)。现行研发规则由根级 AGENTS.md 维护，实际验收与阶段资料按 [ADR-0004](../adr/0004-acceptance-evidence.md)定位。R0–R5 和原始项目修改草案属于[历史设计](../ARCHIVE.md)。数据合同见 [03](../platform-design/03_存储架构与数据契约.md)，当前工程实施以需求、授权及可观察的验收条件为准。
+平台设计的维护入口为 [platform-design/README.md](../platform-design/README.md)。现行研发规则由根级 AGENTS.md 维护，实际验收与阶段资料按 [ADR-0007](../adr/0007-acceptance-evidence.md)定位。R0–R5 和原始项目修改草案属于[历史设计](../ARCHIVE.md)。数据合同见 [03](../platform-design/03_存储架构与数据契约.md)，当前工程实施以需求、授权及可观察的验收条件为准。
 
 ## 2. Baseline、Experiment 与 Decision
 

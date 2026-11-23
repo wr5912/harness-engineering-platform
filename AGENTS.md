@@ -17,6 +17,8 @@
 
 ## 开发对象与修改边界
 
+【判断】业务资产的 schema、专属实现和行为测试由业务仓维护。平台通过版本化的业务资产合同校验及消费 Harness，通过 DSH 公开 API 装载插件。业务仓的提交检查使用可查版本的工具或本仓入口。见 [ADR-0006](docs/adr/0006-business-asset-contract.md)。
+
 【判断】工作区 ID、程序根、数据根、管理 HOME 与业务来源分别按实际入口解析。管理助手仅绑定 `manager-workspace/`，其中 data 和 business-agents 是独立 Git 工作树。DSH Session、HOME、附件及缓存按运行生命周期管理，业务资产回到所属 Harness。Git 的来源锁见 C-SSOT-01，环境与端口见 C-CFG-01、C-CFG-05、C-PORT-01。
 
 ## 研究演进
@@ -51,7 +53,7 @@
 
 ## 验收层级
 
-- 受影响套件见[平台验收入口](docs/acceptance.md)，报告与证据见 [ADR-0004](docs/adr/0004-acceptance-evidence.md)。完成前执行 `hep check`，失败先修复或登记附理由、期限的豁免。[执行点](docs/adr/0002-checks.md)。
+- 受影响套件见[平台验收入口](docs/acceptance.md)，报告与证据见 [ADR-0007](docs/adr/0007-acceptance-evidence.md)。完成前执行 `hep check`，失败先修复或登记附理由、期限的豁免。[执行点](docs/adr/0002-checks.md)。
 - 【判断】区分文件与构建、静态与 Mock、实际 DSH 和页面、真实业务 Run、现场部署与远端同步。写清每项已验证结果、失败和未知，保留回执。界面、运行、部署的具体交付规则分别见[插件](platform/plugin/AGENTS.md)、[运行时](runtime/AGENTS.md)和[部署](platform/deploy/AGENTS.md)。
 - TypeScript 新增代码见 C-TS-01，测试发现见 C-TEST-01，复杂度见 C-REV-01，异步与外壳依赖隔离见 C-ISO-01、C-ISO-02。
 
