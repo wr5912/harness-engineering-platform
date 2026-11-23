@@ -13,6 +13,7 @@ import { checkRunningBusinessEntries } from '../business-readiness.mts'
 import { managerHome } from '../manager-home.mts'
 import { imageSourceWarnings } from './image.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { verifyFrozenLfxSources } from '../plugin/src/mcp/lfx-assets.ts'
 
 export interface DeploymentCheck {
   id: string
@@ -71,6 +72,12 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
     }
   } catch (error) { checks.push({ id: 'program-integrity', status: 'mismatch', detail: error instanceof Error ? error.message : '缺少安装清单' }) }
   const data = inspectDataRoot(dataRoot)
+  try {
+    const count = verifyFrozenLfxSources(dataRoot)
+    if (count) checks.push({ id: 'frozen-lfx-sources', status: 'ok', detail: `已核对 ${count} 个冻结组合源制品` })
+  } catch (error) {
+    checks.push({ id: 'frozen-lfx-sources', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) })
+  }
   try {
     const access = JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8'))
     if (access.schemaVersion !== 1 || access.enabled !== true) throw new Error('业务网关未启用；业务实例不能创建为直连实例')

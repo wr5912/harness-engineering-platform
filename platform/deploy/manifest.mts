@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import type { FrozenCompositionAsset } from '../plugin/src/mcp/lfx-source-lock.ts'
+export type { FrozenCompositionAsset } from '../plugin/src/mcp/lfx-source-lock.ts'
 
 export type Arch = 'amd64' | 'arm64'
 export type EntryType = 'file' | 'symlink'
@@ -36,14 +38,6 @@ export interface DataEntry {
   sensitive: boolean
   workspaceId?: string
   skills?: number
-}
-
-export interface FrozenCompositionAsset {
-  id: string
-  publishedVersionId: string
-  flowDigest: string
-  sha256: string
-  bytes: number
 }
 
 export interface Manifest {

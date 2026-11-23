@@ -1,10 +1,12 @@
 import { programRoot } from '../workspace.ts'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 import { businessModule, REPORT_ADVICE_IMPORT } from '../../../extensions/business-module.mts'
 import { readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
+import { atomicWrite, dataPath } from '../tasks/files.ts'
+import { compositionCatalogPath, frozenBundlePath, frozenObjectStore, frozenStoredObject, installedFrozenSourceRefs, readFrozenObject, readFrozenSourceLock } from './lfx-source-lock.ts'
 
 export type LfxBundle = { engine: 'lfx==1.13.1'; flow: any; modules: Record<string, string>; children: Record<string, LfxBundle>; typescript?: string }
 export const lfxDigest = (bundle: LfxBundle) => createHash('sha256').update(JSON.stringify(bundle)).digest('hex')
@@ -49,14 +51,37 @@ export function lfxDependencies(root: string, config: CompositionConfig) {
   return config.engine === 'lfx' ? [...flowChildren(loadLfxBundle(root, config.workflow!, config).flow), ...(config.options?.fixedDependencies ?? [])] : config.steps ?? []
 }
 
+export function decodeFrozenLfxBundle(bytes: Buffer, digest: string): LfxBundle {
+  const bundle = JSON.parse(bytes.toString('utf8'))
+  if (lfxDigest(bundle) !== digest) throw new Error('固定 LFX 流程内容与发布摘要不一致')
+  validateLfxFlow(bundle.flow)
+  return bundle
+}
+
+function lockedLfxBundle(root: string, ref: { id: string; flowDigest: string }, catalog?: Catalog): LfxBundle | undefined {
+  const lock = readFrozenSourceLock(root, ref, catalog)
+  if (!lock) return undefined
+  const object = frozenStoredObject(frozenObjectStore(root), lock.asset)
+  return decodeFrozenLfxBundle(readFrozenObject(object, lock.asset), ref.flowDigest)
+}
+
+/** 核对恢复或现行工作区里的全部锁，包含退为历史版本的制品。 */
+export function verifyFrozenLfxSources(root: string): number {
+  const refs = installedFrozenSourceRefs(root)
+  if (!refs.length) return 0
+  const { catalog } = readCompositions(dataPath(root, compositionCatalogPath))
+  for (const ref of refs) {
+    if (!lockedLfxBundle(root, ref, catalog)) throw new Error(`核验期间冻结组合源制品锁消失：${ref.id}`)
+  }
+  return refs.length
+}
+
 export function loadLfxBundle(root: string, id: string, config: CompositionConfig, catalog?: Catalog, ancestors = new Set<string>()): LfxBundle {
   if (!/^[a-z0-9-]{1,80}$/.test(id)) throw new Error('LFX 编排身份无效')
   const base = join(root, 'mcp', 'compositions', id)
   if (config.flowDigest) {
-    const bundle = JSON.parse(readFileSync(join(base, 'versions', config.flowDigest, 'bundle.json'), 'utf8'))
-    if (lfxDigest(bundle) !== config.flowDigest) throw new Error('固定 LFX 流程内容与发布摘要不一致')
-    validateLfxFlow(bundle.flow)
-    return bundle
+    const ref = { id, flowDigest: config.flowDigest }
+    return lockedLfxBundle(root, ref, catalog) ?? decodeFrozenLfxBundle(readFileSync(dataPath(root, frozenBundlePath(ref))), ref.flowDigest)
   }
   const flow = validateLfxFlow(JSON.parse(readFileSync(join(base, 'flow.json'), 'utf8')))
   const own = realpathSync(base), framework = join(programRoot(), 'platform/mcp/security-operations/src')
@@ -112,13 +137,12 @@ export function loadLfxBundle(root: string, id: string, config: CompositionConfi
 
 export function freezeLfxBundle(root: string, id: string, config: CompositionConfig) {
   const bundle = loadLfxBundle(root, id, { ...config, flowDigest: undefined }), digest = lfxDigest(bundle)
-  const file = join(root, 'mcp', 'compositions', id, 'versions', digest, 'bundle.json')
+  const ref = { id, flowDigest: digest }
+  if (lockedLfxBundle(root, ref)) return digest
+  const file = dataPath(root, frozenBundlePath(ref))
   if (existsSync(file)) {
     if (lfxDigest(JSON.parse(readFileSync(file, 'utf8'))) !== digest) throw new Error('固定 LFX 发布目录已损坏')
-  } else {
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(`${file}.tmp`, JSON.stringify(bundle) + '\n'); renameSync(`${file}.tmp`, file)
-  }
+  } else atomicWrite(file, JSON.stringify(bundle) + '\n')
   return digest
 }
 

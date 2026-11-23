@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { freezeLfxBundle, lfxCanvas, lfxDependencies, loadLfxBundle, validateLfxFlow } from '../src/mcp/lfx-assets.ts'
+import { freezeLfxBundle, lfxCanvas, lfxDependencies, loadLfxBundle, validateLfxFlow, verifyFrozenLfxSources } from '../src/mcp/lfx-assets.ts'
 import { assertPublishedDependencies, compositionConfig, compositionReferences, publishCompositionVersion } from '../src/mcp/compositions.ts'
 import { graphLayout } from '../src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { businessModule, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
+import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
 const python = process.env.HEP_LFX_PYTHON
@@ -113,6 +114,65 @@ test('发布快照冻结源码；修改草稿不会改变旧版本，重新冻�
   assert.throws(() => loadLfxBundle(root, 'leaf', published), /摘要/)
 })
 
+test('冻结源锁由正式 LFX 装载、同摘要冻结和恢复核对共同验证', async t => {
+  const root = workspace(t), id = 'leaf', native = flow()
+  const file = join(root, 'mcp/compositions', id, 'src/local.py')
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, '# 固定本地数据' + ' '.repeat(1024 * 1024))
+  native.metadata = { hep: { modules: { local: `compositions/${id}/src/local.py` } } }
+  save(root, id, native)
+  const draft = config(id), digest = freezeLfxBundle(root, id, draft), entry = { id }
+  publishCompositionVersion(entry, { ...draft, flowDigest: digest })
+  const catalogFile = join(root, 'mcp/compositions.json')
+  const saveCatalog = () => writeFileSync(catalogFile, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
+  saveCatalog()
+  const publication = exportFrozenCompositionSource(root, id)
+  const original = join(root, 'mcp/compositions', id, 'versions', digest, 'bundle.json')
+  const bytes = readFileSync(original)
+  rmSync(original)
+  const workflow = lfxWorkflow(root, id, { sourceDigest: 'fixed', inputSchema: {}, connections: () => [] },
+    () => { throw new Error('隔离夹具不调用上游') })
+  assert.equal(workflow.native.digest(entry.published), digest)
+  assert.deepEqual((await workflow.structure(entry.published)).native, native)
+  assert.deepEqual((await workflow.prepare({}, entry.published, new AbortController().signal)).lfxBundle.flow, native)
+  assert.equal(workflow.native.freeze(draft), digest)
+  assert.equal(existsSync(original), false)
+  assert.equal(verifyFrozenLfxSources(root), 1)
+
+  chmodSync(publication.object, 0o600)
+  writeFileSync(publication.object, Buffer.concat([bytes, Buffer.from('\n')]))
+  assert.throws(() => workflow.native.digest(entry.published), /源制品缺失或字节摘要不符/)
+  assert.throws(() => workflow.native.freeze(draft), /源制品缺失或字节摘要不符/)
+  rmSync(publication.object)
+  writeFileSync(original, bytes)
+  assert.throws(() => workflow.native.digest(entry.published), /源制品缺失或字节摘要不符/)
+  rmSync(original)
+  writeFileSync(publication.object, bytes, { mode: 0o400 })
+  const lock = JSON.parse(readFileSync(publication.lock, 'utf8'))
+  const incompatible = JSON.parse(bytes.toString('utf8'))
+  incompatible.flow.data.nodes[0].position.x++
+  const incompatibleBytes = Buffer.from(JSON.stringify(incompatible))
+  const incompatibleDigest = createHash('sha256').update(incompatibleBytes).digest('hex')
+  const incompatibleObject = join(publication.object, '..', incompatibleDigest + '.json')
+  writeFileSync(incompatibleObject, incompatibleBytes, { mode: 0o400 })
+  writeFileSync(publication.lock, JSON.stringify({ ...lock,
+    asset: { ...lock.asset, sha256: incompatibleDigest, bytes: incompatibleBytes.length } }))
+  assert.throws(() => workflow.native.digest(entry.published), /LFX 流程内容与发布摘要不一致/)
+  lock.asset.publishedVersionId = '0'.repeat(64)
+  writeFileSync(publication.lock, JSON.stringify(lock))
+  assert.throws(() => workflow.native.digest(entry.published), /锁与数据版本不符/)
+  lock.asset.publishedVersionId = entry.publishedVersionId
+  writeFileSync(publication.lock, JSON.stringify(lock))
+  const previous = entry.published
+  writeFileSync(file, '# 新发布固定输入')
+  const revised = workflow.native.freeze(draft)
+  publishCompositionVersion(entry, { ...draft, flowDigest: revised })
+  saveCatalog()
+  assert.notEqual(revised, digest)
+  assert.equal(workflow.native.digest(previous), digest)
+  assert.equal(workflow.native.digest(entry.published), revised)
+})
+
 test('原生固定子编排参与发布、下架和删除依赖检查，父绑定可包含子绑定的超集', t => {
   const root = workspace(t), child = { id: 'leaf' }; save(root, 'leaf', flow())
   publishCompositionVersion(child, { ...config('leaf'), flowDigest: freezeLfxBundle(root, 'leaf', config('leaf')) })
@@ -191,7 +251,16 @@ from hep_lfx import HepInput, HepChild
 print(json.dumps(flow([node(HepInput,'input'),node(HepChild,'child',output=True,composition_id='typed',version_id=${JSON.stringify(child.publishedVersionId)})],[edge('input','child')])))
 `], { cwd: join(program, 'platform/mcp/lfx'), encoding: 'utf8' }))
   save(root, 'parent', parent)
+  const padding = join(root, 'mcp/compositions/parent/src/padding.py')
+  mkdirSync(join(padding, '..'), { recursive: true })
+  writeFileSync(padding, '# 固定本地输入' + ' '.repeat(1024 * 1024))
+  parent.metadata = { hep: { modules: { local: 'compositions/parent/src/padding.py' } } }
+  save(root, 'parent', parent)
   const parentFixed = { ...config('parent'), flowDigest: freezeLfxBundle(root, 'parent', config('parent')) }
+  const lockedParent = { id: 'parent' }; publishCompositionVersion(lockedParent, parentFixed)
+  writeFileSync(join(root, 'mcp/compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [child, lockedParent] }))
+  exportFrozenCompositionSource(root, lockedParent.id)
+  rmSync(join(root, 'mcp/compositions/parent/versions', parentFixed.flowDigest, 'bundle.json'))
   writeFileSync(join(source, 'index.ts'), 'throw new Error("不得加载已修改的草稿")')
   const script = `
 import assert from 'node:assert/strict';

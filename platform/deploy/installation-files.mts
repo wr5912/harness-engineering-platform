@@ -8,6 +8,7 @@ import { workspaceTargets } from './workspace.mts'
 import { managerHome } from '../manager-home.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
+import { verifyFrozenLfxSources } from '../plugin/src/mcp/lfx-assets.ts'
 import { workspaceLocalPath } from '../paths.mts'
 
 export interface InstallationLocation {
@@ -122,6 +123,7 @@ function verifyStagedRoots(location: InstallationLocation, pending: ReturnType<t
   const data = workspace ? join(workspace, bundlePaths.data) : pending.find(item => item.id === 'data')!.staged
   const prefix = workspace ? join(workspace, bundlePaths.program) : pending.find(item => item.id === 'program')!.staged
   if (installedLocation(prefix, data).workspaceId !== location.workspaceId) throw new Error('备份数据根工作区身份与清单不符')
+  verifyFrozenLfxSources(data)
 }
 
 /** 先在同一文件系统恢复所有根，校验完成后再发放，保留原有空目标。 */

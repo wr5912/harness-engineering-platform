@@ -1,43 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { readCompositions, type Catalog } from '../plugin/src/mcp/compositions.ts'
-import { lfxDigest, validateLfxFlow } from '../plugin/src/mcp/lfx-assets.ts'
+import { readCompositions } from '../plugin/src/mcp/compositions.ts'
+import { decodeFrozenLfxBundle } from '../plugin/src/mcp/lfx-assets.ts'
+import { assertFrozenAsset, compositionCatalogPath as catalogPath, frozenBundlePath as assetPath, frozenCompositionSourceDirectory,
+  frozenObjectStore as objectStore, frozenSourceLockPath as lockPath, frozenSourceLocks as sourceLocks, frozenStoredObject as storedObject,
+  maxTrackedCompositionBytes as maxTrackedBytes, readFrozenObject, readFrozenSourceLock, type SourceLock } from '../plugin/src/mcp/lfx-source-lock.ts'
 import { dataPath } from '../plugin/src/tasks/files.ts'
-import { workspaceLocalRelativePath } from '../paths.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { sha256File, verifyEntries, type FileEntry, type FrozenCompositionAsset, type Manifest } from './manifest.mts'
 
 const artifactRoot = `${bundlePaths.offline}/lfx-artifacts`
-const sourceNamespace = 'lfx-compositions'
-export const frozenCompositionSourceDirectory = workspaceLocalRelativePath('artifacts', sourceNamespace)
-const catalogPath = 'mcp/compositions.json'
-const maxTrackedBytes = 1024 * 1024
-const digest = /^[a-f0-9]{64}$/
-const assetPath = (asset: Pick<FrozenCompositionAsset, 'id' | 'flowDigest'>) =>
-  `mcp/compositions/${asset.id}/versions/${asset.flowDigest}/bundle.json`
+export { frozenCompositionSourceDirectory }
 const archiveLockPath = (path: string) => path.startsWith(`${bundlePaths.data}/mcp/compositions/`) && path.endsWith('/bundle.asset.json')
 const objectPath = (asset: FrozenCompositionAsset) => `${artifactRoot}/${asset.sha256}.json`
-const lockPath = (asset: Pick<FrozenCompositionAsset, 'id' | 'flowDigest'>) => join(dirname(assetPath(asset)), 'bundle.asset.json')
-const objectStore = (dataRoot: string, directory?: string) => directory ?? dataPath(dataRoot, workspaceLocalRelativePath('artifacts'))
-const storedObject = (store: string, asset: FrozenCompositionAsset) => dataPath(store, `${sourceNamespace}/${asset.sha256}.json`)
-
-type SourceLock = { schemaVersion: 1; asset: FrozenCompositionAsset; mode: number }
-
-function identity(asset: FrozenCompositionAsset): void {
-  if (!asset || typeof asset !== 'object' || !/^[a-z0-9-]{1,80}$/.test(asset.id)
-    || !digest.test(asset.publishedVersionId) || !digest.test(asset.flowDigest) || !digest.test(asset.sha256)
-    || !Number.isSafeInteger(asset.bytes) || asset.bytes <= maxTrackedBytes) {
-    throw new Error('冻结组合制品的发布身份或摘要无效')
-  }
-}
-
-function validateBundle(file: string, asset: FrozenCompositionAsset): void {
-  if (lstatSync(file).size !== asset.bytes) throw new Error(`冻结组合制品大小不符：${asset.id}`)
-  const bundle = JSON.parse(readFileSync(file, 'utf8'))
-  if (lfxDigest(bundle) !== asset.flowDigest) throw new Error(`冻结组合制品语义摘要不符：${asset.id}`)
-  validateLfxFlow(bundle.flow)
-}
 
 function sameAsset(left: FrozenCompositionAsset, right: FrozenCompositionAsset): boolean {
   return left.id === right.id && left.publishedVersionId === right.publishedVersionId
@@ -45,38 +21,7 @@ function sameAsset(left: FrozenCompositionAsset, right: FrozenCompositionAsset):
 }
 
 function verifyObject(file: string, asset: FrozenCompositionAsset): void {
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() || sha256File(file) !== asset.sha256) {
-    throw new Error(`冻结组合源制品缺失或字节摘要不符：${asset.id}`)
-  }
-  validateBundle(file, asset)
-}
-
-function readSourceLock(dataRoot: string, entry: Catalog['compositions'][number], flowDigest: string): SourceLock | undefined {
-  const path = dataPath(dataRoot, lockPath({ id: entry.id, flowDigest }))
-  const info = lstatSync(path, { throwIfNoEntry: false })
-  if (!info) return undefined
-  if (!info.isFile()) throw new Error(`冻结组合源制品锁须为普通文件：${entry.id}`)
-  const lock: SourceLock = JSON.parse(readFileSync(path, 'utf8'))
-  if (lock?.schemaVersion !== 1 || !Number.isSafeInteger(lock.mode) || lock.mode < 0 || lock.mode > 0o777) {
-    throw new Error(`冻结组合源制品锁无效：${entry.id}`)
-  }
-  identity(lock.asset)
-  if (lock.asset.id !== entry.id || lock.asset.flowDigest !== flowDigest || !entry.versions?.some(
-    version => version.versionId === lock.asset.publishedVersionId && version.config.flowDigest === flowDigest,
-  )) throw new Error(`冻结组合源制品锁与数据版本不符：${entry.id}`)
-  return lock
-}
-
-function sourceLocks(dataRoot: string, catalog: Catalog): Map<string, SourceLock> {
-  const locks = new Map<string, SourceLock>()
-  for (const entry of catalog.compositions) {
-    const digests = new Set(entry.versions?.map(version => version.config.flowDigest).filter((digest): digest is string => Boolean(digest)))
-    for (const flowDigest of digests) {
-      const lock = readSourceLock(dataRoot, entry, flowDigest)
-      if (lock) locks.set(assetPath(lock.asset), lock)
-    }
-  }
-  return locks
+  decodeFrozenLfxBundle(readFrozenObject(file, asset), asset.flowDigest)
 }
 
 function publishOnce(target: string, prepare: (temporary: string) => void, verifyExisting: () => void): void {
@@ -115,7 +60,7 @@ export function exportFrozenCompositionSource(dataRoot: string, id: string, arti
   const from = dataPath(dataRoot, assetPath({ id, flowDigest }))
   const path = dataPath(dataRoot, lockPath({ id, flowDigest }))
   const store = objectStore(dataRoot, artifacts)
-  const existing = readSourceLock(dataRoot, entry, flowDigest)
+  const existing = readFrozenSourceLock(dataRoot, { id, flowDigest }, catalog)
   const info = lstatSync(from, { throwIfNoEntry: false })
   if (!info && existing) {
     const object = storedObject(store, existing.asset)
@@ -132,7 +77,7 @@ export function exportFrozenCompositionSource(dataRoot: string, id: string, arti
   if (!existing) {
     publishOnce(path, temporary => writeFileSync(temporary, JSON.stringify(lock, null, 2) + '\n', { mode: 0o644, flag: 'wx' }),
       () => {
-        const competing = readSourceLock(dataRoot, entry, flowDigest)
+        const competing = readFrozenSourceLock(dataRoot, { id, flowDigest }, catalog)
         if (!competing || !sameAsset(competing.asset, asset) || competing.mode !== mode) throw new Error(`冻结组合源制品锁并发变化：${id}`)
       })
   }
@@ -145,20 +90,22 @@ export function materializeFrozenCompositionSources(data: string, originalDataRo
   const locks = sourceLocks(data, catalog)
   if (!locks.size) return
   const store = objectStore(originalDataRoot, artifacts)
+  const stagedStore = objectStore(data)
   for (const [path, { asset, mode }] of locks) {
     const target = dataPath(data, path)
     const present = lstatSync(target, { throwIfNoEntry: false })
     if (present) {
       verifyObject(target, asset)
       if ((present.mode & 0o777) !== mode) throw new Error(`冻结组合源文件权限与锁不符：${asset.id}`)
-      continue
+      saveSourceObject(stagedStore, target, asset)
+    } else {
+      const object = storedObject(store, asset)
+      verifyObject(object, asset)
+      mkdirSync(dirname(target), { recursive: true })
+      copyFileSync(object, target, constants.COPYFILE_EXCL)
+      chmodSync(target, mode)
+      saveSourceObject(stagedStore, target, asset)
     }
-    const object = storedObject(store, asset)
-    verifyObject(object, asset)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(object, target, constants.COPYFILE_EXCL)
-    chmodSync(target, mode)
-    if (sha256File(target) !== asset.sha256) throw new Error(`冻结组合源制品在物化时发生变化：${asset.id}`)
   }
 }
 
@@ -185,7 +132,7 @@ export function publishFrozenCompositions(staging: string): FrozenCompositionAss
     const asset = { id, publishedVersionId, flowDigest, sha256: sha256File(from), bytes: info.size }
     const lock = locks.get(path)
     if (lock && (!sameAsset(lock.asset, asset) || lock.mode !== (info.mode & 0o777))) throw new Error(`冻结组合源制品与锁不符：${id}`)
-    validateBundle(from, asset)
+    verifyObject(from, asset)
     const to = dataPath(staging, objectPath(asset))
     mkdirSync(dirname(to), { recursive: true })
     const previous = lstatSync(to, { throwIfNoEntry: false })
@@ -197,6 +144,7 @@ export function publishFrozenCompositions(staging: string): FrozenCompositionAss
     } else renameSync(from, to)
     assets.push(asset)
   }
+  if (locks.size) rmSync(dataPath(data, frozenCompositionSourceDirectory), { recursive: true, force: true })
   return assets
 }
 
@@ -232,7 +180,7 @@ export function inspectFrozenCompositions(bundleRoot: string, manifest: Manifest
   const objects = new Map<string, FileEntry>()
   const seen = new Set<string>()
   const assets = locked.map(asset => {
-    identity(asset)
+    assertFrozenAsset(asset)
     const published = catalog.compositions.find(entry => entry.id === asset.id)
     const target = assetPath(asset), object = objectPath(asset)
     const lock = locks.get(target)
@@ -257,7 +205,7 @@ export function inspectFrozenCompositions(bundleRoot: string, manifest: Manifest
   if (!lstatSync(store, { throwIfNoEntry: false })?.isDirectory()) throw new Error('安装包缺少冻结组合制品目录')
   const problems = verifyEntries(store, [...objects.values()])
   if (problems.length) throw new Error(`冻结组合制品校验失败：${problems.join('、')}`)
-  for (const { asset, source } of assets) validateBundle(source, asset)
+  for (const { asset, source } of assets) verifyObject(source, asset)
   return assets
 }
 

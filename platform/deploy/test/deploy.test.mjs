@@ -412,7 +412,13 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(program, 'platform/plugin/build.mjs'), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {dirname,join} from 'node:path';
-if(!existsSync(join(process.env.HARNESS_ASSET_ROOT,${JSON.stringify(frozenFixtures[1].path)})))throw new Error('构建前未物化固定源版本');
+const root=process.env.HARNESS_ASSET_ROOT, asset=join(root,${JSON.stringify(frozenFixtures[1].path)});
+if(!existsSync(asset))throw new Error('构建前未物化固定源版本');
+if (existsSync(join(dirname(asset),'bundle.asset.json'))) {
+ const {loadLfxBundle,lfxDigest}=await import(${JSON.stringify(new URL('../../plugin/src/mcp/lfx-assets.ts', import.meta.url).href)});
+ const config=${JSON.stringify(frozenFixtures[1].entry.published)};
+ if(lfxDigest(loadLfxBundle(root,config.workflow,config))!==config.flowDigest)throw new Error('构建前未准备冻结源制品');
+}
 const source=readFileSync(new URL('../deploy/install.sh',import.meta.url),'utf8');
 for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js','lib/hep-gateway.js','lib/hep-business-control.js','lib/hep-evaluation.js','lib/hep-assistant-tools.js','lib/native-mcp/index.mjs','lib/native-mcp/client.js','lib/native-mcp/package.json','business/runtime.js','business/mcp-manager.js','../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
  const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export default '+JSON.stringify(source)+';\\n');
@@ -530,6 +536,13 @@ process.exit(result.status ?? 1)
     run('git', ['clone', '--quiet', '--no-tags', '--depth', '1', pathToFileURL(stagedSource).href, cleanCheckout])
     assert.notEqual(spawnSync('git', ['-C', cleanCheckout, 'cat-file', '-e', oldBlob]).status, 0)
     const cleanOptions = { ...options, dataRoot: cleanCheckout, artifactsDir: durableStore }
+    mkdirSync(join(cleanCheckout, '.local/artifacts/lfx-compositions'), { recursive: true })
+    const checkoutObject = join(cleanCheckout, '.local/artifacts/lfx-compositions', rawDigest + '.json')
+    write(checkoutObject, large.bytes)
+    const checkoutCatalog = readCompositions(join(cleanCheckout, 'mcp/compositions.json')).catalog
+    assert.equal(lfxDigest(loadLfxBundle(cleanCheckout, large.entry.id,
+      versionConfig(checkoutCatalog, large.entry.id, large.entry.publishedVersionId), checkoutCatalog)), large.flowDigest)
+    rmSync(checkoutObject)
     const movedObject = exported.object + '.moved'
     renameSync(exported.object, movedObject)
     try {
