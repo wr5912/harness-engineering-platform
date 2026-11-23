@@ -444,7 +444,8 @@ function fiveRepoArtifactSource() {
     git(path, 'add', '.'); git(path, 'commit', '-m', 'fixture snapshot')
   }
   repository(source, { '.hep-lab/sources.json': '{}', '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\ninstall/\n' })
-  repository(home, { 'AGENTS.md': 'fixture manager' })
+  repository(home, { 'AGENTS.md': 'fixture manager',
+    'profiles/harness-platform/package.json': '{"name":"harness-platform","version":"0.0.0"}\n' })
   repository(data, { '.gitignore': '.local/\n', 'workspace.json': '{"id":"voice-fixture","extensions":[]}',
     'config/repositories.json': JSON.stringify({ repositories: [{ id: 'business-agents', path: '../business-agents' }] }) })
   writeLauncher(source, `import os
@@ -478,12 +479,12 @@ const path = new URL(name,import.meta.url); mkdirSync(new URL('./',path),{recurs
   write(join(hostResources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch, version: dockerResourceVersions.docker,
     composeVersion: dockerResourceVersions.compose, files: hostFiles, sources: { docker: {}, compose: {} } }))
   writeChecksums(hostResources, hostFiles)
-  return { program, data, home, business, assetsDir, arch, git, repository }
+  return { program, data, business, assetsDir, arch, git, repository }
 }
 
 test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢复原路径和持久副本', async t => {
   const fixture = fiveRepoArtifactSource()
-  const { program, business, data, home, assetsDir, arch, git, repository } = fixture
+  const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh/managed/voice/assets'
   const declaration = 'dsh/managed/artifacts.json', checksums = assets + '/SHA256SUMS'
   const store = '.local/artifacts/business-assets', medium = 'install/offline/business-artifacts'
@@ -510,16 +511,10 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
   })
   git(business, 'tag', 'inline-v1')
   const publish = name => {
-    const previous = process.env.HARNESS_MANAGER_DSH_HOME
-    process.env.HARNESS_MANAGER_DSH_HOME = home
     const out = join(root, name), media = out + '-unpacked'
-    try {
-      const result = pack({ programRoot: program, dataRoot: data, assetsDir, arch, out, includeImage: false, includeData: true })
-      zipExtract(result.archive, media)
-      return { media, archive: result.archive, manifest: readManifest(join(media, bundlePaths.manifest)) }
-    } finally {
-      if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous
-    }
+    const result = pack({ programRoot: program, dataRoot: data, assetsDir, arch, out, includeImage: false, includeData: true })
+    zipExtract(result.archive, media)
+    return { media, archive: result.archive, manifest: readManifest(join(media, bundlePaths.manifest)) }
   }
   const deploy = (media, name) => {
     const target = join(root, name)
