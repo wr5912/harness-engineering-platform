@@ -1,6 +1,6 @@
 import { isIP } from 'node:net'
 import { escapeHtml as e, jsonText, safeProjection } from './common.ts'
-import { buildAdvice, codeLabel as adviceCodeLabel, EXECUTION_BOUNDARY, failureReason, safeText } from './inspection-advice.mjs'
+import { buildAdvice, codeLabel as adviceCodeLabel, EXECUTION_BOUNDARY, failureReason, safeText } from '@hep-extension/report-advice'
 
 /** 只读、离线报告模型。标识和原结论不由报告层重判；不执行扫描或生成下载地址。 */
 type Data = Record<string, any>

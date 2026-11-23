@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +10,8 @@ import { graphLayout } from '../src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { businessModule, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
 const python = process.env.HEP_LFX_PYTHON
@@ -22,9 +24,15 @@ function workspace(t) {
   return root
 }
 function framework(t) {
-  const root = workspace(t), previous = process.env.HARNESS_PROGRAM_ROOT
+  const root = workspace(t), previous = process.env.HARNESS_PROGRAM_ROOT, previousHep = process.env.HEP_ROOT
   process.env.HARNESS_PROGRAM_ROOT = root
-  t.after(() => { if (previous === undefined) delete process.env.HARNESS_PROGRAM_ROOT; else process.env.HARNESS_PROGRAM_ROOT = previous })
+  process.env.HEP_ROOT = root
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESS_PROGRAM_ROOT
+    else process.env.HARNESS_PROGRAM_ROOT = previous
+    if (previousHep === undefined) delete process.env.HEP_ROOT
+    else process.env.HEP_ROOT = previousHep
+  })
   const source = join(root, 'platform/mcp/security-operations/src')
   mkdirSync(source, { recursive: true }); mkdirSync(join(root, 'platform/plugin/src/mcp'), { recursive: true })
   return source
@@ -199,4 +207,111 @@ try {
 } catch(error) { console.error(error); process.exit(1); }
 `
   execFileSync(process.execPath, ['--input-type=module', '-'], { input: script, timeout: 40_000, env: { ...process.env, HARNESS_PROGRAM_ROOT: program } })
+})
+
+
+function reportModuleWorkspace(t) {
+  const parent = workspace(t), data = join(parent, 'data'), business = join(parent, 'business')
+  const packagePath = join(business, 'agents/sample-agent/dsh/managed/report-package')
+  const file = join(packagePath, 'advice.mjs'), registry = join(data, 'workspace.json')
+  const recorded = 'export function codeLabel() { return "固定报告摘要" }\n'
+  const sha256 = createHash('sha256').update(recorded).digest('hex')
+  const packageJson = join(packagePath, 'package.json')
+  const binding = { source: 'business:sample-agent', package: 'dsh/managed/report-package', export: './advice', sha256 }
+  const register = value => writeFileSync(registry, JSON.stringify({ extensions: [
+    { id: 'security-operations-compositions', path: 'mcp', imports: { [REPORT_ADVICE_IMPORT]: value } },
+  ] }))
+  const expose = path => writeFileSync(packageJson, JSON.stringify({ exports: { './advice': path } }))
+  mkdirSync(data)
+  mkdirSync(packagePath, { recursive: true })
+  writeFileSync(file, recorded)
+  expose('./advice.mjs')
+  register(binding)
+  const previous = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previous
+  })
+  return { data, file, packagePath, recorded, binding, expose, register }
+}
+
+function fixedReportFlow(data, id, contents) {
+  const definition = { ...flow(), metadata: { hep: { typescript: 'src/index.ts' } } }
+  save(data, id, definition)
+  const source = join(data, 'mcp/compositions', id, 'src')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(join(source, 'index.ts'), contents)
+  const model = config(id)
+  writeFileSync(join(data, 'mcp/compositions.json'), JSON.stringify({
+    schema_version: '1.0', compositions: [{ id, draft: model }],
+  }))
+  return model
+}
+
+test('报告发布冻结同一绑定的业务导出，缺失来源时继续读取原制品', async t => {
+  const f = reportModuleWorkspace(t), id = 'sample-report'
+  const model = fixedReportFlow(f.data, id, `import { codeLabel } from '${REPORT_ADVICE_IMPORT}'; export const label = () => codeLabel();`)
+  const digest = freezeLfxBundle(f.data, id, model)
+  const path = join(f.data, 'mcp/compositions', id, 'versions', digest, 'bundle.json')
+  const bytes = readFileSync(path)
+  const body = loadLfxBundle(f.data, id, { ...model, flowDigest: digest }).typescript
+  const render = await import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'))
+  assert.equal(render.label(), '固定报告摘要')
+
+  rmSync(f.file)
+  assert.equal(loadLfxBundle(f.data, id, { ...model, flowDigest: digest }).typescript, body)
+  assert.deepEqual(readFileSync(path), bytes)
+  assert.throws(() => loadLfxBundle(f.data, id, model), /业务模块.*包、公开导出或文件不可用/)
+  const independent = fixedReportFlow(f.data, 'plain-report', 'export const label = () => "独立报告"')
+  assert.ok(loadLfxBundle(f.data, 'plain-report', independent).typescript)
+})
+
+test('报告模块拒绝越界导出、摘要不符以及未登记的业务文件依赖', t => {
+  const f = reportModuleWorkspace(t)
+  f.expose('../outside.mjs')
+  assert.throws(() => businessModule(f.data, REPORT_ADVICE_IMPORT), /包、公开导出或文件不可用/)
+  f.expose('./advice.mjs')
+  writeFileSync(f.file, 'export const label = "未登记版本"')
+  assert.throws(() => businessModule(f.data, REPORT_ADVICE_IMPORT), /内容摘要不一致/)
+
+  const linked = 'export { codeLabel } from "./other.mjs"'
+  writeFileSync(f.file, linked)
+  writeFileSync(join(f.packagePath, 'other.mjs'), f.recorded)
+  f.register({ ...f.binding, sha256: createHash('sha256').update(linked).digest('hex') })
+  const id = 'scope-report'
+  const model = fixedReportFlow(f.data, id, `export { codeLabel } from '${REPORT_ADVICE_IMPORT}'`)
+  assert.throws(() => loadLfxBundle(f.data, id, model), /依赖超出.*已登记业务导出/)
+})
+
+test('生产扩展构建把固定报告导出编进独立插件', async t => {
+  const f = reportModuleWorkspace(t)
+  fixedReportFlow(f.data, 'build-report', `
+    import { codeLabel } from '${REPORT_ADVICE_IMPORT}'
+    export const create = () => ({ inputSchema: { description: codeLabel() }, connections: () => [] })
+  `)
+  const builder = join(program, 'platform/mcp/security-operations/build.mjs')
+  const build = () => execFileSync(process.execPath, [builder], {
+    encoding: 'utf8', env: { ...process.env, HARNESS_ASSET_ROOT: f.data, HARNESS_PROGRAM_ROOT: program },
+  }).trim()
+  const output = build()
+  const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
+  writeFileSync(f.file, updated)
+  f.register({ ...f.binding, sha256: createHash('sha256').update(updated).digest('hex') })
+  assert.notEqual(build(), output)
+  rmSync(f.file)
+  const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
+  const extension = {}
+  const previousData = process.env.HARNESS_ASSET_ROOT
+  process.env.HARNESS_ASSET_ROOT = f.data
+  try {
+    let stop
+    plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
+      effect: apply => { stop = apply() } })
+    try { assert.equal(extension.workflows['build-report'].inputSchema.description, '固定报告摘要') }
+    finally { stop?.() }
+  } finally {
+    if (previousData === undefined) delete process.env.HARNESS_ASSET_ROOT
+    else process.env.HARNESS_ASSET_ROOT = previousData
+  }
 })

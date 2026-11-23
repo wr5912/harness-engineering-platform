@@ -6,9 +6,20 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test, { after } from 'node:test'
+import { businessModule, REPORT_ADVICE_IMPORT } from '../../../extensions/business-module.mts'
+import { workflowImportAliases } from '../workflow-imports.mts'
 
 const framework = dirname(dirname(fileURLToPath(import.meta.url)))
-const root = join(process.env.HARNESS_ASSET_ROOT, 'mcp')
+const assets = process.env.HARNESS_ASSET_ROOT
+const root = join(assets, 'mcp')
+const advice = businessModule(assets, REPORT_ADVICE_IMPORT)
+const alias = workflowImportAliases(process.env.HARNESS_PROGRAM_ROOT, { [REPORT_ADVICE_IMPORT]: advice.file })
+const previousBusiness = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+process.env.HARNESS_BUSINESS_AGENTS_ROOT = advice.repository
+after(() => {
+  if (previousBusiness === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previousBusiness
+})
 const require = createRequire(join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/package.json'))
 const { build } = require('esbuild')
 const directory = await mkdtemp(join(tmpdir(), 'inspection-test-'))
@@ -21,6 +32,7 @@ const { publishCompositionVersion } = await import(join(process.env.HARNESS_PROG
 const nativeRoot = join(directory, 'native'), catalog = { schema_version: '1.0', compositions: [] }
 // 通用源码来自程序仓库，夹具仅持有用户编排。
 await mkdir(join(nativeRoot, 'mcp/compositions'), { recursive: true })
+await cp(join(assets, 'workspace.json'), join(nativeRoot, 'workspace.json'))
 for (const id of ids) {
   const identity = 'inspection-' + id, target = join(nativeRoot, 'mcp/compositions', identity)
   await cp(join(root, 'compositions', identity), target, { recursive: true, filter: path => basename(path) !== 'versions' })
@@ -39,7 +51,7 @@ for (const id of ids) {
 const modules = {}
 for (const id of ids) {
   const target = join(directory, id + '.mjs')
-  await build({ entryPoints: [join(root, `compositions/inspection-${id}/src/index.ts`)], outfile: target, bundle: true, format: 'esm', platform: 'node', logLevel: 'silent', alias: { '@harness-platform/security-operations': join(framework, 'src'), '@mcp/inspection': join(framework, 'src/inspection/index.ts'), '@harness-platform/mcp/workflow-graph': join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/src/mcp/workflow-graph.ts') } })
+  await build({ entryPoints: [join(root, `compositions/inspection-${id}/src/index.ts`)], outfile: target, bundle: true, format: 'esm', platform: 'node', logLevel: 'silent', alias })
   const module = await import(pathToFileURL(target).href)
   modules[id] = { ...module, create(soc) {
     const workflow = lfxWorkflow(nativeRoot, 'inspection-' + id, module.create(soc), soc)
@@ -60,6 +72,7 @@ test('删除旧包及当前编排后仍可构建，剩余工作流正常登记',
   const fixture = await mkdtemp(join(tmpdir(), 'mcp-deleted-build-'))
   t.after(() => rm(fixture, { recursive: true, force: true }))
   await cp(root, join(fixture, 'mcp'), {recursive:true,filter: path => !['.local','node_modules'].includes(basename(path))})
+  await cp(join(assets, 'workspace.json'), join(fixture, 'workspace.json'))
   const { readCompositions, writeCompositions } = await import(join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/src/mcp/compositions.ts'))
   const file = join(fixture,'mcp/compositions.json'), state = readCompositions(file)
   state.catalog.compositions = state.catalog.compositions.filter(entry => entry.id !== 'inspection-deep')
@@ -84,6 +97,7 @@ test('实现摘要跟踪实际共享依赖，未引用的源码不改变工作�
   const fixture = await mkdtemp(join(tmpdir(), 'mcp-dependency-build-'))
   t.after(() => rm(fixture, { recursive: true, force: true }))
   await cp(root, join(fixture, 'mcp'), { recursive: true, filter: path => !['.local', 'node_modules'].includes(basename(path)) })
+  await cp(join(assets, 'workspace.json'), join(fixture, 'workspace.json'))
   const id = 'dependency-check', source = join(fixture, 'mcp/compositions', id, 'src')
   await mkdir(source, { recursive: true })
   await writeFile(join(source, 'index.ts'), `import { value } from './dependency-check.ts'; export const create = () => ({ value, connections: () => [], inputSchema: {} })`)

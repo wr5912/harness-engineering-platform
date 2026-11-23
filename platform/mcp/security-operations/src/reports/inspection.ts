@@ -1,7 +1,7 @@
 import { escapeHtml as e, jsonText, safeProjection, renderDocument, statusLabel, statusTone } from './common.ts'
 import { buildInspectionOperations, renderInspectionOperationsParts } from './inspection-operations.ts'
 import { withCompletion } from '../inspection/completion.ts'
-import { codeLabel } from './inspection-advice.mjs'
+import { codeLabel } from '@hep-extension/report-advice'
 
 type Data = Record<string, any>
 type Category = '设备' | '漏洞' | '基线' | '业务' | '其他'

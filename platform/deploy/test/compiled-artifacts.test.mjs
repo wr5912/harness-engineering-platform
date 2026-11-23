@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -22,15 +23,28 @@ for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js',
  '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']){const target=new URL(file,import.meta.url);mkdirSync(dirname(target.pathname),{recursive:true});writeFileSync(target,'export {};\\n')}`)
   mkdirSync(join(f.program, 'platform/plugin/node_modules'))
   f.write(join(f.program, 'platform/extensions/entries.json'), JSON.stringify({ 'fixture-extension': 'platform/extensions/fixture/build.mjs' }))
-  f.write(join(f.data, 'workspace.json'), JSON.stringify({ extensions: [{ id: 'fixture-extension', path: 'mcp' }] }))
+  const advice = 'export const label = "固定离线报告"'
+  const specifier = '@hep-extension/report-advice'
+  const moduleSource = new URL('../../extensions/business-module.mts', import.meta.url).href
+  const binding = { source: 'business:sample-agent', package: 'dsh/managed/report', export: './advice',
+    sha256: createHash('sha256').update(advice).digest('hex') }
+  f.write(join(f.root, 'manager-workspace/business-agents/agents/sample-agent/dsh/managed/report/package.json'),
+    JSON.stringify({ exports: { './advice': './advice.mjs' } }))
+  f.write(join(f.root, 'manager-workspace/business-agents/agents/sample-agent/dsh/managed/report/advice.mjs'), advice)
+  f.write(join(f.data, 'workspace.json'), JSON.stringify({ extensions: [
+    { id: 'fixture-extension', path: 'mcp', imports: { [specifier]: binding } },
+  ] }))
   f.write(join(f.data, 'mcp/input.txt'), '冻结的数据源码')
   f.write(join(f.program, 'platform/extensions/fixture/build.mjs'), `import {mkdirSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs';import {join} from 'node:path';
-const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
+import {businessModule} from ${JSON.stringify(moduleSource)};
+const registered=businessModule(process.env.HARNESS_ASSET_ROOT,${JSON.stringify(specifier)});
+const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),readFileSync(registered.file,'utf8')+';'+ 'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
   const outputs = compileProgramArtifacts(f.program, f.data)
   assert.deepEqual(outputs, [{ id: 'fixture-extension', output: 'mcp/.local/build-cache/frozen-output' }])
   const output = join(f.data, outputs[0].output)
   const extension = await import(pathToFileURL(join(output, 'plugin.js')).href)
   assert.equal(extension.default, '冻结的数据源码')
+  assert.equal(extension.label, '固定离线报告')
   assert.equal(existsSync(join(output, 'node_modules')), false)
   assert.ok(existsSync(join(f.program, 'platform/plugin/node_modules')))
 })
