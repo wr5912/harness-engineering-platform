@@ -222,7 +222,7 @@ test('原生管理器与平台网关一致展开 OpenAPI form/explode 对象查�
   })
   const native = await dispatch({ action: 'callTool', serverId: service.id, toolName: 'list_alerts', arguments: args })
   assert.equal(native.status, 200)
-  assert.equal(native.value.isError, false)
+  assert.equal(native.value.isError, false, JSON.stringify(native.value))
   assert.deepEqual(JSON.parse(native.value.content[0].text).query, expected)
 
   const root = await mkdtemp(join(tmpdir(), 'native-object-query-'))

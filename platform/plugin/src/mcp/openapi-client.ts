@@ -294,6 +294,28 @@ export function structuredSchema(schema: any): boolean {
     || ['oneOf', 'anyOf', 'allOf'].some(key => schema[key]?.some(structuredSchema)))
 }
 
+function expandFormQueryArrays(url: URL, parameters: readonly any[], args: Record<string, unknown>): void {
+  const fields = new Map<string, readonly unknown[]>()
+  for (const parameter of parameters) {
+    const value = args[parameter.name]
+    if (parameter.in !== 'query' || (parameter.style ?? 'form') !== 'form' || parameter.explode === false
+      || !value || typeof value !== 'object' || Array.isArray(value)) continue
+    for (const [name, items] of Object.entries(value)) {
+      if (Array.isArray(items) && items.every(item => item === null || ['string', 'number', 'boolean'].includes(typeof item))) fields.set(name, items)
+    }
+  }
+  if (!fields.size) return
+  // Swagger Client 将 form/explode 对象中的数组编码成 JSON，保持原有业务接口的重复字段约定。
+  url.search = url.search.slice(1).split('&').flatMap(pair => {
+    const [name, value] = new URLSearchParams(pair).entries().next().value ?? []
+    const items = name === undefined ? undefined : fields.get(name)
+    if (!items || value !== JSON.stringify(items)) return [pair]
+    fields.delete(name!)
+    const rawName = pair.slice(0, pair.indexOf('='))
+    return items.map(item => `${rawName}=${encodeURIComponent(String(item))}`)
+  }).join('&')
+}
+
 export function buildApiRequest(source: { spec: any; specUrl: string }, item: any, args: Record<string, any> = {}) {
   const parameters = { ...args }
   for (const parameter of item.parameters) {
@@ -323,5 +345,7 @@ export function buildApiRequest(source: { spec: any; specUrl: string }, item: an
   // Swagger Client 使用 Content-Type；先统一大小写，避免 fetch 合并成两个媒体类型。
   const headers = new Headers(request.headers)
   if (contentType) headers.set('content-type', contentType)
-  return { url: new URL(request.url), init: { method: request.method.toUpperCase(), headers, body: request.body } as RequestInit }
+  const url = new URL(request.url)
+  expandFormQueryArrays(url, item.parameters, args)
+  return { url, init: { method: request.method.toUpperCase(), headers, body: request.body } as RequestInit }
 }

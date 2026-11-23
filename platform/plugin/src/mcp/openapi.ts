@@ -185,30 +185,6 @@ export function redacted(value: any): any {
   ]))
 }
 
-export function appendQueryParameter(query: URLSearchParams, parameter: any, value: any) {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    if ((parameter.style ?? 'form') !== 'form') throw new Error(`不支持的对象查询参数编码：${parameter.name}`)
-    if (parameter.explode === false) {
-      const fields: string[] = []
-      for (const [key, item] of Object.entries(value)) {
-        if (item !== null && typeof item === 'object') throw new Error(`不支持嵌套对象查询参数：${parameter.name}`)
-        if (item !== undefined && item !== null) fields.push(key, String(item))
-      }
-      query.append(parameter.name, fields.join(','))
-      return
-    }
-    for (const [key, item] of Object.entries(value)) {
-      if (item && typeof item === 'object' && !Array.isArray(item)) throw new Error(`不支持嵌套对象查询参数：${parameter.name}`)
-      if (item !== undefined && item !== null) appendQueryParameter(query, { name: key }, item)
-    }
-  } else {
-    for (const item of Array.isArray(value) ? value : [value]) {
-      if (item !== null && typeof item === 'object') throw new Error(`查询参数必须为标量：${parameter.name}`)
-      query.append(parameter.name, String(item))
-    }
-  }
-}
-
 export async function callOpenApiOperation(source: LoadedOpenApi, operationId: string, args: Record<string, any>, signal?: AbortSignal, control?: ManagedDispatch) {
   const operation = source.operations.get(operationId)
   if (!operation) throw new Error(`OpenAPI 操作不存在：${operationId}`)
