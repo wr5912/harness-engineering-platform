@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { parseEnv } from 'node:util'
 import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
@@ -194,6 +195,40 @@ test('仅配置模型的独立包生成可初始化的空 MCP 配置，不要求
   assert.deepEqual(config.modelPatch, modelPatch)
   assert.deepEqual(config.mcp.servers, [])
   assert.deepEqual(config.mcp.groups, [])
+})
+
+test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留显式的目标地址', t => {
+  const f = fixture(t)
+  const managed = join(f.candidate, 'dsh/managed/web-profile.seed.patch.yml')
+  const source = '- id: mcp-session-manager\n  config:\n    servers:\n      - { id: local, url: /mcp/groups/local/v2 }\n      - { id: inherited, url: /mcp/groups/inherited/v2 }\n      - { id: history, url: "https://legacy.invalid/hep/mcp/groups/history/v2" }\n'
+  write(managed, source)
+  write(join(f.data, 'config/sites.json'), '{"platform":"/current/"}')
+  write(join(f.data, 'config/business-access.json'), '{"gateway":{"managementUrl":"https://publish.invalid:18400/current/"}}')
+  const userUrl = 'https://configured.invalid/mcp/groups/local/v2'
+  const declaredUrl = id => `https://publish.invalid:18400/current/mcp/groups/${id}/v2`
+  const seedFile = join(f.root, 'explicit-seed.json'), pnpm = join(f.root, 'tools/pnpm')
+  write(seedFile, JSON.stringify({ mcp: { servers: [{ id: 'local', url: userUrl }, { id: 'explicit', url: '/mcp/groups/explicit/v2' }] } }))
+  write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  write(join(f.program, 'platform/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'platform/plugin/node_modules/.pnpm/lock.yaml')))
+  write(join(f.program, 'platform/plugin/build.mjs'), 'export {}')
+  const cases = [
+    [[], { local: declaredUrl('local'), inherited: declaredUrl('inherited'), history: declaredUrl('history') }],
+    [['--seed-file', seedFile], { local: userUrl, explicit: declaredUrl('explicit'), inherited: declaredUrl('inherited') }],
+  ]
+  for (const [index, [options, expected]] of cases.entries()) {
+    const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
+      'agent-pack', '--program-root', f.program, '--data-root', f.data, '--arch', 'amd64', '--mode', 'offline',
+      '--agent-id', 'alpha', '--source', f.id, '--resources-dir', f.resources, '--out', f.out, ...options], {
+      encoding: 'utf8', env: { ...process.env, HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const extracted = join(f.root, `platform-group-pack-${index}`)
+    zipExtract(JSON.parse(result.stdout).archive, extracted)
+    const mcp = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8')).mcp
+    assert.deepEqual(Object.fromEntries(mcp.servers.map(server => [server.id, server.url])), expected)
+    assert.equal(readFileSync(join(extracted, 'harness/dsh/managed/web-profile.seed.patch.yml'), 'utf8'), source)
+  }
 })
 
 test('控制仓指定证据目录后，独立包导出记录不回写数据仓', async t => {

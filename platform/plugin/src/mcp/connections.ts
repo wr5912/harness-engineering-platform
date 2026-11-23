@@ -23,10 +23,18 @@ export function harnessMcpConnections(managed: string, profilePatch: string) {
   return config as { servers: any[]; groups: any[]; sharedToken?: string }
 }
 
-/** 分组身份随 Harness 保存，平台地址使用当前运行环境。 */
+/** 当前 Harness 使用无宿主地址的 v2 分组引用。 */
+export function isPlatformGroupReference(server: { id?: string; url?: string }): boolean {
+  return typeof server.id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(server.id)
+    && server.url === `/mcp/groups/${server.id}/v2`
+}
+
+/** 分组身份随 Harness 保存，历史绝对地址和协议版本仍可读取。 */
 export function bindPlatformGroupConnection(server: any, groupUrl: (id: string) => string) {
   if (!server.url) return undefined
-  const path = new URL(server.url).pathname
+  const reference = isPlatformGroupReference(server)
+  if (server.url.startsWith('/') && !reference) return undefined
+  const path = reference ? server.url : new URL(server.url).pathname
   const base = `/mcp/groups/${server.id}`
   if (!path.endsWith(`${base}/v2`) && !path.endsWith(base)) return undefined
   const url = new URL(groupUrl(server.id))

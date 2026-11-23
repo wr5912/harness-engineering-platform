@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import { harnessMcpConnections } from '../mcp/connections.ts'
+import { harnessMcpConnections, isPlatformGroupReference } from '../mcp/connections.ts'
 
 const modelSchema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => ({ __dshExpression: value }) }))
 
@@ -22,13 +22,24 @@ export function harnessModelPatch(managed: string, profilePatch: string): any[] 
   return [...models.values()]
 }
 
+/** 当前 HOME 优先；只为缺项读取包内已绑定的地址。 */
+export function missingStandaloneMcpServers(declared: any[], current: any[], readPackaged: () => any[]) {
+  const missing = declared.filter(server => !current.some(existing => existing.id === server.id))
+  const packaged = missing.some(isPlatformGroupReference) ? readPackaged() : []
+  return missing.map(server => {
+    if (!isPlatformGroupReference(server)) return server
+    const bound = packaged.find(row => row.id === server.id && typeof row.url === 'string' && /^https?:\/\//i.test(row.url))
+    return bound ?? { ...server, enabled: false, url: undefined }
+  })
+}
+
 /** 更新已有安装时移除内嵌执行配置，保留用户调整过的连接和凭据。 */
-export function migrateStandaloneConnections(value: any, managed: string) {
+export function migrateStandaloneConnections(value: any, managed: string, readPackaged: () => any[] = () => []) {
   if (!['compositions', 'extensions', 'fixedBindings'].some(key => key in value)) return value
   const { compositions: _compositions, extensions: _extensions, fixedBindings: _fixedBindings, ...client } = value
   const native = harnessMcpConnections(managed, value.profilePatch)
   const servers = (value.mcp.servers || []).filter((server: any) => server.id !== 'platform-compositions')
-  for (const server of native.servers) if (!servers.some((current: any) => current.id === server.id)) servers.push(server)
+  servers.push(...missingStandaloneMcpServers(native.servers, servers, readPackaged))
   const groups = (value.mcp.groups || []).filter((group: any) => !group.members?.some((member: any) => member.serverId === 'platform-compositions'))
   for (const group of native.groups) if (!groups.some((current: any) => current.id === group.id)) groups.push(group)
   const ids = new Set([...servers, ...groups].map(item => item.id))

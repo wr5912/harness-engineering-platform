@@ -62,6 +62,27 @@ test('新 HOME 原生初始化一次，冻结业务配置保留，模型与 MCP 
   assert.equal(existsSync(join(f.home, 'profiles/node_modules/@fixture/cli')), true)
 })
 
+test('缺项使用独立包投影，装载后保留既有 HOME 的 MCP 地址及凭据', t => {
+  const f = fixture(t)
+  const source = join(f.root, 'assets/managed/agent.patch.yml')
+  writeFileSync(source, readFileSync(source, 'utf8').replace('http://platform.test/mcp/groups/group-one/v2', '/mcp/groups/group-one/v2'))
+  const group = { id: 'group-one', url: 'https://published.invalid/current/mcp/groups/group-one/v2', headers: [{ name: 'Authorization', value: 'Bearer seeded-fixture' }] }
+  const seed = join(f.root, 'config-seed/standalone.json')
+  writeFileSync(seed, JSON.stringify({ ...f.seed, mcp: { ...f.seed.mcp, servers: [group] } }))
+  writeStandaloneConfig({ ...f.seed, mcp: { ...f.seed.mcp, sharedToken: 'user-token' } }, f.home)
+  initializeStandalone(f)
+  const first = readStandaloneConfig(f.home)
+  assert.equal(first.mcp.servers[0].url, group.url)
+  assert.equal(first.mcp.sharedToken, 'user-token')
+  const saved = { ...first, mcp: { ...first.mcp, servers: [{ ...first.mcp.servers[0], url: 'https://local.invalid/mcp/groups/group-one/v2' }] } }
+  writeStandaloneConfig(saved, f.home)
+  const current = join(f.home, 'standalone/config.json')
+  const before = readFileSync(current, 'utf8')
+  initializeStandalone(f)
+  assert.equal(readFileSync(current, 'utf8'), before)
+  assert.match(readFileSync(source, 'utf8'), /url: \/mcp\/groups\/group-one\/v2/)
+})
+
 test('配置读取不生成 MCP Token，安装保存一次并保留用户已有值', t => {
   const f = fixture(t)
   delete f.seed.mcp.sharedToken

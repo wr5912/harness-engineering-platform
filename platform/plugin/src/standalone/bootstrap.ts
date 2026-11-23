@@ -9,7 +9,7 @@ import { Writable } from 'node:stream'
 import { networkInterfaces } from 'node:os'
 import { dump, load, DEFAULT_SCHEMA, Type } from 'js-yaml'
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.ts'
-import { migrateStandaloneConnections } from './connections.ts'
+import { migrateStandaloneConnections, missingStandaloneMcpServers } from './connections.ts'
 import { harnessMcpConnections } from '../mcp/connections.ts'
 import { projectStandaloneBoundary } from '../../../deploy/agent/runtime/projections.mts'
 import { parseHarnessRuntime, projectHarnessPresets } from '../models/harness-runtime.ts'
@@ -132,23 +132,24 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
 export function initializeStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh', installAnchor = '/opt/dsh/apps/cli/package.json' } = {}) {
   mkdirSync(home, { recursive: true, mode: 0o700 })
   prepareNativeAssets(root, home)
+  const seedFile = join(seedDirectory(root), 'standalone.json')
   if (existsSync(join(home, 'standalone/initialized.json'))) {
     prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), readStandaloneConfig(home).profile === 'sdk')
     const previous = JSON.parse(readFileSync(configPath(home), 'utf8'))
-    const current = migrateStandaloneConnections(previous, nativeDsh(root, 'managed'))
+    const current = migrateStandaloneConnections(previous, nativeDsh(root, 'managed'), () =>
+      existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, 'utf8')).mcp?.servers ?? [] : [])
     if (current !== previous || !current.mcp?.sharedToken) writeStandaloneConfig(validateStandaloneConfig(current), home)
     if (current.profile === 'sdk') prepareSdkExample(root, home)
     generateProfile(readStandaloneConfig(home), home, root, false)
     return { initialized: false }
   }
-  const initial = validateStandaloneConfig(migrateStandaloneConnections(JSON.parse(readFileSync(join(seedDirectory(root), 'standalone.json'), 'utf8')), nativeDsh(root, 'managed')))
+  const packaged = JSON.parse(readFileSync(seedFile, 'utf8'))
+  const initial = validateStandaloneConfig(migrateStandaloneConnections(packaged, nativeDsh(root, 'managed'), () => packaged.mcp?.servers ?? []))
   const seed = existsSync(configPath(home)) ? readStandaloneConfig(home) : initial
   const modelFile = join(home, 'profiles/standalone/cordis.patch.yml')
   seed.modelPatch = existsSync(modelFile) ? load(readFileSync(modelFile, 'utf8'), { schema: patchSchema }) as unknown[] : initial.modelPatch
   const native = harnessMcpConnections(nativeDsh(root, 'managed'), seed.profilePatch)
-  for (const server of native.servers) {
-    if (!seed.mcp.servers.some(current => current.id === server.id)) seed.mcp.servers.push(server)
-  }
+  seed.mcp.servers.push(...missingStandaloneMcpServers(native.servers, seed.mcp.servers, () => initial.mcp.servers))
   prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), seed.profile === 'sdk')
   const saved = writeStandaloneConfig(seed, home)
   const secret = join(seedDirectory(root), 'environment.llm-api-key')

@@ -53,4 +53,6 @@ test('组身份绑定当前平台入口并保留协议版本，普通来源不�
   assert.equal(bindPlatformGroupConnection({ ...original, url: 'http://old.test/mcp/groups/chosen' }, current).url,
     'http://current.test/hep/mcp/groups/chosen')
   assert.equal(bindPlatformGroupConnection({ id: 'chosen', url: 'http://external.test/mcp' }, current), undefined)
+  assert.equal(bindPlatformGroupConnection({ ...original, url: '/mcp/groups/chosen/v2' }, current).url, current('chosen'))
+  assert.equal(bindPlatformGroupConnection({ ...original, url: '/mcp/groups/other/v2' }, current), undefined)
 })

@@ -44,10 +44,10 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
       } else notices.push('平台 MCP 配置待迁移，未复制旧凭据；已保留公开连接，可在运行 hep mcp migrate 后重新导出授权。')
     }
     for (const server of mcp.servers) {
-      if (!server.url || server.enabled === false) continue
+      if (!platformGroupUrl || !server.url || server.enabled === false) continue
       const url = new URL(server.url)
       const group = url.pathname.match(/\/mcp\/groups\/([^/]+)(?:\/v2)?$/)?.[1]
-      const current = group && platformGroupUrl ? new URL(platformGroupUrl(group)) : undefined
+      const current = group ? new URL(platformGroupUrl(group)) : undefined
       if (current && url.origin === current.origin && url.pathname.replace(/\/v2$/, '') === current.pathname.replace(/\/v2$/, '')
         && platformToken && !(server.headers || []).some((header: any) => header.name.toLowerCase() === 'authorization')) {
         server.headers = [...(server.headers || []), { name: 'Authorization', value: `Bearer ${platformToken}` }]

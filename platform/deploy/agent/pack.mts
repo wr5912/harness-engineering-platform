@@ -11,6 +11,7 @@ import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
 import { inspectAgentResources, defaultAgentResourcesDir } from './prepare.mts'
 import { agentSeed } from './seed.mts'
+import { platformGroupUrl } from '../../plugin/src/business-control/group-link.ts'
 import { agentCommand } from './process.mts'
 import { writeRuntimeBundle } from './runtime/index.mts'
 import { runtimeDependencies } from './dependencies.mts'
@@ -98,7 +99,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
     // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
     const configuredRuntimeEnvironment = deploymentRuntimeEnvironment(input.assetRoot)
-    const supplied = agentSeed(snapshot, input.seed, configuredRuntimeEnvironment)
+    const supplied = agentSeed(snapshot, input.seed, configuredRuntimeEnvironment, id => platformGroupUrl(input.assetRoot, id))
     const publicTemplate = join(snapshot.candidate, 'dsh/workspace/deployment.env.example')
     const declaredPublic = existsSync(publicTemplate) ? Object.keys(parseEnv(readFileSync(publicTemplate, 'utf8'))) : []
     const publicNames = new Set([...Object.keys(configuredRuntimeEnvironment), ...declaredPublic].filter(name => snapshot.source.optional_env_names?.includes(name)))

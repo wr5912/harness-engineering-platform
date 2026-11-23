@@ -36,7 +36,7 @@ for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来�
     write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
   }
   native(f, [
-    { id: 'current', url: 'http://platform.test/hep/mcp/groups/current/v2' },
+    { id: 'current', url: '/mcp/groups/current/v2' },
     { id: 'legacy-link', url: 'http://platform.test/hep/mcp/groups/legacy-link' },
     { id: 'other', url: 'http://other.test/hep/mcp/groups/other/v2' },
     { id: 'prefix', url: 'http://platform.test/other/mcp/groups/prefix/v2' },

@@ -2,11 +2,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { harnessModelPatch } from '../../plugin/src/standalone/connections.ts'
-import { harnessMcpConnections } from '../../plugin/src/mcp/connections.ts'
+import { bindPlatformGroupConnection, harnessMcpConnections, isPlatformGroupReference } from '../../plugin/src/mcp/connections.ts'
 import type { AgentSeed, AgentSourceSnapshot } from './types.mts'
 
 /** 只读取所选业务工作区的声明环境，不求值 .env，不转发整个开发进程环境。 */
-export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {}, runtimeEnvironment: Record<string, string> = {}): AgentSeed {
+export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {}, runtimeEnvironment: Record<string, string> = {},
+  groupUrl?: (id: string) => string): AgentSeed {
   const path = join(snapshot.candidate, 'dsh/workspace/.env')
   let local: Record<string, string> = {}
   if (existsSync(path)) {
@@ -31,5 +32,13 @@ export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {
     if (index >= 0) modelPatch[index] = row
     else modelPatch.push(row)
   }
-  return { ...client, modelPatch, mcp: { ...supplied.mcp, servers: supplied.mcp?.servers ?? native.servers, groups: supplied.mcp?.groups ?? native.groups }, environment }
+  const explicit = supplied.mcp?.servers
+  const nativeServers = explicit ? native.servers.filter(server => isPlatformGroupReference(server) && !explicit.some(current => current.id === server.id)) : native.servers
+  // --seed-file 的地址属于调用方；只从 Harness 补齐尚未指定的分组引用。
+  const servers = [...(explicit ?? []), ...nativeServers].map(server => {
+    if (!isPlatformGroupReference(server)) return server
+    if (!groupUrl) throw new Error(`MCP 分组 ${server.id} 尚未绑定平台入口`)
+    return bindPlatformGroupConnection(server, groupUrl)
+  })
+  return { ...client, modelPatch, mcp: { ...supplied.mcp, servers, groups: supplied.mcp?.groups ?? native.groups }, environment }
 }

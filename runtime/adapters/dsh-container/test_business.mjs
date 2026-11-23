@@ -341,7 +341,8 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
   const seed = join(f.managed, 'web-profile.seed.patch.yml')
   writeFileSync(seed, yaml.dump([{ id: 'mcp-session-manager', name: '/opt/dsh-managed/mcp-manager/index.mjs', config: {
     servers: [{ id: 'soc', enabled: true, specUrl: 'https://old.invalid/spec.json', apiKey: 'old-key', tools },
-      { id: 'published', url: 'http://old.invalid/mcp/groups/published/v2', tools }],
+      { id: 'published', url: '/mcp/groups/published/v2', tools },
+      { id: 'legacy', url: 'http://old.invalid/mcp/groups/legacy/v2', tools }],
     groups: [],
   } }]))
   const accessFile = join(root, 'config/business-access.json')
@@ -349,9 +350,10 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
   const rendered = renderBusinessInstance(f.config, f.input)
   const compose = yaml.load(rendered.compose)
   const patch = yaml.load(rendered.patch).flatMap(item => item.insert ?? [])
-  const [source, group] = patch.find(item => item.id === 'business-mcp-manager').config.servers
+  const [source, group, legacy] = patch.find(item => item.id === 'business-mcp-manager').config.servers
   assert.deepEqual(source, { id: 'soc', enabled: true, tools })
   assert.equal(group.url, 'http://host.docker.internal:53190/mcp/groups/published/v2')
+  assert.equal(legacy.url, 'http://host.docker.internal:53190/mcp/groups/legacy/v2')
   assert.ok(!rendered.patch.includes('old-key') && !rendered.patch.includes('old.invalid') && !rendered.patch.includes('fixture-token'))
   const mounted = compose.services.dsh.volumes.map(item => item.source)
   assert.ok(mounted.includes(dirname(projection)))
