@@ -9,8 +9,8 @@
   },
   "C-SSOT-05": {
     "experiment-path": 53,
-    "mcp-credential-path": 12,
-    "mcp-v1-store": 26
+    "mcp-credential-path": 7,
+    "mcp-v1-store": 8
   },
   "C-REV-01": {
     "max-depth": 594,
@@ -34,7 +34,7 @@
     "source-text-assertions": 0
   },
   "C-CON-06": {
-    "domain-path": 84,
+    "domain-path": 83,
     "domain-reference": 207
   }
 }
