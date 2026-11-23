@@ -52,6 +52,12 @@
       "platform/mcp/security-operations/tests/native-lifecycle.test.mjs",
       "platform/mcp/security-operations/tests/threat-services.test.mjs"
     ],
+    "test-composition-runtime": [
+      "platform/mcp/security-operations/tests/policy-response.test.mjs",
+      "platform/mcp/security-operations/tests/test.mjs",
+      "platform/mcp/security-operations/tests/threat-equivalence.test.mjs",
+      "platform/mcp/security-operations/tests/threat-runtime.test.mjs"
+    ],
     "test-report-browser": [
       "platform/mcp/security-operations/tests/inspection-report-browser.offline.test.mjs"
     ],

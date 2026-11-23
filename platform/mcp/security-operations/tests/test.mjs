@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
-import test from 'node:test'
+import test, { after } from 'node:test'
 
 const framework = dirname(dirname(fileURLToPath(import.meta.url)))
 const root = join(process.env.HARNESS_ASSET_ROOT, 'mcp')
 const require = createRequire(join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/package.json'))
 const { build } = require('esbuild')
 const directory = await mkdtemp(join(tmpdir(), 'inspection-test-'))
+after(() => rm(directory, { recursive: true, force: true }))
 const ids = ['baseline', 'vulnerabilities', 'reachability', 'routine', 'deep']
 const { lfxWorkflow } = await import(join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/src/mcp/lfx-runtime.ts'))
 const { freezeLfxBundle } = await import(join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/src/mcp/lfx-assets.ts'))

@@ -2,22 +2,23 @@ import assert from 'node:assert/strict'
 import { chmod, lstat, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { build } from 'esbuild'
 
 const repository = process.env.HARNESS_ASSET_ROOT
 const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || process.env.PYTHON || '/usr/bin/python3.10'
 const bindings = { socConnectionId: 'fixture-soc', reportConnectionId: 'fixture-report', model: { provider: 'fixture', model: 'fixture-model' } }
-let modulePromise
+let modulePromise, moduleRoot
 async function runtimeModule() {
   if (!modulePromise) modulePromise = (async () => {
-    const folder = await mkdtemp(join(tmpdir(), 'threat-build-'))
-    const outfile = join(folder, 'runtime.mjs')
+    moduleRoot = await mkdtemp(join(tmpdir(), 'threat-build-'))
+    const outfile = join(moduleRoot, 'runtime.mjs')
     await build({ entryPoints: [new URL('../src/threat/index.ts', import.meta.url).pathname], outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
     return import(`file://${outfile}`)
   })()
   return modulePromise
 }
+after(async () => { if (moduleRoot) await rm(moduleRoot, { recursive: true, force: true }) })
 async function remove(folder) {
   // 测试清理只读 Git 制品，不改变源资产。
   async function writable(path) {

@@ -21,6 +21,7 @@ usage() {
   platform/test.sh check       执行插件 TypeScript 类型检查
   platform/test.sh test-unit   执行无需外部服务的本地单元测试
   platform/test.sh test-composition-contract  使用固定工作流和模拟回执执行组合合同测试
+  platform/test.sh test-composition-runtime   用本地 LFX 和固定回执验证编排运行
   platform/test.sh test-report-browser  使用本机 Chromium 和 Playwright 执行离线报告回归
     HARNESS_BROWSER_EXECUTABLE、HARNESS_BROWSER_MODULE 可指定本机浏览器和 Playwright 入口
   platform/test.sh test-store  使用 HEP_TEST_POSTGRES_IMAGE 指定的本机镜像执行隔离存储集成测试
@@ -133,7 +134,15 @@ case "${1:-help}" in
     ;;
   test-composition-contract)
     cd "$ROOT"
-    run_node_suite test-composition-contract --import "$ROOT/platform/mcp/security-operations/test-bootstrap.mjs"
+    run_node_suite test-composition-contract --import "$ROOT/platform/mcp/security-operations/composition-fixtures.mjs"
+    ;;
+  test-composition-runtime)
+    cd "$ROOT"
+    if [[ ! -x "${HEP_LFX_PYTHON:-}" ]]; then
+      echo 'test-composition-runtime: 缺少已准备的 LFX Python' >&2
+      exit 2
+    fi
+    PYTHONDONTWRITEBYTECODE=1 run_node_suite test-composition-runtime --import "$ROOT/platform/mcp/security-operations/composition-fixtures.mjs"
     ;;
   test-report-browser)
     cd "$ROOT"
