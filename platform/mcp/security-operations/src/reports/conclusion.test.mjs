@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildConclusion } from '@hep-extension/report-advice'
-import { renderTroubleshootingReport } from './troubleshooting.ts'
+import { buildConclusion, buildFaultDocument } from '@hep-extension/report-advice'
+import { renderDocument, reportFormatting, safeProjection } from './common.ts'
+
+const renderTroubleshootingReport = value => renderDocument(buildFaultDocument(safeProjection(value), reportFormatting))
 
 const unknownReport = {
   kind: 'business-access', run_id: 'run-report-first-screen', status: 'incomplete', conclusion: 'inconclusive',

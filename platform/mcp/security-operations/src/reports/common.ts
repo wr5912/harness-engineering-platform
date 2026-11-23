@@ -159,6 +159,8 @@ window.addEventListener('pagehide',()=>{timers.forEach(clearInterval);urls.forEa
 if(rows.length)applyFilter();
 })();`
 
+export const reportFormatting = Object.freeze({ escapeHtml, statusLabel, statusTone })
+
 export interface ReportDocumentOptions {
   kind: 'inspection' | 'fault'
   title: string

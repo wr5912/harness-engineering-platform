@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { renderTroubleshootingReport } from './troubleshooting.ts'
-import { buildConclusion } from '@hep-extension/report-advice'
+import { renderDocument, reportFormatting, safeProjection } from './common.ts'
+import { buildConclusion, buildFaultDocument } from '@hep-extension/report-advice'
+
+const renderTroubleshootingReport = value => renderDocument(buildFaultDocument(safeProjection(value), reportFormatting))
 
 // 形状取自真实离线 Run run-aba78e28（仅用其结构做渲染回归，不冒充新实测）。
 const shared = {
