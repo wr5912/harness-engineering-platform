@@ -158,6 +158,23 @@ test('服务合同授权恢复后显示最新探测结果，不要求再手动�
   assert.equal(ui.button('更新凭据'), undefined)
 })
 
+test('已通过的合同探测仍保留手动连接失败回执', async () => {
+  const at = '2026-11-23T08:00:00Z'
+  const ui = editor({ contractStatuses: { 'biz-soc-framework': { state: 'ready', at, drift: [] } },
+    fetch: async () => ({ ok: false, json: async () => ({ error: '连接超时' }) }) })
+  ui.setServerId(ui.server.id)
+  const badge = () => ui.nodes(ui.serviceButton(ui.server.id)).find(node => node.props.className === 'mcp-service-badge')
+  assert.equal(ui.text(badge()), '合同探测通过')
+
+  ui.button('连接测试').props.onClick()
+  await flushBatch(ui)
+
+  assert.equal(ui.text(badge()), '检查失败')
+  assert.equal(badge().props['data-state'], 'failed')
+  assert.match(ui.text(ui.render()), /连接测试失败：连接超时/)
+  assert.ok(ui.nodes().some(node => node.type === 'time' && node.props.dateTime === at))
+})
+
 test('服务合同确认提交当前待复核摘要并反馈结果', async () => {
   const digest = 'b'.repeat(64)
   const calls = []
