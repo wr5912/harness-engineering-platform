@@ -7,12 +7,32 @@ import { McpConfigStore } from './store.ts'
 
 export async function watchMcpContract(server: any, store: Pick<McpContractStore, 'observe'>,
   signal: AbortSignal, changed: (status: ContractStatus) => void) {
-  let version: string | undefined
+  let refresh: (() => void) | undefined
+  let notified = false
   return withHttpClient({ ...server, platformSignal: signal }, async (client, transport) => {
-    version = transport.protocolVersion
     if (!client.getServerCapabilities()?.tools?.listChanged || signal.aborted) return false
+    let active: AbortController | undefined
+    const service = contractService(server)
+    refresh = () => {
+      active?.abort()
+      active = new AbortController()
+      const attempt = AbortSignal.any([signal, active.signal])
+      const started = Date.now()
+      void client.listTools(undefined, { signal: attempt, cacheMode: 'refresh' }).then(async ({ tools }) => {
+        if (attempt.aborted || tools.length > MAX_CATALOG_ITEMS) return
+        const budget = new DiscoveryBudget('MCP 合同工具目录')
+        for (const tool of tools) budget.value(tool, tool.name)
+        const observation = { at: new Date(started).toISOString(), latencyMs: Date.now() - started,
+          catalog: mcpContract(tools, transport.protocolVersion) }
+        const result = await store.observe(service, observation)
+        if (!attempt.aborted) changed(result)
+      }).catch(() => { /* 定时探测保留后续的刷新机会。 */ })
+    }
+    if (notified) refresh()
     await new Promise<void>(resolve => {
       const finish = () => {
+        active?.abort()
+        refresh = undefined
         signal.removeEventListener('abort', finish)
         resolve()
       }
@@ -20,16 +40,10 @@ export async function watchMcpContract(server: any, store: Pick<McpContractStore
       client.onclose = finish
     })
     return true
-  }, { listChanged: { tools: { onChanged(error, tools) {
-    if (error || !tools || tools.length > MAX_CATALOG_ITEMS || signal.aborted) return
-    try {
-      const budget = new DiscoveryBudget('MCP 合同工具目录')
-      for (const tool of tools) budget.value(tool, tool.name)
-    } catch { return }
-    const observation = { at: new Date().toISOString(), latencyMs: 0, catalog: mcpContract(tools, version) }
-    void store.observe(contractService(server), observation).then(result => {
-      if (!signal.aborted) changed(result)
-    }).catch(() => { /* 定时探测保留后续的刷新机会。 */ })
+  }, { listChanged: { tools: { autoRefresh: false, onChanged(error) {
+    if (error || signal.aborted) return
+    notified = true
+    refresh?.()
   } } } })
 }
 

@@ -64,6 +64,8 @@ async function fixture(t) {
       serverInfo: { name: 'weather-test', version: '1' } } : { tools: [{ name: 'forecast', inputSchema: {
         type: 'object', properties: { city: { type: 'string' } }, ...(replies.nativeRequired ? { required: ['city'] } : {}),
       } }] }
+    if (message.method === 'tools/list') await replies.beforeNativeList?.()
+    if (response.destroyed) return
     response.writeHead(200, { 'Content-Type': 'application/json', ...(replies.listChanged ? { 'Mcp-Session-Id': 'weather-fixture' } : {}) })
       .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
   })
@@ -144,6 +146,51 @@ test('C-EXT-03 MCP 工具变更通知触发真实目录拉取并发现 schema �
     const result = await Promise.race([changed(), wait(4500, undefined, { signal: controller.signal }).then(() => assert.fail('未收到 MCP 工具目录变更通知'))])
     assert.deepEqual(result.drift, ['forecast'])
   } finally {
+    controller.abort()
+    await watcher
+  }
+})
+
+test('较早通知的迟到目录不会覆盖 Streamable HTTP 的新目录', { timeout: 10000 }, async t => {
+  const { data } = isolatedWorkspace(t, 'hep-mcp-notification-order-')
+  const { replies, mcp, notifyListChanged } = await fixture(t)
+  const durable = postgresFile ? createMcpContractStore(data, postgresFile) : undefined
+  const baseline = await probeMcpContract(mcp)
+  assert.ok(baseline.catalog)
+  await durable?.observe(contractService(mcp), baseline)
+  replies.listChanged = true
+  const events = new EventEmitter()
+  const oldRequested = once(events, 'old-requested')
+  const newSaved = once(events, 'saved')
+  let releaseOld, listCount = 0
+  const held = new Promise(resolve => { releaseOld = resolve })
+  replies.beforeNativeList = async () => {
+    if (++listCount !== 1) return
+    events.emit('old-requested')
+    await held
+  }
+  const observations = []
+  const store = { async observe(service, observation) {
+    observations.push(observation.catalog.tools[0].definition.inputSchema.required ?? [])
+    return durable ? durable.observe(service, observation) : compareCatalog(baseline.catalog, observation.catalog)
+  } }
+  const controller = new AbortController()
+  const watcher = watchMcpContract(mcp, store, controller.signal, status => events.emit('saved', status))
+  try {
+    replies.nativeRequired = true
+    await notifyListChanged()
+    await oldRequested
+    replies.nativeRequired = false
+    await notifyListChanged()
+    const [ready] = await newSaved
+    assert.deepEqual(ready.drift, [])
+    releaseOld()
+    await wait(350)
+    assert.equal(listCount, 2)
+    if (durable) assert.equal((await durable.status([mcp.id])).get(mcp.id).state, 'ready')
+    assert.deepEqual(observations, [[]])
+  } finally {
+    releaseOld()
     controller.abort()
     await watcher
   }
