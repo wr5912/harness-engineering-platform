@@ -1,0 +1,9 @@
+{
+  "previousManager": "config/mcp-manager.json",
+  "sidecars": {
+    "previous": "mcp/.local/credentials/credentials.json",
+    "older": ".local/credentials/mcp-manager/credentials.json",
+    "alias": ".local/credentials/mcp-manager.json",
+    "lockAlias": ".local/credentials/mcp-manager.lock"
+  }
+}

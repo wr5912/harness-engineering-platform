@@ -16,7 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from urllib.parse import parse_qsl, quote, unquote, urlparse, urlsplit
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN = REPO / "platform" / "plugin"
@@ -421,200 +421,6 @@ def uninstall_codex_connect(home):
         (home / name).unlink(missing_ok=True)
 
 
-def normalized_mcp_patch(profile, source=None):
-    """核对旧 MCP 插件身份；规范化结果仅供判断旧 Profile 引用。"""
-    try:
-        import yaml
-    except ImportError:
-        raise PlatformError("检查原生 MCP 配置需要 Python 依赖 PyYAML；请为启动器使用的 Python 安装 PyYAML 后重试。") from None
-    patch = profile / "cordis.patch.yml"
-    source = patch.read_bytes().decode("utf-8") if source is None else source
-    target = profile / "node_modules/@harness-engineering-platform/harness-platform/lib/platform-mcp-manager.js"
-    # DSH 使用 Node 的 pathToFileURL；其包名中的 @ 保持原样，不能按 Path.as_uri 编码。
-    expected = "file://" + quote(str(target.absolute()), safe="/:@!$&'()*+,;=")
-    suffix = "/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib/"
-    # 原生序列化器可能将长 URL 折为多行；只解析节点位置，不执行配置标签。
-    try:
-        document = yaml.compose(source, Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
-        raise PlatformError("原生 MCP Patch YAML 格式无效；保留原配置，请先修复。") from None
-    if document is None:
-        return source
-    if not isinstance(document, yaml.SequenceNode):
-        raise PlatformError("原生 MCP Patch 必须是 YAML 列表；保留原配置，请先修复。")
-    replacements = []
-    for row in document.value:
-        if not isinstance(row, yaml.MappingNode):
-            continue
-        fields = {key.value: value for key, value in row.value if isinstance(key, yaml.ScalarNode)}
-        identity = fields.get("id")
-        if not isinstance(identity, yaml.ScalarNode) or identity.value != "mcp-session-manager":
-            continue
-        field = fields.get("name")
-        if field is None:
-            raise PlatformError("原生 MCP 插件缺少 name 身份；保留原配置并人工核对。")
-        if not isinstance(field, yaml.ScalarNode) or field.tag != "tag:yaml.org,2002:str":
-            raise PlatformError("原生 MCP 插件 name 必须是字符串；保留原配置。")
-        name = field.value
-        if name == expected:
-            continue
-        uri = urlparse(name)
-        previous = Path(unquote(uri.path))
-        if (uri.scheme != "file" or uri.netloc or not previous.is_absolute()
-                or previous.name not in ("mcp-manager.js", "platform-mcp-manager.js")
-                or not str(previous).endswith(suffix + previous.name)):
-            raise PlatformError("原生 MCP 插件身份不属于已知平台 bundle；保留原配置，请核对其来源。")
-        if previous.exists() and previous.resolve().parent != target.resolve().parent:
-            raise PlatformError("原生 MCP 插件引用另一份程序；保留原配置，请核对迁移来源。")
-        start, end = field.start_mark.index, field.end_mark.index
-        if not row.start_mark.index <= start < end <= row.end_mark.index or source[start:end].lstrip().startswith("&"):
-            raise PlatformError("原生 MCP 插件 name 使用共享 YAML 引用；保留原配置，请先改为独立字符串。")
-        replacements.append((start, end, json.dumps(expected)))
-    for start, end, replacement in sorted(replacements, reverse=True):
-        source = source[:start] + replacement + source[end:]
-    return source
-
-
-def mcp_retired_sidecars(root):
-    layout = json.loads((PLUGIN / "assets/mcp-credential-layout.json").read_text(encoding="utf-8"))
-    return [root / layout["directory"] / layout["file"], root / layout["legacyFile"],
-            root / "mcp/.local/credentials/credentials.json"]
-
-
-def legacy_mcp_row(source):
-    """只构造旧 Patch 中的 MCP 节点；其他插件可能含 SafeLoader 不识别的 JS 标签。"""
-    try:
-        import yaml
-    except ImportError:
-        raise PlatformError("迁移原生 MCP 配置需要 Python 依赖 PyYAML。") from None
-    try:
-        document = yaml.compose(source, Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
-        raise PlatformError("原生 MCP Patch YAML 格式无效；保留原配置。") from None
-    if document is None:
-        return None
-    if not isinstance(document, yaml.SequenceNode):
-        raise PlatformError("原生 MCP Patch 必须是 YAML 列表；保留原配置。")
-    def validate_keys(node, visited):
-        identity = id(node)
-        if identity in visited:
-            raise PlatformError("原生 MCP 配置使用共享 YAML 引用；保留原配置并人工核对。")
-        visited.add(identity)
-        if isinstance(node, yaml.MappingNode):
-            keys = set()
-            for key, value in node.value:
-                if not isinstance(key, yaml.ScalarNode) or key.value in keys:
-                    raise PlatformError("原生 MCP 配置含重复或非标量 YAML 键；保留原配置并人工核对。")
-                keys.add(key.value)
-                validate_keys(value, visited)
-        elif isinstance(node, yaml.SequenceNode):
-            for value in node.value:
-                validate_keys(value, visited)
-
-    matches = []
-    for row in document.value:
-        if not isinstance(row, yaml.MappingNode):
-            continue
-        identities = [value.value for key, value in row.value
-                      if isinstance(key, yaml.ScalarNode) and key.value == "id" and isinstance(value, yaml.ScalarNode)]
-        if "mcp-session-manager" in identities:
-            validate_keys(row, set())
-            fields = {key.value: value for key, value in row.value}
-            matches.append((row, fields))
-    if len(matches) > 1:
-        raise PlatformError("原生 MCP Patch 含多个 MCP 配置节点；保留原配置并人工核对。")
-    return matches[0] if matches else None
-
-
-def split_legacy_mcp(source):
-    selected = legacy_mcp_row(source)
-    if selected is None:
-        return None
-    row, fields = selected
-    try:
-        import yaml
-        loader = yaml.SafeLoader(source)
-        config = loader.construct_object(fields["config"], deep=True) if "config" in fields else {}
-        loader.dispose()
-    except (yaml.YAMLError, KeyError, TypeError, ValueError):
-        raise PlatformError("原生 MCP 配置无法安全解析；保留原配置。") from None
-    if not isinstance(config, dict) or not isinstance(config.get("servers", []), list) or not isinstance(config.get("groups", []), list):
-        raise PlatformError("原生 MCP 服务或分组格式无效；保留原配置。")
-    if set(config) - {"servers", "groups", "sharedToken"}:
-        raise PlatformError("原生 MCP 配置包含未知字段；保留原配置并人工核对。")
-    token = config.get("sharedToken", "")
-    if not isinstance(token, str) or token and not re.fullmatch(r"[0-9a-f]{64}", token):
-        raise PlatformError("原生 MCP 分组凭据格式无效；保留原配置。")
-    public = {"schemaVersion": 1, "servers": [], "groups": config.get("groups", [])}
-    private = {"schemaVersion": 1, "sharedToken": token, "servers": {}}
-    for server in config.get("servers", []):
-        if not isinstance(server, dict) or not isinstance(server.get("id"), str) or not server["id"]:
-            raise PlatformError("原生 MCP 服务 ID 无效；保留原配置。")
-        if set(server) - MCP_SERVER_FIELDS:
-            raise PlatformError("原生 MCP 服务包含未知字段；保留原配置并人工核对。")
-        if "tools" in server and (not isinstance(server["tools"], dict)
-                                  or set(server["tools"]) - {"mode", "names"}):
-            raise PlatformError("原生 MCP 工具策略包含未知字段；保留原配置并人工核对。")
-        if not isinstance(server.get("enabled"), bool) or not isinstance(server.get("tools"), dict) \
-                or server["tools"].get("mode") not in ("all", "selected") \
-                or not isinstance(server["tools"].get("names"), list) \
-                or any(not isinstance(name, str) for name in server["tools"]["names"]):
-            raise PlatformError("原生 MCP 服务缺少已生效的 enabled/tools 字段；保留原配置并人工核对。")
-        identity = server["id"]
-        if identity in private["servers"]:
-            raise PlatformError("原生 MCP 服务 ID 重复；保留原配置。")
-        check_mcp_urls(server, "原生 MCP 服务")
-        visible = {key: value for key, value in server.items() if key not in MCP_PRIVATE_FIELDS and key != "headers"}
-        concealed = {key: server[key] for key in MCP_PRIVATE_FIELDS if key in server}
-        if any(not isinstance(value, str) for value in concealed.values()):
-            raise PlatformError("原生 MCP 服务凭据格式无效；保留原配置。")
-        if "headers" in server:
-            if not isinstance(server["headers"], list):
-                raise PlatformError("原生 MCP Header 格式无效；保留原配置。")
-            visible["headers"] = []
-            concealed["headers"] = {}
-            for header in server["headers"]:
-                if not isinstance(header, dict) or set(header) != {"name", "value"} or not isinstance(header["name"], str) or not isinstance(header["value"], str):
-                    raise PlatformError("原生 MCP Header 格式无效；保留原配置。")
-                if any(name.lower() == header["name"].lower() for name in concealed["headers"]):
-                    raise PlatformError("原生 MCP Header 重复；保留原配置。")
-                visible["headers"].append({"name": header["name"]})
-                concealed["headers"][header["name"]] = header["value"]
-        public["servers"].append(visible)
-        private["servers"][identity] = concealed
-    for group in public["groups"]:
-        if not isinstance(group, dict) or set(group) - {"id", "members"} or not isinstance(group.get("members"), list):
-            raise PlatformError("原生 MCP 分组包含未知字段；保留原配置并人工核对。")
-        if any(not isinstance(member, dict) or set(member) - {"serverId", "names", "resourceUris", "resourceTemplates"}
-               or not isinstance(member.get("names"), list)
-               for member in group.get("members", [])):
-            raise PlatformError("原生 MCP 分组成员包含未知字段；保留原配置并人工核对。")
-    return public, private, row
-
-
-MCP_SERVER_FIELDS = {"id", "serverName", "description", "enabled", "specUrl", "apiKey", "authType",
-                     "authHeader", "loginUrl", "loginUsername", "loginPassword", "loginTokenPath",
-                     "url", "headers", "managementUrl", "tools"}
-MCP_PRIVATE_FIELDS = ("apiKey", "loginUsername", "loginPassword")
-
-
-def check_mcp_urls(server, label):
-    for field in ("specUrl", "loginUrl", "url", "managementUrl"):
-        address = server.get(field)
-        if not address:
-            continue
-        if not isinstance(address, str):
-            raise PlatformError(f"{label}地址格式无效；保留原配置。")
-        try:
-            parsed = urlsplit(address)
-        except ValueError:
-            raise PlatformError(f"{label}地址格式无效；保留原配置。") from None
-        sensitive_query = any(re.search(r"(?:token|secret|password|passwd|api.?key|auth|signature|credential)", key, re.I)
-                              for key, _ in parse_qsl(parsed.query, keep_blank_values=True))
-        if parsed.username or parsed.password or sensitive_query:
-            raise PlatformError(f"{label}地址含凭据；保留原配置并移出 URL 凭据后再迁移。")
-
-
 def create_mcp_json(path, value, mode):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -633,41 +439,48 @@ def create_mcp_json(path, value, mode):
         Path(temporary).unlink(missing_ok=True)
 
 
-def mcp_row_removed(source, row):
+def check_mcp_patch_owner(patch):
+    if patch.is_symlink():
+        raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
     try:
         import yaml
     except ImportError:
-        raise PlatformError("迁移原生 MCP 配置需要 Python 依赖 PyYAML。") from None
-    def deepest_end(node):
-        if isinstance(node, yaml.MappingNode):
-            return max([deepest_end(part) for pair in node.value for part in pair], default=node.end_mark.index)
-        if isinstance(node, yaml.SequenceNode):
-            return max([deepest_end(part) for part in node.value], default=node.end_mark.index)
-        return node.end_mark.index
-    start = source.rfind("\n", 0, row.start_mark.index) + 1
-    if not re.match(r"[ \t]*-[ \t]+", source[start:row.start_mark.index]):
-        raise PlatformError("原生 MCP Patch 不是可独立迁移的 YAML 列表节点；保留原配置。")
-    end = source.find("\n", deepest_end(row))
-    end = len(source) if end < 0 else end + 1
-    return source[:start] + source[end:]
+        raise PlatformError("检查原生 MCP 配置需要 Python 依赖 PyYAML；请为启动器使用的 Python 安装 PyYAML 后重试。") from None
+    try:
+        document = yaml.compose(patch.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        raise PlatformError("原生 MCP Patch YAML 格式无效；保留原配置，请先修复。") from None
+    if document is None:
+        return
+    if not isinstance(document, yaml.SequenceNode):
+        raise PlatformError("原生 MCP Patch 必须是 YAML 列表；保留原配置，请先修复。")
+    for row in document.value:
+        if isinstance(row, yaml.MappingNode) and any(
+            isinstance(key, yaml.ScalarNode) and key.value == "id"
+            and isinstance(value, yaml.ScalarNode) and value.value == "mcp-session-manager"
+            for key, value in row.value
+        ):
+            raise PlatformError("原生 Patch 仍含 MCP 配置；请先运行 hep mcp migrate。")
+
+
+def retired_mcp_source_paths(root):
+    layout = json.loads((REPO / "platform/deploy/mcp-migration-layout.json").read_text(encoding="utf-8"))
+    return root / layout["previousManager"], [root / path for path in layout["sidecars"].values()]
 
 
 def prepare_mcp_configuration(profile):
     root = asset_root()
     canonical = root / "mcp/manager.json"
-    previous = root / "config/mcp-manager.json"
-    if any(path.is_symlink() for path in (canonical, canonical.parent, previous, previous.parent)):
+    if canonical.is_symlink() or canonical.parent.is_symlink():
         raise PlatformError("MCP 配置路径必须是实体路径。")
-    patch = profile / "cordis.patch.yml"
-    if patch.is_symlink():
-        raise PlatformError("原生 MCP Patch 是符号链接；保留原配置。")
-    source = patch.read_text(encoding="utf-8")
-    normalized_mcp_patch(profile, source)
-    if legacy_mcp_row(source):
-        raise PlatformError("原生 Patch 仍含 MCP 配置；请先运行 hep mcp migrate。")
-    initialized = not (canonical.exists() or previous.exists())
+    check_mcp_patch_owner(profile / "cordis.patch.yml")
+    initialized = not canonical.exists()
     if initialized:
-        sidecars = mcp_retired_sidecars(root)
+        previous, sidecars = retired_mcp_source_paths(root)
+        if previous.is_symlink() or previous.parent.is_symlink():
+            raise PlatformError("MCP 配置路径必须是实体路径。")
+        if previous.exists():
+            raise PlatformError("MCP 管理文件仍在旧路径；请先运行 hep mcp migrate。")
         if any(path.exists() or path.is_symlink() for path in sidecars):
             raise PlatformError("仅有旧 MCP 凭据而无管理文件；请恢复旧配置后运行 hep mcp migrate。")
         create_mcp_json(canonical, {"schemaVersion": 2, "servers": [], "groups": [],
@@ -848,6 +661,11 @@ def migrate_native_model_key_references(profile):
 
 
 def migrate_mcp_home(profile, dry_run=False):
+    from deploy.mcp_home_migration import (
+        check_native_mcp_plugin_identity, mcp_row_removed, native_mcp_patch_row,
+        split_native_mcp_configuration,
+    )
+
     root = asset_root()
     patch = profile / "cordis.patch.yml"
     if patch.is_symlink() or patch.parent.is_symlink():
@@ -856,12 +674,15 @@ def migrate_mcp_home(profile, dry_run=False):
         return {"status": "unchanged", "paths": []}
     original = patch.read_bytes()
     source = original.decode("utf-8")
-    if not legacy_mcp_row(source):
+    selected = native_mcp_patch_row(source)
+    if selected is None:
         return {"status": "unchanged", "paths": []}
-    normalized_mcp_patch(profile, source)
-    public, private, row = split_legacy_mcp(source)
+    row, fields = selected
+    check_native_mcp_plugin_identity(profile, source, row, fields)
+    public, private = split_native_mcp_configuration(source, fields)
     manager = root / "mcp/manager.json"
-    existing = [manager, root / "config/mcp-manager.json", *mcp_retired_sidecars(root)]
+    previous, sidecars = retired_mcp_source_paths(root)
+    existing = [manager, previous, *sidecars]
     if any(path.exists() or path.is_symlink() for path in existing):
         raise PlatformError("原生 HOME 与独立 MCP 配置或凭据并存；核对归属后再迁移，保留两侧文件。")
     entries = [str(manager.relative_to(root)), "profiles/harness-platform/cordis.patch.yml"]

@@ -1,1 +1,4 @@
-[]
+- id: C-TS-01
+  path: platform/deploy/mcp_home_migration.py
+  reason: T19 将既有 PyYAML 原生 HOME 迁移解析器移出启动器，暂保留 YAML 标签、位置与原始字节合同，待部署迁移切片转换为 TypeScript。
+  expires: '2026-12-20'

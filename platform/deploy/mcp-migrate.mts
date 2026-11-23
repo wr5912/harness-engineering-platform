@@ -11,6 +11,7 @@ import { mcpRuntimeCatalogPath } from '../plugin/src/mcp/store.ts'
 import { applyMcpSchemaMigration, convertLegacyMcpDocument, hasCanonicalMcpSchema, mcpSchemaMigrationPaths, planMcpSchemaMigration } from './mcp-schema-migration.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
+import migrationLayout from './mcp-migration-layout.json' with { type: 'json' }
 
 type Options = { programRoot: string; dataRoot: string; dryRun?: boolean }
 type Move = { from: string; to: string }
@@ -30,7 +31,7 @@ function files(root: string): string[] {
 const fingerprint = (path: string) => createHash('sha256').update(lstatSync(path).isSymbolicLink() ? 'link:' + readlinkSync(path) : readFileSync(path)).digest('hex')
 const originals = 'mcp/.local/migration-originals'
 const canonicalManager = 'mcp/manager.json'
-const previousManager = 'config/mcp-manager.json'
+const previousManager = migrationLayout.previousManager
 
 function requireRealParents(root: string, path: string) {
   const parts = path.split('/')
@@ -42,6 +43,18 @@ function requireRealParents(root: string, path: string) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
   }
+}
+
+/** 只按现场路径盘点来源，随包默认值不参与判断。 */
+function originalMcpSources(root: string) {
+  for (const path of [canonicalManager, previousManager]) requireRealParents(root, path)
+  const canonical = pathState(join(root, canonicalManager))
+  const previous = pathState(join(root, previousManager))
+  if (canonical && previous) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
+  if (!canonical && !previous && Object.values(migrationLayout.sidecars).some(path => pathState(join(root, path)))) {
+    throw new Error('仅有旧 MCP 凭据而无管理文件；请恢复旧配置后重试升级')
+  }
+  return { canonical, previous }
 }
 
 /** 规划只读；定义、私有凭据和运行记录原样迁移，既有固定版本不重写。 */
@@ -56,9 +69,8 @@ export function planMcpMigration(dataRoot: string) {
   }
   const write = (path: string, value: any) => writes.push({ path, body: typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n' })
   if (!existsSync(join(root, 'config/mcp-manager.json'))) throw new Error('缺少原 MCP 配置，未迁移')
-  const oldManager = 'config/mcp-manager.json'
-  const oldCredentials = '.local/credentials/mcp-manager/credentials.json'
-  const oldAlias = '.local/credentials/mcp-manager.json'
+  const oldManager = previousManager
+  const { older: oldCredentials, alias: oldAlias, lockAlias } = migrationLayout.sidecars
   for (const path of [oldManager, oldCredentials, oldAlias, `${originals}/manager.json`]) requireRealParents(root, path)
   const readLegacy = (path: string) => {
     if (!lstatSync(join(root, path)).isFile()) throw new Error(`MCP 原始配置必须是普通文件：${path}`)
@@ -67,7 +79,7 @@ export function planMcpMigration(dataRoot: string) {
   const original = readLegacy(oldManager)
   const aliases = new Map([
     [oldAlias, 'mcp-manager/credentials.json'],
-    ['.local/credentials/mcp-manager.lock', 'mcp-manager/credentials.lock'],
+    [lockAlias, 'mcp-manager/credentials.lock'],
   ])
   for (const [path, expected] of aliases) {
     const file = join(root, path)
@@ -196,9 +208,7 @@ function hasMcpHomePatch(dataRoot: string, environment = process.env) {
 
 /** 安装事务已经备份旧根。使用旧安装的配置来源，沿用新包的其他声明。 */
 export function migrateMcpForUpgrade(options: Options, previousRoot: string, environment: NodeJS.ProcessEnv) {
-  for (const path of [canonicalManager, previousManager]) requireRealParents(previousRoot, path)
-  const previousCanonical = pathState(join(previousRoot, canonicalManager))
-  const previousLegacy = pathState(join(previousRoot, previousManager))
+  const { canonical: previousCanonical, previous: previousLegacy } = originalMcpSources(previousRoot)
   const candidate = join(options.dataRoot, canonicalManager)
   const bundled = !previousCanonical && pathState(candidate)
   if (bundled && !bundled.isFile()) throw new Error('随包 MCP 管理文件必须是实体文件')
@@ -208,7 +218,6 @@ export function migrateMcpForUpgrade(options: Options, previousRoot: string, env
   try {
     if (previousCanonical || previousLegacy) {
       if (!hasCanonicalMcpSchema(options.dataRoot)) {
-        if (previousCanonical && previousLegacy) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
         if (hasMcpHomePatch(options.dataRoot, environment)) migrateNativeMcpHome({ ...options, dryRun: true }, environment)
         applyMcpSchemaMigration(planMcpSchemaMigration(options.dataRoot), options.programRoot)
         applied = true
@@ -232,9 +241,7 @@ type UpgradeFileState = { uid: number; gid: number; mode: number; bytes: Buffer 
 /** 增量激活在停启前只读核对配置来源，不把随包默认视作现场配置。 */
 export function planIncrementalMcpUpgrade(options: Options, environment: NodeJS.ProcessEnv = process.env): UpgradeMigration | undefined {
   const { dataRoot, programRoot } = options
-  for (const path of [canonicalManager, previousManager]) requireRealParents(dataRoot, path)
-  const canonical = pathState(join(dataRoot, canonicalManager)), previous = pathState(join(dataRoot, previousManager))
-  if (canonical && previous) throw new Error('MCP 新旧配置并存，保留两侧数据，请先核对冲突')
+  const { canonical, previous } = originalMcpSources(dataRoot)
   const runtime = relative(dataRoot, mcpRuntimeCatalogPath(dataRoot))
   const dataFiles = (paths: string[]) => [...new Set([...paths, runtime])].map(path => ({ root: dataRoot, path }))
   if (hasMcpHomePatch(dataRoot, environment)) {

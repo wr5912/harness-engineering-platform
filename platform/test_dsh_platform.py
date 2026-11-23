@@ -666,7 +666,10 @@ entry.chmod(0o755)
         patch.write_text(source)
         result = self.run_cli("prepare")
         assert (result.returncode) != (0)
-        assert ("不属于已知平台 bundle") in (result.stderr)
+        assert "hep mcp migrate" in result.stderr
+        migration = self.run_mcp_migration("--dry-run")
+        assert migration.returncode != 0
+        assert "不属于已知平台 bundle" in migration.stderr
         assert (patch.read_text()) == (source)
 
     def test_prepare_restores_data_and_program_elsewhere_preserving_native_settings(self):
@@ -742,7 +745,10 @@ entry.chmod(0o755)
         patch.write_text(source)
         result = self.run_cli("prepare")
         assert (result.returncode) != (0)
-        assert ("另一份程序") in (result.stderr)
+        assert "hep mcp migrate" in result.stderr
+        migration = self.run_mcp_migration("--dry-run")
+        assert migration.returncode != 0
+        assert "另一份程序" in migration.stderr
         assert (patch.read_text()) == (source)
         assert ((self.profile / "node_modules/@harness-engineering-platform/harness-platform").resolve()) == (self.plugin)
 
@@ -851,6 +857,27 @@ entry.chmod(0o755)
         assert not private_path.exists()
         started = self.run_cli("start", "--dry-run", "--port", str(self.free_port()))
         assert started.returncode == 0, started.stderr
+
+    @pytest.mark.parametrize("dangling", [False, True])
+    def test_prepare_blocks_empty_initialization_with_orphaned_mcp_credentials(self, dangling):
+        self.configure_versioned_manager_home()
+        retired = self.assets / ".local/credentials/mcp-manager.json"
+        if dangling:
+            retired.symlink_to("mcp-manager/credentials.json")
+        else:
+            retired.write_bytes(b"synthetic historical fixture\n")
+        patch = self.profile / "cordis.patch.yml"
+        original = patch.read_bytes()
+
+        result = self.run_cli("prepare", "--offline")
+        assert result.returncode != 0
+        assert "仅有旧 MCP 凭据" in result.stderr
+        assert not (self.assets / "mcp/manager.json").exists()
+        assert patch.read_bytes() == original
+        if dangling:
+            assert retired.readlink() == Path("mcp-manager/credentials.json")
+        else:
+            assert retired.read_bytes() == b"synthetic historical fixture\n"
 
     def test_v2_prepare_does_not_read_or_relocate_retired_mcp_credentials(self):
         self.configure_versioned_manager_home()
@@ -977,7 +1004,7 @@ entry.chmod(0o755)
             with mock.patch.dict(os.environ, self.env, clear=True):
                 assert (namespace["bootstrap_state"]()["ready"])
             with pytest.raises(namespace["PlatformError"]) as error:
-                namespace["normalized_mcp_patch"](self.profile)
+                namespace["check_mcp_patch_owner"](self.profile / "cordis.patch.yml")
             assert ("Python 依赖 PyYAML") in (str(error.value))
 
     @staticmethod

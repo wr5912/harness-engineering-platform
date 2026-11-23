@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync, readlinkSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { planMcpMigration, applyMcpMigration } from '../mcp-migrate.mts'
+import { planMcpMigration, applyMcpMigration, migrateMcpForUpgrade, planIncrementalMcpUpgrade } from '../mcp-migrate.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'mcp-migrate-'))
@@ -61,4 +61,47 @@ test('旧构建缓存的 node_modules 链接不遍历，迁移失败也完整恢
   assert.equal(plan.sources.some(item => item.path.endsWith('/node_modules/package.json')), false)
   await assert.rejects(applyMcpMigration(plan, async () => { throw new Error('rollback') }), /rollback/)
   assert.equal(readlinkSync(join(root, '.local/security-operations-compositions-build/cache/node_modules')), join(root, 'dependencies'))
+})
+
+test('整包与增量升级保留冲突的现场管理文件，随包默认配置不参与判断', t => {
+  const { root, put } = fixture(t)
+  const target = join(root, 'installation')
+  const manager = 'mcp/manager.json', previous = 'config/mcp-manager.json'
+  const v2 = { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } }
+  put(manager, v2)
+  put(`installation/${manager}`, v2)
+  put(`installation/${previous}`, { schemaVersion: 1, servers: [], groups: [] })
+  const original = [manager, previous].map(path => readFileSync(join(root, path)))
+  const bundled = readFileSync(join(target, manager))
+
+  const programRoot = join(root, 'program')
+  assert.throws(() => migrateMcpForUpgrade({ programRoot, dataRoot: target }, root, {}), /新旧配置并存/)
+  assert.throws(() => planIncrementalMcpUpgrade({ programRoot, dataRoot: root }, {}), /新旧配置并存/)
+  assert.deepEqual([manager, previous].map(path => readFileSync(join(root, path))), original)
+  assert.deepEqual(readFileSync(join(target, manager)), bundled)
+})
+
+test('随包管理文件不掩盖孤立旧凭据，整包与增量升级均拒绝写入', t => {
+  const { root, put } = fixture(t)
+  const target = join(root, 'installation'), programRoot = join(root, 'program')
+  const sidecar = '.local/credentials/mcp-manager/credentials.json'
+  const retiredAlias = '.local/credentials/mcp-manager.json'
+  const manager = 'mcp/manager.json'
+  rmSync(join(root, 'config/mcp-manager.json'))
+  put(`installation/${manager}`, { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' } })
+  const original = readFileSync(join(root, sidecar))
+  const bundled = readFileSync(join(target, manager))
+  const targetLink = readlinkSync(join(root, retiredAlias))
+
+  const check = () => {
+    assert.throws(() => migrateMcpForUpgrade({ programRoot, dataRoot: target }, root, {}), /仅有旧 MCP 凭据/)
+    assert.throws(() => planIncrementalMcpUpgrade({ programRoot, dataRoot: root }, {}), /仅有旧 MCP 凭据/)
+    assert.deepEqual(readFileSync(join(target, manager)), bundled)
+    assert.equal(existsSync(join(root, manager)), false)
+    assert.equal(readlinkSync(join(root, retiredAlias)), targetLink)
+  }
+  check()
+  assert.deepEqual(readFileSync(join(root, sidecar)), original)
+  rmSync(join(root, sidecar))
+  check()
 })

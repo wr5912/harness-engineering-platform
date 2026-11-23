@@ -12,7 +12,7 @@ export function mcpImplementationFiles(programRoot: string): string[] {
       ...['mcp-platform-gateway.ts', 'mcp-client-core.ts', 'mcp-group-server.ts', 'openapi.ts', 'connection.ts', 'resource-address.ts', 'limits.ts', 'discovery.ts'].map(file => `plugins/mcp-manager/${file}`),
       'platform/plugin/src/mcp/store.ts', 'platform/mcp/contracts.mts', 'platform/store/mcp-contracts.mts',
       'platform/store/mcp-credentials.mts', 'platform/store/mcp-credentials-projection.mts', 'platform/deploy/mcp-schema-migration.mts',
-      'platform/plugin/assets/mcp-credential-layout.json'])
+      'platform/deploy/mcp-migration-layout.json'])
   for (const directory of ['agent-access', 'instances/external']) {
     const base = `platform/plugin/src/${directory}`
     for (const file of (readdirSync(join(programRoot, base))).filter(file => file.endsWith('.ts')).sort()) implementationFiles.push(`${base}/${file}`)

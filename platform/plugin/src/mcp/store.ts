@@ -38,7 +38,6 @@ function readJson(path: string): { raw: string; value: any } {
 }
 
 export function mcpConfigurationSchemaVersion(assetRoot: string): unknown {
-  if (mcpRegistryEnabled()) return 2
   return readJson(workspaceConfigPath(assetRoot, 'mcp-manager.json')).value?.schemaVersion
 }
 
@@ -186,8 +185,10 @@ export class McpConfigStore {
   }
   view(): McpConfigurationView {
     if (this.authority) {
+      const { value: document } = readJson(this.configFile)
+      if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2；请先运行 hep mcp migrate')
       const projected = readMcpAuthorityProjection(this.assetRoot)
-      const groups = readJson(this.configFile).value.groups
+      const { groups } = document
       if (!Array.isArray(groups)) throw new Error('MCP 分组定义必须是数组')
       const value = { servers: projected.servers, sharedToken: projected.sharedToken, groups,
         ...(projected.sourceTokenDigests ? { sourceTokenDigests: projected.sourceTokenDigests } : {}) }

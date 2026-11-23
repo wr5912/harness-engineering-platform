@@ -6,14 +6,12 @@ import { pathToFileURL } from 'node:url'
 import { decode, encode, McpConfigStore, mcpRuntimeCatalogPath, type McpConfiguration } from '../plugin/src/mcp/store.ts'
 import { checkMcpGroupShape, checkMcpServerShape, isRecord, mcpServerFields, onlyFields } from '../plugin/src/mcp/configuration-shape.ts'
 import { mcpRegistryEnabled } from '../store/mcp-credentials-projection.mts'
+import migrationLayout from './mcp-migration-layout.json' with { type: 'json' }
 
 const configPath = 'mcp/manager.json'
-const legacyConfigPath = 'config/mcp-manager.json'
-const activeSecret = 'mcp/.local/credentials/credentials.json'
-const oldSecret = '.local/credentials/mcp-manager/credentials.json'
-const alias = '.local/credentials/mcp-manager.json'
-const oldLockAlias = '.local/credentials/mcp-manager.lock'
-const paths = [activeSecret, oldSecret, alias, oldLockAlias] as const
+const legacyConfigPath = migrationLayout.previousManager
+const { previous: activeSecret, older: oldSecret, alias, lockAlias: oldLockAlias } = migrationLayout.sidecars
+const paths = Object.values(migrationLayout.sidecars)
 const locks = [
   configPath + '.lock', 'mcp/.local/credentials/credentials.lock',
   '.local/credentials/mcp-manager/credentials.lock', 'config/mcp-manager.json.lock',

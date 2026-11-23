@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 import { McpConfigStore } from '../../plugin/src/mcp/store.ts'
@@ -139,6 +141,24 @@ test('旧凭据目录链接在规划时拒绝，保留外部目录和管理文�
   assert.deepEqual(readFileSync(join(root, manager)), original)
   assert.equal(readlinkSync(oldDir), outward)
   assert.equal(existsSync(join(outward, 'credentials.lock')), false)
+})
+
+test('PG 接管状态下普通读取与 prepare 都先拒绝 v1 管理文件', t => {
+  const { root } = fixture(t)
+  const program = join(root, 'installed-program')
+  mkdirSync(program)
+  setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
+  const original = readFileSync(join(root, manager))
+  const store = new McpConfigStore(root, () => {}, program)
+  assert.throws(() => store.view(), /hep mcp migrate/)
+  const prepare = fileURLToPath(new URL('../../mcp-store-prepare.mts', import.meta.url))
+  const prepared = spawnSync(process.execPath, [prepare, root], {
+    encoding: 'utf8', env: { ...process.env, HEP_ROOT: program },
+  })
+  assert.notEqual(prepared.status, 0)
+  assert.match(prepared.stderr, /hep mcp migrate/)
+  assert.deepEqual(readFileSync(join(root, manager)), original)
+  assert.equal(existsSync(join(root, 'mcp/.local/runtime/manager.json')), false)
 })
 
 test('PG 已接管时只换文件格式，原投影字节由登记流程保留', t => {

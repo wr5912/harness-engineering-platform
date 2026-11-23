@@ -1,10 +1,11 @@
 import { resolve } from 'node:path'
-import { McpConfigStore } from './plugin/src/mcp/store.ts'
+import { McpConfigStore, mcpConfigurationSchemaVersion } from './plugin/src/mcp/store.ts'
 import { mcpRegistryEnabled, readMcpAuthorityProjection } from './store/mcp-credentials-projection.mts'
 
 try {
   const root = resolve(process.argv[2]!)
   if (mcpRegistryEnabled()) {
+    if (mcpConfigurationSchemaVersion(root) !== 2) throw new Error('MCP 配置须为 v2；请先运行 hep mcp migrate')
     const { databaseUrlFile } = await import('./store/store.mts')
     const { refreshMcpRegistry } = await import('./store/mcp-credentials.mts')
     const file = databaseUrlFile()
