@@ -6,7 +6,7 @@ import { AgentAccessService } from '../plugin/src/agent-access/service.ts'
 
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), id = 'remote-opencode-sample'
 const caller = { subjectId: 'sample-user-a', source: 'cross-framework-fixture', expiresAt: new Date(Date.now() + 3600000).toISOString() }
-const service = new AgentAccessService(root), original = service.status(id).grants.find(row => row.resourceId === 'sample-assets')
+const service = new AgentAccessService(root), original = (await service.status(id)).grants.find(row => row.resourceId === 'sample-assets')
 if (!original) throw new Error('缺少 OpenCode 资源授予')
 const originalGrant = structuredClone(original)
 async function run(label: string, input: string, tool: string) {
@@ -27,15 +27,15 @@ async function run(label: string, input: string, tool: string) {
 }
 const results: Awaited<ReturnType<typeof run>>[] = []
 try {
-  if (!original.enabled) service.saveGrant({ ...original, enabled: true, revision: service.status(id).revision })
+  if (!original.enabled) await service.saveGrant({ ...original, enabled: true, revision: (await service.status(id)).revision })
   results.push(await run('正常签名资产', '调用 get_asset 查询 A-1 的状态。', 'get_asset'))
   results.push(await run('正常原认证目录', '调用 get_catalog 查询目录 catalog。', 'get_catalog'))
   if (!results.every(row => row.idle && row.completed)) throw new Error('撤权前的双资源正常路径未完成')
-  service.saveGrant({ ...originalGrant, enabled: false, revision: service.status(id).revision })
+  await service.saveGrant({ ...originalGrant, enabled: false, revision: (await service.status(id)).revision })
   results.push(await run('撤签名授权后原认证目录', '调用 get_catalog 查询目录 catalog。', 'get_catalog'))
   results.push(await run('撤签名授权后资产拒绝', '调用 get_asset 查询 A-1 的状态。', 'get_asset'))
 } finally {
-  service.saveGrant({ ...originalGrant, revision: service.status(id).revision })
+  await service.saveGrant({ ...originalGrant, revision: (await service.status(id)).revision })
 }
 results.push(await run('恢复签名授权后资产', '调用 get_asset 查询 A-1 的状态。', 'get_asset'))
 const passed = results[0]?.completed && results[1]?.completed && results[2]?.completed && results[3]?.failed && !results[3]?.completed && results[4]?.completed

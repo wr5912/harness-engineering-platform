@@ -46,7 +46,7 @@ export function createAgentAccessHandler(assetRoot: string, options: AgentAccess
       if (path === '/api/agent-access/v1/self/status') {
         if (req.method !== 'GET') throw new AccessError('method_not_allowed', '只允许 GET', 405)
         const { clientId, secret } = basic(req)
-        send(res, 200, service.selfStatus(clientId, secret)); return true
+        send(res, 200, await service.selfStatus(clientId, secret)); return true
       }
       if (req.method !== 'POST') throw new AccessError('method_not_allowed', '只允许 POST', 405)
       if (path === '/oauth/token') {
@@ -103,11 +103,11 @@ export function createAgentAccessManagement(assetRoot: string, options: AgentAcc
       const request = payload as Record<string, unknown>
       const instanceId = typeof request.instanceId === 'string' ? request.instanceId : ''
       let value: unknown
-      if (endpoint === 'status') value = service.status(instanceId)
-      else if (endpoint === 'createCredential' || endpoint === 'rotateCredential') value = service.createCredential(instanceId, endpoint === 'rotateCredential')
-      else if (endpoint === 'revokeCredential') value = service.revokeCredential(instanceId, String(request.credentialId ?? ''))
-      else if (endpoint === 'saveGrant') value = service.saveGrant(request)
-      else if (endpoint === 'disableResourceAccess') value = service.disableResourceAccess(instanceId, String(request.revision ?? ''))
+      if (endpoint === 'status') value = await service.status(instanceId)
+      else if (endpoint === 'createCredential' || endpoint === 'rotateCredential') value = await service.createCredential(instanceId, endpoint === 'rotateCredential')
+      else if (endpoint === 'revokeCredential') value = await service.revokeCredential(instanceId, String(request.credentialId ?? ''))
+      else if (endpoint === 'saveGrant') value = await service.saveGrant(request)
+      else if (endpoint === 'disableResourceAccess') value = await service.disableResourceAccess(instanceId, String(request.revision ?? ''))
       else if (endpoint === 'rotateSigningKey') value = await service.rotateSigningKey()
       else if (endpoint === 'disableSigningKey') value = service.disableSigningKey(String(request.kid ?? ''))
       else return { ok: false, error: { code: 'not_found', message: '未知实例机器身份操作', details: {} } }

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
-import { externalDetail, externalInstances, getExternalInstance, mutateExternal } from '../plugin/src/instances/external/registry.ts'
+import { currentExternalDetail, currentExternalList, currentExternalInstance, changeExternalManagement } from '../plugin/src/instances/external/management.ts'
 import { probeExternal } from '../plugin/src/instances/external/adapters.ts'
 import { AgentAccessService } from '../plugin/src/agent-access/service.ts'
 import { readSampleEndpoints } from './endpoints.mts'
@@ -17,28 +17,28 @@ const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
 if (target.commit !== 'ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c' || target.version !== '0.2.2-rc.2') throw new Error('DSH 样本版本与锁定来源不一致')
 const credentials = workspaceLocalPath(root, 'credentials/external'); mkdirSync(credentials, { recursive: true, mode: 0o700 })
 copyFileSync(credentialFile, join(credentials, 'cross-framework-dsh.json'))
-if (!getExternalInstance(root, id)) mutateExternal(root, 'save', { revision: externalInstances(root).revision, requestId: randomUUID(),
+if (!await currentExternalInstance(root, id)) await changeExternalManagement(root, 'save', { revision: (await currentExternalList(root)).revision, requestId: randomUUID(),
   agent: { id: 'remote-dsh-agent', name: 'DSH 原框架接入样本', system: '本机模拟远程部署', owner: '本项目接入验收' },
   instance: { id, agentId: 'remote-dsh-agent', name: 'DSH rc.5 源码实例', framework: 'dsh', endpoint: target.endpoint,
     selector: target.selector, credentialRef: 'cross-framework-dsh', managementMode: 'externally-managed', usageMode: 'shared', declaredVersion: target.version, location: '独立容器，模拟远程已有服务' },
   policy: { subjects: ['platform-owner', 'sample-user-a', 'sample-user-b'], actions: ['agent:access', 'session:create', 'session:prompt', 'session:read'], enabled: true } })
-let detail = externalDetail(root, id)
+let detail = await currentExternalDetail(root, id)
 const verification = await probeExternal(root, detail.instance, AbortSignal.timeout(30000))
 if (!verification.ok) throw new Error('DSH 原生接口核验失败：' + verification.checks.filter(row => !row.ok).map(row => row.detail).join('；'))
-detail = mutateExternal(root, 'verify', { id, revision: detail.revision, requestId: randomUUID() }, verification)
-detail = mutateExternal(root, 'enable', { id, revision: detail.revision, requestId: randomUUID() })
+detail = await changeExternalManagement(root, 'verify', { id, revision: detail.revision, requestId: randomUUID() }, verification)
+detail = await changeExternalManagement(root, 'enable', { id, revision: detail.revision, requestId: randomUUID() })
 const service = new AgentAccessService(root)
 // 此目录不在 DSH 样本挂载范围内，模型文件工具与 shell 不能读取实例机器秘密。
 const connectorDirectory = workspaceLocalPath(root, 'connectors', id); mkdirSync(connectorDirectory, { recursive: true, mode: 0o700 })
 const connectorFile = join(connectorDirectory, 'config.json')
 if (!existsSync(connectorFile)) {
-  const identity = service.createCredential(id)
+  const identity = await service.createCredential(id)
   writeFileSync(join(connectorDirectory, 'instance.secret'), identity.secret, { mode: 0o600 })
   writeFileSync(connectorFile, JSON.stringify({ instanceId: id, clientId: identity.credential.clientId, secretFile: '/run/instance/instance.secret',
     tokenEndpoint: endpoints.origin + '/oauth/token', resourceUrl: endpoints.origin + '/api/agent-access/v1/resources/sample-assets/mcp',
     audience: 'urn:harness:sample-assets', scopes: ['assets:read'], host: '0.0.0.0', port: 8080 }, null, 2), { mode: 0o600 })
 }
-service.saveGrant({ instanceId: id, resourceId: 'sample-assets', scopes: ['assets:read'], objects: ['A-1'], enabled: true, revision: service.status(id).revision })
+await service.saveGrant({ instanceId: id, resourceId: 'sample-assets', scopes: ['assets:read'], objects: ['A-1'], enabled: true, revision: (await service.status(id)).revision })
 const connectorArtifact = resolve('.local/cross-framework/plugin-lib/agent-access-connector.js')
 if (!existsSync(connectorArtifact)) throw new Error('请先构建本轮隔离 connector 制品，再执行 DSH 样本配置')
 copyFileSync(connectorArtifact, join(connectorDirectory, 'connector.mjs'))

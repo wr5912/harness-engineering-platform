@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { exportJWK, exportPKCS8, generateKeyPair, importJWK, importPKCS8, jwtVerify, SignJWT, type JWTPayload } from 'jose'
 import { fromJSONSchema } from 'zod'
-import { getExternalInstance, ExternalAccessError } from '../instances/external/registry.ts'
+import { ExternalAccessError } from '../instances/external/registry.ts'
+import { currentExternalInstance } from '../instances/external/management.ts'
 import { AccessError, type AccessEvent, type AccessResource, type AgentAccessOptions, type CredentialMetadata, type ResourceGrant, type ResourceTool } from './contracts.ts'
 import { digest, readConfiguration, readEvents, readState, recordEvent, updateConfiguration, updateState, type Credential, type SigningKey } from './store.ts'
 
@@ -20,8 +21,12 @@ export class AgentAccessService {
   constructor(readonly assetRoot: string, readonly options: AgentAccessOptions = {}) {}
   private now() { return this.options.now?.() ?? Date.now() }
   private time() { return new Date(this.now()).toISOString() }
-  private instance(instanceId: string, verified = false) {
-    const value = this.options.resolveInstance ? this.options.resolveInstance(instanceId) : getExternalInstance(this.assetRoot, instanceId)
+  private async instance(instanceId: string, verified = false) {
+    const value = this.options.resolveInstance ? this.options.resolveInstance(instanceId)
+      : await currentExternalInstance(this.assetRoot, instanceId).catch(error => {
+        if (error instanceof ExternalAccessError) throw new AccessError(error.code, error.message, error.status)
+        throw error
+      })
     if (!value || value.state === 'removed') throw new AccessError('invalid_instance', '实例未登记或已移除', 403)
     if (verified && (value.state === 'draft' || !value.verification?.ok || value.verification.bindingDigest !== value.bindingDigest)) throw new AccessError('instance_unverified', '实例接入绑定尚未验证', 403)
     return value
@@ -33,8 +38,8 @@ export class AgentAccessService {
   private active(credential: Credential) {
     return credential.status === 'active' && Date.parse(credential.expiresAt) > this.now() && (!credential.retireAt || Date.parse(credential.retireAt) > this.now())
   }
-  status(instanceId: string) {
-    this.instance(instanceId)
+  async status(instanceId: string) {
+    await this.instance(instanceId)
     const { config, revision } = readConfiguration(this.assetRoot), state = readState(this.assetRoot)
     return { instanceId, revision, issuer: config.issuer,
       credentials: state.credentials.filter(row => row.instanceId === instanceId).map(row => ({ ...metadata(row), effectiveStatus: this.active(row) ? 'active' : row.status === 'revoked' ? 'revoked' : 'expired' })),
@@ -42,8 +47,8 @@ export class AgentAccessService {
       grants: config.grants.filter(row => row.instanceId === instanceId), records: readEvents(this.assetRoot, instanceId),
       signingKeys: state.keys.map(({ kid, status, retireAt }) => ({ kid, status, retireAt })), observedAt: this.time() }
   }
-  createCredential(instanceId: string, rotate = false) {
-    this.instance(instanceId)
+  async createCredential(instanceId: string, rotate = false) {
+    await this.instance(instanceId)
     const secret = randomBytes(32).toString('base64url'), now = this.now()
     const credential = updateState(this.assetRoot, state => {
       const existing = state.credentials.filter(row => row.instanceId === instanceId)
@@ -57,8 +62,8 @@ export class AgentAccessService {
     this.event({ requestId: randomUUID(), instanceId, credentialId: credential.id, stage: 'management', reason: rotate ? 'credential_rotated' : 'credential_created' })
     return { credential, secret }
   }
-  revokeCredential(instanceId: string, credentialId: string) {
-    this.instance(instanceId)
+  async revokeCredential(instanceId: string, credentialId: string) {
+    await this.instance(instanceId)
     updateState(this.assetRoot, state => {
       const row = state.credentials.find(row => row.id === credentialId && row.instanceId === instanceId)
       if (!row) throw new AccessError('invalid_credential', '凭据不属于此实例', 404)
@@ -67,17 +72,19 @@ export class AgentAccessService {
     this.event({ requestId: randomUUID(), instanceId, credentialId, stage: 'management', reason: 'credential_revoked' })
     return this.status(instanceId)
   }
-  authenticate(clientId: string, secret: string, requestId = randomUUID()) {
+  async authenticate(clientId: string, secret: string, requestId = randomUUID()) {
     const hashed = Buffer.from(digest(secret), 'hex')
     const credential = readState(this.assetRoot).credentials.find(row => row.clientId === clientId && this.active(row)
       && /^[a-f0-9]{64}$/.test(row.hash) && timingSafeEqual(Buffer.from(row.hash, 'hex'), hashed))
     if (!credential) throw new AccessError('invalid_client', '实例凭据无效或已失效', 401)
-    this.instance(credential.instanceId)
-    this.event({ requestId, instanceId: credential.instanceId, credentialId: credential.id, stage: 'authenticated' })
-    return credential
+    await this.instance(credential.instanceId)
+    const latest = readState(this.assetRoot).credentials.find(row => row.id === credential.id && row.hash === credential.hash && this.active(row))
+    if (!latest) throw new AccessError('invalid_client', '实例凭据无效或已失效', 401)
+    this.event({ requestId, instanceId: latest.instanceId, credentialId: latest.id, stage: 'authenticated' })
+    return latest
   }
-  selfStatus(clientId: string, secret: string) {
-    const credential = this.authenticate(clientId, secret), instance = this.instance(credential.instanceId)
+  async selfStatus(clientId: string, secret: string) {
+    const credential = await this.authenticate(clientId, secret), instance = await this.instance(credential.instanceId)
     const { config } = readConfiguration(this.assetRoot)
     const endpointVerified = instance.verification?.ok === true && instance.verification.bindingDigest === instance.bindingDigest
     return { instanceId: credential.instanceId, clientId, registration: { state: instance.state, bindingDigest: instance.bindingDigest },
@@ -88,9 +95,9 @@ export class AgentAccessService {
         endpointVerificationState: endpointVerified ? 'verified' : instance.verification?.ok ? 'stale' : 'unverified',
         ...(instance.verification?.observedAt ? { lastEndpointVerificationAt: instance.verification.observedAt } : {}) }, observedAt: this.time() }
   }
-  saveGrant(input: Record<string, unknown>) {
+  async saveGrant(input: Record<string, unknown>) {
     const instanceId = requiredText(input.instanceId, '实例'), resourceId = requiredText(input.resourceId, '资源')
-    this.instance(instanceId)
+    await this.instance(instanceId)
     const scopes = list(input.scopes, '操作范围'), objects = input.objects === undefined ? undefined : list(input.objects, '对象范围')
     if (typeof input.enabled !== 'boolean') throw new AccessError('invalid_request', '请明确资源授权状态')
     updateConfiguration(this.assetRoot, requiredText(input.revision, '配置版本'), config => {
@@ -104,8 +111,8 @@ export class AgentAccessService {
     this.event({ requestId: randomUUID(), instanceId, resourceId, stage: 'management', reason: 'grant_updated' })
     return this.status(instanceId)
   }
-  disableResourceAccess(instanceId: string, revision: string) {
-    this.instance(instanceId)
+  async disableResourceAccess(instanceId: string, revision: string) {
+    await this.instance(instanceId)
     updateConfiguration(this.assetRoot, revision, config => { for (const grant of config.grants.filter(row => row.instanceId === instanceId)) { grant.enabled = false; grant.version++ } })
     this.event({ requestId: randomUUID(), instanceId, stage: 'management', reason: 'resource_access_disabled' })
     return this.status(instanceId)
@@ -140,8 +147,8 @@ export class AgentAccessService {
     return key
   }
   async issue(clientId: string, secret: string, audience: string, scopes: string[]) {
-    const requestId = randomUUID(), credential = this.authenticate(clientId, secret, requestId)
-    const instance = this.instance(credential.instanceId, true), { config } = readConfiguration(this.assetRoot)
+    const requestId = randomUUID(), credential = await this.authenticate(clientId, secret, requestId)
+    const instance = await this.instance(credential.instanceId, true), { config } = readConfiguration(this.assetRoot)
     if (!config.issuer) throw new AccessError('signing_unavailable', '签发者尚未配置', 503)
     const resource = config.resources.find(row => row.audience === audience), grant = resource && config.grants.find(row => row.instanceId === credential.instanceId && row.resourceId === resource.id && row.enabled)
     if (!resource || !grant) throw new AccessError('invalid_target', '资源未登记或未获授予', 403)
@@ -158,8 +165,8 @@ export class AgentAccessService {
     return { access_token: token, token_type: 'Bearer', expires_in: expiresAt - now, scope: [...new Set(scopes)].join(' ') }
   }
   async verify(token: string, resourceId: string) {
-    let { config } = readConfiguration(this.assetRoot)
-    let resource = config.resources.find(row => row.id === resourceId)
+    const { config } = readConfiguration(this.assetRoot)
+    const resource = config.resources.find(row => row.id === resourceId)
     if (!resource || !config.issuer) throw new AccessError('invalid_target', '签名资源绑定不存在', 403)
     let result: { payload: JWTPayload; protectedHeader: { kid?: string; alg?: string; typ?: string } }
     try {
@@ -170,22 +177,29 @@ export class AgentAccessService {
         return importJWK(key.publicJwk, 'RS256')
       }, { algorithms: ['RS256'], issuer: config.issuer, audience: resource.audience, typ: 'at+jwt', clockTolerance: 30, currentDate: new Date(this.now()), requiredClaims: ['iss', 'sub', 'aud', 'exp', 'iat', 'jti', 'client_id', 'scope', 'hep_credential_id', 'hep_grant_version', 'hep_binding', 'hep_resource_binding'] })
     } catch { throw new AccessError('invalid_token', '访问令牌无效、过期或签发密钥已停用', 401) }
-    const payload = result.payload
-    // 密码学校验会让出执行权；在其后读取当前授予及密钥状态，不能沿用校验前的允许快照。
-    config = readConfiguration(this.assetRoot).config
-    resource = config.resources.find(row => row.id === resourceId)
+    const { payload, protectedHeader: { kid } } = result
+    const { credential } = this.currentTokenState(payload, kid, resourceId)
+    const instance = await this.instance(credential.instanceId, true)
+    const { credential: latest, grant, resource: target, scopes } = this.currentTokenState(payload, kid, resourceId)
+    if (payload.hep_binding !== instance.bindingDigest) throw new AccessError('invalid_token', '接入绑定已变化', 403)
+    return { credential: latest, grant, resource: target, payload, scopes, kid }
+  }
+  private currentTokenState(payload: JWTPayload, kid: string | undefined, resourceId: string) {
+    // 异步验签或权威读取结束后核对当前配置与密钥。
+    const { config } = readConfiguration(this.assetRoot)
+    const resource = config.resources.find(row => row.id === resourceId)
     if (!resource || payload.iss !== config.issuer) throw new AccessError('invalid_token', '签名资源或签发者绑定已变化', 403)
     if (typeof payload.iat !== 'number' || typeof payload.exp !== 'number' || payload.exp <= payload.iat || payload.iat > this.now() / 1000 + 30 || payload.exp - payload.iat > 300
       || payload.aud !== resource.audience || typeof payload.scope !== 'string' || typeof payload.jti !== 'string' || !payload.jti || payload.jti.length > 512) throw new AccessError('invalid_token', '访问令牌声明无效', 401)
     const state = readState(this.assetRoot), credential = state.credentials.find(row => row.id === payload.hep_credential_id && row.clientId === payload.client_id)
-    const signingKey = state.keys.find(row => row.kid === result.protectedHeader.kid && row.status !== 'revoked' && (!row.retireAt || Date.parse(row.retireAt) > this.now()))
+    const signingKey = state.keys.find(row => row.kid === kid && row.status !== 'revoked' && (!row.retireAt || Date.parse(row.retireAt) > this.now()))
     if (!signingKey) throw new AccessError('invalid_token', '签发密钥已停用', 401)
     if (!credential || !this.active(credential) || payload.sub !== `instance:${credential.instanceId}`) throw new AccessError('invalid_token', '令牌关联凭据已失效', 401)
-    const instance = this.instance(credential.instanceId, true), grant = config.grants.find(row => row.instanceId === credential.instanceId && row.resourceId === resource.id && row.enabled)
-    if (!grant || payload.hep_grant_version !== grant.version || payload.hep_binding !== instance.bindingDigest || payload.hep_resource_binding !== digest(JSON.stringify(resource))) throw new AccessError('invalid_token', '资源授权或接入绑定已变化', 403)
+    const grant = config.grants.find(row => row.instanceId === credential.instanceId && row.resourceId === resource.id && row.enabled)
+    if (!grant || payload.hep_grant_version !== grant.version || payload.hep_resource_binding !== digest(JSON.stringify(resource))) throw new AccessError('invalid_token', '资源授权或接入绑定已变化', 403)
     const scopes = payload.scope.split(' ')
     if (!scopes.length || scopes.some(scope => !grant.scopes.includes(scope))) throw new AccessError('invalid_scope', '令牌范围已失效', 403)
-    return { credential, grant, resource, payload, scopes }
+    return { credential, grant, resource, scopes }
   }
   async dispatch(token: string, resourceId: string, toolName: string, args: Record<string, unknown>, signal: AbortSignal) {
     let current = await this.verify(token, resourceId)
@@ -194,7 +208,7 @@ export class AgentAccessService {
     this.validateArgs(tool, args)
     if (current.grant.objects !== undefined && !tool.objectField) throw new AccessError('object_binding_missing', '此工具缺少对象绑定，不能落实当前对象授予', 503)
     if (tool.objectField && current.grant.objects !== undefined && !current.grant.objects.includes(String(args[tool.objectField]))) throw new AccessError('object_forbidden', '请求对象不在资源授予范围', 403)
-    let assertAuthorizationCurrent: void | (() => void)
+    let assertAuthorizationCurrent: void | (() => void | Promise<void>)
     try {
       if (this.options.authorize) assertAuthorizationCurrent = await this.options.authorize({ instanceId: current.credential.instanceId, resource: current.resource, tool, args }, signal)
       else {
@@ -220,8 +234,7 @@ export class AgentAccessService {
       if (!upstreamSecret || /[\r\n]/.test(upstreamSecret)) throw new AccessError('upstream_credential_invalid', '资源原生凭据无效', 503)
       headers.authorization = `Bearer ${upstreamSecret}`
     }
-    // JWT 验签是最后的异步边界；风险、决定期限与接入绑定必须在其后同步复核。
-    try { signal.throwIfAborted(); assertAuthorizationCurrent?.() }
+    try { signal.throwIfAborted(); await assertAuthorizationCurrent?.(); signal.throwIfAborted(); this.currentTokenState(current.payload, current.kid, resourceId) }
     catch (error) {
       if (error instanceof ExternalAccessError) throw new AccessError(error.code, error.message, error.status)
       throw error

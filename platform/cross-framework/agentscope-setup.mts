@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createExternalInstancesHandler } from '../plugin/src/instances/external/index.ts'
-import { externalInstances } from '../plugin/src/instances/external/registry.ts'
+import { currentExternalList } from '../plugin/src/instances/external/management.ts'
 import { AgentAccessService } from '../plugin/src/agent-access/service.ts'
 import { readSampleEndpoints } from './endpoints.mts'
 
@@ -39,24 +39,24 @@ async function management(endpoint: string, input: Record<string, unknown>) {
   if (!response?.ok) throw new Error(`${endpoint}: ${response?.error?.code} ${response?.error?.message}`)
   return response.value
 }
-if (!externalInstances(root).instances.some(row => row.id === id)) await management('save', {
-  revision: externalInstances(root).revision, requestId: randomUUID(), agent: { id: 'remote-agentscope', name: 'AgentScope 远程样本', system: '跨框架接入验收', owner: '本项目样本维护者' },
+if (!(await currentExternalList(root)).instances.some(row => row.id === id)) await management('save', {
+  revision: (await currentExternalList(root)).revision, requestId: randomUUID(), agent: { id: 'remote-agentscope', name: 'AgentScope 远程样本', system: '跨框架接入验收', owner: '本项目样本维护者' },
   instance: { id, name: 'AgentScope 模拟远程实例', framework: 'agentscope', endpoint: origin, selector: target.agentId, declaredVersion: '2.0.8', managementMode: 'externally-managed', usageMode: 'shared', location: '独立容器模拟远程', instanceOwner: '样本维护者' },
   policy: { instanceId: id, subjects: ['platform-owner', 'sample-user-a', 'sample-user-b'], actions: ['agent:access', 'session:create', 'session:prompt', 'session:read', 'session:events'], enabled: true },
 })
-await management('verify', { id, revision: externalInstances(root).revision, requestId: randomUUID() })
-await management('enable', { id, revision: externalInstances(root).revision, requestId: randomUUID() })
+await management('verify', { id, revision: (await currentExternalList(root)).revision, requestId: randomUUID() })
+await management('enable', { id, revision: (await currentExternalList(root)).revision, requestId: randomUUID() })
 const access = new AgentAccessService(root), connectorDirectory = join(state, 'connector')
 mkdirSync(connectorDirectory, { recursive: true, mode: 0o700 })
 const connectorFile = join(connectorDirectory, 'config.json')
 if (!existsSync(connectorFile)) {
-  const { credential, secret } = access.createCredential(id)
+  const { credential, secret } = await access.createCredential(id)
   writeFileSync(join(connectorDirectory, 'instance.key'), secret, { mode: 0o600 })
   writeFileSync(connectorFile, JSON.stringify({ instanceId: id, clientId: credential.clientId, secretFile: '/run/connector/instance.key',
     tokenEndpoint: endpoints.origin + '/oauth/token', resourceUrl: endpoints.origin + '/api/agent-access/v1/resources/sample-assets/mcp',
     audience: 'urn:harness:sample-assets', scopes: ['assets:read'], host: '0.0.0.0', port: 8080 }), { mode: 0o600 })
 }
-access.saveGrant({ instanceId: id, resourceId: 'sample-assets', scopes: ['assets:read'], objects: ['A-1'], enabled: true, revision: access.status(id).revision })
+await access.saveGrant({ instanceId: id, resourceId: 'sample-assets', scopes: ['assets:read'], objects: ['A-1'], enabled: true, revision: (await access.status(id)).revision })
 const name = 'hep-cross-framework-agentscope-connector'
 let running = false
 try { running = JSON.parse(execFileSync('docker', ['inspect', name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))[0].State.Running } catch {}

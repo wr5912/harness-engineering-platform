@@ -3,10 +3,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { authenticateExternal, invokeExternal, readExternalConversation, sendExternalConversation, streamExternal, type ExternalCaller } from './access.ts'
 import { probeExternal } from './adapters.ts'
 import { discoverExternal } from './discovery.ts'
-import { externalCredentialRefs, externalDetail, externalInstances, ExternalAccessError, getExternalInstance, mutateExternal, object, readExternalRecords, text } from './registry.ts'
+import { changeExternalManagement, currentExternalDetail, currentExternalInstance, currentExternalList, currentExternalRecords,
+  currentExternalRequest, replayExternalManagement } from './management.ts'
+import { externalCredentialRefs, ExternalAccessError, object, text } from './registry.ts'
 import type { ExternalConversationSend, ExternalConversationStatus, ExternalDiscoveryRequest, ExternalInvocation } from './types.ts'
 export { authorizeExternalOperation } from './access.ts'
-export { getExternalInstance, externalInstances, externalDetail } from './registry.ts'
+export { currentExternalInstance as getExternalInstance, currentExternalList as externalInstances, currentExternalDetail as externalDetail } from './management.ts'
 
 export function createExternalInstancesHandler(assetRoot: string): ConnectionRpcHandler {
   return async (endpoint, payload, signal, peer) => {
@@ -16,13 +18,12 @@ export function createExternalInstancesHandler(assetRoot: string): ConnectionRpc
       const input = object(payload ?? {})
       if (endpoint === 'credentials') return { ok: true, value: { refs: externalCredentialRefs(assetRoot) } }
       if (endpoint === 'discover') return { ok: true, value: await discoverExternal(assetRoot, input as ExternalDiscoveryRequest, signal) }
-      if (endpoint === 'list') return { ok: true, value: externalInstances(assetRoot) }
-      if (endpoint === 'detail') return { ok: true, value: externalDetail(assetRoot, text(input.id, '实例标识')) }
-      if (endpoint === 'records') return { ok: true, value: { records: readExternalRecords(assetRoot, text(input.id, '实例标识')) } }
+      if (endpoint === 'list') return { ok: true, value: await currentExternalList(assetRoot) }
+      if (endpoint === 'detail') return { ok: true, value: await currentExternalDetail(assetRoot, text(input.id, '实例标识')) }
+      if (endpoint === 'records') return { ok: true, value: { records: await currentExternalRecords(assetRoot, text(input.id, '实例标识')) } }
       if (endpoint === 'request') {
-        const list = externalInstances(assetRoot), requestId = text(input.requestId, '请求标识')
-        const instance = list.instances.find(instance => readExternalRecords(assetRoot, instance.id).some(record => record.requestId === requestId))
-        return { ok: true, value: instance ? { found: true, detail: externalDetail(assetRoot, instance.id) } : { found: false, note: '尚无匹配回执，请保留草稿与原请求标识。' } }
+        const detail = await currentExternalRequest(assetRoot, text(input.requestId, '请求标识'))
+        return { ok: true, value: detail ? { found: true, detail } : { found: false, note: '尚无匹配回执，请保留草稿与原请求标识。' } }
       }
       if (endpoint === 'invoke') return { ok: true, value: await invokeExternal(assetRoot, { subjectId: 'platform-owner', source: 'authenticated-platform-owner', expiresAt: new Date(Date.now() + 60000).toISOString() }, input as ExternalInvocation, signal) }
       if (endpoint === 'conversation/send' || endpoint === 'conversation/status') {
@@ -30,13 +31,15 @@ export function createExternalInstancesHandler(assetRoot: string): ConnectionRpc
         return { ok: true, value: endpoint === 'conversation/send' ? await sendExternalConversation(assetRoot, caller, input as ExternalConversationSend, signal) : await readExternalConversation(assetRoot, caller, input as ExternalConversationStatus, signal) }
       }
       if (endpoint === 'verify') {
-        const instance = getExternalInstance(assetRoot, text(input.id, '实例标识'))
+        const previous = await replayExternalManagement(assetRoot, 'verify', input)
+        if (previous) return { ok: true, value: previous }
+        const instance = await currentExternalInstance(assetRoot, text(input.id, '实例标识'))
         if (!instance || instance.state === 'removed') throw new ExternalAccessError('not_found', '接入实例不存在', 404)
         const verification = await probeExternal(assetRoot, instance, signal)
         signal.throwIfAborted()
-        return { ok: true, value: mutateExternal(assetRoot, 'verify', input, verification) }
+        return { ok: true, value: await changeExternalManagement(assetRoot, 'verify', input, verification) }
       }
-      if (['save', 'enable', 'disable', 'remove'].includes(endpoint)) return { ok: true, value: mutateExternal(assetRoot, endpoint as 'save' | 'enable' | 'disable' | 'remove', input) }
+      if (endpoint === 'save' || endpoint === 'enable' || endpoint === 'disable' || endpoint === 'remove') return { ok: true, value: await changeExternalManagement(assetRoot, endpoint, input) }
       throw new ExternalAccessError('not_found', '未知的接入实例操作', 404)
     } catch (error) { return { ok: false, error: { code: error instanceof ExternalAccessError ? error.code : 'external_failed', message: error instanceof ExternalAccessError ? error.message : '接入操作未完成，请核对配置、凭据文件或依赖状态。', details: {} } } }
   }
@@ -68,7 +71,7 @@ export function createExternalAccessHandler(assetRoot: string, options: External
         send(result.stage === 'accepted' ? 202 : result.stage === 'unknown' ? 502 : 200, result)
       } else if (match[2] === 'status' && req.method === 'GET') {
         const { assertExternalAccess } = await import('./access.ts')
-        const { instance } = assertExternalAccess(assetRoot, match[1], caller, 'agent:access')
+        const { instance } = await assertExternalAccess(assetRoot, match[1], caller, 'agent:access')
         send(200, { instanceId: instance.id, entryState: instance.entryState, verification: instance.verification, observedAt: new Date().toISOString(), usageMode: instance.usageMode })
       } else throw new ExternalAccessError('method_not_allowed', '此入口不支持该请求方法', 405)
     } catch (error) { send(error instanceof ExternalAccessError ? error.status : 503, { error: error instanceof ExternalAccessError ? error.code : 'dependency_failed', message: error instanceof ExternalAccessError ? error.message : '依赖暂不可用；未自动改为直连。' }) }

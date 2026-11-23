@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot } from '../paths.mts'
-import { activateBusinessControl, importBusinessControl, planBusinessControlImport, planBusinessControlPostgresImport,
+import { activateBusinessControl, backfillExternalBusinessControl, importBusinessControl, planBusinessControlImport, planBusinessControlPostgresImport,
   reconcileBusinessAuthority, refreshBusinessProjection } from './business-control.mts'
 import { postgresInstanceRegistry } from './registration.mts'
 import { databaseUrlFile } from './store.mts'
@@ -10,12 +10,12 @@ try {
   const { values } = parseArgs({ allowPositionals: false, options: {
     root: { type: 'string' }, 'data-root': { type: 'string' }, 'url-file': { type: 'string' },
     'source-digest': { type: 'string' }, apply: { type: 'boolean' }, activate: { type: 'boolean' }, 'dry-run': { type: 'boolean' },
-    reconcile: { type: 'boolean' }, 'refresh-projection': { type: 'boolean' },
+    reconcile: { type: 'boolean' }, 'refresh-projection': { type: 'boolean' }, 'backfill-external': { type: 'boolean' },
     json: { type: 'boolean' }, help: { type: 'boolean' },
   } })
   if (values.help) {
     console.log(values.reconcile ? 'hep data reconcile business-control [--data-root 目录] [--url-file 文件]'
-      : 'hep data migrate-domain business-control [--dry-run | --apply --source-digest SHA256 | --activate --source-digest SHA256 | --refresh-projection] [--data-root 目录] [--url-file 文件]')
+      : 'hep data migrate-domain business-control [--dry-run | --apply --source-digest SHA256 | --activate --source-digest SHA256 | --refresh-projection | --backfill-external [--apply --source-digest SHA256]] [--data-root 目录] [--url-file 文件]')
   } else {
     const dataRoot = resolve(values['data-root'] ?? defaultAssetRoot())
     const program = resolve(values.root ?? defaultProgramRoot())
@@ -27,7 +27,14 @@ try {
     if ([values.apply, values.activate, values['dry-run'], values.reconcile, values['refresh-projection']].filter(Boolean).length > 1) {
       throw new Error('对账、导入、激活、刷新和预览只能选择一项')
     }
-    if (values.apply || values.activate || values.reconcile || values['refresh-projection']) {
+    if (values['backfill-external']) {
+      if (values.activate || values.reconcile || values['refresh-projection']) throw new Error('外接补录只能预览或应用')
+      const digest = values['source-digest']
+      if (values.apply ? !digest || !/^[a-f0-9]{64}$/.test(digest) : digest !== undefined) {
+        throw new Error('应用外接补录需要使用预览回执中的 --source-digest')
+      }
+      console.log(JSON.stringify(await backfillExternalBusinessControl(dataRoot, connectionFile(), digest), null, 2))
+    } else if (values.apply || values.activate || values.reconcile || values['refresh-projection']) {
       const url = connectionFile()
       if (values.reconcile) {
         const report = await reconcileBusinessAuthority(dataRoot, url)

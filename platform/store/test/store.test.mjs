@@ -18,6 +18,10 @@ import { instanceStateRoot } from '../../paths.mts'
 import { businessAccess, updateGatewayRegistration } from '../../plugin/src/business-control/registration.ts'
 import { importAudit, listWorkspaceAudit, planAuditImport, recordWorkspaceAudit } from '../audit.mts'
 import { restoreAuthoritativePostgres } from '../restore-authorities.mts'
+import { verifyExternalSessionCreate } from './external-session-create-fixture.mjs'
+import { verifyExternalLegacyImport } from './external-legacy-import-fixture.mjs'
+import { verifyExternalInvocations } from './external-invocations-fixture.mjs'
+import { verifyExternalRoute } from './external-route-fixture.mjs'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -52,7 +56,7 @@ test('实例域缺少数据库连接时仅能预览文件登记', () => {
   }
 })
 
-test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { skip: !image }, async () => {
+test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { skip: !image }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-store-'))
   const container = 'hep-store-test-' + process.pid + '-' + Date.now()
   const run = (...args) => {
@@ -367,6 +371,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       assert.ok(scopedAudit.some(row => row.action === action && row.object_kind === 'instance'))
     }
     assert.ok(scopedAudit.every(row => row.id !== 'audit-1' && !Object.hasOwn(row, 'detail')))
+    await t.test('外接创建会话用 PostgreSQL 预约、保存结果并禁止不确定请求重复派发',
+      { timeout: 20000 }, () => verifyExternalSessionCreate(urlFile, appFile))
     setEnvironment({ root, entries: ['HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
     const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
@@ -394,6 +400,12 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const beforeBadRestore = readFileSync(routeCache, 'utf8')
     await assert.rejects(restoreAuthoritativePostgres(root, data, urlFile, backup.archive, image), /校验和不一致/)
     assert.equal(readFileSync(routeCache, 'utf8'), beforeBadRestore)
+    await t.test('业务控制迁移保留旧外接记录并校验重放身份',
+      { timeout: 20000 }, () => verifyExternalLegacyImport(urlFile, appFile))
+    await t.test('外接创建及提示共享预约、状态回读和会话绑定',
+      { timeout: 20000 }, () => verifyExternalInvocations(urlFile, appFile))
+    await t.test('真实外接 RPC、HTTP 和 SSE 使用同一 PostgreSQL 会话权威',
+      { timeout: 20000 }, () => verifyExternalRoute(urlFile, appFile))
     await app.destroy()
     app = undefined
     await admin.destroy()

@@ -35,7 +35,7 @@ async function fixture(t) {
   const instances = new Map(['agent-a', 'agent-b'].map(id => [id, { id, state: 'registered', bindingDigest: `binding-${id}`, verification: { ok: true, bindingDigest: `binding-${id}` } }]))
   const options = { now: () => now, resolveInstance: id => instances.get(id), authorize: async () => {} }
   const service = new AgentAccessService(root, options)
-  const a = service.createCredential('agent-a'), b = service.createCredential('agent-b')
+  const a = await service.createCredential('agent-a'), b = await service.createCredential('agent-b')
   const issue = async (entry = a) => service.issue(entry.credential.clientId, entry.secret, resources[0].audience, ['assets:read'])
   return { root, service, a, b, issue, options, instances, resources, advance: ms => { now += ms }, count: () => count, authorization: () => authorization, lastPath: () => lastPath }
 }
@@ -50,12 +50,12 @@ function registerFixtureInstances(f) {
 
 test('独立机器凭据、自身状态、一次秘密交付与 owner 管理', async t => {
   const f = await fixture(t)
-  const status = f.service.selfStatus(f.a.credential.clientId, f.a.secret)
+  const status = await f.service.selfStatus(f.a.credential.clientId, f.a.secret)
   assert.equal(status.instanceId, 'agent-a'); assert.equal(status.runtimeEvidence.sourceIntegrity, 'unknown')
-  assert.throws(() => f.service.authenticate(f.a.credential.clientId, f.b.secret), /无效/)
-  assert.throws(() => f.service.createCredential('agent-a'), /已有/)
-  assert.throws(() => f.service.createCredential('unknown'), /未登记/)
-  assert.ok(!JSON.stringify(f.service.status('agent-a')).includes(f.a.secret))
+  await assert.rejects(f.service.authenticate(f.a.credential.clientId, f.b.secret), /无效/)
+  await assert.rejects(f.service.createCredential('agent-a'), /已有/)
+  await assert.rejects(f.service.createCredential('unknown'), /未登记/)
+  assert.ok(!JSON.stringify(await f.service.status('agent-a')).includes(f.a.secret))
   const persisted = readFileSync(join(f.root, '.local/agent-access/state.json'), 'utf8')
   assert.ok(!persisted.includes(f.a.secret)); assert.ok(persisted.includes('hash'))
   const management = createAgentAccessManagement(f.root, f.options), signal = new AbortController().signal
@@ -77,21 +77,21 @@ test('真实资源派发执行 scope、对象与受众检查，上游仅收到�
 
 test('撤销资源授予立即使旧 token 无效，重启保持且不误伤其他实例', async t => {
   const f = await fixture(t), aToken = (await f.issue()).access_token, bToken = (await f.issue(f.b)).access_token
-  const status = f.service.status('agent-a')
-  f.service.saveGrant({ instanceId: 'agent-a', resourceId: 'assets', scopes: ['assets:read'], objects: ['A'], enabled: false, revision: status.revision })
+  const status = await f.service.status('agent-a')
+  await f.service.saveGrant({ instanceId: 'agent-a', resourceId: 'assets', scopes: ['assets:read'], objects: ['A'], enabled: false, revision: status.revision })
   const restored = new AgentAccessService(f.root, f.options)
   await assert.rejects(restored.verify(aToken, 'assets'), /授权/)
   assert.equal((await restored.verify(bToken, 'assets')).credential.instanceId, 'agent-b')
   const config = JSON.parse(readFileSync(join(f.root, 'config/business-access.json'), 'utf8'))
   assert.deepEqual(config.preserved, { untouched: true })
-  assert.throws(() => f.service.saveGrant({ instanceId: 'agent-a', resourceId: 'assets', scopes: ['assets:read'], enabled: true, revision: status.revision }), /已更新/)
+  await assert.rejects(f.service.saveGrant({ instanceId: 'agent-a', resourceId: 'assets', scopes: ['assets:read'], enabled: true, revision: status.revision }), /已更新/)
 })
 
 test('凭据轮换保留有界窗口，撤 key、绑定变化与过期限制旧 token', async t => {
   const f = await fixture(t), token = (await f.issue()).access_token
-  const rotated = f.service.createCredential('agent-a', true)
-  assert.equal(f.service.authenticate(rotated.credential.clientId, rotated.secret).id, rotated.credential.id)
-  f.service.revokeCredential('agent-a', f.a.credential.id)
+  const rotated = await f.service.createCredential('agent-a', true)
+  assert.equal((await f.service.authenticate(rotated.credential.clientId, rotated.secret)).id, rotated.credential.id)
+  await f.service.revokeCredential('agent-a', f.a.credential.id)
   await assert.rejects(f.service.verify(token, 'assets'), /凭据/)
   const fresh = (await f.issue(rotated)).access_token
   f.instances.get('agent-a').bindingDigest = 'changed'
@@ -103,7 +103,7 @@ test('凭据轮换保留有界窗口，撤 key、绑定变化与过期限制旧 
 
 test('正常签发密钥轮换与紧急撤销在持有旧公钥时仍生效', async t => {
   const f = await fixture(t), token = (await f.issue()).access_token
-  const oldKid = f.service.status('agent-a').signingKeys[0].kid
+  const oldKid = (await f.service.status('agent-a')).signingKeys[0].kid
   await f.service.rotateSigningKey()
   await f.service.verify(token, 'assets')
   f.service.disableSigningKey(oldKid)
@@ -113,7 +113,7 @@ test('正常签发密钥轮换与紧急撤销在持有旧公钥时仍生效', as
 
 test('异步风险判断后再次检查撤权，目标零派发', async t => {
   const f = await fixture(t), token = (await f.issue()).access_token
-  const service = new AgentAccessService(f.root, { ...f.options, authorize: async () => { f.service.revokeCredential('agent-a', f.a.credential.id) } })
+  const service = new AgentAccessService(f.root, { ...f.options, authorize: async () => { await f.service.revokeCredential('agent-a', f.a.credential.id) } })
   await assert.rejects(service.dispatch(token, 'assets', 'get_asset', { id: 'A' }, new AbortController().signal), /凭据/)
   assert.equal(f.count(), 0)
 })
@@ -148,7 +148,7 @@ test('独立 connector 并发领证不串身份，撤销失败仅影响签名资
   assert.ok(responses.every(response => response.status === 200)); assert.equal(issues, 1); assert.equal(f.count(), 3)
   f.advance(331000)
   assert.equal((await invoke(4)).status, 200); assert.equal(issues, 2); assert.equal(f.count(), 4)
-  f.service.revokeCredential('agent-a', f.a.credential.id)
+  await f.service.revokeCredential('agent-a', f.a.credential.id)
   assert.equal((await invoke(5)).status, 503); assert.equal(f.count(), 4)
   assert.equal((await fetch(f.resources[0].endpoint + '/legacy')).status, 200)
 })
@@ -205,7 +205,7 @@ test('最终 JWT 异步边界后复核真实风险配置，仅所选提供方变
     if (scenario.denied) {
       await assert.rejects(request, error => error instanceof AccessError && error.code === 'configuration_changed' && error.status === 409)
       assert.equal(f.count(), 0)
-      const records = service.status('agent-a').records
+      const records = (await service.status('agent-a')).records
       assert.equal(records.some(row => row.stage === 'dispatched'), false)
     } else { assert.equal((await request).isError, false); assert.equal(f.count(), 1) }
     assert.equal(checks, 2)
@@ -276,7 +276,7 @@ test('拒绝未来签发时间、错误用途、多受众及非法凭据期限',
   await assert.rejects(f.service.verify(await signed(claims, { ...protectedHeader, typ: 'status+jwt' }), 'assets'), /令牌无效/)
   await assert.rejects(f.service.verify(await signed({ ...claims, aud: [claims.aud, 'https://other.example/'] }), 'assets'), /声明无效/)
   state.credentials[0].expiresAt = 'not-a-date'; writeFileSync(statePath, JSON.stringify(state))
-  assert.throws(() => f.service.authenticate(f.a.credential.clientId, f.a.secret), /无效/)
+  await assert.rejects(f.service.authenticate(f.a.credential.clientId, f.a.secret), /无效/)
 })
 
 test('上游 HTTP 重定向不会将原生凭据发送到其他目标', async t => {
@@ -293,10 +293,10 @@ test('上游 HTTP 重定向不会将原生凭据发送到其他目标', async t 
 })
 
 test('凭据正常轮换的旧 key 在十分钟窗口后不可再认证或签发', async t => {
-  const f = await fixture(t), next = f.service.createCredential('agent-a', true)
-  assert.equal(f.service.authenticate(f.a.credential.clientId, f.a.secret).id, f.a.credential.id)
+  const f = await fixture(t), next = await f.service.createCredential('agent-a', true)
+  assert.equal((await f.service.authenticate(f.a.credential.clientId, f.a.secret)).id, f.a.credential.id)
   f.advance(600001)
-  assert.throws(() => f.service.authenticate(f.a.credential.clientId, f.a.secret), /失效/)
+  await assert.rejects(f.service.authenticate(f.a.credential.clientId, f.a.secret), /失效/)
   assert.equal((await f.issue(next)).token_type, 'Bearer')
 })
 
@@ -308,9 +308,9 @@ test('手改登记目标后自助状态保留验证时间但显示绑定证据�
   const path = join(f.root, 'config/external-instances.json'), registry = { schemaVersion: 1, agents: [], requests: [], instances: [instance] }
   writeFileSync(path, JSON.stringify(registry))
   const service = new AgentAccessService(f.root)
-  assert.equal(service.selfStatus(f.a.credential.clientId, f.a.secret).runtimeEvidence.endpointVerified, true)
+  assert.equal((await service.selfStatus(f.a.credential.clientId, f.a.secret)).runtimeEvidence.endpointVerified, true)
   instance.endpoint = 'http://changed.example/'; writeFileSync(path, JSON.stringify(registry))
-  const status = service.selfStatus(f.a.credential.clientId, f.a.secret)
+  const status = await service.selfStatus(f.a.credential.clientId, f.a.secret)
   assert.equal(status.requestAuthentication.result, 'verified')
   assert.equal(status.runtimeEvidence.endpointVerified, false)
   assert.equal(status.runtimeEvidence.endpointVerificationState, 'stale')
@@ -328,7 +328,7 @@ test('connector 丢弃被授予版本撤销的缓存，恢复授予后无需等�
   connector.server.listen(0, '127.0.0.1'); await once(connector.server, 'listening'); t.after(() => { connector.server.closeAllConnections(); connector.server.close() })
   const call = () => fetch(`http://127.0.0.1:${connector.server.address().port}/mcp`, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_asset', arguments: { id: 'A' } } }) })
   assert.equal((await call()).status, 200)
-  const grant = enabled => f.service.saveGrant({ instanceId: 'agent-a', resourceId: 'assets', scopes: ['assets:read'], objects: ['A'], enabled, revision: f.service.status('agent-a').revision })
-  grant(false); assert.equal((await call()).status, 503); assert.equal(f.count(), 1)
-  grant(true); assert.equal((await call()).status, 200); assert.equal(f.count(), 2)
+  const grant = async enabled => f.service.saveGrant({ instanceId: 'agent-a', resourceId: 'assets', scopes: ['assets:read'], objects: ['A'], enabled, revision: (await f.service.status('agent-a')).revision })
+  await grant(false); assert.equal((await call()).status, 503); assert.equal(f.count(), 1)
+  await grant(true); assert.equal((await call()).status, 200); assert.equal(f.count(), 2)
 })

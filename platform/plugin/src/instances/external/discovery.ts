@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { runtimeRequire } from '../../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { adapterHeaders, redactExternalValue, targetUrl } from './adapters.ts'
-import { externalBindingDigest, externalConnectionUserId, externalEndpoint, ExternalAccessError, getExternalInstance, identifier, text, upstreamHeaders } from './registry.ts'
+import { currentExternalInstance } from './management.ts'
+import { externalBindingDigest, externalConnectionUserId, externalEndpoint, ExternalAccessError, identifier, text, upstreamHeaders } from './registry.ts'
 import type { ExternalDiscoveryChoices, ExternalDiscoveryRequest, ExternalDiscoveryResult, ExternalDiscoveryTarget, ExternalInstance } from './types.ts'
 
 const limit = 8 * 1024 * 1024
@@ -78,7 +79,7 @@ export async function discoverExternal(root: string, input: ExternalDiscoveryReq
   if (credentialRef) identifier(credentialRef, '凭据引用')
   const connection = { framework: input.framework, endpoint, ...(credentialRef ? { credentialRef } : {}), ...(input.connectionUserId ? { connectionUserId: text(input.connectionUserId, '原系统用户标识') } : {}) }
   const material = upstreamHeaders(root, connection as ExternalInstance)
-  const existing = input.id ? getExternalInstance(root, identifier(input.id, '实例标识')) : undefined
+  const existing = input.id ? await currentExternalInstance(root, identifier(input.id, '实例标识')) : undefined
   if (input.id && (!existing || existing.state === 'removed')) throw new ExternalAccessError('not_found', '接入实例不存在或已移除', 404)
   // 只沿用同一已登记连接的旧上下文，不将派生值物化为新配置而使旧会话失效。
   const inherited = input.framework === 'agentscope' && existing?.framework === 'agentscope'

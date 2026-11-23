@@ -103,6 +103,19 @@ test('管理 RPC 拒绝非 owner；幂等请求不重复登记，冲突与未知
   await assert.rejects(f.rpc('list'), error => error.code === 'invalid_schema')
 })
 
+test('文件模式在读取审计归档前拒绝不存在或已移除的接入实例', async t => {
+  const f = await fixture(t)
+  await f.save()
+  await f.mutate('remove')
+  const records = join(f.root, '.local', 'external-instances', 'records')
+  rmSync(records, { recursive: true })
+  writeFileSync(records, '')
+
+  for (const id of ['remote-one', 'missing']) {
+    await assert.rejects(f.rpc('detail', { id }), error => error.code === 'not_found')
+  }
+})
+
 test('配置修订和手工目标变更使旧验证失效；策略部分提交不能开放入口', async t => {
   const f = await fixture(t); await f.enable(); const old = f.revision()
   await f.save({ endpoint: `${f.endpoint}/different` })
@@ -244,20 +257,20 @@ test('无外部风险覆盖时继续使用现有全局风险配置', async t => 
   assert.deepEqual(provider.requests.map(row => row.path), ['/legacy', '/legacy'])
 })
 
-test('机器授权返回的同步派发复核检查所选提供方、有效期与当前实例绑定', async t => {
+test('机器授权的派发复核检查所选提供方、有效期与当前实例绑定', async t => {
   const f = await fixture(t); await f.enable(); const provider = await riskProvider(t)
   const path = join(f.root, 'config/business-access.json'), config = JSON.parse(readFileSync(path))
   config.externalAccess = { riskAssessment: { endpoint: provider.endpoint + '/external' } }; writeFileSync(path, JSON.stringify(config))
   const request = { instanceId: 'remote-one', operation: { serverId: 'sample-assets', operationId: 'get_asset', kind: 'read', target: 'http://resource.invalid/assets/A-1', method: 'GET' }, args: { id: 'A-1' } }
   const check = await access.authorizeExternalOperation(f.root, request, signal())
-  assert.equal(typeof check, 'function'); check()
+  assert.equal(typeof check, 'function'); await check()
   config.externalAccess.riskAssessment.endpoint = provider.endpoint + '/replacement'; writeFileSync(path, JSON.stringify(config))
-  assert.throws(check, error => error.code === 'configuration_changed')
+  await assert.rejects(check(), error => error.code === 'configuration_changed')
   const fresh = await access.authorizeExternalOperation(f.root, request, signal()), now = Date.now
-  try { Date.now = () => now() + 120000; assert.throws(fresh, error => error.code === 'authorization_expired') }
+  try { Date.now = () => now() + 120000; await assert.rejects(fresh(), error => error.code === 'authorization_expired') }
   finally { Date.now = now }
   await f.save({ selector: '/changed-after-authorization' })
-  assert.throws(fresh, error => error.code === 'configuration_changed')
+  await assert.rejects(fresh(), error => error.code === 'configuration_changed')
 })
 
 test('HTTP 不接受目标替换，平台身份 Header 不透传到上游', async t => {

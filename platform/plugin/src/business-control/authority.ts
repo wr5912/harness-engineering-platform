@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { loadEnvironment } from '../../../env/config.mts'
+import { loadEnvironment, platformEnvPath } from '../../../env/config.mts'
 import type { BusinessAuthoritySnapshot } from '../../../store/business-control.mts'
 import { programRoot, workspaceIdentity, workspaceLocalPath } from '../workspace.ts'
 
@@ -44,12 +44,42 @@ export function writeBusinessAuthorityProjection(assetRoot: string, value: Busin
   } finally { rmSync(temporary, { force: true }) }
 }
 
-export async function businessAuthorityStore() {
-  const root = programRoot(), env = loadEnvironment({ root })
+function businessAuthorityUrl(env: ReturnType<typeof loadEnvironment>) {
   const url = env.HEP_DATABASE_URL_FILE.value
   if (env.HEP_INSTANCE_PG_ENABLED.value !== true || typeof url !== 'string' || !url) {
     throw new Error('使用业务控制 PostgreSQL 权威前须配置实例登记与连接文件')
   }
+  return url
+}
+
+export async function businessAuthorityStore() {
+  const root = programRoot(), url = businessAuthorityUrl(loadEnvironment({ root }))
   const urlModule = pathToFileURL(join(root, 'platform/store/business-control.mts')).href
   return { store: await import(urlModule) as typeof import('../../../store/business-control.mts'), url }
+}
+
+async function externalAuthorityLocation() {
+  const root = programRoot()
+  try { lstatSync(platformEnvPath(root)) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  const configuration = await import(pathToFileURL(join(root, 'platform/env/config.mts')).href) as typeof import('../../../env/config.mts')
+  const env = configuration.loadEnvironment({ root })
+  if (env.HEP_BUSINESS_CONTROL_PG_ENABLED.value !== true) return
+  return { root, url: businessAuthorityUrl(env) }
+}
+
+export async function externalInvocationAuthorityStore() {
+  const location = await externalAuthorityLocation()
+  if (!location) return
+  const module = pathToFileURL(join(location.root, 'platform/store/external-invocations.mts')).href
+  return { store: await import(module) as typeof import('../../../store/external-invocations.mts'), url: location.url }
+}
+
+export async function externalManagementAuthorityStore() {
+  const location = await externalAuthorityLocation()
+  if (!location) return
+  const module = pathToFileURL(join(location.root, 'platform/store/external-management.mts')).href
+  return { store: await import(module) as typeof import('../../../store/external-management.mts'), url: location.url }
 }

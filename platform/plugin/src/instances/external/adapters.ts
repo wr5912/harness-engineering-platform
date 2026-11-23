@@ -30,9 +30,10 @@ export function adapterHeaders(root: string, instance: ExternalInstance, credent
   if (instance.framework === 'opencode' && instance.selector) Object.assign(headers, { 'x-opencode-directory': instance.selector })
   return headers
 }
-export async function adapterFetch(root: string, instance: ExternalInstance, path: string, init: RequestInit, signal: AbortSignal, credentials?: Record<string, string>, beforeDispatch?: () => void): Promise<Response> {
+export async function adapterFetch(root: string, instance: ExternalInstance, path: string, init: RequestInit, signal: AbortSignal, credentials?: Record<string, string>, beforeDispatch?: () => void | Promise<void>): Promise<Response> {
   const url = targetUrl(instance, path), headers = adapterHeaders(root, instance, credentials)
-  beforeDispatch?.()
+  await beforeDispatch?.()
+  signal.throwIfAborted()
   return fetch(url, { ...init, headers, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]) })
 }
 async function json(response: Response): Promise<any> {
@@ -41,7 +42,7 @@ async function json(response: Response): Promise<any> {
   if (data.length > 8 * 1024 * 1024) throw new ExternalAccessError('response_too_large', '上游结果过大，请在原系统查看', 502)
   try { return JSON.parse(data) } catch { throw new ExternalAccessError('invalid_upstream_response', '上游未返回有效 JSON', 502) }
 }
-async function dshRpc(root: string, instance: ExternalInstance, method: string, args: unknown, signal: AbortSignal, credentials?: Record<string, string>, beforeDispatch?: () => void) {
+async function dshRpc(root: string, instance: ExternalInstance, method: string, args: unknown, signal: AbortSignal, credentials?: Record<string, string>, beforeDispatch?: () => void | Promise<void>) {
   const result = await json(await adapterFetch(root, instance, `api/${method}`, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload: { args } }) }, signal, credentials, beforeDispatch))
   if (!result?.result?.ok) throw new ExternalAccessError('upstream_rpc_error', 'DSH 原生接口未确认成功', 502)
   return result.result.value
@@ -88,7 +89,7 @@ export async function probeExternal(root: string, instance: ExternalInstance, si
   }
   return result
 }
-export async function invokeAdapter(root: string, instance: ExternalInstance, input: ExternalInvocation, upstreamSessionId: string | undefined, signal: AbortSignal, options: { beforeDispatch?: () => void; messageId?: string } = {}): Promise<ExternalInvocationResult> {
+export async function invokeAdapter(root: string, instance: ExternalInstance, input: ExternalInvocation, upstreamSessionId: string | undefined, signal: AbortSignal, options: { beforeDispatch?: () => void | Promise<void>; messageId?: string } = {}): Promise<ExternalInvocationResult> {
   const credentials = snapshotExternalCredentials(root, instance)
   const guard = options.beforeDispatch
   let value: any, accepted = false
@@ -128,7 +129,7 @@ export async function invokeAdapter(root: string, instance: ExternalInstance, in
     ...(accepted ? { note: '上游已受理；请读取会话或订阅事件确认执行结果。' } : {}) }
 }
 /** 只读本次回复所需的原生消息和等待事实，不改变原 Runtime 任务。 */
-export async function readConversationSnapshot(root: string, instance: ExternalInstance, nativeId: string, requestId: string, messageId: string, signal: AbortSignal, beforeDispatch: () => void) {
+export async function readConversationSnapshot(root: string, instance: ExternalInstance, nativeId: string, requestId: string, messageId: string, signal: AbortSignal, beforeDispatch: () => void | Promise<void>) {
   const response = await invokeAdapter(root, instance, { id: instance.id, operation: 'session:read', requestId }, nativeId, signal, { beforeDispatch, messageId })
   const credentials = snapshotExternalCredentials(root, instance), nativePath = encodeURIComponent(nativeId)
   const get = async (path: string) => json(await adapterFetch(root, instance, path, { method: 'GET' }, signal, credentials, beforeDispatch))

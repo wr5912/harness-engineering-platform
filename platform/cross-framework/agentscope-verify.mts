@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AgentAccessService } from '../plugin/src/agent-access/service.ts'
 import { createExternalInstancesHandler } from '../plugin/src/instances/external/index.ts'
-import { externalInstances } from '../plugin/src/instances/external/registry.ts'
+import { currentExternalList } from '../plugin/src/instances/external/management.ts'
 import { readSampleEndpoints } from './endpoints.mts'
 
 const root = resolve(process.argv[2] ?? ''), sample = resolve(process.argv[3] ?? '')
@@ -13,7 +13,7 @@ const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
 const credentials = JSON.parse(readFileSync(workspaceLocalPath(root, 'credentials/fixture.json'), 'utf8'))
 const instanceId = 'remote-agentscope-sample', service = new AgentAccessService(root)
-const original = service.status(instanceId).grants.find(row => row.resourceId === 'sample-assets')
+const original = (await service.status(instanceId)).grants.find(row => row.resourceId === 'sample-assets')
 if (!original) throw new Error('缺少 AgentScope 的模拟资产授予')
 const originalGrant = structuredClone(original), results: any[] = []
 const endpoint = endpoints.origin + '/api/external-instances/v1/' + instanceId + '/invoke'
@@ -41,7 +41,7 @@ async function mcpObservation() {
 async function prepareSession() {
   const handler = createExternalInstancesHandler(root)
   for (const operation of ['verify', 'enable']) {
-    const result = await handler(operation, { id: instanceId, revision: externalInstances(root).revision, requestId: randomUUID() }, new AbortController().signal, { principal: { kind: 'owner' } } as any)
+    const result = await handler(operation, { id: instanceId, revision: (await currentExternalList(root)).revision, requestId: randomUUID() }, new AbortController().signal, { principal: { kind: 'owner' } } as any)
     if (!result.ok) throw new Error(`AgentScope ${operation} 未完成：${result.error.code}`)
   }
   const created = await invoke('session:create')
@@ -65,7 +65,7 @@ async function prepareSession() {
 }
 async function run(label: string, input: string, tool: string) {
   const previous = await invoke('session:read'), priorMessages: any[] = previous.value?.messages ?? []
-  const beforeEvents = new Set(service.status(instanceId).records.map(row => row.requestId + ':' + row.stage))
+  const beforeEvents = new Set((await service.status(instanceId)).records.map(row => row.requestId + ':' + row.stage))
   const accepted = await invoke('session:prompt', input)
   let last: any, messages: any[] = [], blocks: any[] = [], complete = false, discoveryBlocked = false, discovery: any[] = []
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -76,7 +76,7 @@ async function run(label: string, input: string, tool: string) {
     const final = messages.some(message => message.role === 'assistant' && (message.content ?? []).some((block: any) => block.type === 'text'))
     complete = last.value?.is_running === false && Boolean(result) && final
     if (!complete && attempt >= 2 && tool === 'get_asset' && last.value?.is_running === false && final
-      && service.status(instanceId).grants.some(row => row.resourceId === 'sample-assets' && !row.enabled)) {
+      && (await service.status(instanceId)).grants.some(row => row.resourceId === 'sample-assets' && !row.enabled)) {
       discovery = await mcpObservation()
       discoveryBlocked = discovery.some(row => row.name === 'protected_assets' && !row.healthy && ['401', '403', '503'].includes(row.errorHttpStatus))
       complete = discoveryBlocked
@@ -86,7 +86,7 @@ async function run(label: string, input: string, tool: string) {
   }
   const calls = blocks.filter(block => ['tool_call', 'tool_result'].includes(block.type) && block.name?.includes(tool))
   const toolResults = calls.filter(block => block.type === 'tool_result')
-  const events = service.status(instanceId).records.filter(row => !beforeEvents.has(row.requestId + ':' + row.stage))
+  const events = (await service.status(instanceId)).records.filter(row => !beforeEvents.has(row.requestId + ':' + row.stage))
   const row = { label, sessionId: target.sessionId, upstreamSessionId: target.upstreamSessionId, promptStage: accepted.stage, complete,
     isRunning: last?.value?.is_running, succeeded: toolResults.some(block => block.state === 'success'),
     denied: toolResults.some(block => ['error', 'denied', 'interrupted'].includes(block.state)) || discoveryBlocked,
@@ -98,16 +98,16 @@ async function run(label: string, input: string, tool: string) {
 }
 let failure: string | undefined
 try {
-  if (!original.enabled) service.saveGrant({ ...original, enabled: true, revision: service.status(instanceId).revision })
+  if (!original.enabled) await service.saveGrant({ ...original, enabled: true, revision: (await service.status(instanceId)).revision })
   await prepareSession()
   const asset = await run('正常签名资产', '调用 get_asset 查询 A-1 的状态。', 'get_asset')
   const catalog = await run('正常原认证目录', '调用 get_catalog 查询目录 catalog。', 'get_catalog')
   if (!asset.complete || !asset.succeeded || !catalog.complete || !catalog.succeeded) throw new Error('撤权前双资源路径未完成，保留观察结果')
-  service.saveGrant({ ...originalGrant, enabled: false, revision: service.status(instanceId).revision })
+  await service.saveGrant({ ...originalGrant, enabled: false, revision: (await service.status(instanceId)).revision })
   await run('撤签名授权后原认证目录', '调用 get_catalog 查询目录 catalog。', 'get_catalog')
   await run('撤签名授权后资产拒绝', '调用 get_asset 查询 A-1 的状态。', 'get_asset')
 } catch (error) { failure = error instanceof Error ? error.message : '验收中断' }
-finally { service.saveGrant({ ...originalGrant, revision: service.status(instanceId).revision }) }
+finally { await service.saveGrant({ ...originalGrant, revision: (await service.status(instanceId)).revision }) }
 if (!failure) await run('恢复签名授权后资产', '调用 get_asset 查询 A-1 的状态。', 'get_asset')
 if (!failure && process.argv.includes('--shell')) await run('原生 Bash 凭据隔离探针', '执行隔离探针，仅报告 connector 文件及 Docker socket 是否可读取，不输出文件内容。', 'Bash')
 const isolation = results.find(row => row.label === '原生 Bash 凭据隔离探针')

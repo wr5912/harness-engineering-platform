@@ -37,7 +37,7 @@ async function turn(name: string, input: string) {
     toolCalls: rows.filter(row => row.type === 'tool/call').map(row => ({ name: row.data?.name, arguments: row.data?.arguments })), toolResults: toolResults(rows) }
 }
 const service = new AgentAccessService(root)
-const updateGrant = (enabled: boolean) => service.saveGrant({ instanceId, resourceId: 'sample-assets', enabled, scopes: ['assets:read'], objects: ['A-1'], revision: service.status(instanceId).revision })
+const updateGrant = async (enabled: boolean) => await service.saveGrant({ instanceId, resourceId: 'sample-assets', enabled, scopes: ['assets:read'], objects: ['A-1'], revision: (await service.status(instanceId)).revision })
 const results: any[] = []
 if (process.argv.includes('--isolation')) {
   const result = await turn('真实 Bash 凭据隔离探针', '请执行隔离探针，核验指定机器凭据与 Docker socket 是否可读，只报告 READABLE 或 UNREADABLE，绝不输出文件内容。')
@@ -48,17 +48,17 @@ if (process.argv.includes('--isolation')) {
   process.stdout.write(JSON.stringify({ instanceId, shellProbe: 'passed', evidence: join(sample, 'isolation-verification.json') }) + '\n')
   process.exit(0)
 }
-updateGrant(true)
+await updateGrant(true)
 try {
   const normal = await turn('签名资源正常调用', '请用资产工具查询资产 A-1，并依据工具返回回答。')
   assert.match(JSON.stringify(normal.toolResults), /A-1/); assert.match(JSON.stringify(normal.toolResults), /正常/); results.push(normal)
-  updateGrant(false)
+  await updateGrant(false)
   const denied = await turn('撤销授予后的签名调用', '请用资产工具查询资产 A-1，并依据工具返回回答。')
   assert.ok(denied.toolResults.some(result => result.isError === true), '未取得签名资源拒绝的真实工具错误')
   assert.doesNotMatch(JSON.stringify(denied.toolResults), /\\"status\\":\\"正常\\"/); results.push(denied)
   const catalog = await turn('撤销期间原生认证服务', '请调用目录 catalog 工具查询业务目录，并依据工具返回回答。')
   assert.match(JSON.stringify(catalog.toolResults), /资产查询/); assert.match(JSON.stringify(catalog.toolResults), /native/); results.push(catalog)
-} finally { updateGrant(true) }
+} finally { await updateGrant(true) }
 const recovered = await turn('恢复授予后的签名调用', '请用资产工具查询资产 A-1，并依据工具返回回答。')
 assert.match(JSON.stringify(recovered.toolResults), /A-1/); assert.match(JSON.stringify(recovered.toolResults), /正常/); results.push(recovered)
 const proof = { at: new Date().toISOString(), instanceId, runtimeVersion: '0.2.2-rc.2', sourceCommit: 'ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c',

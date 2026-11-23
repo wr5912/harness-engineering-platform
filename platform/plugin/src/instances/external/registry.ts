@@ -2,9 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { workspaceConfigPath, workspaceIdentity, workspaceLocalPath } from '../../workspace.ts'
+import type { ExternalManagementOperation } from '../../../../store/external-management.mts'
 import type { ExternalAgent, ExternalDetail, ExternalInstance, ExternalList, ExternalPolicy, ExternalRecord, ExternalVerification } from './types.ts'
 
-interface Registry { schemaVersion: 1; agents: ExternalAgent[]; instances: ExternalInstance[]; requests: Array<{ id: string; digest: string; instanceId: string }> }
+export interface Registry { schemaVersion: 1; agents: ExternalAgent[]; instances: ExternalInstance[]; requests: Array<{ id: string; digest: string; instanceId: string }> }
 export class ExternalAccessError extends Error { constructor(public code: string, message: string, public status = 400) { super(message) } }
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export function externalBindingDigest(root: string, value: Pick<ExternalInstance, 'framework' | 'endpoint' | 'selector' | 'credentialRef' | 'connectionUserId'>, material?: Record<string, string>): string {
@@ -36,10 +37,10 @@ export function externalEndpoint(value: unknown): string {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new ExternalAccessError('invalid_target', '服务地址不能包含凭据、查询参数或片段')
   return url.href.replace(/\/$/, '')
 }
-function read(root: string): { registry: Registry; revision: string } {
+export function readExternalRegistry(root: string, postgres = false): { registry: Registry; revision: string } {
   const path = workspaceConfigPath(root, 'external-instances.json'), raw = existsSync(path) ? readFileSync(path, 'utf8') : ''
   const registry = raw ? JSON.parse(raw) : { schemaVersion: 1, agents: [], instances: [], requests: [] }
-  if (registry.schemaVersion !== 1 || !Array.isArray(registry.agents) || !Array.isArray(registry.instances) || !Array.isArray(registry.requests)) throw new ExternalAccessError('invalid_schema', '接入登记格式版本不受支持', 503)
+  if (registry.schemaVersion !== 1 || !Array.isArray(registry.agents) || !Array.isArray(registry.instances) || !postgres && !Array.isArray(registry.requests)) throw new ExternalAccessError('invalid_schema', '接入登记格式版本不受支持', 503)
   // 手工编辑同一事实源也必须使旧验证失效，不能只依赖 GUI 维护摘要。
   for (const instance of registry.instances) instance.bindingDigest = externalBindingDigest(root, instance)
   return { registry, revision: createHash('sha256').update(raw).digest('hex') }
@@ -61,9 +62,12 @@ export function isExternalEnabled(root: string, instance: ExternalInstance): boo
     && instance.verification?.ok === true && instance.verification.bindingDigest === instance.bindingDigest
     && instance.activation?.bindingDigest === instance.bindingDigest && instance.activation.policyDigest === digest(policy)
 }
-export function getExternalInstance(root: string, id: string): ExternalInstance | undefined { return read(root).registry.instances.find(value => value.id === id) }
+export function getExternalInstance(root: string, id: string): ExternalInstance | undefined { return readExternalRegistry(root).registry.instances.find(value => value.id === id) }
 export function externalInstances(root: string): ExternalList {
-  const { registry, revision } = read(root)
+  const { registry, revision } = readExternalRegistry(root)
+  return projectExternalList(root, registry, revision)
+}
+export function projectExternalList(root: string, registry: Registry, revision: string): ExternalList {
   return { revision, workspaceId: workspaceIdentity(root).id, agents: registry.agents, instances: registry.instances.filter(value => value.state !== 'removed').map(value => ({ ...value,
     entryState: readExternalBusinessConfig(root).enabled !== true ? 'disabled' : value.entryState === 'enabled' && !isExternalEnabled(root, value) ? 'pending' : value.entryState })), observedAt: new Date().toISOString() }
 }
@@ -89,11 +93,15 @@ export function appendExternalRecord(root: string, input: Omit<ExternalRecord, '
   return record
 }
 export function externalDetail(root: string, id: string): ExternalDetail {
-  const { registry, revision } = read(root), instance = registry.instances.find(value => value.id === id && value.state !== 'removed')
+  const { registry, revision } = readExternalRegistry(root)
+  return projectExternalDetail(root, registry, revision, id)
+}
+export function projectExternalDetail(root: string, registry: Registry, revision: string, id: string, records?: ExternalRecord[], includeRemoved = false): ExternalDetail {
+  const instance = registry.instances.find(value => value.id === id && (includeRemoved || value.state !== 'removed'))
   if (!instance) throw new ExternalAccessError('not_found', '接入实例不存在或已移除', 404)
   const agent = registry.agents.find(value => value.id === instance.agentId)
   if (!agent) throw new ExternalAccessError('invalid_registration', '实例缺少智能体登记', 503)
-  return { revision, agent, instance: { ...instance, entryState: readExternalBusinessConfig(root).enabled !== true ? 'disabled' : instance.entryState === 'enabled' && !isExternalEnabled(root, instance) ? 'pending' : instance.entryState }, policy: externalPolicy(root, id), records: readExternalRecords(root, id) }
+  return { revision, agent, instance: { ...instance, entryState: readExternalBusinessConfig(root).enabled !== true ? 'disabled' : instance.entryState === 'enabled' && !isExternalEnabled(root, instance) ? 'pending' : instance.entryState }, policy: externalPolicy(root, id), records: records ?? readExternalRecords(root, id) }
 }
 function atomic(path: string, value: unknown): void {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
@@ -113,12 +121,24 @@ function validPolicy(value: unknown, id: string): ExternalPolicy {
   if (actions.some(value => !['agent:access', 'session:create', 'session:prompt', 'session:read', 'session:events', 'web:access'].includes(value))) throw new ExternalAccessError('invalid_policy', '包含未开放的接入操作')
   return { instanceId: id, subjects, actions, enabled: input.enabled }
 }
+export function applyExternalManagement(root: string, instance: ExternalInstance, operation: ExternalManagementOperation, verification?: ExternalVerification) {
+  if (operation === 'verify') {
+    if (!verification || verification.bindingDigest !== instance.bindingDigest) throw new ExternalAccessError('conflict', '验证目标已变化，请重新验证', 409)
+    instance.verification = verification; instance.entryState = 'pending'; delete instance.activation
+  } else if (operation === 'enable') {
+    if (readExternalBusinessConfig(root).enabled !== true) throw new ExternalAccessError('entry_disabled', '业务入口总开关已关闭，请在访问控制中开启后再启用', 409)
+    const policy = externalPolicy(root, instance.id)
+    if (!policy.enabled || !policy.subjects.length || !policy.actions.includes('agent:access') || !instance.verification?.ok || instance.verification.bindingDigest !== instance.bindingDigest) throw new ExternalAccessError('not_verified', '登记、目标验证或访问授权尚不满足启用条件', 409)
+    instance.activation = { bindingDigest: instance.bindingDigest, policyDigest: digest(policy), activatedAt: new Date().toISOString() }; instance.entryState = 'enabled'
+  } else { instance.entryState = 'disabled'; delete instance.activation; if (operation === 'remove') instance.state = 'removed' }
+  instance.revision++; instance.updatedAt = new Date().toISOString()
+}
 /** 登记和策略同一应用操作协调；只有最后提交的匹配激活引用才形成入口。 */
-export function mutateExternal(root: string, operation: 'save' | 'verify' | 'enable' | 'disable' | 'remove', payload: Record<string, any>, verification?: ExternalVerification): ExternalDetail {
+export function mutateExternal(root: string, operation: 'save' | ExternalManagementOperation, payload: Record<string, any>, verification?: ExternalVerification): ExternalDetail {
   const path = workspaceConfigPath(root, 'external-instances.json'), requestId = text(payload.requestId, '请求标识'), requestDigest = digest([operation, payload])
   let selected = ''
   withLock(path, () => {
-    const { registry, revision } = read(root), previous = registry.requests.find(value => value.id === requestId)
+    const { registry, revision } = readExternalRegistry(root), previous = registry.requests.find(value => value.id === requestId)
     if (previous) { if (previous.digest !== requestDigest) throw new ExternalAccessError('conflict', '请求标识已用于不同操作', 409); selected = previous.instanceId; return }
     if (payload.revision !== revision) throw new ExternalAccessError('conflict', '登记已在其他位置更新，草稿已保留，请刷新后重试', 409)
     let instance: ExternalInstance | undefined
@@ -157,16 +177,7 @@ export function mutateExternal(root: string, operation: 'save' | 'verify' | 'ena
     } else {
       instance = registry.instances.find(value => value.id === payload.id && value.state !== 'removed')
       if (!instance) throw new ExternalAccessError('not_found', '接入实例不存在或已移除', 404)
-      if (operation === 'verify') {
-        if (!verification || verification.bindingDigest !== instance.bindingDigest) throw new ExternalAccessError('conflict', '验证目标已变化，请重新验证', 409)
-        instance.verification = verification; instance.entryState = 'pending'; delete instance.activation
-      } else if (operation === 'enable') {
-        if (readExternalBusinessConfig(root).enabled !== true) throw new ExternalAccessError('entry_disabled', '业务入口总开关已关闭，请在访问控制中开启后再启用', 409)
-        const policy = externalPolicy(root, instance.id)
-        if (!policy.enabled || !policy.subjects.length || !policy.actions.includes('agent:access') || !instance.verification?.ok || instance.verification.bindingDigest !== instance.bindingDigest) throw new ExternalAccessError('not_verified', '登记、目标验证或访问授权尚不满足启用条件', 409)
-        instance.activation = { bindingDigest: instance.bindingDigest, policyDigest: digest(policy), activatedAt: new Date().toISOString() }; instance.entryState = 'enabled'
-      } else { instance.entryState = 'disabled'; delete instance.activation; if (operation === 'remove') instance.state = 'removed' }
-      instance.revision++; instance.updatedAt = new Date().toISOString()
+      applyExternalManagement(root, instance, operation, verification)
     }
     selected = instance.id
     // 必需记录失败时不提交新的登记或启用；已收缩策略仍保持 fail-closed。
