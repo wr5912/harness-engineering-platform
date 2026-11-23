@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rmdir, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -18,6 +18,7 @@ import { isolatedWorkspace } from '../../testkit/index.mts'
 import { probeMcpContract, contractService } from '../src/mcp/contract-probe.ts'
 import { startMcpContractMonitor, watchMcpContract } from '../src/mcp/contract-monitor.ts'
 import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
+import { workspaceIdentity } from '../src/workspace.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
@@ -255,7 +256,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.equal((await publish('forecast', afterAffected)).ok, true)
   const tools = await call('compositionTools', {})
   assert.equal(tools.value.tools.find(tool => tool.name === 'forecast')._meta.harness.expectedImplementationDigest, afterAffected)
-  assert.deepEqual(JSON.parse(await readFile(join(data, '.local', 'artifacts', 'mcp-contracts', baseline.lkgDigest + '.json'), 'utf8')), original)
+  assert.deepEqual(JSON.parse(await readFile(join(data, '.local', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json'), 'utf8')), original)
 
   const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(postgresFile))
@@ -291,7 +292,7 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   })
   const baseline = await cli()
   assert.equal(baseline.state, 'ready')
-  const file = join(data, '.local', 'artifacts', 'mcp-contracts', baseline.lkgDigest + '.json')
+  const file = join(data, '.local', 'artifacts', 'mcp-contracts', workspaceIdentity(data).id, baseline.lkgDigest + '.json')
   const previous = await readFile(file, 'utf8')
   replies.units = true
   const next = await cli()
@@ -413,4 +414,59 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
       else process.env[key] = value
     }
   }
+})
+
+test('相同 MCP 目录按工作区独立登记，继续读取且保留老路径制品', { skip: !postgresFile }, async t => {
+  const { data: first } = isolatedWorkspace(t, 'hep-mcp-catalog-first-')
+  const { data: second } = isolatedWorkspace(t, 'hep-mcp-catalog-second-')
+  const one = createMcpContractStore(first, postgresFile), two = createMcpContractStore(second, postgresFile)
+  const service = { id: 'shared-weather', kind: 'mcp', url: 'http://127.0.0.1/shared-weather', authKind: 'anonymous' }
+  const catalog = mcpContract([{ name: 'shared_weather', description: '固定天气状态',
+    inputSchema: { type: 'object', properties: { city: { type: 'string' } } } }], '2025-06-18')
+  const observed = { at: '2026-11-23T00:00:00.000Z', latencyMs: 1, catalog }
+  const saved = await one.observe(service, observed)
+  const digest = saved.lkgDigest
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  assert.equal((await two.observe(service, observed)).lkgDigest, digest)
+  const paths = [first, second].map(data => {
+    const workspace = workspaceIdentity(data)
+    const relative = join('mcp-contracts', workspace.id, digest + '.json')
+    return { id: workspace.id + ':mcp:' + digest, relative, absolute: join(data, '.local', 'artifacts', relative) }
+  })
+  const [original, peer] = paths
+  const bytes = await readFile(original.absolute)
+  assert.deepEqual(await readFile(peer.absolute), bytes)
+  assert.deepEqual(await one.retainedCatalog(service.id, digest), catalog)
+  assert.deepEqual(await two.retainedCatalog(service.id, digest), catalog)
+
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const db = createStore(readDatabaseUrl(postgresFile))
+  try {
+    const registration = async artifactId => (await sql`select id, sha256, rel_path from hep.artifacts where id = ${artifactId}`.execute(db)).rows[0]
+    for (const path of paths) assert.deepEqual(await registration(path.id), { id: path.id, sha256: digest, rel_path: path.relative })
+    const oldRelative = join('mcp-contracts', digest + '.json')
+    const oldFile = join(first, '.local', 'artifacts', oldRelative)
+    await rename(original.absolute, oldFile)
+    await sql`update hep.artifacts set rel_path = ${oldRelative} where id = ${original.id}`.execute(db)
+    assert.deepEqual(await one.retainedCatalog(service.id, digest), catalog)
+
+    await writeFile(original.absolute, '{}')
+    await assert.rejects(() => one.retainedCatalog(service.id, digest), /目录校验失败/)
+    await unlink(original.absolute)
+    await symlink(oldFile, original.absolute)
+    await assert.rejects(() => one.retainedCatalog(service.id, digest), { code: 'ELOOP' })
+    await unlink(original.absolute)
+    await rmdir(dirname(original.absolute))
+    await symlink(dirname(peer.absolute), dirname(original.absolute))
+    await assert.rejects(() => one.retainedCatalog(service.id, digest), /非目录或符号链接/)
+    const alias = { ...service, id: 'same-workspace-weather' }
+    await assert.rejects(() => one.observe(alias, observed), /非目录或符号链接/)
+    await unlink(dirname(original.absolute))
+
+    assert.equal((await one.observe(alias, observed)).lkgDigest, digest)
+    assert.deepEqual(await registration(original.id), { id: original.id, sha256: digest, rel_path: original.relative })
+    assert.deepEqual(await readFile(oldFile), bytes)
+    assert.deepEqual(await readFile(original.absolute), bytes)
+    assert.deepEqual(await readFile(peer.absolute), bytes)
+  } finally { await db.destroy() }
 })

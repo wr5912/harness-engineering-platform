@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { link, lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,6 +12,7 @@ import { createStore, databaseUrlFile, readDatabaseUrl } from './store.mts'
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const serviceId = /^[A-Za-z0-9_-]{1,64}$/
 const digestPattern = /^[a-f0-9]{64}$/
+type Workspace = ReturnType<typeof workspaceIdentity>
 type ContractRow = {
   observed_at: Date | null
   status: ContractStatus['state']
@@ -20,29 +22,56 @@ type ContractRow = {
   pending_digest?: string | null
 }
 
-function artifactPath(digest: string): string {
+function artifactRelative(digest: string, workspaceId?: string): string {
   if (!digestPattern.test(digest)) throw new Error('MCP 目录摘要无效')
-  return join('mcp-contracts', digest + '.json')
+  return join('mcp-contracts', workspaceId ?? '', digest + '.json')
 }
 
-async function readCatalog(root: string, digest: string): Promise<ContractCatalog> {
-  const value = JSON.parse(await readFile(workspaceLocalPath(root, 'artifacts', artifactPath(digest)), 'utf8'))
-  if (contractDigest(value) !== digest) throw new Error('MCP 上次可用目录校验失败')
-  return value
+async function artifactFile(workspace: Workspace, relative: string, create = false) {
+  const local = workspaceLocalPath(workspace.root)
+  const artifacts = join(local, 'artifacts')
+  const target = join(artifacts, relative)
+  const directories = new Set([local, artifacts, join(artifacts, 'mcp-contracts'), dirname(target)])
+  for (const directory of directories) {
+    if (create) {
+      try { await mkdir(directory, { mode: 0o700 }) }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    }
+    if (!(await lstat(directory)).isDirectory()) throw new Error('MCP 目录制品路径含非目录或符号链接')
+  }
+  return target
 }
 
-async function saveCatalog(root: string, catalog: ContractCatalog, digest: string) {
-  const relative = artifactPath(digest)
-  const target = workspaceLocalPath(root, 'artifacts', relative)
+async function readCatalogFile(workspace: Workspace, relative: string, digest: string): Promise<ContractCatalog> {
+  const path = await artifactFile(workspace, relative)
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!(await file.stat()).isFile()) throw new Error('MCP 目录制品必须是普通文件')
+    const value = JSON.parse(await file.readFile('utf8'))
+    if (contractDigest(value) !== digest) throw new Error('MCP 上次可用目录校验失败')
+    return value
+  } finally { await file.close() }
+}
+
+async function readCatalog(workspace: Workspace, digest: string): Promise<ContractCatalog> {
+  try { return await readCatalogFile(workspace, artifactRelative(digest, workspace.id), digest) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return readCatalogFile(workspace, artifactRelative(digest), digest)
+  }
+}
+
+async function saveCatalog(workspace: Workspace, catalog: ContractCatalog, digest: string) {
+  const relative = artifactRelative(digest, workspace.id)
+  const target = await artifactFile(workspace, relative, true)
   const encoded = JSON.stringify(catalog)
   const temp = target + '.' + randomUUID()
-  await mkdir(dirname(target), { recursive: true, mode: 0o700 })
   try {
     await writeFile(temp, encoded, { mode: 0o600, flag: 'wx' })
     try { await link(temp, target) }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      await readCatalog(root, digest)
+      await readCatalogFile(workspace, relative, digest)
     }
   } finally { await rm(temp, { force: true }) }
   return { relative, bytes: Buffer.byteLength(encoded) }
@@ -71,11 +100,15 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
     where probe.service_id = service.id and probe.at = service.observed_at and probe.outcome = 'spec_drift' limit 1) end`
   const currentWorkspace = sql`service.workspace_id = ${workspace.id} and workspace.root = ${workspace.root} and workspace.host = ${hostname()}`
   async function persistCatalog(db: ReturnType<typeof createStore>, service: string, catalog: ContractCatalog, digest: string) {
-    const { relative, bytes } = await saveCatalog(workspace.root, catalog, digest)
+    const { relative, bytes } = await saveCatalog(workspace, catalog, digest)
     const artifactId = workspace.id + ':mcp:' + digest
-    await sql`insert into hep.artifacts (id, sha256, rel_path, bytes, retention_class, owner_kind, owner_id)
+    const { rows } = await sql`insert into hep.artifacts as artifact (id, sha256, rel_path, bytes, retention_class, owner_kind, owner_id)
       values (${artifactId}, ${digest}, ${relative}, ${bytes}, 'permanent', 'mcp_contract', ${service})
-      on conflict (id) do nothing`.execute(db)
+      on conflict (id) do update set rel_path = excluded.rel_path, bytes = excluded.bytes
+      where artifact.owner_kind = 'mcp_contract' and artifact.sha256 = excluded.sha256
+        and artifact.rel_path in (${artifactRelative(digest)}, excluded.rel_path)
+      returning id`.execute(db)
+    if (!rows.length) throw new Error('MCP 目录制品登记与工作区不一致')
     return artifactId
   }
   return {
@@ -110,7 +143,7 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           select service_key, lkg_tools_digest from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
           where ${currentWorkspace} and service_key = any(${ids}::text[]) and lkg_tools_digest is not null`.execute(db)
         return new Map(await Promise.all(rows.map(async row =>
-          [row.service_key, await readCatalog(workspace.root, row.lkg_tools_digest)] as const)))
+          [row.service_key, await readCatalog(workspace, row.lkg_tools_digest)] as const)))
       })
     },
     async retainedCatalog(serverId: string, digest: string) {
@@ -118,7 +151,7 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
       return use(async db => {
         const { rows } = await sql`select service.id from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
           where ${currentWorkspace} and service.service_key = ${serverId} and service.lkg_tools_digest = ${digest}`.execute(db)
-        if (rows.length) return readCatalog(workspace.root, digest)
+        if (rows.length) return readCatalog(workspace, digest)
       })
     },
     async accept(service: ContractService, observation: ContractObservation, expected: string, actor: string): Promise<ContractStatus> {
@@ -132,7 +165,7 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           where ${currentWorkspace} and service.id = ${id} and service.kind = ${service.kind} and service.base_url = ${displayUrl(service.url)}
           for update of service`.execute(transaction)).rows[0]
         if (row?.status !== 'spec_drift' || row.pending_digest !== expected || !row.lkg_tools_digest) throw new McpContractConflict()
-        const previous = await readCatalog(workspace.root, row.lkg_tools_digest)
+        const previous = await readCatalog(workspace, row.lkg_tools_digest)
         const names = new Set(candidate.tools.map(tool => tool.name))
         const removed = [...new Set([...previous.tools.map(tool => tool.name), ...previous.removed ?? []])]
           .filter(name => !names.has(name)).sort()
@@ -166,7 +199,7 @@ export function createMcpContractStore(dataRoot: string, urlFile = databaseUrlFi
           from hep.mcp_services service where id = ${id} for update`.execute(transaction)).rows[0]!
         if (row.observed_at && row.observed_at.toISOString() >= observation.at) return statusOf(row)!
         const candidate = 'catalog' in observation ? observation.catalog : undefined
-        const previous = candidate && row.lkg_tools_digest ? await readCatalog(workspace.root, row.lkg_tools_digest) : undefined
+        const previous = candidate && row.lkg_tools_digest ? await readCatalog(workspace, row.lkg_tools_digest) : undefined
         const comparison = candidate ? compareCatalog(previous, candidate) : undefined
         const lkgDigest = comparison ? contractDigest(comparison.lkg) : row.lkg_tools_digest
         const state = 'error' in observation ? observation.error : comparison?.drift.length ? 'spec_drift' : 'ready'
