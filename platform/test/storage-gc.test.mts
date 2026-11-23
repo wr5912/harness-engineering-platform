@@ -101,7 +101,27 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   const oldImage = makeImage('expired')
   const registeredImage = makeImage('registered')
   const databaseImage = makeImage('database-run')
+  const pinnedReleaseImage = makeImage('pinned-release')
+  const pinnedDirectoryImage = makeImage('pinned-directory')
+  const releasedImage = makeImage('recent-release-manifest')
   put(join(roots.controlRoot, '.hep-lab/workspace.lock.previous.yaml'), JSON.stringify({ image: { id: locked.id } }))
+  function release(name: string, ageDays: number, image: string, pinned = false) {
+    const directory = join(roots.controlRoot, '.hep-lab/releases', name)
+    put(join(directory, 'release.manifest.yaml'), JSON.stringify({
+      status: 'completed', finishedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString(), pinned, image: { id: image },
+    }))
+    put(join(directory, 'config.snapshot.json'), JSON.stringify({ environment: 'lab' }))
+    return directory
+  }
+  release('current', 1, releasedImage.id)
+  release('previous', 2, locked.id)
+  release('older', 3, locked.id)
+  const byManifest = release('old-retained', 4, pinnedReleaseImage.id, true)
+  const byDirectory = release('old-pin-file', 5, pinnedDirectoryImage.id)
+  put(join(byManifest, 'workspace.lock.yaml'), JSON.stringify({ image: { id: pinnedReleaseImage.id } }))
+  put(join(byDirectory, 'workspace.lock.yaml'), JSON.stringify({ image: { id: pinnedDirectoryImage.id } }))
+  put(join(byDirectory, '.pin'), '')
+  release('old-unpinned', 6, oldImage.id)
   put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), `container: fixture-linked-${suffix}\n`)
   put(workspaceLocalPath(roots.dataRoot, 'instances', 'fixture-registered', 'instance.json'), JSON.stringify({ name: 'fixture-registered', image_id: registeredImage.id }))
   assert.equal((await initializeCorePostgres(roots.programRoot, roots.dataRoot, postgres!)).status.state, 'ready')
@@ -134,6 +154,9 @@ test('真实 Docker 与 PG 回执只清理私有工作区的过期无引用资�
   assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', locked.tag), locked.id)
   assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', registeredImage.tag), registeredImage.id)
   assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', databaseImage.tag), databaseImage.id)
+  for (const kept of [pinnedReleaseImage, pinnedDirectoryImage, releasedImage]) {
+    assert.equal(docker('image', 'inspect', '--format', '{{.Id}}', kept.tag), kept.id)
+  }
   assert.notEqual(spawnSync('docker', ['image', 'inspect', oldImage.tag], { stdio: 'ignore' }).status, 0)
 
   const db = createStore(readDatabaseUrl(pg.appUrlFile))

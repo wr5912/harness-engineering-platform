@@ -61,23 +61,24 @@ function lockText(path: string) {
   return readFileSync(path, 'utf8')
 }
 
-function recentReleasePaths(root: string) {
+function protectedReleasePaths(root: string) {
   if (!isDirectory(root)) return []
   const releases = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
     const path = join(root, entry.name), manifest = lockText(join(path, 'release.manifest.yaml'))
     if (!manifest) return []
     const receipt = JSON.parse(manifest)
     const config = JSON.parse(lockText(join(path, 'config.snapshot.json')) ?? 'null')
-    return [{ path, status: receipt.status, environment: config?.environment, ended: Date.parse(receipt.finishedAt) }]
+    return [{ path, status: receipt.status, environment: config?.environment, ended: Date.parse(receipt.finishedAt),
+      pinned: receipt.pinned === true || existsSync(join(path, '.pin')) }]
   }).sort((left, right) => right.ended - left.ended)
   const count = new Map<string, number>()
   return releases.filter(release => {
     if (release.status === 'building') return true
-    if (release.status !== 'completed' || typeof release.environment !== 'string' || !Number.isFinite(release.ended)) return false
+    if (release.status !== 'completed' || typeof release.environment !== 'string' || !Number.isFinite(release.ended)) return release.pinned
     const rank = count.get(release.environment) ?? 0
     count.set(release.environment, rank + 1)
-    return rank < 3
-  }).map(release => join(release.path, 'workspace.lock.yaml'))
+    return release.pinned || rank < 3
+  }).flatMap(release => ['workspace.lock.yaml', 'release.manifest.yaml'].map(name => join(release.path, name)))
 }
 
 export function releaseLocks(programRoot: string, controlRoot?: string) {
@@ -85,7 +86,7 @@ export function releaseLocks(programRoot: string, controlRoot?: string) {
   if (controlRoot) {
     const releases = join(controlRoot, '.hep-lab/releases')
     paths.push(join(controlRoot, '.hep-lab/workspace.lock.yaml'), join(controlRoot, '.hep-lab/workspace.lock.previous.yaml'))
-    paths.push(...recentReleasePaths(releases))
+    paths.push(...protectedReleasePaths(releases))
   }
   return paths.map(lockText).filter((source): source is string => source !== undefined)
 }
