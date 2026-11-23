@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { assertCandidateAssets, validateCandidateChanges } from '../src/agents/candidate-assets.ts'
+import { assertCandidateAssets } from '../src/agents/candidate-assets.ts'
 import { assertAssetPath, BOOTSTRAP_ENV } from '../src/tasks/files.ts'
 
 const program = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
@@ -20,28 +21,21 @@ function fixture(t, sdk = false) {
   write(prefix + 'dsh/presets/test-agent/agent.cordis.yml', '- name: test\n')
   write(prefix + 'dsh/managed/patch.yml', '- name: test\n  config: !!js value => value\n')
   write(prefix + BOOTSTRAP_ENV, template)
-  return { root, write, file: path => join(root, prefix, path), change: (path, content) => ({ rel: prefix + path, content }) }
+  return { root, write, file: path => join(root, prefix, path) }
 }
 
 test('仅注释型规范占位可作为资产，其他环境文件和 LLM 凭据仍被拒绝', t => {
   const fx = fixture(t)
-  assert.equal(assertCandidateAssets(fx.root, id).profile, 'web')
+  const source = assertCandidateAssets(fx.root, id)
+  assert.equal(source.profile, 'web')
+  const command = join(program, 'runtime/adapters/dsh-container/version-source.mts')
+  const checked = spawnSync(process.execPath, [command, fx.root, id, '--check-assets'], { encoding: 'utf8' })
+  assert.equal(checked.status, 0, checked.stderr)
+  assert.deepEqual(JSON.parse(checked.stdout), source)
+  assert.deepEqual(readFileSync(fx.file(BOOTSTRAP_ENV)), template)
   assert.doesNotThrow(() => assertAssetPath(BOOTSTRAP_ENV, template))
   for (const path of ['.env', 'dsh/managed/.env', 'dsh/workspace/.env.local', 'dsh/workspace/key.llm-api-key']) assert.throws(() => assertAssetPath(path, template))
   for (const bytes of [Buffer.alloc(0), Buffer.from('VALUE=x\n'), Buffer.concat([template, Buffer.from('\n')])]) assert.throws(() => assertAssetPath(BOOTSTRAP_ENV, bytes), /逐字节一致/)
-})
-
-test('完整输出预检拒绝删除、移动和二进制破坏入口，原树保持不变', t => {
-  const fx = fixture(t)
-  for (const path of [BOOTSTRAP_ENV, 'harness.yaml', 'dsh/managed/patch.yml', 'dsh/presets/test-agent/agent.cordis.yml']) {
-    assert.throws(() => validateCandidateChanges(fx.root, id, [fx.change(path, null)]), /Candidate/)
-    assert.throws(() => validateCandidateChanges(fx.root, id, [fx.change(path, null), fx.change(path + '.moved', readFileSync(fx.file(path)))]), /Candidate/)
-  }
-  assert.throws(() => validateCandidateChanges(fx.root, id, [fx.change('dsh/managed/patch.yml', Buffer.from([0, 255]))]), /Candidate/)
-  assertCandidateAssets(fx.root, id)
-  rmSync(fx.file(BOOTSTRAP_ENV))
-  assert.throws(() => validateCandidateChanges(fx.root, id, [fx.change('new.txt', 'unrelated')]), error => error.details.path === BOOTSTRAP_ENV)
-  assert.doesNotThrow(() => validateCandidateChanges(fx.root, id, [fx.change(BOOTSTRAP_ENV, template)]))
 })
 
 test('目录、符号链接和 SDK/分析模式分别遵守实际挂载合同', t => {

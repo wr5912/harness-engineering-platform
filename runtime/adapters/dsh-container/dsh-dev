@@ -40,8 +40,8 @@ if sys.version_info < (3, 10):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, SOURCES, effective_node, instance_desired_source, real_file_below, resolve, strict_json  # noqa: E402
-from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, source_catalog, workspace_descriptor, workspace_id, workspace_local_path
+from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, effective_node, instance_desired_source, real_file_below, resolve, strict_json  # noqa: E402
+from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
 WEB_ADAPTER = ADAPTER.parent / "dsh-web"
@@ -2000,7 +2000,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     args.skip_testing_notice = not args.analysis_workspace
     validate_trusted_host(getattr(args, "trusted_host", None))
     source_ref = getattr(args, "source_ref", None)
-    contract = resolve(args.source, repo=REPO, web_bootstrap=not bool(args.analysis_workspace), **({"source_ref": source_ref} if source_ref else {}))
+    contract = resolve(args.source, repo=REPO, **({"source_ref": source_ref} if source_ref else {}))
     fixture_file = getattr(args, "mcp_fixture", None)
     if fixture_file:
         if business_file or args.analysis_workspace:
@@ -4428,7 +4428,7 @@ def command_mcp_promote(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    global REPO, SOURCES, STATE_ROOT
+    global REPO, STATE_ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=REPO, help="用户数据工作区根目录")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -4562,7 +4562,6 @@ def main() -> None:
 
     args = parser.parse_args()
     REPO = args.repo.expanduser().resolve()
-    SOURCES = source_catalog(REPO)
     STATE_ROOT = instances_root(REPO)
     os.environ["HARNESS_ASSET_ROOT"] = str(REPO)
     try:

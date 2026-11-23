@@ -84,6 +84,15 @@ class TestSourceContract:
         assert (result["optional_env_names"]) == (["SAMPLE_API_KEY"])
         assert ("SAMPLE_API_KEY=") not in (json.dumps(result))
 
+    def test_business_source_rejects_retired_contract_from_source_bridge(self):
+        result = subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps({"source_kind": "experiment", "agent_id": "test-fixture",
+                                      "candidate_root": "evolution/experiments/EXP-test-fixture-001/candidate/dsh"}), stderr="")
+        with patch.object(source_contract, "effective_node", return_value="node"), \
+                patch.object(source_contract.subprocess, "run", return_value=result):
+            with pytest.raises(ValueError, match="来源工具未返回业务 Harness 合同"):
+                self.resolve(require_assets=False)
+
     def test_default_source_uses_current_business_catalog(self):
         result = self.resolve("")
         assert (result["source_id"]) == ("business:security-operations-expert")

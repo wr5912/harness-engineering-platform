@@ -143,7 +143,12 @@ test('旧实例登记投影为业务来源，固定旧版本和 Run 原文仍可
   assert.equal(instanceDesiredSource(root, { source_id }), `business:${agent}`)
   assert.equal(instanceDesiredSource(root, { source_id, source_ref: `git:${fixed}` }), `business:${agent}`)
   assert.throws(() => versionSource(root, legacyId), /请使用固定来源/)
-  assert.equal(versionSource(root, legacyId, fixed).agent_id, agent)
+  const archived = versionSource(root, legacyId, fixed)
+  assert.equal(archived.agent_id, agent)
+  const command = new URL('../../../runtime/adapters/dsh-container/version-source.mts', import.meta.url)
+  const source = spawnSync(process.execPath, [command.pathname, root, legacyId, fixed], { encoding: 'utf8' })
+  assert.equal(source.status, 0, source.stderr)
+  assert.deepEqual(JSON.parse(source.stdout), archived)
   assert.equal(readFileSync(observations, 'utf8'), original)
 })
 

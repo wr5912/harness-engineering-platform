@@ -703,7 +703,7 @@ class TestEvaluationModelPolicy:
         with redirect_stderr(io.StringIO()), pytest.raises(evaluation.EvaluationError, match="--model-policy"):
             evaluation.execute(args)
 
-    def test_missing_business_environment_blocks_before_validation_or_run_creation(self):
+    def test_business_evaluation_retains_environment_preflight_without_legacy_validation(self):
         args = types.SimpleNamespace(source=self.contract["source_id"], case=["U-INS-001"], mode="fast",
                                      executor="api", review="none", model="MiMo-V2.6-Flash",
                                      model_policy=str(self.policy), compare_to=None, dry_run=False)
@@ -711,17 +711,17 @@ class TestEvaluationModelPolicy:
         self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
         self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
         self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
-        validation = self.patch(mock.patch.object(evaluation, "validate_before_run", return_value={"repository": {"valid": True}}))
         run = self.patch(mock.patch.object(evaluation, "execute_owned_run", return_value=0))
         self.patch(mock.patch.object(evaluation, "emit_result"))
         with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True), \
                 redirect_stderr(io.StringIO()):
             assert (evaluation.execute(args)) == (2)
-        validation.assert_not_called()
         run.assert_not_called()
-        with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key", "OPS_MCP_URL": "http://tools"}, clear=True):
-            assert (evaluation.execute(args)) == (0)
-        validation.assert_called_once()
+        progress = io.StringIO()
+        with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key", "OPS_MCP_URL": "http://tools"}, clear=True), \
+                redirect_stderr(progress):
+            assert evaluation.execute(args) == 0
+        assert "Experiment 前置校验" not in progress.getvalue()
         run.assert_called_once()
 
     def test_expected_model_and_policy_identity_must_match_before_run(self):
@@ -762,9 +762,7 @@ class TestEvaluationInterpreter:
         return patcher.start()
 
     def children(self):
-        for key, name in (("VALIDATE_REPOSITORY", "validate_repository.py"),
-                          ("VALIDATE_EXPERIMENT", "validate_experiment.py"),
-                          ("RUN_RECORD", "run_record.py"), ("DSH_DEV", "dsh-dev")):
+        for key, name in (("RUN_RECORD", "run_record.py"), ("DSH_DEV", "dsh-dev")):
             script = self.root / name
             script.write_text(CHILD)
             self.patch(mock.patch.object(evaluation, key, script))
@@ -772,21 +770,8 @@ class TestEvaluationInterpreter:
     def calls(self):
         return [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
 
-    def test_validation_runs_real_scripts_with_parent_python_despite_unusable_path_python(self):
-        checks = [evaluation.validation_check(script, str(self.root))
-                  for script in (evaluation.VALIDATE_REPOSITORY, evaluation.VALIDATE_EXPERIMENT)]
-        for check in checks:
-            assert not (check["valid"])
-            assert ("error_codes") in (check), check
-            assert (check["exit_code"]) != (77)
-
     def test_run_lifecycle_and_default_instance_children_keep_parent_python(self):
         self.children()
-        contract = {"source_kind": "business", "agent_id": "fixture"}
-        assert evaluation.validate_before_run(contract) == {}
-        evaluation.validate_after_run(contract)
-        for script in (evaluation.VALIDATE_REPOSITORY, evaluation.VALIDATE_EXPERIMENT):
-            assert evaluation.validation_check(script, str(self.root))["valid"]
         run_id = evaluation.initialize_run("fixture", [{"case_id": "U-BASIC-001"}], "api", "explicit", "none")
         evaluation.record_trial(run_id, "U-BASIC-001", {
             "execution_status": "completed", "verdict": "passed", "observation": "模拟状态正常",
@@ -798,10 +783,9 @@ class TestEvaluationInterpreter:
         assert (evaluation.stop_instance("fixture"))
         calls = self.calls()
         assert ([row["script"] for row in calls]) == ([
-            "validate_repository.py", "validate_experiment.py",
             "run_record.py", "run_record.py", "run_record.py", "dsh-dev", "dsh-dev", "dsh-dev",
         ])
-        assert (calls[0]["args"]) == ([str(self.root)])
+        assert calls[0]["args"][:3] == ["--repo", str(self.root), "init"]
         assert ({row["python"] for row in calls}) == ({sys.executable})
         assert ([row["args"][0] for row in calls[-3:]]) == (["up", "url", "stop"])
 
@@ -829,20 +813,15 @@ class TestEvaluationInterpreter:
         assert ({row["python"] for row in calls}) == ({sys.executable})
         assert (calls[6]["args"][-2:]) == (["--model-policy", str(self.root / "model-policy.json")])
 
-    def test_validator_failure_keeps_exit_status_and_safe_diagnostic(self):
+    def test_run_child_failure_keeps_exit_status_and_safe_diagnostic(self):
         self.children()
         os.environ["FIXTURE_API_KEY"] = "fixture-private-value"
         failure = "import sys\nprint('RuntimeError: fixture-private-value token=fixture-secret', file=sys.stderr)\nsys.exit(17)\n"
-        evaluation.VALIDATE_REPOSITORY.write_text(failure)
-        evaluation.VALIDATE_EXPERIMENT.write_text(failure)
-        for script in (evaluation.VALIDATE_REPOSITORY, evaluation.VALIDATE_EXPERIMENT):
-            check = evaluation.validation_check(script, str(self.root))
-            assert check["exit_code"] == 17
-            assert check["error"] == "RuntimeError: <redacted> token=<redacted>"
-            assert "fixture-private-value" not in json.dumps(check)
-            assert "fixture-secret" not in json.dumps(check)
-            assert "JSONDecodeError" not in json.dumps(check)
-
+        evaluation.RUN_RECORD.write_text(failure)
+        with pytest.raises(evaluation.EvaluationError, match="退出码 17.*RuntimeError: <redacted> token=<redacted>") as error:
+            evaluation.initialize_run("fixture", [{"case_id": "U-BASIC-001"}], "api", "explicit", "none")
+        assert "fixture-private-value" not in str(error.value)
+        assert "fixture-secret" not in str(error.value)
 
 
 class TestSeparateReview:

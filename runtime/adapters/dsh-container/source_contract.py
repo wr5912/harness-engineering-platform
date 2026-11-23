@@ -19,12 +19,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from workspace_paths import PROGRAM_ROOT, asset_root, source_catalog, workspace_id
+from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id
 
 
 ADAPTER = Path(__file__).resolve().parent
 REPO = asset_root()
-SOURCES = source_catalog(REPO)
 LOCK = ADAPTER / "source.lock.json"
 
 
@@ -208,8 +207,7 @@ def _agent_asset_roots(repo: Path, agent_id: str) -> dict:
     return {"reference_root": None, "business_root": None}
 
 
-def _experiment_contract(
-    source_id: str,
+def _business_contract(
     item: dict,
     *,
     repo: Path,
@@ -217,19 +215,18 @@ def _experiment_contract(
     lock_path: Path,
     profile_manifest: Path,
     require_assets: bool,
-    business_root: Path | None = None,
+    business_root: Path,
 ) -> dict:
-    expected = Path("agents") / item["agent_id"] / "dsh" if business_root else Path("evolution/experiments") / source_id / "candidate/dsh"
+    expected = Path("agents") / item["agent_id"] / "dsh"
     if safe_relative(item["candidate_root"]) != expected:
-        raise ValueError("candidate root does not belong to selected experiment")
+        raise ValueError("candidate root does not belong to selected business agent")
     for key in ("patch", "preset"):
         safe_relative(item[key])
     if item["guard"] is not None:
         safe_relative(item["guard"])
-    owner = business_root or repo
-    root = owner / expected
+    root = business_root / expected
     if require_assets:
-        for parent in (owner / Path(*expected.parts[:depth]) for depth in range(1, len(expected.parts) + 1)):
+        for parent in (business_root / Path(*expected.parts[:depth]) for depth in range(1, len(expected.parts) + 1)):
             if parent.is_symlink() or not parent.is_dir():
                 raise ValueError(f"missing or symlinked source ancestor: {parent}")
         for directory in (root, root / "workspace", root / "presets", root / "managed"):
@@ -269,12 +266,12 @@ def _experiment_contract(
     )
     contract = {
         "schema_version": "2.1",
-        "source_kind": "business" if business_root else "experiment",
-        "source_id": item["source_id"] if business_root else "experiment:" + source_id,
-        "experiment_id": item["agent_id"] if business_root else source_id,
+        "source_kind": "business",
+        "source_id": item["source_id"],
+        "experiment_id": item["agent_id"],
         "agent_id": item["agent_id"],
         "candidate_root": str(root),
-        "experiment_root": str(root.parent) if business_root else str(root.parents[1]),
+        "experiment_root": str(root.parent),
         "workspace": str(root / "workspace"),
         "presets": str(root / "presets"),
         "managed": str(root / "managed"),
@@ -310,12 +307,11 @@ def _experiment_contract(
         contract["candidate_source_root"] = str(candidate)
         contract["workspace_path"] = "/work/project" if runtime.get("project_workspace") else "/work/harness/workspace"
     contract.update(_agent_asset_roots(repo, item["agent_id"]))
-    if business_root:
-        contract.update({"reference_root": str(business_root / "agents" / item["agent_id"]),
-                         "candidate_source_root": str(root.parent), "business_repository": item["business_repository"]})
-        if item.get("tag"):
-            contract.update({"source_ref": "git:" + item["source_commit"], "source_tag": item["tag"],
-                             "source_snapshot_root": str(business_root)})
+    contract.update({"reference_root": str(root.parent), "candidate_source_root": str(root.parent),
+                     "business_repository": item["business_repository"]})
+    if item.get("tag"):
+        contract.update({"source_ref": "git:" + item["source_commit"], "source_tag": item["tag"],
+                         "source_snapshot_root": str(business_root)})
     return contract
 
 
@@ -327,10 +323,8 @@ def preset_id(preset_relative: str) -> str:
     return parts[0]
 
 
-def _resolve_experiment(source_id: str, *, repo: Path, sources: Path, lock_path: Path, require_assets: bool, web_bootstrap: bool = True) -> dict:
+def _resolve_business(source_id: str, *, repo: Path, lock_path: Path, require_assets: bool) -> dict:
     command = [effective_node(), str(ADAPTER / "version-source.mts"), str(repo), source_id]
-    if require_assets:
-        command.append("--check-assets" if web_bootstrap else "--analysis-assets")
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -338,21 +332,21 @@ def _resolve_experiment(source_id: str, *, repo: Path, sources: Path, lock_path:
     if result.returncode:
         raise ValueError(result.stderr.strip() or "版本装载声明读取失败")
     item = json.loads(result.stdout)
-    business_root = Path(item["repository_root"]) if item.get("source_kind") == "business" else None
-    owner = business_root or repo
-    experiment_root = Path("agents") / item["agent_id"] if business_root else Path("evolution/experiments") / source_id / "candidate"
+    if item.get("source_kind") != "business":
+        raise ValueError("来源工具未返回业务 Harness 合同")
+    business_root = Path(item["repository_root"])
+    agent_root = Path("agents") / item["agent_id"]
     profile_manifest = ADAPTER / "verification-home-controls" / f"{item['profile']}-profile.package.json"
     if "profile_manifest" in item:
         relative = safe_relative(item["profile_manifest"])
-        if relative != experiment_root / f"dsh/managed/{item['profile']}-profile.package.json" \
-                or not real_file_below(owner, relative):
-            raise ValueError("invalid experiment profile manifest")
-        profile_manifest = owner / relative
+        if relative != agent_root / f"dsh/managed/{item['profile']}-profile.package.json" \
+                or not real_file_below(business_root, relative):
+            raise ValueError("invalid business profile manifest")
+        profile_manifest = business_root / relative
     lock = _read_source_lock(lock_path)
-    contract = _experiment_contract(source_id, item, repo=repo, lock=lock, lock_path=lock_path,
-                                    profile_manifest=profile_manifest, require_assets=require_assets, business_root=business_root)
-    if contract.get("reference_root"):
-        contract["evaluation_path"] = str(Path(contract["reference_root"]) / "evaluation.md")
+    contract = _business_contract(item, repo=repo, lock=lock, lock_path=lock_path, profile_manifest=profile_manifest,
+                                  require_assets=require_assets, business_root=business_root)
+    contract["evaluation_path"] = str(Path(contract["reference_root"]) / "evaluation.md")
     return contract
 
 
@@ -386,15 +380,13 @@ def instance_desired_source(manifest: dict, *, repo: Path = REPO) -> str:
     raise ValueError("incompatible legacy source: experiment/Candidate 来源已停用，请使用 business:<agent-id>")
 
 
-def resolve(source_id: str = DEFAULT_SOURCE, *, repo: Path = REPO, sources: Path | None = None,
-            lock_path: Path = LOCK, require_assets: bool = True, source_ref: str | None = None,
-            evaluation_source: str = "source", web_bootstrap: bool = True) -> dict:
+def resolve(source_id: str = DEFAULT_SOURCE, *, repo: Path = REPO, lock_path: Path = LOCK,
+            require_assets: bool = True, source_ref: str | None = None, evaluation_source: str = "source") -> dict:
     repo = repo.expanduser().resolve()
     if evaluation_source not in {"source", "current"}:
         raise ValueError("evaluation_source 必须是 source 或 current")
     if source_id.startswith("business:"):
-        contract = _resolve_experiment(source_id, repo=repo, sources=sources or source_catalog(repo), lock_path=lock_path,
-                                       require_assets=require_assets, web_bootstrap=web_bootstrap)
+        contract = _resolve_business(source_id, repo=repo, lock_path=lock_path, require_assets=require_assets)
         if source_ref and source_ref != contract.get("source_ref"):
             raise ValueError("固定提交与业务 Git tag 不一致；当前工作树不接受 source_ref")
         if evaluation_source == "current":
@@ -402,14 +394,11 @@ def resolve(source_id: str = DEFAULT_SOURCE, *, repo: Path = REPO, sources: Path
         return contract
     if source_ref:
         raise ValueError("source_ref 只能用于 business:<agent-id> 来源；旧 Experiment 评测来源已停用")
-    sources = sources if sources is not None else source_catalog(repo)
     if not source_id:
         return resolve("business:security-operations-expert", repo=repo, lock_path=lock_path,
-                       require_assets=require_assets, web_bootstrap=web_bootstrap)
+                       require_assets=require_assets)
     if source_id.startswith("experiment:"):
         raise ValueError("incompatible legacy source: experiment/Candidate 来源已停用")
-    if source_id.startswith("business:"):
-        return _resolve_experiment(source_id, repo=repo, sources=sources, lock_path=lock_path, require_assets=require_assets, web_bootstrap=web_bootstrap)
     if source_id.startswith("release:"):
         return _resolve_release(source_id[len("release:"):], repo=repo)
     if ":" in source_id:

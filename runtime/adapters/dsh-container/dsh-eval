@@ -41,8 +41,6 @@ DSH_DEV = ADAPTER / "dsh-dev"
 API_DRIVER = ADAPTER / "dsh-eval-api.mjs"
 BROWSER_DRIVER = ADAPTER / "dsh-eval-browser.mjs"
 COMMON_DRIVER = PROGRAM_ROOT / "platform/plugin/lib/dsh-eval-common.mjs"
-VALIDATE_REPOSITORY = PROGRAM_ROOT / "runtime/research/validate_repository.py"
-VALIDATE_EXPERIMENT = PROGRAM_ROOT / "runtime/research/validate_experiment.py"
 RUNTIME_STOP_REASONS = {"identity-drift", "evidence-cross-turn", "case-hard-timeout"}
 RUN_ID = re.compile(r"^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 NODE_EXECUTABLE = effective_node()
@@ -128,48 +126,6 @@ def checked_process(
         detail = process_error_detail(completed.stderr, "子进程未提供错误说明")
         raise EvaluationError(f"{label} 失败（退出码 {completed.returncode}）：{detail}")
     return completed
-
-
-def validation_check(script: Path, target: str, *options: str) -> dict:
-    try:
-        completed = run_process([sys.executable, str(script), target, *options], timeout=180)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return {"exit_code": None, "valid": False, "error": type(error).__name__}
-    try:
-        payload = json.loads(completed.stdout)
-        if not isinstance(payload, dict):
-            raise ValueError("校验结果必须是 JSON 对象")
-    except ValueError:
-        # 只保留末行诊断，避免把完整 traceback 或环境凭据写入评测日志。
-        detail = process_error_detail(completed.stderr, "校验器未返回有效 JSON 对象")
-        return {"exit_code": completed.returncode, "valid": False, "error": detail}
-    return {
-        "exit_code": completed.returncode,
-        "valid": completed.returncode == 0 and payload.get("valid") is True,
-        "error_codes": [item.get("code") for item in payload.get("errors", [])],
-    }
-
-
-def validate_before_run(contract: dict) -> dict:
-    if contract["source_kind"] == "business":
-        return {}
-    selected_root = Path(contract.get("source_snapshot_root", REPO))
-    selected_experiment = selected_root / "evolution/experiments" / contract["experiment_id"] if contract.get("source_ref") else Path(contract["experiment_root"])
-    return {
-        "repository": validation_check(VALIDATE_REPOSITORY, str(selected_root), "--experiment",
-                                       Path(contract["experiment_root"]).name),
-        "experiment": validation_check(VALIDATE_EXPERIMENT, str(selected_experiment)),
-    }
-
-
-def validate_after_run(contract: dict) -> None:
-    if contract["source_kind"] == "business":
-        return
-    selected_experiment = Path(contract["source_snapshot_root"]) / "evolution/experiments" / contract["experiment_id"] if contract.get("source_ref") else Path(contract["experiment_root"])
-    check = validation_check(VALIDATE_EXPERIMENT, str(selected_experiment))
-    if not check["valid"]:
-        detail = check.get("error") or ", ".join(str(code) for code in check.get("error_codes", []))
-        raise EvaluationError(f"post-run-validation-failed（退出码 {check['exit_code']}）：{detail}")
 
 
 def initialize_run(source: str, cases: list[dict], executor: str, selection_mode: str, review_mode: str,
@@ -817,18 +773,6 @@ def execute(args: argparse.Namespace) -> int:
         emit_result(contract["experiment_id"], len(cases), executor=args.executor, **untouched)
         return 2
 
-    progress("执行仓库与 Experiment 前置校验")
-    checks = validate_before_run(contract)
-    invalid = [name for name, check in checks.items() if check.get("valid") is not True]
-    if invalid:
-        progress("前置校验未通过：" + "、".join(invalid))
-        for name in invalid:
-            check = checks[name]
-            detail = check.get("error") or ", ".join(str(code) for code in check.get("error_codes", []))
-            progress(f"{name}（退出码 {check.get('exit_code')}）：{detail}")
-        emit_result(contract["experiment_id"], len(cases), executor=args.executor, **untouched)
-        return 2
-
     # 从创建 Run 到收尾返回始终持有取消所有权，只有实际执行阶段允许中断。
     with defer_cancellation():
         return execute_owned_run(args, contract, cases, selection_mode, review_mode)
@@ -1041,10 +985,6 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
                    "instance_stopped": stopped, "cleanup_complete": cleanup_complete, "failure_reason": fatal_reason})
         finalize_run(run_id, "cancelled" if interrupted and cleanup_complete else "failed")
         summary_path = run_dir / "summary.json"
-        try:
-            validate_after_run(contract)
-        except EvaluationError as error:
-            progress(f"Run 后置校验失败：{error}")
         emit_result(
             contract["experiment_id"], len(cases), run_id=run_id,
             summary_path=summary_path, instance_stopped=stopped, verdict="inconclusive",
@@ -1058,18 +998,6 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
     finalize_run(run_id, "completed")
     summary_path = run_dir / "summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    progress("执行 Experiment 后置校验")
-    try:
-        validate_after_run(contract)
-    except EvaluationError as error:
-        progress(f"Run 后置校验失败：{error}")
-        emit_result(
-            contract["experiment_id"], len(cases), run_id=run_id,
-            summary_path=summary_path, instance_stopped=stopped, verdict="inconclusive",
-            instance_owned=instance_owned, cleanup_complete=cleanup_complete,
-            executor=args.executor,
-        )
-        return 2
     emit_result(
         contract["experiment_id"], len(cases), run_id=run_id,
         summary_path=summary_path, instance_stopped=stopped, executor=args.executor,

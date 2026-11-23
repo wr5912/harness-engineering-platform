@@ -389,7 +389,7 @@ run_record.main()
         with mock.patch.dict(os.environ, {"HARNESS_EVAL_RUN_ID": identity, "HARNESS_EVAL_REQUEST_SHA256": "c" * 64}), \
                 mock.patch.object(evaluation, "REPO", self.root), mock.patch.object(evaluation, "progress", side_effect=progress), \
                 mock.patch.object(evaluation, "start_instance", side_effect=evaluation.EvaluationError("fixture-instance-unavailable")), \
-                mock.patch.object(evaluation, "stop_instance", return_value=True), mock.patch.object(evaluation, "validate_after_run"), \
+                mock.patch.object(evaluation, "stop_instance", return_value=True), \
                 redirect_stdout(io.StringIO()) as output:
             result = evaluation.execute_owned_run(self.args(identity), contract, cases, "explicit", "none")
         assert (result) == (2)

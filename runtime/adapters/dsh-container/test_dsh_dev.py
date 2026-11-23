@@ -87,7 +87,6 @@ def isolated_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(dev, "REPO", root)
     monkeypatch.setattr(dev, "STATE_ROOT", root / ".local/instances")
     monkeypatch.setattr(dev, "STARTUP_LOCK", tmp_path / "startup.lock")
-    monkeypatch.setattr(dev, "SOURCES", root / "config/sources.json")
     monkeypatch.setattr(dev, "resolve", partial(_resolve_source, repo=root))
     monkeypatch.setattr(dev, "docker_reserved_instance_ports", lambda _name: set())
     return root, business

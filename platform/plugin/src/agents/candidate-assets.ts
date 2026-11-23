@@ -1,19 +1,17 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
-import { assertAssetPath, atomicWrite, BOOTSTRAP_ENV, candidateFiles, dataPath } from '../tasks/files.ts'
+import { assertAssetPath, BOOTSTRAP_ENV, candidateFiles, dataPath } from '../tasks/files.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { versionSource } from './version-source.ts'
 
-export type CandidateChange = { rel: string; content: string | Buffer | null }
 const schema = DEFAULT_SCHEMA.extend([new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value })])
 
-/** 编辑、融合、装配和启动共用完整 Candidate 的结构合同；不执行其中的代码。 */
+/** 历史来源桥接只读复核旧 Candidate 的完整结构，不执行其中的代码。 */
 export function assertCandidateAssets(root: string, id: string, webBootstrap = true) {
   const prefix = `evolution/experiments/${id}/candidate/`, candidate = dataPath(root, prefix.slice(0, -1))
   const reject = (path: string, reason: string): never => { throw new AssetOperationError('candidate_assets_invalid', 'Candidate 装载资产不完整或不安全', {
-    stage: 'candidate-assets', path, reason, next_action: '修复来源 Candidate 后重新预览；不会自动重试创建实例',
+    stage: 'candidate-assets', path, reason, next_action: '核对旧 Candidate 的原始来源和固定提交',
   }) }
   let source: ReturnType<typeof versionSource>
   try { source = versionSource(root, id) }
@@ -50,28 +48,4 @@ export function assertCandidateAssets(root: string, id: string, webBootstrap = t
     catch (error) { reject(path, (error as Error).message) }
   }
   return source!
-}
-
-/** 构造最终文件树，删除、移动及二进制替换也参与检查；原 Candidate 不变。 */
-export function validateCandidateChanges(root: string, id: string, changes: CandidateChange[]) {
-  const prefix = `evolution/experiments/${id}/candidate/`
-  if (!changes.some(change => change.rel.startsWith(prefix))) return
-  const temporary = mkdtempSync(join(tmpdir(), 'harness-candidate-check-'))
-  try {
-    const candidate = dataPath(root, prefix.slice(0, -1))
-    atomicWrite(join(temporary, `evolution/experiments/${id}/change.yaml`), readFileSync(dataPath(root, `evolution/experiments/${id}/change.yaml`)))
-    const files = new Map(candidateFiles(candidate).map(path => [prefix + path, readFileSync(dataPath(candidate, path))]))
-    for (const change of changes.filter(change => change.rel.startsWith(prefix))) {
-      if (change.content === null) files.delete(change.rel)
-      else files.set(change.rel, Buffer.from(change.content))
-    }
-    for (const [path, bytes] of files) atomicWrite(dataPath(temporary, path), bytes)
-    // 空的装载目录也属于结构；文件/目录冲突仍由 mkdir 报错。
-    let project: string | undefined
-    try { project = versionSource(temporary, id).harness_runtime?.project_workspace?.path } catch { /* 统一在完整检查中报告装载声明错误。 */ }
-    for (const path of ['dsh/workspace', 'dsh/presets', 'dsh/managed', ...(project ? [project] : [])]) {
-      if (existsSync(join(candidate, path)) && lstatSync(join(candidate, path)).isDirectory()) mkdirSync(join(temporary, prefix, path), { recursive: true })
-    }
-    assertCandidateAssets(temporary, id)
-  } finally { rmSync(temporary, { recursive: true, force: true }) }
 }
