@@ -132,7 +132,7 @@ test('一级导航可直接进入统一网关，单一管理页面保持挂载�
   const gateway = () => ui.nodes().filter(node => node.type?.name === 'BusinessControlPage')
   const desktopNavigation = ui.nodes().find(node => node.type === 'nav' && node.props.className === 'harness-nav')
   const mobileNavigation = ui.nodes().find(node => node.type === 'nav' && node.props.className === 'harness-menu-navigation')
-  const titles = ['首页', '管理对话', '智能体管理', '评测中心', '实例管理', '统一网关', 'MCP 管理']
+  const titles = ['首页', '管理对话', '智能体管理', '评测中心', '实例管理', '统一网关', 'MCP 管理', '模块状态']
   assert.deepEqual(ui.nodes(desktopNavigation).filter(node => node.type === 'button').map(ui.text), titles)
   assert.deepEqual(ui.nodes(mobileNavigation).filter(node => node.type === 'button').map(ui.text), titles)
   assert.equal(gateway().length, 1)
