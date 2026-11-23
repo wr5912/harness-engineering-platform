@@ -1131,10 +1131,21 @@ class TestEvaluationModeContract:
                                      "      config:\n        persona: fixed-role\n", encoding="utf-8")
             original_patch = managed_patch.read_bytes()
             original = source.read_bytes()
+            seed = source.with_name("web-profile.seed.patch.yml")
+            seed.write_text("""# 固定历史连接
+- id: mcp-session-manager
+  config:
+    servers:
+    - id: legacy-fixture
+      url: https://history.example.invalid/old/mcp/groups/legacy-fixture/v2
+""")
+            seed_bytes = seed.read_bytes()
             target = dev.write_instance("legacy-probe", mode="verification", contract=contract, port=3082)
             manifest = json.loads((target / "instance.json").read_text(encoding="utf-8"))
             assert (source.read_bytes()) == (original)
             assert (managed_patch.read_bytes()) == (original_patch)
+            assert seed.read_bytes() == seed_bytes
+            assert not (target / "profile-seed").exists()
             assert (manifest["web_profile_manifest"]) != (str(source))
             for environment in (dev.compose_env(contract, "verification", 3082, "legacy-probe"),
                                 dev.instance_compose_env(manifest)):
@@ -2104,6 +2115,94 @@ class TestUpCommandState:
         assert report["container_name"] == "hep-workspace-fixture-up-probe-dsh"
         assert (report["containers"][0]["name"]) == ("up-probe")
         assert ([item["service"] for item in report["containers"]]) == (["dsh", "home-init"])
+
+    @pytest.mark.parametrize("entry, existing_home", [
+        ("https://platform.example.invalid/tenant/", False),
+        (None, False),
+        ("https://platform.example.invalid/tenant/", True),
+    ])
+    def test_up_projects_platform_group_seed_and_keeps_home(self, isolated_workspace, capsys, entry, existing_home):
+        root, business = isolated_workspace
+        candidate = business / "agents/security-operations-expert"
+        harness = candidate / "harness.yaml"
+        declaration = yaml.safe_load(harness.read_text())
+        declaration["loadable_assets"]["profile_manifest"] = "dsh/managed/web-profile.package.json"
+        harness.write_text(yaml.safe_dump(declaration))
+        managed = candidate / "dsh/managed"
+        source_profile = managed / "web-profile.package.json"
+        legacy_bundles = ["@deepseek-ai/dsh-experimental-schedule-bundle"] if existing_home else []
+        source_profile.write_text(json.dumps({"dsh": {"profile": {"bundles": legacy_bundles}}}))
+        seed = managed / "web-profile.seed.patch.yml"
+        seed.write_text("""- insert:
+  - id: mcp-session-manager
+    name: file:///opt/dsh-managed/mcp-manager/index.mjs
+    config:
+      servers:
+      - id: readonly-fixture
+        enabled: true
+        url: /mcp/groups/readonly-fixture/v2
+        tools: {mode: selected, names: [lookup]}
+      - id: historical-fixture
+        enabled: true
+        url: https://history.example.invalid/old/mcp/groups/historical-fixture/v2
+""")
+        original = seed.read_bytes()
+        (root / "config/sites.json").write_text(json.dumps({"assistant": "/assistant/", "platform": "/tenant/"}))
+        if entry:
+            (root / "config/business-access.json").write_text(json.dumps({"gateway": {"managementUrl": entry}}))
+        name = "zz-test-platform-group"
+        target = dev.instance_dir(name)
+        home_patch = target / "dsh-home/profiles/web/cordis.patch.yml"
+        home_patch.parent.mkdir(parents=True)
+        saved_home = b"# Existing operator configuration\n[]\n"
+        home_profile = home_patch.with_name("package.json")
+        if existing_home:
+            home_patch.write_bytes(saved_home)
+            home_profile.write_bytes(source_profile.read_bytes())
+        calls = []
+        native_run = dev.run
+
+        def run(command, **options):
+            if command[0] == dev.NODE_EXECUTABLE:
+                return native_run(command, **options)
+            if "compose" in command and "up" in command:
+                calls.append(options["env"])
+                chosen = Path(options["env"]["DSH_WEB_PROFILE_SEED_DIR_HOST"]) / seed.name
+                subprocess.run([dev.NODE_EXECUTABLE, "--input-type=module", "-e",
+                                "const { ensureTarget } = await import(process.argv[1]); "
+                                "ensureTarget(process.argv[2], process.argv[3], false, true); "
+                                "ensureTarget(process.argv[4], process.argv[5], false, false, process.argv[6]);",
+                                (ADAPTER / "prepare-verification-home.mjs").as_uri(), str(home_patch), str(chosen),
+                                str(home_profile), options["env"]["DSH_WEB_PROFILE_MANIFEST_HOST"],
+                                str(chosen.with_name(source_profile.name))], check=True, capture_output=True, text=True)
+            return self.runtime_command(command, **options)
+
+        with mock.patch.object(dev, "port_in_use", return_value=False), \
+                mock.patch.object(dev, "preflight_new_instance"), \
+                mock.patch.object(dev, "check_environment"), \
+                mock.patch.object(dev, "run", side_effect=run), \
+                mock.patch.object(dev, "wait_for_instance_listener", return_value=True), \
+                mock.patch.object(dev, "wait_for_service", return_value=[{
+                    "id": "fixture", "state": "running", "name": name, "service": "dsh"}]):
+            dev.command_up(self.args(name=name))
+        assert json.loads(capsys.readouterr().out)["dsh_running"] is True
+        manifest = json.loads((target / "instance.json").read_text())
+        projection = Path(calls[0]["DSH_WEB_PROFILE_SEED_DIR_HOST"])
+        assert projection == Path(manifest["web_profile_seed_directory"])
+        assert projection == Path(dev.instance_compose_env(manifest)["DSH_WEB_PROFILE_SEED_DIR_HOST"])
+        assert projection.is_relative_to(target)
+        assert seed.read_bytes() == original
+        assert (projection / source_profile.name).read_bytes() == source_profile.read_bytes()
+        assert json.loads(home_profile.read_text())["dsh"]["profile"]["bundles"] == []
+        assert json.loads(source_profile.read_text())["dsh"]["profile"]["bundles"] == legacy_bundles
+        servers = yaml.safe_load((projection / seed.name).read_text())[0]["insert"][0]["config"]["servers"]
+        assert servers[0]["tools"]["names"] == ["lookup"]
+        if entry:
+            assert servers[0]["url"] == entry + "mcp/groups/readonly-fixture/v2"
+        else:
+            assert "url" not in servers[0] and servers[0]["enabled"] is False
+        assert servers[1]["url"] == "https://history.example.invalid/old/mcp/groups/historical-fixture/v2"
+        assert home_patch.read_bytes() == (saved_home if existing_home else (projection / seed.name).read_bytes())
 
     def test_up_reports_unknown_when_state_cannot_be_queried(self):
         stdout, stderr = io.StringIO(), io.StringIO()

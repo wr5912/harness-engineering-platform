@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dataPath } from '../../../platform/plugin/src/tasks/files.ts'
+import { isPlatformGroupReference } from '../../../platform/plugin/src/mcp/connections.ts'
+import { nativePatchSchema, projectNativeMcpServer } from './native-mcp-seed.mts'
 
 const yamlLibrary = () => createRequire(join(process.env.HARNESS_PROGRAM_ROOT ?? fileURLToPath(new URL('../../../', import.meta.url)), 'platform/plugin/package.json'))('js-yaml')
 const sha = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -19,7 +21,8 @@ export function validateMcpFixture(input: unknown): McpFixture {
       || typeof row.server_id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(row.server_id) || ids.has(row.server_id)
       || row.enabled !== undefined && typeof row.enabled !== 'boolean') throw new Error('MCP fixture 连接身份重复或字段无效')
     ids.add(row.server_id)
-    for (const text of [row.original_url, row.url]) {
+    const sourceReference = isPlatformGroupReference({ id: row.server_id, url: row.original_url })
+    for (const text of sourceReference ? [row.url] : [row.original_url, row.url]) {
       let url: URL
       try { url = new URL(text) } catch { throw new Error('MCP fixture 地址无效') }
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
@@ -29,15 +32,8 @@ export function validateMcpFixture(input: unknown): McpFixture {
   return value
 }
 
-// 静态解析并保留 DSH 的 !!js 标量，绝不在来源检查阶段执行表达式。
-class Expression { text: string; constructor(text: string) { this.text = text } }
-const expressionSchema = (yaml: any) => yaml.DEFAULT_SCHEMA.extend(new yaml.Type('tag:yaml.org,2002:js', {
-  kind: 'scalar', construct: (text: string) => new Expression(text),
-  predicate: (value: unknown) => value instanceof Expression, represent: (value: Expression) => value.text,
-}))
-
-export function projectMcpFixture(candidate: string, fixtureBytes: Buffer) {
-  const yaml = yamlLibrary(), schema = expressionSchema(yaml)
+export function projectMcpFixture(candidate: string, fixtureBytes: Buffer, assetRoot?: string) {
+  const yaml = yamlLibrary(), schema = nativePatchSchema(yaml)
   if (fixtureBytes.length > 128 * 1024) throw new Error('MCP fixture 超过 128 KiB')
   const fixture = validateMcpFixture(JSON.parse(fixtureBytes.toString('utf8')))
   const harness = yaml.load(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
@@ -61,7 +57,7 @@ export function projectMcpFixture(candidate: string, fixtureBytes: Buffer) {
   const projected = servers.map(server => {
     const mapping = mappings.find(row => row.server_id === server.id)
     // Mock 边界不继承原目标访问凭据；其余名称、工具选择与分组保持来源原值。
-    if (!mapping) return server
+    if (!mapping) return projectNativeMcpServer(server, assetRoot)
     const { apiKey: _key, loginUsername: _user, loginPassword: _password, authType: _auth, authHeader: _header, loginUrl: _login, loginTokenPath: _tokenPath, headers: _headers, ...publicServer } = server
     return { ...publicServer, [mapping.field]: mapping.url, ...(mapping.enabled === undefined ? {} : { enabled: mapping.enabled }), headers: [] }
   })
@@ -81,8 +77,8 @@ export function renderMcpFixtureCompose(compose: string, patchPath: string): str
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [action, path, fixtureFile] = process.argv.slice(2)
-    const value = action === 'fixture' ? projectMcpFixture(path, readFileSync(fixtureFile))
+    const [action, path, fixtureFile, assetRoot] = process.argv.slice(2)
+    const value = action === 'fixture' ? projectMcpFixture(path, readFileSync(fixtureFile), assetRoot)
       : action === 'compose' ? renderMcpFixtureCompose(readFileSync(0, 'utf8'), path) : (() => { throw new Error('未知 MCP fixture 操作') })()
     process.stdout.write(JSON.stringify(value))
   } catch (error) { process.stderr.write((error as Error).message + '\n'); process.exitCode = 1 }

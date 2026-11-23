@@ -87,6 +87,22 @@ export DSH_ADAPTER_HOST="$task_adapter_dir"
 export DSH_WEB_ADAPTER_HOST="$(cd "$task_adapter_dir/../dsh-web" && pwd -P)"
 export DSH_WEB_PROFILE_MANIFEST_HOST="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field profile_manifest)"
 export DSH_WEB_PROFILE_SEED_DIR_HOST="$(dirname -- "$DSH_WEB_PROFILE_MANIFEST_HOST")"
+task_seed="$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.seed.patch.yml"
+if [[ -f "$task_seed" ]]; then
+  task_asset_root="$("$task_python" -c 'import json,sys; print(json.load(sys.stdin)["asset_root"])' <<<"$task_source_json")"
+  task_seed_patch="$("$task_node" "$task_adapter_dir/native-mcp-seed.mts" "$task_seed" "$task_asset_root")"
+  if [[ -n "$task_seed_patch" ]]; then
+    task_seed_dir="$(mktemp -d)"
+    trap 'rm -f -- "$task_seed_dir/web-profile.seed.patch.yml" "$task_seed_dir/web-profile.package.json"; rmdir -- "$task_seed_dir"' EXIT
+    printf '%s\n' "$task_seed_patch" > "$task_seed_dir/web-profile.seed.patch.yml"
+    chmod 755 "$task_seed_dir"
+    chmod --reference="$task_seed" "$task_seed_dir/web-profile.seed.patch.yml"
+    if [[ -f "$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.package.json" ]]; then
+      cp -p -- "$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.package.json" "$task_seed_dir/web-profile.package.json"
+    fi
+    export DSH_WEB_PROFILE_SEED_DIR_HOST="$task_seed_dir"
+  fi
+fi
 export DSH_MANAGED_PATCH="$task_patch"
 export DSH_EVAL_TARGET_PRESET="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field preset_id)"
 export DSH_EVALUATION_PATCH="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field evaluation_patch)"

@@ -17,7 +17,7 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const business = createBusinessRepository(root), candidate = business.agent
   write(candidate, 'dsh/managed/web-profile.seed.patch.yml', '- insert:\n  - id: mcp-session-manager\n    config:\n      servers:\n      - id: readonly\n        serverName: readonly\n        enabled: false\n        url: http://old.test/mcp\n        headers: [{name: Authorization, value: ""}]\n        tools: {mode: selected, names: [get_asset]}\n      groups: [{id: original, members: [{serverId: readonly, names: [get_asset]}]}]\n')
-  return { candidate }
+  return { candidate, data: join(root, 'data') }
 }
 const mapping = { schema_version: 1, mode: 'mock', connections: [{ server_id: 'readonly', original_url: 'http://old.test/mcp', url: 'http://127.0.0.1:53001/mcp/', enabled: true }] }
 
@@ -34,6 +34,29 @@ test('Mock 连接映射只改变目标和显式启用状态，保留公开工具
   for (const invalid of [{ ...mapping, mode: 'production' }, { ...mapping, connections: [mapping.connections[0], mapping.connections[0]] },
     { ...mapping, connections: [{ ...mapping.connections[0], headers: [{ name: 'Authorization', value: 'credential' }] }] },
     { ...mapping, connections: [{ ...mapping.connections[0], url: 'https://user:pass@example.test/' }] }]) assert.throws(() => validateMcpFixture(invalid))
+})
+
+test('Mock 按固定分组引用匹配，未映射组保持宿主投影', t => {
+  const f = fixture(t)
+  const seed = 'dsh/managed/web-profile.seed.patch.yml'
+  write(f.candidate, seed, `- id: mcp-session-manager
+  config:
+    servers:
+    - id: readonly
+      url: /mcp/groups/readonly/v2
+    - id: passthrough
+      enabled: true
+      url: /mcp/groups/passthrough/v2
+`)
+  write(f.data, 'config/sites.json', '{"platform":"/workspace/"}')
+  write(f.data, 'config/business-access.json', '{"gateway":{"managementUrl":"https://platform.example.invalid/workspace/"}}')
+  const changed = { ...mapping, connections: [{ ...mapping.connections[0], original_url: '/mcp/groups/readonly/v2' }] }
+  const result = projectMcpFixture(f.candidate, Buffer.from(JSON.stringify(changed)), f.data)
+  const servers = yaml.load(result.patch)[0].config.servers
+  assert.equal(servers[0].url, changed.connections[0].url)
+  assert.equal(servers[1].url, 'https://platform.example.invalid/workspace/mcp/groups/passthrough/v2')
+  const wrong = { ...mapping, connections: [{ ...mapping.connections[0], original_url: '/mcp/groups/other/v2' }] }
+  assert.throws(() => projectMcpFixture(f.candidate, Buffer.from(JSON.stringify(wrong)), f.data), /地址无效/)
 })
 
 test('MCP Mock patch在原生启动命令最后加载，挂载只读且不改变已有来源挂载', () => {

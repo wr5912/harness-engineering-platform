@@ -667,10 +667,9 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
             if analysis_workspace else contract.get("runtime_profile_manifest", contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")))
         ),
     })
-    environment["DSH_WEB_PROFILE_SEED_DIR_HOST"] = str(Path(
-        str(ADAPTER / "verification-home-controls/web-profile.package.json") if analysis_workspace
-        else contract.get("profile_manifest", environment["DSH_WEB_PROFILE_MANIFEST_HOST"])
-    ).parent)
+    seed_profile = (str(ADAPTER / "verification-home-controls/web-profile.package.json") if analysis_workspace
+                    else contract.get("profile_manifest", environment["DSH_WEB_PROFILE_MANIFEST_HOST"]))
+    environment["DSH_WEB_PROFILE_SEED_DIR_HOST"] = contract.get("runtime_profile_seed_directory") or str(Path(seed_profile).parent)
     if analysis_workspace:
         environment["DSH_ANALYSIS_WORKSPACE_HOST"] = analysis_workspace
     else:
@@ -1376,7 +1375,7 @@ def native_mcp_home_target(contract: dict | None, source_ids: set[str]) -> tuple
         fail("固定来源 seed 的 Profile 目录必须为实体目录")
     seed_bytes, _ = read_native_home_file(seed)
     try:
-        target, target_module = native_mcp_patch_slot(seed_bytes.decode("utf-8"))
+        target, target_module = native_mcp_patch_slot(native_profile_seed_projection(seed) or seed_bytes.decode("utf-8"))
     except UnicodeError:
         fail("固定来源 seed 无法解析")
     desired = native_mcp_patch_servers(target)
@@ -1495,6 +1494,30 @@ def apply_native_mcp_home(args: argparse.Namespace, current: tuple[Path, dict] |
         raise
 
 
+def native_profile_seed_projection(source: Path) -> str:
+    return run([NODE_EXECUTABLE, str(ADAPTER / "native-mcp-seed.mts"), str(source), str(REPO)], timeout=30).stdout
+
+
+def project_native_profile_seed(profile: str, target: Path, home_directory: str | None) -> str:
+    source = Path(profile).with_name("web-profile.seed.patch.yml")
+    projected = native_profile_seed_projection(source) if source.is_file() else ""
+    if not projected:
+        return str(source.parent)
+    directory = target / "profile-seed"
+    if directory.is_symlink():
+        fail("原生 Web Profile 投影目录不能是链接")
+    directory.mkdir(exist_ok=True, mode=0o755)
+    user = runtime_user(home_directory)
+    owner = (int(user["DSH_RUNTIME_UID"]), int(user["DSH_RUNTIME_GID"]))
+    _atomic_replace(directory / source.name, projected.encode(), mode=0o600, owner=owner)
+    # 保留 home-init 迁移旧 Schedule Profile 所需的原始 manifest。
+    legacy = source.with_name("web-profile.package.json")
+    if legacy.is_file():
+        original, _ = read_native_home_file(legacy)
+        _atomic_replace(directory / legacy.name, original, mode=0o600, owner=owner)
+    return str(directory)
+
+
 def write_instance(name: str, *, mode: str, contract: dict, port: int,
                    image_id: str | None = None, lan_access: bool = False,
                    analysis_workspace: str | None = None,
@@ -1552,6 +1575,10 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         except OSError as error:
             fail(f"实例 HOME 准备失败：{error.filename or directory}：{error.strerror or error}；"
                  "请保留原数据并修复目录属主或写权限后重试。")
+    seed_directory = str(Path(original_profile).parent)
+    if not analysis_workspace and not contract.get("business_control"):
+        seed_directory = project_native_profile_seed(original_profile, target, home_directory)
+    contract["runtime_profile_seed_directory"] = seed_directory
     template = (ADAPTER / f"{mode}.compose.yaml").read_text(encoding="utf-8")
     project = project_name(name)
     health_path = f"/agents/{contract['agent_id']}/instances/{name}/" if contract.get("business_control") else current_web_base_path()
@@ -1651,7 +1678,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "sites_config_file": str(sites_config(REPO)),
         **({"runtime_environment_secret": RUNTIME_ENV_SECRET_FILE} if "runtime_environment_values" in contract else {}),
         "web_profile_manifest": runtime_profile,
-        "web_profile_seed_directory": str(Path(original_profile).parent),
+        "web_profile_seed_directory": seed_directory,
         "evaluation_patch": contract["evaluation_patch"],
         "managed_patch": None if analysis_workspace else (
             "/opt/dsh-profile-compat/managed.patch.yml" if contract.get("runtime_managed_patch") else contract["patch"]),
@@ -1979,7 +2006,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         if business_file or args.analysis_workspace:
             fail("MCP fixture 只适用于独立被测实例，不能覆盖业务或归因实例")
         projected = run([NODE_EXECUTABLE, str(ADAPTER / "mcp-fixture.mts"), "fixture",
-                         str(Path(contract["candidate_root"]).parent), fixture_file])
+                         str(Path(contract["candidate_root"]).parent), fixture_file, str(REPO)])
         fixture = json.loads(projected.stdout)
         contract["mcp_fixture"] = fixture["metadata"]
         contract["mcp_fixture_patch"] = fixture["patch"]
