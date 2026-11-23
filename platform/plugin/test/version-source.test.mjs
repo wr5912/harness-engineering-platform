@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { versionSource, versionSources } from '../src/agents/version-source.ts'
+import { instanceDesiredSource, versionSource, versionSources } from '../src/agents/version-source.ts'
 import { assetText } from '../src/agents/asset-text.ts'
 import { VERSION_ID, isVariantIdentity, validVersionId, versionRole } from '../src/version-id.ts'
 
@@ -114,6 +114,37 @@ test('版本当前解析不依赖登记，固定提交不借用工作树，历�
   assert.throws(() => versionSource(root, id), /相对路径/)
   writeFileSync(join(exp, 'change.yaml'), 'agent_id: wrong-agent\nexperiment_id: wrong\n')
   assert.throws(() => versionSource(root, id), /身份不一致/)
+})
+
+test('旧实例登记投影为业务来源，固定旧版本和 Run 原文仍可读取', t => {
+  const root = mkdtempSync(join(tmpdir(), 'historical-instance-source-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const agent = 'security-operations-expert', legacyId = 'EXP-security-operations-expert-027-reab20c48f610'
+  const base = join(root, 'evolution/experiments', legacyId), candidate = join(base, 'candidate')
+  const change = join(base, 'change.yaml'), observations = join(base, 'runs/run-historical/observations.md')
+  const identity = `agent_id: ${agent}\nexperiment_id: ${legacyId}\n`, original = `historical ${legacyId}\n`
+  mkdirSync(candidate, { recursive: true })
+  mkdirSync(join(base, 'runs/run-historical'), { recursive: true })
+  writeFileSync(change, identity)
+  writeFileSync(join(candidate, 'harness.yaml'), manifest)
+  writeFileSync(observations, original)
+  const git = args => {
+    const value = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: root, encoding: 'utf8' })
+    assert.equal(value.status, 0, value.stderr)
+    return value.stdout.trim()
+  }
+  git(['init']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.invalid'])
+  git(['add', '.']); git(['commit', '-m', 'fixed historical source'])
+  const fixed = git(['rev-parse', 'HEAD'])
+  rmSync(candidate, { recursive: true })
+  writeFileSync(change, `${identity}current_version_id: EXP-security-operations-expert-027-m-reab20c48f610\narchived_ref: git:${fixed}\n`)
+
+  const source_id = `experiment:${legacyId}`
+  assert.equal(instanceDesiredSource(root, { source_id }), `business:${agent}`)
+  assert.equal(instanceDesiredSource(root, { source_id, source_ref: `git:${fixed}` }), `business:${agent}`)
+  assert.throws(() => versionSource(root, legacyId), /请使用固定来源/)
+  assert.equal(versionSource(root, legacyId, fixed).agent_id, agent)
+  assert.equal(readFileSync(observations, 'utf8'), original)
 })
 
 test('源码变量引用原样可编辑，凭据常量只读且正文摘要与源码摘要分开', () => {
