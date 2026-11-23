@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
-import { decode, encode, type McpConfiguration } from '../plugin/src/mcp/store.ts'
+import { decode, encode, sourceTokenDigests, type McpConfiguration } from '../plugin/src/mcp/store.ts'
 import { readMcpAuthorityProjection, writeMcpAuthorityProjection, type McpCredentialProjection } from './mcp-credentials-projection.mts'
 import { planMcpSchemaMigration } from '../deploy/mcp-schema-migration.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
@@ -62,7 +62,8 @@ async function saveCredential(db: Store, id: string, kind: string, value: string
     on conflict (service_id, kind) do update set value = excluded.value`.execute(db)
 }
 
-async function bankConfiguration(db: Store, workspace: Workspace, config: ReturnType<typeof encode>) {
+async function bankConfiguration(db: Store, workspace: Workspace, config: ReturnType<typeof encode>,
+  sourceTokens?: Record<string, string>, previousSourceTokens?: Record<string, string>) {
   for (const [position, { auth, headers, ...server }] of config.servers.entries()) {
     const id = key(workspace, server.id)
     const kind = server.specUrl ? 'openapi' : 'mcp'
@@ -74,6 +75,11 @@ async function bankConfiguration(db: Store, workspace: Workspace, config: Return
       on conflict (id) do update set kind = excluded.kind, base_url = excluded.base_url, auth_kind = excluded.auth_kind,
         registration = excluded.registration, position = excluded.position`.execute(db)
     await saveCredential(db, id, 'connection', JSON.stringify({ auth, ...(headers ? { headers } : {}) }))
+    const digest = sourceTokens?.[server.id]
+    if (digest && digest !== previousSourceTokens?.[server.id]) await saveCredential(db, id, 'publication-digest', digest)
+    if (!digest && previousSourceTokens?.[server.id]) {
+      await sql`delete from hep.mcp_credentials where service_id = ${id} and kind = 'publication-digest'`.execute(db)
+    }
   }
   const publisher = key(workspace, '$publication')
   await sql`insert into hep.mcp_services (id, workspace_id, kind, auth_kind, status) values (${publisher}, ${workspace.id}, 'publication', 'bearer', 'ready')
@@ -99,9 +105,11 @@ function privateConfiguration(raw: string): PrivateConfiguration {
 }
 
 async function registeredConfiguration(db: Store, workspace: Workspace): Promise<McpCredentialProjection> {
-  const { rows } = await sql<{ registration: Record<string, unknown>; value: string | null }>`
-    select service.registration, credential.value from hep.mcp_services service
+  const { rows } = await sql<{ id: string; registration: Record<string, unknown>; value: string | null; publication_digest: string | null }>`
+    select service.service_key as id, service.registration, credential.value, publication.value as publication_digest
+    from hep.mcp_services service
     left join hep.mcp_credentials credential on credential.service_id = service.id and credential.kind = 'connection'
+    left join hep.mcp_credentials publication on publication.service_id = service.id and publication.kind = 'publication-digest'
     where service.workspace_id = ${workspace.id} and service.registration is not null order by service.position, service.service_key
   `.execute(db)
   const publication = (await sql<{ value: string }>`select value from hep.mcp_credentials
@@ -110,8 +118,11 @@ async function registeredConfiguration(db: Store, workspace: Workspace): Promise
   const canonical = { schemaVersion: 2, groups: [], publicationAuth: { bearerToken: publication.value },
     servers: rows.map(row => ({ ...row.registration, ...privateConfiguration(row.value!) })) }
   const { servers, sharedToken } = decode(canonical)
-  const revision = createHash('sha256').update(JSON.stringify(stable(canonical))).digest('hex')
-  return { servers, sharedToken, revision }
+  const publicationDigests = Object.fromEntries(rows.flatMap(row => row.publication_digest === null ? [] : [[row.id, row.publication_digest]]))
+  const digests = sourceTokenDigests(publicationDigests, sharedToken, servers)
+  const versioned = digests ? { ...canonical, sourceTokenDigests: digests } : canonical
+  const revision = createHash('sha256').update(JSON.stringify(stable(versioned))).digest('hex')
+  return { servers, sharedToken, revision, ...(digests ? { sourceTokenDigests: digests } : {}) }
 }
 
 function ensureLegacyUnchanged(source: Source, expected: string) {
@@ -184,6 +195,7 @@ export async function refreshMcpRegistry(root: string, file: string) {
 export async function saveMcpRegistry(root: string, file: string, expectedRevision: string, value: McpConfiguration) {
   const workspace = workspaceIdentity(root)
   const canonical = encode(value)
+  const sourceTokens = sourceTokenDigests(value.sourceTokenDigests, value.sharedToken, value.servers)
   const ids = canonical.servers.map(service => service.id)
   if (new Set(ids).size !== ids.length || ids.some(id => !serviceId.test(id))) throw new Error('MCP 服务 ID 无效或重复')
   let committing = false
@@ -194,8 +206,9 @@ export async function saveMcpRegistry(root: string, file: string, expectedRevisi
       if (!(await receipt(transaction, workspace))?.activated_at) throw new Error('MCP 数据库尚未完成迁移与激活')
       const current = await registeredConfiguration(transaction, workspace)
       if (current.revision !== expectedRevision) throw new Error('PostgreSQL MCP 登记已变化，请刷新投影后重试')
-      if (isDeepStrictEqual(stable(current.servers), stable(value.servers)) && current.sharedToken === value.sharedToken) return current
-      await bankConfiguration(transaction, workspace, canonical)
+      if (isDeepStrictEqual(stable(current.servers), stable(value.servers)) && current.sharedToken === value.sharedToken
+        && isDeepStrictEqual(stable(current.sourceTokenDigests), stable(sourceTokens))) return current
+      await bankConfiguration(transaction, workspace, canonical, sourceTokens, current.sourceTokenDigests)
       const removed = await sql<{ id: string }>`update hep.mcp_services set registration = null, position = null
         where workspace_id = ${workspace.id} and registration is not null and not (service_key = any(${ids}::text[])) returning id`.execute(transaction)
       const removedIds = removed.rows.map(row => row.id)

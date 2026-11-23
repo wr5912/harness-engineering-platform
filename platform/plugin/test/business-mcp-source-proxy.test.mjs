@@ -10,6 +10,8 @@ import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport, UriTemplate } from '@modelcontextprotocol/client'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
+import { setEnvironment } from '../../env/config.mts'
+import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
 import { writeConvertedMcpFixture } from '../../testkit/mcp.mts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -109,12 +111,31 @@ async function fixture(t, options = {}) {
     groups: options.compositions ? [{ id: 'inspection-compositions', members: [{
       serverId: 'platform-compositions', names: ['get_composition_details'],
     }] }] : [] }
-  const store = new manager.McpConfigStore(root, () => {})
+  let store = new manager.McpConfigStore(root, () => {})
   const save = (servers = { source: { apiKey: fixtureState.credential } }) => {
     writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), platformConfig, { schemaVersion: 1, sharedToken: token, servers })
     store.prepareRuntimeCatalog()
   }
   save()
+  let otherSource, projectSourceGrants
+  if (options.sourcePublication) {
+    otherSource = await serve(t, sourceHandler)
+    platformConfig.servers.push({ ...platformConfig.servers[0], id: 'other', serverName: 'other-source', specUrl: `${otherSource}/openapi.json` })
+    platformConfig.groups = [{ id: 'public-sample', members: [{ serverId: 'source', names: ['list_assets'] }] }]
+    save({ source: { apiKey: fixtureState.credential }, other: { apiKey: fixtureState.credential } })
+    const { value: { servers, sharedToken } } = store.view()
+    projectSourceGrants = sourceTokenDigests => writeMcpAuthorityProjection(root, { servers, sharedToken, sourceTokenDigests,
+      revision: createHash('sha256').update(JSON.stringify(sourceTokenDigests ?? {})).digest('hex') })
+    projectSourceGrants(options.sourcePublication)
+    const program = join(root, 'fixture-program')
+    mkdirSync(program)
+    setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
+    const previousProgram = process.env.HEP_ROOT
+    process.env.HEP_ROOT = program
+    t.after(() => { if (previousProgram === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previousProgram })
+    store = new manager.McpConfigStore(root, () => {})
+    store.prepareRuntimeCatalog()
+  }
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
     gateway: { managementUrl: `${platformOrigin}/hep/`, instances: [{ agentId: 'soc', instanceId: 'source-instance',
@@ -174,7 +195,7 @@ async function fixture(t, options = {}) {
     return client
   }
   return { root, businessRoot, store, manager, sourceOrigin, platformOrigin, platformConfig, save, token, binding, control,
-    runtime, business, open, template, calls, operations, sourceFetches, fixtureState, routingMessages,
+    runtime, business, open, template, calls, operations, sourceFetches, fixtureState, routingMessages, otherSource, projectSourceGrants,
     nextSource: () => serve(t, sourceHandler), nextPlatform: () => serve(t, platformHandler) }
 }
 
@@ -341,6 +362,47 @@ test('来源出口遵循共享 Bearer 身份并即时拒绝停用、删除和未
   assert.equal(f.business.platformMcp.servers.get()[0].enabled, false)
   assert.equal((await request(`${f.platformOrigin}/hep/mcp/servers/unknown/v2`, { authorization: `Bearer ${f.token}` })).status, 404)
   assert.equal(f.calls.length, before, '失效来源不得回退到业务声明的旧地址')
+})
+
+test('两个来源各自的发布凭据可调用固定上游，不能跨源或进入分组和管理执行', async t => {
+  const first = 'c'.repeat(64), second = 'd'.repeat(64)
+  const digest = token => createHash('sha256').update(token).digest('hex')
+  const f = await fixture(t, { sourcePublication: { source: digest(first), other: digest(second) } })
+
+  const request = (path, token, extra = {}) => fetch(new URL(`/hep/mcp/${path}`, f.platformOrigin), { method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extra },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) })
+  assert.equal((await request('servers/other/v2', first)).status, 401)
+  assert.equal((await request('servers/source/v2', second)).status, 401)
+  assert.equal((await request('groups/public-sample/v2', first)).status, 401)
+  assert.equal((await request('servers/source/v2', first, { 'x-harness-business-signature': 'fixture-invalid' })).status, 401)
+
+  const before = f.operations.length
+  for (const [id, token] of [['source', first], ['other', second]]) {
+    const client = new Client({ name: 'direct-source-fixture', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+    await client.connect(new StreamableHTTPClientTransport(new URL(f.runtime.sourceUrl(id)), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    }))
+    try {
+      assert.ok((await client.listTools()).tools.some(tool => tool.name === 'list_assets'))
+      const result = await client.callTool({ name: 'list_assets', arguments: {} })
+      assert.equal(JSON.parse(result.content[0].text).data.total, 1)
+      assert.equal(result.isError, false)
+    } finally { await client.close() }
+  }
+  assert.equal(f.operations.length, before)
+  assert.deepEqual(f.calls.map(item => [item.origin, item.credential]), [[f.sourceOrigin, true], [f.otherSource, true]])
+  assert.equal((await request('groups/public-sample/v2', f.token)).status, 200)
+
+  const file = readFileSync(join(f.root, 'config/mcp-manager.json'), 'utf8')
+  const runtime = readFileSync(join(f.root, 'mcp/.local/runtime/manager.json'), 'utf8')
+  for (const document of [file, runtime]) assert.ok(!document.includes(digest(first)) && !document.includes(first))
+  f.projectSourceGrants({ other: digest(second) })
+  assert.equal((await request('servers/source/v2', first)).status, 401)
+  assert.equal((await request('servers/other/v2', second)).status, 200)
+  f.projectSourceGrants(undefined)
+  assert.equal((await request('servers/other/v2', second)).status, 401)
+  assert.equal((await request('groups/public-sample/v2', f.token)).status, 200)
 })
 
 test('同一来源客户端跟随平台上游地址、凭据与管理入口变更', async t => {

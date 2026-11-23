@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { createHash } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import * as manager from 'harness-mcp-client-core'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
@@ -159,11 +160,25 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   const { compositionHandler, platformClient } = platform?.compositionClient(assetRoot, () => config.servers.get(), compositionExtension) ?? {}
   const control = getBusinessControl(assetRoot)
   const dispatchOperation = managedDispatch(assetRoot)
+  type SourceGrant = { id: string; digest: string }
+  const sourceRequests = new WeakMap<object, SourceGrant>()
+  const sourcePublication = new AsyncLocalStorage<SourceGrant>()
+  const validSourcePublication = ({ id, digest }: SourceGrant) => {
+    const view = store.view().value
+    return view.sourceTokenDigests?.[id] === digest
+      && view.servers.some(server => server.id === id && server.enabled !== false && !server.platformComposition)
+  }
   const execute: typeof dispatchOperation = async (operation, dispatch, signal) => {
     await platform?.assertContract?.(operation.serverId, operation.operationId)
     signal?.throwIfAborted()
     const observe = platform?.observeInvocation
-    return dispatchOperation(operation, observe ? controlled => observe(operation.serverId, operation.operationId, () => dispatch(controlled)) : dispatch, signal)
+    const invoke = observe ? (controlled: AbortSignal) => observe(operation.serverId, operation.operationId, () => dispatch(controlled)) : dispatch
+    const publication = sourcePublication.getStore()
+    if (publication) {
+      if (publication.id !== operation.serverId || !validSourcePublication(publication)) throw new Error('MCP 来源许可已变化或超出范围')
+      return invoke(signal ?? new AbortController().signal)
+    }
+    return dispatchOperation(operation, invoke, signal)
   }
   execute.requestHeaders = dispatchOperation.requestHeaders
   const businessGroupRequests = new WeakMap<object, RuntimeAssertion>()
@@ -201,6 +216,19 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       businessGroupUrl: (id: string) => businessRuntime.groupUrl(id),
       businessGroupFetch: (id: string, sessionId?: string) => businessRuntime.groupFetch(id, sessionId),
     } : {}),
+    acceptSourceTransport: (req: any, id: string): boolean => {
+      if (businessRuntime || typeof req.headers.authorization !== 'string') return false
+      const credential = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1]
+      if (!credential) return false
+      const view = store.view().value
+      const digest = view.sourceTokenDigests?.[id]
+      if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)
+        || !view.servers.some(server => server.id === id && server.enabled !== false && !server.platformComposition)) return false
+      const hash = createHash('sha256').update(credential).digest()
+      if (!timingSafeEqual(hash, Buffer.from(digest, 'hex'))) return false
+      sourceRequests.set(req, { id, digest })
+      return true
+    },
     acceptGroupTransport: async (req: any) => {
       const encoded = req.headers['x-harness-business-context']
       let candidate: any
@@ -246,6 +274,15 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
       return assertion ? withDraftInstance(assertion.binding, run) : run()
     },
     withGroupRequest: <T>(req: any, method: string, run: () => Promise<T>, rpcRequest: any) => {
+      const publication = sourceRequests.get(req)
+      if (publication) {
+        if (!validSourcePublication(publication)) throw new BusinessTransportError('token', 'MCP 来源许可已变化')
+        return sourcePublication.run(publication, async () => {
+          const result = await run()
+          if (!validSourcePublication(publication)) throw new BusinessTransportError('token', 'MCP 来源许可已变化')
+          return result
+        })
+      }
       const assertion = businessGroupRequests.get(req)
       if (!assertion) return managementDispatch(assetRoot, run)
       if (control.isUnrestrictedInstance(assertion.binding)) {

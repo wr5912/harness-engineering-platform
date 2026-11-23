@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -135,6 +136,34 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   const runtime = await readFile(mcpRuntimeCatalogPath(data), 'utf8')
   assert.equal(JSON.parse(runtime).publicationAuth.bearerToken, rotatedToken)
   assert.equal(runtime.includes(rotatedKey), false)
+  const digest = token => createHash('sha256').update(token).digest('hex')
+  const sourcePath = id => ['sourceTokenDigests', id]
+  const scopes = { weather: digest('e'.repeat(64)), calendar: digest('f'.repeat(64)) }
+  const grant = id => ({ op: 'set', path: sourcePath(id), value: scopes[id] })
+  const scoped = await config.save([grant('weather'), grant('calendar')], rotated.revision, commit)
+  assert.notEqual(scoped.revision, rotated.revision)
+  assert.deepEqual(scoped.value.sourceTokenDigests, scopes)
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), gitAfterSave)
+  assert.equal(await readFile(mcpRuntimeCatalogPath(data), 'utf8'), runtime)
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const sourceDb = createStore(readDatabaseUrl(urlFile))
+  try {
+    const workspace = workspaceIdentity(data).id
+    const rows = (await sql`select service.service_key as id, credential.value from hep.mcp_credentials credential
+      join hep.mcp_services service on service.id = credential.service_id
+      where service.workspace_id = ${workspace} and credential.kind = 'publication-digest'`.execute(sourceDb)).rows
+    assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, row.value])), scopes)
+  } finally { await sourceDb.destroy() }
+  await refreshMcpRegistry(data, urlFile)
+  assert.deepEqual(config.view().value.sourceTokenDigests, scopes)
+  for (const reused of [digest(rotatedToken), scopes.calendar]) {
+    await assert.rejects(config.save([{ ...grant('weather'), value: reused }], scoped.revision, commit), /来源凭据摘要无效或重用/)
+  }
+  const revoked = await config.save([{ op: 'unset', path: sourcePath('weather') }], scoped.revision, commit)
+  assert.deepEqual(revoked.value.sourceTokenDigests, { calendar: scopes.calendar })
+  const cleared = await config.save([{ op: 'unset', path: sourcePath('calendar') }], revoked.revision, commit)
+  assert.equal(cleared.value.sourceTokenDigests, undefined)
+  assert.equal(cleared.revision, rotated.revision)
   await assert.rejects(config.save(operations, initial.revision, commit), /配置已变化/)
   await assert.rejects(config.save([{ op: 'set', path: ['groups'], value: [] }], rotated.revision, async () => {
     throw new Error('fixture database offline')
@@ -151,7 +180,6 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
     '--data-root', data, '--url-file', urlFile, '--json'], { cwd: program, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000 })
   assert.equal(reconcile.status, 0, reconcile.stderr)
   assert.equal(JSON.parse(reconcile.stdout).status, 'reconciled')
-  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
   const db = createStore(readDatabaseUrl(urlFile))
   try {
     const serviceKey = workspaceIdentity(data).id + ':weather'

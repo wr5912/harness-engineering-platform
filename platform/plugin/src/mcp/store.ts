@@ -11,7 +11,7 @@ type Document = { schemaVersion: 1; servers: any[]; groups: any[] }
 type Secrets = { schemaVersion: 1; sharedToken: string; servers: Record<string, {
   apiKey?: string; loginUsername?: string; loginPassword?: string; headers?: Record<string, string>
 }> }
-export type McpConfiguration = { servers: any[]; groups: any[]; sharedToken: string }
+export type McpConfiguration = { servers: any[]; groups: any[]; sharedToken: string; sourceTokenDigests?: Record<string, string> }
 export type McpConfigurationView = { revision: string; value: McpConfiguration; publicUrl?: string }
 
 /** Runtime 只读取平台已有分组凭据，不把它投影进 Candidate。 */
@@ -113,6 +113,21 @@ const authFields = ['authType', 'authHeader', 'apiKey', 'loginUrl', 'loginUserna
 const canonicalServerFields = new Set([...serverFields].filter(field => !authFields.some(key => key === field)).concat('auth'))
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const tokenPathPattern = /^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*$/
+
+export function sourceTokenDigests(value: unknown, sharedToken: string, servers: any[]): Record<string, string> | undefined {
+  if (value === undefined) return undefined
+  const sharedDigest = createHash('sha256').update(sharedToken).digest('hex')
+  if (!isRecord(value)) throw new Error('MCP 来源凭据摘要必须是按来源 ID 登记的对象')
+  const digests = new Set([sharedDigest])
+  const sourceIds = new Set(servers.filter(server => /^[a-zA-Z0-9_-]{1,32}$/.test(server.id)).map(server => server.id))
+  for (const [id, digest] of Object.entries(value)) {
+    if (!sourceIds.has(id) || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) || digests.has(digest)) {
+      throw new Error('MCP 来源凭据摘要无效或重用')
+    }
+    digests.add(digest)
+  }
+  return Object.keys(value).length ? value : undefined
+}
 
 export function encode(value: McpConfiguration) {
   const servers = value.servers.map(server => {
@@ -252,7 +267,8 @@ export class McpConfigStore {
       const projected = readMcpAuthorityProjection(this.assetRoot)
       const groups = readJson(this.configFile).value.groups
       if (!Array.isArray(groups)) throw new Error('MCP 分组定义必须是数组')
-      const value = { servers: projected.servers, sharedToken: projected.sharedToken, groups }
+      const value = { servers: projected.servers, sharedToken: projected.sharedToken, groups,
+        ...(projected.sourceTokenDigests ? { sourceTokenDigests: projected.sourceTokenDigests } : {}) }
       this.validate(value)
       return { value, revision: createHash('sha256').update(projected.revision).update(JSON.stringify(groups)).digest('hex') }
     }
@@ -291,7 +307,7 @@ export class McpConfigStore {
       const document = readJson(this.configFile)
       const projection = readMcpAuthorityProjection(this.assetRoot)
       const current = this.view()
-      const next = decode(this.nextConfiguration(current, ops, revision))
+      const next = this.nextConfiguration(current, ops, revision)
       let result: McpCredentialProjection
       try { result = await saveRegistry(projection.revision, next) }
       catch (error) {
@@ -333,19 +349,23 @@ export class McpConfigStore {
   private mutateLocked(ops: any[], revision: string): McpConfigurationView {
     if (!lstatSync(this.configFile).isFile()) throw new Error('MCP 配置必须是实体文件')
     const current = this.readView()
-    const canonical = this.nextConfiguration(current, ops, revision)
-    const value = decode(canonical)
+    const value = this.nextConfiguration(current, ops, revision)
     // 先完成运行视图准备，再发布配置版本。
     this.writeRuntimeCatalog(value, () =>
-      atomicReplace(this.configFile, JSON.stringify(canonical, null, 2) + '\n', 0o600, true))
+      atomicReplace(this.configFile, JSON.stringify(encode(value), null, 2) + '\n', 0o600, true))
     return this.readView()
   }
   private nextConfiguration(current: McpConfigurationView, ops: any[], revision: string) {
     if (current.revision !== revision) throw new Error('MCP 配置已变化；请刷新后重试')
     const next = structuredClone(current.value) as Record<string, any>
+    const editable = ['servers', 'groups', 'sharedToken']
+    if (this.authority) {
+      editable.push('sourceTokenDigests')
+      next.sourceTokenDigests ??= {}
+    }
     for (const op of ops) {
       const path = op?.path
-      if (!Array.isArray(path) || !path.length || !['servers', 'groups', 'sharedToken'].includes(path[0])
+      if (!Array.isArray(path) || !path.length || !editable.includes(path[0])
         || path.some((part: unknown) => !/^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]+$/.test(String(part)))
         || !['set', 'unset'].includes(op.op)) throw new Error('MCP 修改路径或操作无效')
       let parent: any = next
@@ -367,6 +387,14 @@ export class McpConfigStore {
     if (next.groups.length && !next.sharedToken) next.sharedToken = randomBytes(32).toString('hex')
     this.validate(next as McpConfiguration)
     migrateServiceOrigins(current.value, next as McpConfiguration)
-    return encode(next as McpConfiguration)
+    const value = decode(encode(next as McpConfiguration))
+    const knownIds = new Set(value.servers.map(server => server.id))
+    if (isRecord(next.sourceTokenDigests)) {
+      for (const id of Object.keys(current.value.sourceTokenDigests ?? {})) {
+        if (!knownIds.has(id) && next.sourceTokenDigests[id] === current.value.sourceTokenDigests?.[id]) delete next.sourceTokenDigests[id]
+      }
+    }
+    const digests = sourceTokenDigests(next.sourceTokenDigests, value.sharedToken, value.servers)
+    return { ...value, ...(digests ? { sourceTokenDigests: digests } : {}) }
   }
 }

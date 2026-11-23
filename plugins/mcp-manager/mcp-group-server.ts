@@ -87,7 +87,7 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
 
 /** 在需要公开 MCP HTTP 路由的宿主装载协议和授权。 */
 export const registerGroupServer: GroupTransportRegistration = (ctx, config, currentGroup) => {
-  const serveTransport = async (req: any, res: any, version: GroupVersion, run: () => Promise<any>) => {
+  const serveTransport = async (req: any, res: any, version: GroupVersion, run: () => Promise<any>, sourceId?: string) => {
     const business = version === 2 && (req.headers['x-harness-business-context'] !== undefined
       || req.headers['x-harness-business-signature'] !== undefined)
     if (business) {
@@ -98,7 +98,9 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
         const stage = ['token', 'registration', 'binding', 'signature', 'context'].includes((error as any)?.stage) ? (error as any).stage : 'registration'
         return send(res, 401, { error: `business_${stage}_invalid`, stage })
       }
-    } else if (!bearerAccepted(req, config.sharedToken.get())) return send(res, 401, { error: 'Bearer token required' })
+    } else if (!bearerAccepted(req, config.sharedToken.get()) && !(sourceId && config.acceptSourceTransport?.(req, sourceId))) {
+      return send(res, 401, { error: 'Bearer token required' })
+    }
     try {
       if (config.withGroupTransport) await config.withGroupTransport(req, run)
       else await run()
@@ -130,6 +132,6 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
         const current = selected()
         return current ? { kind: 'agent', server: current } : undefined
       }, 2, config.withGroupRequest)
-    })
+    }, route[1])
   } }), 'mcp-manager.servers')
 }

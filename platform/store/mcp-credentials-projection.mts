@@ -7,7 +7,7 @@ import { defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import type { McpConfiguration } from '../plugin/src/mcp/store.ts'
 
-export type McpCredentialProjection = Pick<McpConfiguration, 'servers' | 'sharedToken'> & { revision: string }
+export type McpCredentialProjection = Pick<McpConfiguration, 'servers' | 'sharedToken' | 'sourceTokenDigests'> & { revision: string }
 
 export function mcpRegistryEnabled(program = defaultProgramRoot()) {
   return loadEnvironment({ root: program }).HEP_MCP_PG_ENABLED.value === true
@@ -30,7 +30,8 @@ export function readMcpAuthorityProjection(root: string): McpCredentialProjectio
     if (data.schemaVersion !== 2 || data.workspaceId !== workspace.id || data.root !== workspace.root || data.host !== hostname()
       || !/^[a-f0-9]{64}$/.test(data.revision)
       || !Array.isArray(data.servers) || typeof data.sharedToken !== 'string') throw new Error()
-    return { revision: data.revision, servers: data.servers, sharedToken: data.sharedToken }
+    return { revision: data.revision, servers: data.servers, sharedToken: data.sharedToken,
+      ...(data.sourceTokenDigests ? { sourceTokenDigests: data.sourceTokenDigests } : {}) }
   } catch {
     throw new Error('PostgreSQL MCP 投影缺失或无效，请刷新该工作区的 MCP 登记')
   } finally { if (descriptor !== undefined) closeSync(descriptor) }
