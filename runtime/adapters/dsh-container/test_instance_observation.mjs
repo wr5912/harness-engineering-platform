@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { instanceLoadIsReady, instanceWebResponds } from './instance-healthcheck.mts'
+import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../../../platform/plugin/src/business-control/contracts.ts'
 
 for (const mode of ['removed', 'truncated', 'unavailable']) test(`批量代次观察隔离 ${mode}，保留其他实例真实结果`, t => {
   const root = mkdtempSync(join(tmpdir(), 'instance-observation-'))
@@ -70,4 +74,40 @@ test('Docker容器清单不可用时端口观察为unknown', t => {
   assert.equal(result.status, 0, result.stderr)
   const value = JSON.parse(result.stdout)
   assert.equal(value.projects, null); assert.equal(value.port_bindings, null)
+})
+
+test('普通首页与受保护首页各按 HTTP 合同判断，错误地址不能通过', async () => {
+  const boundary = { header: BUSINESS_TRANSPORT_HEADER, version: BUSINESS_TRANSPORT_VERSION }
+  const server = createServer((request, response) => {
+    if (request.url === '/redirect') response.writeHead(302, { location: '/' })
+    else if (request.url === '/business') response.writeHead(403, { [boundary.header]: boundary.version })
+    else if (request.url === '/old-business') response.writeHead(403, { [boundary.header]: 'another-version' })
+    else if (request.url === '/denied') response.writeHead(403)
+    else if (request.url === '/unavailable') response.writeHead(503, { [boundary.header]: boundary.version })
+    else response.writeHead(200)
+    response.end()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  try {
+    assert.equal(await instanceWebResponds(port, '/'), true)
+    assert.equal(await instanceWebResponds(port, '/redirect'), true)
+    assert.equal(await instanceWebResponds(port, '/business'), false)
+    assert.equal(await instanceWebResponds(port, '/business', boundary), true)
+    for (const path of ['/', '/old-business', '/denied', '/unavailable']) {
+      assert.equal(await instanceWebResponds(port, path, boundary), false)
+    }
+  } finally { await new Promise(resolve => server.close(resolve)) }
+  assert.equal(await instanceWebResponds(port, '/business', boundary), false)
+})
+
+test('实例未就绪、回执属于前一次启动或进程不存在时均拒绝', () => {
+  const expected = { nonce: 'b'.repeat(32), source_id: 'business:demo', digest: 'fixture-digest', preset_id: 'demo' }
+  const observed = { ...expected, ok: true, pid: process.pid, loaded_at: new Date().toISOString() }
+  assert.equal(instanceLoadIsReady(expected, observed), true)
+  assert.equal(instanceLoadIsReady(expected, undefined), false)
+  assert.equal(instanceLoadIsReady(expected, { ...observed, ok: false }), false)
+  assert.equal(instanceLoadIsReady(expected, { ...observed, nonce: 'a'.repeat(32) }), false)
+  assert.equal(instanceLoadIsReady(expected, { ...observed, pid: 2147483647 }), false)
 })

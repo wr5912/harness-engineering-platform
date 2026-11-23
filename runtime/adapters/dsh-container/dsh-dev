@@ -977,7 +977,9 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
     if trusted_host:
         command.extend(["--trusted-host", trusted_host])
     healthcheck = common["httpHealthcheck"]
-    runtime["healthcheck"] = {**healthcheck, "test": [*healthcheck["test"], str(port), health_path, "127.0.0.1"]}
+    test = (["CMD", "node", "/opt/dsh-adapter/instance-healthcheck.mts", str(port), health_path]
+            if asset_load_directory else [*healthcheck["test"], str(port), health_path, "127.0.0.1"])
+    runtime["healthcheck"] = {**healthcheck, "test": test}
     return yaml.safe_dump(compose, allow_unicode=True, sort_keys=False, width=1000)
 
 

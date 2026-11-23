@@ -3,7 +3,7 @@ import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, readdirSync,
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { isUnrestrictedBusinessAccess } from '../../../platform/plugin/src/business-control/contracts.ts'
+import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess } from '../../../platform/plugin/src/business-control/contracts.ts'
 import { createBusinessRuntimePatch } from '../../../platform/plugin/src/business-control/patch.ts'
 import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
 import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
@@ -279,6 +279,9 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   delete service.network_mode
   service.networks = ['business']
   service.ports = [`127.0.0.1:${input.port}:${input.port}`]
+  service.healthcheck = { ...service.healthcheck,
+    test: ['CMD', 'node', '/opt/dsh-adapter/instance-healthcheck.mts', String(input.port), businessBasePath,
+      BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION] }
   service.extra_hosts = [...new Set([...(service.extra_hosts ?? []), 'host.docker.internal:host-gateway'])]
   const workspaceLabels = Object.fromEntries(['io.hep.workspace', 'io.hep.instance']
     .filter(key => typeof service.labels?.[key] === 'string').map(key => [key, service.labels[key]]))

@@ -181,7 +181,11 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     // 来自已装载模块，挂载目录中的文件更新不能冒充进程已更新。
     actualResponse.setHeader?.(BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION)
     const admitted = this.admit(request)
-    if ('rejection' in admitted) { response.writeHead(admitted.rejection); response.end('业务访问被拒绝'); return false }
+    if ('rejection' in admitted) {
+      response.writeHead(admitted.rejection, { [BUSINESS_TRANSPORT_HEADER]: BUSINESS_TRANSPORT_VERSION })
+      response.end('业务访问被拒绝')
+      return false
+    }
     const release = () => { background('释放业务连接', admitted.release, { signal: this.businessLifetime.signal }) }
     if (actualResponse.once) actualResponse.once('finish', release)
     else release()
