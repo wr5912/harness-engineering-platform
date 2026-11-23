@@ -12,17 +12,20 @@ export async function watchMcpContract(server: any, store: Pick<McpContractStore
   return withHttpClient({ ...server, platformSignal: signal }, async (client, transport) => {
     if (!client.getServerCapabilities()?.tools?.listChanged || signal.aborted) return false
     let active: AbortController | undefined
+    let lastObservationAt = 0
     const service = contractService(server)
     refresh = () => {
       active?.abort()
       active = new AbortController()
       const attempt = AbortSignal.any([signal, active.signal])
       const started = Date.now()
+      const observedAt = Math.max(started, lastObservationAt + 1)
+      lastObservationAt = observedAt
       void client.listTools(undefined, { signal: attempt, cacheMode: 'refresh' }).then(async ({ tools }) => {
         if (attempt.aborted || tools.length > MAX_CATALOG_ITEMS) return
         const budget = new DiscoveryBudget('MCP 合同工具目录')
         for (const tool of tools) budget.value(tool, tool.name)
-        const observation = { at: new Date(started).toISOString(), latencyMs: Date.now() - started,
+        const observation = { at: new Date(observedAt).toISOString(), latencyMs: Date.now() - started,
           catalog: mcpContract(tools, transport.protocolVersion) }
         const result = await store.observe(service, observation)
         if (!attempt.aborted) changed(result)

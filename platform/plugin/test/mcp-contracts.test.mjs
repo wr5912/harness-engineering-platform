@@ -196,6 +196,52 @@ test('较早通知的迟到目录不会覆盖 Streamable HTTP 的新目录', { t
   }
 })
 
+test('同一毫秒开始的通知刷新仍会按先后保存', { timeout: 10000 }, async t => {
+  const { data } = isolatedWorkspace(t, 'hep-mcp-notification-clock-')
+  const { replies, mcp, notifyListChanged } = await fixture(t)
+  const durable = postgresFile ? createMcpContractStore(data, postgresFile) : undefined
+  const baseline = await probeMcpContract(mcp)
+  assert.ok(baseline.catalog)
+  await durable?.observe(contractService(mcp), baseline)
+  const frozen = Date.now() + 10000
+  t.mock.method(Date, 'now', () => frozen)
+  replies.listChanged = true
+  const events = new EventEmitter()
+  const oldSaved = once(events, 'old-saved')
+  const newSaved = once(events, 'saved')
+  let releaseOld
+  const held = new Promise(resolve => { releaseOld = resolve })
+  const times = []
+  const store = { async observe(service, observation) {
+    assert.equal(observation.latencyMs, 0)
+    const order = times.push(observation.at)
+    const status = durable ? await durable.observe(service, observation) : compareCatalog(baseline.catalog, observation.catalog)
+    if (order === 1) {
+      events.emit('old-saved', status)
+      await held
+    }
+    return status
+  } }
+  const controller = new AbortController()
+  const watcher = watchMcpContract(mcp, store, controller.signal, status => events.emit('saved', status))
+  try {
+    replies.nativeRequired = true
+    await notifyListChanged()
+    const [older] = await oldSaved
+    assert.deepEqual(older.drift, ['forecast'])
+    replies.nativeRequired = false
+    await notifyListChanged()
+    const [newer] = await newSaved
+    assert.deepEqual(newer.drift, [])
+    assert.deepEqual(times, [new Date(frozen).toISOString(), new Date(frozen + 1).toISOString()])
+    if (durable) assert.equal((await durable.status([mcp.id])).get(mcp.id).state, 'ready')
+  } finally {
+    releaseOld()
+    controller.abort()
+    await watcher
+  }
+})
+
 test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍可发布', async t => {
   const { data, root } = isolatedWorkspace(t, 'hep-mcp-publish-')
   const { openapi } = await fixture(t)
