@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -10,6 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { build } from 'esbuild'
 import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
+import { activateMcpRegistry, importMcpRegistry, planMcpRegistryImport, refreshMcpRegistry } from '../../store/mcp-credentials.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
@@ -17,6 +19,7 @@ import { probeMcpContract, contractService } from '../src/mcp/contract-probe.ts'
 import { startMcpContractMonitor, watchMcpContract } from '../src/mcp/contract-monitor.ts'
 import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
+import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 async function fixture(t) {
   const replies = { specStatus: 200, units: undefined, renamed: false, version: '2025-06-18', token: undefined,
@@ -333,4 +336,81 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
   monitor.refresh()
   await refreshed
   assert.equal((await store.status(['weather'])).get('weather').state, 'ready')
+})
+
+test('管理端保存天气服务凭据后自动探测并清除 401 授权失效', { skip: !postgresFile, timeout: 15000 }, async t => {
+  const { root, data, program } = isolatedWorkspace(t, 'hep-mcp-save-probe-')
+  const { openapi, replies } = await fixture(t)
+  replies.operation = 'weather_credential_check'
+  replies.token = 'fixture-weather-key'
+  const plugin = fileURLToPath(new URL('../', import.meta.url))
+  await symlink(join(plugin, 'node_modules'), join(root, 'node_modules'))
+  const outfile = join(root, 'build', 'platform-manager.mjs')
+  const { managerSources } = await import('../build.mjs')
+  await build({ entryPoints: [join(plugin, 'src/mcp/platform-manager.ts')], outfile,
+    bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
+
+  await mkdir(join(data, 'config'))
+  await writeFile(join(data, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
+    gateway: { managementUrl: new URL('/hep/', openapi.specUrl).href } }))
+  await mkdir(join(data, 'mcp'))
+  const configPath = join(data, 'mcp/manager.json')
+  const seededConfig = JSON.stringify({ schemaVersion: 2,
+    publicationAuth: { bearerToken: 'a'.repeat(64) }, groups: [], servers: [{ ...openapi,
+      auth: { type: 'openapiSecurity', credential: 'fixture-expired' }, tools: { mode: 'all', names: [] } }] })
+  await writeFile(configPath, seededConfig, { mode: 0o600 })
+  const { source_digest: digest } = planMcpRegistryImport(data)
+  await importMcpRegistry(data, postgresFile, digest)
+  await activateMcpRegistry(data, postgresFile, digest)
+  await refreshMcpRegistry(data, postgresFile)
+  setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + postgresFile] })
+
+  const [{ Context }, { default: tools }, { default: prompt }, manager] = await Promise.all([
+    ...['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt'].map(name => runtimeModule(name)), import(outfile),
+  ])
+  const ctx = new Context(), probes = new EventEmitter()
+  const nextProbe = message => once(probes, 'observed', { signal: AbortSignal.timeout(5000) }).catch(cause => {
+    throw new Error(message, { cause })
+  })
+  const previous = { HEP_ROOT: process.env.HEP_ROOT, HARNESS_ASSET_ROOT: process.env.HARNESS_ASSET_ROOT }
+  let route
+  process.env.HEP_ROOT = program
+  process.env.HARNESS_ASSET_ROOT = data
+  try {
+    await ctx.plugin({ name: 'fixture-mcp-management-services', apply(inner) {
+      inner.provide('agents', {})
+      inner.provide('webServer', { register: () => () => {} })
+      inner.provide('connection', { fetch: { register: () => {} }, requestRejection: () => undefined })
+      inner.provide('hepModules', { assetRoot: data, notify(domains) {
+        // 保存处理器会发出另一个界面通知。这里只等待真实探测通知。
+        if (domains.length === 1 && domains[0] === 'mcp') probes.emit('observed')
+      }, register(_ctx, channel, handler) { if (channel === 'mcp') route = handler } })
+    } })
+    await ctx.plugin(prompt)
+    await ctx.plugin(tools)
+    await Promise.all([nextProbe('未收到初始 MCP 合同探测通知'), ctx.plugin(manager, {})])
+    const call = (endpoint, payload) => route(endpoint, payload, AbortSignal.timeout(5000), { principal: { kind: 'owner' } })
+    const status = async () => {
+      const result = await call('list', {})
+      assert.equal(result.ok, true, JSON.stringify(result.error))
+      return result.value.connections.find(item => item.id === openapi.id)?.contract?.state
+    }
+    assert.equal(await status(), 'auth_failed')
+    const configuration = await call('configuration', {})
+    assert.equal(configuration.ok, true, JSON.stringify(configuration.error))
+    const [, saved] = await Promise.all([nextProbe('保存凭据后未自动探测 MCP 合同'), call('saveConfiguration', { revision: configuration.value.revision,
+      ops: [{ op: 'set', path: ['servers', '0', 'apiKey'], value: replies.token }] }).then(result => {
+      assert.equal(result.ok, true, JSON.stringify(result.error))
+      return result
+    })])
+    assert.notEqual(saved.value.revision, configuration.value.revision)
+    assert.equal(await status(), 'ready')
+    assert.equal(await readFile(configPath, 'utf8'), seededConfig, '原文件不承担凭据保存')
+  } finally {
+    await ctx.fiber.dispose()
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })
