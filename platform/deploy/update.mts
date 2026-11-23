@@ -289,6 +289,12 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   }
   if (inspection.overlay) { const file = join(stage, 'harness-platform.patch.yml'); writeFileSync(file, inspection.overlay.text); entries.push({ source: file, target: inspection.overlay.path }) }
   if (inspection.userPatch) { const file = join(stage, 'cordis.patch.yml'); writeFileSync(file, inspection.userPatch.text, { mode: 0o600 }); entries.push({ source: file, target: inspection.userPatch.path }) }
+  if (!options.clientOnly) {
+    const node = inspection.environment.HEP_NODE || inspection.command?.[0] || process.execPath
+    const prepare = "import { pathToFileURL } from 'node:url'; const { preparePlatformBusinessBuilds } = await import(pathToFileURL(process.argv[1]).href); await preparePlatformBusinessBuilds(process.argv[2], {}, { offline: true });"
+    command(node, ['--input-type=module', '--eval', prepare, join(options.programRoot, 'platform/deploy/business-build.mts'), options.dataRoot],
+      { cwd: options.programRoot, env: environment, log: join(stage, 'business-build.log'), timeout: 300_000 })
+  }
   return entries
 }
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {

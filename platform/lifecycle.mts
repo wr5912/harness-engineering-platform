@@ -526,6 +526,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
       if (!env.HEP_PNPM) env = { ...env, HEP_PNPM: nativePnpm }
       if (!offline) args.push('--native-pnpm', nativePnpm)
+      const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
+      await preparePlatformBusinessBuilds(dataRoot, {
+        onProgress: ({ message }) => console.error(message),
+      }, { offline, verifyOnly: flags.has('--use-prebuilt') })
     }
     const result = spawnSync(python(), privateArgs(args), { stdio: 'inherit', env })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')

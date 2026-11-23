@@ -8,9 +8,53 @@ import { collectPnpm, collectPython, prepareLfxRuntime, preparePlatformResources
 import { releasePlan } from '../release-config.mts'
 import { bundledGlibcWarnings } from '../fsutil.mts'
 import { command, fixture, write } from './agent-fixture.mjs'
-import { sha256File } from '../manifest.mts'
+import { collectEntries, sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
+import { preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { bundlePaths } from '../bundle-layout.mts'
+
+test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
+  const f = fixture(t), packagePath = 'agents/alpha/dsh/managed/weather/package.json'
+  const plugin = join(f.candidate, 'dsh/managed/weather')
+  const declaration = JSON.stringify({ scripts: { build: 'node build.mjs' }, hep: { build: {
+    inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'],
+  } } })
+  write(join(plugin, 'package.json'), declaration)
+  write(join(plugin, 'package-lock.json'), '{}')
+  write(join(plugin, 'build.mjs'), 'process.exit(97)\n')
+  write(join(f.business, 'agents/orphan/dsh/managed/no-harness/package.json'), '{invalid')
+  command('git', ['add', '.'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '固定业务天气制品'], f.business)
+  const commit = command('git', ['rev-parse', 'HEAD'], f.business)
+  const verify = () => preparePlatformBusinessBuilds(f.data, {}, { offline: true, verifyOnly: true })
+  await assert.rejects(verify(), /业务插件构建产物尚未准备/)
+  assert.equal(existsSync(join(f.data, '.local/business-sources')), false)
+
+  const mediaRoot = join(f.root, 'media'), media = join(mediaRoot, bundlePaths.business)
+  const restore = (pkg, output) => {
+    write(join(media, 'agents/alpha/harness.yaml'), readFileSync(join(f.candidate, 'harness.yaml')))
+    write(join(media, packagePath), pkg)
+    write(join(media, 'agents/alpha/dsh/managed/weather/package-lock.json'), '{}')
+    write(join(media, 'agents/alpha/dsh/managed/weather/build.mjs'), 'process.exit(97)\n')
+    write(join(media, 'agents/alpha/dsh/managed/weather/lib/client.js'), output)
+    const manifest = { workspace: { repositories: [{ name: 'business' }] }, files: collectEntries(mediaRoot) }
+    restoreWorkspaceBusinessOutputs(f.data, commit, verifyWorkspaceBusinessOutputs(mediaRoot, manifest))
+  }
+  restore(declaration, 'export const weather = "固定准备结果"\n')
+  await verify()
+  assert.equal(existsSync(join(f.data, '.local/business-sources')), false)
+  await preparePlatformBusinessBuilds(f.data, { onProgress() { assert.fail('已安装制品不能重新构建') } }, { offline: true })
+  assert.equal(existsSync(join(f.data, '.local/build-cache/business-plugins')), false)
+
+  const packagedWorkingTree = declaration + '\n'
+  write(join(plugin, 'package.json'), packagedWorkingTree)
+  await assert.rejects(verify(), /业务插件构建产物尚未准备/)
+  restore(packagedWorkingTree, 'export const weather = "实际介质工作树"\n')
+  await verify()
+  assert.equal(command('git', ['rev-parse', 'HEAD'], f.business), commit)
+  assert.equal(readFileSync(join(plugin, 'package.json'), 'utf8'), packagedWorkingTree)
+})
 
 test('平台资源镜像更新保留知识原始index与正文，新资源提交后现有知识消费者仍离线复用', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-platform-knowledge-refresh-')), assets = join(root, 'assets'), staging = join(root, 'staging')

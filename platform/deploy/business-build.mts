@@ -26,6 +26,11 @@ interface BusinessBuild {
   outputs: string[]
 }
 
+interface BusinessPreparationOptions {
+  offline?: boolean
+  verifyOnly?: boolean
+}
+
 function declaredPaths(value: unknown, label: string): string[] {
   if (!Array.isArray(value) || !value.length || !value.every(path => typeof path === 'string')
     || new Set(value).size !== value.length) throw new Error(`业务插件构建的 ${label} 必须是非重复路径列表`)
@@ -111,7 +116,7 @@ function copyEntry(source: string, target: string, entry: FileEntry): void {
   if (sha256File(destination) !== entry.sha256) throw new Error(`业务插件构建文件在复制期间变化：${entry.path}`)
 }
 
-function buildEnvironments(home: string, commit: string) {
+function buildEnvironments(home: string, commit: string, offline: boolean) {
   const base = { HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
   const hostHome = userHome()
   const install: NodeJS.ProcessEnv = { ...base, npm_config_cache: join(hostHome, '.npm'), npm_config_userconfig: join(hostHome, '.npmrc') }
@@ -120,13 +125,15 @@ function buildEnvironments(home: string, commit: string) {
     const key = `npm_config_${setting}`, value = process.env[key] ?? process.env[key.toUpperCase()]
     if (value !== undefined) install[key] = value
   }
+  if (offline) install.npm_config_offline = 'true'
   // 仅取包进程可读取打包机的 npm 设置。配方用私有 HOME 和自身已锁定的依赖。
   const build = { ...base, HEP_BUSINESS_BUILD_COMMIT: commit, npm_config_offline: 'true',
     npm_config_userconfig: join(home, 'npm-userrc'), npm_config_globalconfig: join(home, 'npm-globalrc') }
   return { install, build }
 }
 
-async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: string, hooks: AgentPackageHooks): Promise<void> {
+async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: string, hooks: AgentPackageHooks, offline: boolean): Promise<void> {
+  if (cachedFiles(installedBuildPath(dataRoot, build, commit), build, commit, installedReceipt)) return
   const target = cachePath(dataRoot, build, commit)
   if (cachedFiles(target, build, commit, localReceipt)) return
   mkdirSync(dirname(target), { recursive: true })
@@ -135,7 +142,7 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   try {
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
     mkdirSync(home, { mode: 0o700 })
-    const env = buildEnvironments(home, commit)
+    const env = buildEnvironments(home, commit, offline)
     hooks.onProgress?.({ stage: 'resources', message: `正在准备业务插件构建：${build.directory}` })
     const npm = preparedBuildNpm(env.build)
     const command = { cwd: source, signal: hooks.signal, capture: false }
@@ -158,24 +165,36 @@ function businessGitHead(repository: string): string {
   return run('git', ['-C', repository, 'rev-parse', 'HEAD']).trim()
 }
 
-export async function prepareSelectedBusinessBuilds(dataRoot: string, selector: string, hooks: AgentPackageHooks = {}): Promise<void> {
+export async function prepareSelectedBusinessBuilds(dataRoot: string, selector: string, hooks: AgentPackageHooks = {},
+  { offline = process.env.HEP_OFFLINE === '1' }: Pick<BusinessPreparationOptions, 'offline'> = {}): Promise<void> {
   const source = runtimeSource(dataRoot, selector)
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const builds = businessBuilds(candidate)
   if (!builds.length) return
   const commit = source.source_commit ?? businessGitHead(source.business_repository)
-  for (const build of builds) await prepareBuild(dataRoot, build, commit, hooks)
+  for (const build of builds) await prepareBuild(dataRoot, build, commit, hooks, offline)
 }
 
-export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: AgentPackageHooks = {}): Promise<void> {
+export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: AgentPackageHooks = {},
+  options: BusinessPreparationOptions = {}): Promise<void> {
   const repository = businessAgentsRoot(dataRoot)
   if (!existsSync(join(repository, '.git'))) return
   const commit = businessGitHead(repository)
-  const manifests = run('git', ['-C', repository, 'ls-tree', '-r', '--name-only', commit, '--', 'agents']).split('\n')
-    .filter(path => /^agents\/[a-z0-9-]+\/dsh\/managed\/[^/]+\/package\.json$/.test(path))
-  const selected = new Set(manifests.filter(path => JSON.parse(run('git', ['-C', repository, 'show', `${commit}:${path}`])).hep?.build !== undefined)
-    .map(path => path.split('/')[1]))
-  for (const id of selected) await prepareSelectedBusinessBuilds(dataRoot, `business:${id}@${commit}`, hooks)
+  if (options.verifyOnly) {
+    // 安装介质可保留不同于 HEAD 的工作树。验证运行时将实际加载的构建输入。
+    for (const relative of workspaceCandidates(repository)) {
+      preparedBusinessOutputs(dataPath(repository, relative), dataRoot, commit, true)
+    }
+  } else {
+    const tree = run('git', ['-C', repository, 'ls-tree', '-r', '--name-only', commit, '--', 'agents']).split('\n')
+    const harnesses = new Set(tree.filter(path => /^agents\/[a-z0-9-]+\/harness\.yaml$/.test(path)).map(path => path.split('/')[1]))
+    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/dsh\/managed\/[^/]+\/package\.json$/.test(path)
+      && harnesses.has(path.split('/')[1]))
+    const selected = new Set(manifests.filter(path => JSON.parse(run('git', ['-C', repository, 'show', `${commit}:${path}`])).hep?.build !== undefined)
+      .map(path => path.split('/')[1]))
+    for (const id of selected) await prepareSelectedBusinessBuilds(dataRoot, `business:${id}@${commit}`, hooks, options)
+  }
+  if (businessGitHead(repository) !== commit) throw new Error('业务来源在制品准备期间变化，请按当前提交重新准备')
 }
 
 function trackedOutputs(build: BusinessBuild, candidate: string, commit: () => string, liveCheckout: boolean, fixedRepository?: string) {
@@ -220,7 +239,11 @@ export function managedBusinessOutputs(candidate: string, dataRoot: string, sour
   const { files, missing } = businessOutputProjection(candidate, dataRoot,
     () => sourceRef ? sourceRef.replace(/^git:/, '') : businessGitHead(candidate), !sourceRef,
     sourceRef ? businessAgentsRoot(dataRoot) : undefined)
-  if (missing.size) throw new Error(`托管业务插件构建产物尚未准备：${[...missing].join('、')}；请先运行 release-prepare 或 agent-prepare`)
+  if (missing.size) {
+    const prepare = sourceRef ? '请为该固定版本运行 agent-prepare，或使用包含该版本制品的离线介质'
+      : '请先运行 dsh-platform prepare，或使用包含当前版本制品的离线介质'
+    throw new Error(`托管业务插件构建产物尚未准备：${[...missing].join('、')}；${prepare}`)
+  }
   return files
 }
 

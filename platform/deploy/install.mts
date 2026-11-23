@@ -212,6 +212,7 @@ export function install(options: InstallOptions): InstallReport {
     warnings.push(...runtime.warnings)
 
     env = runtime.env
+    if (workspace) env.HARNESS_BUSINESS_AGENTS_ROOT = workspace.business
     if (options.preserveFrom) {
       const previousEnvironment = platformEnvPath(options.preserveFrom.prefix)
       if (existsSync(previousEnvironment) && !existsSync(platformEnvPath(prefix))) copyTree(previousEnvironment, platformEnvPath(prefix))
