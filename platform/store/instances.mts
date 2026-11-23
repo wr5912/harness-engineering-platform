@@ -63,14 +63,17 @@ function legacyInstances(dataRoot: string) {
   for (const name of existsSync(root) ? readdirSync(root).sort() : []) {
     const directory = join(root, name)
     if (!namePattern.test(name)) continue
-    if (lstatSync(directory).isSymbolicLink()) {
+    const directoryInfo = lstatSync(directory, { throwIfNoEntry: false })
+    if (directoryInfo?.isSymbolicLink()) {
       issues.push({ path: directory, reason: '实例目录是符号链接' })
       continue
     }
+    if (!directoryInfo?.isDirectory()) continue
     const path = join(directory, 'instance.json')
-    if (!existsSync(path)) continue
     try {
-      if (!lstatSync(path).isFile()) throw new Error('实例登记须为普通文件')
+      const file = lstatSync(path, { throwIfNoEntry: false })
+      if (!file) continue
+      if (!file.isFile()) throw new Error('实例登记须为普通文件')
       const content = readFileSync(path)
       const row = registrationRecord(JSON.parse(content.toString('utf8')), name, workspace)
       if (row.port !== null && row.status !== 'deleted') {
@@ -156,15 +159,19 @@ function stagedInstanceDifferences(db: InstanceStore, workspace: InstanceScope, 
     where legacy.payload is distinct from staged.payload order by name`.execute(db)
 }
 
-async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
+export async function assertInstanceAuthority(db: InstanceStore, workspace: InstanceScope) {
+  const scope = (await sql<{ root: string; host: string }>`
+    select w.root, w.host from hep.workspaces w join hep.domain_imports d on d.workspace_id = w.id
+    where w.id = ${workspace.id} and d.domain = 'instances' and d.activated_at is not null`.execute(db)).rows[0]
+  if (!scope || scope.root !== workspace.root || scope.host !== hostname()) throw new Error('当前安装的 PostgreSQL 实例权威尚未激活')
+}
+
+export async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
   operation: (db: InstanceStore, workspace: InstanceScope) => Promise<T>): Promise<T> {
   const workspace = workspaceIdentity(dataRoot)
   const db = createStore(readDatabaseUrl(urlFile))
   try {
-    const scope = (await sql<{ root: string; host: string }>`
-      select w.root, w.host from hep.workspaces w join hep.domain_imports d on d.workspace_id = w.id
-      where w.id = ${workspace.id} and d.domain = 'instances' and d.activated_at is not null`.execute(db)).rows[0]
-    if (!scope || scope.root !== workspace.root || scope.host !== hostname()) throw new Error('当前安装的 PostgreSQL 实例权威尚未激活')
+    await assertInstanceAuthority(db, workspace)
     return await operation(db, workspace)
   } finally {
     await db.destroy()
@@ -216,8 +223,9 @@ export function checkInstanceDatabase(dataRoot: string, urlFile: string) {
 
 export async function reconcileInstanceRegistrations(dataRoot: string, urlFile?: string) {
   const { workspace, records, issues, digest } = legacyInstances(dataRoot)
+  const legacyPresent = records.length > 0 || issues.length > 0
   const report = { workspace_id: workspace.id, source_digest: digest, legacy_count: records.length,
-    database_count: 0, authority: 'filesystem', issues }
+    legacy_source: legacyPresent ? 'present' : 'absent', database_count: 0, authority: 'filesystem', issues }
   if (!urlFile) return report
   const db = createStore(readDatabaseUrl(urlFile))
   try {
@@ -231,7 +239,8 @@ export async function reconcileInstanceRegistrations(dataRoot: string, urlFile?:
       issues.push({ path: 'hep.workspaces', reason: '数据库登记的工作区根或主机不归属本次检查' })
       return report
     }
-    if (digest !== configuration.source_digest) {
+    if (active && !legacyPresent) report.source_digest = configuration.source_digest
+    else if (digest !== configuration.source_digest) {
       issues.push({ path: instanceStateRoot(dataRoot), reason: '现场旧登记与已导入的来源摘要不一致' })
     }
     const { rows } = await sql<{ name: string; payload: InstancePayload }>`select name, payload from hep.instances

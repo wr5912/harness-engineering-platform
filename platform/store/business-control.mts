@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity, workspaceLocalPath } from '../plugin/src/workspace.ts'
 import type { InstanceBinding, Restriction, SessionBinding } from '../plugin/src/business-control/contracts.ts'
-import { legacyBusinessInstanceBindings } from './instances.mts'
+import { assertInstanceAuthority, legacyBusinessInstanceBindings, useInstanceDatabase } from './instances.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
 import { appendAuditEvent } from './audit.mts'
 import { invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection, writeBusinessAuthorityProjection } from '../plugin/src/business-control/authority.ts'
@@ -90,7 +90,7 @@ function summarizeBusinessControl(value: ReturnType<typeof inspectBusinessContro
 
 export function planBusinessControlImport(dataRoot: string) {
   const instances = legacyBusinessInstanceBindings(dataRoot)
-  return { ...summarizeBusinessControl(inspectBusinessControl(dataRoot, instances.bindings)), instance_issues: instances.issues }
+  return { ...summarizeBusinessControl(inspectBusinessControl(dataRoot, instances.bindings)), instance_authority: 'filesystem', instance_issues: instances.issues }
 }
 
 type ControlStore = ReturnType<typeof createStore>
@@ -104,6 +104,13 @@ async function currentBindings(db: ControlStore, workspace: Workspace) {
   return new Map(rows.map(row => [row.name, row]))
 }
 
+export function planBusinessControlPostgresImport(dataRoot: string, urlFile: string) {
+  return useInstanceDatabase(dataRoot, urlFile, async (db, workspace) => {
+    const input = inspectBusinessControl(dataRoot, await currentBindings(db, workspace))
+    return { ...summarizeBusinessControl(input), instance_authority: 'postgres', instance_issues: [] }
+  })
+}
+
 export async function importBusinessControl(dataRoot: string, urlFile: string, expectedDigest: string) {
   const workspace = workspaceIdentity(dataRoot)
   const db = createStore(readDatabaseUrl(urlFile))
@@ -111,10 +118,7 @@ export async function importBusinessControl(dataRoot: string, urlFile: string, e
     return await db.transaction().execute(async transaction => {
       const lock = 'hep:import:business-control:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
-      const active = (await sql<{ root: string; host: string }>`select w.root, w.host from hep.workspaces w
-        join hep.domain_imports d on w.id = d.workspace_id where w.id = ${workspace.id}
-        and d.domain = 'instances' and d.activated_at is not null`.execute(transaction)).rows[0]
-      if (active?.root !== workspace.root || active.host !== hostname()) throw new Error('先完成本工作区的实例域对账和激活')
+      await assertInstanceAuthority(transaction, workspace)
       const bindings = await currentBindings(transaction, workspace)
       const input = inspectBusinessControl(dataRoot, bindings)
       if (input.issues.length || input.digest !== expectedDigest) throw new Error('业务控制对账有未解决的条目，或来源快照已变化')
@@ -185,6 +189,7 @@ export async function activateBusinessControl(dataRoot: string, urlFile: string,
         and d.domain = 'business-control'`.execute(transaction)).rows[0]
       if (!receipt || receipt.source_digest !== expectedDigest) throw new Error('未找到符合当前来源的业务控制迁移回执')
       if (!receipt.activated_at) {
+        await assertInstanceAuthority(transaction, workspace)
         const bindings = await currentBindings(transaction, workspace)
         const input = inspectBusinessControl(dataRoot, bindings)
         const matches = await stagedBusinessControlMatches(transaction, workspace, input)
