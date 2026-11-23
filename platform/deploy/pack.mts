@@ -13,6 +13,7 @@ import { collectPlatformKnowledge } from './knowledge/platform.mts'
 import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
 import { managerHome } from '../manager-home.mts'
 import { packWorkspace } from './workspace.mts'
+import { businessArtifactStoreDirectory } from './agent/artifact-groups.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
@@ -123,6 +124,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
   copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+    ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)
   initializeDeploymentInstanceState(target)
   for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {

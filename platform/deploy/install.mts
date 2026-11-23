@@ -22,6 +22,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
 import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
+import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -107,7 +108,8 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     const sourceData = join(bundleRoot, bundlePaths.data)
     if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
   }
-  return { manifest, report, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest) }
+  return { manifest, report, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
+    businessArtifacts: inspectWorkspaceBusinessArtifacts(bundleRoot, manifest) }
 }
 
 export function writeDeploymentLocator(dataRoot: string, managerDshHome: string) {
@@ -117,7 +119,7 @@ export function writeDeploymentLocator(dataRoot: string, managerDshHome: string)
 
 export function install(options: InstallOptions): InstallReport {
   console.error('install: 正在核对安装包文件与目标架构')
-  const { manifest, report, frozenCompositions } = inspectBundle(options)
+  const { manifest, report, frozenCompositions, businessArtifacts } = inspectBundle(options)
   const { prefix, dataRoot } = report
   const bundleRoot = resolve(options.bundleRoot), warnings = report.warnings
   if (options.dryRun) return report
@@ -296,6 +298,7 @@ export function install(options: InstallOptions): InstallReport {
         repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
       } } : manifest
       alignBusinessRepository(actual, prefix, dataRoot)
+      if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
     } finally { process.env.PATH = previousPath }
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')

@@ -6,13 +6,13 @@ import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 import { assertAssetPath, dataPath } from '../../plugin/src/tasks/files.ts'
 import { sha256File } from '../manifest.mts'
 
-const declaration = 'dsh/managed/artifacts.json'
+export const businessArtifactDeclaration = 'dsh/managed/artifacts.json'
+export const businessArtifactStoreDirectory = workspaceLocalRelativePath('artifacts', 'business-assets')
 
-interface LockedArtifact {
+export interface LockedBusinessArtifact {
   path: string
   sha256: string
   inline: string
-  object: string
 }
 
 function managedPath(candidate: string, path: string): string {
@@ -28,8 +28,14 @@ function regularFile(path: string): boolean {
   return true
 }
 
-function verifyDigest(path: string, artifact: LockedArtifact) {
+function verifyDigest(path: string, artifact: LockedBusinessArtifact) {
   if (sha256File(path) !== artifact.sha256) throw new Error(`业务制品摘要不符：${artifact.path}，期望 ${artifact.sha256}`)
+}
+
+export function inspectBusinessArtifact(path: string, artifact: LockedBusinessArtifact): boolean {
+  if (!regularFile(path)) return false
+  verifyDigest(path, artifact)
+  return true
 }
 
 function lockedText(candidate: string, path: string, metadata?: Map<string, BusinessArtifact>) {
@@ -40,14 +46,15 @@ function lockedText(candidate: string, path: string, metadata?: Map<string, Busi
   return bytes.toString('utf8')
 }
 
-function readArtifactLocks(candidate: string, dataRoot: string, metadata?: Map<string, BusinessArtifact>): LockedArtifact[] {
-  const content = lockedText(candidate, declaration, metadata)
+export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>): LockedBusinessArtifact[] {
+  const locks = metadata ?? new Map<string, BusinessArtifact>()
+  const content = lockedText(candidate, businessArtifactDeclaration, locks)
   if (content === undefined) return []
   const manifest = JSON.parse(content)
   if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.groups) || !manifest.groups.length) throw new Error('业务制品组声明无效')
-  const artifacts = new Map<string, LockedArtifact>()
+  const artifacts = new Map<string, LockedBusinessArtifact>()
   for (const group of manifest.groups) {
-    const checksums = lockedText(candidate, group?.checksums, metadata)
+    const checksums = lockedText(candidate, group?.checksums, locks)
     if (checksums === undefined || !Array.isArray(group.files) || !group.files.length) throw new Error('业务制品组缺少校验清单或文件')
     const records = checksums.trimEnd().split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *]([^\r\n]+)$/.exec(line))
     for (const file of group.files) {
@@ -56,10 +63,10 @@ function readArtifactLocks(candidate: string, dataRoot: string, metadata?: Map<s
       const relative = `${posix.dirname(group.checksums)}/${file}`
       if (matches.length !== 1 || artifacts.has(relative)) throw new Error(`业务制品需要唯一的内容摘要：${relative}`)
       const sha256 = matches[0]![1]!
-      artifacts.set(relative, { path: relative, sha256, inline: managedPath(candidate, relative),
-        object: dataPath(dataRoot, workspaceLocalRelativePath('artifacts', 'business-assets', sha256)) })
+      artifacts.set(relative, { path: relative, sha256, inline: managedPath(candidate, relative) })
     }
   }
+  for (const path of locks.keys()) if (artifacts.has(path)) throw new Error(`制品组校验清单不能同时声明为制品：${path}`)
   return [...artifacts.values()]
 }
 
@@ -69,26 +76,29 @@ export interface BusinessArtifact {
 }
 
 function verifiedArtifacts(candidate: string, dataRoot: string, metadata?: Map<string, BusinessArtifact>) {
-  return readArtifactLocks(candidate, dataRoot, metadata).map(artifact => {
-    const inline = regularFile(artifact.inline)
-    const stored = regularFile(artifact.object)
+  return readBusinessArtifactLocks(candidate, metadata).map(artifact => {
+    const object = businessArtifactObject(dataRoot, artifact)
+    const inline = inspectBusinessArtifact(artifact.inline, artifact)
+    const stored = inspectBusinessArtifact(object, artifact)
     if (!inline && !stored) throw new Error(`业务制品缺失：${artifact.path}（${artifact.sha256}）`)
-    if (inline) verifyDigest(artifact.inline, artifact)
-    if (stored) verifyDigest(artifact.object, artifact)
-    return { artifact, inline, stored, sourcePath: stored ? artifact.object : artifact.inline }
+    return { artifact, object, inline, stored, sourcePath: stored ? object : artifact.inline }
   })
+}
+
+export function businessArtifactObject(dataRoot: string, artifact: LockedBusinessArtifact): string {
+  return dataPath(dataRoot, `${businessArtifactStoreDirectory}/${artifact.sha256}`)
 }
 
 export function businessArtifacts(candidate: string, dataRoot: string): ReadonlyMap<string, BusinessArtifact> {
   const files = new Map<string, BusinessArtifact>()
   for (const { artifact, sourcePath } of verifiedArtifacts(candidate, dataRoot, files)) {
-    if (files.has(artifact.path)) throw new Error(`制品组校验清单不能同时声明为制品：${artifact.path}`)
     files.set(artifact.path, { sha256: artifact.sha256, sourcePath })
   }
   return files
 }
 
-function materialize(artifact: LockedArtifact, source: string, target: string, mode: number) {
+export function copyBusinessArtifact(artifact: LockedBusinessArtifact, source: string, target: string, mode: number): void {
+  if (inspectBusinessArtifact(target, artifact)) return
   mkdirSync(dirname(target), { recursive: true })
   const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`
   try {
@@ -109,10 +119,10 @@ export function syncBusinessArtifacts(dataRoot: string, selector: string, mode: 
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const entries = verifiedArtifacts(candidate, dataRoot)
   if (!entries.length) throw new Error('当前智能体没有业务制品组声明')
-  return entries.map(({ artifact, inline, stored, sourcePath }) => {
-    const target = mode === 'publish' ? artifact.object : artifact.inline
+  return entries.map(({ artifact, object, inline, stored, sourcePath }) => {
+    const target = mode === 'publish' ? object : artifact.inline
     const present = mode === 'publish' ? stored : inline
-    if (!present) materialize(artifact, sourcePath, target, mode === 'publish' ? 0o400 : 0o644)
+    if (!present) copyBusinessArtifact(artifact, sourcePath, target, mode === 'publish' ? 0o400 : 0o644)
     return { path: artifact.path, sha256: artifact.sha256, target }
   })
 }

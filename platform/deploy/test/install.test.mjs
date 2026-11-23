@@ -11,10 +11,14 @@ import { installRuntime } from '../runtime.mts'
 import { install } from '../install.mts'
 import { updateBundle } from '../bundle-update.mts'
 import { backupInstallation, installDeployment, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
-import { copyTree, run, writeZipInstaller, zipCreate } from '../fsutil.mts'
+import { copyTree, run, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
 import { snapshotRepository } from '../repository.mts'
-import { collectEntries, sha256File } from '../manifest.mts'
+import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
+import { bundlePaths } from '../bundle-layout.mts'
+import { pack } from '../pack.mts'
+import { dockerResourceVersions } from '../docker-resources.mts'
+import { writeRuntimeProjection } from './agent-fixture.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
 const previousConfigHome = process.env.XDG_CONFIG_HOME
@@ -424,6 +428,172 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话并采�
     assert.equal(git(join(workspace, 'manager-workspace/business-agents'), 'rev-parse', 'HEAD'), repositories.find(item => item.name === 'business').commit)
     assert.equal(process.env.PATH, baseBin)
   } finally { process.env.PATH = previousPath }
+})
+
+function fiveRepoArtifactSource() {
+  const source = bundle('five-repo-artifact-source'), program = join(source, bundlePaths.program)
+  const business = join(source, bundlePaths.business), data = join(source, bundlePaths.data), home = join(source, bundlePaths.managerHome)
+  const assetsDir = join(source, bundlePaths.offline)
+  const archivedGit = run('which', ['git']).trim()
+  const git = (repo, ...args) => run(archivedGit, ['-C', repo, ...args]).trim()
+  const repository = (path, files) => {
+    mkdirSync(path, { recursive: true }); git(path, 'init', '-b', 'main')
+    git(path, 'config', 'user.name', 'fixture'); git(path, 'config', 'user.email', 'fixture@example.invalid')
+    git(path, 'remote', 'add', 'origin', 'https://example.invalid/fixture.git')
+    for (const [file, content] of Object.entries(files)) write(join(path, file), content)
+    git(path, 'add', '.'); git(path, 'commit', '-m', 'fixture snapshot')
+  }
+  repository(source, { '.hep-lab/sources.json': '{}', '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\ninstall/\n' })
+  repository(home, { 'AGENTS.md': 'fixture manager' })
+  repository(data, { '.gitignore': '.local/\n', 'workspace.json': '{"id":"voice-fixture","extensions":[]}',
+    'config/repositories.json': JSON.stringify({ repositories: [{ id: 'business-agents', path: '../business-agents' }] }) })
+  writeLauncher(source, `import os
+from pathlib import Path
+root = Path(os.environ["HARNESS_ASSET_ROOT"]).parent
+assets = root / "business-agents/agents/fixture/dsh/managed/voice/assets"
+assert len([path for path in assets.iterdir() if path.suffix in (".wasm", ".data")]) == 2
+`)
+  const outputs = ['lib/index.js', 'lib/client.js', 'lib/platform-mcp-manager.js', 'lib/hep-gateway.js', 'lib/hep-business-control.js',
+    'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
+    'business/runtime.js', 'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']
+  const standalone = 'runtime/adapters/dsh-container/standalone-deps/'
+  repository(program, { '.gitignore': '.local/\nnode_modules/\n', 'platform/deploy/install.sh': '#!/bin/sh\n',
+    [standalone + 'package.json']: '{"dependencies":{}}', [standalone + 'package-lock.json']: '{"packages":{"":{"dependencies":{}}}}',
+    [standalone + 'requirements.txt']: '',
+    'platform/plugin/build.mjs': `import {mkdirSync,writeFileSync} from 'node:fs';
+for(const name of ${JSON.stringify(outputs)}) {
+const path = new URL(name,import.meta.url); mkdirSync(new URL('./',path),{recursive:true}); writeFileSync(path,'{}');
+}`,
+    'platform/plugin/lib/mcp-manager.js': 'export {}\n', 'platform/plugin/lib/business-runtime.js': 'export {}\n' })
+  writeRuntimeProjection(program)
+  symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
+  write(join(assetsDir, 'git/git'), `#!/bin/sh\nexec '${archivedGit}' "$@"\n`, true)
+  for (const path of ['standard-node/node_modules/stub', 'program/platform/plugin/node_modules/stub',
+    'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assetsDir, path), '')
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const hostResources = join(program, '.local/docker-resources', arch)
+  write(join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`), 'fixture')
+  write(join(hostResources, 'docker-compose'), 'fixture')
+  const hostFiles = collectEntries(hostResources)
+  write(join(hostResources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch, version: dockerResourceVersions.docker,
+    composeVersion: dockerResourceVersions.compose, files: hostFiles, sources: { docker: {}, compose: {} } }))
+  writeChecksums(hostResources, hostFiles)
+  return { program, data, home, business, assetsDir, arch, git, repository }
+}
+
+test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢复原路径和持久副本', async t => {
+  const fixture = fiveRepoArtifactSource()
+  const { program, business, data, home, assetsDir, arch, git, repository } = fixture
+  const candidate = 'agents/fixture', assets = 'dsh/managed/voice/assets'
+  const declaration = 'dsh/managed/artifacts.json', checksums = assets + '/SHA256SUMS'
+  const store = '.local/artifacts/business-assets', medium = 'install/offline/business-artifacts'
+  const realAssets = process.env.HEP_TEST_VOICE_ASSETS
+  const names = realAssets ? readdirSync(realAssets).filter(name => /\.(?:wasm|data)$/.test(name)) : ['fixture.data', 'fixture.wasm']
+  assert.equal(names.length, 2)
+  const newer = names.map(name => realAssets ? readFileSync(join(realAssets, name)) : Buffer.from('新版 ' + name))
+  const older = names.map(name => Buffer.from('早期 ' + name))
+  const hashes = blobs => blobs.map(bytes => createHash('sha256').update(bytes).digest('hex'))
+  const checksumData = blobs => hashes(blobs).map((sha, index) => sha + '  ' + names[index] + '\n').join('')
+  if (realAssets) {
+    const expected = readFileSync(join(realAssets, 'SHA256SUMS'), 'utf8').split('\n')
+    for (const [index, entry] of checksumData(newer).trim().split('\n').entries()) {
+      assert.ok(expected.includes(entry))
+      t.diagnostic(`实际制品 ${entry}，${newer[index].byteLength} 字节`)
+    }
+  }
+  const oldPaths = Object.fromEntries(names.map((name, index) => [`${candidate}/${assets}/${name}`, older[index]]))
+  repository(business, {
+    'manifest.yaml': 'agents:\n- {agent_id: fixture, path: agents/fixture, status: active}\n',
+    [candidate + '/harness.yaml']: 'agent: {id: fixture}\n',
+    [candidate + '/' + declaration]: JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: names }] }),
+    [candidate + '/' + checksums]: checksumData(older), ...oldPaths,
+  })
+  git(business, 'tag', 'inline-v1')
+  const publish = name => {
+    const previous = process.env.HARNESS_MANAGER_DSH_HOME
+    process.env.HARNESS_MANAGER_DSH_HOME = home
+    const out = join(root, name), media = out + '-unpacked'
+    try {
+      const result = pack({ programRoot: program, dataRoot: data, assetsDir, arch, out, includeImage: false, includeData: true })
+      zipExtract(result.archive, media)
+      return { media, archive: result.archive, manifest: readManifest(join(media, bundlePaths.manifest)) }
+    } finally {
+      if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous
+    }
+  }
+  const deploy = (media, name) => {
+    const target = join(root, name)
+    return { ...options(media, join(target, bundlePaths.program)), dataRoot: join(target, bundlePaths.data), skipImage: true }
+  }
+  const legacy = publish('inline-media')
+  assert.equal(existsSync(join(legacy.media, medium)), false)
+  const onSite = deploy(legacy.media, 'artifact-update-target')
+  assert.equal(install(onSite).status, 'installed')
+  write(join(onSite.dataRoot, '.local/artifacts/research/site-state'), '保留现场')
+  const oldWorkspaceId = JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id
+
+  git(business, 'rm', ...Object.keys(oldPaths))
+  write(join(business, '.gitignore'), Object.keys(oldPaths).map(path => '/' + path).join('\n') + '\n')
+  write(join(business, candidate, checksums), checksumData(newer))
+  git(business, 'add', '.'); git(business, 'commit', '-m', 'fixture locked release')
+  const lockedCommit = git(business, 'rev-parse', 'HEAD'), locked = hashes(newer)
+  for (const [index, sha] of locked.entries()) write(join(data, store, sha), newer[index])
+  write(join(data, store, 'unreferenced'), '其他制品不要入包')
+  write(join(business, candidate, checksums), '打包前未提交的校验清单改动\n')
+  const unavailable = join(data, store, locked[0])
+  renameSync(unavailable, unavailable + '.missing')
+  try { assert.throws(() => publish('incomplete-media'), /业务制品缺失/) }
+  finally { renameSync(unavailable + '.missing', unavailable) }
+  const current = publish('locked-media')
+  assert.equal(readFileSync(join(current.media, bundlePaths.business, candidate, checksums), 'utf8'), checksumData(newer))
+  assert.equal(current.manifest.schemaVersion, 1)
+  assert.deepEqual(verifyEntries(current.media, current.manifest.files, [bundlePaths.manifest]), [])
+  assert.equal(existsSync(join(current.media, bundlePaths.data, store)), false)
+  assert.deepEqual(readdirSync(join(current.media, medium)).sort(), locked.toSorted())
+  for (const [index, sha] of locked.entries()) {
+    assert.equal(existsSync(join(current.media, bundlePaths.business, candidate, assets, names[index])), false)
+    assert.equal(sha256File(join(current.media, medium, sha)), sha)
+  }
+  const bad = deploy(current.media, 'artifact-denied')
+  const firstObject = join(current.media, medium, locked[0]), hidden = firstObject + '.missing'
+  const mediaManifest = join(current.media, bundlePaths.manifest)
+  const originalManifest = readFileSync(mediaManifest)
+  write(mediaManifest, JSON.stringify({ ...current.manifest,
+    files: current.manifest.files.filter(entry => entry.path !== medium + '/' + locked[0]) }))
+  assert.throws(() => install(bad), /业务制品缺少对应的文件清单/)
+  write(mediaManifest, originalManifest)
+  const unexpected = join(current.media, medium, 'unindexed')
+  write(unexpected, '额外制品')
+  assert.throws(() => install(bad), /业务制品离线目录校验失败.*清单外文件/)
+  rmSync(unexpected)
+  renameSync(firstObject, hidden)
+  assert.throws(() => install(bad), /介质业务制品缺失/)
+  renameSync(hidden, firstObject)
+  chmodSync(firstObject, 0o600)
+  write(firstObject, '损坏制品')
+  assert.throws(() => install(bad), /业务制品摘要不符/)
+  write(firstObject, newer[0])
+  chmodSync(firstObject, 0o400)
+  assert.equal(existsSync(bad.prefix), false)
+
+  const fresh = deploy(current.media, 'artifact-fresh-target')
+  assert.equal(install(fresh).prepare, 'ok')
+  const updated = await updateBundle({ ...onSite, bundleRoot: current.media })
+  assert.equal(updated.status, 'updated')
+  assert.equal(updated.prepare, 'ok')
+  for (const target of [fresh, onSite]) {
+    const installedBusiness = join(target.dataRoot, '../business-agents')
+    assert.equal(git(installedBusiness, 'rev-parse', 'HEAD'), lockedCommit)
+    assert.equal(git(installedBusiness, 'tag', '--list'), 'inline-v1')
+    assert.equal(git(installedBusiness, 'status', '--porcelain'), '')
+    for (const [index, sha] of locked.entries()) {
+      assert.equal(sha256File(join(installedBusiness, candidate, assets, names[index])), sha)
+      assert.equal(sha256File(join(target.dataRoot, store, sha)), sha)
+    }
+  }
+  assert.equal(readFileSync(join(onSite.dataRoot, '.local/artifacts/research/site-state'), 'utf8'), '保留现场')
+  assert.equal(JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id, oldWorkspaceId)
+  assert.ok(hashes(older).every(sha => existsSync(join(onSite.dataRoot, store, sha))))
 })
 
 test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Git 失败时明确拒绝', () => {
