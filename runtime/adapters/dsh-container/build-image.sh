@@ -4,8 +4,6 @@ set -euo pipefail
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
 source "$task_repo_dir/platform/tool-env.sh"
-task_source_dir=""
-task_standalone_dir=""
 task_source_id=""
 task_arch=""
 task_runtime_role=""
@@ -146,17 +144,13 @@ if [[ -z "$task_evidence_file" ]]; then
   fi
 fi
 
-task_cleanup() {
-  if [[ -n "$task_standalone_dir" ]]; then rm -rf -- "$task_standalone_dir"; fi
-  if [[ -n "$task_source_dir" && -d "$task_source_dir" && "$task_source_dir" == /tmp/dsh-adapter-source.* ]]; then
-    rm -rf -- "$task_source_dir"
-  fi
-}
-trap task_cleanup EXIT
-
-task_standalone_dir="$(mktemp -d /tmp/dsh-standard-runtime.XXXXXXXX)"
+task_temp_parent="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+task_build_directory="$(mktemp -d "$task_temp_parent/dsh-image-build.XXXXXXXX")"
+trap 'rm -rf -- "$task_build_directory"' EXIT
+task_standalone_dir="$task_build_directory/standalone-runtime"
+task_source_dir="$task_build_directory/dsh-source"
+mkdir -- "$task_standalone_dir" "$task_source_dir"
 "$task_node" "$task_adapter_dir/stage-standalone.mts" "$task_standalone_dir" "$task_runtime_role"
-task_source_dir="$(mktemp -d /tmp/dsh-adapter-source.XXXXXXXX)"
 git -C "$task_source_dir" init -q
 git -C "$task_source_dir" remote add origin "$task_source_repository"
 printf 'hep: 正在获取固定版本 DSH 源码（%s）\n' "$task_source_commit" >&2

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import time
@@ -24,6 +25,59 @@ def program_fixture(tmp_path):
     if not (program / "platform").exists():
         (program / "platform").symlink_to(ROOT / "platform", target_is_directory=True)
     return program
+
+
+def test_build_stages_both_contexts_in_tmpdir_and_cleans_after_fetch_failure(tmp_path):
+    program = tmp_path / "program"
+    adapter = program / "runtime/adapters/dsh-container"
+    adapter.mkdir(parents=True)
+    script = adapter / SCRIPT.name
+    shutil.copyfile(SCRIPT, script)
+    platform = program / "platform"
+    platform.mkdir()
+    (platform / "tool-env.sh").write_text(
+        'HEP_NODE="$FIXTURE_TOOL"\nHEP_PYTHON="$FIXTURE_TOOL"\n'
+        'HEP_APT_MIRROR=http://deb.debian.org/debian\n'
+        'HEP_NPM_REGISTRY=https://npm.example/\nHEP_PIP_INDEX_URL=https://pip.example/simple/\n'
+    )
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    tool = binary / "fixture-tool"
+    tool.write_text("""#!/bin/bash
+set -eu
+case "$1" in
+  */source_contract.py) printf 'fixture\n' ;;
+  */stage-standalone.mts) test -d "$2"; printf '%s\n' "$2" >> "$FIXTURE_CONTEXTS" ;;
+  --input-type=module)
+    test -d "$4/.git"
+    printf '%s\n' "$4" >> "$FIXTURE_CONTEXTS"
+    printf 'fixture fetch failure\n' >&2
+    exit 37
+    ;;
+esac
+""")
+    tool.chmod(0o755)
+    (binary / "docker").symlink_to(tool)
+    parent = tmp_path / "selected scratch"
+    parent.mkdir()
+    sibling = parent / "keep"
+    sibling.write_text("unrelated")
+    contexts = tmp_path / "contexts"
+    env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"], TMPDIR=parent.name,
+               HARNESS_ASSET_ROOT=str(tmp_path / "asset"), FIXTURE_TOOL=str(tool), FIXTURE_CONTEXTS=str(contexts))
+    result = subprocess.run(
+        ["bash", str(script), "--evidence-output", str(tmp_path / "receipt.json"), "--build-network", "host"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 37, result.stderr
+    assert "fixture fetch failure" in result.stderr
+    runtime, source = map(Path, contexts.read_text().splitlines())
+    assert runtime.parent == source.parent
+    assert runtime.parent.parent == parent.resolve()
+    assert runtime != source
+    assert not runtime.parent.exists()
+    assert list(parent.iterdir()) == [sibling]
+    assert sibling.read_text() == "unrelated"
 
 
 def run_fetch(tmp_path, failures, repository="https://github.com/example/dsh.git"):
