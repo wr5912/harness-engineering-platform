@@ -1,4 +1,5 @@
 import type { Arch, FileEntry, ImageEntry } from '../manifest.mts'
+import type { BusinessArtifact } from './artifact-groups.mts'
 
 export type DeploymentMode = 'online' | 'offline'
 export interface AgentSeed {
@@ -51,6 +52,7 @@ export interface AgentSourceSnapshot {
   candidateSha256: string
   source: Record<string, any>
   files: Array<{ path: string; sourcePath: string; sha256: string; mode: number }>
+  artifacts?: ReadonlyMap<string, BusinessArtifact>
   omitted: string[]
   dependencies: DependencyPackage[]
   git: { commit: string; dirty: boolean }

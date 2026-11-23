@@ -7,20 +7,36 @@ import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { assertStandaloneVersionSupported } from '../../plugin/src/agents/version-source.ts'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { isGlibcLibrary } from '../fsutil.mts'
+import { businessArtifacts, type BusinessArtifact } from './artifact-groups.mts'
 import type { AgentPackageInput, AgentSourceSnapshot, DependencyPackage } from './types.mts'
 
 const allowedRoots = new Map([['dsh/workspace', 'workspace'], ['dsh/presets', 'presets'], ['dsh/managed', 'managed']])
 const omittedPart = new Set(['.local', '.env', '.venv', 'venv', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
 const localArch = () => process.arch === 'arm64' ? 'arm64' : 'amd64'
 
-/** 与现有 Candidate 摘要相同口径，大权重文件通过流式系统校验避免读入 Host 内存。 */
-export function agentCandidateDigest(candidate: string): string {
-  const hash = createHash('sha256')
-  for (const path of candidateFiles(candidate, ['.venv', 'venv'])) {
+function candidateEntries(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>) {
+  const files = candidateFiles(candidate, ['.venv', 'venv'])
+  // candidateFiles 按目录分量排序，保留工作区原位文件与从制品库读取时的同一摘要。
+  const paths = artifacts?.size
+    ? [...new Set([...files, ...artifacts.keys()])].map(path => path.replaceAll('/', '\0')).sort().map(path => path.replaceAll('\0', '/'))
+    : files
+  return paths.map(path => {
+    const artifact = artifacts?.get(path)
+    if (artifact) return { path, mode: 0o644, sha256: artifact.sha256 }
     const mode = lstatSync(join(candidate, path)).mode & 0o111 ? 0o755 : 0o644
-    hash.update(JSON.stringify([path, mode, sha256File(join(candidate, path))]))
-  }
+    return { path, mode, sha256: sha256File(join(candidate, path)) }
+  })
+}
+
+function entriesDigest(entries: ReturnType<typeof candidateEntries>) {
+  const hash = createHash('sha256')
+  for (const { path, mode, sha256 } of entries) hash.update(JSON.stringify([path, mode, sha256]))
   return hash.digest('hex')
+}
+
+/** 与现有 Candidate 摘要相同口径，大权重文件通过流式系统校验避免读入 Host 内存。 */
+export function agentCandidateDigest(candidate: string, artifacts?: ReadonlyMap<string, BusinessArtifact>): string {
+  return entriesDigest(candidateEntries(candidate, artifacts))
 }
 
 function gitState(root: string) {
@@ -186,12 +202,14 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (!Array.isArray(bundles) || JSON.stringify(bundles) !== JSON.stringify(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'])) throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
     if (Object.keys(profile.dependencies ?? {}).some(name => !['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'].includes(name))) throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
   }
-  const digest = agentCandidateDigest(candidate)
+  const artifacts = businessArtifacts(candidate, input.assetRoot)
+  const entries = candidateEntries(candidate, artifacts)
+  const digest = entriesDigest(entries)
   if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
   const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
   const sdkRuntime = source.profile === 'sdk' ? source.harness_runtime : undefined
   const extraRoots: string[] = sdkRuntime ? [sdkRuntime.project_workspace?.path, ...Object.values(sdkRuntime.role_instructions ?? {})].filter((path): path is string => typeof path === 'string') : []
-  for (const path of candidateFiles(candidate, ['.venv', 'venv'])) {
+  for (const { path, mode, sha256 } of entries) {
     if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) { omitted.push(path); continue }
     let target: string | undefined
     if (path === 'harness.yaml') target = 'assets/harness.yaml'
@@ -199,8 +217,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     for (const [prefix, destination] of allowedRoots) if (path.startsWith(prefix + '/')) target = `assets/${destination}/${path.slice(prefix.length + 1)}`
     if (!target && extraRoots.some(root => path === root || path.startsWith(root + '/'))) target = `assets/candidate/${path}`
     if (!target) { omitted.push(path); continue }
-    const file = join(candidate, path), stat = lstatSync(file)
-    files.push({ path: target, sourcePath: path, sha256: sha256File(file), mode: stat.mode & 0o111 ? 0o755 : 0o644 })
+    files.push({ path: target, sourcePath: path, sha256, mode })
   }
   for (const [prefix] of allowedRoots) if (!existsSync(join(candidate, prefix)) || !lstatSync(join(candidate, prefix)).isDirectory()) throw new Error(`来源缺少装载目录：${prefix}`)
   if (!files.some(file => file.sourcePath === `dsh/managed/${source.patch}`) || !files.some(file => file.sourcePath === `dsh/presets/${source.preset}`)) throw new Error('来源缺少实际 Profile Patch 或 Preset')
@@ -216,22 +233,24 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   for (const dependency of dependencies) if (!matchesTarget(dependency)) {
     dependency.ready = false; dependency.reason = '已准备业务依赖对应另一标准镜像，需要针对当前运行资源重新准备'
   }
-  return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted,
+  return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted, artifacts,
     dependencies, git: { ...gitState(source.business_repository), ...(source.source_commit ? { commit: source.source_commit, dirty: false } : {}) } }
 }
 
 export function copyAgentSnapshot(snapshot: AgentSourceSnapshot, staging: string, signal?: AbortSignal): void {
   for (const file of snapshot.files) {
     signal?.throwIfAborted()
-    const source = join(snapshot.candidate, file.sourcePath), target = join(staging, file.path)
+    const artifact = snapshot.artifacts?.get(file.sourcePath)
+    const source = artifact?.sourcePath ?? join(snapshot.candidate, file.sourcePath), target = join(staging, file.path)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(source, target)
     chmodSync(target, file.mode)
     const copiedDigest = sha256File(target)
+    if (artifact && copiedDigest !== artifact.sha256) throw new Error(`业务制品摘要不符：${file.sourcePath}，期望 ${artifact.sha256}`)
     if (copiedDigest !== file.sha256) console.error(`提醒：导出期间文件变化，已记录实际复制摘要：${file.sourcePath}`)
     file.sha256 = copiedDigest
   }
-  if (agentCandidateDigest(snapshot.candidate) !== snapshot.candidateSha256) {
+  if (agentCandidateDigest(snapshot.candidate, snapshot.artifacts) !== snapshot.candidateSha256) {
     snapshot.git.dirty = true
     console.error('提醒：导出期间来源摘要变化；包内清单记录实际复制文件')
   }

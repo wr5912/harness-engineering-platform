@@ -19,7 +19,7 @@ export function stageSdkRuntime(staging: string, programRoot: string, snapshot: 
     cpSync(binding, join(root, 'model-binding-runtime.js'))
     projectHarnessPresets(snapshot.candidate, join(root, 'projections/presets'), snapshot.source.harness_runtime)
   }
-  if (agentCandidateDigest(snapshot.candidate) !== snapshot.candidateSha256) console.error('提醒：SDK 投影期间资产摘要变化；继续使用本次读取的文件')
+  if (agentCandidateDigest(snapshot.candidate, snapshot.artifacts) !== snapshot.candidateSha256) console.error('提醒：SDK 投影期间资产摘要变化；继续使用本次读取的文件')
   // SDK 接入内容来自版本快照；这里只维护独立安装器的运行入口说明。
   writeFileSync(join(staging, 'SDK使用说明.md'), `# SDK 独立包运行
 

@@ -8,6 +8,8 @@ import { collectEntries, sha256File, verifyEntries } from '../manifest.mts'
 import { zipExtract } from '../fsutil.mts'
 import { previewAgentPackage, packAgent } from '../agent/pack.mts'
 import { agentCandidateDigest, assertDependencyArchitecture, copyAgentSnapshot, inspectAgentSnapshot } from '../agent/snapshot.mts'
+import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
+import { harnessDigest } from '../agent/layout.mts'
 import { agentSeed } from '../agent/seed.mts'
 import { readBusinessDefault, BusinessDefaultError } from '../../plugin/src/models/business-default.ts'
 import { validateStandaloneConfig } from '../../plugin/src/standalone/config.ts'
@@ -15,6 +17,55 @@ import { agentCommand } from '../agent/process.mts'
 import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts'
 
 import { fixture, write, elf, command, catalog, exportRecord } from './agent-fixture.mjs'
+
+test('业务制品组按相同内容锁发布、恢复工作区和装入独立 ZIP', async t => {
+  const f = fixture(t), assets = 'dsh/managed/voice/assets'
+  const group = [['runtime.wasm', Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])], ['model.data', Buffer.from('fixture model')]]
+  const files = group.map(([name, bytes]) => {
+    const path = join(f.candidate, assets, name)
+    write(path, bytes)
+    return { name, path, bytes, sha256: sha256File(path) }
+  })
+  const checksums = `${assets}/SHA256SUMS`
+  const lockedChecksums = files.map(file => `${file.sha256}  ${file.name}\n`).join('')
+  write(join(f.candidate, checksums), lockedChecksums)
+  write(join(f.candidate, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: files.map(file => file.name) }] }))
+  const digest = agentCandidateDigest(f.candidate)
+  rmSync(files[1].path)
+  assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /制品缺失/)
+  assert.equal(existsSync(join(f.data, '.local/artifacts/business-assets', files[0].sha256)), false)
+
+  write(files[1].path, files[1].bytes)
+  const published = syncBusinessArtifacts(f.data, f.id, 'publish')
+  assert.equal(published.length, 2)
+  files.forEach(file => rmSync(file.path))
+  const snapshot = inspectAgentSnapshot(f.input)
+  assert.equal(snapshot.candidateSha256, digest)
+  write(join(f.candidate, checksums), lockedChecksums.replace('  model.data', ' *model.data'))
+  assert.throws(() => copyAgentSnapshot(snapshot, join(f.root, 'changed-lock')), /业务制品摘要不符.*SHA256SUMS/)
+  write(join(f.candidate, checksums), lockedChecksums)
+  const result = await packAgent(f.input), extracted = join(f.root, 'artifact-package')
+  zipExtract(result.archive, extracted)
+  assert.equal(harnessDigest(join(extracted, 'harness')), result.manifest.source.harnessSha256)
+  const record = exportRecord(f, result)
+  for (const file of files) {
+    const originalPath = `${assets}/${file.name}`
+    assert.equal(sha256File(join(extracted, 'harness', originalPath)), file.sha256)
+    assert.ok(record.sourceFiles.some(entry => entry.sourcePath === originalPath && entry.sha256 === file.sha256))
+    assert.equal(existsSync(file.path), false)
+  }
+  rmSync(published[1].target)
+  write(published[1].target, 'corrupt')
+  assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'prepare'), /制品摘要不符/)
+  assert.equal(existsSync(files[0].path), false)
+  await assert.rejects(packAgent(f.input), /制品摘要不符/)
+  rmSync(published[1].target)
+  write(published[1].target, files[1].bytes)
+  syncBusinessArtifacts(f.data, f.id, 'prepare')
+  syncBusinessArtifacts(f.data, f.id, 'prepare')
+  for (const file of files) assert.equal(sha256File(file.path), file.sha256)
+  assert.equal(agentCandidateDigest(f.candidate), digest)
+})
 
 test('独立包 CLI 的业务默认模型读取可由原生 Node 直接装载', t => {
   const f = fixture(t)

@@ -46,6 +46,7 @@ function validateOptions(command: string, options: Options): void {
     'agent-preview': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'prefix'],
     'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'expected-candidate-sha256', 'evidence-dir'],
     'agent-prepare': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive'],
+    'agent-artifacts': ['data-root', 'source', 'mode'],
     pack: ['out', 'program-root', 'data-root', 'assets-dir', 'artifacts-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
     'lfx-artifact-export': ['data-root', 'composition', 'artifacts-dir'],
     'release-plan': ['program-root', 'data-root', 'environment'],
@@ -176,6 +177,9 @@ function usage(): string {
     --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./standalone_agent_launcher restart 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
     --image-archive <tar>       agent-prepare 导入该架构标准镜像
+
+  dsh-deploy agent-artifacts --source business:<ID> --mode publish|prepare [--data-root <目录>]
+    按业务制品组校验字节。publish 写数据工作区的制品库，prepare 在业务检出恢复原路径。
 
   dsh-deploy release-plan --environment <环境> [--program-root <目录>] [--data-root <目录>]
     解析 data/config/deployment.yaml 的文件引用并输出打包计划及配置摘要，不输出连接内容。
@@ -387,6 +391,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const { relocate, relocateRemote } = await import('./relocate.mts')
       if (ssh) return relocateRemote(ssh, input)
       console.log(JSON.stringify(await relocate(input), null, 2))
+      return 0
+    }
+    if (command === 'agent-artifacts') {
+      const source = text(options, 'source'), mode = text(options, 'mode')
+      if (!source?.startsWith('business:') || (mode !== 'publish' && mode !== 'prepare')) throw new Error('agent-artifacts 需要 --source business:<智能体ID> 与 --mode publish|prepare')
+      const { syncBusinessArtifacts } = await import('./agent/artifact-groups.mts')
+      console.log(JSON.stringify(syncBusinessArtifacts(resolve(text(options, 'data-root', defaultAssetRoot())!), source, mode), null, 2))
       return 0
     }
     if (['agent-preview', 'agent-pack', 'agent-prepare'].includes(command)) {
