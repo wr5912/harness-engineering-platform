@@ -29,8 +29,8 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   const name = 'native-mcp-' + randomUUID().slice(0, 8), legacyName = name + '-legacy'
   const env = { ...process.env, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
     HEP_DATA_ROOT: data, HARNESS_MANAGER_WORKSPACE_ROOT: root, DSH_TELEMETRY_DISABLED: '1' }
-  function run(executable: string, args: string[], timeout = 20_000) {
-    return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout })
+  function run(executable: string, args: string[], timeout = 20_000, environment = env) {
+    return spawnSync(executable, args, { env: environment, cwd: program, encoding: 'utf8', timeout })
   }
   function checked(result: ReturnType<typeof run>, label: string) {
     assert.equal(result.status, 0, `${label}：${result.error?.message ?? result.stderr}`)
@@ -152,27 +152,33 @@ test('原生直连 MCP 通过真实 Cordis 装载、保存与重启', {
   ]))
   const seedFile = join(managed, 'web-profile.seed.patch.yml')
   const legacyEntry = join(managed, 'mcp-manager/index.mjs')
+  const otherWeather = { ...server, id: 'more-weather' }
+  const obsoleteSources = [server, otherWeather].map(({ id }) => ({ id,
+    specUrl: `http://127.0.0.1:${address.port}/fixture-openapi-not-used`, authType: 'credential', apiKey: 'fixture-old-only' }))
   write(legacyEntry, `export const name = 'mcp-session-manager'; export const inject = ['connection'];
 export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fixture/native-legacy', methods: ['GET'],
   requestBody: 'buffered', fetch: async () => Response.json({ fixture: 'legacy-immutable-seed' }) }); }`)
   write(seedFile, '# 保留已有 HOME 的原生设置\n' + yaml.dump([{ insert: [{
     id: 'mcp-session-manager', name: 'file:///opt/dsh-managed/mcp-manager/index.mjs',
-    config: { servers: [server], groups: [{ ...groups[0], id: 'existing-weather' }], sharedToken: token },
+    config: { servers: obsoleteSources, groups: [{ ...groups[0], id: 'existing-weather' }], sharedToken: token },
   }] }]))
   for (const path of [data, business]) write(join(path, '.gitignore'), '.local/\n')
   commit(data)
   const legacyCommit = commit(business, 'weather-legacy')
   rmSync(legacyEntry)
   write(seedFile, yaml.dump([{ insert: [{ id: 'mcp-session-manager', name: 'file:///opt/harness-native-mcp/index.mjs',
-    config: { servers: [server], groups, sharedToken: token } }] }]))
-  commit(business)
+    config: { servers: [server, otherWeather], groups, sharedToken: token } }] }]))
+  const currentCommit = commit(business, 'weather-native')
 
   const launchArguments = (source: string, instance: string) => ['up', '--source', source, '--mode', 'eval', '--name', instance,
     '--unsafe-no-auth', '--skip-testing-notice']
   const current = launchArguments(`business:${agentId}`, name)
   json(join(data, '.local/runtime-images/registry.json'), { schemaVersion: 1, selected: managedSelection })
+  const locked = JSON.parse(checked(run(env.HEP_PYTHON ?? 'python3', [join(adapter, 'source_contract.py'), '--image-identity-for',
+    `linux/${arch}`, '--runtime-role', 'standalone']), '计算当前 standalone 镜像身份'))
   const directPlan = JSON.parse(checked(instance([...current, '--dry-run']), '新直连默认镜像预览'))
-  assert.equal(directPlan.image_tag, standaloneImage)
+  assert.equal(directPlan.image_tag, locked.tag)
+  assert.equal(directPlan.image_build_fingerprint, locked.fingerprint)
   assert.ok(directPlan.mounts.some((item: { container: string }) => item.container === '/opt/harness-native-mcp'))
 
   const gatewayArgs = ['--business-control', gatewayFile, '--business-identity-mode', 'development', '--business-access-mode', 'anonymous']
@@ -188,7 +194,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(existsSync(registration(name)), false)
   t.diagnostic('managed Runtime 拒绝原生入口，未留下实例目录或容器')
   const launch = [...current, ...standalone]
-  const initial = JSON.parse(await live(current))
+  const initial = JSON.parse(await live(directPlan.image_tag === standaloneImage ? current : launch))
   assert.equal(initial.dsh_running, true)
   assert.equal(initial.image_tag, standaloneImage)
   assert.equal(initial.asset_status.status, 'current')
@@ -289,17 +295,58 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
 
   const oldSeed = join(data, '.local/instances', legacyName, 'dsh-home/profiles/web/cordis.patch.yml')
   const original = readFileSync(oldSeed, 'utf8')
-  const migrate = [...launchArguments(`business:${agentId}`, legacyName), ...standalone]
+  const migrate = [...launchArguments(`business:${agentId}@weather-native`, legacyName), '--source-ref', `git:${currentCommit}`, ...standalone]
   const implicitMigration = instance(migrate, 30_000)
   assert.notEqual(implicitMigration.status, 0)
   assert.match(implicitMigration.stderr, /须明确使用 --replace/)
   assert.equal(readFileSync(oldSeed, 'utf8'), original)
-  const migrated = JSON.parse(await live([...migrate, '--replace']))
+  const unreviewed = instance([...migrate, '--replace'], 30_000)
+  assert.notEqual(unreviewed.status, 0)
+  assert.match(unreviewed.stderr, /--expected-native-mcp-home-digest/)
+  const planned = JSON.parse(checked(instance([...migrate, '--replace', '--dry-run']), '预览固定 HOME 事务')).native_mcp_home
+  assert.deepEqual(planned.source_ids, ['more-weather', 'weather'])
+  assert.equal(planned.source_ref, `git:${currentCommit}`)
+  assert.ok(!JSON.stringify(planned).includes('fixture-old-only') && !JSON.stringify(planned).includes(server.url))
+  const stale = instance([...migrate, '--replace', '--expected-native-mcp-home-digest', 'sha256:' + '0'.repeat(64)], 30_000)
+  assert.notEqual(stale.status, 0)
+  assert.match(stale.stderr, /事务摘要已变化/)
+  assert.equal((await fetch(new URL('api/hep-fixture/native-legacy', legacy.base_url))).status, 200)
+  const manifestBefore = JSON.parse(readFileSync(registration(legacyName), 'utf8'))
+
+  const dockerPath = checked(run('/bin/sh', ['-c', 'command -v docker']), '定位现有 Docker')
+  const shim = join(root, 'startup-failure', 'docker')
+  mkdirSync(dirname(shim))
+  writeFileSync(shim, `#!/bin/sh
+if [ "$1" = compose ]; then
+  for part in "$@"; do
+    if [ "$part" = up ]; then
+      printf '%s\\n' 'fixture-compose-up-failure' >&2
+      exit 42
+    fi
+  done
+fi
+exec "${dockerPath}" "$@"
+`, { mode: 0o700 })
+  const confirmed = [...migrate, '--replace', '--expected-native-mcp-home-digest', planned.digest]
+  const failure = run(process.execPath, [join(program, 'platform/hep.mts'), 'instance', '--repo', data, ...confirmed], 90_000,
+    { ...env, PATH: dirname(shim) + ':' + env.PATH })
+  assert.notEqual(failure.status, 0)
+  assert.match(failure.stderr, /fixture-compose-up-failure/)
+  assert.match(failure.stderr, /已恢复原有 HOME 配置与启动登记/)
+  assert.equal(readFileSync(oldSeed, 'utf8'), original)
+  assert.deepEqual(JSON.parse(readFileSync(registration(legacyName), 'utf8')), manifestBefore)
+  t.diagnostic('真实替换在 Compose 启动失败后恢复旧 HOME 全部字节与登记，复用相同预览可重试')
+
+  const migrated = JSON.parse(await live(confirmed))
   assert.equal(migrated.asset_status.status, 'current')
   assert.equal(migrated.base_url, legacy.base_url)
-  assert.equal(readFileSync(oldSeed, 'utf8'), original.replace('file:///opt/dsh-managed/mcp-manager/index.mjs',
-    'file:///opt/harness-native-mcp/index.mjs'))
+  assert.deepEqual(migrated.native_mcp_home, planned)
+  const profile = (content: string) => yaml.load(content)[0].insert[0]
+  const savedProfile = readFileSync(oldSeed, 'utf8')
+  assert.ok(savedProfile.startsWith('# 保留已有 HOME 的原生设置\n'))
+  assert.equal(profile(savedProfile).name, 'file:///opt/harness-native-mcp/index.mjs')
+  assert.deepEqual(profile(savedProfile).config, { ...profile(original).config, servers: [server, otherWeather].map(({ id, url }) => ({ id, url })) })
   const existingTools = await groupCall('existing-weather', 'tools/list', {}, 2, new URL(migrated.base_url))
   assert.equal(existingTools.tools[0].name, 'forecast')
-  t.diagnostic('显式替换原子迁移旧 HOME 模块名并保留其余字节，原分组经公共入口调用')
+  t.diagnostic(`固定 Git HOME 转换两条连接，原组和端口保留。现行构建计划指纹 ${locked.fingerprint}。实跑镜像 ${migrated.image_id}，指纹 ${migrated.image_build_fingerprint}`)
 })

@@ -131,6 +131,60 @@ class TestInstanceReload:
         stop.assert_not_called()
         assert patch.read_bytes() == edited
 
+    def test_native_mcp_home_converts_only_explicit_fixed_sources_and_detects_seed_changes(self):
+        home = self.target / "dsh-home"
+        patch = home / "profiles/web/cordis.patch.yml"
+        patch.parent.mkdir(parents=True)
+        self.manifest["home_directory"] = str(home)
+        self.manifest.pop("business_control")
+        self.save()
+        untouched = ("        # 保留单独保存的本地连接\n"
+                     "        - {id: local, url: 'http://fixture.invalid/local', specUrl: ''}\n"
+                     "      groups: [{id: saved, members: [{serverId: first, names: [lookup]}]}]\n"
+                     "      sharedToken: fixture-local-group\n")
+        original = (f"- insert:\n  - id: mcp-session-manager\n    name: '{dev.LEGACY_MCP_ENTRY}'\n"
+                    "    config:\n      servers:\n"
+                    "        - id: first\n          specUrl: http://old.invalid/spec\n"
+                    "          authType: login\n          loginPassword: fixture-old-only\n"
+                    "          tools: {mode: selected, names: [lookup]}\n"
+                    "        - {id: second, enabled: false, specUrl: 'http://old.invalid/other'}\n"
+                    + untouched).encode()
+        seed = self.target / "web-profile.seed.patch.yml"
+        approved = (f"- insert:\n  - id: mcp-session-manager\n    name: '{dev.NATIVE_MCP_ENTRY}'\n"
+                    "    config:\n      servers:\n"
+                    "        - id: first\n          url: http://fixture.invalid/first\n"
+                    "          headers: [{name: Authorization, value: 'Bearer fixture-new'}]\n"
+                    "          tools: {mode: all}\n"
+                    "        - {id: second, url: 'http://fixture.invalid/second'}\n"
+                    "        - {id: import-no-new-sources, url: 'http://fixture.invalid/unselected'}\n")
+        seed.write_text(approved, encoding="utf-8")
+        patch.write_bytes(original)
+        current = self.target, self.manifest
+        contract = {"source_ref": "git:" + "c" * 40, "profile_manifest": str(seed.with_name("web-profile.package.json"))}
+        with pytest.raises(SystemExit):
+            dev.native_mcp_home_edit("exact-one", current, {**contract, "source_ref": None})
+        edit = dev.native_mcp_home_edit("exact-one", current, contract)
+        result = edit.after.decode()
+        assert dev.NATIVE_MCP_ENTRY in result and result.endswith(untouched)
+        assert "fixture-old-only" not in result and "import-no-new-sources" not in result
+        assert "fixture-new" not in json.dumps(edit.receipt)
+        assert edit.receipt["source_ids"] == ["first", "second"]
+        assert edit.receipt["source_ref"] == contract["source_ref"]
+        parsed = dev.yaml.safe_load(result)[0]["insert"][0]["config"]["servers"]
+        assert parsed[0]["tools"] == {"mode": "selected", "names": ["lookup"]}
+        assert parsed[0]["headers"] == [{"name": "Authorization", "value": "Bearer fixture-new"}]
+        assert parsed[1] == {"id": "second", "enabled": False, "url": "http://fixture.invalid/second"}
+        with dev.apply_native_mcp_home(self.args(native_mcp_home_edit=edit), current) as apply:
+            seed.write_text(approved + "# 后续来源写入\n", encoding="utf-8")
+            with pytest.raises(SystemExit):
+                apply()
+        assert patch.read_bytes() == original
+
+        seed.write_text(approved.replace("id: second", "id: missing"), encoding="utf-8")
+        with pytest.raises(SystemExit):
+            dev.native_mcp_home_edit("exact-one", current, contract)
+        assert patch.read_bytes() == original
+
     @pytest.mark.parametrize("selected,agent,mode", [
         ("business:other-agent", "other-agent", "eval"),
         ("business:fixture@v2", "other-agent", "eval"),
