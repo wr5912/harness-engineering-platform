@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { summary } from '../src/inspection/index.ts'
-import { classifyStatus } from '@hep-extension/inspection-operations'
+import { classifyStatus, summary } from '@hep-extension/inspection-operations'
 import { classify, create as baseline } from '../compositions/inspection-baseline/src/index.ts'
 import { create as routine } from '../compositions/inspection-routine/src/index.ts'
 import { create as deep } from '../compositions/inspection-deep/src/index.ts'

@@ -1,7 +1,6 @@
 import { BlockList, isIP } from 'node:net'
 import { artifacts } from '@hep-extension/inspection-report'
 import { publicErrorText } from '@hep-extension/report-document'
-import { withCompletion } from '@hep-extension/inspection-operations'
 import type { CompositionWorkflow, WorkflowContext } from '@harness-platform/mcp/extension'
 
 
@@ -203,15 +202,6 @@ export function tools(soc: Soc) {
   return { request, prepare: prepareInspection, snapshot }
 }
 
-export function summary(kind: string, items: any[], context: WorkflowContext, executionStatus: string = 'unknown') {
-  const shared = context.shared ?? {}, generatedAt = new Date().toISOString()
-  const connections = Object.keys(shared.connection_fingerprints ?? {}).map(connectionId => ({ connectionId }))
-  const source = { connections, connection_fingerprints: shared.connection_fingerprints ?? {}, ...(shared.graphConnection ? { graphConnection: shared.graphConnection } : {}) }
-  items = items.map(item => withCompletion(kind, item))
-  const complete = (items.length > 0 || ['routine', 'deep'].includes(kind)) && items.every(item => item.complete)
-  return { kind, run_id: context.runId, generated_at: generatedAt, execution_status: executionStatus, source, scope: shared.scope, complete, status: complete ? 'completed' : 'incomplete',
-    counts: Object.fromEntries(['normal', 'abnormal', 'unknown', 'not_applicable', 'failed'].map(status => [status, items.filter(item => item.status === status).length])), items }
-}
 export {
   artifacts, buildInspectionOperations, renderInspectionChatMarkdown, renderInspectionMarkdown, renderInspectionMarkdownDetailed,
   renderInspectionOperationsParts, renderInspectionOperationsHtml, renderInspectionReport,
@@ -221,9 +211,6 @@ export function base(soc: Soc, withRules = false): Pick<CompositionWorkflow, 'in
   return { inputSchema, connections: config => [...new Set(Object.values(config.connections ?? {}))], prepare: (input, config, signal, context) => tools(soc).prepare(input, config, signal, withRules, context), artifacts }
 }
 
-export function assetItem(asset: any, result: any) {
-  return { assetId: asset.assetId, ...(asset.hostAssetId === undefined ? {} : { hostAssetId: asset.hostAssetId }), ip: asset.ip, hostname: asset.hostname, observed_at: new Date().toISOString(), ...result }
-}
 export function scopeComponent(soc: Soc, withRules = false) {
   return async (input: any, config: any, context: WorkflowContext) => {
     const frozen = await tools(soc).snapshot(input, config, context, withRules)

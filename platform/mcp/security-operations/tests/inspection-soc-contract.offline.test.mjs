@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { classifyStatus } from '@hep-extension/inspection-operations'
 import { classify } from '../compositions/inspection-baseline/src/index.ts'
 import { create } from '../compositions/inspection-vulnerabilities/src/index.ts'
-import { summary, artifacts } from '../src/inspection/index.ts'
+import { artifacts } from '../src/inspection/index.ts'
+import { summary } from '@hep-extension/inspection-operations'
 
 globalThis.fetch = () => { throw new Error('离线测试禁止网络') }
 test('SOC状态权威：offline缺心跳或证据冲突仍离线，online同理', () => {
