@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPlatformHandler } from '../lib/index.js'
-import { recentRuns } from '../lib/hep-evaluation.js'
+import { apply as applyEvaluation } from '../lib/hep-evaluation.js'
 import { createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
@@ -83,11 +83,15 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
     writeFileSync(join(path, 'run.yaml'), `run_id: ${id}\nsource_id: business:test-agent\nagent_id: test-agent\nexperiment_id: business:test-agent\ncreated_at: ${created}\nstatus: ${status}\n`)
     writeFileSync(join(path, 'summary.json'), JSON.stringify({ effective_verdict: status === 'completed' ? 'failed' : 'passed' }))
   }
-  const handler = createPlatformHandler(root, {
+  const domains = {
     instances: async () => ({ ok: false, error: { message: 'Docker 暂不可用' } }),
     mcp: async () => ({ ok: true, value: { connections: [] } }),
-    evaluation: async (_endpoint, payload, signal) => ({ ok: true, value: await recentRuns(root, payload.agentIds, signal) }),
+  }
+  applyEvaluation({
+    hepModules: { assetRoot: root, notify() {}, register(_owner, route, handler) { domains[route] = handler } },
+    extend: () => ({ connection: { fetch: { register() {} } } }),
   })
+  const handler = createPlatformHandler(root, domains)
   const signal = new AbortController().signal
   const response = await handler('home', {}, signal)
   assert.equal(response.ok, true)
@@ -101,5 +105,10 @@ test('首页按冻结 Run 创建时间排序，保留失败状态，不以目录
   assert.equal(response.value.recent_runs[3].effective_verdict, null, '运行中 Run 没有整体结论')
   assert.equal(response.value.instances.ok, false)
   assert.equal(response.value.mcp.value.connections.length, 0)
+  const retiredCandidate = join(root, 'evolution/experiments/business:test-agent/candidate')
+  mkdirSync(retiredCandidate, { recursive: true })
+  writeFileSync(join(retiredCandidate, 'harness.yaml'), 'agent: {name: 旧目录占位名}\n')
+  assert.deepEqual(await handler('home', {}, signal), response, '旧 Candidate 工作树不得影响最近 Run')
+  assert.equal(Object.hasOwn(response.value.recent_runs[0], 'agent_name'), false)
   assert.equal((await handler('home', { root: '/etc' }, signal)).error.code, 'invalid_request')
 })
