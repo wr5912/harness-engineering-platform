@@ -1,9 +1,9 @@
-import { workspaceLocalPath } from './paths.mts'
+import { userHome, workspaceLocalPath } from './paths.mts'
 import { readDshSourceLock } from '../runtime/adapters/dsh-container/source-lock.mts'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare', 'lfx-prepare'])
 
@@ -28,26 +28,150 @@ async function execute(command: string, args: string[], cwd: string, environment
   })
 }
 
-function compatiblePnpm(candidate: string | undefined, root: string, environment: NodeJS.ProcessEnv): candidate is string {
-  if (!candidate) return false
+function pnpmVersion(candidate: string, root: string, environment: NodeJS.ProcessEnv): string | undefined {
   const shim = join(root, 'platform/bin/pnpm')
-  try { if (existsSync(shim) && realpathSync(candidate) === realpathSync(shim)) return false } catch { /* PATH 名称由 spawn 查找。 */ }
+  try { if (existsSync(shim) && realpathSync(candidate) === realpathSync(shim)) return undefined } catch { /* PATH 名称由 spawn 查找。 */ }
   const result = spawnSync(candidate, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
-  const version = /^(\d+)\./.exec(result.stdout?.trim() ?? '')
-  return result.status === 0 && Boolean(version && Number(version[1]) >= 9)
+  return result.status === 0 ? result.stdout.trim() : undefined
 }
 
-/** 只发现已经准备的固定版本缓存；环境加载与非构建入口不下载或安装。 */
+function compatiblePnpm(candidate: string | undefined, root: string, environment: NodeJS.ProcessEnv): candidate is string {
+  return candidate !== undefined && Number(/^(\d+)\./.exec(pnpmVersion(candidate, root, environment) ?? '')?.[1]) >= 9
+}
+
+function lockedPnpmVersion(root: string): string {
+  const lock = readDshSourceLock(root)
+  const version = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')?.[1]
+  if (!version) throw new Error('Runtime 来源锁必须声明固定 pnpm 版本')
+  return version
+}
+
+function privatePnpmCache(root: string, version: string): string {
+  return workspaceLocalPath(root, 'toolchain/pnpm', version)
+}
+
+function installedPnpm(directory: string, version: string): string | undefined {
+  try {
+    const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+    const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pnpm
+    if (pkg.name !== 'pnpm' || pkg.version !== version || typeof entry !== 'string' || !entry) return undefined
+    const executable = realpathSync(resolve(directory, entry))
+    const inside = relative(realpathSync(directory), executable)
+    if (!inside || inside === '..' || inside.startsWith('../') || isAbsolute(inside)) return undefined
+    if (!statSync(executable).isFile()) return undefined
+    accessSync(executable, constants.X_OK)
+    return executable
+  } catch { return undefined }
+}
+
+/** 异架构资产复用只读取已收集发行包，避免执行目标机工具。 */
+export function assertPackagedNativePnpm(programRoot: string, prefix: string): void {
+  const version = lockedPnpmVersion(programRoot)
+  if (!installedPnpm(join(prefix, 'lib/node_modules/pnpm'), version)) {
+    throw new Error(`已准备平台资源的 pnpm 缺失或与来源锁 pnpm@${version} 不一致，请在目标架构重新准备`)
+  }
+}
+
+export function pnpmPackageRoot(executable: string): string {
+  let root = dirname(realpathSync(executable))
+  while (root !== dirname(root)) {
+    for (const candidate of [root, join(root, 'lib/node_modules/pnpm')]) {
+      const manifest = join(candidate, 'package.json')
+      if (existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).name === 'pnpm') return candidate
+    }
+    root = dirname(root)
+  }
+  throw new Error(`无法从统一环境入口 ${executable} 定位 pnpm 安装包`)
+}
+
+function privatePnpm(root: string, version: string): string | undefined {
+  return installedPnpm(join(privatePnpmCache(root, version), 'node_modules/pnpm'), version)
+}
+
+/** 普通构建沿用已准备的私有缓存。环境发现本身没有安装副作用。 */
 export function preparedPnpm(programRoot: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
   const root = resolve(programRoot)
   try {
-    const lock = readDshSourceLock(root)
-    const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
-    if (!match) return undefined
-    const cached = workspaceLocalPath(root, 'toolchain/pnpm', match[1], 'node_modules/pnpm/bin/pnpm.cjs')
-    const probeEnvironment = { ...environment, PATH: `${dirname(process.execPath)}${delimiter}${environment.PATH ?? ''}` }
-    return compatiblePnpm(cached, root, probeEnvironment) ? cached : undefined
+    const candidate = privatePnpm(root, lockedPnpmVersion(root))
+    return compatiblePnpm(candidate, root, offlinePnpmEnvironment(environment)) ? candidate : undefined
   } catch { return undefined }
+}
+
+function offlinePnpmEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...environment, COREPACK_ENABLE_NETWORK: '0', COREPACK_ENABLE_AUTO_PIN: '0',
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', npm_config_offline: 'true', npm_config_manage_package_manager_versions: 'false',
+    NODE_DISABLE_COMPILE_CACHE: '1',
+    PATH: `${dirname(environment.HEP_NODE || process.execPath)}${delimiter}${environment.PATH ?? ''}` }
+}
+
+function collectablePnpm(executable: string, version: string): string | undefined {
+  try { return installedPnpm(pnpmPackageRoot(executable), version) } catch { return undefined }
+}
+
+function findNativePnpm(root: string, version: string, environment: NodeJS.ProcessEnv, collect = false): string | undefined {
+  const selected = environment.HEP_PNPM
+  const explicit = selected && isAbsolute(selected) ? (collect ? collectablePnpm(selected, version) : selected) : undefined
+  const corepackHome = environment.COREPACK_HOME || join(environment.XDG_CACHE_HOME || join(userHome(environment), '.cache'), 'node/corepack')
+  const candidates = new Set([
+    installedPnpm(join(root, 'runtime/pnpm/lib/node_modules/pnpm'), version),
+    privatePnpm(root, version),
+    explicit,
+    installedPnpm(join(corepackHome, 'v1/pnpm', version), version),
+  ])
+  const probe = offlinePnpmEnvironment(environment)
+  for (const candidate of candidates) {
+    if (candidate && pnpmVersion(candidate, root, probe) === version) return candidate
+  }
+  return undefined
+}
+
+/** 原生 DSH 的工具发现只选择来源锁的精确版本，且不会联网准备。 */
+export function preparedNativePnpm(programRoot: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
+  const root = resolve(programRoot)
+  try { return findNativePnpm(root, lockedPnpmVersion(root), environment) } catch { return undefined }
+}
+
+async function installPrivatePnpm(root: string, version: string, environment: NodeJS.ProcessEnv): Promise<string> {
+  const cache = privatePnpmCache(root, version), parent = dirname(cache)
+  const npm = preparedBuildNpm(environment)
+  mkdirSync(parent, { recursive: true })
+  const staging = mkdtempSync(join(parent, '.pnpm-'))
+  try {
+    console.error(`hep: 正在准备 pnpm@${version}，安装到项目私有缓存`)
+    await execute(npm, ['install', '--prefix', staging, '--no-audit', '--no-fund', '--ignore-scripts', '--package-lock=false', `pnpm@${version}`], root, environment)
+    const executable = installedPnpm(join(staging, 'node_modules/pnpm'), version)
+    if (!executable || pnpmVersion(executable, root, offlinePnpmEnvironment(environment)) !== version) {
+      throw new Error(`下载的 pnpm 与来源锁不符或无法执行：pnpm@${version}`)
+    }
+    const entry = relative(realpathSync(staging), executable)
+    const concurrent = privatePnpm(root, version)
+    if (concurrent && pnpmVersion(concurrent, root, offlinePnpmEnvironment(environment)) === version) return concurrent
+    const previous = staging + '.previous'
+    if (lstatSync(cache, { throwIfNoEntry: false })) {
+      try { renameSync(cache, previous) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    }
+    try { renameSync(staging, cache) }
+    catch (error) {
+      const prepared = privatePnpm(root, version)
+      if (prepared && pnpmVersion(prepared, root, offlinePnpmEnvironment(environment)) === version) {
+        rmSync(previous, { recursive: true, force: true })
+        return prepared
+      }
+      if (lstatSync(previous, { throwIfNoEntry: false }) && !lstatSync(cache, { throwIfNoEntry: false })) renameSync(previous, cache)
+      throw new Error(`无法发布锁定 pnpm 到项目私有缓存：${cache}`, { cause: error })
+    }
+    rmSync(previous, { recursive: true, force: true })
+    return join(cache, entry)
+  } finally { rmSync(staging, { recursive: true, force: true }) }
+}
+
+/** 打包路径可以准备缺失的原生 pnpm，离线时只接受已准备的精确版本。 */
+export async function prepareNativePnpm(programRoot: string, environment: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const root = resolve(programRoot), version = lockedPnpmVersion(root)
+  const prepared = findNativePnpm(root, version, environment, true)
+  if (prepared) return prepared
+  if (environment.HEP_OFFLINE === '1') throw new Error(`离线环境缺少锁定的 pnpm@${version}，请先在打包机准备原生 DSH 工具`)
+  return installPrivatePnpm(root, version, environment)
 }
 
 function dependenciesReady(root: string): boolean {
@@ -66,27 +190,12 @@ function dependenciesReady(root: string): boolean {
 /** 构建前置只在打包机准备；安装与运行沿用包内环境，不在目标机下载。 */
 export async function prepareBuildEnvironment(command: string, programRoot: string, environment: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!buildCommands.has(command)) return
-  const root = resolve(programRoot), lock = readDshSourceLock(root)
-  const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(lock.package_manager ?? '')
-  if (!match) throw new Error('Runtime 来源锁必须声明固定 pnpm 版本')
-  const cache = workspaceLocalPath(root, 'toolchain/pnpm', match[1]), cached = join(cache, 'node_modules/pnpm/bin/pnpm.cjs')
+  const root = resolve(programRoot), version = lockedPnpmVersion(root)
   let selected = environment.HEP_PNPM
-  if (!compatiblePnpm(selected, root, environment)) selected = compatiblePnpm(cached, root, environment) ? cached : undefined
+  if (!compatiblePnpm(selected, root, offlinePnpmEnvironment(environment))) selected = preparedPnpm(root, environment)
   if (!selected) {
     if (environment.HEP_OFFLINE === '1') throw new Error('离线环境缺少可用的 pnpm，请先在打包机联网准备构建依赖')
-    const npmCommand = preparedBuildNpm(environment)
-    const parent = dirname(cache)
-    mkdirSync(parent, { recursive: true })
-    const staging = mkdtempSync(join(parent, '.pnpm-'))
-    try {
-      console.error(`hep: 正在准备 ${lock.package_manager}，安装到项目私有缓存`)
-      await execute(npmCommand, ['install', '--prefix', staging, '--no-audit', '--no-fund', '--ignore-scripts', '--package-lock=false', lock.package_manager], root, environment)
-      const executable = join(staging, 'node_modules/pnpm/bin/pnpm.cjs')
-      if (!compatiblePnpm(executable, root, environment)) throw new Error('下载的 pnpm 无法执行，构建缓存未发布')
-      rmSync(cache, { recursive: true, force: true })
-      renameSync(staging, cache)
-      selected = cached
-    } finally { rmSync(staging, { recursive: true, force: true }) }
+    selected = await installPrivatePnpm(root, version, environment)
   }
   environment.HEP_PNPM = selected
   environment.PATH = `${dirname(selected)}${delimiter}${environment.PATH ?? ''}`

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../env/config.mts'
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../env/model-credential.mts'
+import { nativePlatformRuntimeEnvironment } from '../lifecycle.mts'
 import { isolatedWorkspace } from '../testkit/index.mts'
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
@@ -82,6 +83,29 @@ test('管理进程只按所属提供方的原生字符串引用注入安装凭�
   writeFileSync(path, `HEP_LLM_API_KEY_PROVIDER=local-qwen\nHEP_LLM_API_KEY_FILE=${key}-missing\n`)
   assert.deepEqual(nativeModelEnvironment(loadEnvironment({ root }), {}), {})
   assert.equal(log.mock.callCount(), 1)
+})
+
+test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工具保持原版本', async t => {
+  const { root } = workspace(t)
+  const wrappers = join(root, 'platform/bin')
+  const runtime = join(root, 'runtime/pnpm/lib/node_modules/pnpm')
+  const lockDir = join(root, 'runtime/adapters/dsh-container')
+  const version = '11.28.5'
+  const native = join(runtime, 'bin/pnpm.mjs')
+  const old = join(root, 'old-pnpm')
+  for (const directory of [wrappers, lockDir, join(runtime, 'bin')]) mkdirSync(directory, { recursive: true })
+  writeFileSync(join(lockDir, 'source.lock.json'), JSON.stringify({ package_manager: `pnpm@${version}` }))
+  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: 'pnpm', version, bin: { pnpm: 'bin/pnpm.mjs' } }))
+  writeFileSync(native, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`, { mode: 0o755 })
+  writeFileSync(old, '#!/bin/sh\nprintf "%s\\n" "10.30.3"\n', { mode: 0o755 })
+  writeFileSync(join(wrappers, 'pnpm'), readFileSync(new URL('../bin/pnpm', import.meta.url)), { mode: 0o755 })
+  const parent = { PATH: '/usr/bin:/bin', HEP_PNPM: old }
+  const environment = await nativePlatformRuntimeEnvironment(root, parent)
+  const selected = spawnSync('pnpm', ['--version'], { env: environment, encoding: 'utf8' })
+  assert.equal(selected.status, 0, selected.stderr)
+  assert.equal(selected.stdout.trim(), version)
+  assert.equal(environment.HEP_PNPM, native)
+  assert.equal(parent.HEP_PNPM, old)
 })
 
 test('explain 按 schema、安装、实例和单次命令给出来源，实例只持久化不同项', t => {

@@ -1,6 +1,7 @@
 import { workspaceLocalPath } from '../paths.mts'
+import { assertPackagedNativePnpm, pnpmPackageRoot, prepareNativePnpm } from '../build-env.mts'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
@@ -91,20 +92,8 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   return image
 }
 
-function packageRoot(executable: string, name: string): string {
-  let root = dirname(realpathSync(executable))
-  while (root !== dirname(root)) {
-    for (const candidate of [root, join(root, 'lib/node_modules', name)]) {
-      const manifest = join(candidate, 'package.json')
-      if (existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).name === name) return candidate
-    }
-    root = dirname(root)
-  }
-  throw new Error(`无法从统一环境入口 ${executable} 定位 ${name} 安装包`)
-}
-
 export function collectPnpm(executable: string, target: string) {
-  const source = packageRoot(executable, 'pnpm')
+  const source = pnpmPackageRoot(executable)
   const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
   const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pnpm
   if (!entry || !existsSync(join(source, entry))) throw new Error(`pnpm 安装包 ${source} 缺少 package.json 声明的运行入口：${entry ?? '未声明'}`)
@@ -318,16 +307,20 @@ export function replacePlatformResources(assetsDir: string, staging: string): vo
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
 export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string }, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
+  const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const nativePnpm = input.arch === hostArch ? await prepareNativePnpm(programRoot) : undefined
   await preparePlatformBusinessBuilds(dataRoot, hooks)
   await prepareDockerResources(input.arch, workspaceLocalPath(programRoot, 'docker-resources', input.arch), hooks)
-  if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
+  if (!nativePnpm) {
     if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
+      assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
       assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
       assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive })
       return
     }
     throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
+  const buildPnpm = process.env.HEP_PNPM || nativePnpm
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)
   let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot)
   const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot }, hooks)
@@ -335,10 +328,9 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
   const packageFiles = [...programDependencyContracts, 'pnpm-workspace.yaml', '.npmrc']
   const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...programDependencyProjects.flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
-  const pnpm = process.env.HEP_PNPM
-  if (!pnpm) throw new Error('统一环境入口尚未提供 HEP_PNPM')
-  const digest = () => JSON.stringify({ format: 3, arch: input.arch, image: image.id, python, node: process.version,
-    pnpm: sha256File(join(packageRoot(pnpm, 'pnpm'), 'package.json')), contracts: contracts.map(file => sha256File(file)) })
+  const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
+  const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
+    pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
   if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) {
     try {
@@ -354,7 +346,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     hooks.onProgress?.({ stage: 'resources', message: '正在收集 Node、pnpm 和 Python 离线运行时' })
     mkdirSync(join(staging, 'node/bin'), { recursive: true })
     copyFileSync(process.execPath, join(staging, 'node/bin/node'))
-    collectPnpm(pnpm, join(staging, 'pnpm'))
+    collectPnpm(nativePnpm, join(staging, 'pnpm'))
     await prepareLfxRuntime({ programRoot, arch: input.arch, python, target: join(staging, 'python') }, hooks)
     copyTree(standardNode.root, join(staging, 'standard-node'))
     hooks.onProgress?.({ stage: 'resources', message: '正在收集标准镜像中的锁定 DSH' })
@@ -365,12 +357,18 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh`, join(staging, 'dsh')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
-    for (const [source, target, installOptions] of [
-      ...programDependencyProjects.map(directory => [join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
-      [join(home, profile), join(staging, 'data/.local/platform-home', profile), ['--no-frozen-lockfile']] as const,
+    // Profile 的生命周期子进程也应通过统一具名转发器使用原生版本。
+    const profileNode = process.env.HEP_NODE || process.execPath
+    const profileEnvironment = { ...process.env, HEP_NODE: profileNode, HEP_PNPM: nativePnpm,
+      PATH: [join(programRoot, 'platform/bin'), dirname(profileNode), process.env.PATH ?? ''].join(delimiter),
+      npm_config_manage_package_manager_versions: 'false',
+      ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
+    for (const [pnpm, environment, source, target, installOptions] of [
+      ...programDependencyProjects.map(directory => [buildPnpm, process.env, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
+      [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.local/platform-home', profile), ['--no-frozen-lockfile']] as const,
     ]) {
       for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
-      await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false })
+      await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
     assertOfflineProgramDependencies(programRoot, join(staging, 'program'))

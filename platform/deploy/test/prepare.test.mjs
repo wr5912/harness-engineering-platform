@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { collectPnpm, collectPython, prepareLfxRuntime, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
+import { collectPnpm, collectPython, prepareLfxRuntime, preparePlatformResources, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { bundledGlibcWarnings } from '../fsutil.mts'
 import { command, fixture, write } from './agent-fixture.mjs'
@@ -68,6 +68,60 @@ test('pnpm 资源收集支持 npm 符号入口和安装包启动器，并依据�
     rmSync(prefix, { recursive: true })
     assert.equal(execFileSync(join(target, 'bin/pnpm'), ['--version'], { encoding: 'utf8' }).trim(), `pnpm-${kind}`)
   }
+})
+
+test('本架构平台资源离线缺原生锁定 pnpm 时在 Docker 前停止', async t => {
+  const f = fixture(t)
+  const envPatch = { HEP_OFFLINE: '1', HEP_PNPM: '', COREPACK_HOME: join(f.root, 'empty-corepack') }
+  const previous = Object.fromEntries(Object.keys(envPatch).map(name => [name, process.env[name]]))
+  Object.assign(process.env, envPatch)
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  const sourceLock = join(f.program, 'runtime/adapters/dsh-container/source.lock.json')
+  write(sourceLock, JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const assetsDir = join(f.root, 'native-assets')
+  await assert.rejects(preparePlatformResources({ programRoot: f.program, dataRoot: f.data, arch, assetsDir,
+    imageArchive: join(f.root, 'cold-image.tar') }), /离线环境缺少锁定的 pnpm@11\.28\.5/)
+  assert.equal(existsSync(assetsDir), false)
+  assert.equal(existsSync(join(f.root, 'audit-calls.jsonl')), false)
+})
+
+function writePreparedPnpm(assets, version, executable) {
+  const distribution = join(assets, 'pnpm/lib/node_modules/pnpm')
+  write(join(distribution, 'package.json'), JSON.stringify({ name: 'pnpm', version, bin: { pnpm: 'bin/pnpm.cjs' } }))
+  write(join(distribution, 'bin/pnpm.cjs'), executable, 0o755)
+  write(join(assets, 'pnpm/bin/pnpm'), executable, 0o755)
+}
+
+test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行目标机入口', async t => {
+  const arch = process.arch === 'arm64' ? 'amd64' : 'arm64'
+  const f = fixture(t, arch)
+  const assetsDir = join(f.root, 'cross-platform'), imageArchive = join(f.resources, 'images/dsh-runtime.tar')
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
+  for (const path of ['node', 'python', 'dsh', 'standard-node/node_modules']) write(join(assetsDir, path, 'fixture'), '')
+  for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+    const source = join(f.program, directory), asset = join(assetsDir, 'program', directory)
+    for (const [name, text] of [['package.json', '{"dependencies":{}}'], ['pnpm-lock.yaml', 'lockfileVersion: 9.0\n']]) {
+      write(join(source, name), text)
+      write(join(asset, name), text)
+    }
+    write(join(asset, 'node_modules/.pnpm/lock.yaml'), readFileSync(join(source, 'pnpm-lock.yaml')))
+  }
+  const executed = join(f.root, 'target-pnpm-executed')
+  const poison = `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(executed)}, 'executed');process.exit(99)\n`
+  const input = { programRoot: f.program, dataRoot: f.data, arch, assetsDir, imageArchive }
+  writePreparedPnpm(assetsDir, '10.30.3', poison)
+  await assert.rejects(preparePlatformResources(input), /已准备平台资源的 pnpm 缺失或与来源锁 pnpm@11\.28\.5 不一致/)
+  assert.equal(existsSync(f.trace), false, '错误版本在镜像守卫之前拒绝')
+  writePreparedPnpm(assetsDir, '11.28.5', poison)
+  await preparePlatformResources(input)
+  assert.ok(readFileSync(f.trace, 'utf8').split('\n').filter(Boolean).some(line => JSON.parse(line)[0] === 'run'))
+  assert.equal(existsSync(executed), false, '两种版本检查均仅检查发行清单和实际文件')
 })
 
 test('部署解释器尊重已有选择，版本和资源摘要差异只提醒；确实缺失时获取便携资源', async t => {
@@ -202,6 +256,8 @@ test('统一准备 all 分开保留 managed 归档和 standalone 独立资源，
   for (const path of ['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules']) {
     write(join(f.assets, path, '.fixture'), '预备平台资源')
   }
+  const sourceLock = JSON.parse(readFileSync(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+  writePreparedPnpm(f.assets, sourceLock.package_manager.slice('pnpm@'.length), readFileSync(join(f.root, 'bin/pnpm')))
   const web = 'runtime/adapters/dsh-web'
   write(join(f.program, web, 'package.json'), '{}')
   write(join(f.program, web, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')

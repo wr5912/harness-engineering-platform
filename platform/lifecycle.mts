@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -54,6 +54,20 @@ export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.e
     'http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY',
     'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY', platformInjectedModelRefEnv,
   ].includes(key)))
+}
+
+/** 只有启动原生管理进程时才加载包管理器发现逻辑。 */
+export async function nativePlatformRuntimeEnvironment(root: string, source: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
+  const environment = platformRuntimeEnvironment(source)
+  const { preparedNativePnpm } = await import('./build-env.mts')
+  const nativePnpm = preparedNativePnpm(root, environment)
+  if (nativePnpm) {
+    // 原生 PluginManager 按字面命令 pnpm 从 PATH 启动，缓存的发行入口可能叫 pnpm.mjs。
+    const tools = join(root, 'platform/bin')
+    environment.HEP_PNPM = nativePnpm
+    environment.PATH = [tools, ...(environment.PATH ?? '').split(delimiter).filter(path => path && path !== tools)].join(delimiter)
+  }
+  return environment
 }
 export function processHeapMb(pid: number): number | undefined {
   try {
@@ -606,6 +620,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       return 0
     }
     const checked = runStartPreflight(startArgs)
+    const launchEnvironment = await nativePlatformRuntimeEnvironment(programRoot)
     await reportBusinessRuntimeImages(programRoot, dataRoot)
     rmSync(join(service, 'explicit-stop'), { force: true })
     console.log(preflightSummary(checked, dataRoot))
@@ -625,7 +640,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
     const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
-    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...platformRuntimeEnvironment(), ...platformValues, ...nativeModelEnvironment(configuration), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
+    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...launchEnvironment, ...platformValues, ...nativeModelEnvironment(configuration), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
     if (fd !== undefined) closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })

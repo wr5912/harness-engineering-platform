@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { prepareBuildEnvironment, preparedBuildNpm } from '../../build-env.mts'
+import { prepareBuildEnvironment, prepareNativePnpm, preparedBuildNpm, preparedNativePnpm } from '../../build-env.mts'
 
 const cli = new URL('../cli.mts', import.meta.url).pathname
 const write = (file, value, mode) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, value, { mode }) }
@@ -45,12 +45,16 @@ for(const name of Object.keys({...pkg.dependencies,...pkg.devDependencies})) {
 if(process.argv.includes('--version')) {console.log('11.19.1');process.exit(0)}
 fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({command:'npm',args:process.argv.slice(2)})+'\\n');
 console.log('npm-install-output');
-const target=path.join(process.argv[process.argv.indexOf('--prefix')+1],'node_modules/pnpm/bin/pnpm.cjs');fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,${JSON.stringify(pnpm)},{mode:0o755});
+const root=path.join(process.argv[process.argv.indexOf('--prefix')+1],'node_modules/pnpm');
+const version=process.argv.at(-1).slice(5), entry='bin/pnpm.cjs';
+fs.mkdirSync(path.join(root,'bin'),{recursive:true});
+fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({name:'pnpm',version,bin:{pnpm:entry}}));
+fs.writeFileSync(path.join(root,entry),${JSON.stringify(pnpm)},{mode:0o755});
 `
   write(join(bin, 'npm'), npm, 0o755)
-  const env = { ...process.env, HEP_NODE: join(bin, 'node'), HEP_PNPM: shim, HEP_OFFLINE: undefined, PATH: bin + ':' + process.env.PATH }
+  const env = { ...process.env, HOME: join(directory, 'home'), XDG_CACHE_HOME: undefined, COREPACK_HOME: undefined, HEP_NODE: join(bin, 'node'), HEP_PNPM: shim, HEP_OFFLINE: undefined, PATH: bin + ':' + process.env.PATH }
   const rows = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
-  return { directory, root, plugin, bin, shim, env, rows, lock, log }
+  return { directory, root, plugin, bin, shim, env, rows, lock, log, pnpm }
 }
 
 test('精简 Node 旁无 npm 时跳过无法运行的系统入口并使用兼容的 npm', t => {
@@ -179,4 +183,93 @@ test('LFX依赖准备不计算镜像身份，不会在离线安装路径隐式�
   const before = f.rows()
   await prepareBuildEnvironment('lfx-prepare', f.root, { ...f.env, HEP_OFFLINE: '1' })
   assert.deepEqual(f.rows(), before)
+})
+
+
+const lockedVersion = '11.28.5'
+function installedPnpm(directory, version = lockedVersion, entry = 'bin/pnpm.mjs') {
+  write(join(directory, 'package.json'), JSON.stringify({ name: 'pnpm', version, bin: { pnpm: entry } }))
+  const executable = join(directory, entry)
+  write(executable, `#!${process.execPath}\nconsole.log(${JSON.stringify(version)})\n`, 0o755)
+  return executable
+}
+
+test('原生 pnpm 按来源锁使用包内、项目私有、显式工具和 Corepack，兼容旧平台 pnpm 保持独立', async t => {
+  const f = fixture(t)
+  const packaged = join(f.root, 'runtime/pnpm/lib/node_modules/pnpm')
+  const privateStore = join(f.root, '.local/toolchain/pnpm', lockedVersion, 'node_modules/pnpm')
+  const explicit = join(f.bin, 'pnpm-explicit')
+  write(explicit, `#!${process.execPath}
+if (process.env.COREPACK_ENABLE_NETWORK !== '0' ||
+    process.env.COREPACK_ENABLE_AUTO_PIN !== '0' || process.env.npm_config_offline !== 'true' ||
+    process.env.npm_config_manage_package_manager_versions !== 'false') process.exit(90);
+console.log('${lockedVersion}')
+`, 0o755)
+  const env = { ...f.env, HEP_PNPM: explicit, COREPACK_HOME: join(f.directory, 'corepack') }
+  const corepack = installedPnpm(join(env.COREPACK_HOME, 'v1/pnpm', lockedVersion))
+  assert.equal(preparedNativePnpm(f.root, env), explicit)
+  // 裸转发器能运行，但打包必须拷贝可迁移的发行包。
+  assert.equal(await prepareNativePnpm(f.root, { ...env, HEP_OFFLINE: '1' }), corepack)
+  assert.equal(preparedNativePnpm(f.root, { ...env, HEP_PNPM: f.shim }), corepack)
+  const cached = installedPnpm(privateStore)
+  assert.equal(preparedNativePnpm(f.root, env), cached)
+  installedPnpm(packaged, '10.30.3')
+  assert.equal(preparedNativePnpm(f.root, env), cached)
+  const bundled = installedPnpm(packaged)
+  assert.equal(preparedNativePnpm(f.root, env), bundled)
+  assert.deepEqual(f.rows(), [])
+})
+
+test('只读发现展开 Corepack 默认 HOME 路径，拒绝版本和入口错配', t => {
+  const f = fixture(t), home = join(f.directory, 'private-home')
+  const directory = join(home, '.cache/node/corepack/v1/pnpm', lockedVersion)
+  const outside = installedPnpm(join(f.directory, 'outside'))
+  write(join(directory, 'package.json'), JSON.stringify({ name: 'pnpm', version: lockedVersion, bin: { pnpm: outside } }))
+  assert.equal(preparedNativePnpm(f.root, { ...f.env, HOME: home }), undefined)
+  installedPnpm(directory, '10.30.3')
+  assert.equal(preparedNativePnpm(f.root, { ...f.env, HOME: home }), undefined)
+  const cached = installedPnpm(directory)
+  assert.equal(preparedNativePnpm(f.root, { ...f.env, HOME: home }), cached)
+  assert.equal(preparedNativePnpm(f.root, { ...f.env, HOME: home, HEP_PNPM: outside, COREPACK_HOME: join(f.directory, 'unrelated') }), outside)
+  assert.deepEqual(f.rows(), [])
+})
+
+test('普通构建继续使用兼容 pnpm，原生入口忽略该工具的普通兼容版本', async t => {
+  const f = fixture(t), compatible = join(f.bin, 'pnpm')
+  write(compatible, f.pnpm.replace("console.log('11.28.5')", "console.log('10.30.3')"), 0o755)
+  const environment = { ...f.env, HEP_PNPM: compatible }
+  assert.equal(preparedNativePnpm(f.root, environment), undefined)
+  await prepareBuildEnvironment('lfx-prepare', f.root, environment)
+  assert.equal(environment.HEP_PNPM, compatible)
+  assert.deepEqual(f.rows().map(row => row.command), ['pnpm'])
+})
+
+test('原生离线缺失拒绝联网，打包可安装来源锁版本后离线复用', async t => {
+  const f = fixture(t), offline = { ...f.env, HEP_OFFLINE: '1' }
+  await assert.rejects(prepareNativePnpm(f.root, offline), /离线环境缺少锁定的 pnpm@11\.28\.5/)
+  assert.deepEqual(f.rows(), [])
+  assert.equal(existsSync(join(f.root, '.local/toolchain')), false)
+  const prepared = await prepareNativePnpm(f.root, f.env)
+  assert.equal(preparedNativePnpm(f.root, offline), prepared)
+  assert.equal(await prepareNativePnpm(f.root, offline), prepared)
+  const [install] = f.rows()
+  assert.equal(f.rows().length, 1)
+  assert.equal(install.command, 'npm')
+  assert.ok(install.args.includes('--ignore-scripts'))
+  assert.ok(install.args.includes('pnpm@11.28.5'))
+})
+
+
+
+test('原生探测拒绝版本声明和入口输出不符的缓存，打包机可修复后离线使用', async t => {
+  const f = fixture(t)
+  const cache = join(f.root, '.local/toolchain/pnpm', lockedVersion)
+  const wrong = installedPnpm(join(cache, 'node_modules/pnpm'))
+  write(wrong, `#!${process.execPath}\nconsole.log('10.30.3')\n`, 0o755)
+  assert.equal(preparedNativePnpm(f.root, f.env), undefined)
+  const prepared = await prepareNativePnpm(f.root, f.env)
+  assert.notEqual(prepared, wrong)
+  assert.equal(preparedNativePnpm(f.root, { ...f.env, HEP_OFFLINE: '1' }), prepared)
+  assert.equal(existsSync(wrong), false)
+  assert.equal(f.rows().length, 1)
 })
