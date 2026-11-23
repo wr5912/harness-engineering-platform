@@ -1,30 +1,15 @@
-import { safeEvidenceJson } from '@hep-extension/report-advice'
+import { buildFaultReportSections, faultCheckName as checkName, faultReportText as text, safeEvidenceJson } from '@hep-extension/report-advice'
 import { escapeHtml as e, safeProjection, renderDocument, statusLabel, statusTone } from './common.ts'
 
 type Value = Record<string, any>
 type Evidence = { id: string; item: Value; index: number }
 
-const checkNames: Record<string, string> = {
-  'unique-endpoints': '对象定位', resolve: '对象定位',
-  'source-soc-state': '源 SOC 状态依据', 'target-soc-state': '目标 SOC 状态依据', 'soc-state': 'SOC 状态依据',
-  'source-alerts': '源关联告警', 'target-alerts': '目标关联告警', alerts: '关联告警',
-  'configuration-path': '配置路径模型', 'current-source-tcp': '当前源端 TCP',
-  'application-response': '应用响应', 'target-current-listener': '目标当前监听', 'target-service': '服务与关联日志',
-  'current-source-route': '源当前路由', 'current-destination-observation': '目标当前观察',
-  'tcp-followup-not-executed': 'TCP 后继检查缺口', 'management-observation': '管理侧观察',
-  'collection-capability': '采集适用性', 'collection-binding': '采集绑定',
-  'collection-run-state': '采集运行态', 'collection-config': '采集配置',
-  'raw-heartbeat': '原始心跳', 'state-synchronization': '状态同步',
-  'unknown-management': '管理观察缺口', 'unanswered-observation': '无响应边界',
-}
 const missing = '未记录'
 const uncertain = new Set(['unknown', 'unavailable', 'failed', 'partial', 'incomplete'])
 const isObject = (value: any): value is Value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const asObject = (value: any): Value => isObject(value) ? value : {}
 const records = (value: any): Value[] => Array.isArray(value) ? value.filter(isObject) : []
 const present = (value: any): boolean => value !== undefined && value !== null && value !== ''
-const text = (value: any, fallback = missing): string => !present(value) ? fallback : typeof value === 'object' ? JSON.stringify(value) : String(value)
-const checkName = (item: Value): string => Object.hasOwn(checkNames, item.check) ? checkNames[item.check] : text(item.check, '未命名检查')
 const empty = (message: string): string => `<p class="empty muted">${e(message)}</p>`
 const safeJson = (value: any): string => `<pre>${e(safeEvidenceJson(value))}</pre>`
 
@@ -189,50 +174,6 @@ function printChapter(number: number, title: string, content: string): string {
   return `<section class="card print-chapter"><h2>${e(`${number}. ${title}`)}</h2>${content}</section>`
 }
 
-/** 首屏七项：一分钟内判断发生什么、影响哪里、根因到哪一步、现在做什么。 */
-function firstScreen(report: Value): string {
-  const c = asObject(report.unified_conclusion)
-  if (!Object.keys(c).length) return `<section class="card"><h2>首屏结论</h2>${empty('本报告未包含统一结论对象；请按后续事实与缺口章节阅读，不据此认定根因。')}</section>`
-  const root = asObject(c.rootCause), impact = asObject(c.impactLevel), scope = asObject(c.impactScope)
-  const primary = asObject(c.primaryRecommendation), escalation = asObject(c.escalation)
-  const card = (no: number, label: string, body: string) => `<article class="pane"><h3>${e(no + '. ' + label)}</h3>${body}</article>`
-  return `<section class="card overview" id="first-screen"><div class="row"><h2>首屏结论</h2>${badge(text(c.stopStatusCode, 'UNKNOWN'))}</div>
-    <p class="headline">${e(text(c.incidentSummary, '未保存故障概况'))}</p>
-    <div class="cols">
-      ${card(1, '当前状态', `<p><b>${e(text(c.currentStatus, 'UNKNOWN(未知)'))}</b></p><p class="tiny muted">停止状态：${e(text(c.stopStatus, '—'))}</p>`)}
-      ${card(2, '影响等级', `<p><b>${e(text(impact.label, '—'))}</b></p><p class="tiny muted">依据：影响范围=${e(text(impact.basis?.scope, '—'))}，业务重要性=${impact.basis?.businessCritical === true ? '高' : '未确认'}，持续时间=${impact.basis?.durationHours == null ? '未知' : e(impact.basis.durationHours + ' 小时')}。与本条根因置信度分开。</p>`)}
-      ${card(3, '故障概况', `<p>${e(text(c.incidentSummary, '未保存'))}</p>`)}
-      ${card(4, '影响范围', `<p>${e(text(scope.text, '未确认影响范围'))}</p><p class="tiny muted">${e(text(scope.boundary, '边界未声明'))}</p>`)}
-      ${card(5, '当前根因判断', `<p><b>${e(text(root.title, '根因尚未确认'))}</b> ${badge(text(root.statusCode, 'UNKNOWN'))}</p><p class="tiny muted">支持事实 ${Array.isArray(root.supportingFacts) ? root.supportingFacts.length : 0} 项 · 反驳事实 ${Array.isArray(root.contradictingFacts) ? root.contradictingFacts.length : 0} 项 · 缺口 ${Array.isArray(root.gaps) ? root.gaps.length : 0} 项。${e(text(root.note, ''))}</p>`)}
-      ${card(6, '首要建议', `<p><b>${e(text(primary.title, '未保存建议'))}</b>（${e(text(primary.category, '—'))}）</p><p class="tiny muted">责任方：${e(text(primary.owner, '—'))} · 状态：${e(text(primary.stateLabel, '—'))}<br>前置：${e((primary.prerequisites ?? []).join('；') || '—')}<br>授权：${e(text(primary.authorization, '—'))}<br>完成标准：${e(text(primary.completionCriteria, '—'))}<br>复验：${e(text(primary.verificationMethod, '—'))}</p>`)}
-      ${card(7, '升级条件', `<p>${escalation.required === true ? `需要升级：${e(text(escalation.to, '二线'))}` : '当前无需升级'}</p><p class="tiny muted">触发：${e(text(escalation.trigger, '—'))}<br>条件：${e((escalation.conditions ?? []).join('；') || '—')}</p>`)}
-    </div>
-    <p class="tiny muted">根因状态非 CONFIRMED 时不使用“已确认根因”表述；无记录不写作未监听，旁路不作为源端实测，检查完成不等于根因确认。</p></section>`
-}
-
-/** 第二层：两端状态、连通、监听/防火墙、路径策略、日志告警、旁路佐证、时间窗、候选状态。 */
-function layers2(report: Value): string {
-  const c = asObject(report.unified_conclusion)
-  const evidence = records(report.items)
-  const rows = evidence.map(item => `<tr><td>${e(checkName(item))}</td><td>${badge(item.status)}</td><td>${e(text(item.execution_status, 'unknown'))}</td><td>${e(text(item.observed_at, '未取得可核观测时间'))}</td><td>${e(text(item.source_query_window?.scope ?? '—'))}</td></tr>`).join('')
-  const side = records(report.side_channels)
-  const sideBlock = side.length
-    ? side.map(item => `<article class="pane"><strong>${e(text(item.label, '旁路'))}</strong> ${badge(item.channel === 'PLATFORM_ONLY' ? 'PLATFORM_ONLY' : 'CORROBORATION')}<p>${e(text(item.summary, ''))}</p></article>`).join('')
-    : empty('本次未取得旁路佐证；旁路缺失不影响直接结论，也不得用其他视角替代直接链路判断。')
-  const candidates = records(report.causes).map(cause => `<tr><td>${e(text(cause.title, cause.id))}</td><td>${badge(cause.status)}</td><td>${e((cause.support?.evidence_ids ?? []).length + ' / ' + (cause.refutation?.evidence_ids ?? []).length)}</td></tr>`).join('')
-  return `<section class="card"><h2>分层核对（第二层）</h2>
-    <div class="pane"><h3>直接检查状态与时间窗</h3><table><thead><tr><th>检查</th><th>证据状态</th><th>动作状态</th><th>观测时间</th><th>来源窗口</th></tr></thead><tbody>${rows || `<tr><td colspan="5">未保存检查事实</td></tr>`}</tbody></table>
-      <p class="tiny muted">动作状态与证据状态分开保存：TIMEOUT/失败/部分结果可以与成功证据同时存在，不互相覆盖。</p></div>
-    <div class="pane"><h3>候选状态</h3><table><thead><tr><th>候选</th><th>状态</th><th>支持/反驳</th></tr></thead><tbody>${candidates || `<tr><td colspan="3">未保存候选</td></tr>`}</tbody></table></div>
-    <div class="pane"><h3>旁路佐证分区</h3><p class="tiny muted">直接链路（A-B）与旁路（A-C/B-C）分区呈现；CORROBORATION(旁路佐证) 只能旁证，PLATFORM_ONLY(仅平台视角) 不代表源端实测，均不得替代直接结论。</p>${sideBlock}</div>
-    <div class="pane"><h3>建议清单</h3>${[asObject(c.primaryRecommendation), ...records(c.followupRecommendations)].filter(item => Object.keys(item).length).map(item => `<article class="pane"><strong>${e(text(item.recommendationId, '—'))} ${e(text(item.title, ''))}</strong> ${badge(item.state ?? 'PENDING')}<p class="tiny muted">${e(text(item.category, ''))} · 责任方 ${e(text(item.owner, '—'))} · 授权 ${e(text(item.authorization, '—'))} · 风险 ${e(text(item.risk, '—'))}</p></article>`).join('') || empty('未保存建议')}</div>
-    <div class="pane"><h3>部分失败与未覆盖</h3>${(() => {
-      const label = (list: any[]) => (list ?? []).map(item => typeof item === 'string' ? item : String(item?.check ?? '未命名检查')).join('、') || '无'
-      const pf = c.partialFailures ?? {}
-      return `<p>失败：${e(label(pf.failed))}<br>能力不可用：${e(label(pf.unavailable))}<br>未执行：${e(label(pf.notExecuted))}<br>无记录/成功无精确匹配：${e(label(pf.noData))}<br>有数据但证据不足：${e(label(pf.unknownEvidence))}</p>`
-    })()}<p class="tiny muted">保留未执行、未配置、不支持、权限失败、超时、部分结果与查询无匹配的具体原因；不以空结果推断正常。</p></div></section>`
-}
-
 /** 只整理已保存安全事实；不修改输入、不执行诊断、不生成根因或恢复结论。 */
 export function renderTroubleshootingReport(result: Record<string, any>): string {
   const report = asObject(safeProjection(result))
@@ -242,16 +183,17 @@ export function renderTroubleshootingReport(result: Record<string, any>): string
   const chainContent = `<h2>故障链与关联分析</h2>${chains(report)}`
   const processContent = `<h2>排查过程与证据审计</h2><p class="muted">执行状态、已存事实状态、业务结果、源观测时间与记录时间分开呈现。未保存的执行状态不从检查记录存在与否推断。</p>${processTable(evidence, true)}${gaps(report, evidence)}<details class="pane"><summary>完整安全证据与来源附录</summary><p class="tiny muted">逐项安全证据可通过“查看已保存检查证据”离线打开；以下附录不含完整原始响应。</p>${safeSources(report, evidence, true)}</details>`
   const closureContent = `<h2>处置与恢复验收</h2>${closure(report)}`
+  const { firstScreen, evidenceLayer } = buildFaultReportSections(report, e, badge)
   const tabs = [
-    { key: 'first', label: '① 首屏结论', content: firstScreen(report) },
-    { key: 'layers', label: '② 分层核对', content: layers2(report) },
+    { key: 'first', label: '① 首屏结论', content: firstScreen },
+    { key: 'layers', label: '② 分层核对', content: evidenceLayer },
     { key: 'symptoms', label: '③ 故障现象', content: symptomContent },
     { key: 'chains', label: '④ 故障链与关联', content: chainContent },
     { key: 'process', label: '⑤ 排查过程', content: processContent },
     { key: 'closure', label: '⑥ 处置与恢复', content: closureContent },
   ]
   const content = `<section class="card"><div class="tabs" role="tablist" aria-label="故障报告页签">${tabs.map((tab, index) => `<button type="button" class="tab${index === 0 ? ' active' : ''}" data-tab="${e(tab.key)}" id="tab-${e(tab.key)}" role="tab" aria-controls="view-${e(tab.key)}" aria-selected="${index === 0 ? 'true' : 'false'}" tabindex="${index === 0 ? '0' : '-1'}">${e(tab.label)}</button>`).join('')}</div>${tabs.map((tab, index) => `<section data-view="${e(tab.key)}" id="view-${e(tab.key)}" role="tabpanel" aria-labelledby="tab-${e(tab.key)}" tabindex="0"${index === 0 ? '' : ' hidden'}>${tab.content}</section>`).join('')}</section>${evidence.map(entry => `<template id="evidence-content-${e(entry.id)}">${factDetail(entry)}</template>`).join('')}`
-  const printContent = `${firstScreen(report)}${layers2(report)}${printChapter(1, '现象', `<section class="pane"><h3>已保存故障现象</h3>${savedEntries(report.symptoms, '未保存独立结构化故障现象；不补造原始报障。')}</section><section class="pane"><h3>附加异常</h3>${savedEntries(report.additional_anomalies, '未保存独立附加异常；不以原因或告警数替代。')}</section>${renderScope(report)}${boundaries(report)}`)}
+  const printContent = `${firstScreen}${evidenceLayer}${printChapter(1, '现象', `<section class="pane"><h3>已保存故障现象</h3>${savedEntries(report.symptoms, '未保存独立结构化故障现象；不补造原始报障。')}</section><section class="pane"><h3>附加异常</h3>${savedEntries(report.additional_anomalies, '未保存独立附加异常；不以原因或告警数替代。')}</section>${renderScope(report)}${boundaries(report)}`)}
     ${printChapter(2, '链路', chains(report))}
     ${printChapter(3, '过程', processTable(evidence, false))}
     ${printChapter(4, '处置恢复', closure(report))}
