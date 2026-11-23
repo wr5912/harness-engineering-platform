@@ -13,9 +13,10 @@ import { serviceFetch, closeOpenApiTransports } from '../../src/mcp/openapi-http
 import { loadOpenApi, callOpenApiOperation } from '../../src/mcp/openapi.ts'
 import { managerSources } from '../../build.mjs'
 import { verifyMcpConsumer } from './springfox-mcp-consumer.mjs'
+import { openApiEvidencePath } from '../../../testkit/acceptance-evidence.mts'
 
 const jar = resolve(process.env.HEP_SPRINGFOX_JAR ?? 'test/fixtures/springfox-2.9.2/target/springfox-https-fixture-1.0.jar')
-const output = resolve(process.env.HEP_SPRINGFOX_EVIDENCE ?? 'test/evidence/mcp-openapi-https-20261117/springfox')
+const output = openApiEvidencePath('springfox', process.env.HEP_SPRINGFOX_EVIDENCE)
 const directory = await mkdtemp(join(tmpdir(), 'hep-springfox-'))
 let java, http, client, javaLog = ''
 try {

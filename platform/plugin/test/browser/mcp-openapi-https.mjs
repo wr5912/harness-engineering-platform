@@ -5,16 +5,17 @@ import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, writeFile, symlink, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { McpConfigStore } from '../../src/mcp/store.ts'
 import { writeMcpFixture } from '../../../testkit/mcp.mts'
 import { managerSources } from '../../build.mjs'
+import { openApiEvidencePath } from '../../../testkit/acceptance-evidence.mts'
 
 const { chromium } = await import(pathToFileURL(process.env.HEP_BROWSER_DRIVER).href)
-const output = resolve(process.env.HEP_BROWSER_EVIDENCE ?? 'test/evidence/mcp-openapi-https-20261117/browser')
+const output = openApiEvidencePath('browser', process.env.HEP_BROWSER_EVIDENCE)
 const directory = await mkdtemp(join(tmpdir(), 'hep-openapi-browser-')), servers = []
 let browser
 const listen = async server => {
