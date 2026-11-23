@@ -7,7 +7,7 @@ import type { Check } from './types.mts'
 export const mcpDependencyCheck: Check = {
   id: 'C-DEP-01', mode: 'block', scope: 'files', points: ['B'],
   async run() {
-    const { checkBusinessMcpDependencies } = await import('../plugin/build.mjs')
+    const { checkBusinessMcpDependencies } = await import('../plugin/build-runtime.mts')
     try {
       await checkBusinessMcpDependencies()
       return []
@@ -77,7 +77,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const issues = inspectPnpmProjects(resolve(process.argv[2] ?? process.cwd()))
     if (issues.length) throw new Error(issues.map(({ path, message }) => `${path} ${message}`).join('\n'))
-    const { checkBusinessMcpDependencies } = await import('../plugin/build.mjs')
+    const { checkBusinessMcpDependencies } = await import('../plugin/build-runtime.mts')
     await checkBusinessMcpDependencies()
     console.error('C-DEP-01 和 C-DEP-04 通过')
   } catch (error) {

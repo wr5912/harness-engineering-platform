@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -8,6 +9,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { writeStandaloneBundles } from '../build.mjs'
+import { runtimeFiles } from '../../../runtime/adapters/dsh-container/stage-standalone.mts'
 
 test('客户端产物使用 DSH ModuleLoader 和共享 React，导出可装载插件', () => {
   let registration
@@ -24,6 +26,26 @@ test('客户端产物使用 DSH ModuleLoader 和共享 React，导出可装载�
   assert.deepEqual(new Set(dependencies), new Set(['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives']))
   assert.equal(typeof plugin.apply, 'function')
   assert.deepEqual(Array.from(plugin.inject), ['connection', 'remote', 'remote.fileReferences', 'slots', 'layout', 'workspaces', 'uiWorkspace', 'uiSession', 'sessions', 'conversation', 'sidebarRight', 'theme', 'configForms'])
+})
+
+test('镜像 Runtime 入口按角色生成最小制品，字节与完整构建一致', t => {
+  const root = mkdtempSync(join(tmpdir(), 'runtime-bundle-roles-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dependencyArtifacts = ['business-runtime.js', 'mcp-manager.js', 'business-runtime-dependencies.json']
+  const web = new URL('../../../runtime/adapters/dsh-web/lib/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('build.outputs.json', web), 'utf8'))
+  for (const [role, bundles] of [['managed', ['model-binding-runtime.js']], ['standalone', runtimeFiles]]) {
+    const directory = join(root, role)
+    execFileSync(process.execPath, [new URL('../build-runtime.mts', import.meta.url).pathname, role, '--out-dir', directory])
+    const artifacts = [...dependencyArtifacts, ...bundles]
+    assert.deepEqual(readdirSync(directory).sort(), [...artifacts, 'dsh-web'].sort())
+    for (const file of artifacts) {
+      assert.deepEqual(readFileSync(join(directory, file)), readFileSync(new URL(`../lib/${file}`, import.meta.url)), file)
+    }
+    for (const file of ['build.outputs.json', ...manifest.files]) {
+      assert.deepEqual(readFileSync(join(directory, 'dsh-web', file)), readFileSync(new URL(file, web)), file)
+    }
+  }
 })
 
 test('链接依赖的独立制品逐字节复现实体布局，保留 JavaScript 字面量', async t => {

@@ -22,7 +22,7 @@ export function stageStandalone(target: string, program = resolve(dirname(fileUR
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const files = manifest.files
   if (manifest.schemaVersion !== 1 || !Array.isArray(files) || !files.length || new Set(files).size !== files.length
-    || !files.every((name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_-]+\.mjs$/.test(name))) throw new Error(`Web 构建输出清单无效：${manifestPath}；请重新构建平台插件`)
+    || !files.every((name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_-]+\.mjs$/.test(name))) throw new Error(`Web 构建输出清单无效：${manifestPath}；请重新构建 Runtime Web 适配器`)
   mkdirSync(join(target, 'web'), { recursive: true })
   for (const file of ['build.outputs.json', ...files]) cpSync(join(web, file), join(target, 'web', file))
   writeFileSync(join(target, 'package.json'), JSON.stringify({ private: true, type: 'module' }) + '\n')
