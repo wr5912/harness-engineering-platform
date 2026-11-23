@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { summary } from '../src/inspection/index.ts'
-import { renderInspectionChatMarkdown } from '../src/reports/inspection-operations.ts'
+import { renderInspectionChatMarkdown } from '../src/inspection/index.ts'
 
 const context = () => ({ runId: 'run-44444444-4444-4444-8444-444444444444', shared: { scope: { all: true, count: 1 }, connection_fingerprints: { master: 'fp' } } })
 

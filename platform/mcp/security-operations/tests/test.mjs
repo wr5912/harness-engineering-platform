@@ -12,11 +12,11 @@ import { workflowImportAliases } from '../workflow-imports.mts'
 const framework = dirname(dirname(fileURLToPath(import.meta.url)))
 const assets = process.env.HARNESS_ASSET_ROOT
 const root = join(assets, 'mcp')
-const { modules, unresolved, aliases } = reportModuleBindings(assets)
+const { modules: reportModules, unresolved, aliases } = reportModuleBindings(assets)
 if (unresolved.size) throw unresolved.values().next().value
 const alias = workflowImportAliases(process.env.HARNESS_PROGRAM_ROOT, aliases)
 const previousBusiness = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-process.env.HARNESS_BUSINESS_AGENTS_ROOT = modules.get(REPORT_ADVICE_IMPORT).repository
+process.env.HARNESS_BUSINESS_AGENTS_ROOT = reportModules.get(REPORT_ADVICE_IMPORT).repository
 after(() => {
   if (previousBusiness === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
   else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previousBusiness

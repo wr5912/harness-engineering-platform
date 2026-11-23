@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildInspectionOperations, renderInspectionMarkdown, renderInspectionChatMarkdown, renderInspectionMarkdownDetailed, renderInspectionOperationsHtml } from '../src/reports/inspection-operations.ts'
-import { renderInspectionReport } from '../src/inspection/index.ts'
+import { buildInspectionOperations, renderInspectionMarkdown, renderInspectionChatMarkdown, renderInspectionMarkdownDetailed, renderInspectionOperationsHtml, renderInspectionReport } from '../src/inspection/index.ts'
 
 // 全部夹具独立定义，既不引用组合私有实现，也不调用SOC或运行扫描。
 globalThis.fetch = () => { throw new Error('离线报告测试不得联网') }

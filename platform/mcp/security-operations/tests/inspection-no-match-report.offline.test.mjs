@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildInspectionOperations, renderInspectionMarkdown, renderInspectionOperationsHtml } from '../src/reports/inspection-operations.ts'
+import { buildInspectionOperations, renderInspectionMarkdown, renderInspectionOperationsHtml } from '../src/inspection/index.ts'
 
 const noMatch = (ruleId, sourceCount, destinationCount) => ({
   ruleId, ruleName: `规则${ruleId}`, ruleType: 'FORBIDDEN', status: 'not_applicable', reasonCode: 'NO_MATCHING_PAIRS', complete: true,

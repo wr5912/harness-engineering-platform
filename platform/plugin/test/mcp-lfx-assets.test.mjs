@@ -11,7 +11,7 @@ import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { businessModule, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
+import { businessModule, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -353,26 +353,28 @@ test('报告模块拒绝越界导出、摘要不符以及未登记的业务文�
   assert.throws(() => loadLfxBundle(f.data, id, model), /依赖超出.*已登记业务导出/)
 })
 
-test('巡检呈现叶及其相对依赖分别固定摘要', async t => {
-  const f = reportModuleWorkspace(t)
-  const leaf = "export { codeLabel as inspect } from './advice.mjs'\n"
-  writeFileSync(join(f.packagePath, 'inspection-report.mjs'), leaf)
-  writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({ exports: {
-    './advice': './advice.mjs', './inspection-report-v1': './inspection-report.mjs',
-  } }))
-  const binding = { ...f.binding, export: './inspection-report-v1', sha256: createHash('sha256').update(leaf).digest('hex') }
-  const id = 'inspection-report-fixture'
-  const model = fixedReportFlow(f.data, id, `export { inspect } from '${INSPECTION_REPORT_IMPORT}'`)
-  assert.throws(() => loadLfxBundle(f.data, id, model), /唯一的工作区导入登记/)
-  f.register(f.binding, { [INSPECTION_REPORT_IMPORT]: binding })
-  const { typescript } = loadLfxBundle(f.data, id, model)
-  const module = await import('data:text/javascript;base64,' + Buffer.from(typescript).toString('base64'))
-  assert.equal(module.inspect(), '固定报告摘要')
-  f.register(f.binding, { [INSPECTION_REPORT_IMPORT]: { ...binding, sha256: '0'.repeat(64) } })
-  assert.throws(() => loadLfxBundle(f.data, id, model), /内容摘要不一致/)
-  f.register({ ...f.binding, sha256: '0'.repeat(64) }, { [INSPECTION_REPORT_IMPORT]: binding })
-  assert.throws(() => loadLfxBundle(f.data, id, model), /依赖超出.*已登记业务导出/)
-})
+for (const [name, specifier] of [['HTML', INSPECTION_REPORT_IMPORT], ['操作', INSPECTION_OPERATIONS_IMPORT]]) {
+  test(`巡检 ${name} 叶及其相对依赖分别固定摘要`, async t => {
+    const f = reportModuleWorkspace(t)
+    const leaf = "export { codeLabel as inspect } from './advice.mjs'\n"
+    writeFileSync(join(f.packagePath, 'inspection-report.mjs'), leaf)
+    writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({ exports: {
+      './advice': './advice.mjs', './inspection-report-v1': './inspection-report.mjs',
+    } }))
+    const binding = { ...f.binding, export: './inspection-report-v1', sha256: createHash('sha256').update(leaf).digest('hex') }
+    const id = 'inspection-report-fixture'
+    const model = fixedReportFlow(f.data, id, `export { inspect } from '${specifier}'`)
+    assert.throws(() => loadLfxBundle(f.data, id, model), /唯一的工作区导入登记/)
+    f.register(f.binding, { [specifier]: binding })
+    const { typescript } = loadLfxBundle(f.data, id, model)
+    const module = await import('data:text/javascript;base64,' + Buffer.from(typescript).toString('base64'))
+    assert.equal(module.inspect(), '固定报告摘要')
+    f.register(f.binding, { [specifier]: { ...binding, sha256: '0'.repeat(64) } })
+    assert.throws(() => loadLfxBundle(f.data, id, model), /内容摘要不一致/)
+    f.register({ ...f.binding, sha256: '0'.repeat(64) }, { [specifier]: binding })
+    assert.throws(() => loadLfxBundle(f.data, id, model), /依赖超出.*已登记业务导出/)
+  })
+}
 
 test('生产扩展构建把固定报告导出编进独立插件', async t => {
   const f = reportModuleWorkspace(t)

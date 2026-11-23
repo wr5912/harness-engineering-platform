@@ -9,7 +9,8 @@ import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 
 export const REPORT_ADVICE_IMPORT = '@hep-extension/report-advice'
 export const INSPECTION_REPORT_IMPORT = '@hep-extension/inspection-report'
-export const reportModuleImports = [REPORT_ADVICE_IMPORT, INSPECTION_REPORT_IMPORT] as const
+export const INSPECTION_OPERATIONS_IMPORT = '@hep-extension/inspection-operations'
+export const reportModuleImports = [REPORT_ADVICE_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT] as const
 
 /** 从工作区已声明的业务包导出解析一个内容固定的模块。 */
 export function businessModule(dataRoot: string, specifier: string) {

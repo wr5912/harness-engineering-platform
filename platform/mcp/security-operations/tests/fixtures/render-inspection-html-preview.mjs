@@ -3,8 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
-import { buildInspectionOperations, renderInspectionMarkdown } from '../../src/reports/inspection-operations.ts'
-import { renderInspectionReport } from '../../src/inspection/index.ts'
+import { buildInspectionOperations, renderInspectionMarkdown, renderInspectionReport } from '../../src/inspection/index.ts'
 
 globalThis.fetch = () => { throw new Error('离线样例禁止联网') }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')

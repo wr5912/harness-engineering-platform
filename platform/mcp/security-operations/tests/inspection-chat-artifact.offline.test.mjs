@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { artifacts } from '../src/inspection/index.ts'
-import { buildInspectionOperations } from '../src/reports/inspection-operations.ts'
+import { buildInspectionOperations } from '../src/inspection/index.ts'
 
 test('同一结构化结果同时生成完整HTML、短聊天Markdown、完整Markdown与JSON，不修改原结果或伪造下载', () => {
   const result = { kind: 'status', run_id: 'offline-artifact-contract', scope: { count: 2, assetIds: [1, 2] }, items: [
