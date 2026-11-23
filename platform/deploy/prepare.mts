@@ -18,6 +18,7 @@ import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { preparePlatformBusinessBuilds } from './business-build.mts'
+import { assertOfflineProgramDependencies, programDependencyContracts, programDependencyProjects } from './program-dependencies.mts'
 
 function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
   if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })
@@ -319,6 +320,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   await prepareDockerResources(input.arch, workspaceLocalPath(programRoot, 'docker-resources', input.arch), hooks)
   if (input.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) {
     if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
+      assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
       assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive })
       return
     }
@@ -329,14 +331,21 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot }, hooks)
   const requirements = join(programRoot, 'platform/mcp/lfx/requirements.txt')
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
-  const packageFiles = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']
-  const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...['platform/plugin', 'runtime/adapters/dsh-web'].flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
+  const packageFiles = [...programDependencyContracts, 'pnpm-workspace.yaml', '.npmrc']
+  const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...programDependencyProjects.flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
   const pnpm = process.env.HEP_PNPM
   if (!pnpm) throw new Error('统一环境入口尚未提供 HEP_PNPM')
   const digest = () => JSON.stringify({ format: 3, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: sha256File(join(packageRoot(pnpm, 'pnpm'), 'package.json')), contracts: contracts.map(file => sha256File(file)) })
   const ready = join(assetsDir, 'prepared.json')
-  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) return
+  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) {
+    try {
+      assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
+      return
+    } catch (error) {
+      preparationWarning(`已准备的程序依赖缺损，正在刷新：${(error as Error).message}`, hooks)
+    }
+  }
   mkdirSync(dirname(assetsDir), { recursive: true })
   const staging = mkdtempSync(join(dirname(assetsDir), '.platform-resources-'))
   try {
@@ -354,14 +363,15 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh`, join(staging, 'dsh')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
     hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
-    for (const [source, target] of [
-      ...['platform/plugin', 'runtime/adapters/dsh-web'].map(directory => [join(programRoot, directory), join(staging, 'program', directory)]),
-      [join(home, profile), join(staging, 'data/.local/platform-home', profile)],
+    for (const [source, target, installOptions] of [
+      ...programDependencyProjects.map(directory => [join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
+      [join(home, profile), join(staging, 'data/.local/platform-home', profile), ['--no-frozen-lockfile']] as const,
     ]) {
       for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
-      await agentCommand(pnpm, ['install', '--no-frozen-lockfile'], { signal: hooks.signal, cwd: target, capture: false })
+      await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false })
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })
+    assertOfflineProgramDependencies(programRoot, join(staging, 'program'))
     writeFileSync(join(staging, 'prepared.json'), digest())
     replacePlatformResources(assetsDir, staging)
   } finally { rmSync(staging, { recursive: true, force: true }) }

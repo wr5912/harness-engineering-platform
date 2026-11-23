@@ -131,15 +131,16 @@ function releaseFixture(t, arch, role) {
   write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  test:\n    arch: ${arch}\n    platform:\n      assetsDir: program:../platform-assets\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`)
   const pnpm = join(f.root, 'bin/pnpm')
   write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
+  const invoke = (...args) => spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
+    ...args, '--program-root', f.program, '--data-root', f.data, '--environment', 'test'], {
+    encoding: 'utf8', env: { ...process.env, HEP_PYTHON: process.env.HEP_PYTHON || 'python3', HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
+  })
   const run = (...args) => {
-    const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
-      ...args, '--program-root', f.program, '--data-root', f.data, '--environment', 'test'], {
-      encoding: 'utf8', env: { ...process.env, HEP_PYTHON: process.env.HEP_PYTHON || 'python3', HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
-    })
+    const result = invoke(...args)
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
   }
-  return { ...f, assets, run }
+  return { ...f, assets, invoke, run }
 }
 
 test('统一准备 all 分开保留 managed 归档和 standalone 独立资源，重跑只验收已归档镜像', t => {
@@ -152,6 +153,14 @@ test('统一准备 all 分开保留 managed 归档和 standalone 独立资源，
   const managed = inspectImageArchive(platformArchive, tags.managed, arch)
   for (const path of ['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/platform/plugin/node_modules', 'program/runtime/adapters/dsh-web/node_modules']) {
     write(join(f.assets, path, '.fixture'), '预备平台资源')
+  }
+  const web = 'runtime/adapters/dsh-web'
+  write(join(f.program, web, 'package.json'), '{}')
+  write(join(f.program, web, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+  for (const directory of ['platform/plugin', web]) {
+    const offline = join(f.assets, 'program', directory)
+    for (const name of ['package.json', 'pnpm-lock.yaml']) write(join(offline, name), readFileSync(join(f.program, directory, name)))
+    write(join(offline, 'node_modules/.pnpm/lock.yaml'), readFileSync(join(f.program, directory, 'pnpm-lock.yaml')))
   }
   write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), `import json,sys\nrole='managed' if 'managed' in sys.argv else 'standalone'\nprint(json.dumps({'tag':${JSON.stringify(tags)}[role],'fingerprint':${JSON.stringify(fingerprints)}[role]}))\n`)
   const standaloneRoot = join(f.root, 'standalone-fixture'), standaloneArchive = join(f.root, 'standalone-fixture.tar')
@@ -189,6 +198,13 @@ else process.exit(91);
   const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.equal(calls.filter(args => args[0] === 'save').length, 1)
   assert.equal(calls.filter(args => args[0] === 'run' && args.includes(standalone.id)).length, 2)
+
+  rmSync(join(f.assets, 'program/platform/plugin/node_modules/.pnpm/lock.yaml'))
+  const incomplete = f.invoke('release-prepare', '--kind', 'platform')
+  assert.equal(incomplete.status, 1, incomplete.stderr)
+  assert.match(incomplete.stderr, /离线程序依赖与冻结源码不一致.*node_modules\/\.pnpm\/lock.yaml/)
+  assert.equal(sha256File(platformArchive), digest)
+  assert.ok(existsSync(join(f.assets, 'node/.fixture')))
 })
 
 test('旧 standalone 环境继续共享原归档，独立准备原位刷新资源清单', t => {

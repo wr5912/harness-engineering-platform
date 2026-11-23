@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
@@ -79,6 +79,52 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
     assert.equal(existsSync(join(staging, 'harness-engineering-platform/.git')), false)
     assert.ok(existsSync(join(staging, 'install/repositories/program.bundle')))
   } finally { close() }
+})
+
+test('程序封包使用冻结源码核对离线依赖，拒绝陈旧锁和缺失的顶层链接', t => {
+  const { root, close } = workspace()
+  t.after(close)
+  const program = join(root, 'program'), assets = join(root, 'assets')
+  const write = (path, content) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content) }
+  const plugin = 'platform/plugin', web = 'runtime/adapters/dsh-web'
+  const pkg = '{"dependencies":{"ajv":"8.20.0"}}\n', lock = 'lockfileVersion: 9\n'
+  for (const [directory, manifest] of [[plugin, pkg], [web, '{}\n']]) {
+    write(join(program, directory, 'package.json'), manifest)
+    write(join(program, directory, 'pnpm-lock.yaml'), lock)
+    write(join(assets, 'program', directory, 'package.json'), manifest)
+    write(join(assets, 'program', directory, 'pnpm-lock.yaml'), lock)
+    write(join(assets, 'program', directory, 'node_modules/.pnpm/lock.yaml'), lock)
+  }
+  const git = (...args) => run('git', ['-C', program, ...args])
+  git('init', '-b', 'main'); git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid')
+  git('remote', 'add', 'origin', 'https://example.invalid/program.git')
+  git('add', '.'); git('commit', '-m', 'fixture')
+  // 工作树上的依赖合同发生修改时，默认包仍依据 Git 快照。
+  write(join(program, plugin, 'package.json'), '{"dependencies":{"ajv":"9.0.0"}}\n')
+  const modules = join(assets, 'program', plugin, 'node_modules')
+  const store = '.pnpm/ajv@8.20.0/node_modules/ajv'
+  write(join(modules, store, 'package.json'), '{"name":"ajv","version":"8.20.0"}\n')
+  const cachedLock = join(assets, 'program', plugin, 'pnpm-lock.yaml')
+  write(cachedLock, 'old lock\n')
+  assert.throws(() => copyProgram(program, join(root, 'old-lock'), assets), /platform\/plugin.*pnpm-lock.yaml/)
+  write(cachedLock, lock)
+  assert.throws(() => copyProgram(program, join(root, 'missing-direct'), assets), /platform\/plugin.*node_modules\/ajv/)
+  symlinkSync(store, join(modules, 'ajv'))
+  const staged = join(root, 'valid')
+  copyProgram(program, staged, assets)
+  const packaged = join(staged, 'harness-engineering-platform', plugin)
+  assert.equal(readFileSync(join(packaged, 'package.json'), 'utf8'), pkg)
+  assert.equal(readlinkSync(join(packaged, 'node_modules/ajv')), store)
+  rmSync(join(modules, 'ajv'))
+  write(join(modules, 'ajv/package.json'), '{"name":"ajv","version":"8.20.0"}\n')
+  copyProgram(program, join(root, 'physical-direct'), assets)
+  const external = join(root, 'external-modules')
+  renameSync(modules, external)
+  symlinkSync(external, modules)
+  assert.throws(() => copyProgram(program, join(root, 'absolute-modules'), assets), /node_modules 目录指向离线项目之外/)
+  rmSync(modules)
+  symlinkSync(relative(dirname(modules), external), modules)
+  assert.throws(() => copyProgram(program, join(root, 'external-modules-link'), assets), /node_modules 目录指向离线项目之外/)
 })
 
 test('文件 SHA 保留空文件、二进制、跨块末尾和连续调用的完整摘要', () => {
@@ -402,7 +448,10 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         write(join(standalone, 'package.json'), '{"dependencies":{}}')
         write(join(standalone, 'package-lock.json'), '{"packages":{"":{"dependencies":{}}}}')
         write(join(standalone, 'requirements.txt'), '')
-        write(join(program, 'platform/plugin/package.json'), '{}')
+        for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+          write(join(program, directory, 'package.json'), '{}')
+          write(join(program, directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+        }
         for (const name of ['mcp-manager.js', 'business-runtime.js']) {
           write(join(program, 'platform/plugin/lib', name), 'export default true\n')
         }
@@ -456,8 +505,12 @@ if(existsSync(advance)) {
     write(join(data, '.local/artifacts/research/report.md'), 'historical-report')
     write(join(data, '.local/business-sources/managed-projections/fixture/runtime.wasm'), 'source-host projection')
     write(join(data, '.local/business-sources/retained/source.txt'), 'other source state')
-    for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js',
-      'program/platform/plugin/node_modules/stub', 'program/runtime/adapters/dsh-web/node_modules/stub']) write(join(assets, path), '')
+    for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js']) write(join(assets, path), '')
+    for (const directory of ['platform/plugin', 'runtime/adapters/dsh-web']) {
+      write(join(assets, 'program', directory, 'package.json'), '{}')
+      write(join(assets, 'program', directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+      write(join(assets, 'program', directory, 'node_modules/.pnpm/lock.yaml'), 'lockfileVersion: 9\n')
+    }
     for (const path of ['node/bin/node', 'pnpm/bin/pnpm', 'python/bin/python3']) {
       write(join(assets, path), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n')
       chmodSync(join(assets, path), 0o755)

@@ -22,6 +22,7 @@ import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
 import { copyBrowserTools } from './browser-image.mts'
+import { assertOfflineProgramDependencies, programDependencyProjects } from './program-dependencies.mts'
 import { frozenCompositionSourceDirectory, materializeFrozenCompositionSources, publishFrozenCompositions } from './frozen-compositions.mts'
 
 export interface PackOptions {
@@ -111,12 +112,12 @@ export function copyProgram(programRoot: string, staging: string, assetsDir?: st
   const web = join(programRoot, 'runtime/adapters/dsh-web/lib')
   if (existsSync(web)) copyTree(web, join(target, 'runtime/adapters/dsh-web/lib'))
   if (assetsDir) {
-    const preparedPlugin = join(assetsDir, 'program', 'platform', 'plugin', 'node_modules')
-    const preparedWeb = join(assetsDir, 'program', 'runtime', 'adapters', 'dsh-web', 'node_modules')
-    if (!existsSync(preparedPlugin)) throw new Error(`离线资源缺少平台插件依赖：${preparedPlugin}`)
-    if (!existsSync(preparedWeb)) throw new Error(`离线资源缺少 Web 适配器依赖：${preparedWeb}`)
-    copyAsset(preparedPlugin, join(target, 'platform', 'plugin', 'node_modules'))
-    copyAsset(preparedWeb, join(target, 'runtime', 'adapters', 'dsh-web', 'node_modules'))
+    const prepared = join(assetsDir, 'program')
+    assertOfflineProgramDependencies(target, prepared)
+    for (const directory of programDependencyProjects) {
+      copyAsset(realpathSync(join(prepared, directory, 'node_modules')), join(target, directory, 'node_modules'))
+    }
+    assertOfflineProgramDependencies(target, target)
   }
   return repository
 }
