@@ -1,4 +1,4 @@
-import { safeProjection } from './reports/common.ts'
+import { safeProjection } from '@hep-extension/report-document'
 
 export type DependencyStage = 'configuration' | 'discovery' | 'decode' | 'invocation' | 'execution'
 

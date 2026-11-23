@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import test, { after } from 'node:test'
 import { THREAT_SOURCE_COMMIT } from '../src/threat/source.ts'
 import { build } from 'esbuild'
+import { reportModuleBindings } from '../../../extensions/business-module.mts'
 
 const repository = process.env.HARNESS_ASSET_ROOT
 const plugin = process.cwd()
@@ -19,7 +20,8 @@ async function modules() {
   if (!built) built = (async () => {
     buildRoot = await mkdtemp(join(tmpdir(), 'threat-equivalence-build-'))
     const outfile = join(buildRoot, 'runtime.mjs')
-    await build({ stdin: { contents: `export * from ${JSON.stringify(new URL('../src/threat/index.ts', import.meta.url).pathname)}; export { createThreatBridge } from ${JSON.stringify(new URL('../src/threat/bridge.ts', import.meta.url).pathname)}`, resolveDir: plugin }, outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
+    await build({ stdin: { contents: `export * from ${JSON.stringify(new URL('../src/threat/index.ts', import.meta.url).pathname)}; export { createThreatBridge } from ${JSON.stringify(new URL('../src/threat/bridge.ts', import.meta.url).pathname)}`, resolveDir: plugin },
+      outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', alias: reportModuleBindings(repository).aliases })
     return import(`file://${outfile}`)
   })()
   return built

@@ -1,6 +1,6 @@
 import { BlockList, isIP } from 'node:net'
 import { buildInspectionDocument } from '@hep-extension/inspection-report'
-import { renderDocument, reportFormatting, safeProjection } from '../reports/common.ts'
+import { renderDocument, reportFormatting, safeProjection } from '@hep-extension/report-document'
 import { createInspectionOperations, withCompletion } from '@hep-extension/inspection-operations'
 import { publicErrorText } from '../error.ts'
 import type { CompositionWorkflow, WorkflowContext } from '@harness-platform/mcp/extension'

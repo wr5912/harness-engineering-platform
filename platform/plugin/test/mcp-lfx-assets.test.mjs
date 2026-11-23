@@ -11,7 +11,7 @@ import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ASSET_ALERTS_IMPORT, businessModule, DIAGNOSTIC_EVIDENCE_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT } from '../../extensions/business-module.mts'
+import { ASSET_ALERTS_IMPORT, businessModule, DIAGNOSTIC_EVIDENCE_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -353,7 +353,7 @@ test('报告模块拒绝越界导出、摘要不符以及未登记的业务文�
   assert.throws(() => loadLfxBundle(f.data, id, model), /依赖超出.*已登记业务导出/)
 })
 
-for (const [name, specifier] of [['巡检 HTML', INSPECTION_REPORT_IMPORT], ['巡检操作', INSPECTION_OPERATIONS_IMPORT], ['故障证据', DIAGNOSTIC_EVIDENCE_IMPORT]]) {
+for (const [name, specifier] of [['巡检 HTML', INSPECTION_REPORT_IMPORT], ['巡检操作', INSPECTION_OPERATIONS_IMPORT], ['故障证据', DIAGNOSTIC_EVIDENCE_IMPORT], ['报告文档', REPORT_DOCUMENT_IMPORT]]) {
   test(`${name} 业务叶及其相对依赖分别固定摘要`, async t => {
     const f = reportModuleWorkspace(t)
     const leaf = "export { codeLabel as inspect } from './advice.mjs'\n"
@@ -387,19 +387,27 @@ test('生产扩展构建把固定报告导出编进独立插件', async t => {
     encoding: 'utf8', env: { ...process.env, HARNESS_ASSET_ROOT: f.data, HARNESS_PROGRAM_ROOT: program },
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
+  const document = 'export function safeProjection(value) { return value }'
+  const documentPath = join(f.packagePath, 'report-document.mjs')
+  const documentBinding = { ...f.binding, export: './report-document-v1',
+    sha256: createHash('sha256').update(document).digest('hex') }
+  writeFileSync(documentPath, document)
   const register = (advice, source) => {
     const assetFile = join(f.packagePath, 'asset-alerts.mjs')
     writeFileSync(assetFile, source)
-    f.register(advice, { [ASSET_ALERTS_IMPORT]: {
+    f.register(advice, { [REPORT_DOCUMENT_IMPORT]: documentBinding, [ASSET_ALERTS_IMPORT]: {
       ...f.binding, export: './asset-alerts-v1', sha256: createHash('sha256').update(source).digest('hex'),
     } })
   }
   writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({
-    exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs' },
+    exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs', './report-document-v1': './report-document.mjs' },
   }))
   const asset = 'export const assetAlertsFlow = { steps: () => ["固定资产查询"] }'
   assert.throws(build, /资产告警|唯一的工作区导入登记/)
   register(f.binding, asset)
+  rmSync(documentPath)
+  assert.throws(build, /report-document.*包、公开导出或文件不可用/)
+  writeFileSync(documentPath, document)
   const output = build()
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
   writeFileSync(f.file, updated)

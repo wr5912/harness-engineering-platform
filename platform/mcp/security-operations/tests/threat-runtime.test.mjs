@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test, { after } from 'node:test'
 import { build } from 'esbuild'
+import { reportModuleBindings } from '../../../extensions/business-module.mts'
 
 const repository = process.env.HARNESS_ASSET_ROOT
 const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || process.env.PYTHON || '/usr/bin/python3.10'
@@ -13,7 +14,8 @@ async function runtimeModule() {
   if (!modulePromise) modulePromise = (async () => {
     moduleRoot = await mkdtemp(join(tmpdir(), 'threat-build-'))
     const outfile = join(moduleRoot, 'runtime.mjs')
-    await build({ entryPoints: [new URL('../src/threat/index.ts', import.meta.url).pathname], outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
+    await build({ entryPoints: [new URL('../src/threat/index.ts', import.meta.url).pathname], outfile, bundle: true,
+      platform: 'node', format: 'esm', logLevel: 'silent', alias: reportModuleBindings(repository).aliases })
     return import(`file://${outfile}`)
   })()
   return modulePromise

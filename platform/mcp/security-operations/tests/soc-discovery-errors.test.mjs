@@ -2,11 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { reportModuleBindings } from '../../../extensions/business-module.mts'
 
 const program = process.env.HARNESS_PROGRAM_ROOT
 if (!program) throw new Error('需要 HARNESS_PROGRAM_ROOT')
 const { build } = createRequire(join(program, 'platform/plugin/package.json'))('esbuild')
-const { outputFiles } = await build({ entryPoints: [new URL('../src/soc.ts', import.meta.url).pathname], bundle: true, write: false, format: 'esm', platform: 'node', nodePaths: [join(program, 'platform/plugin/node_modules')] })
+const { outputFiles } = await build({ entryPoints: [new URL('../src/soc.ts', import.meta.url).pathname], bundle: true,
+  write: false, format: 'esm', platform: 'node', nodePaths: [join(program, 'platform/plugin/node_modules')],
+  alias: reportModuleBindings(process.env.HARNESS_ASSET_ROOT).aliases })
 const { createSoc } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
 
 const servers = () => [{ id: 'master', enabled: true, specUrl: 'https://example.invalid/openapi.json' }]

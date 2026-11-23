@@ -21,9 +21,10 @@ if (process.argv.includes('--path')) {
   process.exit(0)
 }
 const data = join(assetRoot, 'mcp')
-const { ASSET_ALERTS_IMPORT, assertReportModuleImports, businessModule, reportModuleBindings } = await import('../../extensions/business-module.mts')
+const { ASSET_ALERTS_IMPORT, REPORT_DOCUMENT_IMPORT, assertReportModuleImports, businessModule, reportModuleBindings } = await import('../../extensions/business-module.mts')
 const { modules, unresolved, aliases: reportAliases } = reportModuleBindings(assetRoot)
 const assetAlerts = businessModule(assetRoot, ASSET_ALERTS_IMPORT)
+if (unresolved.has(REPORT_DOCUMENT_IMPORT)) throw unresolved.get(REPORT_DOCUMENT_IMPORT)
 const fixedSources = new Map([...modules.values(), assetAlerts].map(entry => [entry.file, 'business/' + entry.path]))
 const fixedRoots = Object.fromEntries([...fixedSources].map(([file, name]) => [name, file]))
 const aliases = workflowImportAliases(programRoot, reportAliases)

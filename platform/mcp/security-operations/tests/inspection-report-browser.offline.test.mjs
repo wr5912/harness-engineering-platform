@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const { chromium } = await import(process.env.HARNESS_BROWSER_MODULE || 'playwright-core')
 import { renderInspectionReport } from '../src/inspection/index.ts'
-import { renderDocument } from '../src/reports/common.ts'
+import { renderDocument } from '@hep-extension/report-document'
 
 const section = (kind, items) => ({ kind, status: 'completed', counts: { normal: 0, abnormal: 0, unknown: 0, not_applicable: 0, failed: 0 }, items })
 const inspection = {

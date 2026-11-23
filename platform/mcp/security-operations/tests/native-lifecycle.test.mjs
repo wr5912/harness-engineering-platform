@@ -9,7 +9,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { build } from 'esbuild'
-import { ASSET_ALERTS_IMPORT, businessModule } from '../../../extensions/business-module.mts'
+import { ASSET_ALERTS_IMPORT, REPORT_DOCUMENT_IMPORT, businessModule } from '../../../extensions/business-module.mts'
 import { writeMcpFixture } from '../../../testkit/mcp.mts'
 import { publishCompositionVersion, readCompositions, writeCompositions } from '../../../plugin/src/mcp/compositions.ts'
 
@@ -26,7 +26,8 @@ test('真实 Cordis 生命周期保持已发布服务身份，扩展前后原生
     if (previousRoot === undefined) delete process.env.HARNESS_ASSET_ROOT; else process.env.HARNESS_ASSET_ROOT = previousRoot
   })
   await writeFile(join(temporary, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-native-lifecycle',
-    extensions: [{ id, path, imports: { [ASSET_ALERTS_IMPORT]: imports[ASSET_ALERTS_IMPORT] } }],
+    extensions: [{ id, path, imports: { [ASSET_ALERTS_IMPORT]: imports[ASSET_ALERTS_IMPORT],
+      [REPORT_DOCUMENT_IMPORT]: imports[REPORT_DOCUMENT_IMPORT] } }],
   }))
   await mkdir(join(temporary, 'mcp'))
   const catalog = join(temporary, 'mcp/compositions.json')

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { reportModuleBindings } from '../../../extensions/business-module.mts'
 import { workflowImportAliases } from '../workflow-imports.mts'
 const { build } = createRequire(new URL('../../../plugin/package.json', import.meta.url))('esbuild')
 
@@ -31,7 +32,8 @@ async function managerModule(t) {
   // 仅载入生产构建插件的定义，不执行 build.mjs 顶层的整套构建。
   const { managerSources } = await import('../../../plugin/build.mjs')
   const outfile = join(directory, 'manager.mjs')
-  const alias = workflowImportAliases(fileURLToPath(new URL('../../../../', import.meta.url)))
+  const alias = workflowImportAliases(fileURLToPath(new URL('../../../../', import.meta.url)),
+    reportModuleBindings(process.env.HARNESS_ASSET_ROOT).aliases)
   await build({ stdin: { contents: `export * from 'harness-mcp-manager-server'; export { createNativeThreatServices } from ${JSON.stringify(new URL('../src/threat-services.ts', import.meta.url).pathname)}`, resolveDir: process.cwd(), loader: 'ts' },
     outfile, bundle: true, platform: 'node', format: 'esm', packages: 'external', alias, plugins: [managerSources] })
   return import(pathToFileURL(outfile).href)

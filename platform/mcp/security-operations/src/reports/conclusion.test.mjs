@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildConclusion, buildFaultDocument } from '@hep-extension/report-advice'
-import { renderDocument, reportFormatting, safeProjection } from './common.ts'
+import { renderDocument, reportFormatting, safeProjection } from '@hep-extension/report-document'
 
 const renderTroubleshootingReport = value => renderDocument(buildFaultDocument(safeProjection(value), reportFormatting))
 

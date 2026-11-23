@@ -7,6 +7,7 @@ const mounts = new Map([
   ['@hep-extension/report-advice', ['advice.mjs', 'HEP_REPORT_ADVICE_SHA256']],
   ['@hep-extension/inspection-report', ['inspection-report.mjs', 'HEP_INSPECTION_REPORT_SHA256']],
   ['@hep-extension/inspection-operations', ['inspection-operations.mjs', 'HEP_INSPECTION_OPERATIONS_SHA256']],
+  ['@hep-extension/report-document', ['report-document.mjs', 'HEP_REPORT_DOCUMENT_SHA256']],
 ])
 let locate
 if ([...mounts.values()].some(([, key]) => process.env[key])) {
