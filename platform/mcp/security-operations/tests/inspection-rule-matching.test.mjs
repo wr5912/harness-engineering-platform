@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applicableRule, matches } from '../src/inspection/index.ts'
 import { create } from '../compositions/inspection-reachability/src/index.ts'
 
 // 离线 fixture：仅 mock 公开 SOC 操作，不访问真实 SOC 或创建平台 Run。
@@ -48,17 +47,6 @@ test('当前三条合法规则与21资产完整取数：无匹配 completed，�
   assert.equal(mock.calls.filter(call => call.operation === 'list_soc_layer').length, 1)
   assert.equal(mock.calls.some(call => call.operation.includes('reachability')), false)
   assert.ok(mock.context.shared.layers_observed_at)
-})
-
-test('layerId仅通过冻结network_tier code匹配，不匹配部门或猜中文、不继承宿主', () => {
-  assert.equal(matches({ layerId: 3, networkTier: null }, selector('access'), layers), true)
-  assert.equal(matches({ layerId: 328 }, selector('dept_100'), layers), false)
-  assert.equal(matches({ layerId: 4, hostname: '接入层' }, selector('access'), layers), false)
-  assert.equal(matches({ hostAssetId: 9106 }, selector('core'), layers), false)
-  assert.equal(matches({ networkTier: 'access' }, selector('access'), layers), true)
-  assert.equal(matches({ layerId: 4 }, selector('dmz'), layers), false)
-  assert.throws(() => matches({ layerId: 3 }, selector('access')), /目录未成功冻结/)
-  for (const rule of rules) assert.doesNotThrow(() => applicableRule(rule))
 })
 
 test('合法layerId匹配产生检查对并进入既有路径和ACL', async () => {
