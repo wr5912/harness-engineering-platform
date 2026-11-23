@@ -478,6 +478,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       await prepareBuildEnvironment(command, programRoot)
       const { releasePlan } = await import('./release-config.mts')
       if (command === 'release-prepare') {
+        const { businessAgentsRoot } = await import('../plugin/src/workspace.ts')
+        const { readBusinessAssetContract, verifyBusinessAssetCatalog } = await import('../plugin/src/agents/business-asset-contract.ts')
+        const business = businessAgentsRoot(dataRoot)
+        if (readBusinessAssetContract(business) || existsSync(join(dirname(programRoot), '.hep-lab/sources.json'))) {
+          verifyBusinessAssetCatalog(business)
+        }
         const plan = releasePlan(programRoot, dataRoot, environment)
         const { prepareRuntimeImage, preparePlatformResources, prepareLocalRuntimeImage } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))

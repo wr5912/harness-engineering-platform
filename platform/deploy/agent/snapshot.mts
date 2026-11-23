@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 import { candidateFiles } from '../../plugin/src/tasks/files.ts'
 import { assertStandaloneVersionSupported } from '../../plugin/src/agents/version-source.ts'
@@ -179,10 +178,8 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const repository = source.repository_root
   assertStandaloneVersionSupported(source)
   if (source.agent_id !== input.agentId) throw new Error('所选版本不属于当前智能体')
+  if (!source.preset_id) throw new Error('独立运行包需要 Harness 的 preset_id')
   const candidate = resolve(repository, source.candidate_root, '..')
-  const { load } = createRequire(join(input.programRoot, 'platform/plugin/package.json'))('js-yaml')
-  const harness = load(readFileSync(join(candidate, 'harness.yaml'), 'utf8')) as any
-  source.preset_id = harness.loadable_assets.preset_id
   if (source.profile === 'sdk' && source.profile_manifest) {
     const profile = JSON.parse(readFileSync(join(repository, source.profile_manifest), 'utf8'))
     const bundles = profile.dsh?.profile?.bundles

@@ -9,6 +9,7 @@ import { harnessSource } from './version-source.ts'
 import { assetText } from './asset-text.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
+import { readBusinessAssetContract, validateBusinessAsset } from './business-asset-contract.ts'
 
 import { businessIdentity, BUSINESS_AGENT_ID as AGENT_ID } from '../business-identity.ts'
 export { businessIdentity } from '../business-identity.ts'
@@ -41,6 +42,10 @@ export function businessVersions(root: string, id: string) {
 
 /** Git tag 只物化为本机运行缓存，业务仓仍是唯一资产来源。 */
 export function businessSource(root: string, selector: string): Record<string, any> {
+  return resolveBusinessSource(root, selector).source
+}
+
+function resolveBusinessSource(root: string, selector: string) {
   const { id, tag } = businessIdentity(selector)
   if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
   const origin = businessAgentsRoot(root), base = `agents/${id}`
@@ -67,12 +72,15 @@ export function businessSource(root: string, selector: string): Record<string, a
     const file = dataPath(repository, path)
     return optional && !existsSync(file) ? undefined : readFileSync(file, 'utf8')
   }
-  const text = read(`${base}/harness.yaml`)!
+  const path = `${base}/harness.yaml`, text = read(path)!
   const harness = load(text) as Record<string, any>
+  validateBusinessAsset(readBusinessAssetContract(origin, commit), 'harness', harness, path)
   if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
-  return { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
+  const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
+    ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
     source_id: `business:${id}${tag === undefined ? '' : `@${encodeURIComponent(tag)}`}`, repository_root: repository,
     business_repository: origin, ...(tag === undefined ? {} : { tag, source_commit: commit }) }
+  return { source, harness }
 }
 
 export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
@@ -87,9 +95,11 @@ export function runtimeSource(root: string, selector: string, commit?: string): 
 export function businessSources(root: string) {
   const repository = businessAgentsRoot(root)
   const file = join(repository, 'manifest.yaml')
-  const manifest = existsSync(file) ? load(readFileSync(file, 'utf8')) as Record<string, any> : {}
+  const contract = readBusinessAssetContract(repository)
+  const manifest = existsSync(file) ? load(readFileSync(file, 'utf8')) as Record<string, any> : undefined
+  validateBusinessAsset(contract, 'manifest', manifest, 'manifest.yaml')
   const sources: Record<string, Record<string, any>> = {}, errors: Record<string, string> = {}
-  for (const entry of manifest.agents ?? []) {
+  for (const entry of manifest?.agents ?? []) {
     if (entry.status !== 'active') continue
     const id = entry.agent_id
     try {
@@ -101,9 +111,9 @@ export function businessSources(root: string) {
 }
 
 export function businessDetail(root: string, selector: string, revision?: { branch: string | null; commit: string | null; asset_commit: string | null; dirty: boolean; versions: ReturnType<typeof businessVersions> }, snapshot?: { files: string[]; digest: string }) {
-  const source = businessSource(root, selector), repository = source.repository_root, id = source.agent_id as string
+  const { source, harness } = resolveBusinessSource(root, selector)
+  const repository = source.repository_root, id = source.agent_id as string
   const path = `agents/${id}`, directory = dataPath(repository, path)
-  const harness = load(readFileSync(dataPath(directory, 'harness.yaml'), 'utf8')) as Record<string, any>
   const files = snapshot?.files ?? candidateFiles(directory).sort()
   const origin = source.business_repository
   const info = (args: string[]) => {
@@ -261,12 +271,6 @@ export async function businessEdit(root: string, selector: string, edits: Record
     if (edit.content !== null) {
       assertAssetPath(target.rel, edit.content)
       if (!assetText(target.rel, edit.content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
-      if (target.rel === 'harness.yaml') {
-        let harness: any
-        try { harness = load(edit.content) }
-        catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: target.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
-        if (harness?.agent?.id !== target.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
-      }
     } else if (target.rel === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
     return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content: edit.content as string | null }
   })
@@ -275,6 +279,14 @@ export async function businessEdit(root: string, selector: string, edits: Record
   for (const row of rows) {
     assetLocation(root, selector, row.original.path)
     assetLocation(root, selector, row.path)
+    if (row.rel === 'harness.yaml') {
+      let harness: Record<string, any>
+      try { harness = load(row.content!) as Record<string, any> }
+      catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
+      if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
+      try { validateBusinessAsset(readBusinessAssetContract(row.source.business_repository), 'harness', harness, row.path) }
+      catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
+    }
     const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null
     if ((current === null ? null : sha256(current)) !== (row.before === null ? null : sha256(row.before))) {
       throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
