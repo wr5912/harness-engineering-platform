@@ -1067,6 +1067,43 @@ test('从 Run 转入的用例经过普通编辑仍保留来源引用，注释不
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
+test('评测列表只展示冻结业务 Run，旧清单无法从可变 Experiment 补足身份', async t => {
+  const { createAgentsHandler } = await loadServer()
+  const fx = fixture()
+  t.after(() => rm(fx.root, { recursive: true, force: true }))
+  const workspace = JSON.parse(readFileSync(join(fx.root, 'workspace.json'), 'utf8'))
+  const historicalId = 'EXP-test-agent-001'
+  const historicalSource = `experiment:${historicalId}`
+  const businessSource = `business:test-agent@${fx.commit}`
+  write(join(fx.root, 'evolution/experiments', historicalId, 'change.yaml'),
+    `agent_id: test-agent\nexperiment_id: ${historicalId}\n`)
+  function seed(runId, source, manifest) {
+    const time = '2026-11-22T00:00:00Z'
+    write(join(fx.root, '.local/evaluation-jobs', `${runId}.json`), JSON.stringify({
+      schema_version: '2.0', run_id: runId, source, asset_root: fx.root, workspace_id: workspace.id,
+      status: 'completed', started_at: time, updated_at: time, stdout: '', stderr: '',
+    }))
+    const run = join(fx.root, 'evolution/runs', runId)
+    write(join(run, 'run.yaml'), JSON.stringify({ run_id: runId, source_id: source, status: 'completed', ...manifest }))
+    write(join(run, 'inputs.lock.json'), JSON.stringify({ run_id: runId, source_id: source }))
+  }
+  const businessRun = 'run-11111111-1111-4111-8111-111111111111'
+  const historicalRun = 'run-22222222-2222-4222-8222-222222222222'
+  const incompleteRun = 'run-33333333-3333-4333-8333-333333333333'
+  seed(businessRun, businessSource, { agent_id: 'test-agent' })
+  seed(historicalRun, historicalSource, { experiment_id: historicalId })
+  seed(incompleteRun, businessSource, {})
+  const before = snapshot(fx.root)
+  const list = await rpc(createAgentsHandler(fx.root), 'eval/list')
+  assert.deepEqual(list.runs.map(({ run_id, agent_id, experiment_id }) => ({ run_id, agent_id, experiment_id })), [
+    { run_id: businessRun, agent_id: 'test-agent', experiment_id: businessSource },
+  ])
+  assert.deepEqual(list.pending, [])
+  assert.deepEqual(list.errors.map(({ path, code }) => [path, code]).sort(), [historicalRun, incompleteRun]
+    .map(id => [`evaluation-jobs/${id}.json`, 'run_read_failed']))
+  assert.deepEqual(snapshot(fx.root), before)
+})
+
 test('eval job status parses redacted stdout result', async () => {
   const { createAgentsHandler } = await loadServer()
   const fx = fixture()

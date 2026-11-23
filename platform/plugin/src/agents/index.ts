@@ -39,7 +39,6 @@ import { discoverTaskCapabilities, type CapabilityOptions } from '../tasks/capab
 import { candidateFiles, dataPath } from '../tasks/files.ts'
 import { previewTaskAssembly, applyTaskAssembly, type TaskAssemblyInput } from '../tasks/assembly.ts'
 import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/mcp-fixture.mts'
-import { assertVersionIdentity } from './version-source.ts'
 import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource } from './business-source.ts'
 import { inspectLegacy, readResearchReference } from './research.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
@@ -217,23 +216,6 @@ async function agentDescription(root: string, payload: JsonMap, signal?: AbortSi
     name: typeof asset.name === 'string' ? asset.name : null,
     notes: typeof asset.notes === 'string' ? asset.notes : null,
     description: typeof preset.description === 'string' ? preset.description : null, skills })
-}
-
-function historicalRunAgentId(root: string, id: string) {
-  experimentIdValue(id)
-  const base = join(root, 'evolution/experiments', id)
-  const file = join(base, 'change.yaml')
-  let content: string
-  try { content = readFileSync(file, 'utf8') }
-  catch (error) {
-    const filesystemCode = (error as NodeJS.ErrnoException).code ?? 'unknown'
-    throw new RpcError('asset_read_failed', filesystemCode === 'ENOENT' ? '版本清单不存在' : '版本清单读取失败',
-      { path: repoRelative(root, file), filesystem_code: filesystemCode })
-  }
-  const change = readYamlMap(root, file, content)
-  try { assertVersionIdentity(id, change) }
-  catch { throw new RpcError('invalid_request', 'change.yaml 与版本身份不一致', { experiment_id: id }) }
-  return change.agent_id as string
 }
 
 function casesFromEvaluation(parsed: unknown) {
@@ -653,17 +635,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         }
         case 'eval/start': return ok(await jobs!.start(body))
         case 'eval/batch-start': return ok(await jobs!.startBatch(body.requests, undefined, signal))
-        case 'eval/list': {
-          const observed = jobs!.list()
-          return ok({ ...observed, runs: observed.runs.map(run => {
-            const experimentId = run.experiment_id ?? (run.source.startsWith('experiment:') ? run.source.slice('experiment:'.length) : null)
-            let agentId: string | null = run.agent_id ?? null
-            if (!agentId && experimentId && EXP_ID.test(experimentId)) {
-              try { agentId = historicalRunAgentId(root, experimentId) } catch { /* 来源可能已移除，原 Run 仍可查询。 */ }
-            }
-            return { ...run, experiment_id: experimentId, agent_id: agentId }
-          }) })
-        }
+        case 'eval/list': return ok(jobs!.list())
         case 'eval/status': return ok(jobs!.status(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
         case 'eval/cancel': return ok(jobs!.cancel(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
         case 'runs/delete': return ok(jobs!.remove(body.run_ids))
