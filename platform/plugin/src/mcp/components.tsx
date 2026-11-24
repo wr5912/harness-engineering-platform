@@ -8,11 +8,3 @@ export function PasswordInput(props: InputHTMLAttributes<HTMLInputElement>) {
     </button>
   </span>
 }
-
-export function PublishedService({ service }: { service: any }) {
-  return <div className="mcp-card" aria-label="已发布组合服务"><div className="mcp-card-head"><div><h3>工具组合编排</h3><p className="mcp-muted">{service.publishedTools.length} 个已发布工具 · 服务 ID：{service.id}</p></div></div>
-    <p>发布后自动显示，草稿不对外提供。在“工具与资源分组”中勾选工具并保存，再将分组 MCP 链接和统一访问 Token 配置给智能体。</p>
-    <ul className="mcp-catalog">{service.publishedTools.map((tool: any) => <li key={tool.toolName}><strong>{tool.title}</strong><code>{tool.toolName}</code><small>{tool.description}</small></li>)}</ul>
-    <p className="mcp-muted">在“工具组合编排”中编辑和发布；在“工具与资源调试”中发现并调用已发布工具。</p>
-  </div>
-}

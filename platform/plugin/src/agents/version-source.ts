@@ -9,7 +9,6 @@ export function assertStandaloneVersionSupported(source: { profile?: unknown; ha
   if (source.profile !== 'sdk' && source.harness_runtime !== undefined) throw new Error('此版本包含角色模型绑定、角色指令或业务项目运行声明，当前 Web 独立运行包尚未适配这些投影；请使用平台实例运行。')
 }
 
-export { VERSION_ID } from '../version-id.ts'
 type MapValue = Record<string, any>
 
 export function assertVersionIdentity(id: string, change: MapValue) {

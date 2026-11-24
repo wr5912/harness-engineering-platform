@@ -14,7 +14,3 @@ export function isVariantIdentity(id: string, change?: Record<string, any>): boo
     || change?.variant_kind === 'exploratory' || change?.variant_kind === 'end'
     || change?.kind === 'end' || change?.variant === 'end'
 }
-
-export function assertInheritableVersion(id: string, change: Record<string, any>) {
-  if (isVariantIdentity(id, change)) throw new Error('变体不能作为新版本的继承来源')
-}

@@ -11,7 +11,7 @@ const scopeTime = (value?: string) => value && Number.isFinite(Date.parse(value)
 const executionLabel = (status?: string) => ({ completed: '执行已结束', failed: '执行失败', running: '运行中', planned: '计划中', queued: '排队中', recovering: '正在恢复', cancelled: '已取消' } as Record<string, string>)[status ?? ''] ?? '执行状态待核对'
 const verdictLabel = (run: any) => run.status === 'completed' && ['passed', 'failed', 'inconclusive'].includes(run.effective_verdict) ? runOutcomeLabels[runOutcome(run)] : run.status === 'completed' ? '业务结论待核对' : '尚无业务结论'
 
-export function agentCaseSegments(cases: any[]): ChartSegment[] {
+function agentCaseSegments(cases: any[]): ChartSegment[] {
   const counts = observedCaseCounts(cases)
   return caseTrendSeries.map(series => ({ key: series.key, label: series.label, count: counts[series.key], tone: series.tone }))
 }
