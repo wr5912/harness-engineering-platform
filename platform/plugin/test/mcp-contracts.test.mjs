@@ -12,7 +12,7 @@ import { build } from 'esbuild'
 import { compareCatalog, mcpContract } from '../../mcp/contracts.mts'
 import { importAudit, planAuditImport, reconcileAudit } from '../../store/audit.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
-import { activateMcpRegistry, importMcpRegistry, planMcpRegistryImport, refreshMcpRegistry } from '../../store/mcp-credentials.mts'
+import { migrateMcpRegistry, planMcpRegistryImport, refreshMcpRegistry } from '../../store/mcp-credentials.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
@@ -21,6 +21,7 @@ import { startMcpContractMonitor, watchMcpContract } from '../src/mcp/contract-m
 import { compositionConfig, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
 import { loadOpenApi, callOpenApiTool } from '../../../plugins/mcp-manager/openapi.ts'
+import { mcpCutoverBackup, seedMcpPredecessors } from './mcp-cutover-fixture.mjs'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 async function fixture(t, customize) {
@@ -652,8 +653,10 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
       auth: { type: 'openapiSecurity', credential: 'fixture-expired' }, tools: { mode: 'all', names: [] } }] })
   await writeFile(configPath, seededConfig, { mode: 0o600 })
   const { source_digest: digest } = planMcpRegistryImport(data)
-  await importMcpRegistry(data, postgresFile, digest)
-  await activateMcpRegistry(data, postgresFile, digest)
+  await seedMcpPredecessors(data, program, postgresFile)
+  const { archive } = await mcpCutoverBackup(data, postgresFile)
+  await migrateMcpRegistry(data, postgresFile, digest, 'apply', { archive, program })
+  await migrateMcpRegistry(data, postgresFile, digest, 'activate', { archive, program })
   await refreshMcpRegistry(data, postgresFile)
   setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + postgresFile] })
 

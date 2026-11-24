@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { mkdir, readFile, rename, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { promisify } from 'node:util'
 import { setEnvironment } from '../../env/config.mts'
 import { createMcpContractStore } from '../../store/mcp-contracts.mts'
 import { mcpAuthorityProjectionPath } from '../../store/mcp-credentials-projection.mts'
@@ -14,15 +16,33 @@ import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { McpConfigStore, mcpRuntimeCatalogPath, readMcpSharedToken } from '../src/mcp/store.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
+import { mcpCutoverBackup, seedMcpPredecessors } from './mcp-cutover-fixture.mjs'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
 const fixtureKey = 'test-local-weather-credential'
 const fixtureToken = 'b'.repeat(64)
 const service = { id: 'weather', kind: 'openapi', url: 'http://127.0.0.1:1/weather.json', authKind: 'header' }
 
+function callOptions(env) {
+  return { cwd: program, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000 }
+}
+
+function migrationArgs(data, ...args) {
+  return [join(program, 'platform/hep.mts'), 'data', 'migrate-domain', 'mcp', '--data-root', data, '--json', ...args]
+}
+
 function call(data, env, ...args) {
-  return spawnSync(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'migrate-domain', 'mcp', '--data-root', data, '--json', ...args],
-    { cwd: program, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000 })
+  return spawnSync(process.execPath, migrationArgs(data, ...args), callOptions(env))
+}
+
+function checked(result) {
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+  return JSON.parse(result.stdout)
+}
+
+function blocked(result, pattern) {
+  assert.equal(result.status, 1, result.stdout || result.error?.message)
+  assert.match(result.stderr, pattern)
 }
 
 async function configure(data, value = fixtureKey, bearer = fixtureToken) {
@@ -52,8 +72,103 @@ test('MCP 迁移预览只公开登记元数据，源配置字节保持一致', a
 const urlFile = process.env.HEP_TEST_MCP_REGISTRY_POSTGRES_FILE
 const postgresImage = process.env.HEP_TEST_POSTGRES_IMAGE
 
+test('MCP 正式切换核对前序、同一备份及锁后来源', { skip: !urlFile, timeout: 90000 }, async t => {
+  const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-cutover-')
+  const path = await configure(data)
+  const digest = checked(call(data, env, '--dry-run')).source_digest
+  const stale = await mcpCutoverBackup(data, urlFile, 'before-predecessors.dump')
+  const args = (action, archive) => [action, '--source-digest', digest, '--url-file', urlFile, ...(archive ? ['--backup-file', archive] : [])]
+  const change = (action, archive) => call(data, env, ...args(action, archive))
+  blocked(change('--apply'), /--backup-file/)
+  blocked(change('--apply', stale.archive), /前序域 instances 尚未激活/)
+  await seedMcpPredecessors(data, installed, urlFile)
+  blocked(change('--apply', stale.archive), /备份开始时尚未确认所需前序域/)
+  const backup = await mcpCutoverBackup(data, urlFile)
+  const another = await mcpCutoverBackup(data, urlFile, 'another.dump')
+  const workspace = workspaceIdentity(data)
+  const db = createStore(readDatabaseUrl(urlFile))
+  t.after(() => db.destroy())
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const receipts = async () => (await sql`select outcome, detail->>'backup_sha256' as sha,
+    detail->>'backup_audit_id' as backup_id from hep.audit_events
+    where detail->>'workspaceId' = ${workspace.id} and object_kind = 'mcp-domain' order by at, id`.execute(db)).rows
+  const domain = async () => (await sql`select activated_at is not null as active from hep.domain_imports
+    where workspace_id = ${workspace.id} and domain = 'mcp'`.execute(db)).rows
+
+  let delayed
+  await db.transaction().execute(async transaction => {
+    await sql`select pg_advisory_xact_lock(hashtextextended(${workspace.id + ':mcp-registry'}, 0))`.execute(transaction)
+    delayed = promisify(execFile)(process.execPath, migrationArgs(data, ...args('--apply', backup.archive)), callOptions(env))
+      .then(result => result, error => error)
+    const started = Date.now()
+    let locked = false
+    while (!locked && Date.now() - started < 10000) {
+      await sql`select pg_stat_clear_snapshot()`.execute(transaction)
+      const { rows: [state] } = await sql`select exists(select 1 from pg_stat_activity
+        where pid <> pg_backend_pid() and wait_event_type = 'Lock'
+        and query like '%pg_advisory_xact_lock(hashtextextended%') as locked`.execute(transaction)
+      locked = state.locked
+      if (!locked) await wait(40)
+    }
+    assert.equal(locked, true, '确认操作正在等待实际域锁')
+    await configure(data, 'fixture-rotated-while-waiting')
+  })
+  assert.match((await delayed).stderr, /来源已变化/)
+  assert.deepEqual(await domain(), [])
+  assert.deepEqual(await receipts(), [])
+  await configure(data)
+  const applied = checked(change('--apply', backup.archive))
+  assert.equal(applied.status, 'imported')
+  assert.equal(applied.backup_sha256, backup.sha256)
+  blocked(change('--activate', another.archive), /同一份备份/)
+  assert.deepEqual(await domain(), [{ active: false }])
+  const projection = mcpAuthorityProjectionPath(data)
+  await mkdir(projection, { recursive: true })
+  blocked(change('--activate', backup.archive), /EISDIR|ENOTDIR/)
+  assert.deepEqual(await domain(), [{ active: true }])
+  await rm(projection, { recursive: true })
+  await rename(path, path + '.legacy')
+  const retried = checked(change('--activate', backup.archive))
+  assert.equal(retried.backup_audit_id, applied.backup_audit_id)
+  assert.equal((await stat(projection)).mode & 0o777, 0o600)
+  assert.deepEqual(await receipts(), ['imported', 'activated'].map(outcome => ({ outcome, sha: backup.sha256, backup_id: applied.backup_audit_id })))
+})
+
+test('MCP 旧暂存须核对凭据后采用，旧激活仍可直接刷新', { skip: !urlFile, timeout: 90000 }, async t => {
+  const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-cutover-staged-')
+  await configure(data)
+  await seedMcpPredecessors(data, installed, urlFile)
+  const digest = checked(call(data, env, '--dry-run')).source_digest
+  const { archive } = await mcpCutoverBackup(data, urlFile)
+  const change = action => call(data, env, action, '--source-digest', digest, '--url-file', urlFile, '--backup-file', archive)
+  const db = createStore(readDatabaseUrl(process.env.HEP_TEST_MCP_CUTOVER_BACKUP_URL_FILE ?? urlFile))
+  t.after(() => db.destroy())
+  const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
+  const workspace = workspaceIdentity(data).id
+  const serviceId = workspace + ':weather'
+  const discardEvidence = () => sql`delete from hep.audit_events where detail->>'workspaceId' = ${workspace} and object_kind = 'mcp-domain'`.execute(db)
+  const setCredential = value => sql`update hep.mcp_credentials set value = ${value} where service_id = ${serviceId} and kind = 'connection'`.execute(db)
+  assert.equal(checked(change('--apply')).status, 'imported')
+  await discardEvidence()
+  blocked(change('--activate'), /缺少正式导入证据/)
+  const original = (await sql`select value from hep.mcp_credentials where service_id = ${serviceId} and kind = 'connection'`.execute(db)).rows[0].value
+  await setCredential(original.replace(fixtureKey, 'fixture-changed-staged-credential'))
+  blocked(change('--apply'), /服务登记或凭据与旧配置不一致/)
+  await setCredential(original)
+  assert.equal(checked(change('--apply')).status, 'unchanged')
+  assert.equal(checked(change('--activate')).status, 'activated')
+  const { rows } = await sql`select outcome from hep.audit_events where detail->>'workspaceId' = ${workspace} and object_kind = 'mcp-domain' order by at, id`.execute(db)
+  assert.deepEqual(rows.map(row => row.outcome), ['adopted', 'activated'])
+  await discardEvidence()
+  blocked(change('--activate'), /已激活的旧版本请使用对账或刷新投影/)
+  assert.equal(checked(call(data, env, '--refresh-projection', '--url-file', urlFile)).status, 'projected')
+  assert.deepEqual((await reconcileMcpRegistry(data, urlFile)).issues, [])
+})
+
 test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失效', { skip: !urlFile }, async t => {
-  const { data, env } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
+  const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
+  await seedMcpPredecessors(data, installed, urlFile)
+  const backup = await mcpCutoverBackup(data, urlFile)
   const path = join(data, 'mcp/manager.json'), sidecar = join(data, 'mcp/.local/credentials/credentials.json')
   await mkdir(join(data, 'mcp/.local/credentials'), { recursive: true, mode: 0o700 })
   const document = JSON.stringify({ schemaVersion: 1, servers: [
@@ -66,7 +181,7 @@ test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失�
   const first = call(data, env, '--dry-run')
   assert.equal(first.status, 0, first.stderr)
   await writeFile(sidecar, credentials('fixture-rotated-before-import'))
-  const stale = call(data, env, '--apply', '--source-digest', JSON.parse(first.stdout).source_digest, '--url-file', urlFile)
+  const stale = call(data, env, '--apply', '--source-digest', JSON.parse(first.stdout).source_digest, '--url-file', urlFile, '--backup-file', backup.archive)
   assert.notEqual(stale.status, 0)
   assert.match(stale.stderr + stale.stdout, /来源已变化/)
   const current = call(data, env, '--dry-run')
@@ -74,7 +189,7 @@ test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失�
   const digest = JSON.parse(current.stdout).source_digest
   assert.notEqual(digest, JSON.parse(first.stdout).source_digest)
   for (const action of ['--apply', '--activate']) {
-    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile)
+    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile, '--backup-file', backup.archive)
     assert.equal(result.status, 0, result.stderr)
     assert.doesNotMatch(result.stdout, /fixture-rotated-before-import/)
   }
@@ -85,26 +200,27 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-registry-pg-')
   const path = await configure(data)
   const before = await readFile(path)
+  await seedMcpPredecessors(data, installed, urlFile)
+  const backup = await mcpCutoverBackup(data, urlFile)
   const observation = createMcpContractStore(data, urlFile)
   const observed = await observation.observe(service, { at: '2026-11-22T00:00:00.000Z', latencyMs: 2,
     catalog: { tools: [{ name: 'forecast', fixed: 'fixture-contract' }] } })
   assert.ok(observed.lkgDigest)
   const plan = JSON.parse(call(data, env, '--dry-run').stdout)
-  const apply = () => call(data, env, '--apply', '--source-digest', plan.source_digest, '--url-file', urlFile)
+  const apply = () => call(data, env, '--apply', '--source-digest', plan.source_digest, '--url-file', urlFile, '--backup-file', backup.archive)
   const imported = apply()
   assert.equal(imported.status, 0, imported.stderr)
   assert.equal(JSON.parse(imported.stdout).status, 'imported')
   assert.equal(JSON.parse(apply().stdout).status, 'unchanged')
   assert.equal(imported.stdout.includes(fixtureKey) || imported.stdout.includes(fixtureToken), false)
   assert.equal((await observation.status([service.id])).get(service.id).lkgDigest, observed.lkgDigest)
-  const activated = call(data, env, '--activate', '--source-digest', plan.source_digest, '--url-file', urlFile)
+  const activated = call(data, env, '--activate', '--source-digest', plan.source_digest, '--url-file', urlFile, '--backup-file', backup.archive)
   assert.equal(activated.status, 0, activated.stderr)
   assert.deepEqual(await readFile(path), before)
   const projection = mcpAuthorityProjectionPath(data)
   assert.equal((await stat(projection)).mode & 0o777, 0o600)
-  await mkdir(join(installed, 'platform/plugin'), { recursive: true })
-  await symlink(join(program, 'platform/plugin/node_modules'), join(installed, 'platform/plugin/node_modules'))
-  setEnvironment({ root: installed, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + urlFile] })
+  setEnvironment({ root: installed, entries: ['HEP_INSTANCE_PG_ENABLED=false', 'HEP_BUSINESS_CONTROL_PG_ENABLED=false',
+    'HEP_EVALUATION_PG_ENABLED=false', 'HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + urlFile] })
   const previous = process.env.HEP_ROOT
   process.env.HEP_ROOT = installed
   t.after(() => { if (previous === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previous })
@@ -204,10 +320,12 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   assert.equal((await observation.status([service.id])).get(service.id).lkgDigest, observed.lkgDigest)
   const other = isolatedWorkspace(t, 'hep-mcp-registry-other-')
   await configure(other.data, 'other-weather-fixture', 'e'.repeat(64))
+  await seedMcpPredecessors(other.data, other.program, urlFile)
+  const otherBackup = await mcpCutoverBackup(other.data, urlFile)
   const otherPlan = JSON.parse(call(other.data, other.env, '--dry-run').stdout)
-  const otherImport = call(other.data, other.env, '--apply', '--source-digest', otherPlan.source_digest, '--url-file', urlFile)
+  const otherImport = call(other.data, other.env, '--apply', '--source-digest', otherPlan.source_digest, '--url-file', urlFile, '--backup-file', otherBackup.archive)
   assert.equal(otherImport.status, 0, otherImport.stderr)
-  const otherTarget = call(other.data, other.env, '--activate', '--source-digest', otherPlan.source_digest, '--url-file', urlFile)
+  const otherTarget = call(other.data, other.env, '--activate', '--source-digest', otherPlan.source_digest, '--url-file', urlFile, '--backup-file', otherBackup.archive)
   assert.equal(otherTarget.status, 0, otherTarget.stderr)
   const otherStore = new McpConfigStore(other.data, () => {})
   assert.equal(otherStore.view().value.servers[0].apiKey, 'other-weather-fixture')
@@ -224,19 +342,20 @@ test('MCP 旧运行源归档后，正式数据库恢复及刷新均重建运行�
   const { program: implicit } = isolatedWorkspace(t, 'hep-mcp-registry-disabled-')
   const explicitRoot = { ...env, HEP_ROOT: implicit, HARNESS_PROGRAM_ROOT: implicit }
   const path = await configure(data)
+  await seedMcpPredecessors(data, installed, urlFile)
+  const cutoverBackup = await mcpCutoverBackup(data, urlFile)
   const plan = call(data, env, '--dry-run')
   assert.equal(plan.status, 0, plan.stderr)
   const digest = JSON.parse(plan.stdout).source_digest
   for (const action of ['--apply', '--activate']) {
-    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile)
+    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile, '--backup-file', cutoverBackup.archive)
     assert.equal(result.status, 0, result.stderr)
   }
   const runtime = mcpRuntimeCatalogPath(data)
   await assert.rejects(stat(runtime), { code: 'ENOENT' }, '激活开关关闭时只准备私有切换投影')
-  for (const root of [installed, implicit]) {
-    await mkdir(join(root, 'platform/plugin'), { recursive: true })
-    await symlink(join(program, 'platform/plugin/node_modules'), join(root, 'platform/plugin/node_modules'))
-  }
+  setEnvironment({ root: installed, entries: ['HEP_INSTANCE_PG_ENABLED=false', 'HEP_BUSINESS_CONTROL_PG_ENABLED=false', 'HEP_EVALUATION_PG_ENABLED=false'] })
+  await mkdir(join(implicit, 'platform/plugin'), { recursive: true })
+  await symlink(join(program, 'platform/plugin/node_modules'), join(implicit, 'platform/plugin/node_modules'))
   setEnvironment({ root: installed, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + urlFile] })
   const groups = [{ id: 'weather-group', members: [{ serverId: 'weather', names: ['forecast'] }] }]
   const git = JSON.stringify({ schemaVersion: 2, groups }, null, 2) + '\n'
