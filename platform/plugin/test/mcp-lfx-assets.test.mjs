@@ -400,7 +400,11 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   writeFileSync(documentPath, document)
   const replay = 'export function requiredThreatReplayArtifacts() { return ["result.json"] }'
   const replayPath = join(f.packagePath, 'replay-artifacts.mjs')
-  const stageProgram = 'export const threatPython = "# fixed phase"\nexport const threatStageAdmission = () => "run"'
+  const stageProgram = `export const threatPython = "# fixed phase"
+export const threatStageAdmission = () => "run"
+export const initialThreatRun = () => ({})
+export const threatStageTimeout = () => 1000
+export const threatStageFailureStatus = () => undefined`
   const stagePath = join(f.packagePath, 'composition-stage.mjs')
   const toolReceipt = 'export const threatToolEnvelope = value => value'
   const receiptPath = join(f.packagePath, 'tool-receipt.mjs')

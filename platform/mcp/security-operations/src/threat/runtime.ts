@@ -5,7 +5,8 @@ import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } fr
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { createThreatBridge } from './bridge.ts'
 import { defaultThreatStateRoot, loadThreatSource } from './source.ts'
-import { threatPython, threatStageAdmission, type ThreatStageProgramInput, type ThreatStageProgramOutput } from '@hep-extension/threat-stage-program'
+import { initialThreatRun, threatPython, threatStageAdmission, threatStageFailureStatus, threatStageTimeout,
+  type ThreatStageProgramInput, type ThreatStageProgramOutput } from '@hep-extension/threat-stage-program'
 import type { ThreatArtifact, ThreatBindings, ThreatPhaseStatus, ThreatResult, ThreatRuntime, ThreatRuntimeOptions, ThreatServices, ThreatStage, ThreatTrace } from './types.ts'
 import type { CompositionExecutionContext } from '@harness-platform/mcp/extension'
 import { publicErrorText } from '@hep-extension/report-document'
@@ -114,8 +115,8 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
         if (typeof input.incident_id !== 'string' || !/^INC-\d{8}-\d{6}$/.test(input.incident_id)) throw new Error('invalid_threat_incident_id')
         id = `run-${randomUUID()}`
         await mkdir(runDirectory(id), { recursive: true, mode: 0o700 })
-        context = { bindings: { socConnectionId: bindings.socConnectionId, reportConnectionId: bindings.reportConnectionId }, connections: await connectionFingerprints(bindings), source: { commit: immutable.commit, digest: immutable.digest }, analysis_deadline: Date.now() / 1000 + 30 * 60,
-          result: { schema_version: '1.0', run_id: id, incident_id: input.incident_id, model: null, llm_invoked: false, status: 'claim_failed' }, phases: {}, trace: [], phase_status: 'unknown' }
+        context = { bindings: { socConnectionId: bindings.socConnectionId, reportConnectionId: bindings.reportConnectionId }, connections: await connectionFingerprints(bindings), source: { commit: immutable.commit, digest: immutable.digest },
+          ...initialThreatRun(id, input.incident_id, Date.now() / 1000), phases: {}, trace: [], phase_status: 'unknown' }
         await atomic(join(runDirectory(id), 'context.json'), context)
       } else context = await load(id)
       if (bindings.socConnectionId !== context.bindings.socConnectionId || bindings.reportConnectionId !== context.bindings.reportConnectionId) throw new Error('threat_binding_conflict')
@@ -186,7 +187,7 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
           const result = await new Promise<{ stdout: string }>((resolveResult, reject) => {
             const child = execFile(opts.python ?? process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', [entry], {
               env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', THREAT_MODEL_BRIDGE_KEY: currentBridge.key },
-              signal, timeout: stage === 'collect' || stage === 'infer' ? Math.max(1000, Math.ceil((context.analysis_deadline - Date.now() / 1000) * 1000) + 120_000) : 150_000,
+              signal, timeout: threatStageTimeout(stage, context.analysis_deadline, Date.now() / 1000),
               maxBuffer: 4 * 1024 * 1024,
             }, (error, stdout) => error ? reject(error) : resolveResult({ stdout }))
             child.stdin?.on('error', () => undefined)
@@ -200,8 +201,8 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
           context.phase_status = 'unknown'
           context.result.error_type = signal.aborted ? 'AbortError' : error?.name || 'PhaseExecutionError'
           context.result.error = publicErrorText(error?.message, '阶段执行未返回错误详情')
-          if (stage === 'collect' && context.result.judgement_id) context.result.status = 'evidence_failed'
-          if (stage === 'infer') context.result.status = 'model_failed'
+          const failed = threatStageFailureStatus(stage, context.result.judgement_id)
+          if (failed) context.result.status = failed
         } finally {
           bridge?.close()
           await rm(entry, { force: true })
