@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ASSET_ALERTS_IMPORT, businessModule, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT,
-  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, THREAT_SOURCE_IMPORT, THREAT_STAGE_PROGRAM_IMPORT } from '../../extensions/business-module.mts'
+  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, THREAT_SOURCE_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, THREAT_TOOL_RECEIPT_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -400,6 +400,10 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   const replayPath = join(f.packagePath, 'replay-artifacts.mjs')
   const stageProgram = 'export const threatPython = "# fixed phase"'
   const stagePath = join(f.packagePath, 'composition-stage.mjs')
+  const toolReceipt = 'export const threatToolEnvelope = value => value'
+  const receiptPath = join(f.packagePath, 'tool-receipt.mjs')
+  const receiptBinding = { ...f.binding, export: './tool-receipt-v1', sha256: createHash('sha256').update(toolReceipt).digest('hex') }
+  writeFileSync(receiptPath, toolReceipt)
   const stageBinding = { ...f.binding, export: './composition-stage-v1', sha256: createHash('sha256').update(stageProgram).digest('hex') }
   const template = 'export function seedThreatCompositions(connectionId, catalog) { catalog.compositions.push({id:"fixed-draft", draft:{connectionId}}) }'
   const templatePath = join(f.packagePath, 'composition-templates.mjs')
@@ -438,6 +442,7 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
       [REPORT_DOCUMENT_IMPORT]: documentBinding,
       [THREAT_SOURCE_IMPORT]: fixedBinding,
       [THREAT_STAGE_PROGRAM_IMPORT]: stageBinding,
+      [THREAT_TOOL_RECEIPT_IMPORT]: receiptBinding,
       [DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT]: promptBinding,
       [THREAT_REPLAY_IMPORT]: { ...f.binding, export: './replay-artifacts-v1', sha256: createHash('sha256').update(replaySource).digest('hex') },
       [ASSET_ALERTS_IMPORT]: { ...f.binding, export: './asset-alerts-v1', sha256: createHash('sha256').update(source).digest('hex') },
@@ -446,7 +451,7 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   }
   writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({
     exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs', './report-document-v1': './report-document.mjs', './prompt-v1': './prompt.mjs',
-      './composition-templates-v1': './composition-templates.mjs', './replay-artifacts-v1': './replay-artifacts.mjs', './composition-source-v1': './composition-v1/source.json', './composition-stage-v1': './composition-stage.mjs' },
+      './composition-templates-v1': './composition-templates.mjs', './replay-artifacts-v1': './replay-artifacts.mjs', './composition-source-v1': './composition-v1/source.json', './composition-stage-v1': './composition-stage.mjs', './tool-receipt-v1': './tool-receipt.mjs' },
   }))
   const asset = 'export const assetAlertsFlow = { steps: () => ["固定资产查询"] }'
   assert.throws(build, /资产告警|唯一的工作区导入登记/)
@@ -494,6 +499,9 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   writeFileSync(promptPath, prompt + ' ')
   assert.throws(build, /diagnostic-proposal-prompt.*内容摘要不一致/)
   writeFileSync(promptPath, prompt)
+  writeFileSync(receiptPath, toolReceipt + ' ')
+  assert.throws(build, /threat-tool-receipt.*内容摘要不一致/)
+  writeFileSync(receiptPath, toolReceipt)
   const output = build()
   assert.equal(readFileSync(join(output, 'fixed-source/source.json'), 'utf8'), fixed)
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'

@@ -4,34 +4,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ThreatBindings, ThreatServices } from './types.ts'
 import { publicErrorText } from '@hep-extension/report-document'
-
-function decodedTool(value: any): any {
-  if (Array.isArray(value?.content)) {
-    const text = value.content.find((item: any) => item.type === 'text')?.text
-    if (value?.isError || value?.error) return {
-      code: 502, data: null,
-      message: `MCP 工具返回错误：${publicErrorText(text ?? value.error ?? value.message, '未提供错误详情')}`,
-    }
-    if (typeof text !== 'string') return { code: 502, data: null, message: 'MCP 工具未返回可解析的文本回执' }
-    try { return JSON.parse(text) } catch { return { code: 502, data: null, message: 'MCP 工具返回了文本，但无法解析为结构化回执' } }
-  }
-  if (value?.isError || value?.error) return {
-    code: 502, data: null,
-    message: `MCP 工具返回错误：${publicErrorText(value.error ?? value.message, '未提供错误详情')}`,
-  }
-  return value
-}
-
-function socEnvelope(value: any) {
-  if (typeof value?.status === 'string' && value.result !== undefined) return value
-  const body = decodedTool(value)
-  if (typeof body?.status === 'string' && body.result !== undefined) return body
-  if (body && typeof body === 'object' && 'code' in body) return {
-    status: Number(body.code) === 200 ? 'success' : 'error', status_code: Number(body.code),
-    result: { ...body, code: Number(body.code) },
-  }
-  return { status: 'success', status_code: 200, result: { code: 200, data: body } }
-}
+import { threatToolEnvelope } from '@hep-extension/threat-tool-receipt'
 
 export async function createThreatBridge(catalogDir: string, bindings: ThreatBindings, services: ThreatServices, signal: AbortSignal) {
   const tools = new Set<string>()
@@ -58,7 +31,9 @@ export async function createThreatBridge(catalogDir: string, bindings: ThreatBin
         const report = body.resource === 'report-write' && body.tool === 'save_persistence_result'
         if (!report && (!tools.has(body.tool) || body.tool.split('__')[0] !== body.resource)) { send(422, { error: 'unknown_runtime_tool' }); return }
         const timeout = report || /judgement|judge_pending/.test(body.tool) ? 30_000 : 120_000
-        send(200, socEnvelope(await services.invoke(report ? bindings.reportConnectionId : bindings.socConnectionId, body.tool, body.args, AbortSignal.any([bridgeSignal, AbortSignal.timeout(timeout)])))); return
+        const receipt = await services.invoke(report ? bindings.reportConnectionId : bindings.socConnectionId,
+          body.tool, body.args, AbortSignal.any([bridgeSignal, AbortSignal.timeout(timeout)]))
+        send(200, threatToolEnvelope(receipt, publicErrorText)); return
       }
       if (path === '/model/chat/completions') {
         if (request.headers.authorization !== `Bearer ${key}` || body.messages?.length !== 2 || body.messages[0]?.role !== 'system' || body.messages[1]?.role !== 'user') { send(403, { error: 'invalid_frozen_request' }); return }
