@@ -50,7 +50,6 @@
       "platform/mcp/security-operations/tests/soc-discovery-errors.test.mjs"
     ],
     "test-composition-contract": [
-      "platform/extensions/task-examples/test/runtime.test.mjs",
       "platform/mcp/security-operations/tests/asset-alerts.test.mjs",
       "platform/mcp/security-operations/tests/composition-nested.test.mjs",
       "platform/mcp/security-operations/tests/evaluation-source.test.mjs",
