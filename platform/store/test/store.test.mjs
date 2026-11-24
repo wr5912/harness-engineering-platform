@@ -24,6 +24,7 @@ import { verifyExternalInvocations } from './external-invocations-fixture.mjs'
 import { verifyExternalRoute } from './external-route-fixture.mjs'
 import { verifyExternalStagedImport } from './external-staged-import-fixture.mjs'
 import { verifyCutoverCheck } from './cutover-check-fixture.mjs'
+import { verifyInstanceCutover } from './instance-cutover-fixture.mjs'
 import { verifyBusinessPermissionAudit } from './business-permission-audit-fixture.mjs'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
@@ -413,6 +414,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       { timeout: 30000 }, () => verifyExternalStagedImport(urlFile, appFile))
     await t.test('正式切换预检核对源摘要、实例代次、备份回执和逐域权威顺序',
       { timeout: 60000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
+    await t.test('实例正式切换在事务内校验证据、旧暂存和锁后登记',
+      { timeout: 60000 }, () => verifyInstanceCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await app.destroy()
     app = undefined
     await t.test('已验证运行端观察按原事件保存审计，断库保持重试和身份隔离',

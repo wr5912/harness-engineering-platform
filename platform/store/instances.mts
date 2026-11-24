@@ -10,6 +10,7 @@ import { createStore, readDatabaseUrl } from './store.mts'
 import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './gateway-projection.mts'
 import { gatewayProjectionPath, readGatewayProjection } from '../plugin/src/business-control/route-projection.ts'
 import { appendAuditEvent } from './audit.mts'
+import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -103,24 +104,67 @@ export function legacyBusinessInstanceBindings(dataRoot: string) {
   })) }
 }
 
-export async function importInstances(dataRoot: string, urlFile: string, expectedDigest: string) {
-  const { workspace, records, issues, digest } = legacyInstances(dataRoot)
-  if (issues.length || digest !== expectedDigest) throw new Error('实例对账报告包含错误或已变化，请重新预览')
+type InstanceCutover = { archive: string; program: string }
+
+function checkedInstanceSources(dataRoot: string, workspace: InstanceScope, expectedDigest: string, failure: string) {
+  const source = legacyInstances(dataRoot)
+  if (source.workspace.id !== workspace.id || source.workspace.root !== workspace.root
+    || source.issues.length || source.digest !== expectedDigest) throw new Error(failure)
+  return source
+}
+
+async function instanceCutoverApproval(db: InstanceStore, workspace: InstanceScope, digest: string) {
+  const { rows: [approval] } = await sql<{ sha256: string; audit_id: string }>`select
+    detail->>'backup_sha256' as sha256, detail->>'backup_audit_id' as audit_id
+    from hep.audit_events where detail->>'workspaceId' = ${workspace.id}
+      and actor = 'local-operator' and action = 'migrate' and object_kind = 'instance-domain'
+      and object_id = ${digest} and outcome in ('imported', 'adopted') and detail ? 'backup_audit_id'
+    order by at, id limit 1`.execute(db)
+  return approval
+}
+
+async function instanceCutoverBackup(db: InstanceStore, workspace: InstanceScope, cutover: InstanceCutover,
+  approval: Awaited<ReturnType<typeof instanceCutoverApproval>>, { activating, active }: { activating: boolean; active: boolean }) {
+  if (!approval && (activating || active)) {
+    reject('cutover_apply_required', '实例域缺少正式导入证据。请先用相同来源和备份执行 --apply，已激活的旧版本请使用对账或刷新投影')
+  }
+  const sha256 = backupDigest(cutover.archive)
+  if (approval && approval.sha256 !== sha256) reject('cutover_backup_changed', '实例域导入和激活必须使用同一份备份')
+  const target = await readCutoverTarget(db, workspace, 'instances', cutover.program, sha256,
+    { replay: active, backupAuditId: approval?.audit_id, requireInstallation: true })
+  return { alreadyApproved: Boolean(approval), backup_sha256: sha256, backup_audit_id: target.backup_audit_id }
+}
+
+export async function importInstances(dataRoot: string, urlFile: string, expectedDigest: string, cutover?: InstanceCutover) {
+  const workspace = workspaceIdentity(dataRoot)
   const db = createStore(readDatabaseUrl(urlFile))
   try {
     return await db.transaction().execute(async transaction => {
       const lock = 'hep:import:instances:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
+      const { records, digest } = checkedInstanceSources(dataRoot, workspace, expectedDigest, '实例对账报告包含错误或已变化，请重新预览')
+      const previous = (await sql<{ source_digest: string; row_count: number; activated_at: Date | null }>`
+        select source_digest, row_count, activated_at from hep.domain_imports where workspace_id = ${workspace.id} and domain = 'instances'`.execute(transaction)).rows[0]
+      if (previous && previous.source_digest !== digest) throw new Error('该实例域已有来源不同的导入回执')
+      const binding = cutover && await instanceCutoverBackup(transaction, workspace, cutover,
+        await instanceCutoverApproval(transaction, workspace, digest), { activating: false, active: Boolean(previous?.activated_at) })
+      const backup = binding && { backup_sha256: binding.backup_sha256, backup_audit_id: binding.backup_audit_id }
       const host = hostname()
       await sql`insert into hep.workspaces (id, root, host) values (${workspace.id}, ${workspace.root}, ${host})
         on conflict (id) do nothing`.execute(transaction)
       const identity = (await sql<{ root: string; host: string }>`select root, host from hep.workspaces where id = ${workspace.id}`.execute(transaction)).rows[0]
       if (!identity || identity.root !== workspace.root || identity.host !== host) throw new Error('数据库工作区登记与现场不一致')
-      const previous = (await sql<{ source_digest: string; row_count: number }>`
-        select source_digest, row_count from hep.domain_imports where workspace_id = ${workspace.id} and domain = 'instances'`.execute(transaction)).rows[0]
       if (previous) {
-        if (previous.source_digest !== digest) throw new Error('该实例域已有来源不同的导入回执')
-        return { status: 'unchanged', workspace_id: workspace.id, source_digest: digest, imported: previous.row_count }
+        if (binding) {
+          if (!previous.activated_at
+            && (previous.row_count !== records.length || (await stagedInstanceDifferences(transaction, workspace, records)).rows.length)) {
+            throw new Error('暂存与复核登记不一致，无法复用导入回执')
+          }
+          checkedInstanceSources(dataRoot, workspace, digest, '导入期间实例登记发生变化，事务已取消')
+          if (!binding.alreadyApproved) await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
+            objectKind: 'instance-domain', objectId: digest, outcome: 'adopted', detail: { count: records.length, ...backup } })
+        }
+        return { status: 'unchanged', workspace_id: workspace.id, source_digest: digest, imported: previous.row_count, ...backup }
       }
       for (const row of records) {
         const id = randomUUID()
@@ -130,12 +174,12 @@ export async function importInstances(dataRoot: string, urlFile: string, expecte
           values (${id}, ${workspace.id}, ${row.name}, ${row.agentId}, ${row.harnessCommit}, ${row.imageRef},
                   ${row.port}, ${row.mode}, ${row.status}::hep.instance_status, ${deletedAt}, ${JSON.stringify(row.payload)}::jsonb)`.execute(transaction)
       }
-      if (legacyInstances(dataRoot).digest !== digest) throw new Error('导入期间实例登记发生变化，事务已取消')
+      checkedInstanceSources(dataRoot, workspace, digest, '导入期间实例登记发生变化，事务已取消')
       await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count)
         values (${workspace.id}, 'instances', ${digest}, ${records.length})`.execute(transaction)
       await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
-        objectKind: 'instance-domain', objectId: digest, outcome: 'imported', detail: { count: records.length } })
-      return { status: 'imported', workspace_id: workspace.id, source_digest: digest, imported: records.length }
+        objectKind: 'instance-domain', objectId: digest, outcome: 'imported', detail: { count: records.length, ...backup } })
+      return { status: 'imported', workspace_id: workspace.id, source_digest: digest, imported: records.length, ...backup }
     })
   } finally {
     await db.destroy()
@@ -151,12 +195,16 @@ function routeLock(db: InstanceStore, workspace: InstanceScope) {
 }
 
 function stagedInstanceDifferences(db: InstanceStore, workspace: InstanceScope, records: LegacyRecord[]) {
-  const payloads = JSON.stringify(records.map(({ name, payload }) => ({ name, payload })))
+  const expected = JSON.stringify(records.map(row => ({ name: row.name, payload: row.payload, agent_id: row.agentId,
+    harness_commit: row.harnessCommit, image_ref: row.imageRef, port: row.port, mode: row.mode, status: row.status,
+    deleted: row.status === 'deleted' })))
   return sql<{ name: string }>`
-    with legacy as (select * from jsonb_to_recordset(${payloads}::jsonb) as x(name text, payload jsonb)),
-    staged as (select name, payload from hep.instances where workspace_id = ${workspace.id})
+    with legacy as (select * from jsonb_to_recordset(${expected}::jsonb) as x(name text, payload jsonb, agent_id text,
+      harness_commit text, image_ref text, port integer, mode text, status text, deleted boolean)),
+    staged as (select name, payload, agent_id, harness_commit, image_ref, port, mode::text, status::text,
+      deleted_at is not null as deleted from hep.instances where workspace_id = ${workspace.id})
     select coalesce(legacy.name, staged.name) as name from legacy full join staged using (name)
-    where legacy.payload is distinct from staged.payload order by name`.execute(db)
+    where legacy is distinct from staged order by name`.execute(db)
 }
 
 export async function assertInstanceAuthority(db: InstanceStore, workspace: InstanceScope) {
@@ -178,16 +226,23 @@ export async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
   }
 }
 
-export async function activateInstanceDatabase(dataRoot: string, urlFile: string, expectedDigest: string) {
-  const { workspace, records, issues, digest } = legacyInstances(dataRoot)
-  if (issues.length || digest !== expectedDigest) throw new Error('对账回执已变化，请重新预览')
+export async function activateInstanceDatabase(dataRoot: string, urlFile: string, expectedDigest: string, cutover?: InstanceCutover) {
+  const workspace = workspaceIdentity(dataRoot)
   const db = createStore(readDatabaseUrl(urlFile))
   try {
-    await db.transaction().execute(async transaction => {
+    const backup = await db.transaction().execute(async transaction => {
       const lock = 'hep:import:instances:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
+      const { records } = checkedInstanceSources(dataRoot, workspace, expectedDigest, '对账回执已变化，请重新预览')
       const previous = (await sql<{ activated_at: Date | null }>`select activated_at from hep.domain_imports
         where workspace_id = ${workspace.id} and domain = 'instances'`.execute(transaction)).rows[0]
+      const approval = await instanceCutoverApproval(transaction, workspace, expectedDigest)
+      if (approval && previous?.activated_at === null && !cutover) {
+        reject('cutover_backup_missing', '已正式导入的实例域需要原备份才能激活')
+      }
+      const binding = cutover && await instanceCutoverBackup(transaction, workspace, cutover, approval,
+        { activating: true, active: Boolean(previous?.activated_at) })
+      const backup = binding && { backup_sha256: binding.backup_sha256, backup_audit_id: binding.backup_audit_id }
       if (previous?.activated_at === null && (await stagedInstanceDifferences(transaction, workspace, records)).rows.length) {
         throw new Error('数据库暂存内容与旧登记不一致，请重新对账')
       }
@@ -196,12 +251,17 @@ export async function activateInstanceDatabase(dataRoot: string, urlFile: string
         from hep.workspaces w where w.id = d.workspace_id and w.id = ${workspace.id} and w.root = ${workspace.root}
         and w.host = ${hostname()} and d.domain = 'instances' and d.source_digest = ${expectedDigest}
         and d.row_count = ${records.length} returning d.workspace_id`.execute(transaction)
-      if (!applied.rows.length || planInstanceImport(dataRoot).source_digest !== expectedDigest) {
-        throw new Error('数据库导入回执与现场登记不一致')
+      if (!applied.rows.length) throw new Error('数据库导入回执与现场登记不一致')
+      checkedInstanceSources(dataRoot, workspace, expectedDigest, '数据库导入回执与现场登记不一致')
+      if (previous?.activated_at === null && backup) {
+        await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
+          objectKind: 'instance-domain', objectId: expectedDigest, outcome: 'activated', detail: backup })
       }
+      return backup
     })
-    const projected = await refreshInstanceGatewayProjection(dataRoot, urlFile)
-    return { status: 'activated', workspace_id: workspace.id, source_digest: expectedDigest, projected }
+    await assertInstanceAuthority(db, workspace)
+    const projected = await projectInstanceGateway(db, workspace)
+    return { status: 'activated', workspace_id: workspace.id, source_digest: expectedDigest, projected, ...backup }
   } finally {
     await db.destroy()
   }
@@ -264,13 +324,17 @@ export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: 
   } finally { await db.destroy() }
 }
 
-export function refreshInstanceGatewayProjection(dataRoot: string, urlFile: string) {
-  return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+function projectInstanceGateway(db: InstanceStore, workspace: InstanceScope) {
+  return db.transaction().execute(async transaction => {
     await routeLock(transaction, workspace)
     const { rows } = await sql<{ payload: InstancePayload }>`select payload from hep.instances
       where workspace_id = ${workspace.id} and deleted_at is null and payload ? 'business_control' order by name`.execute(transaction)
-    return writeGatewayProjection(dataRoot, rows.map(row => row.payload))
-  }))
+    return writeGatewayProjection(workspace.root, rows.map(row => row.payload))
+  })
+}
+
+export function refreshInstanceGatewayProjection(dataRoot: string, urlFile: string) {
+  return useInstanceDatabase(dataRoot, urlFile, projectInstanceGateway)
 }
 
 export async function saveInstance(dataRoot: string, urlFile: string, payload: InstancePayload, expectedGeneration?: string) {

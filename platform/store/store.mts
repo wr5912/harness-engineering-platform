@@ -62,15 +62,19 @@ async function installedRevisions(db: Store): Promise<Revision[]> {
   return (await sql<Revision>`select name, sha256 from hep.schema_revisions order by name`.execute(db)).rows
 }
 
+export async function inspectStoreSchema(db: Store, expected = migrations()): Promise<StoreStatus> {
+  const actual = await installedRevisions(db)
+  const ready = actual.length === expected.length && actual.every((item, i) => item.name === expected[i].name && item.sha256 === expected[i].sha256)
+  return { state: ready ? 'ready' : 'schema_mismatch', expected: expected.map(item => item.name), applied: actual.map(item => item.name) }
+}
+
 export async function inspectStore(file = databaseUrlFile()): Promise<StoreStatus> {
   const expected = migrations()
   const names = expected.map(item => item.name)
   if (!file) return { state: 'unconfigured', expected: names }
   const db = createStore(readDatabaseUrl(file))
   try {
-    const actual = await installedRevisions(db)
-    const ready = actual.length === expected.length && actual.every((item, i) => item.name === expected[i].name && item.sha256 === expected[i].sha256)
-    return { state: ready ? 'ready' : 'schema_mismatch', expected: names, applied: actual.map(item => item.name) }
+    return await inspectStoreSchema(db, expected)
   } catch {
     return { state: 'unreachable', expected: names }
   } finally {

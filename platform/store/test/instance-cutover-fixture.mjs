@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict'
+import { execFile, spawnSync } from 'node:child_process'
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as wait } from 'node:timers/promises'
+import { gatewayProjectionPath } from '../../plugin/src/business-control/route-projection.ts'
+
+const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
+const cli = fileURLToPath(new URL('../../hep.mts', import.meta.url))
+
+export async function verifyInstanceCutover({ admin, adminFile, appFile, postgresImage }) {
+  const root = mkdtempSync(join(tmpdir(), 'hep-instance-cutover-'))
+  try {
+    const workspace = (suffix, port, id = 'workspace-' + basename(root) + '-' + suffix) => {
+      const data = join(root, suffix)
+      const instances = join(data, '.local/instances')
+      const name = 'fixture-' + suffix
+      mkdirSync(join(instances, name), { recursive: true })
+      writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
+      writeFileSync(join(instances, name, 'instance.json'), JSON.stringify({
+        name, asset_root: data, workspace_id: id, agent_id: 'fixture-agent', port, status: 'stopped',
+      }))
+      return { data, id, instances, name }
+    }
+    const options = ws => ({ encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, HEP_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: ws.instances } })
+    const cliArgs = (ws, ...args) => [cli, ...args, '--data-root', ws.data, '--json']
+    const invoke = (ws, ...args) => spawnSync(process.execPath, cliArgs(ws, ...args), options(ws))
+    const success = result => {
+      assert.equal(result.status, 0, result.error?.message || result.stderr)
+      return JSON.parse(result.stdout)
+    }
+    const blocked = (result, pattern) => {
+      assert.equal(result.status, 1, result.stdout || result.error?.message)
+      assert.match(result.stderr, pattern)
+    }
+    const migration = (ws, ...args) => invoke(ws, 'data', 'migrate-domain', 'instances', ...args)
+    const backup = (ws, file) => success(invoke(ws, 'db', 'backup', '--file', join(root, file),
+      '--url-file', adminFile, '--postgres-image', postgresImage))
+    const preview = ws => success(migration(ws, '--dry-run')).source_digest
+    const approvalArgs = (phase, digest, archive) => [phase, '--source-digest', digest,
+      '--url-file', appFile, ...(archive ? ['--backup-file', archive] : [])]
+    const change = (ws, ...args) => migration(ws, ...approvalArgs(...args))
+    const state = async ws => (await sql`select
+      exists(select 1 from hep.workspaces where id = ${ws.id}) as registered,
+      (select count(*)::int from hep.instances where workspace_id = ${ws.id}) as instances,
+      (select activated_at is not null from hep.domain_imports where workspace_id = ${ws.id} and domain = 'instances') as active`.execute(admin)).rows[0]
+    const migrationEvents = async ws => (await sql`select outcome, detail->>'backup_sha256' as sha, detail->>'backup_audit_id' as backup
+      from hep.audit_events where detail->>'workspaceId' = ${ws.id} and action = 'migrate' and object_kind = 'instance-domain'
+      order by at, id`.execute(admin)).rows
+
+    const current = workspace('current', 18212)
+    const foreign = workspace('foreign', 18213)
+    const digest = preview(current)
+    const foreignArchive = backup(foreign, 'foreign.dump')
+    const priorVersion = backup(current, 'prior-version.dump')
+    await sql`update hep.audit_events set detail = detail - 'backup_data_root' - 'backup_host'
+      where action = 'backup' and object_id = ${priorVersion.sha256}`.execute(admin)
+    assert.equal(success(invoke(current, 'data', 'cutover-check', 'instances', '--source-digest', digest,
+      '--backup-file', priorVersion.archive, '--url-file', appFile)).status, 'checked')
+    blocked(change(current, '--apply', digest, priorVersion.archive), /缺少安装身份/)
+    const own = backup(current, 'before-import.dump')
+    const other = backup(current, 'other-own.dump')
+    blocked(change(current, '--apply', digest), /--backup-file/)
+    blocked(change(current, '--apply', digest, foreignArchive.archive), /目标库没有本工作区/)
+    const copiedInstallation = workspace('copied', 18217, current.id)
+    blocked(change(copiedInstallation, '--apply', preview(copiedInstallation), own.archive), /宿主或数据根与当前安装不符/)
+    assert.deepEqual(await state(current), { registered: false, instances: 0, active: null })
+
+    const alias = join(root, 'alias.dump')
+    copyFileSync(own.archive, alias)
+    copyFileSync(own.archive + '.sha256', alias + '.sha256')
+    appendFileSync(alias, '损坏的归档')
+    blocked(change(current, '--apply', digest, alias), /校验不一致/)
+    copyFileSync(own.archive, alias)
+    assert.equal(success(change(current, '--apply', digest, own.archive)).status, 'imported')
+    assert.equal(success(change(current, '--apply', digest, alias)).status, 'unchanged')
+    await sql`update hep.instances set port = 18218 where workspace_id = ${current.id}`.execute(admin)
+    blocked(change(current, '--apply', digest, alias), /暂存与复核登记不一致/)
+    await sql`update hep.instances set port = 18212 where workspace_id = ${current.id}`.execute(admin)
+    blocked(change(current, '--activate', digest, other.archive), /同一份备份/)
+    assert.deepEqual(await state(current), { registered: true, instances: 1, active: false })
+    const projection = gatewayProjectionPath(current.data)
+    mkdirSync(projection, { recursive: true })
+    blocked(change(current, '--activate', digest, alias), /EISDIR|ENOTEMPTY/)
+    assert.equal((await state(current)).active, true)
+    rmSync(projection, { recursive: true })
+    assert.equal(success(change(current, '--activate', digest, alias)).status, 'activated')
+    const events = await migrationEvents(current)
+    assert.deepEqual(events.map(event => event.outcome), ['imported', 'activated'])
+    assert.equal(events[0].sha, own.sha256)
+    assert.ok(events[0].backup)
+    assert.deepEqual(events[1], { ...events[0], outcome: 'activated' })
+
+    const legacy = workspace('legacy', 18214)
+    const oldDigest = preview(legacy)
+    const raw = new URL('../instances.mts', import.meta.url).href
+    const oldImport = spawnSync(process.execPath, ['--input-type=module', '-e',
+      'const [mod, data, url, digest] = process.argv.slice(1); await (await import(mod)).importInstances(data, url, digest)',
+      raw, legacy.data, appFile, oldDigest], options(legacy))
+    assert.equal(oldImport.status, 0, oldImport.stderr)
+    const fresh = backup(legacy, 'adopt.dump')
+    blocked(change(legacy, '--activate', oldDigest, fresh.archive), /先用相同来源和备份执行 --apply/)
+    await sql`update hep.instances set port = 18215 where workspace_id = ${legacy.id}`.execute(admin)
+    blocked(change(legacy, '--apply', oldDigest, fresh.archive), /暂存与复核登记不一致/)
+    await sql`update hep.instances set port = 18214 where workspace_id = ${legacy.id}`.execute(admin)
+    assert.equal(success(change(legacy, '--apply', oldDigest, fresh.archive)).status, 'unchanged')
+    assert.equal(success(change(legacy, '--activate', oldDigest, fresh.archive)).status, 'activated')
+    assert.deepEqual((await migrationEvents(legacy)).map(event => event.outcome), ['imported', 'adopted', 'activated'])
+
+    const race = workspace('race', 18216)
+    const raceDigest = preview(race)
+    const raceBackup = backup(race, 'race.dump')
+    const bad = join(race.instances, 'unreviewed')
+    let pending
+    await admin.transaction().execute(async transaction => {
+      const { rows: [holder] } = await sql`select pg_backend_pid() as pid,
+        pg_advisory_xact_lock(hashtextextended(${'hep:import:instances:' + race.id}, 0))`.execute(transaction)
+      pending = new Promise(resolve => execFile(process.execPath, cliArgs(race, 'data', 'migrate-domain', 'instances',
+        ...approvalArgs('--apply', raceDigest, raceBackup.archive)), options(race), (error, stdout, stderr) =>
+        resolve({ status: error?.code ?? 0, stdout, stderr })))
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const { rows } = await sql`select 1 from pg_stat_activity where wait_event_type = 'Lock'
+          and ${holder.pid} = any(pg_blocking_pids(pid))`.execute(admin)
+        if (rows.length) {
+          // 无效额外登记不会改变有效记录的摘要。
+          symlinkSync(join(race.instances, race.name), bad)
+          return
+        }
+        await wait(20)
+      }
+      assert.fail('实例导入未等待既有事务锁')
+    })
+    blocked(await pending, /对账报告包含错误或已变化/)
+    unlinkSync(bad)
+    assert.deepEqual(await state(race), { registered: false, instances: 0, active: null })
+
+    await sql.raw(`create function hep.fixture_fail_instance_approval() returns trigger language plpgsql as $$
+      begin if new.object_kind = 'instance-domain' and new.detail ? 'backup_audit_id' then
+        raise exception 'fixture approval failure'; end if; return new; end $$`).execute(admin)
+    try {
+      await sql.raw(`create trigger fixture_fail_instance_approval before insert on hep.audit_events
+        for each row execute function hep.fixture_fail_instance_approval()`).execute(admin)
+      blocked(change(race, '--apply', raceDigest, raceBackup.archive), /fixture approval failure/)
+      assert.deepEqual(await state(race), { registered: false, instances: 0, active: null })
+      assert.deepEqual(await migrationEvents(race), [])
+    } finally {
+      await sql.raw('drop trigger if exists fixture_fail_instance_approval on hep.audit_events').execute(admin)
+      await sql.raw('drop function hep.fixture_fail_instance_approval()').execute(admin)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}

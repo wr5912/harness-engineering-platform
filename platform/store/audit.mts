@@ -31,9 +31,8 @@ export function appendAuditEvent(db: AuditStore, workspaceId: string, event: Aud
       ${event.outcome}, ${detail}::jsonb)`.execute(db)
 }
 
-async function auditTarget<T>(root: string, connection: string,
+async function auditTarget<T>(workspace: ReturnType<typeof workspaceIdentity>, connection: string,
   operation: (db: AuditStore, workspace: string, registered: boolean) => Promise<T>) {
-  const workspace = workspaceIdentity(root)
   const db = createStore(connection)
   try {
     return await db.transaction().execute(async transaction => {
@@ -47,7 +46,7 @@ async function auditTarget<T>(root: string, connection: string,
 
 function workspaceAudit<T>(root: string, urlFile: string,
   operation: (db: AuditStore, workspace: string, registered: boolean) => Promise<T>) {
-  return auditTarget(root, readDatabaseUrl(urlFile), operation)
+  return auditTarget(workspaceIdentity(root), readDatabaseUrl(urlFile), operation)
 }
 
 export function recordWorkspaceAudit(root: string, urlFile: string, event: AuditEvent) {
@@ -62,7 +61,9 @@ export function backupActivationKey(row: { domain: string; source_digest: string
 
 export async function recordWorkspaceBackup<T extends { sha256: string }>(root: string, urlFile: string, backup: (connection: string) => T) {
   const connection = readDatabaseUrl(urlFile)
-  const detail = await auditTarget(root, connection, async (db, workspace) => {
+  const installation = workspaceIdentity(root)
+  const host = hostname()
+  const detail = await auditTarget(installation, connection, async (db, workspace) => {
     const { rows: [clock] } = await sql<{ started_at: string; has_imports: boolean }>`select
       to_char(clock_timestamp() at time zone 'UTC', ${auditClockFormat}) as started_at,
       to_regclass('hep.domain_imports') is not null as has_imports`.execute(db)
@@ -71,10 +72,15 @@ export async function recordWorkspaceBackup<T extends { sha256: string }>(root: 
           to_char(activated_at at time zone 'UTC', ${auditClockFormat}) as activated_at
           from hep.domain_imports where workspace_id = ${workspace} and activated_at is not null`.execute(db)
       : { rows: [] }
-    return { started_at: clock.started_at, active_domains: active.map(backupActivationKey) }
+    return { started_at: clock.started_at, active_domains: active.map(backupActivationKey),
+      backup_data_root: installation.root, backup_host: host }
   })
   const archive = backup(connection)
-  return auditTarget(root, connection, async (db, workspace) => {
+  const current = workspaceIdentity(root)
+  if (current.id !== installation.id || current.root !== installation.root || hostname() !== host) {
+    throw new Error('备份期间安装工作区发生变化，未登记成功备份回执')
+  }
+  return auditTarget(installation, connection, async (db, workspace) => {
     await appendAuditEvent(db, workspace, { actor: 'local-operator', action: 'backup', objectKind: 'postgres-archive',
       objectId: archive.sha256, outcome: 'succeeded', detail })
     return archive
