@@ -26,6 +26,13 @@ function requireLockedLink(link: string, installed: string) {
   }
 }
 
+function requireLockedCommand(root: string, command: string, target: string, name: string) {
+  if (realpathSync(command) !== command || !lstatSync(command).isFile()
+    || !readFileSync(command, 'utf8').split('\n').includes(`# cmd-shim-target=${join(installationRoot, relative(root, target))}`)) {
+    throw new Error(`${name} 开发命令入口已变化：${command}`)
+  }
+}
+
 function playwrightLinks(root: string, installed: string) {
   // 这些入口由当前 DSH 锁中的 Web、基准测试和实验检查器开发依赖及 pnpm 提升生成。
   const modules = ['apps/web/node_modules', 'benchmarks/node_modules',
@@ -35,10 +42,7 @@ function playwrightLinks(root: string, installed: string) {
     const link = join(directory, 'playwright')
     const command = join(directory, '.bin/playwright')
     requireLockedLink(link, installed)
-    if (realpathSync(command) !== command || !lstatSync(command).isFile()
-      || !readFileSync(command, 'utf8').split('\n').includes(`# cmd-shim-target=${join(installationRoot, relative(root, link), 'cli.js')}`)) {
-      throw new Error(`Playwright 开发命令入口已变化：${command}`)
-    }
+    requireLockedCommand(root, command, join(link, 'cli.js'), 'Playwright')
     return [command, link]
   })
 }
@@ -133,6 +137,43 @@ function vite6Backlinks(root: string, store: string, vite: string) {
   return links
 }
 
+function vite8EsbuildExclusions(root: string, store: string, nativeName: string) {
+  const vite = lockedPackage(store, 'vite', '8.2.2', '_@types+node@22.20.1_esbuild@0.28.2_jiti@2.7.0_tsx@4.23.13_yaml@2.9.0').installed
+  const manifest = JSON.parse(readFileSync(join(vite, 'package.json'), 'utf8'))
+  if (manifest.peerDependencies?.esbuild !== '^0.27.0 || ^0.28.0' || manifest.peerDependenciesMeta?.esbuild?.optional !== true
+    || ['dependencies', 'optionalDependencies'].some(scope => Object.hasOwn(manifest[scope] ?? {}, 'esbuild'))) {
+    throw new Error(`DSH Vite 8 的 esbuild 已不再是锁定的可选对等依赖：${vite}`)
+  }
+
+  const compiler = esbuildExclusions(store, vite, nativeName, '0.28.2')
+  const [esbuild, native] = compiler.installed
+  const hmr = [['packages/boot/hmr', '^0.28.2'], ['vendor/hmr', '^0.28.1']]
+  const modules = hmr.map(([directory, range]) => {
+    const workspace = join(root, directory)
+    const manifest = JSON.parse(readFileSync(join(workspace, 'package.json'), 'utf8'))
+    if (!isDevelopmentDependency(manifest, 'esbuild', range)) {
+      throw new Error(`DSH HMR 的 esbuild 已不再是锁定的开发依赖：${workspace}`)
+    }
+    return join(workspace, 'node_modules')
+  })
+  const hoisted = join(store, 'node_modules')
+  const links = [...modules, hoisted].map(directory => {
+    const link = join(directory, 'esbuild')
+    requireLockedLink(link, esbuild)
+    return link
+  })
+  const nativeLink = join(hoisted, nativeName)
+  requireLockedLink(nativeLink, native)
+  const commandTargets = links.map(link => [dirname(link), link])
+  commandTargets.push([join(vite, 'node_modules'), esbuild])
+  const commands = commandTargets.map(([directory, target]) => {
+    const command = join(directory, '.bin/esbuild')
+    requireLockedCommand(root, command, join(target, 'bin/esbuild'), 'esbuild 0.28.2')
+    return command
+  })
+  return { installed: compiler.installed, links: [...compiler.links, ...links, nativeLink], commands }
+}
+
 /** 根据冻结布局计算托管发行物的排除项。编译安装树保持只读。 */
 export function managedDshExclusions(directory: string, architecture = process.arch): string[] {
   if (architecture !== 'x64' && architecture !== 'arm64') {
@@ -153,14 +194,16 @@ export function managedDshExclusions(directory: string, architecture = process.a
   const vite6 = lockedPackage(store, 'vite', '6.4.3', '_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0').installed
   const vite6Links = vite6Backlinks(root, store, vite6)
   const vite6Esbuild = esbuildExclusions(store, vite6, nativeName, '0.25.12')
+  const vite8Esbuild = vite8EsbuildExclusions(root, store, nativeName)
   const sdk = sdkExclusions(root, store)
-  // 校验两组移除实体及 Vite 6 的间接消费者，只遍历一次原生安装树。
-  assertKnownBacklinks(root, [...sdk.installed, ...vite6Esbuild.installed, vite6],
-    [...sdk.links, ...vite6Esbuild.links, ...vite6Links])
+  // 校验移除实体及 Vite 6 的间接消费者，只遍历一次原生安装树。
+  assertKnownBacklinks(root, [...sdk.installed, ...vite6Esbuild.installed, ...vite8Esbuild.installed, vite6],
+    [...sdk.links, ...vite6Esbuild.links, ...vite8Esbuild.links, ...vite6Links])
 
   return [
     ...browserLinks, playwright.directory, playwrightCore.directory,
     ...docsEsbuild.installed, ...docsEsbuild.links, ...vite6Esbuild.installed, ...vite6Esbuild.links,
+    ...vite8Esbuild.installed, ...vite8Esbuild.links, ...vite8Esbuild.commands,
     ...sdk.directories, ...sdk.links,
   ].map(path => relative(root, path)).sort()
 }
