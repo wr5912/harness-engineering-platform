@@ -271,6 +271,30 @@ def remove_new_tree(root: Path) -> None:
     shutil.rmtree(root)
 
 
+def verification_workspace(destination: Path) -> str:
+    """在只读挂载副本中补齐受控启动文件，保留业务工作树原样。"""
+    destination = destination.absolute()
+    before = snapshot(WORKSPACE)
+    sentinel = Path(__file__).resolve().parent / "verification-home-controls/locked-bootstrap.env"
+    sentinel_digest = hashlib.sha256(sentinel.read_bytes()).hexdigest()
+    if sentinel_digest != "e574f8d1faf66f9167c33055ae1e2f99c70b031811f64aaac5bae1be54a19489":
+        raise ValueError("verification bootstrap sentinel differs from the locked content")
+    workspace_env = next((row for row in before["files"] if row["path"] == ".env"), None)
+    if (WORKSPACE / ".env").is_dir() or (workspace_env and workspace_env["sha256"] != sentinel_digest):
+        raise ValueError("Candidate workspace .env is not the controlled comment-only sentinel")
+    files = [row for row in before["files"] if row["path"] != ".env"]
+    copy_tree(WORKSPACE, destination, {**before, "files": files})
+    mode = stat.S_IMODE(destination.stat().st_mode)
+    destination.chmod(mode | stat.S_IWUSR)
+    try:
+        shutil.copy2(sentinel, destination / ".env")
+    finally:
+        destination.chmod(mode)
+    if snapshot(WORKSPACE) != before:
+        raise ValueError("workspace changed during verification; retry")
+    return snapshot(destination, allowed_roots={destination})["tree_sha256"]
+
+
 def freeze() -> None:
     """复制未提交字节；验证源为副本而非仍可写的 Candidate。"""
     before_mounts = {
@@ -352,6 +376,8 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     digest_parser = commands.add_parser("digest", help="print one exact DSH Candidate mount tree digest")
     digest_parser.add_argument("root", type=Path)
+    verification_parser = commands.add_parser("verification-workspace", help="copy the selected workspace with its verification sentinel")
+    verification_parser.add_argument("destination", type=Path)
     commands.add_parser("freeze", help="materialize and verify all three Candidate trees")
     restore_parser = commands.add_parser("restore", help="restore a frozen source to an absent Candidate root")
     restore_parser.add_argument("frozen_source", type=Path)
@@ -364,6 +390,8 @@ def main() -> None:
         select_source(args.source, require_assets=args.command not in ("restore", "frozen-digest"))
         if args.command == "digest":
             print(snapshot(args.root)["tree_sha256"])
+        elif args.command == "verification-workspace":
+            print(verification_workspace(args.destination))
         elif args.command == "freeze":
             freeze()
         elif args.command == "frozen-digest":

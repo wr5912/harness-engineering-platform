@@ -316,22 +316,14 @@ MCP 是可选的外部服务。连接失败只影响相应工具发现与调用�
 
 ```bash
 bash runtime/adapters/dsh-container/verify-load.sh verification
-# 其他已登记来源：verify-load.sh verification --source <experiment-id>
+bash runtime/adapters/dsh-container/verify-load.sh verification --source 'business:<agent-id>@<tag-or-commit>'
 ```
 
 适配层脚本不烘焙进镜像：`prepare-verification-home.mjs`、`verify-load.mjs`、`tree-digest.mjs` 由 Compose 只读挂载到 `/opt/dsh-adapter`。脚本先比对宿主与容器脚本 SHA-256，再比对三棵 Candidate 资产树，并断言 `/work/reference` 与未声明的 `/work/eval-input` 不存在；同时核对挂载模式、HOME 卷、受控 Patch、零字节全局指令、注释 `.env`、module deny-layer、镜像内模块解析与 DSH 配置标识。它只证明挂载身份、模块解析和配置组合，不证明 Plugin 激活、MCP 连接、模型行为或 Research Release 复现。
 
 取得一棵精确资产树摘要时，使用 `mutation-receipt.py digest <路径>`。
 
-局部装载比较前可物化三棵 Candidate 挂载树的实际字节（含未提交文件），并在只读容器装载前复核摘要：
-
-```bash
-"$HEP_PYTHON" runtime/adapters/dsh-container/mutation-receipt.py freeze
-# 将上一步打印的路径作为 SNAPSHOT_DIR
-bash runtime/adapters/dsh-container/verify-load.sh verification --frozen SNAPSHOT_DIR
-```
-
-副本位于所选 Experiment 的 `snapshots/frozen-sources/fr-<UUIDv4>/`；`snapshot.json` 记录三树文件、目录权限摘要和来源，`frozen-digest` 会核对副本字节与权限。`restore SNAPSHOT_DIR` 仅在 Candidate 根目录不存在时恢复三棵挂载树，绝不覆盖现有工作树。这只是一次局部装载探针使用的可还原挂载源，不是项目 Baseline 或 Research Release；长期研究版本仍由 Git 保存。
+局部装载检查支持当前业务工作树、Git tag 或提交。脚本在临时工作区副本中准备受控注释 `.env`，原始工作区保持原样。原始工作区存在其他内容的 `.env` 时会拒绝验证。Presets 和 Managed 资产由所选来源只读挂载。历史验收应通过固定 Git 来源选择对应版本。
 
 整套源码研究快照（`snapshots/research/`）的创建与复核已退役；当前运行只接受 business-agents 的固定来源和发布清单。
 

@@ -103,6 +103,29 @@ class TestCandidateSource:
         with pytest.raises(ValueError, match="unsupported asset type"):
             receipt.snapshot(receipt.DSH_ROOT / "managed")
 
+    def test_verification_workspace_adds_only_the_controlled_env_to_a_copy(self):
+        original = receipt.snapshot(receipt.WORKSPACE)
+        target = self.root / "verification-workspace"
+        digest = receipt.verification_workspace(target)
+        staged = receipt.snapshot(target, allowed_roots={target})
+        control = MODULE_PATH.parent / "verification-home-controls/locked-bootstrap.env"
+        assert digest == staged["tree_sha256"]
+        assert [row for row in staged["files"] if row["path"] != ".env"] == original["files"]
+        assert (target / ".env").read_bytes() == control.read_bytes()
+        assert (target / ".env").stat().st_mode == control.stat().st_mode
+        assert not (receipt.WORKSPACE / ".env").exists()
+
+        original_env = receipt.WORKSPACE / ".env"
+        original_env.write_bytes(control.read_bytes())
+        original_env.chmod(0o600)
+        assert receipt.verification_workspace(self.root / "controlled-workspace") == digest
+        assert original_env.stat().st_mode & 0o777 == 0o600
+
+        (receipt.WORKSPACE / ".env").write_text("PRIVATE_SETTING=value\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="controlled comment-only sentinel"):
+            receipt.verification_workspace(self.root / "second-workspace")
+        assert not (self.root / "second-workspace").exists()
+
     def test_hardlinked_asset_is_rejected_before_freeze(self):
         os.link(receipt.WORKSPACE / "AGENTS.md", receipt.WORKSPACE / "shared.md")
         with pytest.raises(ValueError, match="hardlinked asset"):

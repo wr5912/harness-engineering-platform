@@ -6,7 +6,6 @@ task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
 source "$task_repo_dir/platform/tool-env.sh"
 task_mode="verification"
 task_source_id="business:security-operations-expert"
-task_frozen_root=""
 task_runtime_role=""
 task_node="$HEP_NODE"
 task_python="$HEP_PYTHON"
@@ -14,7 +13,7 @@ task_python="$HEP_PYTHON"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
-      printf 'Usage: %s [verification] [--source business:agent-id[@tag-or-commit]] [--runtime-role managed|standalone] [--frozen FROZEN_SOURCES_DIR]\n' "$0"
+      printf 'Usage: %s [verification] [--source business:agent-id[@tag-or-commit]] [--runtime-role managed|standalone]\n' "$0"
       printf 'Compare exact host/container mounts and DSH composed config; no business acceptance.\n'
       exit 0 ;;
     verification)
@@ -26,28 +25,16 @@ while [[ $# -gt 0 ]]; do
       if [[ $# -lt 2 || ( "$2" != managed && "$2" != standalone ) || -n "$task_runtime_role" ]]; then exit 2; fi
       task_runtime_role="$2"; shift 2 ;;
     --frozen)
-      if [[ $# -lt 2 || -n "$task_frozen_root" ]]; then exit 2; fi
-      task_frozen_root="$2"; shift 2 ;;
+      printf '旧快照目录已退役，请用 --source business:agent-id@tag-or-commit 选择固定来源。\n' >&2
+      exit 2 ;;
     *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
 task_runtime_role="${task_runtime_role:-standalone}"
 
-if [[ -n "$task_frozen_root" ]]; then
-  task_frozen_root="$(realpath -e -- "$task_frozen_root")"
-  if [[ -f "$task_frozen_root/snapshot.json" ]]; then
-    printf 'Research snapshots are retired; restore the historical combination from Git (see snapshots/README.md).\n' >&2
-    exit 2
-  fi
-fi
-
-task_source_resolve_options=()
-if [[ -n "$task_frozen_root" ]]; then
-  task_source_resolve_options+=(--allow-missing-assets)
-fi
-task_source_json="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}")"
+task_source_json="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id")"
 task_default_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --allow-missing-assets --env-names)"
-task_selected_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --env-names)"
+task_selected_env_text="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --env-names)"
 task_default_env_names=()
 task_selected_env_names=()
 if [[ -n "$task_default_env_text" ]]; then mapfile -t task_default_env_names <<<"$task_default_env_text"; fi
@@ -68,34 +55,34 @@ for task_env_name in "${task_selected_env_names[@]}"; do
   done
   if [[ "$task_env_in_compose" == false ]]; then task_run_env_args+=(-e "$task_env_name"); fi
 done
-task_candidate_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field candidate_root)"
-task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.local_image_tag)"
-task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.build_fingerprint)"
-task_image_platform_expected="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field image.platform)"
+task_candidate_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field candidate_root)"
+task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.local_image_tag)"
+task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.build_fingerprint)"
+task_image_platform_expected="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.platform)"
 if [[ "$task_runtime_role" == managed ]]; then
   task_identity="$("$task_python" "$task_adapter_dir/source_contract.py" --image-identity-for "$task_image_platform_expected" --runtime-role managed)"
   task_image_tag="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$task_identity")"
   task_image_build_fingerprint="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
 fi
 task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
-task_patch="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field patch)"
-if [[ -n "$task_frozen_root" ]]; then
-  task_candidate_root="$task_frozen_root"
-fi
+task_patch="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field patch)"
+task_temporary_root="$(mktemp -d)"
+trap 'chmod -R u+w -- "$task_temporary_root"; rm -rf -- "$task_temporary_root"' EXIT
 # 适配层脚本不在镜像里，由本目录只读挂载进容器；因此脚本改动只需重启实例，不必重建镜像。
 export DSH_ADAPTER_HOST="$task_adapter_dir"
 export DSH_WEB_ADAPTER_HOST="$(cd "$task_adapter_dir/../dsh-web" && pwd -P)"
-export DSH_WEB_PROFILE_MANIFEST_HOST="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field profile_manifest)"
-export DSH_WEB_PROFILE_SEED_DIR_HOST="$(dirname -- "$DSH_WEB_PROFILE_MANIFEST_HOST")"
+task_profile_manifest="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field profile_manifest)"
+DSH_WEB_PROFILE_MANIFEST_HOST="$("$task_node" "$task_adapter_dir/profile-compat.ts" "$task_profile_manifest" "$task_temporary_root/web-profile-manifest/package.json")"
+export DSH_WEB_PROFILE_MANIFEST_HOST
+export DSH_WEB_PROFILE_SEED_DIR_HOST="$(dirname -- "$task_profile_manifest")"
 task_seed="$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.seed.patch.yml"
 if [[ -f "$task_seed" ]]; then
   task_asset_root="$("$task_python" -c 'import json,sys; print(json.load(sys.stdin)["asset_root"])' <<<"$task_source_json")"
   task_seed_patch="$("$task_node" "$task_adapter_dir/native-mcp-seed.mts" "$task_seed" "$task_asset_root")"
   if [[ -n "$task_seed_patch" ]]; then
-    task_seed_dir="$(mktemp -d)"
-    trap 'rm -f -- "$task_seed_dir/web-profile.seed.patch.yml" "$task_seed_dir/web-profile.package.json"; rmdir -- "$task_seed_dir"' EXIT
+    task_seed_dir="$task_temporary_root/web-profile"
+    mkdir -m 755 -- "$task_seed_dir"
     printf '%s\n' "$task_seed_patch" > "$task_seed_dir/web-profile.seed.patch.yml"
-    chmod 755 "$task_seed_dir"
     chmod --reference="$task_seed" "$task_seed_dir/web-profile.seed.patch.yml"
     if [[ -f "$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.package.json" ]]; then
       cp -p -- "$DSH_WEB_PROFILE_SEED_DIR_HOST/web-profile.package.json" "$task_seed_dir/web-profile.package.json"
@@ -104,26 +91,21 @@ if [[ -f "$task_seed" ]]; then
   fi
 fi
 export DSH_MANAGED_PATCH="$task_patch"
-export DSH_EVAL_TARGET_PRESET="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field preset_id)"
-export DSH_EVALUATION_PATCH="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" "${task_source_resolve_options[@]}" --field evaluation_patch)"
+export DSH_EVAL_TARGET_PRESET="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field preset_id)"
+export DSH_EVALUATION_PATCH="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field evaluation_patch)"
 export DSH_EVALUATION_WAIT_HOST="$task_adapter_dir/../../../platform/plugin/lib/evaluation-wait.mjs"
 if [[ ! -f "$DSH_EVALUATION_WAIT_HOST" ]]; then
   printf '评测等待制品尚未准备；请运行 platform/hep platform prepare。\n' >&2
   exit 1
 fi
-export DSH_WORKSPACE_HOST="$task_candidate_root/workspace"
+export DSH_WORKSPACE_HOST="$task_temporary_root/workspace"
 export DSH_PRESETS_HOST="$task_candidate_root/presets"
 export DSH_MANAGED_HOST="$task_candidate_root/managed"
 
-if [[ -n "$task_frozen_root" ]]; then
-  task_workspace_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" workspace)"
-  task_presets_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" presets)"
-  task_managed_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" frozen-digest "$task_frozen_root" managed)"
-else
-  task_workspace_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/workspace")"
-  task_presets_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/presets")"
-  task_managed_sha="$("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id" digest "$task_candidate_root/managed")"
-fi
+task_receipt=("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id")
+task_workspace_sha="$("${task_receipt[@]}" verification-workspace "$DSH_WORKSPACE_HOST")"
+task_presets_sha="$("${task_receipt[@]}" digest "$DSH_PRESETS_HOST")"
+task_managed_sha="$("${task_receipt[@]}" digest "$DSH_MANAGED_HOST")"
 task_user_patch_sha=""
 task_web_manifest_sha=""
 task_global_agents_sha=""
@@ -141,17 +123,6 @@ task_module_deny_sha="sha256:$(sha256sum "$task_adapter_dir/verification-home-co
 task_prepare_script_sha="sha256:$(sha256sum "$task_adapter_dir/prepare-verification-home.mjs" | cut -d ' ' -f 1)"
 task_verify_script_sha="sha256:$(sha256sum "$task_adapter_dir/verify-load.mjs" | cut -d ' ' -f 1)"
 task_tree_script_sha="sha256:$(sha256sum "$task_adapter_dir/tree-digest.mjs" | cut -d ' ' -f 1)"
-
-# Docker 会在 RW parent bind 下为缺失的 nested file target 隐式创建宿主文件。
-# 这里要求 Candidate owner 的仅注释 sentinel 精确存在，禁止隐式写入或私密 .env。
-task_workspace_env="$task_candidate_root/workspace/.env"
-task_workspace_env_sentinel_sha="e574f8d1faf66f9167c33055ae1e2f99c70b031811f64aaac5bae1be54a19489"
-if [[ ! -f "$task_workspace_env" || -L "$task_workspace_env" ]] \
-  || [[ "$(stat -c '%h' "$task_workspace_env")" != 1 ]] \
-  || [[ "$(sha256sum "$task_workspace_env" | cut -d ' ' -f 1)" != "$task_workspace_env_sentinel_sha" ]]; then
-  printf 'Selected workspace .env mount target is absent or differs from controlled comment-only sentinel.\n' >&2
-  exit 1
-fi
 
 "$task_python" "$task_adapter_dir/preflight-access.py" \
   "$DSH_WORKSPACE_HOST" "$DSH_PRESETS_HOST" "$DSH_MANAGED_HOST"
