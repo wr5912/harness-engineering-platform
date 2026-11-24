@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { relative, resolve, sep } from 'node:path'
 import { assetText } from '../agents/asset-text.ts'
 import type { GeneratedCodeCatalog, GeneratedCodeFile, GeneratedCodeKind, GeneratedCodeRead } from './generated-code.ts'
@@ -19,23 +19,6 @@ function checked(root: string, file: string) {
     if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error('源码路径不能经过符号链接')
   }
   return absolute
-}
-
-/** 仅扫描调用方已确认的生成目录；依赖、模型与隐藏目录不作为源码。 */
-export function codeDirectory(root: string, directory: string): string[] {
-  const absolute = checked(root, directory)
-  if (!existsSync(absolute)) return []
-  const result: string[] = []
-  function walk(path: string) {
-    for (const item of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (item.name.startsWith('.') || ['node_modules', 'model', 'models', 'checkpoint', 'checkpoints'].includes(item.name) || item.isSymbolicLink()) continue
-      const next = resolve(path, item.name)
-      if (item.isDirectory()) walk(next)
-      else if (item.isFile() && TEXT.test(item.name)) result.push(relative(resolve(root), next).split(sep).join('/'))
-    }
-  }
-  walk(absolute)
-  return result
 }
 
 function descriptor(location: CodeLocation): GeneratedCodeFile {

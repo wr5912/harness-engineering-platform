@@ -66,7 +66,6 @@ function declarations(candidate: string): Declaration[] {
   }
   return result.sort((a, b) => a.path.localeCompare(b.path))
 }
-export function assetDependencyDeclarations(candidate: string) { return declarations(candidate) }
 function declarationHash(items: Declaration[]) { return hash(JSON.stringify(items)) }
 /** 只读验证，不探测 Docker，也不执行已准备模块。供实例和评测共用。 */
 export function resolvePreparedAssetDependencies(assetRoot: string, experimentId: string, _expected: { image?: string; image_id?: string } = {}, candidatePath?: string): PreparedAssetDependencies {

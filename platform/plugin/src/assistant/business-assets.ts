@@ -15,7 +15,7 @@ export interface NativeSkills {
 }
 export const managementSkills = ['workspace-management', 'task-builder', 'agent-maintenance', 'agent-migration', 'mcp-composition', 'compute-variant-research', 'decision-sample-extraction', 'harness-evolution', 'harness-experiment-fusion', 'research-eval', 'legacy-asset-intake', 'reviewing-agent-skills', 'user-facing-output'] as const
 const coreSkills = ['workspace-management', 'user-facing-output']
-export const managementSkillRoot = (root: string) => join(managerHome(root), '.agents/skills')
+const managementSkillRoot = (root: string) => join(managerHome(root), '.agents/skills')
 const digest = (content: string | Uint8Array) => createHash('sha256').update(content).digest('hex')
 
 /** 引导入口已并入工作区管理；只规范当前上下文，不改写历史 Session 事件。 */
