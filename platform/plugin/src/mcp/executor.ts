@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
-import { compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionWorkflow, INCIDENT_ID_PATTERN, RUN_ID_PATTERN } from './definition.ts'
+import { compositionAssetInput, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionWorkflow, INCIDENT_ID_PATTERN, RUN_ID_PATTERN } from './definition.ts'
 import { compositionConfig, compositionVersionId, readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
 import type { ThreatRuntime, CompositionExtension, CompositionExecutionContext, GraphExecution } from './extension.ts'
 import type { ModelAttempt } from '../evaluation/model-attempts.ts'
@@ -266,7 +266,7 @@ export function compositionInput(input: Record<string, any>, config?: Compositio
   }
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['asset', 'limit'].includes(key))) throw new Error('组合输入仅接受 asset 和 limit')
   const asset = inputString(input.asset, 'asset')
-  if (config?.flow && (!/^[1-9]\d*$/.test(asset) || !Number.isSafeInteger(Number(asset)))) throw new Error('SOC 查询须填写有效的正整数资产 ID')
+  if (config?.flow) compositionAssetInput(extension).validateAsset(asset)
   return { asset, limit: inputLimit(input.limit) }
 }
 

@@ -46,6 +46,11 @@ export type CompositionWorkflow = {
 }
 export type CompositionCall = { ok: boolean; status: number; json: any; receipt: any }
 export type CompositionFlow = {
+  contract?: {
+    assetSchema: Record<string, any>
+    outputProperties: Record<string, any>
+    validateAsset(asset: string): void
+  }
   steps(config: CompositionConfig): { step: string; title: string; connectionId?: string; operationId: string; input: Record<string, unknown>; output: string }[]
   assetArguments(input: Record<string, any>): Record<string, any>
   assetResult(reply: CompositionCall, input: Record<string, any>): { asset: any; assetId?: string | number; error?: { code: string; message: string } }

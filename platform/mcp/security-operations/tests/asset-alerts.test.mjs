@@ -31,6 +31,38 @@ function listen(server) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
 }
 
+async function assertAssetContract(dry, query) {
+  assert.deepEqual(dry.value.version.definition.inputSchema, {
+    type: 'object',
+    properties: {
+      asset: { type: 'string', description: 'SOC 正整数资产 ID，例如 9106', pattern: '^[1-9]\\d*$' },
+      limit: { type: 'integer', minimum: 1, maximum: 20, default: 5 },
+    },
+    required: ['asset'],
+    additionalProperties: false,
+  })
+  assert.deepEqual(dry.value.version.definition.outputSchema, {
+    type: 'object',
+    properties: {
+      asset: { type: 'object' },
+      alerts: { type: 'array', items: { type: 'object' } },
+      alertSummary: { type: 'object', description: 'SOC 告警分组的查询范围、总分组数及总告警数；alerts 为首页分组' },
+      trace: { type: 'array', items: { type: 'object' } },
+    },
+    required: ['asset', 'alerts', 'trace'],
+  })
+  for (const endpoint of ['dryRunComposition', 'executeComposition']) {
+    for (const asset of ['host-a', '0', '09106', '9106.5', '9007199254740992']) {
+      const invalid = await query(endpoint, asset)
+      assert.equal(invalid.ok, false)
+      assert.equal(invalid.error.message, 'SOC 查询须填写有效的正整数资产 ID')
+    }
+  }
+  assert.equal((await query('dryRunComposition', '', 21)).error.message, 'asset 不能为空')
+  assert.equal((await query('dryRunComposition', '0', 21)).error.message, 'SOC 查询须填写有效的正整数资产 ID')
+  assert.equal((await query('dryRunComposition', ' 9106 ', 21)).error.message, 'limit 必须是 1 到 20 的整数')
+}
+
 test('SOC 双服务编排在独立与原生适配器中正确编码、校验业务结果并保留已发布版本', async t => {
   const builder = fileURLToPath(new URL('../build.mjs', import.meta.url))
   const output = execFileSync(process.execPath, [builder], { encoding: 'utf8' }).trim()
@@ -87,7 +119,9 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
       await mkdir(join(temp, 'platform'), { recursive: true })
       await writeFile(compositionsFile, JSON.stringify({ schema_version: '1.0', compositions: [{ id: 'asset-alerts', published, draft }] }))
       const servers = ['master', 'detect', 'old-api'].map(id => ({ id, enabled: true, specUrl: `${baseUrl}/${id}-spec`, authType: 'credential', authHeader: 'X-API-Key', apiKey: 'fixture-soc-key' }))
-      const rpc = native ? module.createManagedMcpHandler(temp, () => servers, { extension }) : module.createMcpHandler(temp, { stateFile: join(temp, 'state.json'), compositionsFile, extension })
+      const handler = extension => native ? module.createManagedMcpHandler(temp, () => servers, { extension })
+        : module.createMcpHandler(temp, { stateFile: join(temp, 'state.json'), compositionsFile, extension })
+      const rpc = handler(extension)
       if (!native) {
         const path = join(temp, 'credential.txt')
         await writeFile(path, 'fixture-soc-key')
@@ -101,7 +135,12 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
       const dry = await query('dryRunComposition', '9106')
       assert.equal(dry.ok, true)
       assert.equal(dry.value.upstreamRequests, 0)
-      for (const asset of ['host-a', '0', '9106.5', '9007199254740992']) assert.equal((await query('dryRunComposition', asset)).ok, false)
+      await assertAssetContract(dry, query)
+      const legacyCompiled = handler({ ...extension, flow: { ...extension.flow, contract: undefined } })
+      const legacyQuery = (endpoint, asset, limit = 2) => legacyCompiled(endpoint, { compositionId: 'asset-alerts', version: 'draft', revision: listed.revision, input: { asset, limit } })
+      const legacyDry = await legacyQuery('dryRunComposition', '9106')
+      assert.equal(legacyDry.ok, true)
+      await assertAssetContract(legacyDry, legacyQuery)
       assert.deepEqual(calls, [])
       const executed = await query('executeComposition', '9106')
       assert.equal(executed.ok, true)
@@ -134,6 +173,20 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
       assert.deepEqual(history.value.result.asset, { id: 'saved-asset', name: '历史资产' })
       assert.deepEqual(history.value.result.alerts, [{ assetId: 'saved-asset', description: '历史告警' }])
       assert.deepEqual(history.value.receipts.map(receipt => [receipt.connectionId, receipt.method]), [['old-api', 'GET'], ['old-api', 'GET']])
+      const withoutExtension = handler(undefined)
+      const directory = await withoutExtension('list', {})
+      assert.equal(directory.ok, true)
+      assert.deepEqual(directory.value.compositions[0].published, published)
+      assert.deepEqual(directory.value.compositions[0].draft, draft)
+      assert.match(directory.value.compositions[0].graphs.draft.unavailable, /业务组合扩展尚未装载/)
+      assert.equal(directory.value.compositions[0].graphs.published.nodes.find(node => node.id === 'getAsset').operationId, 'get_asset')
+      const tools = await withoutExtension('compositionTools', {})
+      assert.equal(tools.ok, true)
+      assert.ok(tools.value.tools.some(tool => tool.name === 'get_composition_run'))
+      assert.deepEqual(tools.value.tools.find(tool => tool.name === published.toolName)?.inputSchema.properties.asset, {
+        type: 'string', description: '资产 ID、主机名或 IP',
+      })
+      assert.deepEqual(history.value.version.definition.outputSchema, dry.value.version.definition.outputSchema)
       calls.length = 0
       alertsMethod = 'post'
       assert.equal((await query('executeComposition', '9106')).ok, false)

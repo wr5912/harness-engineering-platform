@@ -3,6 +3,20 @@ import type { CompositionExtension } from './extension.ts'
 
 export const INCIDENT_ID_PATTERN = '^INC-\\d{8}-\\d{6}$'
 export const RUN_ID_PATTERN = '^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+
+// 原地更新可能继续装载不含合同的旧扩展制品，沿用该版本的资产输入协议。
+const legacyAssetPattern = /^[1-9]\d*$/
+const legacyAssetInput = {
+  assetSchema: { type: 'string', description: 'SOC 正整数资产 ID，例如 9106', pattern: legacyAssetPattern.source },
+  validateAsset(asset: string) {
+    if (!legacyAssetPattern.test(asset) || !Number.isSafeInteger(Number(asset))) throw new Error('SOC 查询须填写有效的正整数资产 ID')
+  },
+}
+
+export function compositionAssetInput(extension?: CompositionExtension) {
+  return extension?.flow?.contract ?? legacyAssetInput
+}
+
 export const compositionQueries = [
   { toolName: 'get_composition_run', title: '查询组合运行', description: '按原运行 ID 查询进度、已完成检查、明细和报告清单；不会重新执行。', inputSchema: { type: 'object', properties: { run_id: { type: 'string', pattern: RUN_ID_PATTERN } }, required: ['run_id'], additionalProperties: false } },
   { toolName: 'get_composition_artifact', title: '读取组合报告', description: '读取原运行已生成的 HTML 或 JSON 报告。', inputSchema: { type: 'object', properties: { run_id: { type: 'string', pattern: RUN_ID_PATTERN }, artifactId: { type: 'string', minLength: 1 } }, required: ['run_id', 'artifactId'], additionalProperties: false } },
@@ -31,16 +45,19 @@ export function compositionInputSchema(config?: CompositionConfig, extension?: C
     return { type: 'object', properties: { [key]: { type: 'string', description: collect ? 'SOC 事件 ID，例如 INC-20261015-000001' : '前序阶段返回的运行 ID', pattern: collect ? INCIDENT_ID_PATTERN : RUN_ID_PATTERN } }, required: [key], additionalProperties: false }
   }
   const schema = compositionDefinition.inputSchema
-  return config?.flow ? { ...schema, properties: { ...schema.properties,
-    asset: { type: 'string', description: 'SOC 正整数资产 ID，例如 9106', pattern: '^[1-9]\\d*$' },
-  } } : schema
+  const asset = config?.flow && compositionAssetInput(extension).assetSchema
+  return asset ? { ...schema, properties: { ...schema.properties, asset } } : schema
 }
 
 export function compositionReadonly(config?: CompositionConfig) { return config?.readonly ?? (!config?.kind || Boolean(config.workflow)) }
 
 export function compositionOutputSchema(config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
   if (config?.workflow) return compositionWorkflow(config, extension)?.outputSchema ?? { type: 'object' }
-  if (!config?.kind) return compositionDefinition.outputSchema
+  if (!config?.kind) {
+    const schema = compositionDefinition.outputSchema
+    const properties = config?.flow && extension?.flow?.contract?.outputProperties
+    return properties ? { ...schema, properties: { ...schema.properties, ...properties } } : schema
+  }
   return { type: 'object', properties: {
     run_id: { type: 'string' }, incident_id: { type: 'string' }, status: { type: 'string' }, phase_status: { type: 'string' },
     route: { type: 'string' }, judgement_id: { type: 'string' }, artifacts: { type: 'array', items: { type: 'object' } },
@@ -66,6 +83,7 @@ export const compositionDefinition = {
     properties: {
       asset: { type: 'object' },
       alerts: { type: 'array', items: { type: 'object' } },
+      // 既有通用 OpenAPI 编排的公开输出字段，参与固定实现摘要。
       alertSummary: { type: 'object', description: 'SOC 告警分组的查询范围、总分组数及总告警数；alerts 为首页分组' },
       trace: { type: 'array', items: { type: 'object' } },
     },
