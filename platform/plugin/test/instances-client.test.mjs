@@ -511,6 +511,26 @@ test('创建弹窗填写后只请求预览，返回修改与关闭均不创建�
   assert.equal(input('实例名'), undefined)
 })
 
+test('来源最近评测读取在途时仍可查看创建预览', async () => {
+  const waiting = deferred()
+  const ui = page({ respond(endpoint) {
+    if (endpoint === 'agents/runs/index') return waiting.promise
+  } })
+  const input = label => ui.nodes().find(node => (node.type === 'input' || node.props.role === 'combobox') && node.props['aria-label'] === label)
+  const select = label => ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === label)
+  await ui.settle()
+  openCreate(ui); await ui.settle()
+  input('实例名').props.onChange({ target: { value: 'pending-evaluation-instance' } }); ui.render()
+  chooseAgent(ui, '基础助手 · basic-agent')
+  select('选择来源版本').props.onChange({ target: { value: 'experiment:EXP-basic-001' } }); ui.render()
+  assert.equal(ui.buttons('查看创建预览')[0].props.disabled, false)
+  await ui.button('查看创建预览').props.onClick(); await ui.settle()
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/preview').length, 1)
+  assert.match(ui.text(), /确认创建业务实例/)
+  waiting.resolve({ ok: true, value: { experiments: [] } })
+  await ui.settle()
+})
+
 test('单实例停止预览展示业务中断与数据保留影响，保持运行不派发', async () => {
   const ui = page({ respond(endpoint, payload) {
     if (endpoint === 'instances/preview' && payload.operation === 'stop') return { ok: true, value: {
