@@ -1,8 +1,8 @@
 import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { businessModule, reportModuleImports } from '../../extensions/business-module.mts'
-import { standardNodeModulesRoot } from '../../deploy/standard-dependencies.mts'
+import { businessModule, reportModuleImports } from '../../../extensions/business-module.mts'
+import { standardNodeModulesRoot } from '../../../deploy/standard-dependencies.mts'
 
 const programRoot = process.env.HARNESS_PROGRAM_ROOT
 if (!programRoot) throw new Error('测试需要 HARNESS_PROGRAM_ROOT')

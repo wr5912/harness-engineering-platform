@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import '../composition-fixtures.mjs'
+import '../../../plugin/src/mcp/composition-fixtures.mjs'
 
 const { createThreatBridge } = await import('../src/threat/bridge.ts')
 

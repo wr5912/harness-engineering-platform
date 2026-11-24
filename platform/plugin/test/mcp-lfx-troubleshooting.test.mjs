@@ -1,4 +1,4 @@
-import '../../mcp/security-operations/composition-fixtures.mjs'
+import '../src/mcp/composition-fixtures.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'

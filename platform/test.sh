@@ -134,7 +134,7 @@ case "${1:-help}" in
     ;;
   test-composition-contract)
     cd "$ROOT"
-    run_node_suite test-composition-contract --import "$ROOT/platform/mcp/security-operations/composition-fixtures.mjs"
+    run_node_suite test-composition-contract --import "$ROOT/platform/plugin/src/mcp/composition-fixtures.mjs"
     ;;
   test-composition-runtime)
     cd "$ROOT"
@@ -142,7 +142,7 @@ case "${1:-help}" in
       echo 'test-composition-runtime: 缺少已准备的 LFX Python' >&2
       exit 2
     fi
-    PYTHONDONTWRITEBYTECODE=1 run_node_suite test-composition-runtime --import "$ROOT/platform/mcp/security-operations/composition-fixtures.mjs"
+    PYTHONDONTWRITEBYTECODE=1 run_node_suite test-composition-runtime --import "$ROOT/platform/plugin/src/mcp/composition-fixtures.mjs"
     ;;
   test-report-browser)
     cd "$ROOT"
