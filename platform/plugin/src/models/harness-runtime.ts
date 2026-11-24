@@ -98,14 +98,12 @@ export function assertRuntimeCandidateOrigin(assetRoot: string, candidatePath: s
     assertCandidatePath(root, cached, true)
     return candidate
   }
-  const selected = relative(root, candidate), current = /^evolution\/experiments\/([^/]+)\/candidate$/.exec(selected)
-  if (!current) {
-    const fixed = /^\.local\/evaluation-sources\/([a-f0-9]{40})\/([^/]+)\/evolution\/experiments\/([^/]+)\/candidate$/.exec(selected)
-    if (!fixed || fixed[2] !== fixed[3]) throw new Error('运行来源必须是所选工作区的 Candidate')
-    const manifest = JSON.parse(readFileSync(assertCandidatePath(root, `.local/evaluation-sources/${fixed[1]}/${fixed[2]}/snapshot.json`), 'utf8'))
-    if (manifest.commit !== fixed[1] || manifest.experiment_id !== fixed[2]) throw new Error('固定评测来源身份不一致')
-  }
-  assertCandidatePath(root, selected, true)
+  const fixed = /^\.local\/evaluation-sources\/([a-f0-9]{40})\/([^/]+)\/evolution\/experiments\/([^/]+)\/candidate$/.exec(cached)
+  if (!fixed || fixed[2] !== fixed[3]) throw new Error('运行来源必须是所选工作区的业务 Harness 或固定历史 Candidate')
+  const [, commit, id] = fixed
+  const manifest = JSON.parse(readFileSync(assertCandidatePath(root, `.local/evaluation-sources/${commit}/${id}/snapshot.json`), 'utf8'))
+  if (manifest.commit !== commit || manifest.experiment_id !== id) throw new Error('固定评测来源身份不一致')
+  assertCandidatePath(root, cached, true)
   return candidate
 }
 

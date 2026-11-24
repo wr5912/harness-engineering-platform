@@ -55,7 +55,9 @@ from importlib.machinery import SourceFileLoader
 spec = importlib.util.spec_from_loader('dsh_dev_model_contract', SourceFileLoader('dsh_dev_model_contract', sys.argv[1]))
 dev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dev)
-dev.read_model_policy(sys.argv[2], 'example-agent', repo=pathlib.Path(sys.argv[3]))
+root = pathlib.Path(sys.argv[3])
+dev.ADAPTER = root / 'runtime/adapters/dsh-container'
+dev.read_model_policy(sys.argv[2], 'example-agent', repo=root)
 `
   const command = spawnSync(python, ['-c', script, new URL('../../../runtime/adapters/dsh-container/dsh-dev', import.meta.url).pathname, policyFile, root],
     { encoding: 'utf8' })
@@ -73,11 +75,19 @@ function fixture(access) {
   return { root, manifest, defaultFile, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
+function fixedCandidate(root, id) {
+  const commit = 'a'.repeat(40)
+  const snapshot = join(root, '.local/evaluation-sources', commit, id)
+  mkdirSync(snapshot, { recursive: true })
+  writeFileSync(join(snapshot, 'snapshot.json'), JSON.stringify({ commit, experiment_id: id }))
+  return join(snapshot, 'evolution/experiments', id, 'candidate')
+}
+
 test('版本主模型优先业务默认，显式运行覆盖主模型且保留来源与独立子模型', async t => {
   const global = { provider: 'deepseek-official', model: 'global' }, main = { provider: 'deepseek-official', model: 'source', reasoningEffort: 'high' }
   const override = { provider: 'deepseek-official', model: 'override', reasoningEffort: 'off' }, reviewer = { provider: 'deepseek-official', model: 'reviewer' }
   const source = fixture({ default: global }); t.after(source.cleanup)
-  const candidate = join(source.root, 'evolution/experiments/EXP-example-agent-001-r0123456789ab/candidate')
+  const candidate = fixedCandidate(source.root, 'EXP-example-agent-001-r0123456789ab')
   for (const preset of ['example-agent', 'reviewer']) {
     mkdirSync(join(candidate, 'dsh/presets', preset), { recursive: true })
     writeFileSync(join(candidate, 'dsh/presets', preset, 'agent.cordis.yml'), '[]\n')
@@ -124,7 +134,7 @@ test('Candidate 声明的本地路由进入实例目录，不投影虚假外部�
   const hybrid = { provider: 'harness-workflow', model: 'hybrid-v1' }
   const codeOnly = { provider: 'harness-code-only', model: 'workflow-v1' }
   const source = fixture({ default: external }); t.after(source.cleanup)
-  const candidate = join(source.root, 'evolution/experiments/VAR-example-agent-001-r0123456789ab/candidate')
+  const candidate = fixedCandidate(source.root, 'VAR-example-agent-001-r0123456789ab')
   mkdirSync(join(candidate, 'dsh/presets/example-agent'), { recursive: true })
   mkdirSync(join(candidate, 'dsh/presets/reviewer'), { recursive: true })
   mkdirSync(join(candidate, 'dsh/managed'), { recursive: true })

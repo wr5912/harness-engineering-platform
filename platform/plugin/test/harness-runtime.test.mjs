@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -18,7 +18,9 @@ const child = { provider: 'provider-b', model: 'review-model' }
 const assets = { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed', preset_id: 'main-role', preset_file: 'main-role/agent.cordis.yml' }
 function fixture(t, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'harness-runtime-data-')), id = 'EXP-sample-agent-001-r0123456789ab'
-  const candidate = join(root, 'evolution/experiments', id, 'candidate')
+  const commit = 'a'.repeat(40)
+  const snapshot = join(root, '.local/evaluation-sources', commit, id)
+  const candidate = join(snapshot, 'evolution/experiments', id, 'candidate')
   function write(path, body) { const file = join(candidate, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body) }
   write('harness.yaml', dump({ loadable_assets: assets, model_bindings: { main, presets: { reviewer: child } }, role_instructions: { 'main-role': 'dsh/workspace/AGENTS.md', reviewer: 'dsh/workspace/roles/reviewer.md' }, ...extra }))
   write('dsh/workspace/AGENTS.md', '主角色正文 {{literal}}')
@@ -26,8 +28,9 @@ function fixture(t, extra = {}) {
   write('dsh/presets/main-role/agent.cordis.yml', '- id: scoped\n  name: cordis:group\n  group: true\n  config:\n    - id: review\n      name: "@deepseek-ai/dsh-tool-subagent"\n      config:\n        provider: spawn\n        toolName: review\n        agentPreset: reviewer\n        agentOptions: { provider: old, model: old, reasoningEffort: old, maxTokens: 2048 }\n        modelSelectionSettings: true\n- id: conditional\n  disabled: !!js process.platform === "win32"\n  name: fixture-conditional\n')
   write('dsh/presets/reviewer/agent.cordis.yml', '[]\n')
   writeFileSync(join(dirname(candidate), 'change.yaml'), dump({ agent_id: 'sample-agent', experiment_id: id }))
+  writeFileSync(join(snapshot, 'snapshot.json'), JSON.stringify({ commit, experiment_id: id }))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  return { root, candidate, write }
+  return { root, id, candidate, snapshot, write }
 }
 
 test('运行声明严格引用所选Candidate，旧来源不产生新投影，角色与项目路径不越界', t => {
@@ -35,11 +38,17 @@ test('运行声明严格引用所选Candidate，旧来源不产生新投影，�
   const f = fixture(t)
   assert.equal(resolveHarnessRuntime(f.root, 'sample-agent', f.candidate).main_preset, 'main-role')
   assert.throws(() => resolveHarnessRuntime(f.root, 'other-agent', f.candidate), /Agent 不一致/)
+  const mutableVersion = join(f.root, 'evolution/experiments', f.id)
+  mkdirSync(dirname(mutableVersion), { recursive: true })
+  cpSync(dirname(f.candidate), mutableVersion, { recursive: true })
+  assert.throws(() => resolveHarnessRuntime(f.root, 'sample-agent', join(mutableVersion, 'candidate')), /运行来源/)
   for (const extra of [{ project_workspace: { path: '../outside' } }, { role_instructions: { reviewer: '/etc/passwd' } }, { model_bindings: { main, presets: { 'main-role': child } } }]) assert.throws(() => parseHarnessRuntime(dump({ loadable_assets: assets, ...extra })))
   f.write('dsh/workspace/linked-target.md', '原始角色')
   symlinkSync(join(f.candidate, 'dsh/workspace/linked-target.md'), join(f.candidate, 'dsh/workspace/linked.md'))
   f.write('harness.yaml', dump({ loadable_assets: assets, role_instructions: { 'main-role': 'dsh/workspace/linked.md' } }))
   assert.throws(() => resolveHarnessRuntime(f.root, 'sample-agent', f.candidate), /符号链接/)
+  writeFileSync(join(f.snapshot, 'snapshot.json'), JSON.stringify({ commit: 'b'.repeat(40), experiment_id: f.id }))
+  assert.throws(() => resolveHarnessRuntime(f.root, 'sample-agent', f.candidate), /固定评测来源身份不一致/)
 })
 
 test('原生固定Preset委派在分组内投影完整子模型，保留来源与JS表达式', t => {
