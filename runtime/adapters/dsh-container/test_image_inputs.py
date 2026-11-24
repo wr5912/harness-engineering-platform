@@ -125,8 +125,25 @@ class TestManagedDshProjection:
         old_esbuild = package("esbuild", "0.21.5")
         old_native = package(f"@esbuild/linux-{arch}", "0.21.5")
         other_native = package(f"@esbuild/linux-{other_arch}", "0.21.5")
-        newer = [package("esbuild", version) for version in ("0.25.12", "0.28.1", "0.28.2")]
-        newer_native = [package(f"@esbuild/linux-{arch}", version) for version in ("0.25.12", "0.28.1", "0.28.2")]
+        vite6 = package("vite", "6.4.3", "_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0")
+        web_esbuild = package("esbuild", "0.25.12")
+        web_native = package(f"@esbuild/linux-{arch}", "0.25.12")
+        web_other_native = package(f"@esbuild/linux-{other_arch}", "0.25.12")
+        web_esbuild_link = alias(vite6.parent / "esbuild", web_esbuild)
+        web_native_link = alias(web_esbuild.parent / f"@esbuild/linux-{arch}", web_native)
+        web_vite_links = []
+        for workspace in ("apps/desktop", "apps/web"):
+            workspace_root = root / workspace
+            web_vite_links.append(alias(workspace_root / "node_modules/vite", vite6))
+            (workspace_root / "package.json").write_text(json.dumps({"devDependencies": {"vite": "^6.4.3"}}))
+        for peer in (
+            "@vitejs+plugin-react@4.7.0_supports-color@9.4.0_vite@6.4.3_@types+node@22.20.1_jiti@2.7_2e8c976933f6dbe4442b0b687c6dcc30",
+            "@vitest+mocker@4.1.11_vite@6.4.3_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0_",
+            "vitest@4.1.11_@opentelemetry+api@1.9.1_@types+node@22.20.1_@vitest+coverage-v8@4.1.11_h_34df61de08e4e80f92aceb9dc355b02d",
+        ):
+            web_vite_links.append(alias(store / peer / "node_modules/vite", vite6))
+        newer = [package("esbuild", version) for version in ("0.28.1", "0.28.2")]
+        newer_native = [package(f"@esbuild/linux-{arch}", version) for version in ("0.28.1", "0.28.2")]
         native_link = alias(old_esbuild.parent / f"@esbuild/linux-{arch}", old_native)
         other_native_link = alias(old_esbuild.parent / f"@esbuild/linux-{other_arch}", other_native)
         docs_link = alias(vite.parent / "esbuild", old_esbuild)
@@ -158,10 +175,13 @@ class TestManagedDshProjection:
             "root": root, "arch": arch, "docs_link": docs_link, "native_link": native_link,
             "destination": tmp_path / "managed", "newest": newer[-1], "sdk_link": sdk_links[0],
             "server": server, "cli": cli, "linked_cli": linked_cli,
+            "vite6": vite6, "web_esbuild": web_esbuild, "web_native": web_native,
+            "web_esbuild_link": web_esbuild_link, "web_native_link": web_native_link,
             "removed": [stable, stable_core, *playwright_links, old_esbuild, old_native, docs_link, native_link,
+                        web_esbuild, web_native, web_esbuild_link, web_native_link,
                         server.parents[2], adapter.parents[2], *sdk_links],
             "retained": [alpha, alpha_core, docs_vite, other_native, other_native_link, hoisted,
-                         hoisted_native, *newer, *newer_native, *retained_sdk],
+                         hoisted_native, vite6, web_other_native, *web_vite_links, *newer, *newer_native, *retained_sdk],
         }
 
     def project(self, installed_dsh):
@@ -190,7 +210,7 @@ class TestManagedDshProjection:
         assert cli.stat().st_ino == linked_cli.stat().st_ino
         assert cli.stat().st_mode & 0o777 == 0o755
 
-    @pytest.mark.parametrize("alias", ["docs_link", "native_link", "sdk_link"])
+    @pytest.mark.parametrize("alias", ["docs_link", "native_link", "sdk_link", "web_esbuild_link", "web_native_link"])
     def test_changed_link_fails_before_writing(self, installed_dsh, alias):
         link = installed_dsh[alias]
         link.unlink()
@@ -201,11 +221,21 @@ class TestManagedDshProjection:
         assert not installed_dsh["destination"].exists()
         assert all(path.exists() for path in installed_dsh["removed"])
 
-    def test_new_sdk_consumer_fails_before_writing(self, installed_dsh):
-        unexpected = installed_dsh["root"] / "apps/cli/node_modules/@modelcontextprotocol/server"
+    @pytest.mark.parametrize("target", ["server", "web_esbuild", "web_native", "vite6"])
+    def test_unknown_backlink_fails_before_writing(self, installed_dsh, target):
+        unexpected = installed_dsh["root"] / "apps/cli/node_modules/unexpected"
         unexpected.parent.mkdir(parents=True)
-        unexpected.symlink_to(os.path.relpath(installed_dsh["server"], unexpected.parent))
+        unexpected.symlink_to(os.path.relpath(installed_dsh[target], unexpected.parent))
         result = self.project(installed_dsh)
         assert result.returncode != 0
         assert str(unexpected) in result.stderr
+        assert not installed_dsh["destination"].exists()
+
+    def test_vite6_declared_as_runtime_dependency_fails_before_writing(self, installed_dsh):
+        manifest = installed_dsh["root"] / "apps/web/package.json"
+        manifest.write_text(json.dumps({"dependencies": {"vite": "^6.4.3"}}))
+        result = self.project(installed_dsh)
+        assert result.returncode != 0
+        assert "Vite 6" in result.stderr
+        assert "apps/web" in result.stderr
         assert not installed_dsh["destination"].exists()

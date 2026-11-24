@@ -55,7 +55,28 @@ function* symlinks(root: string): Generator<string> {
   }
 }
 
-function sdkExclusions(root: string, store: string): string[] {
+function assertKnownBacklinks(root: string, targets: string[], links: string[]) {
+  const expected = new Set(links)
+  for (const link of symlinks(root)) {
+    if (expected.has(link)) continue
+    let destination: string
+    try { destination = realpathSync(link) }
+    catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) continue
+      throw error
+    }
+    if (targets.some(target => destination === target || destination.startsWith(target + sep))) {
+      throw new Error(`DSH 开发依赖出现未知引用：${link}`)
+    }
+  }
+}
+
+function isDevelopmentDependency(manifest: Record<string, Record<string, unknown>>, name: string, specifier: string) {
+  return manifest.devDependencies?.[name] === specifier
+    && !['dependencies', 'optionalDependencies', 'peerDependencies'].some(scope => Object.hasOwn(manifest[scope] ?? {}, name))
+}
+
+function sdkExclusions(root: string, store: string) {
   const server = lockedPackage(store, '@modelcontextprotocol/server', '2.2.0')
   const adapter = lockedPackage(store, '@modelcontextprotocol/node', '2.0.0', '_@modelcontextprotocol+server@2.2.0_hono@4.13.7')
   const packages = [server, adapter]
@@ -63,39 +84,53 @@ function sdkExclusions(root: string, store: string): string[] {
   if (installedDirectories.length !== packages.length) throw new Error('DSH MCP 测试 SDK 的安装版本已变化')
   const importer = join(root, 'packages/mcp/mcp-client')
   const manifest = JSON.parse(readFileSync(join(importer, 'package.json'), 'utf8'))
-  const links = new Set<string>()
+  const links: string[] = []
   for (const [name, version, installed] of [
     ['@modelcontextprotocol/server', '2.2.0', server.installed],
     ['@modelcontextprotocol/node', '2.0.0', adapter.installed],
   ]) {
-    if (manifest.devDependencies?.[name] !== version
-      || [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies].some(deps => deps && Object.hasOwn(deps, name))) {
+    if (!isDevelopmentDependency(manifest, name, version)) {
       throw new Error(`DSH MCP SDK 已不再是锁定的测试依赖：${name}`)
     }
     for (const modules of [join(importer, 'node_modules'), join(store, 'node_modules')]) {
       const link = join(modules, name)
       requireLockedLink(link, installed)
-      links.add(link)
+      links.push(link)
     }
   }
   const serverPeer = join(adapter.directory, 'node_modules/@modelcontextprotocol/server')
   requireLockedLink(serverPeer, server.installed)
-  links.add(serverPeer)
+  links.push(serverPeer)
+  return { directories: packages.map(pkg => pkg.directory), installed: packages.map(pkg => pkg.installed), links }
+}
 
-  // 检查完整安装树的反向引用，未知消费者须在更新上游锁时重新审查。
-  for (const link of symlinks(root)) {
-    if (links.has(link)) continue
-    let destination: string
-    try { destination = realpathSync(link) }
-    catch (error) {
-      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) continue
-      throw error
+function esbuildExclusions(store: string, vite: string, nativeName: string, version: string) {
+  const esbuild = lockedPackage(store, 'esbuild', version).installed
+  const native = lockedPackage(store, nativeName, version).installed
+  const viteLink = join(dirname(vite), 'esbuild')
+  const nativeLink = join(dirname(esbuild), nativeName)
+  requireLockedLink(viteLink, esbuild)
+  requireLockedLink(nativeLink, native)
+  return { installed: [esbuild, native], links: [viteLink, nativeLink] }
+}
+
+function vite6Backlinks(root: string, store: string, vite: string) {
+  const workspaces = ['apps/desktop', 'apps/web'].map(workspace => {
+    const manifest = JSON.parse(readFileSync(join(root, workspace, 'package.json'), 'utf8'))
+    if (!isDevelopmentDependency(manifest, 'vite', '^6.4.3')) {
+      throw new Error(`DSH Vite 6 已不再是锁定的开发依赖：${workspace}`)
     }
-    if (packages.some(({ installed }) => destination === installed || destination.startsWith(installed + sep))) {
-      throw new Error(`DSH MCP 测试 SDK 出现未知引用：${link}`)
-    }
-  }
-  return [...packages.map(({ directory }) => directory), ...links]
+    return join(root, workspace, 'node_modules/vite')
+  })
+  // 当前锁中的 React 构建插件和 Vitest 工具也通过 peer 链接消费此 Vite。
+  const peers = [
+    '@vitejs+plugin-react@4.7.0_supports-color@9.4.0_vite@6.4.3_@types+node@22.20.1_jiti@2.7_2e8c976933f6dbe4442b0b687c6dcc30',
+    '@vitest+mocker@4.1.11_vite@6.4.3_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0_',
+    'vitest@4.1.11_@opentelemetry+api@1.9.1_@types+node@22.20.1_@vitest+coverage-v8@4.1.11_h_34df61de08e4e80f92aceb9dc355b02d',
+  ].map(context => join(store, context, 'node_modules/vite'))
+  const links = [...workspaces, ...peers]
+  for (const link of links) requireLockedLink(link, vite)
+  return links
 }
 
 /** 根据冻结布局计算托管发行物的排除项。编译安装树保持只读。 */
@@ -112,18 +147,21 @@ export function managedDshExclusions(directory: string, architecture = process.a
   // Vite 5 供文档站构建，依赖保留在共享编译阶段。全局提升入口属于更新版本。
   const docsVite = lockedPackage(store, 'vite', '5.4.21', '_@types+node@22.20.1_lightningcss@1.33.0')
   requireLockedLink(join(root, 'website/node_modules/vite'), docsVite.installed)
-  const esbuild = lockedPackage(store, 'esbuild', '0.21.5')
   const nativeName = `@esbuild/linux-${architecture}`
-  const esbuildNative = lockedPackage(store, nativeName, '0.21.5')
-  const docsLink = join(dirname(docsVite.installed), 'esbuild')
-  const nativeLink = join(dirname(esbuild.installed), nativeName)
-  requireLockedLink(docsLink, esbuild.installed)
-  requireLockedLink(nativeLink, esbuildNative.installed)
+  const docsEsbuild = esbuildExclusions(store, docsVite.installed, nativeName, '0.21.5')
+
+  const vite6 = lockedPackage(store, 'vite', '6.4.3', '_@types+node@22.20.1_jiti@2.7.0_lightningcss@1.33.0_tsx@4.23.13_yaml@2.9.0').installed
+  const vite6Links = vite6Backlinks(root, store, vite6)
+  const vite6Esbuild = esbuildExclusions(store, vite6, nativeName, '0.25.12')
+  const sdk = sdkExclusions(root, store)
+  // 校验两组移除实体及 Vite 6 的间接消费者，只遍历一次原生安装树。
+  assertKnownBacklinks(root, [...sdk.installed, ...vite6Esbuild.installed, vite6],
+    [...sdk.links, ...vite6Esbuild.links, ...vite6Links])
 
   return [
-    ...browserLinks, docsLink, nativeLink,
-    playwright.directory, playwrightCore.directory, esbuild.installed, esbuildNative.installed,
-    ...sdkExclusions(root, store),
+    ...browserLinks, playwright.directory, playwrightCore.directory,
+    ...docsEsbuild.installed, ...docsEsbuild.links, ...vite6Esbuild.installed, ...vite6Esbuild.links,
+    ...sdk.directories, ...sdk.links,
   ].map(path => relative(root, path)).sort()
 }
 
