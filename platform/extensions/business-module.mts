@@ -23,9 +23,11 @@ export const THREAT_REPLAY_IMPORT = '@hep-extension/threat-replay'
 export const THREAT_STAGE_PROGRAM_IMPORT = '@hep-extension/threat-stage-program'
 export const THREAT_TOOL_RECEIPT_IMPORT = '@hep-extension/threat-tool-receipt'
 export const SOC_RECEIPT_IMPORT = '@hep-extension/soc-receipt'
+export const EMERGENCY_ACTION_PARAMETERS_IMPORT = '@hep-extension/emergency-action-parameters'
 export const reportModuleImports = [
   REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_RECEIPT_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
   DIAGNOSTIC_PROPOSAL_SELECTION_IMPORT, THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, SOC_RECEIPT_IMPORT, THREAT_TOOL_RECEIPT_IMPORT,
+  EMERGENCY_ACTION_PARAMETERS_IMPORT,
 ] as const
 
 /** 解析公开导出的地址和锁，读取方按资产类型核验内容。 */
