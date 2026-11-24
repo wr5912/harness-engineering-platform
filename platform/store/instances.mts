@@ -105,6 +105,7 @@ export function legacyBusinessInstanceBindings(dataRoot: string) {
 }
 
 type InstanceCutover = { archive: string; program: string }
+type InstanceImportReceipt = { source_digest: string; row_count: number; activated_at: Date | null }
 
 function checkedInstanceSources(dataRoot: string, workspace: InstanceScope, expectedDigest: string, failure: string) {
   const source = legacyInstances(dataRoot)
@@ -135,6 +136,19 @@ async function instanceCutoverBackup(db: InstanceStore, workspace: InstanceScope
   return { alreadyApproved: Boolean(approval), backup_sha256: sha256, backup_audit_id: target.backup_audit_id }
 }
 
+async function adoptStagedInstanceImport(db: InstanceStore, dataRoot: string, source: ReturnType<typeof legacyInstances>,
+  previous: InstanceImportReceipt, binding: Awaited<ReturnType<typeof instanceCutoverBackup>>) {
+  const { workspace, records, digest } = source
+  if (!previous.activated_at
+    && (previous.row_count !== records.length || (await stagedInstanceDifferences(db, workspace, records)).rows.length)) {
+    throw new Error('暂存与复核登记不一致，无法复用导入回执')
+  }
+  checkedInstanceSources(dataRoot, workspace, digest, '导入期间实例登记发生变化，事务已取消')
+  const { alreadyApproved, ...backup } = binding
+  if (!alreadyApproved) await appendAuditEvent(db, workspace.id, { actor: 'local-operator', action: 'migrate',
+    objectKind: 'instance-domain', objectId: digest, outcome: 'adopted', detail: { count: records.length, ...backup } })
+}
+
 export async function importInstances(dataRoot: string, urlFile: string, expectedDigest: string, cutover?: InstanceCutover) {
   const workspace = workspaceIdentity(dataRoot)
   const db = createStore(readDatabaseUrl(urlFile))
@@ -142,8 +156,9 @@ export async function importInstances(dataRoot: string, urlFile: string, expecte
     return await db.transaction().execute(async transaction => {
       const lock = 'hep:import:instances:' + workspace.id
       await sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
-      const { records, digest } = checkedInstanceSources(dataRoot, workspace, expectedDigest, '实例对账报告包含错误或已变化，请重新预览')
-      const previous = (await sql<{ source_digest: string; row_count: number; activated_at: Date | null }>`
+      const source = checkedInstanceSources(dataRoot, workspace, expectedDigest, '实例对账报告包含错误或已变化，请重新预览')
+      const { records, digest } = source
+      const previous = (await sql<InstanceImportReceipt>`
         select source_digest, row_count, activated_at from hep.domain_imports where workspace_id = ${workspace.id} and domain = 'instances'`.execute(transaction)).rows[0]
       if (previous && previous.source_digest !== digest) throw new Error('该实例域已有来源不同的导入回执')
       const binding = cutover && await instanceCutoverBackup(transaction, workspace, cutover,
@@ -155,15 +170,7 @@ export async function importInstances(dataRoot: string, urlFile: string, expecte
       const identity = (await sql<{ root: string; host: string }>`select root, host from hep.workspaces where id = ${workspace.id}`.execute(transaction)).rows[0]
       if (!identity || identity.root !== workspace.root || identity.host !== host) throw new Error('数据库工作区登记与现场不一致')
       if (previous) {
-        if (binding) {
-          if (!previous.activated_at
-            && (previous.row_count !== records.length || (await stagedInstanceDifferences(transaction, workspace, records)).rows.length)) {
-            throw new Error('暂存与复核登记不一致，无法复用导入回执')
-          }
-          checkedInstanceSources(dataRoot, workspace, digest, '导入期间实例登记发生变化，事务已取消')
-          if (!binding.alreadyApproved) await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
-            objectKind: 'instance-domain', objectId: digest, outcome: 'adopted', detail: { count: records.length, ...backup } })
-        }
+        if (binding) await adoptStagedInstanceImport(transaction, dataRoot, source, previous, binding)
         return { status: 'unchanged', workspace_id: workspace.id, source_digest: digest, imported: previous.row_count, ...backup }
       }
       for (const row of records) {

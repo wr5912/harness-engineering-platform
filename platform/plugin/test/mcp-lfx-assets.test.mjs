@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { freezeLfxBundle, lfxCanvas, lfxDependencies, lfxDigest, loadLfxBundle, validateLfxFlow, verifyFrozenLfxSources } from '../src/mcp/lfx-assets.ts'
 import { assertPublishedDependencies, compositionConfig, compositionReferences, publishCompositionVersion, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
-import { compositionInputSchema, compositionWorkflow } from '../src/mcp/definition.ts'
+import { compositionInputSchema, compositionWorkflow, frozenWorkflowKey } from '../src/mcp/definition.ts'
 import { executableCatalog } from '../src/mcp/extension.ts'
 import { graphLayout } from '../src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
@@ -551,6 +551,10 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
       effect: apply => { stop = apply() } })
     try {
       assert.equal(extension.workflows['build-report'].inputSchema.description, '固定报告摘要')
+      const publishedFactory = extension.frozenWorkflows.get(frozenWorkflowKey(archive.published))
+      const previousFactory = extension.frozenWorkflows.get(frozenWorkflowKey(archive.versions[0].config))
+      assert.ok(publishedFactory && previousFactory)
+      assert.notEqual(publishedFactory, previousFactory)
       assert.deepEqual(compositionInputSchema(archive.published, extension).required, ['current'])
       assert.deepEqual(compositionInputSchema(archive.versions[0].config, extension).required, ['previous'])
       assert.deepEqual((await compositionWorkflow(archive.versions[0].config, extension).structure(archive.versions[0].config)).native, flow())
