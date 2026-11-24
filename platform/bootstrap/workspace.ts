@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { extensionEntry } from '../extensions/entries.mts'
+import { resolveWorkspaceExtensionEntry, type WorkspaceExtension } from '../extensions/entries.mts'
 import { defaultUserDataRoot, expandUserPath, workspaceLocalRelativePath, workspaceLocator } from '../paths.mts'
 
 const execute = promisify(execFile)
@@ -65,19 +65,26 @@ export async function inspectWorkspace(rootValue: string) {
     try { readable(join(root, accountFile), root); accountStatus = accountValid(JSON.parse(readFileSync(join(root, accountFile), 'utf8'))) ? 'ok' : 'invalid' } catch { accountStatus = 'invalid' }
   }
   checks.push({ id: 'account', label: '本地平台账号', status: accountStatus, detail: accountStatus === 'ok' ? '已配置，将复用现有账号' : accountStatus === 'invalid' ? '账号文件无效，请先修复；不会覆盖' : '首次初始化使用默认账号，也可修改' })
-  let extensions: { id: string; path: string }[] = []
+  let extensions: WorkspaceExtension[] = []
   if (checks.find(c => c.id === 'workspace.json')?.status === 'ok') {
     const declared = JSON.parse(readFileSync(join(root, 'workspace.json'), 'utf8')).extensions ?? []
-    const valid = Array.isArray(declared) && new Set(declared.map(e => e?.id)).size === declared.length && declared.every(e => e && typeof e.id === 'string' && /^[a-z][a-z0-9-]*$/.test(e.id) && typeof e.path === 'string' && (e.path === 'mcp' || e.path.startsWith('extensions/')) && !e.path.split('/').includes('..') && existsSync(extensionEntry(e.id)))
+    const valid = Array.isArray(declared) && new Set(declared.map(e => e?.id)).size === declared.length && declared.every(e => {
+      if (!e || typeof e.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(e.id) || typeof e.path !== 'string' || !(e.path === 'mcp' || e.path.startsWith('extensions/')) || e.path.split('/').includes('..')) return false
+      try { return existsSync(resolveWorkspaceExtensionEntry(process.env.HARNESS_PROGRAM_ROOT, root, e)) } catch { return false }
+    })
     checks.push({ id: 'extensions', label: '声明的工作区扩展', status: valid ? 'ok' : 'invalid', detail: valid ? '仅在明确执行初始化后构建装载已声明扩展' : '扩展声明或构建入口无效；请先修复' })
-    if (valid) extensions = declared.map(e => ({ id: e.id, path: e.path }))
+    if (valid) extensions = declared.map(e => ({
+      id: e.id,
+      path: e.path,
+      ...(e.entry === undefined ? {} : { entry: e.entry }),
+    }))
   }
   const normalUrl = checks.find(c => c.id === 'config/sites.json')?.status === 'ok'
     ? JSON.parse(readFileSync(join(root, 'config/sites.json'), 'utf8')).platform : '/hep/'
   return { root, checks, extensions, normalUrl, needsAccount: accountStatus === 'missing', ready: checks.every(c => c.status === 'ok') }
 }
 
-export function extensionDigest(root: string, extensions: { id: string; path: string }[]) {
+export function extensionDigest(root: string, extensions: WorkspaceExtension[]) {
   const digest = createHash('sha256').update(JSON.stringify(extensions))
   function visit(path: string, base: string, label: string) {
     const stat = lstatSync(path)
@@ -87,7 +94,7 @@ export function extensionDigest(root: string, extensions: { id: string; path: st
     } else if (stat.isFile()) digest.update(label).update(path.slice(base.length)).update('\0').update(readFileSync(path))
   }
   for (const extension of extensions) {
-    const source = dirname(extensionEntry(extension.id))
+    const source = dirname(resolveWorkspaceExtensionEntry(process.env.HARNESS_PROGRAM_ROOT, root, extension))
     visit(source, source, `program/${extension.id}`)
     if (existsSync(join(root, extension.path))) visit(join(root, extension.path), root, 'data')
   }

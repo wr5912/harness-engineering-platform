@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
+import { resolveWorkspaceExtensionEntry } from '../../extensions/entries.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-compiled-')), program = join(root, 'harness-engineering-platform'), data = join(root, 'manager-workspace/harness-engineering-platform-data'), home = join(root, 'platform-manager-dsh-home')
@@ -14,6 +15,18 @@ function fixture(t) {
   const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
   return { root, program, data, home, write }
 }
+
+test('工作区扩展可声明数据根内入口，未声明时继续使用平台入口', t => {
+  const f = fixture(t)
+  f.write(join(f.program, 'platform/extensions/entries.json'), JSON.stringify({ legacy: 'platform/extensions/legacy/build.mjs' }))
+  f.write(join(f.data, 'mcp/extensions/data/build.mjs'), 'export {}\n')
+  assert.equal(resolveWorkspaceExtensionEntry(f.program, f.data, { id: 'data', entry: 'mcp/extensions/data/build.mjs' }),
+    join(f.data, 'mcp/extensions/data/build.mjs'))
+  assert.equal(resolveWorkspaceExtensionEntry(f.program, f.data, { id: 'legacy' }),
+    join(f.program, 'platform/extensions/legacy/build.mjs'))
+  assert.throws(() => resolveWorkspaceExtensionEntry(f.program, f.data, { id: 'escape', entry: '../outside/build.mjs' }), /路径无效/)
+  assert.throws(() => resolveWorkspaceExtensionEntry(f.program, f.data, { id: 'absolute', entry: '/tmp/build.mjs' }), /数据根内的相对路径/)
+})
 
 test('打包端从冻结源码生成插件和扩展，记录相对输出且不携带准备机依赖链接', async t => {
   const f = fixture(t)

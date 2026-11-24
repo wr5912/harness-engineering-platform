@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { run } from './fsutil.mts'
 import type { Manifest } from './manifest.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { resolveWorkspaceExtensionEntry } from '../extensions/entries.mts'
 
 /** 从安装包已冻结的源码和依赖构建；目标机只装载这些制品。 */
 export function compileProgramArtifacts(programRoot: string, dataRoot?: string): NonNullable<Manifest['extensions']> {
@@ -38,10 +39,9 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
   if (!dataRoot || !existsSync(join(dataRoot, 'workspace.json'))) return []
   const declared = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions ?? []
   if (!Array.isArray(declared)) throw new Error('workspace.json extensions 必须是列表')
-  const entries = declared.length ? JSON.parse(readFileSync(join(programRoot, 'platform/extensions/entries.json'), 'utf8')) : {}
   return declared.map(extension => {
     if (!extension || typeof extension.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(extension.id)) throw new Error('工作区扩展 ID 无效')
-    const entry = join(programRoot, entries[extension.id] ?? `platform/extensions/${extension.id}/build.mjs`)
+    const entry = resolveWorkspaceExtensionEntry(programRoot, dataRoot, extension)
     const output = resolve(run(process.execPath, [entry], { cwd: programRoot, env: environment }).trim())
     const outputPath = relative(dataRoot, output)
     if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => outputPath.startsWith(root))
