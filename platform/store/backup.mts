@@ -3,14 +3,15 @@ import { closeSync, linkSync, mkdtempSync, openSync, readFileSync, rmSync, unlin
 import { dirname, join, resolve } from 'node:path'
 import { sha256File } from '../deploy/manifest.mts'
 import { composeProcessEnvironment } from '../../runtime/adapters/dsh-container/instance-compose.mts'
+import { recordWorkspaceBackup } from './audit.mts'
 import { readDatabaseUrl } from './store.mts'
 
 export const postgresImage = 'postgres:17-alpine'
 
 type DbArchive = { archive: string; sha256: string }
 
-function runClient(urlFile: string, image: string, command: 'pg_dump' | 'pg_restore', args: string[], data: number) {
-  const url = new URL(readDatabaseUrl(urlFile))
+function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_restore', args: string[], data: number) {
+  const url = new URL(connection)
   const host = decodeURIComponent(url.searchParams.get('host') || url.hostname.replace(/^\[|\]$/g, ''))
   const pg = {
     PGHOST: host,
@@ -46,13 +47,21 @@ function runClient(urlFile: string, image: string, command: 'pg_dump' | 'pg_rest
 }
 
 export function backupDatabase(urlFile: string, output: string, image = postgresImage): DbArchive {
+  return dumpDatabase(readDatabaseUrl(urlFile), output, image)
+}
+
+export function backupWorkspaceDatabase(root: string, urlFile: string, output: string, image = postgresImage) {
+  return recordWorkspaceBackup(root, urlFile, connection => dumpDatabase(connection, output, image))
+}
+
+function dumpDatabase(connection: string, output: string, image: string): DbArchive {
   const archive = resolve(output)
   const temporary = mkdtempSync(join(dirname(archive), '.hep-db-backup-'))
   try {
     const stage = join(temporary, 'archive.dump')
     const descriptor = openSync(stage, 'wx', 0o600)
     try {
-      runClient(urlFile, image, 'pg_dump', ['--format=custom', '--schema=hep', '--no-password'], descriptor)
+      runClient(connection, image, 'pg_dump', ['--format=custom', '--schema=hep', '--no-password'], descriptor)
     } finally {
       closeSync(descriptor)
     }
@@ -80,7 +89,7 @@ export function restoreDatabase(urlFile: string, input: string, image = postgres
   const descriptor = openSync(archive, 'r')
   try {
     beforeRestore?.()
-    runClient(urlFile, image, 'pg_restore', [
+    runClient(readDatabaseUrl(urlFile), image, 'pg_restore', [
       '--single-transaction', '--exit-on-error', '--clean', '--if-exists', '--no-owner', '--no-password', '--dbname', '',
     ], descriptor)
   } finally {

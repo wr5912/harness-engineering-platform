@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot } from '../paths.mts'
-import { backupDatabase } from './backup.mts'
+import { backupWorkspaceDatabase } from './backup.mts'
 import { corePostgresImage, corePostgresPaths, initializeCorePostgres } from './core.mts'
 import { databaseUrlFile, inspectStore, migrateStore } from './store.mts'
 import { listWorkspaceAudit, recordWorkspaceAudit } from './audit.mts'
@@ -47,11 +47,13 @@ try {
       }
       else {
         if (!values.file) throw new Error('请指定 --file')
-        const archive = action === 'backup' ? backupDatabase(urlFile, values.file, image)
-          : await restoreAuthoritativePostgres(root, dataRoot, urlFile, values.file, image)
-        await recordWorkspaceAudit(dataRoot, urlFile, { actor: 'local-operator', action,
-          objectKind: 'postgres-archive', objectId: archive.sha256, outcome: 'succeeded' })
-        receipt = archive
+        if (action === 'backup') receipt = await backupWorkspaceDatabase(dataRoot, urlFile, values.file, image)
+        else {
+          const archive = await restoreAuthoritativePostgres(root, dataRoot, urlFile, values.file, image)
+          await recordWorkspaceAudit(dataRoot, urlFile, { actor: 'local-operator', action,
+            objectKind: 'postgres-archive', objectId: archive.sha256, outcome: 'succeeded' })
+          receipt = archive
+        }
       }
     }
     process.stdout.write(JSON.stringify(receipt, null, 2) + '\n')

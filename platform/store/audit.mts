@@ -31,10 +31,10 @@ export function appendAuditEvent(db: AuditStore, workspaceId: string, event: Aud
       ${event.outcome}, ${detail}::jsonb)`.execute(db)
 }
 
-async function workspaceAudit<T>(root: string, urlFile: string,
+async function auditTarget<T>(root: string, connection: string,
   operation: (db: AuditStore, workspace: string, registered: boolean) => Promise<T>) {
   const workspace = workspaceIdentity(root)
-  const db = createStore(readDatabaseUrl(urlFile))
+  const db = createStore(connection)
   try {
     return await db.transaction().execute(async transaction => {
       const owner = (await sql<{ root: string; host: string }>`select root, host from hep.workspaces
@@ -45,8 +45,40 @@ async function workspaceAudit<T>(root: string, urlFile: string,
   } finally { await db.destroy() }
 }
 
+function workspaceAudit<T>(root: string, urlFile: string,
+  operation: (db: AuditStore, workspace: string, registered: boolean) => Promise<T>) {
+  return auditTarget(root, readDatabaseUrl(urlFile), operation)
+}
+
 export function recordWorkspaceAudit(root: string, urlFile: string, event: AuditEvent) {
   return workspaceAudit(root, urlFile, (db, workspace) => appendAuditEvent(db, workspace, event))
+}
+
+export const auditClockFormat = 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+
+export function backupActivationKey(row: { domain: string; source_digest: string; activated_at: string }) {
+  return [row.domain, row.source_digest, row.activated_at].join(' ')
+}
+
+export async function recordWorkspaceBackup<T extends { sha256: string }>(root: string, urlFile: string, backup: (connection: string) => T) {
+  const connection = readDatabaseUrl(urlFile)
+  const detail = await auditTarget(root, connection, async (db, workspace) => {
+    const { rows: [clock] } = await sql<{ started_at: string; has_imports: boolean }>`select
+      to_char(clock_timestamp() at time zone 'UTC', ${auditClockFormat}) as started_at,
+      to_regclass('hep.domain_imports') is not null as has_imports`.execute(db)
+    const { rows: active } = clock.has_imports
+      ? await sql<{ domain: string; source_digest: string; activated_at: string }>`select domain, source_digest,
+          to_char(activated_at at time zone 'UTC', ${auditClockFormat}) as activated_at
+          from hep.domain_imports where workspace_id = ${workspace} and activated_at is not null`.execute(db)
+      : { rows: [] }
+    return { started_at: clock.started_at, active_domains: active.map(backupActivationKey) }
+  })
+  const archive = backup(connection)
+  return auditTarget(root, connection, async (db, workspace) => {
+    await appendAuditEvent(db, workspace, { actor: 'local-operator', action: 'backup', objectKind: 'postgres-archive',
+      objectId: archive.sha256, outcome: 'succeeded', detail })
+    return archive
+  })
 }
 
 export function listWorkspaceAudit(root: string, urlFile: string, limit = 100) {

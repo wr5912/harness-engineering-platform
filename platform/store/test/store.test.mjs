@@ -23,6 +23,7 @@ import { verifyExternalLegacyImport } from './external-legacy-import-fixture.mjs
 import { verifyExternalInvocations } from './external-invocations-fixture.mjs'
 import { verifyExternalRoute } from './external-route-fixture.mjs'
 import { verifyExternalStagedImport } from './external-staged-import-fixture.mjs'
+import { verifyCutoverCheck } from './cutover-check-fixture.mjs'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -409,6 +410,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       { timeout: 20000 }, () => verifyExternalRoute(urlFile, appFile, image))
     await t.test('旧已导入未激活的业务控制回执以公开 CLI 对账升级并单独激活',
       { timeout: 30000 }, () => verifyExternalStagedImport(urlFile, appFile))
+    await t.test('正式切换预检核对源摘要、备份回执和逐域权威顺序',
+      { timeout: 30000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await app.destroy()
     app = undefined
     await admin.destroy()
