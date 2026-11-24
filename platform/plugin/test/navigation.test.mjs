@@ -121,6 +121,17 @@ function themeStore(initial = 'light') {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) } }
 }
 
+test('模块状态页直接展示扩展声明名称并兼容旧模块状态载荷', async () => {
+  const source = await clientModule('../src/modules/client.tsx', '', {})
+  const failure = { id: 'securityOperations', label: '扩展夹具', state: 'failed', reason: '测试故障',
+    since: '2026-11-24T05:00:00.000Z', recover: 'hep platform status' }
+  const older = { id: 'mcp', state: 'ok', reason: '已就绪', since: failure.since }
+  const ui = renderPage(source, 'ModuleStatusPage', { rows: [failure, older], failure })
+  assert.deepEqual(ui.nodes().filter(node => node.type === 'th' && node.props.scope === 'row').map(ui.text), ['扩展夹具', 'MCP 管理'])
+  assert.match(ui.text(ui.nodes().find(node => node.props?.role === 'alert')), /扩展夹具暂不可用。测试故障/)
+  assert.equal(ui.text(ui.nodes().find(node => node.type === 'code')), 'hep platform status')
+})
+
 test('一级导航可直接进入统一网关，单一管理页面保持挂载并随路由启停', async () => {
   const source = await clientModule('../src/client.tsx', 'export { PlatformPage }', shellViews)
   const contexts = [], state = { busy: false }, inventory = { inventory: { root: '/fixture-assets' } }

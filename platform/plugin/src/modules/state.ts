@@ -4,13 +4,21 @@ export const platformModuleEntries = {
   business: 'hep-business-control',
   evaluation: 'hep-evaluation',
   assistant: 'hep-assistant-tools',
-  securityOperations: 'security-operations-compositions',
 } as const
 
 export type PlatformModuleId = keyof typeof platformModuleEntries
+export const platformModuleLabels: Record<PlatformModuleId, string> = {
+  gateway: '统一网关',
+  mcp: 'MCP 管理',
+  business: '智能体与实例管理',
+  evaluation: '评测中心',
+  assistant: '助手工具',
+}
+
 export type PlatformModuleState = 'ok' | 'degraded' | 'failed' | 'disabled'
 export interface ModuleStatus {
-  id: PlatformModuleId
+  id: string
+  label?: string
   state: PlatformModuleState
   reason: string
   since: string

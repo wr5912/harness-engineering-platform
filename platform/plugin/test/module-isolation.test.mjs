@@ -18,13 +18,16 @@ const require = createRequire(import.meta.url)
 const webAppRequire = createRequire(require.resolve('@deepseek-ai/dsh-web-app'))
 const { auditStartupEntries } = await import(pathToFileURL(webAppRequire.resolve('@deepseek-ai/dsh-app-boot')).href)
 
-async function createShell(t) {
+async function createShell(t, extensions) {
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'hep-module-isolation-'))
   t.after(async () => {
     await root.fiber.dispose()
     rmSync(assetRoot, { recursive: true, force: true })
   })
+  if (extensions) writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({
+    schemaVersion: 1, id: 'workspace-modules-fixture', legacyRoots: [], extensions,
+  }))
   await root.plugin(Loader)
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin({ apply(ctx) {
@@ -71,6 +74,52 @@ for (const [id, entryId] of Object.entries(platformModuleEntries)) {
     assert.equal(home.value.instances.ok, false)
   })
 }
+
+test('工作区扩展状态使用声明名称和原生装载结果，独立于其他原生插件', async t => {
+  const { root, url } = await createShell(t, [
+    { id: 'business', path: 'extensions/business', displayName: '业务扩展夹具', statusId: 'securityOperations' },
+    { id: 'fixture-disabled', path: 'mcp', statusId: 'business' },
+    { id: 'fixture-pending', path: 'extensions/pending', statusId: 'extension:business' },
+    { id: 'fixture-duplicate-a', path: 'mcp', statusId: 'sharedAlias' },
+    { id: 'fixture-duplicate-b', path: 'mcp', statusId: 'sharedAlias' },
+    { id: 'fixture-without-alias', path: 'mcp' },
+  ])
+  root.loader.builtins.ok = { apply() {} }
+  root.loader.builtins.fail = { apply() { throw new Error('fixture: optional apply rejected') } }
+  const active = await root.loader.create({ id: 'business', name: 'cordis:fail' })
+  await root.loader.create({ id: 'fixture-disabled', name: 'cordis:fail', disabled: true })
+  await root.loader.create({ id: 'unrelated-native-plugin', name: 'cordis:ok' })
+  await root.loader.await()
+  const rpc = () => root.hepModules.dispatch('modules', {}, new AbortController().signal, root.connection.browserPeer)
+  const result = await rpc()
+  assert.equal(result.ok, true)
+  const rows = result.value
+  assert.equal(rows.find(row => row.id === 'business').label, '智能体与实例管理')
+  assert.deepEqual(rows.slice(Object.keys(platformModuleEntries).length).map(row => [row.id, row.label, row.state]), [
+    ['securityOperations', '业务扩展夹具', 'failed'],
+    ['extension:fixture-disabled', 'fixture-disabled', 'disabled'],
+    ['extension:fixture-pending', 'fixture-pending', 'disabled'],
+    ['extension:fixture-duplicate-a', 'fixture-duplicate-a', 'disabled'],
+    ['extension:fixture-duplicate-b', 'fixture-duplicate-b', 'disabled'],
+    ['extension:fixture-without-alias', 'fixture-without-alias', 'disabled'],
+  ])
+  const failed = rows.find(row => row.id === 'securityOperations')
+  assert.equal(failed.recover, 'hep platform status')
+  assert.equal((await rpc()).value.find(row => row.id === failed.id).since, failed.since)
+  assert.equal((await fetch(url + '/healthz')).status, 200)
+  const readiness = await fetch(url + '/readyz')
+  assert.equal(readiness.status, 503)
+  assert.deepEqual((await readiness.json()).modules, rows)
+
+  root.loader.remove(active)
+  await root.loader.create({ id: active, name: 'cordis:ok' })
+  await root.loader.await()
+  const recovered = await fetch(url + '/readyz')
+  assert.equal(recovered.status, 200)
+  const row = (await recovered.json()).modules.find(row => row.id === failed.id)
+  assert.equal(row.state, 'ok')
+  assert.equal(row.recover, undefined)
+})
 
 test('异步事件 reject 后进程仍响应，只有任务所属模块的状态降级', async t => {
   const { root, url } = await createShell(t)

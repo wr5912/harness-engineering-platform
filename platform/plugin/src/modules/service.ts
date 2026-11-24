@@ -1,11 +1,13 @@
 import type { Context, FiberState } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { Loader } from '@deepseek-ai/cordis-plugin-loader'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { background as runBackground } from '../background.ts'
 import { createPlatformHandler } from '../platform-rpc.ts'
 import type { PlatformStartup } from '../platform-entry.ts'
 import type { PlatformDomain } from '../realtime/client.ts'
-import { platformModuleEntries, type ModuleStatus, type PlatformModuleId, type PlatformModuleState } from './state.ts'
+import { platformModuleEntries, platformModuleLabels, type ModuleStatus, type PlatformModuleId, type PlatformModuleState } from './state.ts'
 
 export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'evaluation' | 'instances' | 'mcp' | 'models'
 
@@ -28,11 +30,46 @@ declare module '@deepseek-ai/cordis' {
   interface Context { hepModules: PlatformModules }
 }
 
+type WorkspaceExtension = { id?: unknown; displayName?: unknown; statusId?: unknown }
+
+function workspaceExtensionRegistrations(assetRoot: string): WorkspaceExtension[] {
+  try {
+    const { extensions } = JSON.parse(readFileSync(join(assetRoot, 'workspace.json'), 'utf8'))
+    if (Array.isArray(extensions)) return extensions
+  } catch { /* 缺失或无效的扩展声明不影响平台基础模块。 */ }
+  return []
+}
+
+function workspaceModuleEntries(assetRoot: string) {
+  const modules = new Map<string, { entryId: string; label: string; statusId: string }>()
+  for (const extension of workspaceExtensionRegistrations(assetRoot)) {
+    const entryId = extension?.id
+    if (typeof entryId !== 'string' || !/^[a-z][a-z0-9-]*$/.test(entryId)) continue
+    const label = typeof extension.displayName === 'string' ? extension.displayName.trim() : ''
+    const statusId = typeof extension.statusId === 'string' && /^[a-z][a-zA-Z0-9]{0,63}$/.test(extension.statusId)
+      ? extension.statusId : ''
+    modules.set(entryId, { entryId, label: label || entryId, statusId })
+  }
+  const counts = new Map<string, number>()
+  for (const { statusId } of modules.values()) counts.set(statusId, (counts.get(statusId) ?? 0) + 1)
+  return [...modules.values()].map(({ entryId, label, statusId }) => ({
+    id: statusId && counts.get(statusId) === 1 && !Object.hasOwn(platformModuleEntries, statusId)
+      ? statusId : `extension:${entryId}`,
+    entryId, label,
+  }))
+}
+
 /** Loader 保留激活结果，平台只记录自身后台故障及状态变化的时间。 */
 export function createPlatformModules(ctx: Context, assetRoot: string, startup: PlatformStartup, notify: PlatformModules['notify']): PlatformModules {
   const domains: Partial<Record<PlatformRoute, ConnectionRpcHandler>> = {}
-  const status = new Map<PlatformModuleId, ModuleStatus>()
-  const backgroundIssues = new Map<PlatformModuleId, { reason: string, fiber: unknown }>()
+  const status = new Map<string, ModuleStatus>()
+  const backgroundIssues = new Map<string, { reason: string, fiber: unknown }>()
+  const modules = [
+    ...(Object.keys(platformModuleEntries) as PlatformModuleId[]).map(id => ({
+      id, entryId: platformModuleEntries[id], label: platformModuleLabels[id],
+    })),
+    ...workspaceModuleEntries(assetRoot),
+  ]
   let loader: Loader | undefined
   ctx.inject(['loader'], child => {
     child.effect(() => {
@@ -44,8 +81,8 @@ export function createPlatformModules(ctx: Context, assetRoot: string, startup: 
   function snapshot() {
     const entries = new Map([...loader?.entries() ?? []].map(entry => [entry.options.id, entry]))
     const loading = Boolean(loader?.getTasks().length)
-    return (Object.keys(platformModuleEntries) as PlatformModuleId[]).map(id => {
-      const entry = entries.get(platformModuleEntries[id])
+    return modules.map(({ id, entryId, label }) => {
+      const entry = entries.get(entryId)
       let state: PlatformModuleState = 'disabled'
       let reason = '当前 Profile 未启用'
       try {
@@ -72,7 +109,7 @@ export function createPlatformModules(ctx: Context, assetRoot: string, startup: 
       const previous = status.get(id)
       if (previous?.state === state && previous.reason === reason) return previous
       const current: ModuleStatus = {
-        id, state, reason, since: new Date().toISOString(),
+        id, label, state, reason, since: new Date().toISOString(),
         ...(state === 'failed' || state === 'degraded' ? { recover: 'hep platform status' } : {}),
       }
       status.set(id, current)
