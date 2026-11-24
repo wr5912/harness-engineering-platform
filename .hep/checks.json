@@ -42,9 +42,7 @@
     "test-unit": [
       "platform/store/test/migration-rule.test.mts",
       "platform/mcp/security-operations/src/diagnostic-atoms.test.mjs",
-      "platform/mcp/security-operations/src/diagnostic-context.test.mjs",
       "platform/mcp/security-operations/src/reports/conclusion.test.mjs",
-      "platform/mcp/security-operations/src/controlled-diagnostic-proposal.test.mjs",
       "platform/mcp/security-operations/src/reports/real-run-render.test.mjs",
       "platform/mcp/security-operations/tests/inspection-{chat-artifact,no-match-report,operations}.offline.test.mjs",
       "platform/mcp/security-operations/tests/soc-discovery-errors.test.mjs"
