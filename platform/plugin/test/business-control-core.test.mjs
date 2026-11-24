@@ -635,11 +635,55 @@ test('Runtime 切换绑定后只同步当前来源和代次的事件，旧流水
   const center = new BusinessControl(root, join(root, 'coordinator'))
   center.registerInstance(binding)
   const batch = { id: 'ab12cd34-1234-4321-abcd-ab12cd34ef56', count: 1, index: 0, observation }
-  assert.equal(await center.importReplicaBatch(binding, batch, true), true)
+  assert.deepEqual(await center.importReplicaBatch(binding, batch, true), { id: batch.id, index: 0, complete: true })
   assert.deepEqual(center.status().events.map(value => value.id), ['current-source'])
   assert.deepEqual(new BusinessControl(root, directory).status().events, events)
   assert.throws(() => center.importReplicaState(binding, { ...observation, events: [events[1]] }), { code: 'replica_event_invalid' })
   assert.doesNotThrow(() => center.importReplicaState(binding, { ...observation, events: [events[2]] }))
+})
+
+test('Runtime 最老待确认审计跨越观察窗口与重启，且只清除本批持久化事件', async t => {
+  const f = await fixture(t, { remote: false })
+  assert.equal(await f.run(f.a), 'ok')
+  const event = f.control.status().events.at(-1)
+  assert.equal(event.outcome, 'completed')
+  const workspaceState = JSON.parse(readFileSync(join(f.root, '.local/business-control/state.json')))
+  const stateRoot = join(f.root, 'pending-runtime')
+  const path = join(stateRoot, 'state.json')
+  mkdirSync(stateRoot)
+  const previous = Array.from({ length: 1000 }, (_, index) => ({ ...event, id: 'pending-' + index }))
+  writeFileSync(path, JSON.stringify({ ...workspaceState, events: previous }))
+  const openRuntime = () => {
+    const runtime = new BusinessControl(f.root, stateRoot)
+    runtime.requireSnapshot(binding.instanceId)
+    return runtime
+  }
+  const original = openRuntime()
+  assert.equal(original.acceptSnapshot(f.control.issueSnapshot(binding.instanceId)), true)
+  assert.equal(await withBusinessContext(f.a, () => original.execute(operation(), () => 'actual-runtime')), 'actual-runtime')
+  const first = openRuntime()
+  const before = readFileSync(path, 'utf8')
+  assert.equal(JSON.parse(before).events.length, 1001)
+  assert.equal(first.status().events.length, 1000)
+  const observation = first.exportReplicaState(binding, true)
+  const recent = first.exportReplicaState(binding).events
+  assert.equal(recent[0].id, 'pending-951', '未签名观察仍使用最新窗口')
+  assert.deepEqual(observation.events.map(row => row.id), [...previous.slice(0, 50), ...recent].map(row => row.id))
+  for (const ids of [['pending-0', 'pending-50'], ['pending-0', 'pending-0'], false]) {
+    assert.throws(() => first.acknowledgePermissionAudit(binding, observation.events, ids), { code: 'replica_audit_receipt_invalid' })
+    assert.equal(readFileSync(path, 'utf8'), before)
+  }
+  first.acknowledgePermissionAudit(binding, observation.events, ['pending-0', 'pending-3'])
+  const restarted = openRuntime()
+  const after = JSON.parse(readFileSync(path))
+  assert.equal(after.pendingPermissionAudit.length, 999)
+  assert.equal(after.events.length, 1000)
+  assert.deepEqual(restarted.exportReplicaState(binding, true).events.map(row => row.id),
+    [...previous.slice(0, 52).filter(row => !['pending-0', 'pending-3'].includes(row.id)), ...recent].map(row => row.id))
+  const replacement = { ...binding, runtimeGeneration: 'next-generation' }
+  restarted.registerInstance(replacement)
+  assert.deepEqual(restarted.exportReplicaState(replacement, true).events, [])
+  assert.deepEqual(JSON.parse(readFileSync(path)).pendingPermissionAudit, after.pendingPermissionAudit)
 })
 
 test('每个业务事件自动评估并保留高风险level，解除事实后新事件重新评估恢复', async t => {

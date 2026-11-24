@@ -223,7 +223,8 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     if (this.disposedBusiness) return
     const url = new URL(`/control/${this.businessConfig.binding.instanceId}`, this.businessConfig.coordinatorOrigin)
     const unrestricted = this.control.isUnrestrictedInstance(this.businessConfig.binding)
-    const batches = replicaBatches(this.control.exportReplicaState(this.businessConfig.binding))
+    const observation = this.control.exportReplicaState(this.businessConfig.binding, !unrestricted)
+    const batches = replicaBatches(observation)
     for (const batch of batches) {
       const assertion: RuntimeAssertion = { binding: this.businessConfig.binding, ...(!unrestricted ? { ...(this.latestSnapshot ? { acknowledgement: { leaseId: this.latestSnapshot.leaseId, restrictionVersion: this.latestSnapshot.restrictionVersion } } : {}), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}), batch }
       const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) }, body: JSON.stringify(unrestricted ? assertion : signBusinessControlAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), assertion, 'POST', url.pathname)), signal: AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)]) })
@@ -241,6 +242,8 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
         return
       }
       if (!updated.snapshot || !this.control.acceptSnapshot(updated.snapshot)) throw new Error('控制服务快照无效')
+      const auditEventIds = updated.synchronization.auditEventIds
+      if (auditEventIds !== undefined) this.control.acknowledgePermissionAudit(this.businessConfig.binding, observation.events, auditEventIds)
       this.latestSnapshot = updated.snapshot
       this.refreshPeerTrust()
       return

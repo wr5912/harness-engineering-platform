@@ -10,7 +10,7 @@ import { createAgentAccessHandler } from '../agent-access/index.ts'
 import { createExternalAccessHandler } from '../instances/external/index.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
-import type { BusinessContext, ControlSnapshot, InstanceBinding, ReplicaBatch, ReplicaObservation, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule } from './contracts.ts'
+import type { BusinessContext, ControlSnapshot, InstanceBinding, ReplicaBatch, ReplicaObservation, ReplicaSynchronization, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule } from './contracts.ts'
 
 const CONTEXT_HEADER = 'x-harness-business-context'
 const SIGNATURE_HEADER = 'x-harness-business-signature'
@@ -20,7 +20,7 @@ export interface BusinessGatewayConfig {
   proxyOrigin?: string
   instances: BusinessGatewayInstance[]; managementUrl?: string
 }
-export interface RuntimeAssertion { context?: BusinessContext; binding: InstanceBinding; snapshot?: ControlSnapshot; snapshotVersion?: number; acknowledgement?: Pick<ControlSnapshot, 'restrictionVersion' | 'leaseId'>; observation?: ReplicaObservation; batch?: ReplicaBatch; synchronization?: { id: string; index: number; complete: boolean }; requestDigest?: string; issuedAt?: number; nonce?: string }
+export interface RuntimeAssertion { context?: BusinessContext; binding: InstanceBinding; snapshot?: ControlSnapshot; snapshotVersion?: number; acknowledgement?: Pick<ControlSnapshot, 'restrictionVersion' | 'leaseId'>; observation?: ReplicaObservation; batch?: ReplicaBatch; synchronization?: ReplicaSynchronization; requestDigest?: string; issuedAt?: number; nonce?: string }
 
 export function businessAssertionHeaders(assertion: RuntimeAssertion): Record<string, string> {
   return { [CONTEXT_HEADER]: Buffer.from(JSON.stringify(assertion)).toString('base64url') }
@@ -394,7 +394,8 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         control.recordAgentAuthentication(instance.binding)
         const acknowledgement = assertion.acknowledgement ?? assertion.snapshot
         if (!unrestricted && acknowledgement) control.acknowledge(instanceId, acknowledgement.restrictionVersion, acknowledgement.leaseId)
-        const complete = assertion.batch ? await control.importReplicaBatch(instance.binding, assertion.batch, !unrestricted) : true
+        const synchronization = assertion.batch && await control.importReplicaBatch(instance.binding, assertion.batch, !unrestricted)
+        const complete = synchronization?.complete ?? true
         if (assertion.observation) {
           if (unrestricted) control.importReplicaState(instance.binding, assertion.observation)
           else await control.importSignedReplicaState(instance.binding, assertion.observation)
@@ -403,7 +404,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
           control.recordSynchronization(instance.binding)
           background('保存已校验业务会话归属', () => control.persistObservedSessions(instance.binding), { signal: lifetime.signal })
         }
-        const reply = { ...assertionFor(instance), ...(assertion.batch ? { synchronization: { id: assertion.batch.id, index: assertion.batch.index, complete } } : {}),
+        const reply = { ...assertionFor(instance), ...(synchronization ? { synchronization } : {}),
           ...(complete && !unrestricted ? { snapshot: control.issueSnapshot(instanceId) } : {}) }
         return json(res, 200, unrestricted ? { ...reply, synchronized: complete }
           : body.assertion ? signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url)

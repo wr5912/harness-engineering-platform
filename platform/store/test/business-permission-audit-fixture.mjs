@@ -56,11 +56,13 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     const control = new BusinessControl(root)
     control.registerInstance(binding)
     const observation = events => ({ binding, sessions: [session], riskFacts: [], events })
-    await control.importSignedReplicaState(binding, observation([{ ...event, id: 'awaiting-audit-authority' }]))
+    const pending = { id: '011bc23d-4f01-4a3e-bf12-01cd23ef4567', count: 1, index: 0,
+      observation: observation([{ ...event, id: 'awaiting-audit-authority' }]) }
+    assert.deepEqual(await control.importReplicaBatch(binding, pending, true), { id: pending.id, index: 0, complete: true })
     assert.deepEqual(await rows(), [])
     await activate('audit')
     const { sourceDigest: _unknown, ...unmarked } = event
-    await control.importSignedReplicaState(binding, observation([{ ...unmarked, id: 'prior-runtime-unmarked' }]))
+    assert.equal(await control.importSignedReplicaState(binding, observation([{ ...unmarked, id: 'prior-runtime-unmarked' }])), undefined)
     assert.ok(control.status().events.some(value => value.id === 'prior-runtime-unmarked'))
     assert.deepEqual(await rows(), [])
 
@@ -68,10 +70,13 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
       { code: 'replica_event_invalid' })
     control.importReplicaState(binding, observation([{ ...event, id: 'shared-token-observation' }]))
     const mixed = { id: 'ef56cd34-1234-4321-abcd-ab12cd34ef56', count: 2, index: 0, observation: observation([event]) }
-    assert.equal(await control.importReplicaBatch(binding, mixed), false)
+    assert.deepEqual(await control.importReplicaBatch(binding, mixed), { id: mixed.id, index: 0, complete: false })
     await assert.rejects(async () => control.importReplicaBatch(binding, { ...mixed, index: 1 }, true), { code: 'replica_batch_conflict' })
+    const secondPart = { ...mixed, index: 1, observation: { ...observation([]), sessions: [] } }
+    assert.deepEqual(await control.importReplicaBatch(binding, secondPart), { id: mixed.id, index: 1, complete: true })
     assert.deepEqual(await rows(), [])
-    const batch = { id: 'ab12cd34-1234-4321-abcd-ab12cd34ef56', count: 1, index: 0, observation: observation([event]) }
+    const batch = { id: 'ab12cd34-1234-4321-abcd-ab12cd34ef56', count: 1, index: 0,
+      observation: observation([event, { ...event, id: 'lifecycle-only', action: 'session-observed' }]) }
     const observationsPath = join(root, '.local/business-control/observations.json')
     const readModel = readFileSync(observationsPath)
     const missing = join(root, 'no-database.url')
@@ -81,9 +86,12 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     assert.deepEqual(readFileSync(observationsPath), readModel)
     assert.deepEqual(await rows(), [])
     connection(appFile)
-    assert.equal(await control.importReplicaBatch(binding, batch, true), true)
-    assert.equal(await control.importReplicaBatch(binding, batch, true), true)
-    await control.importSignedReplicaState(binding, observation([event]))
+    const receipt = { id: batch.id, index: 0, complete: true, auditEventIds: [event.id] }
+    assert.deepEqual(await control.importReplicaBatch(binding, batch, true), receipt)
+    assert.deepEqual(await control.importReplicaBatch(binding, batch, true), receipt)
+    const newProcess = new BusinessControl(root)
+    const retry = { ...batch, id: 'ac12cd34-1234-4321-abcd-ab12cd34ef56' }
+    assert.deepEqual(await newProcess.importReplicaBatch(binding, retry, true), { ...receipt, id: retry.id })
     const [stored] = await rows()
     assert.deepEqual(stored, { object_kind: 'business-permission', actor: subject.id, detail: {
       workspaceId: workspace, agentId: binding.agentId, instanceId: binding.instanceId, runtimeGeneration: binding.runtimeGeneration,
@@ -93,11 +101,27 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     await assert.rejects(control.importSignedReplicaState(binding, observation([{ ...event, outcome: 'denied' }])),
       { code: 'replica_audit_conflict' })
     assert.equal((await rows()).length, 1)
+    await assert.rejects(control.importSignedReplicaState(binding, observation([event, event])), { code: 'replica_event_invalid' })
+    const blocked = { ...event, id: 'fixture-unpersisted-weather' }
+    const storedKey = legacyEventKey(workspace, blocked.id)
+    await sql.raw(`create function hep.hep_fixture_skip_audit() returns trigger language plpgsql as $$ begin
+      if NEW.id = '${storedKey}' then return null; end if; return NEW; end; $$`).execute(admin)
+    try {
+      await sql`create trigger hep_fixture_skip_audit before insert on hep.audit_events
+        for each row execute function hep.hep_fixture_skip_audit()`.execute(admin)
+      const fresh = { ...event, id: 'audit-rollback-with-missing-row' }
+      await assert.rejects(control.importSignedReplicaState(binding, observation([fresh, blocked])),
+        { code: 'replica_audit_conflict' })
+      assert.equal((await rows()).length, 1, '未持久化任一事件时整批回滚')
+    } finally {
+      await sql`drop trigger if exists hep_fixture_skip_audit on hep.audit_events`.execute(admin)
+      await sql`drop function hep.hep_fixture_skip_audit()`.execute(admin)
+    }
     const older = { ...event, id: 'prior-legacy-weather' }
     await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, request_id, outcome, detail)
       values (${legacyEventKey(workspace, older.id)}, ${time}::timestamptz, ${subject.id}, ${older.action}, 'business-control',
         ${older.id}, ${older.requestId}, ${older.outcome}, ${JSON.stringify({ workspaceId: workspace, legacy: older })}::jsonb)`.execute(admin)
-    await control.importSignedReplicaState(binding, observation([older]))
+    assert.deepEqual(await control.importSignedReplicaState(binding, observation([older])), [older.id])
     assert.equal((await rows()).length, 2)
     await assert.rejects(control.importSignedReplicaState(binding, observation([{ ...older,
       authorization: { ...older.authorization, decision: 'deny' } }])), { code: 'replica_audit_conflict' })

@@ -199,8 +199,14 @@ export interface ControlEvent {
   outcome: 'allowed' | 'denied' | 'completed' | 'cancelled' | 'unknown' | 'applied'
   authorization?: AuthorizationReceipt
 }
+const permissionAuditActions = new Set(['read', 'write', 'resource', 'publish', 'risk-assessment'])
+const permissionAuditOutcomes = new Set(['completed', 'denied', 'cancelled', 'unknown'])
+export function isPermissionAuditEvent(event: ControlEvent): boolean {
+  return permissionAuditActions.has(event.action) && permissionAuditOutcomes.has(event.outcome)
+}
 /** Runtime 为归属写者，协调器只保存受信观察索引；不包含凭据值和业务正文。 */
 export interface ReplicaObservation {
   binding: InstanceBinding; sessions: SessionBinding[]; riskFacts: RiskFact[]; events: ControlEvent[]
 }
 export interface ReplicaBatch { id: string; index: number; count: number; observation: ReplicaObservation }
+export interface ReplicaSynchronization { id: string; index: number; complete: boolean; auditEventIds?: string[] }

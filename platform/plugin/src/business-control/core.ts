@@ -8,9 +8,9 @@ import { workspaceLocalPath } from '../../../paths.mts'
 import type {
   AccessDecision, AccessRequest, AgentAuthenticationEvidence, AgentInstanceStatus, AuthenticatedIdentity, AuthenticationInput, BusinessAccessConfig, BusinessContext,
   BusinessOperation, ControlEvent, ControlScope, ControlSnapshot, InstanceBinding, OperationKind,
-  ReplicaBatch, ReplicaObservation, ResourceRef, Restriction, RiskFact, SessionBinding, SessionTrustFact, ToolPolicyEffect, ToolPolicyWhen, AuthorizationReceipt, ExternalAccessDecision,
+  ReplicaBatch, ReplicaObservation, ReplicaSynchronization, ResourceRef, Restriction, RiskFact, SessionBinding, SessionTrustFact, ToolPolicyEffect, ToolPolicyWhen, AuthorizationReceipt, ExternalAccessDecision,
 } from './contracts.js'
-import { isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies } from './contracts.js'
+import { isPermissionAuditEvent, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies } from './contracts.js'
 import { HttpAuthenticationProvider, HttpIdentityTrustProvider, HttpRiskAssessmentProvider, HttpAccessAuthorizationProvider } from './providers.js'
 import { resolveBusinessSecretFile } from './secret-file.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
@@ -38,6 +38,7 @@ interface State {
   schemaVersion: 1; restrictionVersion: number; instances: Record<string, InstanceBinding>
   sessions: Record<string, SessionBinding>; resources: Record<string, StoredResource>
   riskFacts: Record<string, RiskFact>; localRiskFacts: Record<string, RiskFact>; restrictions: Record<string, Restriction>; events: ControlEvent[]
+  pendingPermissionAudit?: string[]
 }
 interface Confirmation { id: string; subjectId: string; binding: string; version: number; expiresAt: number; confirmed: boolean }
 interface Shared {
@@ -149,7 +150,7 @@ export class BusinessControl {
   private acknowledgements = new Map<string, { restrictionVersion: number; leaseId: string; at: string }>()
   private synchronizations = new Map<string, { lastSuccessAt?: string; lastAttemptAt: string; lastError?: string }>()
   private replicaTransfers = new Map<string, { id: string; at: number; signed: boolean; parts: Array<ReplicaObservation | undefined> }>()
-  private completedReplicaTransfers = new Map<string, { id: string; signed: boolean; digests: string[] }>()
+  private completedReplicaTransfers = new Map<string, { id: string; signed: boolean; digests: string[]; auditEventIds?: string[] }>()
   private replicaAuditPending = new Set<string>()
   private active = new Map<string, { context: BusinessContext; operation: BusinessOperation; controller: AbortController; conditionFact?: RiskFact; policyVersion: string; confirmed: boolean; authorizationSource?: AuthorizationReceipt['source']; authorizationRiskDigest?: string; contentDigest?: string }>()
   private executionAuthorization = new AsyncLocalStorage<{ external: boolean; riskUnavailable: boolean; lastRiskStatus?: RiskFact['status']; grant?: ExternalAccessDecision; configVersion?: string; operationDigest?: string; riskDigest?: string; id?: string; contentDigest?: string; refreshingRisk?: boolean; pendingRiskAuthorization?: boolean; refresh?: () => Promise<void>; operation?: BusinessOperation }>()
@@ -174,7 +175,9 @@ export class BusinessControl {
     }
     if (this.state.schemaVersion !== 1 || !Number.isSafeInteger(this.state.restrictionVersion)
       || this.state.restrictionVersion < 0 || !this.state.sessions || !this.state.instances
-      || !this.state.resources || !this.state.riskFacts || !this.state.restrictions || !Array.isArray(this.state.events)) {
+      || !this.state.resources || !this.state.riskFacts || !this.state.restrictions || !Array.isArray(this.state.events)
+      || (this.state.pendingPermissionAudit !== undefined
+        && (!Array.isArray(this.state.pendingPermissionAudit) || this.state.pendingPermissionAudit.some(id => typeof id !== 'string')))) {
       throw new BusinessControlError('control_state_invalid', '业务控制状态无效', 503)
     }
     this.state.localRiskFacts ??= {}
@@ -342,18 +345,57 @@ export class BusinessControl {
       credentialExpiresAt: session.identity?.evidence.expiresAt, observedAt: this.replicaObservedAt.get(session.sessionId) ?? session.observedAt ?? session.createdAt,
       state: session.identity && future(session.identity.expiresAt) && future(session.identity.evidence.expiresAt) ? 'evidence-held' : 'expired' }))
   }
-  exportReplicaState(binding: InstanceBinding): ReplicaObservation {
+  /** 旧 Runtime 文件首次发送时，从仍在本代次窗口内且归属完整的事件开始补传。 */
+  private initializePermissionAudit(binding: InstanceBinding): string[] {
+    return this.state.pendingPermissionAudit ??= this.state.events
+      .filter(event => event.sessionId && isPermissionAuditEvent(event) && matchesReplicaEventBinding(event, binding))
+      .map(event => event.id)
+  }
+  private trimLocalEvents(): void {
+    // 显示窗口继续限长，未获 PostgreSQL 回执的事件仍保留在原文件内。
+    const keepFrom = this.state.events.length - 1000
+    if (keepFrom <= 0) return
+    const pending = new Set(this.state.pendingPermissionAudit)
+    this.state.events = this.state.events.filter((event, index) => index >= keepFrom || pending.has(event.id))
+  }
+  exportReplicaState(binding: InstanceBinding, signed = false): ReplicaObservation {
     if (digest(this.state.instances[binding.instanceId]) !== digest(binding) || !this.requiredSnapshots.has(binding.instanceId)) return error('replica_binding_invalid')
     const sessions = Object.values(this.state.sessions).filter(session => Object.entries(binding).every(([key, value]) => session[key as keyof InstanceBinding] === value))
     const ids = new Set(sessions.map(session => session.sessionId))
     const facts = Object.values(this.state.localRiskFacts).filter(fact => fact.scope.workspaceId === binding.workspaceId
       && fact.scope.agentId === binding.agentId && fact.scope.instanceId === binding.instanceId
       && fact.scope.runtimeGeneration === binding.runtimeGeneration && (!fact.scope.sessionId || ids.has(fact.scope.sessionId)))
-    const events = this.state.events.filter(event => !!event.sessionId && ids.has(event.sessionId)
-      && matchesReplicaEventBinding(event, binding)).slice(-50)
+    const current = this.state.events.filter(event => !!event.sessionId && ids.has(event.sessionId)
+      && matchesReplicaEventBinding(event, binding))
+    let events = current.slice(-50)
+    if (signed) {
+      const pending = new Set(this.initializePermissionAudit(binding))
+      const oldest = current.filter(event => pending.has(event.id)).slice(0, 50)
+      // 保留旧网关使用的最新观察，同时补交最老待传事件。
+      const visible = new Set([...oldest, ...events])
+      events = current.filter(event => visible.has(event))
+    }
     return structuredClone({ binding, sessions, riskFacts: facts, events })
   }
-  importReplicaBatch(binding: InstanceBinding, batch: ReplicaBatch, signed = false): boolean | Promise<boolean> {
+  acknowledgePermissionAudit(binding: InstanceBinding, sentEvents: readonly ControlEvent[], auditEventIds: string[]): void {
+    if (!this.requiredSnapshots.has(binding.instanceId)
+      || digest(this.state.instances[binding.instanceId]) !== digest(binding)) return error('replica_binding_invalid')
+    const sent = new Set(sentEvents.filter(event => isPermissionAuditEvent(event) && matchesReplicaEventBinding(event, binding)).map(event => event.id))
+    if (!Array.isArray(auditEventIds) || auditEventIds.length > sent.size || new Set(auditEventIds).size !== auditEventIds.length
+      || auditEventIds.some(id => !sent.has(id))) return error('replica_audit_receipt_invalid')
+    const previous = this.state.pendingPermissionAudit
+    if (!auditEventIds.length || !previous) return
+    const events = this.state.events
+    const acknowledged = new Set(auditEventIds)
+    this.state.pendingPermissionAudit = previous.filter(id => !acknowledged.has(id))
+    this.trimLocalEvents()
+    try { this.persist() } catch (cause) {
+      this.state.pendingPermissionAudit = previous
+      this.state.events = events
+      throw cause
+    }
+  }
+  importReplicaBatch(binding: InstanceBinding, batch: ReplicaBatch, signed = false): ReplicaSynchronization | Promise<ReplicaSynchronization> {
     if (signed && this.replicaAuditPending.has(binding.instanceId)) return error('replica_audit_busy', 503)
     if (!batch || typeof batch.id !== 'string' || !/^[a-f0-9-]{36}$/.test(batch.id)
       || !Number.isSafeInteger(batch.count) || batch.count < 1 || batch.count > 256
@@ -365,7 +407,7 @@ export class BusinessControl {
     if (completed?.id === batch.id) {
       if (completed.signed !== signed || completed.digests.length !== batch.count
         || completed.digests[batch.index] !== digest(batch.observation)) return error('replica_batch_conflict')
-      return true
+      return this.replicaSynchronization(batch, true, completed.auditEventIds)
     }
     let transfer = this.replicaTransfers.get(binding.instanceId)
     if (!transfer || transfer.id !== batch.id || Date.now() - transfer.at > 60_000) {
@@ -376,35 +418,40 @@ export class BusinessControl {
     const previous = transfer.parts[batch.index]
     if (previous && digest(previous) !== digest(batch.observation)) return error('replica_batch_conflict')
     transfer.parts[batch.index] = structuredClone(batch.observation)
-    if (Array.from(transfer.parts).some(part => !part)) return false
+    if (Array.from(transfer.parts).some(part => !part)) return this.replicaSynchronization(batch, false)
     const parts = transfer.parts as ReplicaObservation[]
     const observation = { binding, sessions: parts.flatMap(part => part.sessions),
       riskFacts: parts.flatMap(part => part.riskFacts), events: parts.flatMap(part => part.events) }
-    const complete = () => {
-      this.completedReplicaTransfers.set(binding.instanceId, { id: batch.id, signed, digests: parts.map(part => digest(part)) })
+    const complete = (auditEventIds?: string[]) => {
+      this.completedReplicaTransfers.set(binding.instanceId, { id: batch.id, signed, digests: parts.map(part => digest(part)), auditEventIds })
       if (this.replicaTransfers.get(binding.instanceId) === transfer) this.replicaTransfers.delete(binding.instanceId)
-      return true
+      return this.replicaSynchronization(batch, true, auditEventIds)
     }
     if (signed && this.postgresAuthority) return this.importSignedReplicaState(binding, observation).then(complete)
     this.importReplicaState(binding, observation)
     return complete()
   }
-  async importSignedReplicaState(binding: InstanceBinding, observation: ReplicaObservation): Promise<void> {
+  private replicaSynchronization(batch: ReplicaBatch, complete: boolean, auditEventIds?: string[]): ReplicaSynchronization {
+    return { id: batch.id, index: batch.index, complete, ...(auditEventIds?.length ? { auditEventIds: [...auditEventIds] } : {}) }
+  }
+  async importSignedReplicaState(binding: InstanceBinding, observation: ReplicaObservation): Promise<string[] | undefined> {
     const events = this.postgresAuthority && Array.isArray(observation?.events)
       ? observation.events.filter(event => matchesReplicaEventBinding(event, binding)) : []
+    let auditEventIds: string[] | undefined
     if (events.length) {
       if (this.replicaAuditPending.has(binding.instanceId)) return error('replica_audit_busy', 503)
       this.validateReplicaState(binding, observation)
       this.replicaAuditPending.add(binding.instanceId)
       try {
         const { store, url } = await businessPermissionAuditStore()
-        await store.appendReplicaPermissionAudit(this.assetRoot, url, binding, events)
+        auditEventIds = await store.appendReplicaPermissionAudit(this.assetRoot, url, binding, events)
       } catch (cause) {
         if ((cause as { code?: string })?.code === 'replica_audit_conflict') return error('replica_audit_conflict', 409)
         return error('postgres_unavailable', 503, '数据服务不可用，尚未确认业务审计同步')
       } finally { this.replicaAuditPending.delete(binding.instanceId) }
     }
     this.importReplicaState(binding, observation)
+    return auditEventIds
   }
 
   private validateReplicaState(binding: InstanceBinding, observation: ReplicaObservation) {
@@ -443,8 +490,9 @@ export class BusinessControl {
       if (previous && previous.version === fact.version && this.riskMeaning(previous) !== this.riskMeaning(fact)) return error('risk_fact_version_conflict')
       factIds.add(fact.id)
     }
+    const eventIds = new Set<string>()
     for (const event of observation.events) {
-      if (!event.id || !event.sessionId || !sessions.has(event.sessionId) || event.subjectId !== sessions.get(event.sessionId)!.subjectId
+      if (!event.id || eventIds.has(event.id) || !event.sessionId || !sessions.has(event.sessionId) || event.subjectId !== sessions.get(event.sessionId)!.subjectId
         || !['allowed', 'denied', 'completed', 'cancelled', 'unknown', 'applied'].includes(event.outcome)
         || !Number.isSafeInteger(event.restrictionVersion)
         || (event.sourceDigest !== undefined && event.sourceDigest !== binding.sourceDigest)
@@ -456,6 +504,7 @@ export class BusinessControl {
           || [event.authorization.policyVersion, event.authorization.reason, event.authorization.expiresAt, event.authorization.provider].some(value => value !== undefined && (typeof value !== 'string' || value.length > 1500))
           || event.authorization.expiresAt !== undefined && !Number.isFinite(Date.parse(event.authorization.expiresAt))
           || event.authorization.provider !== undefined && (() => { try { const url = new URL(event.authorization!.provider!); return !['http:', 'https:'].includes(url.protocol) || url.origin !== event.authorization!.provider } catch { return true } })()))) return error('replica_event_invalid')
+      eventIds.add(event.id)
     }
     return sessions
   }
@@ -489,12 +538,19 @@ export class BusinessControl {
     renameSync(temporary, this.path)
   }
   private record(action: string, outcome: ControlEvent['outcome'], context?: BusinessContext, operationId?: string, reason?: string, authorization?: AuthorizationReceipt): void {
-    this.state.events.push({ id: randomUUID(), at: iso(), requestId: context?.requestId,
+    const event: ControlEvent = { id: randomUUID(), at: iso(), requestId: context?.requestId,
       subjectId: context?.subject.id, sessionId: context?.scope.sessionId, operationId, action,
       restrictionVersion: this.state.restrictionVersion, outcome, reason,
       ...(context ? { scope: { ...context.scope }, sourceDigest: context.sourceDigest } : {}),
-      ...(authorization ? { authorization: { ...authorization } } : {}) })
-    this.state.events = this.state.events.slice(-1000)
+      ...(authorization ? { authorization: { ...authorization } } : {}) }
+    const instanceId = event.scope?.instanceId
+    const binding = instanceId && this.state.instances[instanceId]
+    if (binding && event.sessionId && this.requiredSnapshots.has(binding.instanceId)
+      && isPermissionAuditEvent(event) && matchesReplicaEventBinding(event, binding)) {
+      this.initializePermissionAudit(binding).push(event.id)
+    }
+    this.state.events.push(event)
+    this.trimLocalEvents()
     this.persist()
   }
   managementContext(): BusinessContext {
@@ -1186,6 +1242,6 @@ export class BusinessControl {
         const ack = this.acknowledgements.get(value.instanceId)
         return { ...value, synchronization: this.synchronizations.get(value.instanceId), acknowledgement: ack, applied: !!ack && ack.restrictionVersion === this.state.restrictionVersion && Date.now() - Date.parse(ack.at) < 2000 }
       }), restrictions: structuredClone(Object.values(this.state.restrictions)),
-      riskFacts: structuredClone(this.effectiveRiskFacts()), events: structuredClone(this.state.events) }
+      riskFacts: structuredClone(this.effectiveRiskFacts()), events: structuredClone(this.state.events.slice(-1000)) }
   }
 }

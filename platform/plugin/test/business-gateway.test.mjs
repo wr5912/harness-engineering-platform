@@ -1264,6 +1264,36 @@ test('报告连接在解析后停用或下载等待中变化，分别阻止上�
   const during = await reportFixture(t); const downloading = during.get(); await during.arrival; during.invalidateConnection(); during.release(); const blocked = await downloading; assert.equal(blocked.status, 403); assert.ok(!(await blocked.text()).includes('PRIVATE-REPORT-BODY')); assert.equal(during.requested(), 1)
 })
 
+test('真实签名控制 HTTP 仅在本批审计收据有效时清除运行端待传事件', async t => {
+  const { ctx, control, coordinator, context } = await setup(t)
+  const connection = ctx.get('connection')
+  const operation = { serverId: 'weather', operationId: 'latest', kind: 'read', method: 'GET', target: 'https://fixtures.invalid/weather' }
+  const configPath = join(control.assetRoot, 'config/business-access.json')
+  const config = JSON.parse(readFileSync(configPath))
+  config.operations.push(operation)
+  writeFileSync(configPath, JSON.stringify(config))
+  const session = control.bindSession(context('A'), 'weather-audit-session')
+  assert.equal(await withBusinessContext(session, () => control.execute(operation, () => 'fixture-weather-result')), 'fixture-weather-result')
+  const eventId = control.status().events.at(-1).id
+  const pending = () => JSON.parse(readFileSync(join(control.stateDirectory(), 'state.json'))).pendingPermissionAudit
+  await connection.refresh()
+  assert.deepEqual(pending(), [eventId], '旧网关的普通同步完成回执不清理待传事件')
+
+  // 此处模拟持久层提供的收据，签名、网络和 Runtime 处理仍走真实入口。
+  const importBatch = coordinator.importReplicaBatch.bind(coordinator)
+  let auditEventIds = ['unrelated-fixture-event']
+  coordinator.importReplicaBatch = async (bound, batch, signed) => {
+    assert.equal(signed, true)
+    const result = await importBatch(bound, batch, signed)
+    return result.complete ? { ...result, auditEventIds } : result
+  }
+  await assert.rejects(connection.refresh(), { code: 'replica_audit_receipt_invalid' })
+  assert.deepEqual(pending(), [eventId])
+  auditEventIds = [eventId]
+  await connection.refresh()
+  assert.deepEqual(pending(), [])
+})
+
 test('开发控制观察分批同步：中途失败保留已确认状态，重试和重复批次不重复导入', { timeout: 15000 }, async t => {
   const { ctx, control, coordinator, context, rpc } = await setup(t, { sharedDevelopment: true })
   const base = context('A')
@@ -1288,12 +1318,12 @@ test('开发控制观察分批同步：中途失败保留已确认状态，重�
   let completedBatch
   coordinator.importReplicaBatch = (bound, batch) => {
     const complete = importBatch(bound, batch)
-    if (complete) completedBatch = structuredClone(batch)
+    if (complete.complete) completedBatch = structuredClone(batch)
     return complete
   }
   await ctx.get('connection').refresh()
   assert.equal(coordinator.sessionTrustFacts().length, 700)
-  assert.equal(importBatch(binding, completedBatch), true, '最终回执丢失后，重发同一末批仍返回完整确认')
+  assert.equal(importBatch(binding, completedBatch).complete, true, '最终回执丢失后，重发同一末批仍返回完整确认')
   const conflicting = structuredClone(completedBatch)
   conflicting.observation.sessions.push(observation.sessions[0])
   await assert.rejects(async () => importBatch(binding, conflicting), /当前请求未获业务许可/, '复用批次身份修改内容仍拒绝')

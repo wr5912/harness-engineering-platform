@@ -1,11 +1,10 @@
 import { createRequire } from 'node:module'
 import type { ControlEvent, InstanceBinding } from '../plugin/src/business-control/contracts.ts'
+import { isPermissionAuditEvent } from '../plugin/src/business-control/contracts.ts'
 import { legacyEventKey } from './audit.mts'
 import { useBusinessAuthority } from './business-control.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
-const actions = ['read', 'write', 'resource', 'publish', 'risk-assessment']
-const outcomes = ['completed', 'denied', 'cancelled', 'unknown']
 const idPattern = /^[A-Za-z0-9_:-]{1,128}$/
 
 function conflict(): never {
@@ -17,9 +16,9 @@ function reference(value: unknown): value is string {
 }
 
 export async function appendReplicaPermissionAudit(root: string, file: string, binding: InstanceBinding, events: readonly ControlEvent[]) {
-  const selected = events.filter(event => actions.includes(event.action) && outcomes.includes(event.outcome))
+  const selected = events.filter(isPermissionAuditEvent)
   if (!selected.length) return
-  await useBusinessAuthority(root, file, (db, workspace) => db.transaction().execute(async transaction => {
+  return useBusinessAuthority(root, file, (db, workspace) => db.transaction().execute(async transaction => {
     const { rows: [active] } = await sql`select 1 from hep.domain_imports
       where workspace_id = ${workspace.id} and domain = 'audit' and activated_at is not null for share`.execute(transaction)
     if (!active) return
@@ -45,8 +44,8 @@ export async function appendReplicaPermissionAudit(root: string, file: string, b
     await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, request_id, outcome, detail)
       select id, at, actor, action, 'business-permission', ${binding.instanceId}, request_id, outcome, detail from ${rows}
       order by id on conflict (id) do nothing`.execute(transaction)
-    const { rows: [mismatch] } = await sql`select 1 from ${rows} join hep.audit_events a on a.id = x.id
-      where row(a.at, a.actor, a.action, a.request_id, a.outcome)
+    const { rows: [mismatch] } = await sql`select 1 from ${rows} left join hep.audit_events a on a.id = x.id
+      where a.id is null or row(a.at, a.actor, a.action, a.request_id, a.outcome)
         is distinct from row(x.at, x.actor, x.action, x.request_id, x.outcome)
       or (
         (a.object_kind = 'business-permission' and a.object_id = ${binding.instanceId} and a.detail = x.detail)
@@ -60,5 +59,6 @@ export async function appendReplicaPermissionAudit(root: string, file: string, b
             'agentId', ${binding.agentId}::text, 'runtimeGeneration', ${binding.runtimeGeneration}::text))
       ) is not true limit 1`.execute(transaction)
     if (mismatch) conflict()
+    return selected.map(event => event.id)
   }))
 }
