@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -139,11 +139,21 @@ test('原生目录布局在 HOME 生成投影，重启读取新资产且保留�
   mkdirSync(join(f.root, 'config'), { recursive: true })
   renameSync(join(f.root, 'config-seed'), join(f.root, 'config/seed'))
   writeFileSync(join(f.root, 'harness/harness.yaml'), 'loadable_assets: {}\n')
-  const patch = join(f.root, 'harness/dsh/managed/agent.patch.yml')
+  const managed = join(f.root, 'harness/dsh/managed')
+  const patch = join(managed, 'agent.patch.yml')
   const original = readFileSync(patch)
+  const native = "export const standaloneProjection='native-v1'; export const inject=['tools']"
+  const platform = "export const standaloneProjection='platform-only-v1'; export const inject=['platformService']; export function apply(ctx){ctx.platformService.start()}"
+  mkdirSync(join(f.root, 'platform/plugin/node_modules'), { recursive: true })
+  symlinkSync(new URL('../node_modules/typescript', import.meta.url), join(f.root, 'platform/plugin/node_modules/typescript'), 'dir')
+  writeFileSync(join(managed, 'native-tool.mjs'), native)
+  writeFileSync(join(managed, 'platform-sidecar.mjs'), platform)
   assert.equal(initializeStandalone(f).initialized, true)
   assert.deepEqual(readFileSync(patch), original)
+  assert.equal(readFileSync(join(managed, 'platform-sidecar.mjs'), 'utf8'), platform)
   assert.equal(realpathSync(join(f.home, 'standalone/managed/agent.patch.yml')), patch)
+  assert.equal(realpathSync(join(f.home, 'standalone/managed/native-tool.mjs')), join(managed, 'native-tool.mjs'))
+  assert.match(readFileSync(join(f.home, 'standalone/managed/platform-sidecar.mjs'), 'utf8'), /inject=\[\]; export function apply\(ctx\)\{\}/)
   const model = join(f.home, 'profiles/standalone/cordis.patch.yml')
   writeFileSync(model, '- id: agent-default-model\n  config: {provider: api, model: current-model}\n')
   const config = readStandaloneConfig(f.home)
