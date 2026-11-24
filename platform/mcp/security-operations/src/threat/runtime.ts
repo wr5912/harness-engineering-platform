@@ -5,7 +5,7 @@ import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } fr
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { createThreatBridge } from './bridge.ts'
 import { defaultThreatStateRoot, loadThreatSource } from './source.ts'
-import { threatPython } from './python.ts'
+import { threatPython, type ThreatStageProgramInput, type ThreatStageProgramOutput } from '@hep-extension/threat-stage-program'
 import type { ThreatArtifact, ThreatBindings, ThreatPhaseStatus, ThreatResult, ThreatRuntime, ThreatRuntimeOptions, ThreatServices, ThreatStage, ThreatTrace } from './types.ts'
 import type { CompositionExecutionContext } from '@harness-platform/mcp/extension'
 import { publicErrorText } from '@hep-extension/report-document'
@@ -182,7 +182,7 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
           bridge = await createThreatBridge(immutable.catalog, context.bindings, scopedServices, signal)
           const currentBridge = bridge
           await writeFile(entry, threatPython, { mode: 0o600 })
-          const payload = { stage, source: immutable.root, output, run: context.result, analysis_deadline: context.analysis_deadline,
+          const payload: ThreatStageProgramInput<Context['result']> = { stage, source: immutable.root, output, run: context.result, analysis_deadline: context.analysis_deadline,
             config: { connections: { runtime: { bridgeUrl: bridge.runtime, bridgeKey: bridge.key } },
               analysisModel: { baseURL: bridge.model, model: context.bindings.model?.model ?? 'platform-default' } } }
           const result = await new Promise<{ stdout: string }>((resolveResult, reject) => {
@@ -194,7 +194,7 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
             child.stdin?.on('error', () => undefined)
             child.stdin?.end(JSON.stringify(payload))
           })
-          const value = JSON.parse(result.stdout)
+          const value = JSON.parse(result.stdout) as ThreatStageProgramOutput<Context['result']>
           context.result = value.result
           context.phase_status = value.phase_status
         } catch (error: any) {
