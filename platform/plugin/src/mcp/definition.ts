@@ -1,7 +1,7 @@
 import type { CompositionConfig } from './compositions.ts'
 import type { CompositionExtension, CompositionStageContract } from './extension.ts'
 
-export const RUN_ID_PATTERN = '^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+const RUN_ID_PATTERN = '^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 
 // 已安装的旧编译扩展和未启用扩展的目录仍按原阶段协议读取。
 const legacyStageContract: CompositionStageContract = {
