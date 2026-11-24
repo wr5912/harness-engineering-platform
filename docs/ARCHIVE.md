@@ -2,6 +2,14 @@
 
 过程文档、历史验收和图稿保存在 Git 标签 `docs-archive-2026-11`。使用表内命令查看原文。取回图稿可使用 `git restore --source docs-archive-2026-11 -- "<原路径>"`。
 
+## 历史测试回执
+
+原 `platform/plugin/test/evidence/` 目录中仍在程序提交 `eb45e549f600c0510940afbcb3d40649bd321a98` 的 2,288 份历史记录已归档。校验逐件覆盖 Git blob 和原始文件字节。归档对象 SHA-256 为 `bc45995150988cbb55552225922a6582b3eb792681ce31eaa2f0ade1f983c5bc`，共 156,425,264 字节，存放在控制仓工作区的 `.hep-lab/evidence/artifacts/sha256/`。先用 `sha256sum` 核验该对象，再以 `tar -xzf <归档对象> -C <独立恢复目录>` 恢复。归档保留原有路径，供历史说明、冻结快照和组成回执按原路径定位。
+
+较早独立归档的媒体继续使用[证据归档索引](evidence-archive-index.json)。上述对象仅覆盖该提交中的目录快照。完整 Git 历史的改写、旧只读镜像与被引用提交的恢复按 T26 另行验收。
+
+## 文档与图稿索引
+
 | 原路径 | 内容 | 查看命令 |
 |---|---|---|
 | <a id="archived-21b297b629d9"></a>`docs/DSH-Harness研究管理CLI设计方案.md` | DSH-Harness研究管理CLI设计方案 | `git show "docs-archive-2026-11:docs/DSH-Harness研究管理CLI设计方案.md"` |
