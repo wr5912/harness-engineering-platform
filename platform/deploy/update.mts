@@ -9,7 +9,7 @@ import { managerHome } from '../manager-home.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { redactText } from '../plugin/src/redact.ts'
 import { readInstanceRegistration } from '../store/registration.mts'
-import { extensionEntry } from '../extensions/entries.mts'
+import { resolveWorkspaceExtensionEntry } from '../extensions/entries.mts'
 
 export type UpdateOptions = { programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean }
 type ServiceState = NonNullable<ReturnType<typeof managedState>>
@@ -57,7 +57,7 @@ function sourceSnapshot(options: UpdateOptions) {
   for (const extension of options.clientOnly ? [] : json(join(options.dataRoot, 'workspace.json')).extensions ?? []) {
     const directory = resolve(options.dataRoot, extension.path)
     if (!directory.startsWith(options.dataRoot + '/') || !(extension.path === 'mcp' || extension.path.startsWith('extensions/'))) throw new Error('扩展路径不属于当前数据根')
-    const source = dirname(extensionEntry(extension.id, options.programRoot))
+    const source = dirname(resolveWorkspaceExtensionEntry(options.programRoot, options.dataRoot, extension))
     if (!source.startsWith(options.programRoot + '/')) throw new Error('扩展来源不属于当前程序根')
     selected.push(...files(source))
     for (const name of ['manager.json', 'compositions.json']) if (existsSync(join(directory, name))) selected.push(join(directory, name))
