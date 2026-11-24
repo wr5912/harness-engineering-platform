@@ -41,6 +41,16 @@ test('Docker 导出的空 manifest.json 兼容桥不影响纯 OCI 固定根摘�
   assert.equal(result.id, input.digest)
 })
 
+test('镜像打包入口可读取没有 Docker 兼容清单的 OCI 归档', t => {
+  const f = fixture(t)
+  rmSync(join(f.input.directory, 'manifest.json'))
+  execFileSync('tar', ['-cf', f.input.archive, '-C', f.input.directory, ...readdirSync(f.input.directory)])
+  const image = inspectImageArchive(f.input.archive, '', 'amd64')
+  assert.equal(image.id, f.input.digest)
+  assert.equal(image.arch, 'amd64')
+  assert.equal(image.os, 'linux')
+})
+
 test('基础镜像的架构、摘要和来源登记差异只提醒，回执使用实际归档身份', async t => {
   const f = fixture(t), command = async () => { throw Error('提供资源不能回退联网') }
   const warnings = []

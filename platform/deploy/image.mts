@@ -74,15 +74,16 @@ export function inspectImageArchive(archive: string, tag = '', arch?: Arch): Ima
     return JSON.parse(body)
   }
   const referenceDigest = /@(sha256:[0-9a-f]{64})$/.exec(tag)?.[1]
-  if (referenceDigest) {
+  const ociOnly = archiveMembers.has('index.json') && !archiveMembers.has('manifest.json')
+  if (referenceDigest || ociOnly) {
     if (!archiveMembers.has('index.json')) console.warn(`image warning: 镜像归档没有 ${tag} 的 OCI 来源记录，读取实际镜像`)
     else try {
       const content = run('tar', ['-xOf', archive, 'index.json']), index = JSON.parse(content)
       const indexDigest = `sha256:${sha256Text(content)}`
-      const rootDigest = indexDigest === referenceDigest || index.manifests?.some((entry: any) => entry.digest === referenceDigest) ? referenceDigest
+      const rootDigest = referenceDigest && (indexDigest === referenceDigest || index.manifests?.some((entry: any) => entry.digest === referenceDigest)) ? referenceDigest
         : index.manifests?.length === 1 ? index.manifests[0].digest : indexDigest
       const root = rootDigest === indexDigest ? index : readBlob(rootDigest)
-      if (rootDigest !== referenceDigest) console.warn(`image warning: OCI 来源记录与 ${tag} 不同，读取实际索引 ${rootDigest}`)
+      if (referenceDigest && rootDigest !== referenceDigest) console.warn(`image warning: OCI 来源记录与 ${tag} 不同，读取实际索引 ${rootDigest}`)
       const matches: Array<{ architecture?: string; os?: string; config?: { Labels?: Record<string, string> } }> = []
       const visit = (image: any) => {
         if (image.config?.digest) {
@@ -103,6 +104,7 @@ export function inspectImageArchive(archive: string, tag = '', arch?: Arch): Ima
       console.warn(`image warning: OCI 索引没有 linux/${arch ?? '目标'} 配置，读取归档实际镜像`)
     } catch (error) { console.warn(`image warning: OCI 来源记录不可读取，继续读取归档实际镜像：${error instanceof Error ? error.message : String(error)}`) }
   }
+  if (ociOnly) throw new Error(`OCI 镜像归档没有可读取的镜像配置：${archive}`)
   const manifest = JSON.parse(run('tar', ['-xOf', archive, 'manifest.json'])) as Array<{
     Config: string
     RepoTags?: string[]
