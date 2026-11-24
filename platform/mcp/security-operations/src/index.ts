@@ -6,7 +6,7 @@ import { COMPOSITION_SERVICE_ID, readCompositions } from '@harness-platform/mcp/
 import { createThreatRuntime } from './threat/index.ts'
 import { createNativeThreatServices } from './threat-services.ts'
 import { createSoc } from './soc.ts'
-import { diagnosticProposalService } from './diagnostic-services.ts'
+import { diagnosticProposalService } from '@harness-platform/mcp/diagnostic-proposal-service'
 import workflowFactories from '@mcp/workflows'
 import { frozenWorkflowKey } from '@harness-platform/mcp/definition'
 import type { CompositionExtension, CompositionWorkflow } from '@harness-platform/mcp/extension'
