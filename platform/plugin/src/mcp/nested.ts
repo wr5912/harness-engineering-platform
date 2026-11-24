@@ -2,9 +2,8 @@ import { Annotation } from '@langchain/langgraph'
 import { versionConfig, type Catalog, type CompositionConfig, type CompositionStep } from './compositions.ts'
 import { compileSequence } from '../workflows/graph.ts'
 import { compositionInputSchema } from './definition.ts'
-import type { CompositionExtension } from './extension.ts'
+import type { CompositionExtension, CompositionSequencePolicy, WorkflowContext } from './extension.ts'
 import { compileWorkflow, END, START } from './workflow-graph.ts'
-import type { WorkflowContext } from './extension.ts'
 
 const safePart = (part: string) => /^[A-Za-z_][A-Za-z0-9_-]*$/.test(part) && !['__proto__', 'prototype', 'constructor'].includes(part)
 
@@ -38,7 +37,8 @@ export function nestedWorkflowGraph(config: CompositionConfig, catalog: Catalog,
   ], context)
 }
 
-export function validateNested(config: CompositionConfig, catalog: Catalog, ancestors = new Set<string>(), extension?: CompositionExtension) {
+function validateChildren(config: CompositionConfig, catalog: Catalog, ancestors: ReadonlySet<string>,
+  selected: CompositionConfig[], extension?: CompositionExtension) {
   if (config.kind !== 'composite') return
   const previous = new Set<string>()
   for (const step of config.steps ?? []) {
@@ -52,18 +52,21 @@ export function validateNested(config: CompositionConfig, catalog: Catalog, ance
     const schema = compositionInputSchema(child, extension)
     for (const required of schema.required ?? []) if (!(required in step.inputMap)) throw new Error(`子组合参数映射缺少 ${required}`)
     if (schema.additionalProperties === false && Object.keys(step.inputMap).some(key => !Object.hasOwn(schema.properties ?? {}, key))) throw new Error('子组合参数映射包含未声明字段')
-    validateNested(child, catalog, new Set([...ancestors, key]), extension)
+    const when = step.when
+    if (when && when !== 'always' && typeof sequenceCondition(when, extension?.sequencePolicy) !== 'function') {
+      throw new Error(`子组合执行条件未登记：${when}`)
+    }
+    selected.push(child)
+    validateChildren(child, catalog, new Set([...ancestors, key]), selected, extension)
     previous.add(step.id)
   }
-  if (!ancestors.size) {
-    const stages: string[] = []
-    const visit = (current: CompositionConfig) => {
-      if (current.kind === 'threat-stage') stages.push(current.stage!)
-      else if (current.kind === 'composite') for (const step of current.steps ?? []) visit(versionConfig(catalog, step.compositionId, step.versionId))
-    }
-    visit(config)
-    if (new Set(stages).size !== stages.length) throw new Error('同一威胁分析运行的业务阶段不能重复执行')
-  }
+}
+
+export function validateNested(config: CompositionConfig, catalog: Catalog, extension?: CompositionExtension) {
+  if (config.kind !== 'composite') return
+  const selected: CompositionConfig[] = []
+  validateChildren(config, catalog, new Set(), selected, extension)
+  extension?.sequencePolicy?.validate?.(selected)
 }
 
 export function mappedInput(map: Record<string, unknown>, input: Record<string, unknown>, steps: Record<string, any>): Record<string, any> {
@@ -89,25 +92,26 @@ export function mappedInput(map: Record<string, unknown>, input: Record<string, 
   return resolve(map)
 }
 
-function matches(step: CompositionStep, latest: any) {
-  if (!step.when || step.when === 'always') return true
-  if (step.when === 'claimed') return Boolean(latest?.judgement_id)
-  if (step.when === 'completed') return latest?.status === 'completed'
-  return latest?.route === 'five_source' && latest?.status !== 'claim_failed' && latest?.status !== 'evidence_failed'
+function sequenceCondition(when: CompositionStep['when'], policy?: CompositionSequencePolicy) {
+  const conditions = policy?.conditions
+  if (when && when !== 'always' && conditions && Object.hasOwn(conditions, when)) return conditions[when]
 }
 
 const NestedState = Annotation.Root({ input: Annotation<Record<string, any>>(), stepValues: Annotation<Record<string, any>>(), latest: Annotation<any>(), trace: Annotation<any[]>(), receipts: Annotation<any[]>(), errors: Annotation<any[]>(), graphComplete: Annotation<boolean>() })
 type ChildResult = { ok: boolean; result: any; receipts?: any[]; error?: any; version?: any; graph_execution?: { complete: boolean } }
 
-function graph(config: CompositionConfig, catalog: Catalog, call: (child: CompositionConfig, input: Record<string, any>, step: CompositionStep) => Promise<ChildResult>) {
+function graph(config: CompositionConfig, catalog: Catalog,
+  call: (child: CompositionConfig, input: Record<string, any>, step: CompositionStep) => Promise<ChildResult>,
+  policy?: CompositionSequencePolicy) {
   const steps = config.steps ?? []
   const nodes = steps.map(step => {
     const child = catalog.compositions.find(entry => entry.id === step.compositionId)?.versions?.find(version => version.versionId === step.versionId)?.config
+    const condition = sequenceCondition(step.when, policy)
     const metadata = { step: step.id, title: child?.title ?? step.compositionId, operationId: child?.toolName ?? '未选择已发布版本', input: step.inputMap, output: step.id,
       compositionId: step.compositionId, versionId: step.versionId, when: step.when ?? 'always' }
     return { id: step.id, metadata, run: async (state: typeof NestedState.State) => {
       const started = Date.now()
-      if (!matches(step, state.latest)) return { trace: [...state.trace, { ...metadata, status: 'skipped', reason: '前置结果不满足执行条件' }] }
+      if (condition && !condition(state.latest)) return { trace: [...state.trace, { ...metadata, status: 'skipped', reason: '前置结果不满足执行条件' }] }
       try {
         const args = mappedInput(step.inputMap, state.input, state.stepValues)
         const value = await call(child!, args, step)
@@ -115,7 +119,7 @@ function graph(config: CompositionConfig, catalog: Catalog, call: (child: Compos
           receipts: [...state.receipts, ...(value.receipts ?? [])], errors: value.ok ? state.errors : [...state.errors, value.error ?? { code: 'stage_failed' }],
           trace: [...state.trace, { ...metadata, mappedArguments: args, status: !value.ok || value.result?.phase_status === 'failed' ? 'failed' : ['skipped', 'unknown'].includes(value.result?.phase_status) ? value.result.phase_status : 'succeeded', durationMs: Date.now() - started, version: value.version }] }
       } catch (error) {
-        // 保留前序运行，后续 claimed/completed 节点仍可执行一次收尾。
+        // 保留前序运行，后续符合业务条件的节点仍可收尾。
         return { graphComplete: false, errors: [...state.errors, { code: 'stage_failed', message: error instanceof Error ? error.message : '子组合执行失败' }], trace: [...state.trace, { ...metadata, status: 'failed', durationMs: Date.now() - started }] }
       }
     } }
@@ -129,8 +133,8 @@ export async function nestedStructure(config: CompositionConfig, catalog: Catalo
 }
 
 export async function executeNested(config: CompositionConfig, catalog: Catalog, input: Record<string, any>, call: Parameters<typeof graph>[2], extension?: CompositionExtension) {
-  validateNested(config, catalog, new Set(), extension)
-  const state = await graph(config, catalog, call).invoke({ input, stepValues: {}, latest: {}, trace: [], receipts: [], errors: [], graphComplete: true })
+  validateNested(config, catalog, extension)
+  const state = await graph(config, catalog, call, extension?.sequencePolicy).invoke({ input, stepValues: {}, latest: {}, trace: [], receipts: [], errors: [], graphComplete: true })
   const error = state.errors[0] ?? (!Object.keys(state.stepValues).length ? { code: 'composition_not_executed', message: '所有子步骤均被跳过，未产生运行结果' } : undefined)
   return { ok: !error, receipts: state.receipts, graph_complete: state.graphComplete, result: { ...state.latest, stepValues: state.stepValues, trace: state.trace }, ...(error ? { error } : {}) }
 }

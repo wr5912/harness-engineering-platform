@@ -19,7 +19,7 @@ const modulePromise = (async () => {
   await build({ stdin: { contents: "export * from './src/mcp/index.ts'; export * from './src/mcp/compositions.ts'; export * from './src/mcp/nested.ts'", resolveDir: pluginRoot, loader: 'ts' }, outfile, bundle: true, packages: 'external', platform: 'node', format: 'esm' })
   return import(outfile)
 })()
-const seedPromise = (async () => {
+const templatePromise = (async () => {
   const builder = fileURLToPath(new URL('../build.mjs', import.meta.url))
   const output = execFileSync(process.execPath, [builder], { encoding: 'utf8' }).trim()
   const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
@@ -29,7 +29,8 @@ const seedPromise = (async () => {
     effect: apply => { dispose = apply() } })
   try {
     assert.equal(typeof extension.seed, 'function')
-    return extension.seed
+    assert.equal(typeof extension.sequencePolicy?.validate, 'function')
+    return { seed: extension.seed, sequencePolicy: extension.sequencePolicy }
   } finally { dispose?.() }
 })()
 
@@ -54,7 +55,7 @@ async function setup(overrides = {}) {
     async inspect(id) { assert.equal(id, runId); return result },
     async artifact(id, artifactId) { assert.equal(id, runId); assert.equal(artifactId, 'report.html'); return { filename: 'report.html', contentType: 'text/html', body: '<h1>基本模拟报告</h1>' } },
   }
-  const handler = module.createMcpHandler(dir, { compositionsFile: file, servers: () => [{ id: 'soc-test', url: 'http://127.0.0.1:1/soc', enabled: true }, { id: 'report-test', url: 'http://127.0.0.1:1/report', enabled: true }], extension: { id: 'fixture-security', threat: runtime, seed: await seedPromise } })
+  const handler = module.createMcpHandler(dir, { compositionsFile: file, servers: () => [{ id: 'soc-test', url: 'http://127.0.0.1:1/soc', enabled: true }, { id: 'report-test', url: 'http://127.0.0.1:1/report', enabled: true }], extension: { id: 'fixture-security', threat: runtime, ...await templatePromise } })
   const rpc = (endpoint, payload, signal = new AbortController().signal) => handler(endpoint, payload, signal, undefined)
   const listed = await rpc('list', {})
   const seeded = await rpc('seedThreatCompositions', { revision: listed.value.revision, bindings })
@@ -289,7 +290,31 @@ test('拒绝循环、未来输出引用、额外参数和重复认领阶段', as
   const composite = { toolName: 'parent', title: '父组合', description: '', connectionId: 'platform-compositions', kind: 'composite', steps: [step] }
   assert.throws(() => module.validateNested({ ...composite, steps: [{ ...step, inputMap: { incident_id: '$steps.future.incident_id' } }] }, catalog), /前序/)
   assert.throws(() => module.validateNested({ ...composite, steps: [{ ...step, inputMap: { incident_id: '$input.incident_id', arbitrary: true } }] }, catalog), /未声明字段/)
-  assert.throws(() => module.validateNested({ ...composite, steps: [step, { ...step, id: 'again' }] }, catalog), /不能重复/)
+  const extension = await templatePromise
+  const repeated = { ...composite, steps: [step, { ...step, id: 'again' }] }
+  assert.throws(() => module.validateNested(repeated, catalog, extension), /同一威胁分析运行的业务阶段不能重复执行/)
+  const nested = { ...step, id: 'nested', compositionId: 'nested' }
+  const nestedCatalog = { ...catalog, compositions: [...catalog.compositions, { id: 'nested', versions: [{ versionId: 'v1', config: composite }] }] }
+  assert.throws(() => module.validateNested({ ...composite, steps: [step, nested] }, nestedCatalog, extension), /同一威胁分析运行的业务阶段不能重复执行/)
   const recursive = { ...composite, steps: [{ ...step, compositionId: 'parent' }] }
   assert.throws(() => module.validateNested(recursive, { schema_version: '1.0', compositions: [{ id: 'parent', versions: [{ versionId: 'v1', config: recursive }] }] }), /循环/)
+})
+
+test('业务条件没有登记时在派发前失败，默认条件仍可执行', async () => {
+  const module = await modulePromise
+  const leaf = { toolName: 'collect', title: '取证', description: '', connectionId: 'platform-compositions', kind: 'threat-stage', stage: 'collect', bindings }
+  const catalog = { schema_version: '1.0', compositions: [{ id: 'leaf', versions: [{ versionId: 'v1', config: leaf }] }] }
+  const step = { id: 'first', compositionId: 'leaf', versionId: 'v1', inputMap: { incident_id: '$input.incident_id' } }
+  const parent = { toolName: 'parent', title: '父组合', description: '', connectionId: 'platform-compositions', kind: 'composite', steps: [step] }
+  const calls = []
+  const dispatch = async (_leaf, input) => {
+    calls.push(input)
+    return { ok: true, result: { status: 'completed' } }
+  }
+  await assert.rejects(module.executeNested({ ...parent, steps: [step, { ...step, id: 'dependent', when: 'completed' }] },
+    catalog, { incident_id: incident }, dispatch), /子组合执行条件未登记：completed/)
+  assert.deepEqual(calls, [])
+  const result = await module.executeNested(parent, catalog, { incident_id: incident }, dispatch)
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls, [{ incident_id: incident }])
 })

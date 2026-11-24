@@ -373,7 +373,7 @@ export async function dryRunComposition(registry: McpRegistry, config: Compositi
   const validated = compositionInput(input, config, registry.extension)
   if (config.kind) {
     const resolved = catalog ?? { schema_version: '1.0' as const, compositions: [] }
-    validateNested(config, resolved, new Set(), registry.extension)
+    validateNested(config, resolved, registry.extension)
     const check = (child: CompositionConfig) => {
       if (child.workflow) {
         const workflow = compositionWorkflow(child, registry.extension)
@@ -474,7 +474,7 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
         if (!workflow.execute) throw new Error('工作流没有执行实现')
         result = await workflow.execute(validated, config, workflowContext)
       } else {
-        validateNested(config, resolvedCatalog, new Set(), registry.extension)
+        validateNested(config, resolvedCatalog, registry.extension)
         if (!workflow.aggregate) throw new Error('父工作流没有汇总实现')
         const state = await nestedWorkflowGraph(config, resolvedCatalog, async (child, args, step) => {
             const nodeId = `${workflowContext.nodeId}/${step.id}`

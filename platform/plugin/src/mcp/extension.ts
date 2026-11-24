@@ -53,12 +53,17 @@ export type CompositionFlow = {
   alertsResult(reply: CompositionCall): { items: unknown; summary?: any; error?: { code: string; message: string } }
   succeeded(reply: CompositionCall): boolean
 }
+export type CompositionSequencePolicy = {
+  conditions: Readonly<Record<string, (latest: unknown) => boolean>>
+  validate?(selected: readonly CompositionConfig[]): void
+}
 /** DSH 原生插件登记实际业务运行器；平台不从工作区自动执行源码。 */
 export type CompositionExtension = {
   id?: string
   sourceDigest?: string
   threat?: ThreatRuntime
   flow?: CompositionFlow
+  sequencePolicy?: CompositionSequencePolicy
   workflows?: Record<string, CompositionWorkflow>
   frozenWorkflows?: ReadonlyMap<string, CompositionWorkflow>
   loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>
