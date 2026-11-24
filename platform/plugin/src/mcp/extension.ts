@@ -62,6 +62,10 @@ export type CompositionSequencePolicy = {
   conditions: Readonly<Record<string, (latest: unknown) => boolean>>
   validate?(selected: readonly CompositionConfig[]): void
 }
+export type CompositionStageContract = {
+  input(config: Pick<CompositionConfig, 'kind' | 'stage'>, runIdPattern: string): { key: string; description: string; pattern: string }
+  output: { properties: Record<string, unknown>; required: readonly string[] }
+}
 /** DSH 原生插件登记实际业务运行器；平台不从工作区自动执行源码。 */
 export type CompositionExtension = {
   id?: string
@@ -69,6 +73,7 @@ export type CompositionExtension = {
   threat?: ThreatRuntime
   flow?: CompositionFlow
   sequencePolicy?: CompositionSequencePolicy
+  stageContract?: CompositionStageContract
   workflows?: Record<string, CompositionWorkflow>
   frozenWorkflows?: ReadonlyMap<string, CompositionWorkflow>
   loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>

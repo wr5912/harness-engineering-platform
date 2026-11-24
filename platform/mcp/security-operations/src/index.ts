@@ -1,5 +1,5 @@
 import { assetAlertsFlow } from '@hep-extension/asset-alerts'
-import { compositionSequencePolicy, seedThreatCompositions } from '@hep-extension/composition-templates'
+import { compositionSequencePolicy, compositionStageContract, seedThreatCompositions } from '@hep-extension/composition-templates'
 import { diagnosticProposalPrompt } from '@hep-extension/diagnostic-proposal-prompt'
 import { join } from 'node:path'
 import { COMPOSITION_SERVICE_ID, readCompositions } from '@harness-platform/mcp/compositions'
@@ -48,7 +48,8 @@ export async function apply(ctx: any) {
   ctx.effect(() => {
     if (extension.id) throw new Error('组合编排业务扩展已登记')
     const registration = { id: name, sourceDigest: __MCP_BUILD_DIGEST__, threat, workflows, frozenWorkflows, loadFrozenWorkflow,
-      flow: assetAlertsFlow, sequencePolicy: compositionSequencePolicy, seed: seedThreatCompositions.bind(undefined, COMPOSITION_SERVICE_ID) }
+      flow: assetAlertsFlow, sequencePolicy: compositionSequencePolicy, stageContract: compositionStageContract,
+      seed: seedThreatCompositions.bind(undefined, COMPOSITION_SERVICE_ID) }
     Object.assign(extension, registration)
     return () => { for (const key of Object.keys(registration) as (keyof typeof registration)[]) delete extension[key] }
   })

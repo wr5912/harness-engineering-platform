@@ -432,7 +432,7 @@ export const threatStageFailureStatus = () => undefined`
   const receiptBinding = { ...f.binding, export: './tool-receipt-v1', sha256: createHash('sha256').update(toolReceipt).digest('hex') }
   writeFileSync(receiptPath, toolReceipt)
   const stageBinding = { ...f.binding, export: './composition-stage-v1', sha256: createHash('sha256').update(stageProgram).digest('hex') }
-  const template = 'export function seedThreatCompositions(connectionId, catalog) { catalog.compositions.push({id:"fixed-draft", draft:{connectionId}}) }; export const compositionSequencePolicy = { conditions: {} }'
+  const template = 'export function seedThreatCompositions(connectionId, catalog) { catalog.compositions.push({id:"fixed-draft", draft:{connectionId}}) }; export const compositionSequencePolicy = { conditions: {} }; export const compositionStageContract = { input: () => ({ key: "fixture", description: "固定输入", pattern: "^.+$" }), output: { properties: {}, required: [] } }'
   const templatePath = join(f.packagePath, 'composition-templates.mjs')
   const promptPath = join(f.packagePath, 'prompt.mjs')
   const prompt = 'export const diagnosticProposalPrompt = "固定样例提示词"'
@@ -559,7 +559,7 @@ export const threatStageFailureStatus = () => undefined`
   assert.throws(build, /资产告警业务模块必须为无依赖的固定导出/)
   writeFileSync(join(f.packagePath, 'asset-alerts.mjs'), asset)
   assert.throws(build, /内容摘要不一致/)
-  register(updatedBinding, asset, 'import { codeLabel } from "./advice.mjs"; export const seedThreatCompositions = () => codeLabel(); export const compositionSequencePolicy = { conditions: {} }')
+  register(updatedBinding, asset, 'import { codeLabel } from "./advice.mjs"; export const seedThreatCompositions = () => codeLabel(); export const compositionSequencePolicy = { conditions: {} }; export const compositionStageContract = { input: () => ({ key: "fixture", description: "固定输入", pattern: "^.+$" }), output: { properties: {}, required: [] } }')
   assert.throws(build, /编排模板业务模块必须为无依赖的固定导出/)
   writeFileSync(templatePath, template)
   assert.throws(build, /composition-templates.*内容摘要不一致/)

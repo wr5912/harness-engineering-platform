@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
-import { compositionAssetInput, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionWorkflow, INCIDENT_ID_PATTERN, RUN_ID_PATTERN } from './definition.ts'
+import { compositionAssetInput, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionStageInput, compositionWorkflow } from './definition.ts'
 import { compositionConfig, compositionVersionId, readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
 import type { ThreatRuntime, CompositionExtension, CompositionExecutionContext, GraphExecution } from './extension.ts'
 import type { ModelAttempt } from '../evaluation/model-attempts.ts'
@@ -260,8 +260,8 @@ export function compositionInput(input: Record<string, any>, config?: Compositio
     return parsed.data as Record<string, any>
   }
   if (config?.kind) {
-    const key = config.kind === 'composite' || config.stage === 'collect' ? 'incident_id' : 'run_id'
-    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(name => name !== key) || typeof input[key] !== 'string' || !new RegExp(key === 'incident_id' ? INCIDENT_ID_PATTERN : RUN_ID_PATTERN).test(input[key])) throw new Error(`${key} 格式无效，且不能传入其他字段`)
+    const { key, pattern } = compositionStageInput(config, extension)
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(name => name !== key) || typeof input[key] !== 'string' || !new RegExp(pattern).test(input[key])) throw new Error(`${key} 格式无效，且不能传入其他字段`)
     return { [key]: input[key] }
   }
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['asset', 'limit'].includes(key))) throw new Error('组合输入仅接受 asset 和 limit')
@@ -354,7 +354,7 @@ export async function compositionStructure(config?: CompositionConfig, catalog?:
   if (config?.flow && !extension?.flow && allowUnavailable) return { nodes: [], edges: [], unavailable: '业务组合扩展尚未装载' }
   if (config?.kind === 'composite') return nestedStructure(config, catalog ?? { schema_version: '1.0', compositions: [] })
   if (config?.kind === 'threat-stage') {
-    const graph = await threatStageGraph(config, async () => { throw new Error('结构查询不可执行节点') }).getGraphAsync()
+    const graph = await threatStageGraph(config, async () => { throw new Error('结构查询不可执行节点') }, extension).getGraphAsync()
     return { nodes: Object.values(graph.nodes).map(node => ({ id: node.id, ...node.metadata })), edges: graph.edges }
   }
   const graph = await compositionGraph(config, async () => { throw new Error('结构查询不可执行节点') }, extension).getGraphAsync()
@@ -362,10 +362,11 @@ export async function compositionStructure(config?: CompositionConfig, catalog?:
 }
 
 const ThreatStageState = Annotation.Root({ input: Annotation<Record<string, any>>(), result: Annotation<any>() })
-function threatStageGraph(config: CompositionConfig, call: (input: Record<string, any>) => Promise<any>) {
+function threatStageGraph(config: CompositionConfig, call: (input: Record<string, any>) => Promise<any>, extension?: CompositionExtension) {
   const stage = config.stage!
+  const { key } = compositionStageInput(config, extension)
   return new StateGraph(ThreatStageState).addNode(stage, async state => ({ result: await call(state.input) }), {
-    metadata: { step: stage, title: config.title, operationId: stage, input: stage === 'collect' ? { incident_id: '$input.incident_id' } : { run_id: '$input.run_id' }, output: 'run' },
+    metadata: { step: stage, title: config.title, operationId: stage, input: { [key]: `$input.${key}` }, output: 'run' },
   }).addEdge(START, stage).addEdge(stage, END).compile({ checkpointer: false })
 }
 
@@ -497,7 +498,7 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
       if (!registry.threat) throw new Error('威胁分析运行器尚未装载')
       const cleanup = nested && (config.stage === 'writeback' || config.stage === 'report')
       let state: typeof ThreatStageState.State
-      try { state = await threatStageGraph(config, args => registry.threat!.execute(config.stage!, config.bindings!, args, cleanup ? AbortSignal.timeout(120_000) : runSignal, runContext)).invoke({ input: validated }) }
+      try { state = await threatStageGraph(config, args => registry.threat!.execute(config.stage!, config.bindings!, args, cleanup ? AbortSignal.timeout(120_000) : runSignal, runContext), registry.extension).invoke({ input: validated }) }
       catch (error) {
         if (nested) throw error
         if (!attempts.length) throw error

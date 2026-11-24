@@ -30,7 +30,8 @@ const templatePromise = (async () => {
   try {
     assert.equal(typeof extension.seed, 'function')
     assert.equal(typeof extension.sequencePolicy?.validate, 'function')
-    return { seed: extension.seed, sequencePolicy: extension.sequencePolicy }
+    assert.equal(typeof extension.stageContract?.input, 'function')
+    return { seed: extension.seed, sequencePolicy: extension.sequencePolicy, stageContract: extension.stageContract }
   } finally { dispose?.() }
 })()
 
