@@ -1,24 +1,8 @@
+import { data, rows, unpack } from '@hep-extension/soc-receipt'
+
+export { data, rows, unpack }
+
 export type Soc = ((connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, expected?: string) => Promise<any>) & { fingerprint?: (connection: string) => string; describe?: (connection: string, operation: string, signal: AbortSignal) => Promise<any>; propose?: (input: any, signal: AbortSignal) => Promise<any> }
-
-export function unpack(value: any): any {
-  const content = value?.contents ?? value?.content
-  const nested = value?.structuredContent ?? (Array.isArray(content) ? JSON.parse(content.filter(item => item.type === 'text' || typeof item.text === 'string').map(item => item.text).join('\n')) : undefined)
-  if (nested !== undefined) {
-    const result = unpack(nested)
-    if (value.isError || value.ok === false) throw new Error(String(result.msg ?? result.message ?? result.error ?? '上游调用失败'))
-    return result
-  }
-  if (!value || typeof value !== 'object') throw new Error('上游返回格式无效')
-  if (value.isError || value.ok === false || value.code !== undefined && ![0, 200, '0', '200'].includes(value.code)) throw new Error([value.code, value.msg ?? value.message ?? value.error ?? '上游业务失败', value.traceId && `traceId=${value.traceId}`].filter(item => item !== undefined && item !== false).join(' '))
-  return value
-}
-
-export function data(value: any): any { return value.data ?? value }
-export function rows(value: any): any[] {
-  const result = value.rows ?? data(value)?.records ?? data(value)?.rows ?? data(value)?.list ?? data(value)
-  if (!Array.isArray(result)) throw new Error('上游缺少列表，不能按空结果继续')
-  return result
-}
 
 export function api(soc: Soc, config: any, context: any) {
   return async (alias: string, operation: string, args: Record<string, any>, read = false) => {

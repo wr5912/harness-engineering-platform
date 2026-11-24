@@ -18,9 +18,10 @@ export const COMPOSITION_TEMPLATES_IMPORT = '@hep-extension/composition-template
 export const THREAT_SOURCE_IMPORT = '@hep-extension/threat-source'
 export const THREAT_REPLAY_IMPORT = '@hep-extension/threat-replay'
 export const THREAT_STAGE_PROGRAM_IMPORT = '@hep-extension/threat-stage-program'
+export const SOC_RECEIPT_IMPORT = '@hep-extension/soc-receipt'
 export const reportModuleImports = [
   REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
-  THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT,
+  THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, SOC_RECEIPT_IMPORT,
 ] as const
 
 /** 解析公开导出的地址和锁，读取方按资产类型核验内容。 */
