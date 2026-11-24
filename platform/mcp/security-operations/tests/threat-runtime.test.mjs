@@ -106,6 +106,48 @@ async function setup(options) {
 }
 const active = () => new AbortController().signal
 
+test('非法事件和绑定在新建研判运行及请求前拒绝', async t => {
+  const fx = await setup()
+  t.after(() => fx.cleanup())
+  const valid = { incident_id: 'INC-20261015-000001' }
+  for (const [requestBindings, input, expected] of [
+    [{ ...bindings, reportConnectionId: '' }, valid, 'invalid_threat_bindings'],
+    [{ ...bindings, model: { ...bindings.model, model: '' } }, valid, 'invalid_threat_model'],
+    [bindings, { incident_id: 'local-event' }, 'invalid_threat_incident_id'],
+  ]) {
+    await assert.rejects(() => fx.runtime.execute('collect', requestBindings, input, active()), { message: expected })
+  }
+  await assert.rejects(() => readdir(join(fx.stateRoot, 'runs')), { code: 'ENOENT' })
+  assert.deepEqual(fx.services.calls, [])
+  assert.equal(fx.services.modelCalls, 0)
+})
+
+test('固定研判运行的连接、事件和已尝试模型不得被后续入口改写', async t => {
+  const fx = await setup()
+  t.after(() => fx.cleanup())
+  const incident = 'INC-20261015-000001'
+  const collected = await fx.runtime.execute('collect', bindings, { incident_id: incident }, active())
+  assert.equal(collected.phase_status, 'completed')
+  const input = { run_id: collected.run_id }
+  const context = join(fx.stateRoot, 'runs', collected.run_id, 'context.json')
+  const original = await readFile(context)
+  const before = fx.services.calls.length
+  const notify = () => assert.fail('连接或事件冲突时不得关联运行')
+  for (const [field, value] of [['socConnectionId', 'fixture-other-soc'], ['reportConnectionId', 'fixture-other-report']]) {
+    await assert.rejects(() => fx.runtime.execute('infer', { ...bindings, [field]: value }, input, active(), { onRun: notify }), { message: 'threat_binding_conflict' })
+  }
+  await assert.rejects(() => fx.runtime.execute('collect', bindings, { ...input, incident_id: 'INC-20261015-000002' }, active(), { onRun: notify }), { message: 'threat_incident_conflict' })
+  assert.equal(fx.services.calls.length, before)
+  assert.deepEqual(await readFile(context), original)
+
+  assert.equal((await fx.runtime.execute('infer', bindings, input, active())).phase_status, 'completed')
+  const inferred = await readFile(context)
+  await assert.rejects(() => fx.runtime.execute('infer', { ...bindings, model: { ...bindings.model, model: 'fixture-new-model' } }, input, active()), { message: 'threat_model_conflict' })
+  assert.deepEqual(await readFile(context), inferred)
+  assert.equal((await fx.runtime.execute('infer', bindings, input, active())).replayed, true)
+  assert.equal(fx.services.modelCalls, 1)
+})
+
 test('名单快判、原HTML先于SOC回写、独立报告保存与重放均经过实际阶段', async () => {
   const fx = await setup({ fast: true, retryWrite: true })
   try {

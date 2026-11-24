@@ -5,7 +5,7 @@ import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } fr
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { createThreatBridge } from './bridge.ts'
 import { defaultThreatStateRoot, loadThreatSource } from './source.ts'
-import { initialThreatRun, threatPython, threatStageAdmission, threatStageFailureStatus, threatStageTimeout,
+import { assertNewThreatIncident, assertThreatModelBinding, assertThreatRunBinding, initialThreatRun, threatPython, threatRunBindings, threatStageAdmission, threatStageFailureStatus, threatStageTimeout,
   type ThreatStageProgramInput, type ThreatStageProgramOutput } from '@hep-extension/threat-stage-program'
 import type { ThreatArtifact, ThreatBindings, ThreatPhaseStatus, ThreatResult, ThreatRuntime, ThreatRuntimeOptions, ThreatServices, ThreatStage, ThreatTrace } from './types.ts'
 import type { CompositionExecutionContext } from '@harness-platform/mcp/extension'
@@ -25,13 +25,6 @@ async function atomic(file: string, value: unknown) {
   const temporary = `${file}.${randomUUID()}.tmp`
   await writeFile(temporary, JSON.stringify(value, null, 2), { mode: 0o600 })
   await rename(temporary, file)
-}
-function bindingsOf(value: ThreatBindings): ThreatBindings {
-  if (!value || ![value.socConnectionId, value.reportConnectionId].every(id => typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(id))) throw new Error('invalid_threat_bindings')
-  if (value.model && (![value.model.provider, value.model.model].every(id => typeof id === 'string' && id.length > 0 && id.length <= 200))) throw new Error('invalid_threat_model')
-  return { socConnectionId: value.socConnectionId, reportConnectionId: value.reportConnectionId,
-    ...(value.model ? { model: { provider: value.model.provider, model: value.model.model,
-      ...(value.model.reasoningEffort === undefined ? {} : { reasoningEffort: value.model.reasoningEffort }) } } : {}) }
 }
 function contentType(file: string) {
   return file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.json') ? 'application/json' : 'text/plain; charset=utf-8'
@@ -107,27 +100,25 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
     },
     async execute(stage, suppliedBindings, input, signal, execution?: CompositionExecutionContext) {
       if (!STAGES.includes(stage)) throw new Error('invalid_threat_stage')
-      const bindings = bindingsOf(suppliedBindings)
+      const bindings = threatRunBindings(suppliedBindings)
       const immutable = await source()
       let id = typeof input.run_id === 'string' ? input.run_id : ''
       let context: Context
       if (stage === 'collect' && !id) {
-        if (typeof input.incident_id !== 'string' || !/^INC-\d{8}-\d{6}$/.test(input.incident_id)) throw new Error('invalid_threat_incident_id')
+        assertNewThreatIncident(input.incident_id)
         id = `run-${randomUUID()}`
         await mkdir(runDirectory(id), { recursive: true, mode: 0o700 })
         context = { bindings: { socConnectionId: bindings.socConnectionId, reportConnectionId: bindings.reportConnectionId }, connections: await connectionFingerprints(bindings), source: { commit: immutable.commit, digest: immutable.digest },
           ...initialThreatRun(id, input.incident_id, Date.now() / 1000), phases: {}, trace: [], phase_status: 'unknown' }
         await atomic(join(runDirectory(id), 'context.json'), context)
       } else context = await load(id)
-      if (bindings.socConnectionId !== context.bindings.socConnectionId || bindings.reportConnectionId !== context.bindings.reportConnectionId) throw new Error('threat_binding_conflict')
-      if (stage === 'collect' && input.incident_id !== context.result.incident_id) throw new Error('threat_incident_conflict')
+      assertThreatRunBinding(stage, bindings, input, context)
       await execution?.onRun?.(id)
       const output = runDirectory(id), contextFile = join(output, 'context.json'), lock = join(output, '.phase-lock')
       try { await mkdir(lock) } catch (error: any) { if (error.code === 'EEXIST') throw new Error('threat_run_busy'); throw error }
       try {
         context = await load(id)
-        if (stage === 'infer' && context.inference_attempted && bindings.model && context.bindings.model &&
-          Object.entries(bindings.model).some(([key, value]) => value !== context.bindings.model![key as keyof typeof bindings.model])) throw new Error('threat_model_conflict')
+        assertThreatModelBinding(stage, bindings, context)
         const sameSource = context.source.commit === immutable.commit && context.source.digest === immutable.digest
         if (context.phases[stage]) {
           if (!sameSource) {
@@ -157,7 +148,7 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
           if (stage === 'infer') {
             const model = services.resolveModel ? await services.resolveModel(bindings.model) : bindings.model
             if (!model) throw new Error('threat_model_configuration_unavailable')
-            context.bindings.model = bindingsOf({ ...context.bindings, model }).model
+            context.bindings.model = threatRunBindings({ ...context.bindings, model }).model
             await atomic(contextFile, context)
           }
           const observedExecution: CompositionExecutionContext = { ...execution, execution_id: execution?.execution_id ?? `graph-${randomUUID()}`, role: execution?.role ?? 'target',

@@ -425,7 +425,11 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
 export const threatStageAdmission = () => "run"
 export const initialThreatRun = () => ({})
 export const threatStageTimeout = () => 1000
-export const threatStageFailureStatus = () => undefined`
+export const threatStageFailureStatus = () => undefined
+export const threatRunBindings = value => value
+export const assertNewThreatIncident = () => undefined
+export const assertThreatRunBinding = () => undefined
+export const assertThreatModelBinding = () => undefined`
   const stagePath = join(f.packagePath, 'composition-stage.mjs')
   const toolReceipt = 'export const threatToolEnvelope = value => value'
   const receiptPath = join(f.packagePath, 'tool-receipt.mjs')

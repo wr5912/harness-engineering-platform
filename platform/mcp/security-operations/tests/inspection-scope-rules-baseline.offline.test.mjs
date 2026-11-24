@@ -16,13 +16,17 @@ const assets = [
 ]
 const required = { id: 10, name: 'required', enabled: true, ruleType: 'REQUIRED', sourceSelector: { scope: 'ASSETS', cidrs: ['10.0.0.1'] }, destSelector: { scope: 'ASSETS', cidrs: ['10.0.0.3'] } }
 const forbidden = { ...required, id: 11, name: 'forbidden', ruleType: 'FORBIDDEN' }
-function socFixture({ inventory = assets, rules = [required, forbidden], rulesError, pages = false } = {}) {
+function socFixture({ inventory = assets, rules = [required, forbidden], rulesError, layers, layersError, pages = false } = {}) {
   const calls = []
   const soc = async (connection, operation, args) => {
     calls.push({ connection, operation, args })
     if (operation === 'list_soc_asset') return { code: 200, total: inventory.length, rows: pages ? inventory.slice(args.pageNum - 1, args.pageNum) : inventory }
     if (operation === 'get_soc_asset_by_asset_id') return { code: 200, data: inventory.find(asset => asset.assetId === args.assetId) }
     if (operation === 'get_graph_compliance_rules') { if (rulesError) throw new Error(rulesError); return { code: 200, data: rules } }
+    if (operation === 'list_soc_layer' && layersError) throw new Error(layersError)
+    if (operation === 'list_soc_layer' && layers) return { code: 200, data: layers }
+    if (operation === 'get_reachability_path_by_ip') return { code: 200, data: { reachable: true, verdict: 'REACHABLE', path: ['100'] } }
+    if (operation === 'get_reachability_acl_hit') return { code: 200, data: { hops: [{ deviceId: 100, verdict: 'PERMIT' }] } }
     throw new Error(`未声明的离线操作 ${operation}`)
   }
   return { soc, calls }
@@ -143,6 +147,48 @@ test('规则读取失败和非法规则保留失败/未知，不冒充零规则'
   const invalid = reachability(socFixture({ rules: [{ ...required, sourceSelector: { scope: 'UNKNOWN' } }] }).soc)
   const bad = await invalid.prepare(input, config, signal)
   assert.equal(invalid.components.rules(input, config, context(bad)).prior[0].status, 'unknown')
+})
+
+const tieredRule = {
+  ...forbidden,
+  sourceSelector: { scope: 'ASSETS', networkTiers: ['access'] },
+  destSelector: { scope: 'ASSETS', networkTiers: ['core'] },
+}
+
+test('冻结网络层产生检查对并通过原生组件读取路径和逐跳策略', async () => {
+  const fixture = socFixture({
+    inventory: [assets[0], { ...assets[2], networkTier: null, layerId: 3 }],
+    rules: [tieredRule],
+    layers: [{ id: 1, code: 'core', category: 'network_tier' }, { id: 3, code: 'access', category: 'network_tier' }],
+  })
+  const workflow = reachability(fixture.soc), input = { scope: { all: true } }
+  const ctx = context(await workflow.prepare(input, config, signal))
+  const generated = workflow.components.rules(input, config, ctx)
+  assert.deepEqual(generated.items.map(({ ruleId, srcIp, dstIp }) => [ruleId, srcIp, dstIp]), [[11, '10.0.0.3', '10.0.0.1']])
+  const path = await workflow.components.path({ item: generated.items[0] }, config, ctx)
+  const evidence = workflow.components.evidence(path)
+  const policy = await workflow.components.acl(evidence, config, ctx)
+  assert.equal(workflow.components.assess(policy).status, 'abnormal')
+  assert.deepEqual(fixture.calls.slice(-3).map(({ connection, operation }) => [connection, operation]), [
+    ['master', 'list_soc_layer'],
+    ['graph', 'get_reachability_path_by_ip'],
+    ['graph', 'get_reachability_acl_hit'],
+  ])
+})
+
+test('网络层目录读取失败经组合保留原错误和未完成状态', async () => {
+  const fixture = socFixture({ rules: [tieredRule], layersError: 'layer upstream unavailable' })
+  const workflow = reachability(fixture.soc), input = { scope: { all: true } }
+  const ctx = context(await workflow.prepare(input, config, signal))
+  const generated = workflow.components.rules(input, config, ctx)
+  assert.deepEqual(generated.items, [])
+  assert.equal(generated.prior[0].reasonCode, 'NETWORK_LAYER_READ_FAILED')
+  assert.match(generated.prior[0].error, /master\/list_soc_layer.*layer upstream unavailable/)
+  const result = workflow.components.summary(generated, config, ctx)
+  assert.equal(result.status, 'incomplete')
+  assert.equal(result.items[0].status, 'failed')
+  assert.equal(result.items[0].complete, false)
+  assert.ok(fixture.calls.every(call => !call.operation.startsWith('get_reachability_')))
 })
 
 test('显式 REQUIRED FULL/MUST_PASS 途经意义不变，缺参只报告真正缺的字段', async () => {

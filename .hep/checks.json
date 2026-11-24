@@ -54,7 +54,6 @@
       "platform/mcp/security-operations/tests/composition-nested.test.mjs",
       "platform/mcp/security-operations/tests/evaluation-source.test.mjs",
       "platform/mcp/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
-      "platform/mcp/security-operations/tests/inspection-rule-matching.test.mjs",
       "platform/mcp/security-operations/tests/native-lifecycle.test.mjs",
       "platform/mcp/security-operations/tests/threat-services.test.mjs"
     ],
