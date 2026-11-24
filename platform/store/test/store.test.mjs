@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createStore, inspectStore, migrateStore, readDatabaseUrl } from '../store.mts'
-import { backupDatabase, restoreDatabase } from '../backup.mts'
+import { backupDatabase, backupWorkspaceDatabase, restoreDatabase } from '../backup.mts'
 import { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegistration, importInstances, listInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } from '../instances.mts'
 import { readInstanceRegistration } from '../registration.mts'
 import { readGatewayProjection } from '../../plugin/src/business-control/route-projection.ts'
@@ -25,6 +25,7 @@ import { verifyExternalRoute } from './external-route-fixture.mjs'
 import { verifyExternalStagedImport } from './external-staged-import-fixture.mjs'
 import { verifyCutoverCheck } from './cutover-check-fixture.mjs'
 import { verifyInstanceCutover } from './instance-cutover-fixture.mjs'
+import { verifyBusinessControlCutover } from './business-cutover-fixture.mjs'
 import { verifyBusinessPermissionAudit } from './business-permission-audit-fixture.mjs'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
@@ -201,7 +202,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(businessPlan.json.instance_authority, 'postgres')
     assert.deepEqual([businessPlan.json.sessions, businessPlan.json.archived_sessions], [1, 1])
     assert.equal(businessPlan.json.source_digest, business.source_digest)
-    const applied = dataCommand('migrate-domain', 'business-control', '--apply', '--source-digest', businessPlan.json.source_digest, '--url-file', appFile)
+    const businessBackup = await backupWorkspaceDatabase(data, urlFile, join(root, 'before-business.dump'), image)
+    setEnvironment({ root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+    const proof = ['--source-digest', businessPlan.json.source_digest, '--url-file', appFile,
+      '--instance-binding-digest', businessPlan.json.instance_binding_digest, '--backup-file', businessBackup.archive]
+    const applied = dataCommand('migrate-domain', 'business-control', '--apply', ...proof)
     assert.equal(applied.status, 0, applied.stderr)
     assert.equal(applied.json.status, 'imported')
     assert.deepEqual([applied.json.sessions, applied.json.archived_sessions], [1, 1])
@@ -216,12 +221,15 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(readFileSync(businessPath, 'utf8'), before)
     await assert.rejects(loadBusinessAuthority(data, appFile), /尚未激活/)
     await assert.rejects(activateBusinessControl(data, appFile, '0'.repeat(64)), /状态已变化/)
+    await assert.rejects(activateBusinessControl(data, appFile, business.source_digest), /需要使用原备份/)
     await sql`update hep.restrictions set payload = payload || '{"active":false}'::jsonb
       where workspace_id = ${workspace} and id = 'fixture-restriction'`.execute(app)
-    await assert.rejects(activateBusinessControl(data, appFile, business.source_digest), /激活前发生变化/)
+    assert.match(dataCommand('migrate-domain', 'business-control', '--activate', ...proof).stderr, /激活前发生变化/)
     await sql`update hep.restrictions set payload = payload || '{"active":true}'::jsonb
       where workspace_id = ${workspace} and id = 'fixture-restriction'`.execute(app)
-    assert.equal((await activateBusinessControl(data, appFile, business.source_digest)).status, 'activated')
+    const activated = dataCommand('migrate-domain', 'business-control', '--activate', ...proof)
+    assert.equal(activated.status, 0, activated.stderr)
+    assert.equal(activated.json.status, 'activated')
     const authority = await loadBusinessAuthority(data, appFile)
     assert.equal(authority.restrictionVersion, 15)
     assert.equal(authority.sessions[0].sessionId, 'fixture-session')
@@ -405,17 +413,19 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     await assert.rejects(restoreAuthoritativePostgres(root, data, urlFile, backup.archive, image), /校验和不一致/)
     assert.equal(readFileSync(routeCache, 'utf8'), beforeBadRestore)
     await t.test('业务控制迁移保留旧外接记录并校验重放身份',
-      { timeout: 20000 }, () => verifyExternalLegacyImport(urlFile, appFile))
+      { timeout: 30000 }, () => verifyExternalLegacyImport(urlFile, appFile, image))
     await t.test('外接创建及提示共享预约、状态回读和会话绑定',
       { timeout: 20000 }, () => verifyExternalInvocations(urlFile, appFile))
     await t.test('真实外接 RPC、HTTP 和 SSE 使用同一 PostgreSQL 会话权威',
       { timeout: 75000 }, () => verifyExternalRoute(urlFile, appFile, image))
     await t.test('旧已导入未激活的业务控制回执以公开 CLI 对账升级并单独激活',
-      { timeout: 30000 }, () => verifyExternalStagedImport(urlFile, appFile))
+      { timeout: 40000 }, () => verifyExternalStagedImport(urlFile, appFile, image))
     await t.test('正式切换预检核对源摘要、实例代次、备份回执和逐域权威顺序',
       { timeout: 60000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await t.test('实例正式切换在事务内校验证据、旧暂存和锁后登记',
       { timeout: 60000 }, () => verifyInstanceCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
+    await t.test('业务控制正式切换在事务内绑定备份和锁后的运行代次',
+      { timeout: 60000 }, () => verifyBusinessControlCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await app.destroy()
     app = undefined
     await t.test('已验证运行端观察按原事件保存审计，断库保持重试和身份隔离',

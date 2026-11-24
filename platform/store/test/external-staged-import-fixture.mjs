@@ -7,12 +7,14 @@ import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createStore, readDatabaseUrl } from '../store.mts'
+import { backupWorkspaceDatabase } from '../backup.mts'
+import { setEnvironment } from '../../env/config.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const cli = fileURLToPath(new URL('../../hep.mts', import.meta.url))
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 
-export async function verifyExternalStagedImport(adminFile, appFile, backedUp) {
+export async function verifyExternalStagedImport(adminFile, appFile, image) {
   const root = mkdtempSync(join(tmpdir(), 'hep-external-staged-'))
   const admin = createStore(readDatabaseUrl(adminFile))
   try {
@@ -44,12 +46,13 @@ export async function verifyExternalStagedImport(adminFile, appFile, backedUp) {
     writeFileSync(externalFile, externalBytes)
     const command = (...flags) => {
       const result = spawnSync(process.execPath, [cli, 'data', 'migrate-domain', 'business-control',
-        '--data-root', root, '--url-file', appFile, ...flags], { timeout: 15000, encoding: 'utf8' })
+        '--data-root', root, '--root', root, '--url-file', appFile, ...flags], { timeout: 15000, encoding: 'utf8' })
       return { status: result.status, output: result.stdout ? JSON.parse(result.stdout) : null, error: result.stderr }
     }
     const preview = command('--dry-run')
     assert.equal(preview.status, 0, preview.error)
-    const { source_digest: digest, original_source_digest: prior, original_row_count: oldCount } = preview.output
+    const { source_digest: digest, instance_binding_digest: bindingDigest,
+      original_source_digest: prior, original_row_count: oldCount } = preview.output
     assert.notEqual(digest, originalDigest)
     assert.equal(prior, originalDigest)
     assert.equal(oldCount, 1)
@@ -59,11 +62,15 @@ export async function verifyExternalStagedImport(adminFile, appFile, backedUp) {
       return row
     }
     const original = await receipt()
-    await backedUp?.(root)
-    const rawActivate = command('--activate', '--source-digest', digest)
+    const backup = await backupWorkspaceDatabase(root, adminFile, join(root, 'before-upgrade.dump'), image)
+    setEnvironment({ root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+    const evidence = ['--instance-binding-digest', bindingDigest, '--backup-file', backup.archive]
+    const apply = (source = digest) => command('--apply', '--source-digest', source, ...evidence)
+    const activate = () => command('--activate', '--source-digest', digest, ...evidence)
+    const rawActivate = activate()
     assert.equal(rawActivate.status, 1, rawActivate.error)
     assert.match(rawActivate.error, /先对账并应用/)
-    assert.equal(command('--apply', '--source-digest', originalDigest).status, 1)
+    assert.equal(apply(originalDigest).status, 1)
 
     const bump = version => sql`update hep.business_control_epochs set restriction_version = ${version}
       where workspace_id = ${workspace}`.execute(admin)
@@ -71,15 +78,15 @@ export async function verifyExternalStagedImport(adminFile, appFile, backedUp) {
     const moved = command('--dry-run')
     assert.equal(moved.status, 1)
     assert.match(moved.output.issues[0]?.reason ?? '', /业务版本已变化/)
-    assert.equal(command('--apply', '--source-digest', digest).status, 1)
+    assert.equal(apply().status, 1)
     assert.deepEqual(await receipt(), original)
     await bump(1)
 
-    const applied = command('--apply', '--source-digest', digest)
+    const applied = apply()
     assert.equal(applied.status, 0, applied.error)
     assert.equal(applied.output.status, 'staged-upgraded')
     assert.deepEqual(await receipt(), { ...original, staged_upgrade_source_digest: digest, staged_upgrade_row_count: 2 })
-    assert.equal(command('--apply', '--source-digest', digest).output.status, 'unchanged')
+    assert.equal(apply().output.status, 'unchanged')
     const { rows: [archive] } = await sql`select legacy_id, payload from hep.business_control_archive
       where workspace_id = ${workspace}`.execute(admin)
     assert.equal(archive.legacy_id, 'weather-probe')
@@ -88,13 +95,13 @@ export async function verifyExternalStagedImport(adminFile, appFile, backedUp) {
     assert.deepEqual(preserved.payload, restriction)
 
     writeFileSync(externalFile, externalBytes + '\n')
-    assert.equal(command('--activate', '--source-digest', digest).status, 1)
+    assert.equal(activate().status, 1)
     writeFileSync(externalFile, externalBytes)
     const requestId = 'weather-in-progress'
     await sql`insert into hep.external_invocations (workspace_id, request_id, instance_id, subject_id, binding_digest,
       request_digest, reservation_id, state, operation) values (${workspace}, ${requestId}, 'weather-instance',
       'weather-reader', ${'b'.repeat(64)}, ${'c'.repeat(64)}, ${randomUUID()}::uuid, 'dispatching', 'session:create')`.execute(admin)
-    const dispatch = command('--activate', '--source-digest', digest)
+    const dispatch = activate()
     assert.equal(dispatch.status, 1)
     assert.match(dispatch.error, /已有新的外接调用/)
     assert.equal((await receipt()).activated_at, null)
@@ -103,9 +110,10 @@ export async function verifyExternalStagedImport(adminFile, appFile, backedUp) {
     assert.equal(invocation.state, 'dispatching')
     await sql`delete from hep.external_invocations where workspace_id = ${workspace} and request_id = ${requestId}`.execute(admin)
 
-    const activated = command('--activate', '--source-digest', digest)
+    const activated = activate()
     assert.equal(activated.status, 0, activated.error)
-    assert.deepEqual(activated.output, { status: 'activated', workspace_id: workspace, row_count: 2, source_digest: digest })
+    assert.deepEqual(activated.output, { status: 'activated', workspace_id: workspace, row_count: 2, source_digest: digest,
+      backup_sha256: backup.sha256, backup_audit_id: applied.output.backup_audit_id, instance_binding_digest: bindingDigest })
     assert.ok((await receipt()).activated_at instanceof Date)
     const { rows: [audit] } = await sql`select count(*)::int as count from hep.audit_events where detail->>'workspaceId' = ${workspace}
       and action = 'upgrade-staged-import' and detail->>'originalSourceDigest' = ${originalDigest}`.execute(admin)

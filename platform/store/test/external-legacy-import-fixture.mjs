@@ -7,11 +7,13 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createStore, readDatabaseUrl } from '../store.mts'
+import { backupWorkspaceDatabase } from '../backup.mts'
+import { setEnvironment } from '../../env/config.mts'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
-export async function verifyExternalLegacyImport(adminFile, appFile) {
+export async function verifyExternalLegacyImport(adminFile, appFile, image) {
   const root = mkdtempSync(join(tmpdir(), 'hep-legacy-external-'))
   const db = createStore(readDatabaseUrl(adminFile))
   try {
@@ -60,9 +62,12 @@ export async function verifyExternalLegacyImport(adminFile, appFile) {
     assert.equal(command('--dry-run').data.source_digest, dry.data.source_digest)
     const receiptRows = () => sql`select row_kind, legacy_id, payload from hep.business_control_archive
       where workspace_id = ${workspace} order by row_kind, legacy_id`.execute(db).then(result => result.rows)
+    const backup = await backupWorkspaceDatabase(root, adminFile, join(root, 'before-import.dump'), image)
+    const proof = ['--source-digest', dry.data.source_digest, '--url-file', appFile,
+      '--instance-binding-digest', dry.data.instance_binding_digest, '--backup-file', backup.archive]
 
     writeFileSync(source, bytes + '\n')
-    const stale = command('--apply', '--source-digest', dry.data.source_digest, '--url-file', appFile)
+    const stale = command('--apply', ...proof)
     assert.equal(stale.rc, 1)
     assert.match(stale.stderr, /来源快照已变化/)
     assert.deepEqual(await receiptRows(), [])
@@ -71,8 +76,9 @@ export async function verifyExternalLegacyImport(adminFile, appFile) {
     assert.equal(duplicate.rc, 1)
     assert.match(duplicate.stderr, /重复/)
     writeFileSync(source, bytes)
-    const apply = () => command('--apply', '--source-digest', dry.data.source_digest, '--url-file', appFile)
-    const activate = () => command('--activate', '--source-digest', dry.data.source_digest, '--url-file', appFile)
+    setEnvironment({ root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+    const apply = () => command('--apply', ...proof)
+    const activate = () => command('--activate', ...proof)
     const applied = apply()
     assert.equal(applied.rc, 0, applied.stderr)
     assert.equal(applied.data.status, 'imported')

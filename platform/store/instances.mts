@@ -190,7 +190,7 @@ type InstanceStore = ReturnType<typeof createStore>
 type RegisteredInstance = { id: string; payload: InstancePayload }
 type InstanceScope = ReturnType<typeof workspaceIdentity>
 
-function routeLock(db: InstanceStore, workspace: InstanceScope) {
+export function lockInstanceRoutes(db: InstanceStore, workspace: InstanceScope) {
   return sql`select pg_advisory_xact_lock(hashtextextended(${'hep:gateway-projection:' + workspace.id},0))`.execute(db)
 }
 
@@ -326,7 +326,7 @@ export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: 
 
 function projectInstanceGateway(db: InstanceStore, workspace: InstanceScope) {
   return db.transaction().execute(async transaction => {
-    await routeLock(transaction, workspace)
+    await lockInstanceRoutes(transaction, workspace)
     const { rows } = await sql<{ payload: InstancePayload }>`select payload from hep.instances
       where workspace_id = ${workspace.id} and deleted_at is null and payload ? 'business_control' order by name`.execute(transaction)
     return writeGatewayProjection(workspace.root, rows.map(row => row.payload))
@@ -341,7 +341,7 @@ export async function saveInstance(dataRoot: string, urlFile: string, payload: I
   const name = nonempty(payload.name) ?? ''
   const result = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
     const row = registrationRecord(payload, name, workspace)
-    await routeLock(transaction, workspace)
+    await lockInstanceRoutes(transaction, workspace)
     const previous = (await sql<{ payload: InstancePayload }>`select payload from hep.instances
       where workspace_id = ${workspace.id} and name = ${row.name} and deleted_at is null`.execute(transaction)).rows[0]?.payload
     const routeChanged = JSON.stringify(projectedRegistration(previous)) !== JSON.stringify(projectedRegistration(payload))
@@ -377,7 +377,7 @@ export async function confirmInstanceLifecycle(dataRoot: string, urlFile: string
   generation?: string) {
   if (!namePattern.test(name) || !['running', 'stopped'].includes(status)) throw new Error('无效的实例生命周期回执')
   const routeChanged = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
-    await routeLock(transaction, workspace)
+    await lockInstanceRoutes(transaction, workspace)
     const previous = (await sql<RegisteredInstance>`select id, payload from hep.instances where
       workspace_id = ${workspace.id} and name = ${name} and deleted_at is null
       and (${generation ?? null}::text is null or payload->'business_control'->>'runtime_generation' = ${generation ?? null})
@@ -406,7 +406,7 @@ async function refreshAfterMutation(dataRoot: string, urlFile: string) {
 export async function deleteInstanceRegistration(dataRoot: string, urlFile: string, name: string) {
   if (!namePattern.test(name)) throw new Error('实例名无效')
   const result = await useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
-    await routeLock(transaction, workspace)
+    await lockInstanceRoutes(transaction, workspace)
     const removed = await sql<RegisteredInstance>`update hep.instances set status = 'deleted', deleted_at = now(), updated_at = now()
       where workspace_id = ${workspace.id} and name = ${name} and deleted_at is null returning id, payload`.execute(transaction)
     for (const { id } of removed.rows) {
