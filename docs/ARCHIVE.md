@@ -8,6 +8,15 @@
 
 较早独立归档的媒体继续使用[证据归档索引](evidence-archive-index.json)。上述对象仅覆盖该提交中的目录快照。完整 Git 历史的改写、旧只读镜像与被引用提交的恢复按 T26 另行验收。
 
+设计文档引用以下归档成员。路径中的片段对应原报告小节。
+
+- <a id="evidence-openapi-partial"></a>`platform/plugin/test/evidence/mcp-openapi-partial-20261118/README.md`
+- <a id="evidence-mcp-layout"></a>`platform/plugin/test/evidence/stage1-mcp-layout-review-20261013.md`
+- <a id="evidence-standalone-dual-arch"></a>`platform/plugin/test/evidence/dsh-rc5-20261102/README.md#双架构离线安装与运行`
+- <a id="evidence-cross-framework-simplified"></a>`platform/plugin/test/evidence/cross-framework-simplified-20261103/README.md#限制`
+- <a id="evidence-agentscope-defaults"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/runtime/agentscope-defaults-final.json`
+- <a id="evidence-cross-framework-formal"></a>`platform/plugin/test/evidence/cross-framework-formal-20261103/README.md`
+
 ## 文档与图稿索引
 
 | 原路径 | 内容 | 查看命令 |
