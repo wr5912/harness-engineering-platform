@@ -394,8 +394,11 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         control.recordAgentAuthentication(instance.binding)
         const acknowledgement = assertion.acknowledgement ?? assertion.snapshot
         if (!unrestricted && acknowledgement) control.acknowledge(instanceId, acknowledgement.restrictionVersion, acknowledgement.leaseId)
-        const complete = assertion.batch ? control.importReplicaBatch(instance.binding, assertion.batch) : true
-        if (assertion.observation) control.importReplicaState(instance.binding, assertion.observation)
+        const complete = assertion.batch ? await control.importReplicaBatch(instance.binding, assertion.batch, !unrestricted) : true
+        if (assertion.observation) {
+          if (unrestricted) control.importReplicaState(instance.binding, assertion.observation)
+          else await control.importSignedReplicaState(instance.binding, assertion.observation)
+        }
         if (complete) {
           control.recordSynchronization(instance.binding)
           background('保存已校验业务会话归属', () => control.persistObservedSessions(instance.binding), { signal: lifetime.signal })
@@ -421,7 +424,10 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
           riskProvider: !!control.config().riskAssessment, accessProvider: !!control.config().accessAuthorization, agentStatuses: [], operations: [] }))
         return
       }
-      if (!res.headersSent) json(res, status, { error: '业务访问被拒绝', ...(error instanceof BusinessTransportError ? { stage: error.stage, code: `business_${error.stage}_invalid` } : {}) })
+      const code = (error as { code?: string }).code
+      const auditFailure = req.url?.startsWith('/control/') && code && ['postgres_unavailable', 'replica_audit_conflict', 'replica_audit_busy'].includes(code)
+      if (!res.headersSent) json(res, status, { error: '业务访问被拒绝', ...(error instanceof BusinessTransportError
+        ? { stage: error.stage, code: `business_${error.stage}_invalid` } : auditFailure ? { code } : {}) })
       else res.destroy()
     }
   }

@@ -107,7 +107,7 @@ function validLegacyEvent(value: unknown): value is LegacyEvent {
     && (event.requestId === undefined || typeof event.requestId === 'string')
 }
 
-function legacyEventKey(workspace: string, event: string) {
+export function legacyEventKey(workspace: string, event: string) {
   return createHash('sha256').update(workspace + '\0' + event).digest('hex')
 }
 

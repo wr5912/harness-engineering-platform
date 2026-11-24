@@ -18,7 +18,7 @@ import { REPLICA_BATCH_BYTES } from './replica.ts'
 import { postgresBusinessControl } from '../../../store/registration.mts'
 import type { BusinessAuthoritySnapshot } from '../../../store/business-control.mts'
 import { programRoot } from '../workspace.ts'
-import { businessAuthorityStore, readBusinessAuthorityProjection } from './authority.ts'
+import { businessAuthorityStore, businessPermissionAuditStore, readBusinessAuthorityProjection } from './authority.ts'
 
 export * from './contracts.js'
 
@@ -143,8 +143,9 @@ export class BusinessControl {
   private issued = new Map<string, ControlSnapshot>()
   private acknowledgements = new Map<string, { restrictionVersion: number; leaseId: string; at: string }>()
   private synchronizations = new Map<string, { lastSuccessAt?: string; lastAttemptAt: string; lastError?: string }>()
-  private replicaTransfers = new Map<string, { id: string; at: number; parts: Array<ReplicaObservation | undefined> }>()
-  private completedReplicaTransfers = new Map<string, { id: string; digests: string[] }>()
+  private replicaTransfers = new Map<string, { id: string; at: number; signed: boolean; parts: Array<ReplicaObservation | undefined> }>()
+  private completedReplicaTransfers = new Map<string, { id: string; signed: boolean; digests: string[] }>()
+  private replicaAuditPending = new Set<string>()
   private active = new Map<string, { context: BusinessContext; operation: BusinessOperation; controller: AbortController; conditionFact?: RiskFact; policyVersion: string; confirmed: boolean; authorizationSource?: AuthorizationReceipt['source']; authorizationRiskDigest?: string; contentDigest?: string }>()
   private executionAuthorization = new AsyncLocalStorage<{ external: boolean; riskUnavailable: boolean; lastRiskStatus?: RiskFact['status']; grant?: ExternalAccessDecision; configVersion?: string; operationDigest?: string; riskDigest?: string; id?: string; contentDigest?: string; refreshingRisk?: boolean; pendingRiskAuthorization?: boolean; refresh?: () => Promise<void>; operation?: BusinessOperation }>()
   private confirmations = new Map<string, Confirmation>()
@@ -345,7 +346,8 @@ export class BusinessControl {
       && fact.scope.runtimeGeneration === binding.runtimeGeneration && (!fact.scope.sessionId || ids.has(fact.scope.sessionId)))
     return structuredClone({ binding, sessions, riskFacts: facts, events: this.state.events.filter(event => !!event.sessionId && ids.has(event.sessionId)).slice(-50) })
   }
-  importReplicaBatch(binding: InstanceBinding, batch: ReplicaBatch): boolean {
+  importReplicaBatch(binding: InstanceBinding, batch: ReplicaBatch, signed = false): boolean | Promise<boolean> {
+    if (signed && this.replicaAuditPending.has(binding.instanceId)) return error('replica_audit_busy', 503)
     if (!batch || typeof batch.id !== 'string' || !/^[a-f0-9-]{36}$/.test(batch.id)
       || !Number.isSafeInteger(batch.count) || batch.count < 1 || batch.count > 256
       || !Number.isSafeInteger(batch.index) || batch.index < 0 || batch.index >= batch.count
@@ -354,27 +356,49 @@ export class BusinessControl {
       || Buffer.byteLength(JSON.stringify(batch.observation)) > REPLICA_BATCH_BYTES) return error('replica_batch_invalid')
     const completed = this.completedReplicaTransfers.get(binding.instanceId)
     if (completed?.id === batch.id) {
-      if (completed.digests.length !== batch.count || completed.digests[batch.index] !== digest(batch.observation)) return error('replica_batch_conflict')
+      if (completed.signed !== signed || completed.digests.length !== batch.count
+        || completed.digests[batch.index] !== digest(batch.observation)) return error('replica_batch_conflict')
       return true
     }
     let transfer = this.replicaTransfers.get(binding.instanceId)
     if (!transfer || transfer.id !== batch.id || Date.now() - transfer.at > 60_000) {
-      transfer = { id: batch.id, at: Date.now(), parts: new Array(batch.count) }
+      transfer = { id: batch.id, at: Date.now(), signed, parts: new Array(batch.count) }
       this.replicaTransfers.set(binding.instanceId, transfer)
     }
-    if (transfer.parts.length !== batch.count) return error('replica_batch_conflict')
+    if (transfer.signed !== signed || transfer.parts.length !== batch.count) return error('replica_batch_conflict')
     const previous = transfer.parts[batch.index]
     if (previous && digest(previous) !== digest(batch.observation)) return error('replica_batch_conflict')
     transfer.parts[batch.index] = structuredClone(batch.observation)
     if (Array.from(transfer.parts).some(part => !part)) return false
     const parts = transfer.parts as ReplicaObservation[]
-    this.importReplicaState(binding, { binding, sessions: parts.flatMap(part => part.sessions),
-      riskFacts: parts.flatMap(part => part.riskFacts), events: parts.flatMap(part => part.events) })
-    this.completedReplicaTransfers.set(binding.instanceId, { id: batch.id, digests: parts.map(part => digest(part)) })
-    this.replicaTransfers.delete(binding.instanceId)
-    return true
+    const observation = { binding, sessions: parts.flatMap(part => part.sessions),
+      riskFacts: parts.flatMap(part => part.riskFacts), events: parts.flatMap(part => part.events) }
+    const complete = () => {
+      this.completedReplicaTransfers.set(binding.instanceId, { id: batch.id, signed, digests: parts.map(part => digest(part)) })
+      if (this.replicaTransfers.get(binding.instanceId) === transfer) this.replicaTransfers.delete(binding.instanceId)
+      return true
+    }
+    if (signed && this.postgresAuthority) return this.importSignedReplicaState(binding, observation).then(complete)
+    this.importReplicaState(binding, observation)
+    return complete()
   }
-  importReplicaState(binding: InstanceBinding, observation: ReplicaObservation): void {
+  async importSignedReplicaState(binding: InstanceBinding, observation: ReplicaObservation): Promise<void> {
+    if (this.postgresAuthority && Array.isArray(observation?.events) && observation.events.length) {
+      if (this.replicaAuditPending.has(binding.instanceId)) return error('replica_audit_busy', 503)
+      this.validateReplicaState(binding, observation)
+      this.replicaAuditPending.add(binding.instanceId)
+      try {
+        const { store, url } = await businessPermissionAuditStore()
+        await store.appendReplicaPermissionAudit(this.assetRoot, url, binding, observation.events)
+      } catch (cause) {
+        if ((cause as { code?: string })?.code === 'replica_audit_conflict') return error('replica_audit_conflict', 409)
+        return error('postgres_unavailable', 503, '数据服务不可用，尚未确认业务审计同步')
+      } finally { this.replicaAuditPending.delete(binding.instanceId) }
+    }
+    this.importReplicaState(binding, observation)
+  }
+
+  private validateReplicaState(binding: InstanceBinding, observation: ReplicaObservation) {
     if (this.requiredSnapshots.size || digest(this.state.instances[binding.instanceId]) !== digest(binding)
       || !observation || digest(observation.binding) !== digest(binding) || !Array.isArray(observation.sessions)
       || !Array.isArray(observation.riskFacts) || !Array.isArray(observation.events)
@@ -423,6 +447,11 @@ export class BusinessControl {
           || event.authorization.expiresAt !== undefined && !Number.isFinite(Date.parse(event.authorization.expiresAt))
           || event.authorization.provider !== undefined && (() => { try { const url = new URL(event.authorization!.provider!); return !['http:', 'https:'].includes(url.protocol) || url.origin !== event.authorization!.provider } catch { return true } })()))) return error('replica_event_invalid')
     }
+    return sessions
+  }
+
+  importReplicaState(binding: InstanceBinding, observation: ReplicaObservation): void {
+    const sessions = this.validateReplicaState(binding, observation)
     // 全部对象先校验，再写观察索引；重复上报不改已有归属或推进同一事实版本。
     let changed = false
     for (const session of sessions.values()) {
