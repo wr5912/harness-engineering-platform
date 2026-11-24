@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
-import { mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
+import { execFile, spawnSync } from 'node:child_process'
+import { chmod, copyFile, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { evaluationInventory, evaluationRunArtifacts, readEvaluationArtifact, saveSealedEvaluation } from '../../store/evaluation.mts'
 import { setEnvironment } from '../../env/config.mts'
+import { workspaceIdentity } from '../src/workspace.ts'
+import { activateInstanceDatabase, importInstances, planInstanceImport } from '../../store/instances.mts'
+import { activateBusinessControl, importBusinessControl, planBusinessControlImport, refreshBusinessProjection } from '../../store/business-control.mts'
 
 const { sql } = createRequire(new URL('../package.json', import.meta.url))('kysely')
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -65,6 +69,52 @@ test('评测域公共预览核对冻结摘要和 Run 身份，失败时不写入
 })
 
 const dbFile = process.env.HEP_TEST_EVALUATION_POSTGRES_FILE
+const appFile = process.env.HEP_TEST_EVALUATION_APPLICATION_FILE ?? dbFile
+const pgImage = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+
+async function predecessorReceipts(data, installed) {
+  await mkdir(join(installed, 'platform/plugin'), { recursive: true })
+  await symlink(join(program, 'platform/plugin/node_modules'), join(installed, 'platform/plugin/node_modules'))
+  const instances = planInstanceImport(data)
+  assert.equal((await importInstances(data, appFile, instances.source_digest)).status, 'imported')
+  assert.equal((await activateInstanceDatabase(data, appFile, instances.source_digest)).status, 'activated')
+  const control = await planBusinessControlImport(data, appFile)
+  assert.equal((await importBusinessControl(data, appFile, control.source_digest)).status, 'imported')
+  assert.equal((await activateBusinessControl(data, appFile, control.source_digest)).status, 'activated')
+  await refreshBusinessProjection(data, appFile)
+  setEnvironment({ root: installed, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
+  return workspaceIdentity(data)
+}
+
+function archiveFor(data, env, path) {
+  const result = call(['db', 'backup', '--file', path, '--url-file', dbFile, '--postgres-image', pgImage], data, env)
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return JSON.parse(result.stdout)
+}
+
+async function runAfterSourceChanges(db, workspace, subcommand, data, env, installed, arguments_, evidence) {
+  let pending
+  await db.transaction().execute(async transaction => {
+    const lock = workspace.id + ':import:evaluation'
+    const { rows: [holder] } = await sql`select pg_backend_pid() as pid, pg_advisory_xact_lock(hashtextextended(${lock},0))`.execute(transaction)
+    pending = new Promise(resolve => {
+      execFile(process.execPath, [join(program, 'platform/hep.mts'), 'data', 'migrate-domain', 'evaluation',
+        subcommand, ...arguments_, '--root', installed, '--data-root', data, '--url-file', appFile, '--json'],
+      { env: { ...process.env, ...env }, timeout: 20000 }, (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }))
+    })
+    let waiting = false
+    for (let attempt = 0; attempt < 150 && !waiting; attempt++) {
+      const { rows } = await sql`select pid from pg_stat_activity where wait_event_type = 'Lock'
+        and ${holder.pid} = any(pg_blocking_pids(pid)) and query like '%pg_advisory_xact_lock%'`.execute(db)
+      waiting = rows.length > 0
+      if (!waiting) await delay(20)
+    }
+    assert.equal(waiting, true, '评测写入应等待原导入锁')
+    await writeFile(evidence.path, evidence.value)
+  })
+  return pending
+}
+
 test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和原始证据', { skip: !dbFile }, async t => {
   const { data, env, program: installed } = isolatedWorkspace(t, 'hep-evaluation-pg-')
   const directory = join(data, 'evolution/runs', run)
@@ -77,19 +127,44 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await writeFile(input, JSON.stringify(currentDecision))
   const record = () => call(['eval', 'record-decision', input, '--root', installed], data, env)
   assert.match(record().stderr, /尚未启用/)
-  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + dbFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
-  const execute = (...args) => call([...args, '--url-file', dbFile], data, env)
+  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
+  const execute = (...args) => call([...args, '--url-file', appFile, '--root', installed], data, env)
+  const db = createStore(readDatabaseUrl(dbFile))
+  t.after(() => db.destroy())
   const plan = JSON.parse(execute('data', 'migrate-domain', 'evaluation', '--dry-run').stdout)
-  const apply = () => execute('data', 'migrate-domain', 'evaluation', '--apply', '--source-digest', plan.source_digest)
+  const reviewed = ['--source-digest', plan.source_digest]
+  const migrate = (...args) => execute('data', 'migrate-domain', 'evaluation', ...args, ...reviewed)
+  assert.match(migrate('--apply').stderr, /--backup-file/)
+  assert.match(migrate('--activate').stderr, /--backup-file/)
+  const stale = archiveFor(data, env, join(installed, 'before-predecessors.dump'))
+  assert.match(migrate('--apply', '--backup-file', stale.archive).stderr, /前序域 instances 尚未激活/)
+  const workspace = await predecessorReceipts(data, installed)
+  assert.match(migrate('--apply', '--backup-file', stale.archive).stderr, /备份开始时尚未确认/)
+  const backup = archiveFor(data, env, join(installed, 'reviewed.dump'))
+  const differentBackup = archiveFor(data, env, join(installed, 'different.dump'))
+  const proof = ['--backup-file', backup.archive]
+  const before = await runAfterSourceChanges(db, workspace, '--apply', data, env, installed, [...reviewed, ...proof],
+    { path: join(directory, 'report.md'), value: '等待锁期间源变化' })
+  assert.equal(before.status, 1, before.stdout)
+  assert.match(before.stderr, /旧文件已变化/)
+  assert.equal((await sql`select run_key from hep.runs where workspace_id = ${workspace.id}`.execute(db)).rows.length, 0)
+  await writeFile(join(directory, 'report.md'), '# 天气样例\n\n晴天。\n')
+  const apply = () => migrate('--apply', ...proof)
   const first = apply()
   assert.equal(first.status, 0, first.stderr)
   assert.equal(JSON.parse(first.stdout).status, 'imported')
+  assert.equal(JSON.parse(first.stdout).backup_sha256, backup.sha256)
   assert.equal(JSON.parse(apply().stdout).status, 'unchanged')
   assert.match(record().stderr, /尚未完成迁移和对账/)
   const reconcile = () => execute('data', 'reconcile', 'evaluation')
-  const db = createStore(readDatabaseUrl(dbFile))
-  t.after(() => db.destroy())
-  const row = (await sql`select id from hep.runs where run_key = ${run}`.execute(db)).rows[0]
+  const audit = () => sql`select outcome, detail->>'backup_audit_id' as backup from hep.audit_events
+    where object_kind = 'evaluation-domain' and detail->>'workspaceId' = ${workspace.id} order by at,id`.execute(db)
+  const originalAudit = (await audit()).rows
+  assert.deepEqual(originalAudit, [{ outcome: 'imported', backup: JSON.parse(first.stdout).backup_audit_id }])
+  // 模拟旧实现留下了完整暂存和导入登记，但尚没有两阶段备份回执。
+  await sql`delete from hep.audit_events where object_kind = 'evaluation-domain' and detail->>'workspaceId' = ${workspace.id}`.execute(db)
+  assert.match(migrate('--activate', ...proof).stderr, /缺少正式导入证据/)
+  const row = (await sql`select id from hep.runs where workspace_id = ${workspace.id} and run_key = ${run}`.execute(db)).rows[0]
   assert.ok(row.id)
   assert.equal((await sql`select score from hep.run_cases where run_id = ${row.id}`.execute(db)).rows[0].score, 0.95)
   const links = await sql`delete from hep.run_case_artifacts where run_id = ${row.id} returning case_id, attempt, artifact_id`.execute(db)
@@ -101,12 +176,33 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await sql`update hep.runs set status = 'failed' where id = ${row.id}`.execute(db)
   assert.equal(reconcile().status, 1)
   assert.match(reconcile().stdout, /Run 结构化字段与来源不符/)
-  const activate = () => execute('data', 'migrate-domain', 'evaluation', '--activate', '--source-digest', plan.source_digest)
-  assert.equal(activate().status, 1)
+  assert.match(apply().stderr, /数据库、来源或证据对账失败/)
+  assert.deepEqual((await audit()).rows, [])
   await sql`update hep.runs set status = 'completed' where id = ${row.id}`.execute(db)
   assert.equal(reconcile().status, 0)
+  const adopted = apply()
+  assert.equal(adopted.status, 0, adopted.stderr)
+  assert.deepEqual((await audit()).rows, [{ ...originalAudit[0], outcome: 'adopted' }])
+  assert.match(migrate('--activate', '--backup-file', differentBackup.archive).stderr, /同一份备份/)
+  const savedArchive = join(installed, 'copied-review.dump')
+  await copyFile(backup.archive, savedArchive)
+  await copyFile(backup.archive + '.sha256', savedArchive + '.sha256')
+  const activate = () => migrate('--activate', '--backup-file', savedArchive)
+  const artifactEntry = (await sql`select artifacts.rel_path from hep.artifacts artifacts
+    join hep.evaluation_run_files files on files.artifact_id = artifacts.id
+    where files.run_id = ${row.id} and files.path = 'evidence/WEATHER-01/observation.txt'`.execute(db)).rows[0]
+  const stagedPath = join(data, '.local', 'artifacts', artifactEntry.rel_path)
+  await chmod(stagedPath, 0o600)
+  const blocked = await runAfterSourceChanges(db, workspace, '--activate', data, env, installed,
+    [...reviewed, '--backup-file', savedArchive], { path: stagedPath, value: '雨天\n' })
+  assert.match(blocked.stderr, /数据库、来源或证据对账失败/)
+  assert.deepEqual((await audit()).rows, [{ ...originalAudit[0], outcome: 'adopted' }])
+  await writeFile(stagedPath, '晴天\n')
+  await chmod(stagedPath, 0o400)
   const activation = activate()
   assert.equal(activation.status, 0, activation.stderr)
+  assert.equal(JSON.parse(activation.stdout).backup_audit_id, originalAudit[0].backup)
+  assert.deepEqual((await audit()).rows, ['adopted', 'activated'].map(outcome => ({ ...originalAudit[0], outcome })))
   assert.deepEqual(JSON.parse(execute('eval', 'export-decision', 'weather-release').stdout), decision)
   const artifacts = await evaluationRunArtifacts(data, dbFile, run)
   const evidence = artifacts.find(item => item.path.endsWith('/observation.txt'))
@@ -125,11 +221,9 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   assert.equal((await saveSealedEvaluation(data, dbFile, staging, next)).status, 'sealed')
   assert.equal((await saveSealedEvaluation(data, dbFile, staging, next)).status, 'unchanged')
   assert.equal(reconcile().status, 0)
-  await mkdir(join(installed, 'platform/plugin'), { recursive: true })
-  await symlink(join(program, 'platform/plugin/node_modules'), join(installed, 'platform/plugin/node_modules'))
   await symlink(join(program, 'platform/store'), join(installed, 'platform/store'))
   await symlink(join(program, 'runtime'), join(installed, 'runtime'))
-  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + dbFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
+  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_EVALUATION_PG_ENABLED=true'] })
   const python = (...args) => spawnSync('/usr/bin/python3.10', [join(program, 'runtime/adapters/dsh-container/run_record.py'),
     '--repo', data, ...args], { cwd: data, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000 })
   const previous = process.env.HEP_ROOT
@@ -168,8 +262,12 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   await writeRun(join(other.data, 'evolution/runs', foreignRun), foreignRun)
   const otherPlan = call(['data', 'migrate-domain', 'evaluation', '--dry-run'], other.data, other.env)
   assert.equal(otherPlan.status, 0, otherPlan.stderr)
-  const otherImport = call(['data', 'migrate-domain', 'evaluation', '--apply', '--source-digest', JSON.parse(otherPlan.stdout).source_digest,
-    '--url-file', dbFile], other.data, other.env)
+  await predecessorReceipts(other.data, other.program)
+  const foreignBackup = archiveFor(other.data, other.env, join(other.program, 'other-review.dump'))
+  const otherMigrate = archive => call(['data', 'migrate-domain', 'evaluation', '--apply', '--source-digest', JSON.parse(otherPlan.stdout).source_digest,
+    '--root', other.program, '--backup-file', archive, '--url-file', appFile], other.data, other.env)
+  assert.match(otherMigrate(backup.archive).stderr, /没有本工作区对应的成功备份/)
+  const otherImport = otherMigrate(foreignBackup.archive)
   assert.equal(otherImport.status, 0, otherImport.stderr)
   await writeFile(input, JSON.stringify({ ...currentDecision, decision_id: 'not-recorded', run_ids: [foreignRun] }))
   assert.match(record().stderr, /未封存或不属于当前工作区/)
@@ -199,6 +297,10 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const stored = JSON.parse(afterArchive.stdout)
   assert.equal(stored.legacy_source, 'absent')
   assert.deepEqual([stored.runs, stored.decisions, stored.artifacts], [3, 2, 18])
+  const replay = activate()
+  assert.equal(replay.status, 0, replay.stderr)
+  assert.equal(JSON.parse(replay.stdout).legacy_source, 'absent')
+  assert.deepEqual((await audit()).rows, ['adopted', 'activated'].map(outcome => ({ ...originalAudit[0], outcome })))
   const archivedDoctor = doctor()
   assert.equal(archivedDoctor.status, 0, archivedDoctor.stderr || archivedDoctor.stdout)
   assert.equal(JSON.parse(archivedDoctor.stdout).value.evaluation.legacy_source, 'absent')

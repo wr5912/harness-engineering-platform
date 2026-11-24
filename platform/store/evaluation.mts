@@ -7,6 +7,8 @@ import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { workspaceLocalPath } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
+import { appendAuditEvent } from './audit.mts'
+import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.mts'
 import { evaluationPath, evaluationSource, parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles, regularDigest, runIdPattern, shaPattern,
   type EvaluationDecision, type EvaluationJson, type EvaluationRun, type RunArtifact } from './evaluation-source.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
@@ -19,6 +21,8 @@ type EvaluationRow = { run_key: string; agent_id: string; status: string; harnes
   pinned: boolean; manifest: EvaluationJson; dataset_ref: EvaluationJson; summary: EvaluationJson }
 type DecisionRow = { decision_key: string; conclusion: EvaluationJson; exported_commit: string | null; runs: (string | null)[] }
 type ImportReceipt = { source_digest: string; row_count: number; activated_at: Date | null }
+type EvaluationCutover = { archive: string; program: string }
+type EvaluationSource = ReturnType<typeof evaluationSource>
 
 function key(workspace: Workspace, name: string): string {
   return workspace.id + ':' + name
@@ -156,24 +160,74 @@ export async function recordEvaluationDecision(dataRoot: string, file: string, d
   }))
 }
 
-export async function importEvaluation(dataRoot: string, urlFile: string, expectedDigest: string) {
-  const { workspace, issues, digest, runs, decisions } = evaluationSource(dataRoot)
-  if (issues.length || digest !== expectedDigest) throw new Error('评测预览包含错误或输入已变化，请重新对账')
+function checkedEvaluationSource(dataRoot: string, workspace: Workspace, digest: string, archived: boolean) {
+  const actual = evaluationSource(dataRoot)
+  if (actual.workspace.id !== workspace.id || actual.workspace.root !== workspace.root || actual.issues.length
+    || (actual.present || !archived) && actual.digest !== digest) {
+    reject('cutover_source_changed', '评测对账报告有错误或旧文件已变化，请重新预览')
+  }
+  return actual
+}
+
+async function evaluationCutoverBackup(db: Store, workspace: Workspace, digest: string, cutover: EvaluationCutover,
+  { active, activating }: { active: boolean; activating: boolean }) {
+  const { rows: [approval] } = await sql<{ sha256: string; audit_id: string }>`select
+    detail->>'backup_sha256' as sha256, detail->>'backup_audit_id' as audit_id
+    from hep.audit_events where detail->>'workspaceId' = ${workspace.id}
+      and actor = 'local-operator' and action = 'migrate' and object_kind = 'evaluation-domain'
+      and object_id = ${digest} and outcome in ('imported', 'adopted') and detail ? 'backup_audit_id'
+    order by at, id limit 1`.execute(db)
+  if (!approval && (activating || active)) {
+    reject('cutover_apply_required', '评测域缺少正式导入证据，请先以相同来源和备份执行 --apply，已激活的旧回执请使用对账')
+  }
+  const sha256 = backupDigest(cutover.archive)
+  if (approval && approval.sha256 !== sha256) reject('cutover_backup_changed', '评测导入和激活必须使用同一份备份')
+  const target = await readCutoverTarget(db, workspace, 'evaluation', cutover.program, sha256,
+    { replay: active, backupAuditId: approval?.audit_id, requireInstallation: true })
+  return { approved: Boolean(approval), backup: { backup_sha256: sha256, backup_audit_id: target.backup_audit_id } }
+}
+
+async function stageEvaluation(db: Store, source: EvaluationSource) {
+  const { workspace, digest, runs, decisions } = source
+  await registration(db, workspace)
+  for (const run of runs) await storeRun(db, workspace, run)
+  for (const decision of decisions) await storeDecision(db, workspace, decision)
+  await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count)
+    values (${workspace.id}, 'evaluation', ${digest}, ${runs.length + decisions.length})`.execute(db)
+}
+
+async function migrateEvaluation(dataRoot: string, urlFile: string, digest: string, cutover: EvaluationCutover, activating: boolean) {
+  const workspace = workspaceIdentity(dataRoot)
   return withStore(urlFile, db => db.transaction().execute(async transaction => {
     await sql`select pg_advisory_xact_lock(hashtextextended(${key(workspace, 'import:evaluation')},0))`.execute(transaction)
-    await registration(transaction, workspace)
     const previous = await receipt(transaction, workspace)
     if (previous && previous.source_digest !== digest) throw new Error('评测域已有不同来源的导入回执')
-    if (!previous) {
-      for (const run of runs) await storeRun(transaction, workspace, run)
-      for (const decision of decisions) await storeDecision(transaction, workspace, decision)
-      const current = evaluationSource(dataRoot)
-      if (current.issues.length || current.digest !== digest) throw new Error('导入期间评测文件变化，事务已撤销')
-      await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count)
-        values (${workspace.id}, 'evaluation', ${digest}, ${runs.length + decisions.length})`.execute(transaction)
+    const state = { active: Boolean(previous?.activated_at), activating }
+    const { approved, backup } = await evaluationCutoverBackup(transaction, workspace, digest, cutover, state)
+    const source = checkedEvaluationSource(dataRoot, workspace, digest, state.active)
+    if (!previous) await stageEvaluation(transaction, source)
+    const report = await reconcileEvaluationSource(transaction, source, previous)
+    if (report.issues.length) throw new Error('评测域数据库、来源或证据对账失败，请运行 hep data reconcile evaluation')
+
+    const outcome = activating ? 'activated' : previous ? 'adopted' : 'imported'
+    if (activating && !state.active) {
+      await sql`update hep.domain_imports set activated_at = now()
+        where workspace_id = ${workspace.id} and domain = 'evaluation'`.execute(transaction)
     }
-    return { status: previous ? 'unchanged' : 'imported', workspace_id: workspace.id, source_digest: digest, runs: runs.length, decisions: decisions.length }
+    if (activating ? !state.active : !approved) {
+      await appendAuditEvent(transaction, workspace.id, { actor: 'local-operator', action: 'migrate',
+        objectKind: 'evaluation-domain', objectId: digest, outcome, detail: { runs: report.runs, decisions: report.decisions, ...backup } })
+    }
+    const current = checkedEvaluationSource(dataRoot, workspace, digest, state.active)
+    if (current.present !== source.present) throw new Error('评测对账期间旧文件的归档状态发生变化')
+    if (activating) return { ...report, active: true, ...backup }
+    return { status: previous ? 'unchanged' : 'imported', workspace_id: workspace.id, source_digest: digest,
+      runs: report.runs, decisions: report.decisions, ...backup }
   }))
+}
+
+export function importEvaluation(dataRoot: string, urlFile: string, digest: string, cutover: EvaluationCutover) {
+  return migrateEvaluation(dataRoot, urlFile, digest, cutover, false)
 }
 
 async function selectedRuns(db: Store, workspace: Workspace) {
@@ -243,12 +297,15 @@ async function reconcile(db: Store, source: ReturnType<typeof evaluationSource>)
 export async function reconcileEvaluation(dataRoot: string, file: string) {
   return withStore(file, db => db.transaction().setIsolationLevel('repeatable read').execute(async transaction => {
     const source = evaluationSource(dataRoot)
-    if (source.present) return reconcile(transaction, source)
-    const imported = await receipt(transaction, source.workspace)
-    if (!imported?.activated_at) return reconcile(transaction, source)
-    await assertOwner(transaction, source.workspace)
-    return reconcileArchivedEvaluation(transaction, source.workspace, imported)
+    const imported = source.present ? undefined : await receipt(transaction, source.workspace)
+    return reconcileEvaluationSource(transaction, source, imported)
   }))
+}
+
+async function reconcileEvaluationSource(db: Store, source: EvaluationSource, imported?: ImportReceipt) {
+  if (source.present || !imported?.activated_at) return reconcile(db, source)
+  await assertOwner(db, source.workspace)
+  return reconcileArchivedEvaluation(db, source.workspace, imported)
 }
 
 async function reconcileArchivedEvaluation(db: Store, workspace: Workspace, imported: ImportReceipt) {
@@ -290,17 +347,8 @@ async function reconcileArchivedEvaluation(db: Store, workspace: Workspace, impo
     artifacts, active: true, legacy_source: 'absent', issues }
 }
 
-export async function activateEvaluation(dataRoot: string, file: string, digest: string) {
-  return withStore(file, db => db.transaction().execute(async transaction => {
-    const source = evaluationSource(dataRoot)
-    await sql`select pg_advisory_xact_lock(hashtextextended(${key(source.workspace, 'import:evaluation')},0))`.execute(transaction)
-    const report = await reconcile(transaction, source)
-    const current = evaluationSource(dataRoot)
-    if (report.issues.length || report.source_digest !== digest || current.issues.length || current.digest !== digest) throw new Error('评测域对账失败或已变化')
-    await sql`update hep.domain_imports set activated_at = coalesce(activated_at, now())
-      where workspace_id = ${source.workspace.id} and domain = 'evaluation'`.execute(transaction)
-    return { ...report, active: true }
-  }))
+export function activateEvaluation(dataRoot: string, file: string, digest: string, cutover: EvaluationCutover) {
+  return migrateEvaluation(dataRoot, file, digest, cutover, true)
 }
 
 export async function saveSealedEvaluation(dataRoot: string, file: string, directory: string, runId: string) {
