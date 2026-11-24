@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -131,7 +132,7 @@ test('无 Token 的新安装与已有初始化目录均只在初始化时补存 
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, restored)
 })
 
-test('原生目录布局在 HOME 生成投影，重启读取新资产且保留当前模型、连接和会话', t => {
+test('原生目录布局在 HOME 生成投影，重启读取新资产且保留当前模型、连接和会话', async t => {
   const f = fixture(t)
   mkdirSync(join(f.root, 'harness/dsh'), { recursive: true })
   renameSync(join(f.root, 'assets/managed'), join(f.root, 'harness/dsh/managed'))
@@ -147,13 +148,19 @@ test('原生目录布局在 HOME 生成投影，重启读取新资产且保留�
   mkdirSync(join(f.root, 'platform/plugin/node_modules'), { recursive: true })
   symlinkSync(new URL('../node_modules/typescript', import.meta.url), join(f.root, 'platform/plugin/node_modules/typescript'), 'dir')
   writeFileSync(join(managed, 'native-tool.mjs'), native)
-  writeFileSync(join(managed, 'platform-sidecar.mjs'), platform)
+  const sidecar = join(managed, 'platform-sidecar.mjs')
+  writeFileSync(sidecar, platform)
+  const sourceDigest = createHash('sha256').update(platform).digest('hex')
   assert.equal(initializeStandalone(f).initialized, true)
   assert.deepEqual(readFileSync(patch), original)
-  assert.equal(readFileSync(join(managed, 'platform-sidecar.mjs'), 'utf8'), platform)
+  assert.equal(createHash('sha256').update(readFileSync(sidecar)).digest('hex'), sourceDigest)
   assert.equal(realpathSync(join(f.home, 'standalone/managed/agent.patch.yml')), patch)
   assert.equal(realpathSync(join(f.home, 'standalone/managed/native-tool.mjs')), join(managed, 'native-tool.mjs'))
-  assert.match(readFileSync(join(f.home, 'standalone/managed/platform-sidecar.mjs'), 'utf8'), /inject=\[\]; export function apply\(ctx\)\{\}/)
+  const projected = await import(pathToFileURL(join(f.home, 'standalone/managed/platform-sidecar.mjs')).href)
+  assert.deepEqual(projected.inject, [])
+  let calls = 0
+  projected.apply({ platformService: { start: () => { calls++ } } })
+  assert.equal(calls, 0)
   const model = join(f.home, 'profiles/standalone/cordis.patch.yml')
   writeFileSync(model, '- id: agent-default-model\n  config: {provider: api, model: current-model}\n')
   const config = readStandaloneConfig(f.home)
