@@ -25,7 +25,7 @@ const seedPromise = (async () => {
   const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
   const extension = {}
   let dispose
-  plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
+  await plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
     effect: apply => { dispose = apply() } })
   try {
     assert.equal(typeof extension.seed, 'function')

@@ -36,7 +36,7 @@ test('SOC 双服务编排在独立与原生适配器中正确编码、校验业�
   const output = execFileSync(process.execPath, [builder], { encoding: 'utf8' }).trim()
   const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
   const extension = {}
-  plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
+  await plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
     effect: apply => t.after(apply()) })
   assert.ok(extension.flow, '生产编译扩展应登记资产告警运行合同')
   for (const native of [false, true]) {

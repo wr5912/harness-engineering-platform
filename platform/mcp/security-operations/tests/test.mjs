@@ -86,7 +86,7 @@ test('删除旧包及当前编排后仍可构建，剩余工作流正常登记',
   const previous = process.env.HARNESS_ASSET_ROOT
   process.env.HARNESS_ASSET_ROOT = fixture
   try {
-    plugin.apply({platformMcp:{compositionExtension:extension,servers:{get:()=>[]}},effect: fn => cleanup.push(fn())})
+    await plugin.apply({platformMcp:{compositionExtension:extension,servers:{get:()=>[]}},effect: fn => cleanup.push(fn())})
     const expected = [...new Set(state.catalog.compositions.flatMap(entry => [entry.draft, entry.published, ...(entry.versions ?? []).map(version => version.config)])
       .filter(config => config?.workflow).map(config => config.workflow))].sort()
     assert.deepEqual(Object.keys(extension.workflows).sort(), expected)
@@ -116,7 +116,7 @@ test('实现摘要跟踪实际共享依赖，未引用的源码不改变工作�
     process.env.HARNESS_ASSET_ROOT = fixture
     try {
       let cleanup
-      plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } }, effect: fn => { cleanup = fn() } })
+      await plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } }, effect: fn => { cleanup = fn() } })
       const result = extension.workflows[id].sourceDigest
       cleanup()
       return result
