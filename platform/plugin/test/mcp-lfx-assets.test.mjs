@@ -431,7 +431,7 @@ export const assertNewThreatIncident = () => undefined
 export const assertThreatRunBinding = () => undefined
 export const assertThreatModelBinding = () => undefined`
   const stagePath = join(f.packagePath, 'composition-stage.mjs')
-  const toolReceipt = 'export const threatToolEnvelope = value => value'
+  const toolReceipt = 'export const threatToolEnvelope = value => value; export const isThreatToolCatalogFile = () => false; export const threatCatalogToolNames = () => []'
   const receiptPath = join(f.packagePath, 'tool-receipt.mjs')
   const receiptBinding = { ...f.binding, export: './tool-receipt-v1', sha256: createHash('sha256').update(toolReceipt).digest('hex') }
   writeFileSync(receiptPath, toolReceipt)

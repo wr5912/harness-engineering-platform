@@ -4,14 +4,13 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ThreatBindings, ThreatServices } from './types.ts'
 import { publicErrorText } from '@hep-extension/report-document'
-import { threatToolEnvelope } from '@hep-extension/threat-tool-receipt'
+import { isThreatToolCatalogFile, threatCatalogToolNames, threatToolEnvelope } from '@hep-extension/threat-tool-receipt'
 
 export async function createThreatBridge(catalogDir: string, bindings: ThreatBindings, services: ThreatServices, signal: AbortSignal) {
   const tools = new Set<string>()
-  for (const file of await readdir(catalogDir)) if (/^\.current-ai_soc_.*-tools\.local\.json$/.test(file)) {
+  for (const file of (await readdir(catalogDir)).filter(isThreatToolCatalogFile)) {
     const document = JSON.parse(await readFile(join(catalogDir, file), 'utf8'))
-    const entries = document.items ?? Object.values(document)
-    for (const tool of entries) tools.add(tool.name)
+    for (const name of threatCatalogToolNames(document)) tools.add(name)
   }
   const capability = randomUUID(), key = randomUUID()
   const controller = new AbortController()
