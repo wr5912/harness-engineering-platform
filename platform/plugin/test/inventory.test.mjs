@@ -11,7 +11,13 @@ import { createBusinessRepository, isolateBusinessEnvironment, runManifest } fro
 isolateBusinessEnvironment(test)
 const compiled = mkdtempSync(join(tmpdir(), 'inventory-module-'))
 symlinkSync(new URL('../node_modules', import.meta.url), join(compiled, 'node_modules'), 'dir')
-await build({ entryPoints: [new URL('../src/index.ts', import.meta.url).pathname], outfile: join(compiled, 'inventory.mjs'), bundle: true, platform: 'node', format: 'esm', loader: { '.svg': 'text' }, packages: 'external', plugins: [managerSources] })
+const unavailableRunFiles = {
+  name: 'unavailable-run-files',
+  setup(builder) {
+    builder.onResolve({ filter: /(?:^|\/)run-files\.ts$/ }, () => ({ errors: [{ text: '评测文件模块不可装载' }] }))
+  },
+}
+await build({ entryPoints: [new URL('../src/index.ts', import.meta.url).pathname], outfile: join(compiled, 'inventory.mjs'), bundle: true, platform: 'node', format: 'esm', loader: { '.svg': 'text' }, packages: 'external', plugins: [managerSources, unavailableRunFiles] })
 const { createInventoryHandler, inventory } = await import(`file://${join(compiled, 'inventory.mjs')}`)
 test.after(() => rmSync(compiled, { recursive: true, force: true }))
 const runId = 'run-29a07c38-49b2-4c98-ae83-dc41e0cdd2ad'
@@ -66,6 +72,19 @@ test('RPC固定数据根，每次刷新读取当前business目录，拒绝任意
   assert.equal((await handler('inventory', [], signal)).error.code, 'invalid_request')
   const cancelled = new AbortController(); cancelled.abort()
   assert.equal((await handler('inventory', {}, cancelled.signal)).error.code, 'aborted')
+})
+
+test('已登记的评测存储失败时资产查询仍可用，运行清单不回退到旧文件', async t => {
+  const f = fixture(t), program = join(f.root, 'program')
+  process.env.HARNESS_PROGRAM_ROOT = program
+  put(f.root, `evolution/runs/${runId}/run.yaml`, runManifest(runId, { source: f.source, agentId: 'test-agent' }))
+  put(program, 'platform/store/evaluation-registration.mts', "export const evaluationDatabase = () => '/fixture/database'; export const evaluationStaging = () => '/fixture/staging'")
+  put(program, 'platform/store/evaluation.mts', "export async function evaluationInventory() { throw Error('评测存储不可用') }")
+  const reply = await createInventoryHandler(f.root)('inventory', {}, new AbortController().signal)
+  assert.equal(reply.ok, true)
+  assert.equal(reply.value.agents[0].id, 'test-agent')
+  assert.deepEqual(reply.value.runs, [])
+  assert.equal(reply.value.evaluation_error, '评测数据服务不可用')
 })
 
 test('资产 RPC 从已绑定业务合同提供可选体验声明，旧清单与无效声明保持普通资产可用', async t => {

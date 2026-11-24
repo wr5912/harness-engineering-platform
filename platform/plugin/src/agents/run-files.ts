@@ -7,8 +7,10 @@ import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { load as loadYaml } from 'js-yaml'
 import { zip, type AsyncZippable } from 'fflate'
-import { programRoot } from '../workspace.ts'
+import { evaluationRunOwner } from '../evaluation/run-owner.ts'
 import type { EvaluationArtifactRow } from '../../../store/evaluation.mts'
+
+export { evaluationRunOwner }
 
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const PREVIEW_LIMIT = 64 * 1024
@@ -42,16 +44,6 @@ async function assertNoLinks(root: string, path: string) {
     cursor = join(cursor, part)
     if ((await lstat(cursor)).isSymbolicLink()) throw new RunFileError('path_rejected', 'Run 不得通过符号链接读取文件')
   }
-}
-
-export async function evaluationRunOwner() {
-  const program = programRoot()
-  const registration = join(program, 'platform/store/evaluation-registration.mts')
-  if (!(await optionalStat(registration))) return
-  const url = pathToFileURL(registration).href
-  const selected: typeof import('../../../store/evaluation-registration.mts') = await import(url)
-  const database = selected.evaluationDatabase(program)
-  if (database) return { database, staging: selected.evaluationStaging, program }
 }
 
 async function locateRun(root: string, runId: string, signal?: AbortSignal): Promise<RunLocation> {

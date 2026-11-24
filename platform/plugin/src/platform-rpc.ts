@@ -9,8 +9,8 @@ import { DOMAIN_PREFIXES, isEvaluationAction, type Inventory, type RunAsset } fr
 import { businessAgentsRoot, managementSessionRoots, workspaceIdentity } from './workspace.ts'
 import { readBusinessAssetContract, readBusinessManifest } from './agents/business-asset-contract.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './evaluation/run-identity.ts'
+import { evaluationRunOwner } from './evaluation/run-owner.ts'
 import type { PlatformModules, PlatformRoute } from './modules/service.ts'
-import { evaluationRunOwner } from './agents/run-files.ts'
 
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
