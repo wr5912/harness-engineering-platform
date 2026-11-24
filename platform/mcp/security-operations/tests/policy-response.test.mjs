@@ -94,6 +94,6 @@ test('应急硬冲突不能执行；非扫描动作不能请求仅创建扫描�
   assert.equal(writes(f).length, 0)
 })
 test('MCP 业务错误保留上游原因和 traceId', async () => {
-  const { unpack } = await import('../src/action-api.ts')
+  const { unpack } = await import('@hep-extension/soc-receipt')
   assert.throws(() => unpack({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 500, msg: '系统繁忙', traceId: 'trace-test' }) }] }), /500 系统繁忙 traceId=trace-test/)
 })
