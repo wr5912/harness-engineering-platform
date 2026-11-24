@@ -434,10 +434,11 @@ function cleanupEvalPolicies(root: string, runId: string) {
 }
 
 async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, modelPolicy?: EvalModelPolicyProvider,
-  runId = 'preview'): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> {
+  runId = 'preview', inputsSha256?: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> {
   const executionRoot = optionalString(payload, 'program_root') ?? programRoot()
   if (!isAbsolute(executionRoot) || !existsSync(join(executionRoot, DSH_EVAL))) throw new RpcError('invalid_request', 'program_root 必须是包含 dsh-eval 的程序根绝对路径')
-  const args = (policy?: string, fixture?: string) => [join(executionRoot, DSH_EVAL), ...evalArgs(payload, dryRun, policy, fixture).slice(1)]
+  const args = (policy?: string, fixture?: string) => [join(executionRoot, DSH_EVAL), ...evalArgs(payload, dryRun, policy, fixture).slice(1),
+    ...(inputsSha256 ? ['--expected-inputs-sha256', inputsSha256] : [])]
   const environment = { HARNESS_PROGRAM_ROOT: executionRoot }
   const selector = stringField(payload, 'source')
   const selected = runtimeSource(root, selector, optionalString(payload, 'source_ref'))
@@ -542,7 +543,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
   const root = rootOf(assetRoot)
   const sdk = createSdkHandler(root, { modelPolicy, onChange })
   const jobs = scope !== 'business' ? createEvaluationJobs(root, {
-    command: (payload, runId) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId),
+    command: (payload, runId, inputsSha256) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId, inputsSha256),
     environment: () => programEnvironment(root), redact: text => redact(text, 16 * 1024), onChange,
     cleanup: runId => cleanupEvalPolicies(root, runId),
     staging: evaluationEnabled() ? evaluationStaging(root) : undefined,
@@ -631,7 +632,8 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'eval/preview': {
           const preview = await evalPreview(root, body, signal, modelPolicy)
           if (!preview.ok) return preview
-          return ok({ ...preview.value, ...jobs!.reserve(body) })
+          const inputsSha256 = (preview.value.result as JsonMap).inputs_sha256
+          return ok({ ...preview.value, ...jobs!.reserve(body, typeof inputsSha256 === 'string' ? inputsSha256 : undefined) })
         }
         case 'eval/start': return ok(await jobs!.start(body))
         case 'eval/batch-start': return ok(await jobs!.startBatch(body.requests, undefined, signal))

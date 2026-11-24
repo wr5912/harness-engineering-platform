@@ -144,7 +144,7 @@ class TestReviewContractSnapshot:
             assert (configured["model_route"]) == (self.ROUTE)
             assert (configured["model_policy_sha256"]) == (explicit["model_policy_sha256"])
 
-    def test_workflow_target_keeps_its_binding_while_judge_uses_frozen_business_default(self):
+    def test_fixed_workflow_target_keeps_its_binding_while_judge_uses_frozen_business_default(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
             module = load_module(fixtures.RUN_RECORD, "workflow_review_policy")
@@ -157,8 +157,14 @@ class TestReviewContractSnapshot:
             policy["harness_runtime"] = {"execution_mode": "hybrid", "model_bindings": {"main": workflow}}
             source.write_text(json.dumps(policy))
             original = source.read_bytes()
+            manifest = repo / "agents/example-agent/manifest.yaml"
+            reference = repo / "fixed-source"
+            reference.mkdir()
+            (reference / "harness.yaml").write_bytes(manifest.read_bytes())
+            manifest.write_text("agent_id: example-agent\nname: 新工作树版本\n")
             run = repo / "run"; run.mkdir()
-            contract = module.freeze_review_contract(repo, "example-agent", run, str(source))
+            contract = module.freeze_review_contract(repo, "example-agent", run, str(source),
+                                                     contract={"reference_root": str(reference)})
             frozen = json.loads((run / contract["model_policy_snapshot"]["path"]).read_bytes())
             assert (contract["model_route"]) == (self.ROUTE)
             assert (frozen["patch"][0]["config"]) == (self.ROUTE)

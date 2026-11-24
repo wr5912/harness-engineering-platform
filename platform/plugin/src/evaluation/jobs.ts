@@ -18,7 +18,7 @@ type RunControl = {
 }
 type Run = { path: string; id: string; manifest: MapValue; inputs: MapValue; frozen_inputs_available: boolean }
 type Options = {
-  command(payload: MapValue, runId: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> | { executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void };
+  command(payload: MapValue, runId: string, inputsSha256?: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> | { executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void };
   environment(): NodeJS.ProcessEnv; redact(text: string): string; onChange?: () => void;
   cleanup?: (runId: string) => void;
   staging?: string;
@@ -87,7 +87,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
   const root = resolve(assetRoot), identity = workspaceIdentity(root), realRoot = realpathSync(root)
   const directory = workspaceLocalPath(root, 'evaluation-jobs')
   const runs = options.staging ?? join(root, 'evolution/runs')
-  const prepared = new Map<string, { digest: string; payload: MapValue }>()
+  const prepared = new Map<string, { digest: string; payload: MapValue; inputsSha256?: string }>()
   const live = new Map<string, { process: ReturnType<typeof spawn>; job: RunControl }>()
   const starting = new Map<string, { digest: string; promise: Promise<any> }>()
   const legacyCancelling = new Set<string>()
@@ -369,9 +369,9 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     }
     return { run_id: view.run_id, run_created: view.run_created, status: job.status }
   }
-  function reserve(payload: MapValue) {
+  function reserve(payload: MapValue, inputsSha256?: string) {
     const run_id = `run-${randomUUID()}`
-    prepared.set(run_id, { digest: requestDigest(payload), payload: structuredClone(payload) })
+    prepared.set(run_id, { digest: requestDigest(payload), payload: structuredClone(payload), inputsSha256 })
     return { run_id, status: 'prepared', run_created: false }
   }
   function existing(payload: MapValue) {
@@ -408,11 +408,11 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     if (found.value) return found.value.run_created ? found.value : waitForCreated(payload.run_id)
     const id = payload.run_id, digest = requestDigest(payload)
     prepared.delete(id)
-    const promise = launch(payload, id, digest)
+    const promise = launch(payload, id, digest, found.reservation?.inputsSha256)
     starting.set(id, { digest, promise })
     try { return await promise } finally { starting.delete(id) }
   }
-  async function launch(payload: MapValue, id: string, digest: string) {
+  async function launch(payload: MapValue, id: string, digest: string, inputsSha256?: string) {
     const now = new Date().toISOString()
     const job: RunControl = { schema_version: '2.0', run_id: id, workspace_id: identity.id, asset_root: root,
       source: String(payload.source), cases: payload.cases, request_sha256: digest, status: 'preparing',
@@ -421,7 +421,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     try { writeFileSync(pathFor(id), JSON.stringify(job, null, 2) + '\n', { mode: 0o600, flag: 'wx' }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return waitForCreated(id); throw error }
     let command: Awaited<ReturnType<Options['command']>>
-    try { command = await options.command(payload, id) }
+    try { command = await options.command(payload, id, inputsSha256) }
     catch (error) { job.process_finished = true; job.exit_code = -1; cleanupFailedCreation(job); throw error }
     let disposed = false
     const dispose = () => { if (!disposed) { disposed = true; command.dispose?.() } }

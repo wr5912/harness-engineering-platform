@@ -183,7 +183,7 @@ test('浏览器选择其他数据根后迁移受管进程记录和安装默认�
 test('统一入口后台启停、重复启动、重启、只读预检与端口冲突', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-lifecycle-'))
   const repo = join(root, 'program with spaces'), data = join(root, 'data')
-  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/paths-cli.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/env/file-lock.mts', 'platform/env/model-credential.mts', 'platform/store/registration.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'route-projection.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
+  for (const file of ['platform/dsh-platform', 'platform/tool-env.sh', 'platform/interpreters.sh', 'platform/runtime-env.sh', 'platform/lifecycle.mts', 'platform/build-env.mts', 'platform/business-readiness.mts', 'platform/paths.mts', 'platform/paths-cli.mts', 'platform/env/config.mts', 'platform/env/schema.mts', 'platform/env/file-lock.mts', 'platform/env/model-credential.mts', 'platform/store/registration.mts', 'platform/plugin/src/background.ts', 'platform/manager-home.mts', 'platform/plugin/src/manager-home.ts', 'platform/plugin/src/platform-entry.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/version-id.ts', 'runtime/adapters/dsh-container/source-lock.mts', 'runtime/adapters/dsh-container/source.lock.json', ...['configuration.ts', 'entry.ts', 'contracts.ts', 'instance.ts', 'group-link.ts', 'route-projection.ts', 'runtime-address.ts', 'secret-file.ts'].map(file => `platform/plugin/src/business-control/${file}`)]) {
     const target = join(repo, file)
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(new URL('../' + file, import.meta.url), target)
@@ -202,7 +202,8 @@ if '--dry-run' in sys.argv:
         print('扩展尚未按当前来源构建', file=sys.stderr); sys.exit(1)
     print(json.dumps({'dry': True})); sys.exit(0)
 if os.environ.get('HEP_FIXTURE_FAIL_START'):
-    print('fixture startup failure Authorization: Bearer fixture-secret https://example.invalid/?token=fixture-query', file=sys.stderr); sys.exit(7)
+    print('fixture startup failure Authorization: Bearer fixture-secret https://example.invalid/?token=fixture-query', file=sys.stderr)
+    sys.exit(int(os.environ['HEP_FIXTURE_FAIL_START']))
 pathlib.Path(${JSON.stringify(join(data, 'fixture-node-options.txt'))}).write_text(os.environ.get('NODE_OPTIONS', ''))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -225,6 +226,11 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
   const manager = join(root, 'manager-home'), toolHome = join(root, 'tool-home')
   mkdirSync(manager); mkdirSync(toolHome)
   const env = { ...process.env, HOME: toolHome, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
+  const pnpm = join(toolHome, 'fixture-pnpm')
+  const { package_manager } = JSON.parse(readFileSync(join(repo, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
+  assert.match(package_manager, /^pnpm@\d+\.\d+\.\d+$/)
+  writeFileSync(pnpm, `#!/bin/sh\ntest "$1" = --version && printf '%s\\n' '${package_manager.slice(5)}'\n`, { mode: 0o755 })
+  env.HEP_PNPM = pnpm
   env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.local/instances')
   const cli = (...args) => spawnSync(join(repo, 'platform/dsh-platform'), args, { env, encoding: 'utf8', timeout: 15_000 })
   const cliWithEnv = (overrides, ...args) => spawnSync(join(repo, 'platform/dsh-platform'), args, { env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15_000 })
@@ -349,8 +355,8 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     rmSync(invalid)
     const log = join(data, '.local/platform-service/platform.log')
     writeFileSync(log, 'old failure token=old-secret\n')
-    const failedStart = cliWithEnv({ HEP_FIXTURE_FAIL_START: '1' }, 'start')
-    assert.notEqual(failedStart.status, 0)
+    const failedStart = cliWithEnv({ HEP_FIXTURE_FAIL_START: '78' }, 'start')
+    assert.equal(failedStart.status, 78, '实际启动配置错误保留终止重试的退出码')
     assert.match(failedStart.stderr, /fixture startup failure/)
     assert.match(failedStart.stderr, /\[REDACTED\]/)
     assert.doesNotMatch(failedStart.stderr, /fixture-secret|fixture-query|old-secret/)

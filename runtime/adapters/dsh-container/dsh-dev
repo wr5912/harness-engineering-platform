@@ -40,7 +40,7 @@ if sys.version_info < (3, 10):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, effective_node, instance_desired_source, real_file_below, resolve, strict_json  # noqa: E402
+from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, effective_node, instance_desired_source, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
 from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
@@ -2501,27 +2501,7 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
                 selected["platform"] = manifest["image_platform"]
             return selected
         return {}
-    path = workspace_local_path(REPO, "runtime-images", "registry.json")
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        selected = value.get("selected") if isinstance(value, dict) else None
-        if not isinstance(selected, dict):
-            return {}
-        if value.get("schemaVersion") != 1:
-            print(f"dsh-dev warning: Runtime 镜像登记版本为 {value.get('schemaVersion')}，继续读取所选镜像。", file=sys.stderr)
-        tag, image_id, fingerprint = (selected.get("tag"), selected.get("id"), selected.get("fingerprint"))
-        arch = selected.get("arch")
-        if not image_id and not tag:
-            raise ValueError("selected 没有镜像引用")
-        if arch not in ("amd64", "arm64"):
-            print(f"dsh-dev warning: Runtime 镜像架构记录未识别：{arch}，继续使用所选镜像。", file=sys.stderr)
-        return {"local_image_tag": tag or image_id, "image_id": image_id, "build_fingerprint": fingerprint,
-                "platform": f"linux/{arch}"}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
-        print(f"dsh-dev warning: Runtime 镜像默认登记不可用（{path}: {error}），沿用来源默认镜像", file=sys.stderr)
-        return {}
+    return selected_workspace_image(REPO)
 
 
 def asset_command(operation: str, contract: dict, manifest: dict, **extra):

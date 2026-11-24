@@ -630,14 +630,20 @@ class TestEvaluationModelPolicy:
 
     def test_dry_run_uses_same_policy_as_real_instance_and_keeps_business_environment(self):
         path = str(self.policy)
+        manifest = self.root / "agents/example-agent/manifest.yaml"
+        reference = self.root / "fixed-source"
+        reference.mkdir()
+        (reference / "harness.yaml").write_bytes(manifest.read_bytes())
+        manifest.write_text("agent_id: example-agent\nname: 新工作树版本\n")
+        contract = {**self.contract, "reference_root": str(reference)}
         with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True):
-            plan = evaluation.dry_run_payload(self.contract, self.cases, "api", "fast", "explicit", "none",
+            plan = evaluation.dry_run_payload(contract, self.cases, "api", "fast", "explicit", "none",
                                               path, "MiMo-V2.6-Flash")
         assert (plan["required_env_names"]) == (["OPS_MCP_URL", "XIAOMI_TOKEN_PLAN_CN_API_KEY"])
         assert (plan["missing_env_names"]) == (["OPS_MCP_URL"])
         assert ("DEEPSEEK_API_KEY") not in (plan["required_env_names"])
         with redirect_stderr(io.StringIO()), pytest.raises(evaluation.EvaluationError, match="--model-policy"):
-            evaluation.dry_run_payload(self.contract, self.cases, "api", "fast", "explicit", "none")
+            evaluation.dry_run_payload(contract, self.cases, "api", "fast", "explicit", "none")
         image = "sha256:" + "1" * 64
         reply = subprocess.CompletedProcess([], 0, json.dumps({
             "image_tag": "fixture", "image_id": image, "image_ref": image,

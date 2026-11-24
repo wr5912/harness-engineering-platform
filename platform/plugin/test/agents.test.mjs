@@ -27,7 +27,15 @@ async function loadServer() {
     format: 'esm',
     external: ['@deepseek-ai/dsh-client-connection'],
   })
-  return import(`file://${outfile}`)
+  // platform/env/schema.mts uses the platform package as the require anchor
+  // for zod. Keep that anchor stable while the temporary bundle is imported.
+  const previousProgramRoot = process.env.HARNESS_PROGRAM_ROOT
+  process.env.HARNESS_PROGRAM_ROOT = repo
+  try { return await import(`file://${outfile}`) }
+  finally {
+    if (previousProgramRoot === undefined) delete process.env.HARNESS_PROGRAM_ROOT
+    else process.env.HARNESS_PROGRAM_ROOT = previousProgramRoot
+  }
 }
 
 function run(cwd, command, args) {
@@ -853,6 +861,33 @@ test('eval preview, case list, run index and decision update use existing backen
   } finally {
     await rm(fx.root, { recursive: true, force: true })
   }
+})
+
+test('相同 Case ID 的定义、Harness 或 Runtime 在预览后变化时拒绝创建 Run', async t => {
+  const { createAgentsHandler } = await loadServer()
+  for (const [relative, before, after] of [
+    ['evaluation.md', '返回 pong。', '返回改动后的结果。'],
+    ['dsh/workspace/input.txt', 'workspace', 'changed workspace'],
+    ['.local/runtime-images/registry.json', 'fixture-stable', 'fixture-changed'],
+  ]) await t.test(relative, async () => {
+    const fx = fixture({ actualProgram: true })
+    write(join(fx.root, 'config/business-model-default.json'), JSON.stringify({
+      schema_version: '1.2', default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    }))
+    const runtime = relative.startsWith('.local/'), path = join(runtime ? fx.root : fx.agent, relative)
+    if (runtime) write(path, JSON.stringify({ schemaVersion: 1, selected: { tag: before, arch: 'amd64' } }))
+    const handler = createAgentsHandler(fx.root)
+    const input = { source: 'business:test-agent', cases: ['U-CASE-001'] }
+    const reservation = await rpc(handler, 'eval/preview', input)
+    assert.match(reservation.result.inputs_sha256, /^[a-f0-9]{64}$/)
+    const original = readFileSync(path, 'utf8')
+    assert.ok(original.includes(before))
+    write(path, original.replace(before, after))
+    await assert.rejects(() => rpc(handler, 'eval/start', { ...input, run_id: reservation.run_id }), /在预览后已变化/)
+    assert.equal(existsSync(join(fx.root, 'evolution/runs', reservation.run_id)), false)
+    const next = await rpc(handler, 'eval/preview', input)
+    assert.notEqual(next.result.inputs_sha256, reservation.result.inputs_sha256)
+  })
 })
 
 test('隔离程序评测的预览与任务共用来源、模型投影和凭据，不改变平台程序根', async () => {

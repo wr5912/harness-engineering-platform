@@ -35,7 +35,7 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
 
 from evaluation_contract import cases_digest, execution_from, load_evaluation
 from scenario_analysis import analyze, summarize_review, summarize_source_diagnosis, validate_analysis
-from source_contract import effective_node, resolve
+from source_contract import effective_node, resolve, selected_workspace_image
 
 
 _MUTATION_PATH = Path(__file__).with_name("mutation-receipt.py")
@@ -165,7 +165,8 @@ def evaluation_implementation() -> dict:
     return result
 
 
-def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path: str | None) -> dict:
+def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path: str | None,
+                           *, contract: dict | None = None) -> dict:
     """冻结业务统一默认模型供独立评审使用，不继承被测 Harness 的模型绑定。"""
     spec = importlib.util.spec_from_loader("run_review_dsh_dev", SourceFileLoader(
         "run_review_dsh_dev", str(ADAPTER / "dsh-dev")))
@@ -174,7 +175,7 @@ def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path
     source = Path(policy_path) if policy_path else repo / "config/business-model-default.json"
     try:
         original = source.read_bytes() if source.exists() else b""
-        policy = dev.read_model_policy(policy_path, agent_id, repo=repo)
+        policy = dev.read_model_policy(policy_path, agent_id, repo=repo, contract=contract)
         business = dev.read_business_model_policy(repo)
         route = business["default"]
         if business["migration_required"] or route is None:
@@ -195,7 +196,8 @@ def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         target.chmod(0o444)
-        review_policy = dev.analysis_model_policy(agent_id, dev.read_model_policy(str(target.resolve()), agent_id, repo=repo))
+        frozen_policy = dev.read_model_policy(str(target.resolve()), agent_id, repo=repo, contract=contract)
+        review_policy = dev.analysis_model_policy(agent_id, frozen_policy)
     except SystemExit as error:
         raise ValueError("评测模型策略无法按当前显式配置装载") from error
     route = review_policy.get("default")
@@ -260,6 +262,14 @@ def candidate_digest(root: Path) -> str:
 
     walk(root)
     return digest.hexdigest()
+
+
+def run_input_fingerprint(contract: dict, source_digest: str, cases: list[dict], model_policy: str | None) -> str:
+    """绑定预览与实际封存的来源、用例、模型策略及镜像身份。"""
+    inputs = [contract["source_id"], contract.get("source_ref"), source_digest, cases_digest(cases),
+              hashlib.sha256(Path(model_policy).read_bytes()).hexdigest() if model_policy else None,
+              contract.get("image", {})]
+    return hashlib.sha256(json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def verify_run_source(repo: Path, manifest: dict, inputs: dict) -> dict:
@@ -1068,6 +1078,8 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         raise ValueError("run_id 必须是小写 run-UUIDv4")
     contract = resolve(args.source, repo=repo, source_ref=getattr(args, "source_ref", None),
                        **({"evaluation_source": args.evaluation_source} if getattr(args, "evaluation_source", None) else {}))
+    if not (getattr(args, "mcp_fixture", None) or getattr(args, "instance_name", None)):
+        contract["image"] = {**contract.get("image", {}), **selected_workspace_image(repo)}
     source_id = contract.get("source_id")
     agent_id = contract.get("agent_id")
     if contract.get("source_kind") != "business" or not isinstance(source_id, str) or not source_id.startswith("business:"):
@@ -1093,6 +1105,11 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
     if comparison_ref:
         with evaluation_view(repo, comparison_ref) as view:
             comparison_run_view(view, comparison_ref, agent_id)
+    candidate = Path(contract["candidate_root"]).parent
+    source_digest = candidate_digest(candidate)
+    expected_inputs = getattr(args, "expected_inputs_sha256", None)
+    if expected_inputs and expected_inputs != run_input_fingerprint(contract, source_digest, cases, getattr(args, "model_policy", None)):
+        raise ValueError("评测来源、用例、模型策略或 Runtime 在预览后已变化，请重新预览")
     run_dir = runs_root(repo) / run_id
     runs = runs_root(repo)
     runs.mkdir(parents=True, exist_ok=True)
@@ -1116,8 +1133,6 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "asset_root": str(repo.resolve()), "pid": os.getpid(), "parent_pid": os.getppid(), "process_start": process_start,
             "request_sha256": os.environ.get("HARNESS_EVAL_REQUEST_SHA256"),
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        candidate = Path(contract["candidate_root"]).parent
-        source_digest = candidate_digest(candidate)
         inputs = {
             "schema_version": "2.0",
             "run_id": run_id,
@@ -1125,6 +1140,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "source_kind": contract["source_kind"],
             "baseline_ref": baseline_ref,
             "candidate_sha256": source_digest,
+            "runtime_image": contract.get("image", {}),
             "created_at": utc_now(),
             "harness_trees": {
                 "workspace": external_tree_digest(Path(contract["workspace"])),
@@ -1151,9 +1167,11 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "evaluation_path": str(evaluation_path),
         }
         if inputs["review_mode"] == "ai":
-            inputs["review_contract"] = freeze_review_contract(repo, agent_id, run_dir, getattr(args, "model_policy", None))
+            inputs["review_contract"] = freeze_review_contract(repo, agent_id, run_dir,
+                                                                getattr(args, "model_policy", None), contract=contract)
         elif args.executor == "api":
-            inputs["judge_contract"] = freeze_review_contract(repo, agent_id, run_dir, getattr(args, "model_policy", None))
+            inputs["judge_contract"] = freeze_review_contract(repo, agent_id, run_dir,
+                                                               getattr(args, "model_policy", None), contract=contract)
         if getattr(args, "evaluation_source", None):
             inputs["evaluation_source"] = args.evaluation_source
         # 运行记录保存声明原字节，供复核与计量共用；摘要只引用已锁 Harness 条目。
@@ -1457,6 +1475,8 @@ def main() -> None:
     init_parser.add_argument("--baseline-ref", help="业务 Run 基线引用")
     init_parser.add_argument("--model", help="可选的预期模型标识，不改变 Runtime 设置")
     init_parser.add_argument("--model-policy", help="本次明确评测模型策略；省略时读取已配置业务默认模型，AI 复核时冻结独立评审配置")
+    init_parser.add_argument("--expected-inputs-sha256", help="预览已解析评测输入的 SHA-256")
+    init_parser.add_argument("--instance-name", help="复用既有实例，保留它的镜像绑定")
     init_parser.add_argument("--case-concurrency", type=int, default=1)
     init_parser.add_argument("--parallel-case", action="append", default=[])
     init_parser.add_argument("--executor", help="可选的执行通道标识")

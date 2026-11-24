@@ -19,12 +19,37 @@ import subprocess
 import sys
 from pathlib import Path
 
-from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id
+from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id, workspace_local_path
 
 
 ADAPTER = Path(__file__).resolve().parent
 REPO = asset_root()
 LOCK = ADAPTER / "source.lock.json"
+
+
+def selected_workspace_image(repo: Path) -> dict:
+    """读取新实例与评测共用的数据根 Runtime 选择。"""
+    path = workspace_local_path(repo, "runtime-images", "registry.json")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        selected = value.get("selected") if isinstance(value, dict) else None
+        if not isinstance(selected, dict):
+            return {}
+        if value.get("schemaVersion") != 1:
+            print(f"dsh-dev warning: Runtime 镜像登记版本为 {value.get('schemaVersion')}，继续读取所选镜像。", file=sys.stderr)
+        tag, image_id, fingerprint = (selected.get("tag"), selected.get("id"), selected.get("fingerprint"))
+        arch = selected.get("arch")
+        if not image_id and not tag:
+            raise ValueError("selected 没有镜像引用")
+        if arch not in ("amd64", "arm64"):
+            print(f"dsh-dev warning: Runtime 镜像架构记录未识别：{arch}，继续使用所选镜像。", file=sys.stderr)
+        return {"local_image_tag": tag or image_id, "image_id": image_id, "build_fingerprint": fingerprint,
+                "platform": f"linux/{arch}"}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError) as error:
+        print(f"dsh-dev warning: Runtime 镜像默认登记不可用（{path}: {error}），沿用来源默认镜像", file=sys.stderr)
+        return {}
 
 
 def effective_node():

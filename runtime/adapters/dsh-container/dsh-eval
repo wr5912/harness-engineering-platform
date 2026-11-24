@@ -32,8 +32,8 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
 
 from evaluation_contract import execution_for, load_evaluation
 from scenario_analysis import ProcessCleanupError, analyze, review_full, run_cancellable_process, process_error_detail
-from source_contract import effective_node, resolve, strict_json
-from run_record import runs_root
+from source_contract import effective_node, resolve, selected_workspace_image, strict_json
+from run_record import candidate_digest, run_input_fingerprint, runs_root
 
 
 RUN_RECORD = ADAPTER / "run_record.py"
@@ -133,7 +133,8 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
                    source_ref: str | None = None, mcp_fixture: str | None = None,
                    model_policy: str | None = None, evaluation_source: str | None = None,
                    concurrency: int = 1, parallel_cases: list[str] | None = None,
-                   run_id: str | None = None) -> str:
+                   run_id: str | None = None, expected_inputs_sha256: str | None = None,
+                   instance_name: str | None = None) -> str:
     command = [
         sys.executable, str(RUN_RECORD), "--repo", str(REPO), "init",
         "--source", source, "--kind", "research", "--executor", executor,
@@ -161,6 +162,10 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
         command.extend(("--mcp-fixture", mcp_fixture))
     if model_policy:
         command.extend(("--model-policy", model_policy))
+    if expected_inputs_sha256:
+        command.extend(("--expected-inputs-sha256", expected_inputs_sha256))
+    if instance_name:
+        command.extend(("--instance-name", instance_name))
     completed = checked_process(command, label="创建 Run", timeout=180)
     initialized_id = completed.stdout.strip()
     if not RUN_ID.fullmatch(initialized_id) or run_id and initialized_id != run_id:
@@ -601,7 +606,7 @@ def effective_required_env_names(contract: dict, model_policy_path: str | None,
     dsh_dev = importlib.util.module_from_spec(spec)
     loader.exec_module(dsh_dev)
     try:
-        policy = dsh_dev.read_model_policy(model_policy_path, contract["agent_id"], repo=REPO)
+        policy = dsh_dev.read_model_policy(model_policy_path, contract["agent_id"], repo=REPO, contract=contract)
     except SystemExit as error:
         if model_policy_path:
             raise EvaluationError("当前来源的模型策略不可用，请核对设置 → 模型及实例策略") from error
@@ -627,7 +632,8 @@ def existing_instance_identity(args: argparse.Namespace, contract: dict) -> dict
     try:
         target, manifest = dsh_dev.load_instance(args.instance_name)
         generation = dsh_dev.observe_generation(args.instance_name, manifest)
-        policy = dsh_dev.read_model_policy(getattr(args, "model_policy", None), contract["agent_id"], repo=REPO)
+        policy = dsh_dev.read_model_policy(getattr(args, "model_policy", None), contract["agent_id"],
+                                           repo=REPO, contract=contract)
         checked = checked_process([NODE_EXECUTABLE, str(ADAPTER / "instance-assets.mts"), "evaluation"],
                                   input_text=json.dumps({"contract": contract, "manifest": manifest,
                                                          "generation": generation, "directory": str(target),
@@ -730,6 +736,8 @@ def execute(args: argparse.Namespace) -> int:
     source_ref = getattr(args, "source_ref", None)
     source_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source") if getattr(args, key, None)}
     contract = resolve(args.source, repo=REPO, **source_options)
+    if not (source_only or getattr(args, "mcp_fixture", None) or getattr(args, "instance_name", None)):
+        contract = {**contract, "image": {**contract["image"], **selected_workspace_image(REPO)}}
     evaluation_path = Path(contract.get("evaluation_path", REPO / "agents" / contract["agent_id"] / "evaluation.md"))
     catalog = load_evaluation(evaluation_path)
     selection_mode = "explicit" if args.case else args.mode
@@ -752,6 +760,7 @@ def execute(args: argparse.Namespace) -> int:
     plan["case_schedule"] = {"concurrency": concurrency, "parallel_cases": parallel_cases}
     if getattr(args, "instance_name", None):
         identity = existing_instance_identity(args, contract)
+        args.existing_image = {key: identity[key] for key in ("image_id", "image_build_fingerprint", "platform")}
         plan["instance"] = {key: identity[key] for key in ("instance_name", "instance_owned", "asset_status", "generation", "image_ref")}
     if args.compare_to:
         plan["compare_to_run_id"] = args.compare_to
@@ -766,6 +775,9 @@ def execute(args: argparse.Namespace) -> int:
                                     label="核对 MCP Mock 映射", timeout=30)
         plan["mcp_fixture"] = json.loads(projected.stdout)["metadata"]
     if args.dry_run:
+        if not source_only:
+            digest = candidate_digest(Path(contract["candidate_root"]).parent)
+            plan["inputs_sha256"] = run_input_fingerprint(contract, digest, cases, model_policy_path)
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
     if plan["missing_env_names"]:
@@ -788,7 +800,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
     allocated_dir = runs_root(REPO) / allocated_id if isinstance(allocated_id, str) and RUN_ID.fullmatch(allocated_id) else None
     existed_before = allocated_dir is not None and os.path.lexists(allocated_dir)
     try:
-        selected_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source", "mcp_fixture", "model_policy") if getattr(args, key, None)}
+        selected_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source", "mcp_fixture", "model_policy", "expected_inputs_sha256", "instance_name") if getattr(args, key, None)}
         if allocated_id:
             selected_options["run_id"] = allocated_id
         if getattr(args, "concurrency", 1) != 1 or getattr(args, "parallel_case", []):
@@ -888,8 +900,12 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
                 image_identity = existing_instance_identity(args, contract)
             if locked_inputs.get("mcp_fixture") and image_identity.get("mcp_fixture") != locked_inputs["mcp_fixture"]:
                 raise EvaluationError("实际 MCP Mock 投影与冻结 Run 输入不一致")
-            if image_identity["image_build_fingerprint"] != contract["image"]["build_fingerprint"]:
-                raise EvaluationError("DSH 实际镜像身份与本次来源合同不一致")
+            planned_image = locked_inputs.get("runtime_image", contract["image"])
+            if instance_owned and (image_identity["image_build_fingerprint"] != planned_image["build_fingerprint"]
+                                  or planned_image.get("image_id") and image_identity["image_id"] != planned_image["image_id"]):
+                raise EvaluationError("DSH 实际镜像身份与冻结评测输入不一致")
+            if not instance_owned and any(image_identity[key] != value for key, value in getattr(args, "existing_image", {}).items()):
+                raise EvaluationError("指定实例的实际镜像在运行前变化")
             write_json(run_dir / "evidence" / "dsh-image.json", {
                 "schema_version": "1.0",
                 "source_id": contract["source_id"],
@@ -1030,6 +1046,7 @@ def main() -> None:
     parser.add_argument("--model", help="记录本次 Session 预期使用的模型 ID，不改变 Runtime 设置")
     parser.add_argument("--model-policy", metavar="PATH",
                         help="平台投影的非秘密模型策略 JSON；用于评测实例装载并按策略核对环境变量")
+    parser.add_argument("--expected-inputs-sha256", help="预览已解析评测输入的 SHA-256")
     parser.add_argument("--compare-to", help="已封存的同 Agent Run ID，自动生成观察性对照")
     parser.add_argument("--export-response-markdown", help="显式导出各已完成 Case 的最后真实回答；指定不含目录的 .md 文件名")
     parser.add_argument("--dry-run", action="store_true", help="只解析计划，不写 Run、不启动进程")

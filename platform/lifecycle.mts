@@ -690,8 +690,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       console.log(`平台启动中：${address!.publicUrl ?? address!.url}\nPID：${state.pid}\n日志：${log}`)
       while (Date.now() < deadline) {
         if (failure || processBirth(state.pid) !== state.birth) {
+          // /proc 可先于 Node 的 exit 回调观察到子进程退出，等退出码后再决定是否重试。
+          const exitCode = failure ? undefined : await Promise.race([exited, delay(1000, undefined, { ref: false })])
           const detail = failure?.message || startupDiagnostic(log, logOffset)
-          throw new Error(`平台启动失败${detail ? `：\n${detail}` : ''}\n日志：${log}`)
+          const message = `平台启动失败${detail ? `：\n${detail}` : ''}\n日志：${log}`
+          if (exitCode === 78) throw new ConfigurationError(message)
+          throw new Error(message)
         }
         if (ownsPort(state.pid, state.host, state.port)) {
           const phase = await httpPhase(state.url)
