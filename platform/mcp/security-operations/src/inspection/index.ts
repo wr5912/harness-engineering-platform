@@ -1,15 +1,11 @@
 import { createInspectionPreparation, inputSchema } from '@hep-extension/inspection-operations'
-import { decodeInspectionReceipt } from '@hep-extension/inspection-receipt'
+import { decodeInspectionReceipt, inspectionRequestErrorText } from '@hep-extension/inspection-receipt'
 import { artifacts } from '@hep-extension/inspection-report'
-import { publicErrorText } from '@hep-extension/report-document'
 import type { CompositionWorkflow, WorkflowContext } from '@harness-platform/mcp/extension'
 
 export type Soc = ((connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, expected?: string) => Promise<any>) & { fingerprint?(connection: string): string }
 const requestsByRun = new WeakMap<Function, Map<string, Promise<any>>>()
 type RequestContext = Pick<WorkflowContext, 'call'> & Partial<Pick<WorkflowContext, 'shared'>>
-function publicReceiptError(error: any): string {
-  return error?.receipt ? publicErrorText(error.receipt.error, '') : ''
-}
 export function tools(soc: Soc) {
   async function request(connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, context?: RequestContext) {
     const invoke = async () => {
@@ -17,14 +13,7 @@ export function tools(soc: Soc) {
       try { return decodeInspectionReceipt(await soc(connection, operation, args, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), context?.shared?.connection_fingerprints?.[connection])) }
       catch (error: any) {
         signal.throwIfAborted()
-        const asset = Number.isSafeInteger(args.assetId) ? ` assetId=${args.assetId}` : ''
-        const type = typeof error.cause?.name === 'string' && error.cause.name !== 'Error' ? `；底层类型=${publicErrorText(error.cause.name)}` : ''
-        const code = typeof error.cause?.code === 'string' ? `；cause=${publicErrorText(error.cause.code)}` : ''
-        const status = Number.isInteger(error.status) ? `；MCP调度状态=${error.status}` : ''
-        const message = publicErrorText(error.message, '运行时未提供错误详情，请查看平台日志')
-        const receipt = publicReceiptError(error)
-        const receiptText = receipt && receipt !== message ? `；调度回执错误=${receipt}` : ''
-        throw new Error(`${connection}/${operation}${asset}：${message}${type}${code}${status}${receiptText}`, { cause: error })
+        throw new Error(inspectionRequestErrorText(connection, operation, args, error), { cause: error })
       }
     }
     // GET 仅对明确的瞬时网络失败重试一次，业务错误保留原结果。
@@ -54,8 +43,5 @@ export function base(soc: Soc, withRules = false): Pick<CompositionWorkflow, 'in
 }
 
 export function scopeComponent(soc: Soc, withRules = false) {
-  return async (input: any, config: any, context: WorkflowContext) => {
-    const frozen = await tools(soc).snapshot(input, config, context, withRules)
-    return { ...input, items: frozen.assets }
-  }
+  return (input: any, config: any, context: WorkflowContext) => tools(soc).scopeItems(input, config, context, withRules)
 }
