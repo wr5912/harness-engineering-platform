@@ -1,11 +1,13 @@
 import { registerHooks } from 'node:module'
+import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { businessModule, reportModuleImports } from '../../../extensions/business-module.mts'
 import { standardNodeModulesRoot } from '../../../deploy/standard-dependencies.mts'
 
-const programRoot = process.env.HARNESS_PROGRAM_ROOT
-if (!programRoot) throw new Error('测试需要 HARNESS_PROGRAM_ROOT')
+const configuredProgramRoot = process.env.HARNESS_PROGRAM_ROOT
+const moduleProgramRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../../../..'))
+const programRoot = configuredProgramRoot && existsSync(join(configuredProgramRoot, 'platform/plugin/src/mcp')) ? configuredProgramRoot : moduleProgramRoot
 const parentURL = pathToFileURL(join(programRoot, 'platform/plugin/package.json')).href
 const standardModules = process.env.HEP_TEST_STANDARD_NODE === '1' ? standardNodeModulesRoot(programRoot) : undefined
 const standardParentURL = standardModules ? pathToFileURL(join(dirname(standardModules), 'package.json')).href : undefined
@@ -31,7 +33,11 @@ registerHooks({ resolve(specifier, context, next) {
   }
   if (specifier.startsWith('../compositions/')) return next(pathToFileURL(join(process.env.HARNESS_ASSET_ROOT, 'mcp/compositions', specifier.slice('../compositions/'.length))).href, context)
   if (specifier.startsWith('@hep-data/')) return next(pathToFileURL(join(process.env.HARNESS_ASSET_ROOT, specifier.slice('@hep-data/'.length))).href, context)
-  if (specifier.startsWith('@harness-platform/security-operations/')) return next(pathToFileURL(join(programRoot, 'platform/mcp/security-operations/src', specifier.slice('@harness-platform/security-operations/'.length))).href, context)
+  if (specifier === '@harness-platform/mcp/business-module') return next(pathToFileURL(join(programRoot, 'platform/extensions/business-module.mts')).href, context)
+  if (specifier === '@harness-platform/mcp/fixed-source') return next(pathToFileURL(join(programRoot, 'platform/extensions/fixed-source.mts')).href, context)
+  for (const [prefix, targetRoot] of [['../../../plugin/', 'platform/plugin/'], ['../../../extensions/', 'platform/extensions/'], ['../../../testkit/', 'platform/testkit/']]) {
+    if (specifier.startsWith(prefix)) return next(pathToFileURL(join(programRoot, targetRoot, specifier.slice(prefix.length))).href, context)
+  }
   if (specifier.startsWith('@harness-platform/mcp/')) {
     const relative = specifier.slice('@harness-platform/mcp/'.length)
     const target = relative.endsWith('.ts') ? relative : relative + '.ts'

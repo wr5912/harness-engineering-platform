@@ -45,25 +45,25 @@
       "platform/mcp/security-operations/src/reports/conclusion.test.mjs",
       "platform/mcp/security-operations/src/controlled-diagnostic-proposal.test.mjs",
       "platform/mcp/security-operations/src/reports/real-run-render.test.mjs",
-      "platform/mcp/security-operations/tests/inspection-{chat-artifact,no-match-report,operations}.offline.test.mjs",
-      "platform/mcp/security-operations/tests/soc-discovery-errors.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{chat-artifact,no-match-report,operations}.offline.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/soc-discovery-errors.test.mjs"
     ],
     "test-composition-contract": [
-      "platform/mcp/security-operations/tests/asset-alerts.test.mjs",
-      "platform/mcp/security-operations/tests/composition-nested.test.mjs",
-      "platform/mcp/security-operations/tests/evaluation-source.test.mjs",
-      "platform/mcp/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
-      "platform/mcp/security-operations/tests/native-lifecycle.test.mjs",
-      "platform/mcp/security-operations/tests/threat-services.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/asset-alerts.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/composition-nested.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-lifecycle.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-services.test.mjs"
     ],
     "test-composition-runtime": [
-      "platform/mcp/security-operations/tests/policy-response.test.mjs",
-      "platform/mcp/security-operations/tests/test.mjs",
-      "platform/mcp/security-operations/tests/threat-equivalence.test.mjs",
-      "platform/mcp/security-operations/tests/threat-runtime.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-equivalence.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-runtime.test.mjs"
     ],
     "test-report-browser": [
-      "platform/mcp/security-operations/tests/inspection-report-browser.offline.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-report-browser.offline.test.mjs"
     ],
     "test-store": [
       "platform/store/test/core.test.mjs",
@@ -94,8 +94,8 @@
     ],
     "test-plugin": [
       "platform/plugin/test/*.test.mjs",
-      "platform/mcp/security-operations/tests/native-soc-body.test.mjs",
-      "platform/mcp/security-operations/tests/threat-bridge.test.mjs"
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-soc-body.test.mjs",
+      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-bridge.test.mjs"
     ],
     "resilience": [
       "platform/test/resilience-supervisor.test.mts",

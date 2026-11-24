@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs'
+import { chmodSync, cpSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -402,11 +402,14 @@ for (const [name, specifier] of [['巡检 HTML', INSPECTION_REPORT_IMPORT], ['�
 
 test('生产扩展把固定报告和草稿模板编进独立插件', async t => {
   const f = reportModuleWorkspace(t)
+  const sourceExtension = join(process.env.HARNESS_ASSET_ROOT, 'mcp/extensions/security-operations')
+  const extensionRoot = join(f.data, 'mcp/extensions/security-operations')
+  cpSync(sourceExtension, extensionRoot, { recursive: true })
   fixedReportFlow(f.data, 'build-report', `
     import { codeLabel } from '${REPORT_ADVICE_IMPORT}'
     export const create = () => ({ inputSchema: { description: codeLabel() }, connections: () => [] })
   `)
-  const builder = join(program, 'platform/mcp/security-operations/build.mjs')
+  const builder = join(extensionRoot, 'build.mjs')
   const build = () => execFileSync(process.execPath, [builder], {
     encoding: 'utf8', env: { ...process.env, HARNESS_ASSET_ROOT: f.data, HARNESS_PROGRAM_ROOT: program },
     stdio: ['ignore', 'pipe', 'pipe'],

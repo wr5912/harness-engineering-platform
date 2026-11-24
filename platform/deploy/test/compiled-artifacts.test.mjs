@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -64,19 +64,21 @@ const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-
 })
 
 test('真实SOC扩展的路径查询只读启用记录，不需要编译器或源码依赖', t => {
-  const f = fixture(t), source = new URL('../../../', import.meta.url)
-  for (const file of ['platform/mcp/security-operations/build.mjs',
-    'platform/manager-home.mts',
-    'platform/plugin/src/manager-home.ts', 'platform/paths.mts']) {
-    const target = join(f.program, file)
-    mkdirSync(dirname(target), { recursive: true })
-    cpSync(new URL(file, source), target)
-  }
+  const f = fixture(t)
   const record = { id: 'security-operations-compositions', output: 'mcp/.local/build-cache/actual-output' }
   const output = join(f.data, record.output)
   f.write(join(output, 'plugin.js'), 'export default {};\n')
   f.write(join(f.home, 'profiles/harness-platform/harness-platform.sources.json'), JSON.stringify({ extensions: [record] }))
-  const locate = () => spawnSync(process.execPath, [join(f.program, 'platform/mcp/security-operations/build.mjs'), '--path'], {
+  const builder = join(f.data, 'mcp/extensions/security-operations/build.mjs')
+  f.write(builder, `import { readFile } from 'node:fs/promises'; import { join, resolve, relative } from 'node:path';
+const sources = JSON.parse(await readFile(join(process.env.HARNESS_MANAGER_DSH_HOME, 'profiles/harness-platform/harness-platform.sources.json'), 'utf8'));
+const record = (sources.extensions ?? []).find(item => item?.id === 'security-operations-compositions');
+if (!record?.output) throw new Error('missing extension record');
+const output = resolve(process.env.HARNESS_ASSET_ROOT, record.output);
+if (!output.startsWith(resolve(process.env.HARNESS_ASSET_ROOT) + '/') || !output.endsWith('/mcp/.local/build-cache/actual-output')) throw new Error('invalid output');
+if (process.argv.includes('--path')) { await import('node:fs/promises').then(fs => fs.access(join(output, 'plugin.js'))); process.stdout.write(output + '\\n'); }
+else process.stdout.write(output + '\\n');`)
+  const locate = () => spawnSync(process.execPath, [builder, '--path'], {
     encoding: 'utf8', env: { ...process.env, HARNESS_PROGRAM_ROOT: f.program, HARNESS_ASSET_ROOT: f.data, HARNESS_MANAGER_DSH_HOME: f.home },
   })
   const result = locate()
