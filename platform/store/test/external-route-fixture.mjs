@@ -13,6 +13,7 @@ import { activateBusinessControl, backfillExternalBusinessControl, importBusines
   reconcileBusinessAuthority, refreshBusinessProjection } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { createStore, readDatabaseUrl } from '../store.mts'
+import { verifyExternalSaves } from './external-save-fixture.mjs'
 
 const require = createRequire(new URL('../../plugin/package.json', import.meta.url))
 const { sql } = require('kysely')
@@ -328,7 +329,7 @@ export async function verifyExternalRoute(adminFile, appFile) {
     assert.equal((await call('request', remove)).value?.detail.instance.state, 'removed')
     assert.equal((await call('list', {})).value?.instances.length, 0)
     await assert.rejects(machine.verify(token, 'weather-report'), { code: 'invalid_instance' })
-    assert.equal((await call('save', { requestId: 'weather-new-declaration' })).error?.code, 'external_declaration_update_required')
+    assert.equal((await call('save', { requestId: 'weather-new-declaration' })).error?.code, 'conflict')
     const records = (await call('records', {})).value.records
     const managementEvents = records.filter(row => row.stage === 'management')
     assert.deepEqual(managementEvents.map(row => row.operation).sort(), ['disable', 'enable', 'remove', 'verify'])
@@ -341,6 +342,13 @@ export async function verifyExternalRoute(adminFile, appFile) {
     assert.equal(readFileSync(old.file, 'utf8'), decoy)
     assert.equal(readFileSync(live.auditFile, 'utf8'), frozenSource)
     assert.deepEqual(readFileSync(configPath), originalConfig)
+    const editable = await createWorkspace('editable')
+    const editablePlan = await planBusinessControlPostgresImport(editable.data, appFile)
+    await importBusinessControl(editable.data, appFile, editablePlan.source_digest)
+    await activateBusinessControl(editable.data, appFile, editablePlan.source_digest)
+    const editableRpc = createExternalInstancesHandler(editable.data)
+    await verifyExternalSaves({ admin, root: editable.data, workspace: editable.workspace, originalId: instanceId,
+      call: (action, args) => editableRpc(action, args, signal, owner) })
   } finally {
     handler?.close()
     if (server?.listening) {

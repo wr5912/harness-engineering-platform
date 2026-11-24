@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
-import type { ExternalManagementOperation } from '../../../../store/external-management.mts'
+import type { ExternalManagementOperation, ExternalSaveGuard } from '../../../../store/external-management.mts'
 import type { ExternalRuntimeRegistration, ManagementReceipt } from '../../../../store/external-management-legacy.mts'
 import { externalManagementAuthorityStore } from '../../business-control/authority.ts'
 import { workspaceConfigPath } from '../../workspace.ts'
 import { externalPostgresOperation } from './access-state.ts'
 import { appendExternalRecord, applyExternalManagement, digest, ExternalAccessError, externalDetail, externalInstances, getExternalInstance,
-  mutateExternal, projectExternalDetail, projectExternalList, readExternalRecords, readExternalRegistry, text } from './registry.ts'
+  mutateExternal, prepareExternalSave, projectExternalDetail, projectExternalList, readExternalRecords, readExternalRegistry, text, writeExternalSave, type ExternalSavePlan } from './registry.ts'
 import type { ExternalInstance, ExternalRecord, ExternalVerification } from './types.ts'
 
 type ManagementAuthority = NonNullable<Awaited<ReturnType<typeof externalManagementAuthorityStore>>>
@@ -27,33 +27,51 @@ function projectInstance(declared: ExternalInstance, runtime?: ExternalRuntimeRe
     ...(current && runtime.activation ? { activation: runtime.activation } : {}) }
 }
 
-function projectedRegistry(root: string, runtime: ExternalRuntimeRegistration[]) {
+function guardInstance(instance: ExternalInstance, pending?: ExternalSaveGuard): ExternalInstance | undefined {
+  if (pending?.guard === 'new') return undefined
+  if (!pending || pending.guard === 'metadata' || instance.state === 'removed') return instance
+  if (instance.entryState !== 'disabled') instance.entryState = 'pending'
+  delete instance.activation
+  if (pending.guard === 'binding') delete instance.verification
+  return instance
+}
+
+function projectedRegistry(root: string, runtime: ExternalRuntimeRegistration[], pending: ExternalSaveGuard[]) {
   const { registry, revision } = readExternalRegistry(root, true)
   const rows = new Map(runtime.map(row => [row.id, row]))
-  registry.instances = registry.instances.map(instance => projectInstance(instance, rows.get(instance.id)))
+  const guarding = new Map(pending.map(row => [row.instanceId, row]))
+  registry.instances = registry.instances.flatMap(instance => {
+    const projected = guardInstance(projectInstance(instance, rows.get(instance.id)), guarding.get(instance.id))
+    return projected ? [projected] : []
+  })
+  const newAgents = new Set(pending.filter(row => row.guard === 'new').map(row => row.agentId))
+  registry.agents = registry.agents.filter(agent => !newAgents.has(agent.id) || registry.instances.some(instance => instance.agentId === agent.id))
   const path = workspaceConfigPath(root, 'business-access.json')
   let policy = ''
   try { policy = readFileSync(path, 'utf8') } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-  return { registry, revision: digest([revision, policy, runtime.map(row => [row.id, row.revision]), registry.instances.map(row => row.bindingDigest)]) }
+  return { registry, revision: digest([revision, policy, runtime.map(row => [row.id, row.revision]), registry.instances.map(row => row.bindingDigest), pending]) }
 }
 
-function registrationRows(root: string, pg: ManagementAuthority, id?: string) {
-  return externalPostgresOperation(() => pg.store.readExternalRegistrations(root, pg.url, id))
+function readManagement<T>(root: string, pg: ManagementAuthority, project: (rows: ExternalRuntimeRegistration[], pending: ExternalSaveGuard[]) => T, id?: string) {
+  return externalPostgresOperation(() => pg.store.readExternalManagement(root, pg.url, project, id))
 }
 
 export async function currentExternalInstance(root: string, id: string) {
   const pg = await authority()
   if (!pg) return getExternalInstance(root, id)
-  const rows = await registrationRows(root, pg, id)
-  const declared = readExternalRegistry(root, true).registry.instances.find(instance => instance.id === id)
-  return declared && projectInstance(declared, rows[0])
+  return readManagement(root, pg, ([runtime], [pending]) => {
+    const declared = readExternalRegistry(root, true).registry.instances.find(instance => instance.id === id)
+    return declared && guardInstance(projectInstance(declared, runtime), pending)
+  }, id)
 }
 
 export async function currentExternalList(root: string) {
   const pg = await authority()
   if (!pg) return externalInstances(root)
-  const { registry, revision } = projectedRegistry(root, await registrationRows(root, pg))
-  return projectExternalList(root, registry, revision)
+  return readManagement(root, pg, (rows, pending) => {
+    const { registry, revision } = projectedRegistry(root, rows, pending)
+    return projectExternalList(root, registry, revision)
+  })
 }
 
 function records(root: string, pg: ManagementAuthority, query: Parameters<ManagementAuthority['store']['readExternalAuditRecords']>[2]) {
@@ -82,8 +100,10 @@ export async function externalAccessWasDenied(root: string, id: string, requestI
 
 async function detail(root: string, pg: ManagementAuthority, id: string, includeRemoved = false) {
   const entries = await records(root, pg, { instanceId: id })
-  const { registry, revision } = projectedRegistry(root, await registrationRows(root, pg))
-  return projectExternalDetail(root, registry, revision, id, entries, includeRemoved)
+  return readManagement(root, pg, (rows, pending) => {
+    const { registry, revision } = projectedRegistry(root, rows, pending)
+    return projectExternalDetail(root, registry, revision, id, entries, includeRemoved)
+  })
 }
 
 export async function currentExternalDetail(root: string, id: string) {
@@ -103,18 +123,52 @@ export async function replayExternalManagement(root: string, operation: Operatio
   const pg = await authority()
   if (!pg) return
   const request = requestFor(operation, payload), receipt = await lookup(root, pg, request.id)
-  if (!receipt) return
+  if (!receipt) {
+    if (operation === 'verify') {
+      const id = text(payload.id, '实例标识')
+      await readManagement(root, pg, (_, pending) => assertSaveSettled(id, pending), id)
+    }
+    return
+  }
   if (receipt.digest !== request.digest) throw new ExternalAccessError('conflict', '请求标识已用于不同操作', 409)
   return detail(root, pg, receipt.instanceId, true)
 }
 
+function assertSaveSettled(id: string, pending: ExternalSaveGuard[]) {
+  if (pending.some(item => item.instanceId === id)) throw new ExternalAccessError('external_save_in_progress', '请先核对该实例原保存请求', 409)
+}
+
+function savedRegistration(plan: ExternalSavePlan, previous: ExternalRuntimeRegistration | undefined, guard: ExternalSaveGuard['guard']): ExternalRuntimeRegistration {
+  const current = previous?.bindingDigest === plan.bindingDigest
+  const verification = current && guard !== 'binding' && guard !== 'new' ? previous?.verification : undefined
+  const activation = current && guard === 'metadata' ? previous?.activation : undefined
+  const entryState = previous?.entryState === 'disabled' ? 'disabled' : activation ? previous!.entryState : 'pending'
+  return { id: plan.instance.after.id, revision: (previous?.revision ?? 0) + 1, updatedAt: new Date().toISOString(),
+    bindingDigest: plan.bindingDigest, entryState, removed: false,
+    ...(verification ? { verification } : {}), ...(activation ? { activation } : {}) }
+}
+
+async function settleSave(root: string, pg: ManagementAuthority, requestId: string) {
+  const result = await externalPostgresOperation(() => pg.store.settleExternalSave(root, pg.url, requestId, (plan, previous, guard) => {
+    try { writeExternalSave(root, plan) }
+    catch (error) {
+      if (error instanceof ExternalAccessError && error.code === 'external_save_conflict') throw error
+      throw new ExternalAccessError('external_save_pending', '外接声明暂不能完成写入，请保留原请求继续核对', 503)
+    }
+    return savedRegistration(plan, previous, guard)
+  }))
+  if (result.conflict) throw new ExternalAccessError('external_save_conflict', '外接声明或停用状态已变化，已保留现场，请刷新后重新核对', 409)
+  return result.id
+}
+
 export async function currentExternalRequest(root: string, requestId: string) {
-  const pg = await authority(), receipt = pg && await lookup(root, pg, requestId)
-  if (pg && receipt) return detail(root, pg, receipt.instanceId, true)
+  const pg = await authority()
   if (pg) {
-    const { registry } = projectedRegistry(root, await registrationRows(root, pg))
+    const saved = await settleSave(root, pg, requestId)
+    if (saved) return detail(root, pg, saved, true)
     const entries = await records(root, pg, { requestId, invocationOnly: true })
-    const instance = registry.instances.find(instance => instance.state !== 'removed' && entries.some(row => row.instanceId === instance.id))
+    const instance = await readManagement(root, pg, (rows, pending) => projectedRegistry(root, rows, pending).registry.instances
+      .find(instance => instance.state !== 'removed' && entries.some(row => row.instanceId === instance.id)))
     return instance && detail(root, pg, instance.id)
   }
   const instance = externalInstances(root).instances.find(instance => readExternalRecords(root, instance.id).some(record => record.requestId === requestId))
@@ -124,18 +178,24 @@ export async function currentExternalRequest(root: string, requestId: string) {
 export async function changeExternalManagement(root: string, operation: Operation, payload: Record<string, unknown>, verification?: ExternalVerification) {
   const pg = await authority()
   if (!pg) return mutateExternal(root, operation, payload, verification)
-  if (operation === 'save') {
-    const previous = await replayExternalManagement(root, operation, payload)
-    if (previous) return previous
-    // 业务声明仍由 Git 保存，运行回执只写入已选 PostgreSQL 权威。
-    throw new ExternalAccessError('external_declaration_update_required', '请先在登记与业务访问声明中保存目标和策略，再验证接入', 409)
-  }
   const request = requestFor(operation, payload)
-  const id = await externalPostgresOperation(() => pg.store.persistExternalManagement(root, pg.url, operation, request, rows => {
-    const { registry, revision } = projectedRegistry(root, rows)
+  if (operation === 'save') {
+    await externalPostgresOperation(() => pg.store.reserveExternalSave(root, pg.url, request, (rows, pending) =>
+      prepareExternalSave(root, payload, () => {
+        const { registry, revision } = projectedRegistry(root, rows, pending)
+        if (payload.revision !== revision) throw new ExternalAccessError('conflict', '登记已在其他位置更新，草稿已保留，请刷新后重试', 409)
+        return registry
+      })))
+    const saved = await settleSave(root, pg, request.id)
+    if (!saved) throw new ExternalAccessError('external_save_pending', '请保留请求并核对保存结果', 503)
+    return detail(root, pg, saved, true)
+  }
+  const id = await externalPostgresOperation(() => pg.store.persistExternalManagement(root, pg.url, operation, request, (rows, pending) => {
+    const { registry, revision } = projectedRegistry(root, rows, pending)
     if (payload.revision !== revision) throw new ExternalAccessError('conflict', '登记已在其他位置更新，草稿已保留，请刷新后重试', 409)
     const instance = registry.instances.find(candidate => candidate.id === payload.id && candidate.state !== 'removed')
     if (!instance) throw new ExternalAccessError('not_found', '接入实例不存在或已移除', 404)
+    if (operation === 'verify' || operation === 'enable') assertSaveSettled(instance.id, pending)
     applyExternalManagement(root, instance, operation, verification)
     const { id, revision: next, updatedAt, entryState, bindingDigest, verification: verified, activation } = instance
     return { id, revision: next, updatedAt, entryState, bindingDigest, removed: instance.state === 'removed',

@@ -155,6 +155,40 @@ test('保存超时只查原请求，不重复创建或自动启用', async () =>
   assert.equal(saved.length, 1); assert.equal(checked.payload.requestId, saved[0].payload.requestId); assert.equal(ui.calls.some(call => call.endpoint.endsWith('/enable')), false)
 })
 
+for (const code of ['external_save_pending', 'postgres_unavailable']) test(`服务端返回 ${code} 时核对原保存请求`, async () => {
+  const ui = page(endpoint => {
+    if (endpoint.endsWith('/save')) return { ok: false, error: { code, message: '保存待核对' } }
+    if (endpoint.endsWith('/request')) return { ok: true, value: { found: true, detail } }
+  })
+  await openRegistration(ui)
+  ui.type('接入智能体名称', '固定角色')
+  await ui.button('保存草稿').props.onClick()
+  await ui.settle()
+  assert.ok(ui.button('核对保存结果'))
+  await ui.button('核对保存结果').props.onClick()
+  await ui.settle()
+  const saves = ui.calls.filter(call => call.endpoint.endsWith('/save'))
+  assert.equal(saves.length, 1)
+  assert.equal(ui.calls.find(call => call.endpoint.endsWith('/request')).payload.requestId, saves[0].payload.requestId)
+  assert.ok(!ui.calls.some(call => call.endpoint.endsWith('/enable')))
+})
+
+test('原保存意图确认冲突后开放草稿恢复', async () => {
+  const ui = page(endpoint => {
+    if (endpoint.endsWith('/save')) return { ok: false, error: { code: 'external_save_pending', message: '保存待核对' } }
+    if (endpoint.endsWith('/request')) return { ok: false, error: { code: 'external_save_conflict', message: '外接声明已变化，已保留现场' } }
+  })
+  await openRegistration(ui)
+  ui.type('接入智能体名称', '保留此草稿')
+  await ui.button('保存草稿').props.onClick()
+  await ui.settle()
+  await ui.button('核对保存结果').props.onClick()
+  await ui.settle()
+  assert.ok(ui.button('保留草稿并读取最新版本'))
+  assert.equal(ui.field('接入智能体名称').props.value, '保留此草稿')
+  assert.equal(ui.calls.filter(call => call.endpoint.endsWith('/save')).length, 1)
+})
+
 for (const lostPhase of ['verify', 'enable']) test(`${lostPhase}响应丢失回读真实阶段ID，锁草稿不继续写入`, async () => {
   let current = detail
   const ui = page(endpoint => {

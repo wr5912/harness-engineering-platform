@@ -275,8 +275,13 @@ export function ExternalInstancesPage({ rpc, active = true, updates, target, onN
       const value = result.detail
       if (result.found && value?.instance) { setDetail(value); selectedId.current = value.instance.id; setDraftRevision(value.revision); setPendingReadback(false); setNotice(`已从服务端核对登记与当前入口状态（${labels[entryState(value.instance, value.policy)] ?? '未知'}）；没有重复提交或继续执行后续操作。`); closeEditor(false); setDraft(emptyDraft()); setSaveRequestId(''); persistRecovery({ editor: undefined, editors: editorCache.current }); await refresh() }
       else setDraftError('尚未确认此请求已保存。请保留草稿并稍后再次核对，不会自动重复登记。')
-    } catch (error) { setDraftError(`保存结果仍待核对：${message(error)}`) }
-    finally { setBusy('') }
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'external_save_conflict') {
+        setPendingReadback(false)
+        setSaveRequestId(requestId())
+        setDraftError(message(error))
+      } else setDraftError(`保存结果仍待核对：${message(error)}`)
+    } finally { setBusy('') }
   }
   async function save(enable: boolean) {
     if (!canOperate || mutation.current || pendingReadback) return
@@ -321,7 +326,11 @@ export function ExternalInstancesPage({ rpc, active = true, updates, target, onN
       delete editorCache.current[`${editorMode}:new`]; closeEditor(false); setDraft(emptyDraft()); setSaveRequestId(''); persistRecovery({ editor: undefined, editors: editorCache.current }); await refresh()
     } catch (error) {
       const text = message(error)
-      if (!(error as { responseReceived?: boolean })?.responseReceived) { setPendingReadback(true); setDraftError(`保存、验证或启用结果待核对：${text}。请先查询结果，不要重复提交。`) }
+      const response = error as { responseReceived?: boolean; code?: string }
+      if (!response?.responseReceived || response.code === 'external_save_pending' || response.code === 'postgres_unavailable') {
+        setPendingReadback(true)
+        setDraftError(`保存、验证或启用结果待核对：${text}。请先查询原请求。`)
+      }
       else { setSaveRequestId(requestId()); setDraftError(`${text}。已填写的非秘密内容保留；如登记已保存，可从详情继续验证。`) }
     } finally { mutation.current = false; setBusy('') }
   }

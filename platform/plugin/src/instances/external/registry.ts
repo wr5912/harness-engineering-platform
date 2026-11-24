@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { workspaceConfigPath, workspaceIdentity, workspaceLocalPath } from '../../workspace.ts'
 import { withWorkspaceConfigLockSync } from '../../../../env/file-lock.mts'
 import type { ExternalManagementOperation } from '../../../../store/external-management.mts'
@@ -38,13 +39,17 @@ export function externalEndpoint(value: unknown): string {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new ExternalAccessError('invalid_target', '服务地址不能包含凭据、查询参数或片段')
   return url.href.replace(/\/$/, '')
 }
-export function readExternalRegistry(root: string, postgres = false): { registry: Registry; revision: string } {
+function readExternalRegistryFile(root: string, postgres = false): { registry: Registry; revision: string } {
   const path = workspaceConfigPath(root, 'external-instances.json'), raw = existsSync(path) ? readFileSync(path, 'utf8') : ''
   const registry = raw ? JSON.parse(raw) : { schemaVersion: 1, agents: [], instances: [], requests: [] }
   if (registry.schemaVersion !== 1 || !Array.isArray(registry.agents) || !Array.isArray(registry.instances) || !postgres && !Array.isArray(registry.requests)) throw new ExternalAccessError('invalid_schema', '接入登记格式版本不受支持', 503)
+  return { registry, revision: createHash('sha256').update(raw).digest('hex') }
+}
+export function readExternalRegistry(root: string, postgres = false): { registry: Registry; revision: string } {
+  const { registry, revision } = readExternalRegistryFile(root, postgres)
   // 手工编辑同一事实源也必须使旧验证失效，不能只依赖 GUI 维护摘要。
   for (const instance of registry.instances) instance.bindingDigest = externalBindingDigest(root, instance)
-  return { registry, revision: createHash('sha256').update(raw).digest('hex') }
+  return { registry, revision }
 }
 export function readExternalBusinessConfig(root: string): Record<string, any> {
   const path = workspaceConfigPath(root, 'business-access.json')
@@ -132,6 +137,35 @@ export function applyExternalManagement(root: string, instance: ExternalInstance
   } else { instance.entryState = 'disabled'; delete instance.activation; if (operation === 'remove') instance.state = 'removed' }
   instance.revision++; instance.updatedAt = new Date().toISOString()
 }
+function planExternalSave(root: string, registry: Registry, payload: Record<string, any>, currentPolicy: (id: string) => ExternalPolicy) {
+  const agentInput = object(payload.agent ?? {}), submitted = object(payload.instance)
+  const instanceId = submitted.id ? identifier(submitted.id, '实例标识') : 'external-' + randomUUID(), existing = registry.instances.find(value => value.id === instanceId)
+  const input: Record<string, any> = { ...submitted, framework: submitted.framework === undefined ? existing?.framework : submitted.framework }
+  const agentId = input.agentId ? identifier(input.agentId, '智能体标识') : existing?.agentId ?? (agentInput.id ? identifier(agentInput.id, '智能体标识') : 'external-agent-' + randomUUID())
+  if (existing?.state === 'removed' || existing && existing.agentId !== agentId) throw new ExternalAccessError('conflict', '不能恢复已移除实例或变更其智能体身份', 409)
+  if (!['dsh', 'agentscope', 'opencode'].includes(input.framework) || input.managementMode !== undefined && input.managementMode !== 'externally-managed' || input.usageMode !== undefined && input.usageMode !== 'shared') throw new ExternalAccessError('invalid_request', '请明确框架、外部生命周期责任及共享使用方式')
+  const endpointInput = input.endpoint === undefined ? existing?.endpoint : input.endpoint
+  const endpoint = endpointInput ? externalEndpoint(endpointInput) : '', credentialRef = text(input.credentialRef === undefined ? existing?.credentialRef : input.credentialRef, '凭据引用', true)
+  if (credentialRef) identifier(credentialRef, '凭据引用')
+  let agent = registry.agents.find(value => value.id === agentId)
+  if (!agent) {
+    const frameworkName = ({ dsh: 'DSH', agentscope: 'AgentScope', opencode: 'OpenCode' } as Record<string, string>)[input.framework]
+    agent = { id: agentId, name: text(agentInput.name || `${frameworkName} 接入`, '智能体名称'), system: text(agentInput.system || (endpoint ? new URL(endpoint).hostname : '未填写'), '所属系统'), owner: text(agentInput.owner || '平台管理者', '责任主体'), ...(agentInput.description ? { description: text(agentInput.description, '说明') } : {}) }
+  } else if (['name', 'system', 'owner'].some(key => agentInput[key] !== undefined && agentInput[key] !== agent![key as 'name' | 'system' | 'owner'])) throw new ExternalAccessError('conflict', '关联已有智能体时不能静默修改公共名称、所属系统或责任主体', 409)
+  const selector = text(input.selector === undefined ? existing?.framework === input.framework ? existing?.selector : undefined : input.selector, '目标选择器', true), connectionUserId = input.framework === 'agentscope' ? connectionUser(input.connectionUserId === undefined ? existing?.connectionUserId : input.connectionUserId) : ''
+  const bindingDigest = externalBindingDigest(root, { framework: input.framework, endpoint, selector, credentialRef, connectionUserId })
+  const declaredVersion = text(input.declaredVersion === undefined ? existing?.declaredVersion : input.declaredVersion, '声明版本', true)
+  const description = text(input.description === undefined ? existing?.description : input.description, '说明', true)
+  const now = new Date().toISOString()
+  const instance: ExternalInstance = { id: instanceId, agentId, name: text(input.name || existing?.name || agent.name, '实例名称'), framework: input.framework, endpoint, ...(selector ? { selector } : {}), ...(credentialRef ? { credentialRef } : {}), ...(connectionUserId ? { connectionUserId } : {}),
+    ...(declaredVersion ? { declaredVersion } : {}), ...(description ? { description } : {}),
+    location: text(input.location === undefined ? existing?.location : input.location, '运行位置', true), instanceOwner: text(input.instanceOwner === undefined ? existing?.instanceOwner ?? agent.owner : input.instanceOwner, '实例责任主体', true),
+    managementMode: 'externally-managed', usageMode: 'shared', state: endpoint ? 'registered' : 'draft', revision: (existing?.revision ?? 0) + 1, bindingDigest, entryState: existing?.bindingDigest === bindingDigest ? existing.entryState : 'pending',
+    ...(existing?.bindingDigest === bindingDigest && existing.verification ? { verification: existing.verification } : {}), createdAt: existing?.createdAt ?? now, updatedAt: now }
+  const policy = validPolicy(payload.policy ?? (existing ? currentPolicy(instanceId) : { subjects: ['platform-owner'], actions: ['agent:access', 'session:create', 'session:prompt', 'session:read', 'session:events'], enabled: true }), instanceId)
+  return { agent, existing, instance, policy }
+}
+
 /** 登记和策略同一应用操作协调；只有最后提交的匹配激活引用才形成入口。 */
 export function mutateExternal(root: string, operation: 'save' | ExternalManagementOperation, payload: Record<string, any>, verification?: ExternalVerification): ExternalDetail {
   const path = workspaceConfigPath(root, 'external-instances.json'), requestId = text(payload.requestId, '请求标识'), requestDigest = digest([operation, payload])
@@ -143,32 +177,12 @@ export function mutateExternal(root: string, operation: 'save' | ExternalManagem
     if (payload.revision !== revision) throw new ExternalAccessError('conflict', '登记已在其他位置更新，草稿已保留，请刷新后重试', 409)
     let instance: ExternalInstance | undefined
     if (operation === 'save') {
-      const agentInput = object(payload.agent ?? {}), submitted = object(payload.instance)
-      const instanceId = submitted.id ? identifier(submitted.id, '实例标识') : 'external-' + randomUUID(), existing = registry.instances.find(value => value.id === instanceId)
-      const input: Record<string, any> = { ...submitted, framework: submitted.framework === undefined ? existing?.framework : submitted.framework }
-      const agentId = input.agentId ? identifier(input.agentId, '智能体标识') : existing?.agentId ?? (agentInput.id ? identifier(agentInput.id, '智能体标识') : 'external-agent-' + randomUUID())
-      if (existing?.state === 'removed' || existing && existing.agentId !== agentId) throw new ExternalAccessError('conflict', '不能恢复已移除实例或变更其智能体身份', 409)
-      if (!['dsh', 'agentscope', 'opencode'].includes(input.framework) || input.managementMode !== undefined && input.managementMode !== 'externally-managed' || input.usageMode !== undefined && input.usageMode !== 'shared') throw new ExternalAccessError('invalid_request', '请明确框架、外部生命周期责任及共享使用方式')
-      const endpointInput = input.endpoint === undefined ? existing?.endpoint : input.endpoint
-      const endpoint = endpointInput ? externalEndpoint(endpointInput) : '', credentialRef = text(input.credentialRef === undefined ? existing?.credentialRef : input.credentialRef, '凭据引用', true)
-      if (credentialRef) identifier(credentialRef, '凭据引用')
-      let agent = registry.agents.find(value => value.id === agentId)
-      if (!agent) {
-        const frameworkName = ({ dsh: 'DSH', agentscope: 'AgentScope', opencode: 'OpenCode' } as Record<string, string>)[input.framework]
-        agent = { id: agentId, name: text(agentInput.name || `${frameworkName} 接入`, '智能体名称'), system: text(agentInput.system || (endpoint ? new URL(endpoint).hostname : '未填写'), '所属系统'), owner: text(agentInput.owner || '平台管理者', '责任主体'), ...(agentInput.description ? { description: text(agentInput.description, '说明') } : {}) }
-        registry.agents.push(agent)
-      } else if (['name', 'system', 'owner'].some(key => agentInput[key] !== undefined && agentInput[key] !== agent![key as 'name' | 'system' | 'owner'])) throw new ExternalAccessError('conflict', '关联已有智能体时不能静默修改公共名称、所属系统或责任主体', 409)
-      const selector = text(input.selector === undefined ? existing?.framework === input.framework ? existing?.selector : undefined : input.selector, '目标选择器', true), connectionUserId = input.framework === 'agentscope' ? connectionUser(input.connectionUserId === undefined ? existing?.connectionUserId : input.connectionUserId) : ''
-      const bindingDigest = externalBindingDigest(root, { framework: input.framework, endpoint, selector, credentialRef, connectionUserId })
-      const declaredVersion = text(input.declaredVersion === undefined ? existing?.declaredVersion : input.declaredVersion, '声明版本', true)
-      const description = text(input.description === undefined ? existing?.description : input.description, '说明', true)
-      const now = new Date().toISOString()
-      instance = { id: instanceId, agentId, name: text(input.name || existing?.name || agent.name, '实例名称'), framework: input.framework, endpoint, ...(selector ? { selector } : {}), ...(credentialRef ? { credentialRef } : {}), ...(connectionUserId ? { connectionUserId } : {}),
-        ...(declaredVersion ? { declaredVersion } : {}), ...(description ? { description } : {}),
-        location: text(input.location === undefined ? existing?.location : input.location, '运行位置', true), instanceOwner: text(input.instanceOwner === undefined ? existing?.instanceOwner ?? agent.owner : input.instanceOwner, '实例责任主体', true),
-        managementMode: 'externally-managed', usageMode: 'shared', state: endpoint ? 'registered' : 'draft', revision: (existing?.revision ?? 0) + 1, bindingDigest, entryState: existing?.bindingDigest === bindingDigest ? existing.entryState : 'pending',
-        ...(existing?.bindingDigest === bindingDigest && existing.verification ? { verification: existing.verification } : {}), createdAt: existing?.createdAt ?? now, updatedAt: now }
-      const policy = validPolicy(payload.policy ?? (existing ? externalPolicy(root, instanceId) : { subjects: ['platform-owner'], actions: ['agent:access', 'session:create', 'session:prompt', 'session:read', 'session:events'], enabled: true }), instanceId), businessPath = workspaceConfigPath(root, 'business-access.json')
+      const planned = planExternalSave(root, registry, payload, id => externalPolicy(root, id))
+      const { agent, existing, policy } = planned
+      instance = planned.instance
+      const { id: instanceId, bindingDigest } = instance
+      const businessPath = workspaceConfigPath(root, 'business-access.json')
+      if (!registry.agents.some(value => value.id === agent.id)) registry.agents.push(agent)
       withWorkspaceConfigLockSync(root, 'business-access.json', configurationBusy, () => { const config = readExternalBusinessConfig(root); config.externalInstances = [...(config.externalInstances ?? []).filter((value: ExternalPolicy) => value.instanceId !== instanceId), policy]; atomic(businessPath, config) })
       if (existing?.bindingDigest === bindingDigest && existing.activation?.policyDigest === digest(policy)) instance.activation = existing.activation
       else instance.entryState = 'pending'
@@ -218,4 +232,130 @@ export function externalConnectionUserId(root: string, value: Pick<ExternalInsta
 export function externalCredentialRefs(root: string): string[] {
   const directory = workspaceLocalPath(root, 'credentials', 'external')
   return existsSync(directory) ? readdirSync(directory).filter(name => /^[a-z0-9]+(?:-[a-z0-9]+)*\.json$/.test(name)).map(name => name.slice(0, -5)).sort() : []
+}
+
+type ExternalDeclaration = Omit<ExternalInstance, 'state' | 'revision' | 'bindingDigest' | 'entryState' | 'verification' | 'activation' | 'updatedAt'>
+type Change<T> = { before: T | null; after: T }
+
+export interface ExternalSavePlan {
+  agent: Change<ExternalAgent>
+  instance: Change<ExternalDeclaration>
+  policy: Change<ExternalPolicy> | null
+  bindingDigest: string
+  kind: 'new' | 'binding' | 'policy' | 'metadata'
+}
+
+function externalDeclaration(value: ExternalInstance): ExternalDeclaration {
+  const { state, revision, bindingDigest, entryState, verification, activation, updatedAt, ...declaration } = value
+  return declaration
+}
+
+function editedDeclaration(previous: ExternalInstance, candidate: ExternalInstance, submitted: Record<string, unknown>) {
+  const declaration = externalDeclaration(previous)
+  const fields = ['name', 'framework', 'endpoint', 'selector', 'credentialRef', 'connectionUserId', 'declaredVersion', 'description', 'location', 'instanceOwner'] as const
+  for (const field of fields) {
+    const targetChanged = (field === 'selector' || field === 'connectionUserId') && submitted.framework !== undefined
+    if (submitted[field] === undefined && !targetChanged) continue
+    const value = candidate[field]
+    if (value === undefined) delete declaration[field]
+    else Object.assign(declaration, { [field]: value })
+  }
+  return declaration
+}
+
+function requireDeclarationFiles(root: string) {
+  const directory = dirname(workspaceConfigPath(root, 'external-instances.json'))
+  mkdirSync(directory, { recursive: true })
+  if (realpathSync(directory) !== join(realpathSync(root), 'config')) throw new ExternalAccessError('invalid_target', '外接声明目录须位于当前工作区')
+  for (const name of ['external-instances.json', 'business-access.json']) {
+    const file = join(directory, name)
+    try {
+      if (!lstatSync(file).isFile()) throw new ExternalAccessError('invalid_target', '外接声明必须是普通文件')
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  }
+}
+
+function withExternalDeclarationLocks<T>(root: string, action: () => T): T {
+  return withWorkspaceConfigLockSync(root, 'external-instances.json', configurationBusy, () =>
+    withWorkspaceConfigLockSync(root, 'business-access.json', configurationBusy, () => {
+      requireDeclarationFiles(root)
+      return action()
+    }))
+}
+
+export function prepareExternalSave(root: string, payload: Record<string, any>, project: () => Registry): ExternalSavePlan {
+  return withExternalDeclarationLocks(root, () => {
+    const registry = project()
+    const { registry: stored } = readExternalRegistryFile(root, true)
+    const access = readExternalBusinessConfig(root)
+    const policies: ExternalPolicy[] = access.externalInstances ?? []
+    const { agent, existing, instance, policy } = planExternalSave(root, registry, payload, id =>
+      policies.find(row => row.instanceId === id) ?? { instanceId: id, subjects: [], actions: [], enabled: false })
+    const before = stored.instances.find(row => row.id === instance.id)
+    const after = existing && before ? editedDeclaration(before, instance, payload.instance) : externalDeclaration(instance)
+    const bindingDigest = externalBindingDigest(root, after)
+    const beforePolicy = policies.find(row => row.instanceId === instance.id) ?? null
+    const afterPolicy = !existing || payload.policy !== undefined ? { ...beforePolicy, ...policy } : beforePolicy
+    const kind = !existing ? 'new' : existing.bindingDigest !== bindingDigest ? 'binding'
+      : !isDeepStrictEqual(beforePolicy, afterPolicy) ? 'policy' : 'metadata'
+    return {
+      agent: { before: stored.agents.find(row => row.id === agent.id) ?? null, after: agent },
+      instance: { before: before ? externalDeclaration(before) : null, after },
+      policy: afterPolicy ? { before: beforePolicy, after: afterPolicy } : null,
+      bindingDigest, kind,
+    }
+  })
+}
+
+function fileChange<T, U = T>(rows: T[], match: (row: T) => boolean, change: Change<U>, view: (row: T) => U) {
+  const matches = rows.filter(match)
+  const existing = matches.length ? view(matches[0]) : null
+  const saved = isDeepStrictEqual(existing, change.after)
+  if (matches.length > 1 || !saved && !isDeepStrictEqual(existing, change.before)) {
+    throw new ExternalAccessError('external_save_conflict', '外接声明目标已被其他编辑更新，已保留现场', 409)
+  }
+  return !saved
+}
+
+function replaceRow<T>(rows: T[], next: T, match: (row: T) => boolean): T[] {
+  if (!rows.some(match)) return [...rows, next]
+  return rows.map(row => match(row) ? next : row)
+}
+
+export function writeExternalSave(root: string, plan: ExternalSavePlan) {
+  return withExternalDeclarationLocks(root, () => {
+    const check = () => {
+      const { registry } = readExternalRegistryFile(root, true)
+      const access = readExternalBusinessConfig(root)
+      const policies: ExternalPolicy[] = access.externalInstances ?? []
+      const agentId = plan.agent.after.id, instanceId = plan.instance.after.id
+      const matchAgent = (row: ExternalAgent) => row.id === agentId
+      const matchInstance = (row: ExternalInstance) => row.id === instanceId
+      const matchPolicy = (row: ExternalPolicy) => row.instanceId === instanceId
+      const agentChange = fileChange(registry.agents, matchAgent, plan.agent, row => row)
+      const instanceChange = fileChange(registry.instances, matchInstance, plan.instance, externalDeclaration)
+      if (!plan.policy && policies.some(matchPolicy)) {
+        throw new ExternalAccessError('external_save_conflict', '外接入口授权已被其他编辑更新，已保留现场', 409)
+      }
+      const policyChange = plan.policy !== null && fileChange(policies, matchPolicy, plan.policy, row => row)
+      if (externalBindingDigest(root, plan.instance.after) !== plan.bindingDigest) {
+        throw new ExternalAccessError('external_save_conflict', '外接凭据在保存过程中变化，请刷新后重新核对', 409)
+      }
+      return { registry, access, policies, matchAgent, matchInstance, matchPolicy, agentChange, instanceChange, policyChange }
+    }
+    const current = check()
+    if (current.policyChange && plan.policy) {
+      const next = { ...plan.policy.after, ...validPolicy(plan.policy.after, plan.instance.after.id) }
+      current.access.externalInstances = replaceRow(current.policies, next, current.matchPolicy)
+      atomic(workspaceConfigPath(root, 'business-access.json'), current.access)
+    }
+    if (current.agentChange || current.instanceChange) {
+      const path = workspaceConfigPath(root, 'external-instances.json')
+      const agents = replaceRow(current.registry.agents, plan.agent.after, current.matchAgent)
+      const instances: ExternalDeclaration[] = replaceRow(current.registry.instances as ExternalDeclaration[], plan.instance.after, row => row.id === plan.instance.after.id)
+      atomic(path, { ...current.registry, agents, instances })
+    }
+    const after = check()
+    if (after.agentChange || after.instanceChange || after.policyChange) throw new ExternalAccessError('external_save_conflict', '外接声明回读不一致，已保留现场', 409)
+  })
 }
