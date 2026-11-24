@@ -21,10 +21,10 @@ if (process.argv.includes('--path')) {
   process.exit(0)
 }
 const data = join(assetRoot, 'mcp')
-const { ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, REPORT_DOCUMENT_IMPORT, assertReportModuleImports,
+const { ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, assertReportModuleImports,
   businessModule, reportModuleBindings } = await import('../../extensions/business-module.mts')
 const { modules, unresolved, aliases: reportAliases } = reportModuleBindings(assetRoot)
-const extensionLeaves = [[ASSET_ALERTS_IMPORT, '资产告警'], [COMPOSITION_TEMPLATES_IMPORT, '编排模板']]
+const extensionLeaves = [[ASSET_ALERTS_IMPORT, '资产告警'], [COMPOSITION_TEMPLATES_IMPORT, '编排模板'], [THREAT_REPLAY_IMPORT, '研判复播制品']]
   .map(([specifier, label]) => ({ specifier, label, ...businessModule(assetRoot, specifier) }))
 if (unresolved.has(REPORT_DOCUMENT_IMPORT)) throw unresolved.get(REPORT_DOCUMENT_IMPORT)
 const fixedSources = new Map([...modules.values(), ...extensionLeaves].map(entry => [entry.file, 'business/' + entry.path]))

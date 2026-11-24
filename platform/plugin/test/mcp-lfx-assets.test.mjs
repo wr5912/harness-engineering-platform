@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ASSET_ALERTS_IMPORT, businessModule, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
-  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT } from '../../extensions/business-module.mts'
+  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -396,21 +396,25 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   const documentBinding = { ...f.binding, export: './report-document-v1',
     sha256: createHash('sha256').update(document).digest('hex') }
   writeFileSync(documentPath, document)
+  const replay = 'export function requiredThreatReplayArtifacts() { return ["result.json"] }'
+  const replayPath = join(f.packagePath, 'replay-artifacts.mjs')
   const template = 'export function seedThreatCompositions(connectionId, catalog) { catalog.compositions.push({id:"fixed-draft", draft:{connectionId}}) }'
   const templatePath = join(f.packagePath, 'composition-templates.mjs')
-  const register = (advice, source, templateSource = template) => {
+  const register = (advice, source, templateSource = template, replaySource = replay) => {
     const assetFile = join(f.packagePath, 'asset-alerts.mjs')
     writeFileSync(assetFile, source)
     writeFileSync(templatePath, templateSource)
+    writeFileSync(replayPath, replaySource)
     f.register(advice, {
       [REPORT_DOCUMENT_IMPORT]: documentBinding,
+      [THREAT_REPLAY_IMPORT]: { ...f.binding, export: './replay-artifacts-v1', sha256: createHash('sha256').update(replaySource).digest('hex') },
       [ASSET_ALERTS_IMPORT]: { ...f.binding, export: './asset-alerts-v1', sha256: createHash('sha256').update(source).digest('hex') },
       [COMPOSITION_TEMPLATES_IMPORT]: { ...f.binding, export: './composition-templates-v1', sha256: createHash('sha256').update(templateSource).digest('hex') },
     })
   }
   writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({
     exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs', './report-document-v1': './report-document.mjs',
-      './composition-templates-v1': './composition-templates.mjs' },
+      './composition-templates-v1': './composition-templates.mjs', './replay-artifacts-v1': './replay-artifacts.mjs' },
   }))
   const asset = 'export const assetAlertsFlow = { steps: () => ["固定资产查询"] }'
   assert.throws(build, /资产告警|唯一的工作区导入登记/)
@@ -421,6 +425,11 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   rmSync(documentPath)
   assert.throws(build, /report-document.*包、公开导出或文件不可用/)
   writeFileSync(documentPath, document)
+  rmSync(replayPath)
+  assert.throws(build, /threat-replay.*包、公开导出或文件不可用/)
+  writeFileSync(replayPath, 'export function requiredThreatReplayArtifacts() { return [] }')
+  assert.throws(build, /threat-replay.*内容摘要不一致/)
+  writeFileSync(replayPath, replay)
   const output = build()
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
   writeFileSync(f.file, updated)
@@ -438,6 +447,8 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   assert.throws(build, /编排模板业务模块必须为无依赖的固定导出/)
   writeFileSync(templatePath, template)
   assert.throws(build, /composition-templates.*内容摘要不一致/)
+  register(updatedBinding, asset, template, 'import { codeLabel } from "./advice.mjs"; export const requiredThreatReplayArtifacts = () => [codeLabel()]')
+  assert.throws(build, /研判复播制品业务模块必须为无依赖的固定导出/)
   rmSync(f.file)
   const plugin = await import(pathToFileURL(join(output, 'plugin.js')).href)
   const extension = {}

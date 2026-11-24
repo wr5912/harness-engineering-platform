@@ -9,6 +9,7 @@ import { threatPython } from './python.ts'
 import type { ThreatArtifact, ThreatBindings, ThreatPhaseStatus, ThreatResult, ThreatRuntime, ThreatRuntimeOptions, ThreatServices, ThreatStage, ThreatTrace } from './types.ts'
 import type { CompositionExecutionContext } from '@harness-platform/mcp/extension'
 import { publicErrorText } from '@hep-extension/report-document'
+import { requiredThreatReplayArtifacts } from '@hep-extension/threat-replay'
 
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const STAGES: ThreatStage[] = ['collect', 'infer', 'writeback', 'report']
@@ -79,16 +80,12 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
 
   async function assertSavedResult(id: string, context: Context) {
     // 跨源码版本仅回读已保存的完整结果；旧 Run 没有逐文件摘要，不回填或重写历史。
-    const required = ['result.json']
-    if (context.result.route === 'fast_classification') required.push('fusion/fast-classification-output.json')
-    if (context.phases.infer === 'completed' && context.result.route === 'five_source') required.push('model/model-analysis-output.json', 'model/validation.json')
-    if (context.phases.writeback === 'completed' && context.result.status === 'completed') required.push('report.html', 'storage.json')
-    if (context.phases.report === 'completed') required.push('summary.json', 'summary.md')
     try {
       const root = await checkedRunDirectory(id)
-      for (const name of required) {
+      for (const name of requiredThreatReplayArtifacts(context)) {
         let file = root
         const parts = name.split('/')
+        if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) throw new Error('invalid_artifact_path')
         for (const [index, part] of parts.entries()) {
           file = join(file, part)
           const stat = await lstat(file), last = index === parts.length - 1
