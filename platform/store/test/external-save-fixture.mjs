@@ -31,7 +31,11 @@ async function failRegistryWrite(file, attempt) {
 export async function verifyExternalSaves({ admin, call, root, workspace, originalId, dataCommand, backup, restore, readOtherWorkspace }) {
   const registry = join(root, 'config/external-instances.json')
   const access = join(root, 'config/business-access.json')
-  const list = async () => (await call('list', {})).value
+  const list = async () => {
+    const response = await call('list', {})
+    assert.equal(response.ok, true, JSON.stringify(response.error))
+    return response.value
+  }
   const revision = async () => (await list()).revision
   const settle = requestId => call('request', { requestId })
   const newSave = async requestId => ({ revision: await revision(), requestId,

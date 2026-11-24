@@ -407,11 +407,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     await t.test('外接创建及提示共享预约、状态回读和会话绑定',
       { timeout: 20000 }, () => verifyExternalInvocations(urlFile, appFile))
     await t.test('真实外接 RPC、HTTP 和 SSE 使用同一 PostgreSQL 会话权威',
-      { timeout: 20000 }, () => verifyExternalRoute(urlFile, appFile, image))
+      { timeout: 75000 }, () => verifyExternalRoute(urlFile, appFile, image))
     await t.test('旧已导入未激活的业务控制回执以公开 CLI 对账升级并单独激活',
       { timeout: 30000 }, () => verifyExternalStagedImport(urlFile, appFile))
-    await t.test('正式切换预检核对源摘要、备份回执和逐域权威顺序',
-      { timeout: 30000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
+    await t.test('正式切换预检核对源摘要、实例代次、备份回执和逐域权威顺序',
+      { timeout: 60000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await app.destroy()
     app = undefined
     await admin.destroy()

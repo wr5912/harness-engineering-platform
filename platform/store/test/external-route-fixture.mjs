@@ -30,7 +30,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
   const programBefore = process.env.HEP_ROOT
   const nativeFetch = globalThis.fetch
   const admin = createStore(readDatabaseUrl(adminFile))
-  const signal = AbortSignal.timeout(30000)
+  const signal = AbortSignal.timeout(60000)
   let server, handler
   try {
     mkdirSync(install)

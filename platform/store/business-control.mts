@@ -213,7 +213,14 @@ async function assertStagedExternalState(db: ControlStore, workspace: Workspace,
 
 export function planBusinessControlPostgresImport(dataRoot: string, urlFile: string) {
   return useInstanceDatabase(dataRoot, urlFile, (db, workspace) => db.transaction().setIsolationLevel('repeatable read').execute(async transaction => {
-    const input = inspectBusinessControl(dataRoot, await currentBindings(transaction, workspace))
+    const bindings = await currentBindings(transaction, workspace)
+    const input = inspectBusinessControl(dataRoot, bindings)
+    const identities = [...bindings.keys()].sort().map(name => {
+      const { id, agent, generation } = bindings.get(name)!
+      return [name, id, agent, generation ?? null]
+    })
+    const bindingDigest = createHash('sha256').update('hep:business-control:instance-bindings:v1\0')
+      .update(JSON.stringify(identities)).digest('hex')
     const receipt = await businessControlReceipt(transaction, workspace)
     const pending = receipt && !receipt.activated_at && needsExternalImport(receipt)
     if (pending && !input.issues.length) {
@@ -223,7 +230,7 @@ export function planBusinessControlPostgresImport(dataRoot: string, urlFile: str
           reason: error instanceof Error ? error.message : '旧暂存回执对账失败' })
       }
     }
-    return { ...summarizeBusinessControl(input), instance_authority: 'postgres', instance_issues: [],
+    return { ...summarizeBusinessControl(input), instance_authority: 'postgres', instance_binding_digest: bindingDigest, instance_issues: [],
       ...(pending ? { original_source_digest: receipt.source_digest, original_row_count: receipt.row_count } : {}) }
   }))
 }
