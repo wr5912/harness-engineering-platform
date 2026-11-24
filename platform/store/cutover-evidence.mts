@@ -60,7 +60,7 @@ function assertOrder(domain: Domain, receipts: DomainReceipt[], environment: Ret
 }
 
 export async function readCutoverTarget(db: Store, workspace: Workspace, domain: Domain, program: string, sha256: string,
-  options: { replay?: boolean; backupAuditId?: string; requireInstallation?: boolean } = {}) {
+  options: { replay?: boolean; backupAuditId?: string } = {}) {
   const schemaUnavailable = () => reject('cutover_schema_unready', '请先核对目标 PostgreSQL 连接和 schema')
   if ((await inspectStoreSchema(db).catch(schemaUnavailable)).state !== 'ready') schemaUnavailable()
   const { rows: [owner] } = await sql<{ root: string; host: string }>`select root, host from hep.workspaces
@@ -83,10 +83,10 @@ export async function readCutoverTarget(db: Store, workspace: Workspace, domain:
       and (${options.backupAuditId ?? null}::text is null or id = ${options.backupAuditId ?? null})
     order by at desc, id desc limit 1`.execute(db)
   if (!backup) reject('cutover_backup_unrecorded', '目标库没有本工作区对应的成功备份回执')
-  if (options.requireInstallation && (!backup.data_root || !backup.host)) {
+  if (!backup.data_root || !backup.host) {
     reject('cutover_backup_installation_missing', '备份回执缺少安装身份，请使用 hep db backup 重新备份')
   }
-  if (options.requireInstallation && (backup.data_root !== workspace.root || backup.host !== hostname())) {
+  if (backup.data_root !== workspace.root || backup.host !== hostname()) {
     reject('cutover_backup_installation_mismatch', '备份回执的宿主或数据根与当前安装不符')
   }
   if (!backup.started_at || !clockPattern.test(backup.started_at) || backup.started_at > backup.recorded_at

@@ -211,7 +211,7 @@ async function readBusinessCutover(db: ControlStore, workspace: Workspace, diges
     reject('cutover_instance_binding_changed', '业务控制域导入和激活需要使用同一实例绑定摘要')
   }
   const target = await readCutoverTarget(db, workspace, 'business-control', cutover.program, sha256,
-    { replay: active, backupAuditId: approval?.audit_id, requireInstallation: true })
+    { replay: active, backupAuditId: approval?.audit_id })
   return { approved: Boolean(approval), detail: { backup_sha256: sha256, backup_audit_id: target.backup_audit_id,
     instance_binding_digest: cutover.instanceBindingDigest } }
 }

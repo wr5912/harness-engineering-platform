@@ -207,7 +207,7 @@ async function auditCutoverBackup(db: AuditStore, root: string, workspace: strin
   if (replay && !previous) reject('cutover_audit_already_imported', '审计域已存在旧导入回执，请使用 hep data reconcile audit 核对')
   if (previous && previous.sha256 !== sha256) reject('cutover_backup_changed', '审计域重试需要原备份')
   const target = await readCutoverTarget(db, workspaceIdentity(root), 'audit', cutover.program, sha256,
-    { replay, backupAuditId: previous?.audit_id, requireInstallation: true })
+    { replay, backupAuditId: previous?.audit_id })
   return { backup_sha256: sha256, backup_audit_id: target.backup_audit_id }
 }
 

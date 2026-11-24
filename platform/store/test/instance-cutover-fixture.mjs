@@ -59,8 +59,10 @@ export async function verifyInstanceCutover({ admin, adminFile, appFile, postgre
     const priorVersion = backup(current, 'prior-version.dump')
     await sql`update hep.audit_events set detail = detail - 'backup_data_root' - 'backup_host'
       where action = 'backup' and object_id = ${priorVersion.sha256}`.execute(admin)
-    assert.equal(success(invoke(current, 'data', 'cutover-check', 'instances', '--source-digest', digest,
-      '--backup-file', priorVersion.archive, '--url-file', appFile)).status, 'checked')
+    const priorVersionCheck = invoke(current, 'data', 'cutover-check', 'instances', '--source-digest', digest,
+      '--backup-file', priorVersion.archive, '--url-file', appFile)
+    assert.equal(priorVersionCheck.status, 1, priorVersionCheck.stdout || priorVersionCheck.stderr)
+    assert.equal(JSON.parse(priorVersionCheck.stdout).error.code, 'cutover_backup_installation_missing')
     blocked(change(current, '--apply', digest, priorVersion.archive), /缺少安装身份/)
     const own = backup(current, 'before-import.dump')
     const other = backup(current, 'other-own.dump')

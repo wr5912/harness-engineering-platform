@@ -132,7 +132,7 @@ async function instanceCutoverBackup(db: InstanceStore, workspace: InstanceScope
   const sha256 = backupDigest(cutover.archive)
   if (approval && approval.sha256 !== sha256) reject('cutover_backup_changed', '实例域导入和激活必须使用同一份备份')
   const target = await readCutoverTarget(db, workspace, 'instances', cutover.program, sha256,
-    { replay: active, backupAuditId: approval?.audit_id, requireInstallation: true })
+    { replay: active, backupAuditId: approval?.audit_id })
   return { alreadyApproved: Boolean(approval), backup_sha256: sha256, backup_audit_id: target.backup_audit_id }
 }
 

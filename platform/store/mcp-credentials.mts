@@ -155,7 +155,7 @@ async function migrationEvidence(db: Store, workspace: Workspace, expected: stri
   const sha = backupDigest(cutover.archive)
   if (approval && approval.sha256 !== sha) reject('cutover_backup_changed', 'MCP 导入和激活必须使用同一份备份')
   const target = await readCutoverTarget(db, workspace, 'mcp', cutover.program, sha,
-    { replay: active, backupAuditId: approval?.audit_id, requireInstallation: true })
+    { replay: active, backupAuditId: approval?.audit_id })
   return { approved: Boolean(approval), detail: { backup_sha256: sha, backup_audit_id: target.backup_audit_id } }
 }
 

@@ -96,6 +96,18 @@ export async function verifyCutoverCheck({ admin, adminFile, appFile, postgresIm
     assert.deepEqual(ready.body.predecessors, [])
     assert.match(ready.body.backup_started_at, /\.\d{6}Z$/)
     assert.ok(ready.body.backup_started_at < ready.body.backup_recorded_at)
+    const { rows: [{ detail: backupDetail }] } = await sql`select detail from hep.audit_events
+      where id = ${ready.body.backup_audit_id}`.execute(admin)
+    const replaceBackupDetail = detail => sql`update hep.audit_events set detail = ${JSON.stringify(detail)}::jsonb
+      where id = ${ready.body.backup_audit_id}`.execute(admin)
+    const { backup_host: omittedHost, ...withoutHost } = backupDetail
+    await replaceBackupDetail(withoutHost)
+    blocked(check('instances', instanceDigest, archive), 'cutover_backup_installation_missing')
+    await replaceBackupDetail({ ...backupDetail, backup_host: omittedHost + '-other' })
+    blocked(check('instances', instanceDigest, archive), 'cutover_backup_installation_mismatch')
+    await replaceBackupDetail({ ...backupDetail, backup_data_root: other.data })
+    blocked(check('instances', instanceDigest, archive), 'cutover_backup_installation_mismatch')
+    await replaceBackupDetail(backupDetail)
     await sql`update hep.audit_events set detail = detail - 'started_at'
       where action = 'backup' and object_id = ${ownArchive.sha256}`.execute(admin)
     const legacy = check('instances', instanceDigest, archive)
