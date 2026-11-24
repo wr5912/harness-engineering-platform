@@ -100,7 +100,9 @@ try {
     spec.command = [effectiveNode, join(PLATFORM_ROOT, 'deploy/cli.mts'), 'mcp-migrate']
     args.shift()
   }
-  const result = spawnSync(spec.command[0], [...spec.command.slice(1), ...args], { cwd: PROJECT_ROOT, stdio: 'inherit', env: effectiveEnvironment })
+  // 数据与 MCP 子命令相对于调用者解析显式的数据根和文件参数。
+  const cwd = command === 'data' || command === 'mcp' ? process.cwd() : PROJECT_ROOT
+  const result = spawnSync(spec.command[0], [...spec.command.slice(1), ...args], { cwd, stdio: 'inherit', env: effectiveEnvironment })
   if (result.error) throw result.error
   process.exitCode = result.status ?? 1
 } catch (error) {

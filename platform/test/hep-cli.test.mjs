@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { tmpdir } from 'node:os'
 
@@ -79,6 +79,9 @@ test('数据 doctor 报告未登记的 MCP 组合并传播请求标识', t => {
   write([])
   const pass = run(hep, args)
   assert.equal(pass.status, 0, pass.stderr)
+  const relative = run(hep, ['data', 'doctor', '--data-root', basename(dataRoot), '--request-id', 'doctor-check', '--json'], dirname(dataRoot))
+  assert.equal(relative.status, 0, relative.stderr || relative.stdout)
+  assert.deepEqual(JSON.parse(relative.stdout), JSON.parse(pass.stdout))
   const { domains, orphans } = JSON.parse(pass.stdout).value
   assert.deepEqual(orphans, [])
   assert.deepEqual(domains, {
@@ -108,6 +111,9 @@ test('hep mcp exposes read-only catalog and composition receipts', t => {
   assert.equal(catalogValue.status, 'succeeded')
   assert.equal(catalogValue.value.registered_count, 1)
   assert.deepEqual(catalogValue.value.manager.server_ids, ['fixture-service'])
+  const relative = run(hep, ['mcp', 'catalog', '--data-root', basename(dataRoot), '--json'], dirname(dataRoot))
+  assert.equal(relative.status, 0, relative.stderr || relative.stdout)
+  assert.deepEqual(JSON.parse(relative.stdout), catalogValue)
   const shown = run(hep, ['mcp', 'show', '--data-root', dataRoot, '--id', 'fixture-composition', '--json'])
   assert.equal(shown.status, 0, shown.stderr)
   const shownValue = JSON.parse(shown.stdout)
