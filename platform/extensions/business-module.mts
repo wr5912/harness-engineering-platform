@@ -10,6 +10,7 @@ import { businessAgentsRoot } from '../plugin/src/workspace.ts'
 export const REPORT_ADVICE_IMPORT = '@hep-extension/report-advice'
 export const REPORT_DOCUMENT_IMPORT = '@hep-extension/report-document'
 export const FAULT_REPORT_IMPORT = '@hep-extension/fault-report'
+export const INSPECTION_RECEIPT_IMPORT = '@hep-extension/inspection-receipt'
 export const INSPECTION_REPORT_IMPORT = '@hep-extension/inspection-report'
 export const INSPECTION_OPERATIONS_IMPORT = '@hep-extension/inspection-operations'
 export const DIAGNOSTIC_EVIDENCE_IMPORT = '@hep-extension/diagnostic-evidence'
@@ -21,7 +22,7 @@ export const THREAT_REPLAY_IMPORT = '@hep-extension/threat-replay'
 export const THREAT_STAGE_PROGRAM_IMPORT = '@hep-extension/threat-stage-program'
 export const SOC_RECEIPT_IMPORT = '@hep-extension/soc-receipt'
 export const reportModuleImports = [
-  REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
+  REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_RECEIPT_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
   THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, SOC_RECEIPT_IMPORT,
 ] as const
 
