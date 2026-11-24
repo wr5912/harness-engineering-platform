@@ -1,7 +1,7 @@
 // 专属离线回归：直接加载 TypeScript；所有上游仅使用本文件内存桩，不构建、发布或调用网络。
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { decode, inputSchema, tools } from '../src/inspection/index.ts'
+import { decode, inputSchema, tools } from '../../../plugin/src/mcp/inspection/index.ts'
 import { summary } from '@hep-extension/inspection-operations'
 import { create as reachability } from '../compositions/inspection-reachability/src/index.ts'
 import { classify, create as baseline } from '../compositions/inspection-baseline/src/index.ts'

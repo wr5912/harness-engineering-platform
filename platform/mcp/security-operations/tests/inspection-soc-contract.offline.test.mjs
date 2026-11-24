@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { classifyStatus } from '@hep-extension/inspection-operations'
 import { classify } from '../compositions/inspection-baseline/src/index.ts'
 import { create } from '../compositions/inspection-vulnerabilities/src/index.ts'
-import { artifacts } from '../src/inspection/index.ts'
+import { artifacts } from '../../../plugin/src/mcp/inspection/index.ts'
 import { summary } from '@hep-extension/inspection-operations'
 
 globalThis.fetch = () => { throw new Error('离线测试禁止网络') }

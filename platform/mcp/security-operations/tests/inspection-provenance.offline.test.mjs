@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { assetItem, summary } from '@hep-extension/inspection-operations'
 import { create } from '../compositions/inspection-vulnerabilities/src/index.ts'
-import { renderInspectionReport } from '../src/inspection/index.ts'
+import { renderInspectionReport } from '../../../plugin/src/mcp/inspection/index.ts'
 import { create as routine } from '../compositions/inspection-routine/src/index.ts'
 import { create as deep } from '../compositions/inspection-deep/src/index.ts'
 

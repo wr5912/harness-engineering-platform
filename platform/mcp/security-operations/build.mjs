@@ -82,7 +82,7 @@ const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id =>
     }
   }
   return [id, sourceTreeDigest({ program: programRoot, data: assetRoot, ...fixedRoots },
-    [...paths, ...workflowCompilerInputs, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
+    [...paths, ...workflowCompilerInputs, join(programRoot, 'platform/plugin/src/mcp/soc.ts'), fileURLToPath(import.meta.url)])]
 })))
 const frameworkInputs = ['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts',
   'src/mcp/compositions.ts', 'src/mcp/definition.ts', 'src/mcp/extension.ts', 'src/mcp/lfx-assets.ts',

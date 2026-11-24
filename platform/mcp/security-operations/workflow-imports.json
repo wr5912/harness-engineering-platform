@@ -2,7 +2,6 @@
   "schemaVersion": 1,
   "source": "src",
   "aliases": {
-    "@harness-platform/security-operations": ".",
-    "@mcp/inspection": "inspection/index.ts"
+    "@harness-platform/security-operations": "."
   }
 }

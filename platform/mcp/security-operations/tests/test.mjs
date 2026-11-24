@@ -10,6 +10,7 @@ import { reportModuleBindings, REPORT_ADVICE_IMPORT } from '../../../extensions/
 import { workflowImports } from '../../../plugin/src/mcp/workflow-imports.ts'
 
 const framework = dirname(dirname(fileURLToPath(import.meta.url)))
+const publicMcp = join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/src/mcp')
 const assets = process.env.HARNESS_ASSET_ROOT
 const root = join(assets, 'mcp')
 const { modules: reportModules, unresolved, aliases } = reportModuleBindings(assets)
@@ -61,7 +62,7 @@ for (const id of ids) {
   } }
 }
 const socTarget = join(directory, 'soc.mjs')
-await build({ entryPoints: [join(framework, 'src/soc.ts')], outfile: socTarget, bundle: true, format: 'esm',
+await build({ entryPoints: [join(publicMcp, 'soc.ts')], outfile: socTarget, bundle: true, format: 'esm',
   platform: 'node', logLevel: 'silent', alias, nodePaths: [join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/node_modules')] })
 const { createSoc } = await import(pathToFileURL(socTarget).href)
 const asset = { assetId: 1, ip: '10.0.0.1', assetType: 'host', online: 'online', stateEvidence: { online: 'online', timeBasis: 'DATABASE_LOCAL', evaluatedAt: '2026-11-05 12:00:00', signals: [{ validity: 'CURRENT', supportsOnline: true, observedAt: '2026-11-05 11:59:00' }] } }

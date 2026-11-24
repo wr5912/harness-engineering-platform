@@ -32,7 +32,11 @@ registerHooks({ resolve(specifier, context, next) {
   if (specifier.startsWith('../compositions/')) return next(pathToFileURL(join(process.env.HARNESS_ASSET_ROOT, 'mcp/compositions', specifier.slice('../compositions/'.length))).href, context)
   if (specifier.startsWith('@hep-data/')) return next(pathToFileURL(join(process.env.HARNESS_ASSET_ROOT, specifier.slice('@hep-data/'.length))).href, context)
   if (specifier.startsWith('@harness-platform/security-operations/')) return next(pathToFileURL(join(programRoot, 'platform/mcp/security-operations/src', specifier.slice('@harness-platform/security-operations/'.length))).href, context)
-  if (specifier.startsWith('@harness-platform/mcp/')) return next(pathToFileURL(join(programRoot, 'platform/plugin/src/mcp', specifier.split('/').at(-1) + '.ts')).href, context)
+  if (specifier.startsWith('@harness-platform/mcp/')) {
+    const relative = specifier.slice('@harness-platform/mcp/'.length)
+    const target = relative.endsWith('.ts') ? relative : relative + '.ts'
+    return next(pathToFileURL(join(programRoot, 'platform/plugin/src/mcp', target)).href, context)
+  }
   if (!specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.includes(':')) {
     return resolvePackage(specifier, context, next)
   }
