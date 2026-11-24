@@ -15,6 +15,7 @@ export const INSPECTION_REPORT_IMPORT = '@hep-extension/inspection-report'
 export const INSPECTION_OPERATIONS_IMPORT = '@hep-extension/inspection-operations'
 export const DIAGNOSTIC_EVIDENCE_IMPORT = '@hep-extension/diagnostic-evidence'
 export const DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT = '@hep-extension/diagnostic-proposal-prompt'
+export const DIAGNOSTIC_PROPOSAL_SELECTION_IMPORT = '@hep-extension/diagnostic-proposal-selection'
 export const ASSET_ALERTS_IMPORT = '@hep-extension/asset-alerts'
 export const COMPOSITION_TEMPLATES_IMPORT = '@hep-extension/composition-templates'
 export const THREAT_SOURCE_IMPORT = '@hep-extension/threat-source'
@@ -24,7 +25,7 @@ export const THREAT_TOOL_RECEIPT_IMPORT = '@hep-extension/threat-tool-receipt'
 export const SOC_RECEIPT_IMPORT = '@hep-extension/soc-receipt'
 export const reportModuleImports = [
   REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, INSPECTION_RECEIPT_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
-  THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, SOC_RECEIPT_IMPORT, THREAT_TOOL_RECEIPT_IMPORT,
+  DIAGNOSTIC_PROPOSAL_SELECTION_IMPORT, THREAT_REPLAY_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, SOC_RECEIPT_IMPORT, THREAT_TOOL_RECEIPT_IMPORT,
 ] as const
 
 /** 解析公开导出的地址和锁，读取方按资产类型核验内容。 */
