@@ -13,6 +13,7 @@ export const FAULT_REPORT_IMPORT = '@hep-extension/fault-report'
 export const INSPECTION_REPORT_IMPORT = '@hep-extension/inspection-report'
 export const INSPECTION_OPERATIONS_IMPORT = '@hep-extension/inspection-operations'
 export const DIAGNOSTIC_EVIDENCE_IMPORT = '@hep-extension/diagnostic-evidence'
+export const DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT = '@hep-extension/diagnostic-proposal-prompt'
 export const ASSET_ALERTS_IMPORT = '@hep-extension/asset-alerts'
 export const COMPOSITION_TEMPLATES_IMPORT = '@hep-extension/composition-templates'
 export const THREAT_SOURCE_IMPORT = '@hep-extension/threat-source'
@@ -92,7 +93,7 @@ export function assertReportModuleImports(metafile: Metafile, unresolved: Readon
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [root, specifier] = process.argv.slice(2)
-  if (!root || ![ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, ...reportModuleImports].includes(specifier)) {
+  if (!root || ![ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT, ...reportModuleImports].includes(specifier)) {
     throw new Error('需要数据根和已知业务模块名')
   }
   console.log(JSON.stringify(businessModule(root, specifier)))

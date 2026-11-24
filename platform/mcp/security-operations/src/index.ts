@@ -1,5 +1,6 @@
 import { assetAlertsFlow } from '@hep-extension/asset-alerts'
 import { seedThreatCompositions } from '@hep-extension/composition-templates'
+import { diagnosticProposalPrompt } from '@hep-extension/diagnostic-proposal-prompt'
 import { COMPOSITION_SERVICE_ID } from '@harness-platform/mcp/compositions'
 import { createThreatRuntime } from './threat/index.ts'
 import { createNativeThreatServices } from './threat-services.ts'
@@ -22,7 +23,7 @@ export function apply(ctx: any) {
   const dispatch = (request: any, signal?: AbortSignal) => ctx.platformMcp.dispatch(request, signal)
   const servers = () => ctx.platformMcp.servers.get()
   const soc = Object.assign(createSoc(dispatch, servers), { propose: diagnosticProposalService(ctx.llm,
-    () => ctx.settingsController.describe().namespaces.find((item: any) => item.ns === 'agent-default-model')?.value) })
+    () => ctx.settingsController.describe().namespaces.find((item: any) => item.ns === 'agent-default-model')?.value, diagnosticProposalPrompt) })
   const workflows = Object.fromEntries(Object.entries(workflowFactories)
     .map(([id, create]) => [id, lfxWorkflow(root, id, { ...create(soc), sourceDigest: __WORKFLOW_DIGESTS__[id] }, soc)]))
   const threat = createThreatRuntime(root, createNativeThreatServices(root, dispatch, ctx.llm,

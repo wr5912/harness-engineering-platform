@@ -16,7 +16,8 @@ test('fixture：只接受剧本绑定参数，目录外写入和越界参数均�
 test('fixture：无合规能力不调用模型，原生模型服务真正消费流式结果',async()=>{
  const f=fixture(null);assert.equal((await controlledDiagnosticProposal(f.services,mappings,{available_checks:['delete_soc_layer_by_id']},{connections:{}},f.context)).check,null);assert.equal(f.calls(),0)
  let prepared=0
- const infer=diagnosticProposalService({prepareCall:async()=>{prepared++;return {config:{},async *stream(){yield {type:'text-delta',text:'{"check":null,"reason":"无能力"}'};yield {type:'finish',reason:{kind:'stop'}}}}}},()=>({provider:'fixture',model:'fixture'}))
+ const prompt = '从固定样例选下一步。'
+ const infer=diagnosticProposalService({prepareCall:async()=>{prepared++;return {config:{},async *stream(request){assert.equal(request.system,prompt);yield {type:'text-delta',text:'{"check":null,"reason":"无能力"}'};yield {type:'finish',reason:{kind:'stop'}}}}}},()=>({provider:'fixture',model:'fixture'}),prompt)
  assert.equal((await infer({choices:[]},f.context.signal)).proposal.check,null);assert.equal(prepared,1)
 })
 test('提议独立预算：模型超预算时收口为不继续，不抛给执行器', async () => {
