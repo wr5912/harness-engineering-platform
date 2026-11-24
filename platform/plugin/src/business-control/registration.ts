@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { execFile as execFileCallback } from 'node:child_process'
-import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { closeSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { openWorkspaceConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { instanceStateRoot, programRoot, workspaceConfigPath } from '../workspace.ts'
 import { postgresInstanceRegistry, readInstanceRegistration, savePostgresInstanceRegistration } from '../../../store/registration.mts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
@@ -41,15 +43,18 @@ export async function preflightGatewayRegistration(assetRoot: string, input: { a
   if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
 }
 
-async function acquireGatewayLock(lock: string, signal?: AbortSignal): Promise<Awaited<ReturnType<typeof open>>> {
-  for (let attempt = 0; ; attempt++) {
-    signal?.throwIfAborted()
-    try { return await open(lock, 'wx', 0o600) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (attempt === 600) throw new Error('业务网关配置持续被占用或保存锁未释放；请稍后重试并核对配置锁')
+async function acquireGatewayLock(assetRoot: string, signal?: AbortSignal): Promise<number> {
+  const descriptor = openWorkspaceConfigLock(assetRoot, 'business-access.json')
+  try {
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted()
+      if (tryConfigLock(descriptor)) return descriptor
+      if (attempt === 600) throw new Error('业务网关配置持续被占用；请稍后重试并核对配置锁')
       await new Promise(resolve => setTimeout(resolve, 50))
     }
+  } catch (error) {
+    closeSync(descriptor)
+    throw error
   }
 }
 
@@ -66,8 +71,8 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
     await beforeCommit?.()
     return
   }
-  const path = businessAccessPath(assetRoot), lock = `${path}.lock`, temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
-  const handle = await acquireGatewayLock(lock, signal)
+  const path = businessAccessPath(assetRoot), temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  const descriptor = await acquireGatewayLock(assetRoot, signal)
   try {
     // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
     const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
@@ -88,7 +93,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
     // 删除前持有共享配置锁并准备好新配置，避免并发删除在 DSH 已删除后才发现锁冲突。
     await beforeCommit?.()
     if (changed) await rename(temporary, path)
-  } finally { await handle.close(); await rm(lock, { force: true }); await rm(temporary, { force: true }) }
+  } finally { closeSync(descriptor); await rm(temporary, { force: true }) }
 }
 
 export async function deleteBusinessInstance(assetRoot: string, name: string, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {

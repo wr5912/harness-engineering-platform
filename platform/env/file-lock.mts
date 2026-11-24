@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { constants, openSync } from 'node:fs'
+import { closeSync, constants, mkdirSync, openSync } from 'node:fs'
+import { join } from 'node:path'
+import { workspaceLocalPath } from '../paths.mts'
 
 export function openConfigLock(file: string, create = true): number {
   return openSync(file, constants.O_RDWR | constants.O_NOFOLLOW | (create ? constants.O_CREAT : 0), 0o600)
@@ -13,4 +15,20 @@ export function tryConfigLock(descriptor: number, shared = false): boolean {
   if (result.status === 0) return true
   if (result.status === 1) return false
   throw new Error('配置文件锁失败')
+}
+
+type WorkspaceConfigFile = 'business-access.json' | 'external-instances.json'
+
+export function openWorkspaceConfigLock(root: string, file: WorkspaceConfigFile): number {
+  const directory = workspaceLocalPath(root, 'config-locks')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  return openConfigLock(join(directory, file + '.lock'))
+}
+
+export function withWorkspaceConfigLockSync<T>(root: string, file: WorkspaceConfigFile, busy: () => never, write: () => T): T {
+  const descriptor = openWorkspaceConfigLock(root, file)
+  try {
+    if (!tryConfigLock(descriptor)) return busy()
+    return write()
+  } finally { closeSync(descriptor) }
 }

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { withWorkspaceConfigLockSync } from '../../../env/file-lock.mts'
 import { workspaceLocalPath } from '../../../paths.mts'
 import { AccessError, type AccessEvent, type AgentAccessConfiguration, type CredentialMetadata } from './contracts.ts'
 
@@ -16,22 +17,32 @@ export function readState(root: string): MachineState {
   if (value.schemaVersion !== 1 || !Array.isArray(value.credentials) || !Array.isArray(value.keys)) throw new AccessError('state_invalid', '机器访问状态格式无效', 503)
   return value
 }
-/** 与原有管理写入口使用同名排他锁；未知配置字段原样保留。 */
-export function atomicUpdate<T>(path: string, update: (raw: string) => { text: string; result: T }): T {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const lock = `${path}.lock`, temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-  let fd: number
-  try { fd = openSync(lock, 'wx', 0o600) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new AccessError('conflict', '配置正在更新，请刷新后重试', 409)
-    throw error
-  }
+function replaceFile<T>(path: string, update: (raw: string) => { text: string; result: T }): T {
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
   try {
     const result = update(existsSync(path) ? readFileSync(path, 'utf8') : '')
     writeFileSync(temporary, result.text, { mode: 0o600, flag: 'wx' })
     renameSync(temporary, path)
     return result.result
-  } finally { closeSync(fd); rmSync(lock, { force: true }); rmSync(temporary, { force: true }) }
+  } finally { rmSync(temporary, { force: true }) }
 }
+
+export function atomicUpdate<T>(path: string, update: (raw: string) => { text: string; result: T }): T {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const lock = `${path}.lock`
+  let fd: number
+  try { fd = openSync(lock, 'wx', 0o600) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return configurationBusy()
+    throw error
+  }
+  try { return replaceFile(path, update) }
+  finally { closeSync(fd); rmSync(lock, { force: true }) }
+}
+
+function configurationBusy(): never {
+  throw new AccessError('conflict', '配置正在更新，请刷新后重试', 409)
+}
+
 export function updateState<T>(root: string, update: (state: MachineState) => T): T {
   return atomicUpdate(statePath(root), raw => {
     const state = raw ? JSON.parse(raw) as MachineState : { schemaVersion: 1 as const, credentials: [], keys: [] }
@@ -50,7 +61,9 @@ export function readConfiguration(root: string): { config: AgentAccessConfigurat
   return { config, revision: digest(raw) }
 }
 export function updateConfiguration<T>(root: string, revision: string, update: (config: AgentAccessConfiguration) => T): T {
-  return atomicUpdate(join(root, 'config/business-access.json'), raw => {
+  const path = join(root, 'config/business-access.json')
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  return withWorkspaceConfigLockSync(root, 'business-access.json', configurationBusy, () => replaceFile(path, raw => {
     if (digest(raw) !== revision) throw new AccessError('conflict', '配置已更新，请刷新后重试', 409)
     const parent = raw ? JSON.parse(raw) : { schemaVersion: 1, enabled: false, agents: [] }
     const config: AgentAccessConfiguration = parent.agentAccess ?? { schemaVersion: 1, issuer: '', resources: [], grants: [] }
@@ -58,7 +71,7 @@ export function updateConfiguration<T>(root: string, revision: string, update: (
     const result = update(config)
     parent.agentAccess = config
     return { text: JSON.stringify(parent, null, 2) + '\n', result }
-  })
+  }))
 }
 export function recordEvent(root: string, event: AccessEvent): void {
   const directory = workspaceLocalPath(root, 'agent-access/records')

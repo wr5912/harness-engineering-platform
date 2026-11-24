@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { openWorkspaceConfigLock, tryConfigLock } from '../../env/file-lock.mts'
 import { overrideProgramRoot } from '../../testkit/index.mts'
+
+function assertGatewayLock(root, expected) {
+  const descriptor = openWorkspaceConfigLock(root, 'business-access.json')
+  try { assert.equal(tryConfigLock(descriptor), expected) }
+  finally { closeSync(descriptor) }
+}
 
 async function loadModule() {
   const temp = mkdtempSync(join(tmpdir(), 'harness-platform-instances-build-'))
@@ -757,14 +764,16 @@ test('五路删除等待共享网关锁，串行提交并保留其它登记、�
     writeFileSync(join(directory, 'home-marker'), 'retained')
   }
   writeFileSync(accessPath, JSON.stringify(config))
-  writeFileSync(`${accessPath}.lock`, 'another writer')
   writeFileSync(join(fx.root, 'runtime/adapters/dsh-container/delay-delete'), '')
   const handler = module.createInstancesHandler(fx.root), signal = new AbortController().signal
+  const descriptor = openWorkspaceConfigLock(fx.root, 'business-access.json')
+  assert.equal(tryConfigLock(descriptor), true)
   const pending = Promise.all(names.map(name => handler('run', { operation: 'delete', name, expected_source_id: sourceId }, signal)))
-  await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(existsSync(callsPath), false, '拿到配置锁前不得调用 DSH 删除')
-  assert.ok(names.every(name => existsSync(join(fx.state, 'dsh-dev', name, 'instance.json'))))
-  rmSync(`${accessPath}.lock`)
+  try {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(existsSync(callsPath), false, '拿到配置锁前不得调用 DSH 删除')
+    assert.ok(names.every(name => existsSync(join(fx.state, 'dsh-dev', name, 'instance.json'))))
+  } finally { closeSync(descriptor) }
   const results = await pending
   assert.ok(results.every(result => result.value.ok), JSON.stringify(results))
   assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')), { ...config, gateway: { ...config.gateway, instances: [other] } })
@@ -772,7 +781,7 @@ test('五路删除等待共享网关锁，串行提交并保留其它登记、�
     assert.equal(existsSync(join(fx.state, 'dsh-dev', name, 'instance.json')), false)
     assert.equal(readFileSync(join(fx.state, 'dsh-dev', name, 'home-marker'), 'utf8'), 'retained')
   }
-  assert.equal(existsSync(`${accessPath}.lock`), false)
+  assertGatewayLock(fx.root, true)
 })
 
 test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错误不误报为忙碌', async t => {
@@ -787,17 +796,20 @@ test('等待网关锁时可取消，锁内重新读取来源，非锁冲突错�
   const config = JSON.parse(readFileSync(accessPath, 'utf8'))
   config.gateway.instances = [{ agentId: 'real-agent', instanceId: name, sourceId, sourceDigest }]
   writeFileSync(accessPath, JSON.stringify(config))
-  writeFileSync(`${accessPath}.lock`, 'another writer')
   const handler = module.createInstancesHandler(fx.root), controller = new AbortController()
-  const canceled = handler('run', { operation: 'delete', name }, controller.signal)
-  setTimeout(() => controller.abort(), 75)
-  assert.equal((await canceled).value.ok, false)
-  assert.equal(existsSync(`${accessPath}.lock`), true, '不得移除其它写入者的锁')
-  const waiting = handler('run', { operation: 'delete', name }, new AbortController().signal)
-  await new Promise(resolve => setTimeout(resolve, 75))
-  config.gateway.instances[0].sourceDigest = 'sha256:' + 'b'.repeat(64)
-  writeFileSync(accessPath, JSON.stringify(config))
-  rmSync(`${accessPath}.lock`)
+  const descriptor = openWorkspaceConfigLock(fx.root, 'business-access.json')
+  let waiting
+  try {
+    assert.equal(tryConfigLock(descriptor), true)
+    const canceled = handler('run', { operation: 'delete', name }, controller.signal)
+    setTimeout(() => controller.abort(), 75)
+    assert.equal((await canceled).value.ok, false)
+    assertGatewayLock(fx.root, false)
+    waiting = handler('run', { operation: 'delete', name }, new AbortController().signal)
+    await new Promise(resolve => setTimeout(resolve, 75))
+    config.gateway.instances[0].sourceDigest = 'sha256:' + 'b'.repeat(64)
+    writeFileSync(accessPath, JSON.stringify(config))
+  } finally { closeSync(descriptor) }
   const conflict = await waiting
   assert.match(conflict.value.error.message, /同名实例的来源/)
   rmSync(join(fx.root, 'config'), { recursive: true })
@@ -839,7 +851,7 @@ test('DSH 删除失败不提交网关配置，网关提交失败则保留实例�
   assert.equal(retried.value.ok, true, JSON.stringify(retried))
   assert.deepEqual(JSON.parse(readFileSync(accessPath, 'utf8')).gateway.instances.map(row => row.instanceId), ['fail-one'])
   assert.equal(existsSync(manifestPath), false)
-  assert.equal(existsSync(`${accessPath}.lock`), false)
+  assertGatewayLock(fx.root, true)
 })
 
 test('preview uses real sources and rejects invented sources', async () => {

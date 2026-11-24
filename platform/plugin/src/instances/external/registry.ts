@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { workspaceConfigPath, workspaceIdentity, workspaceLocalPath } from '../../workspace.ts'
+import { withWorkspaceConfigLockSync } from '../../../../env/file-lock.mts'
 import type { ExternalManagementOperation } from '../../../../store/external-management.mts'
 import type { ExternalAgent, ExternalDetail, ExternalInstance, ExternalList, ExternalPolicy, ExternalRecord, ExternalVerification } from './types.ts'
 
@@ -108,10 +109,8 @@ function atomic(path: string, value: unknown): void {
   try { writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(temporary, path) }
   finally { rmSync(temporary, { force: true }) }
 }
-function withLock<T>(path: string, callback: () => T): T {
-  mkdirSync(dirname(path), { recursive: true }); let fd: number
-  try { fd = openSync(path + '.lock', 'wx', 0o600) } catch { throw new ExternalAccessError('conflict', '配置正在更新，请读取最新状态后重试', 409) }
-  try { return callback() } finally { closeSync(fd); rmSync(path + '.lock', { force: true }) }
+function configurationBusy(): never {
+  throw new ExternalAccessError('conflict', '配置正在更新，请读取最新状态后重试', 409)
 }
 function validPolicy(value: unknown, id: string): ExternalPolicy {
   const input = object(value)
@@ -137,7 +136,8 @@ export function applyExternalManagement(root: string, instance: ExternalInstance
 export function mutateExternal(root: string, operation: 'save' | ExternalManagementOperation, payload: Record<string, any>, verification?: ExternalVerification): ExternalDetail {
   const path = workspaceConfigPath(root, 'external-instances.json'), requestId = text(payload.requestId, '请求标识'), requestDigest = digest([operation, payload])
   let selected = ''
-  withLock(path, () => {
+  mkdirSync(dirname(path), { recursive: true })
+  withWorkspaceConfigLockSync(root, 'external-instances.json', configurationBusy, () => {
     const { registry, revision } = readExternalRegistry(root), previous = registry.requests.find(value => value.id === requestId)
     if (previous) { if (previous.digest !== requestDigest) throw new ExternalAccessError('conflict', '请求标识已用于不同操作', 409); selected = previous.instanceId; return }
     if (payload.revision !== revision) throw new ExternalAccessError('conflict', '登记已在其他位置更新，草稿已保留，请刷新后重试', 409)
@@ -169,7 +169,7 @@ export function mutateExternal(root: string, operation: 'save' | ExternalManagem
         managementMode: 'externally-managed', usageMode: 'shared', state: endpoint ? 'registered' : 'draft', revision: (existing?.revision ?? 0) + 1, bindingDigest, entryState: existing?.bindingDigest === bindingDigest ? existing.entryState : 'pending',
         ...(existing?.bindingDigest === bindingDigest && existing.verification ? { verification: existing.verification } : {}), createdAt: existing?.createdAt ?? now, updatedAt: now }
       const policy = validPolicy(payload.policy ?? (existing ? externalPolicy(root, instanceId) : { subjects: ['platform-owner'], actions: ['agent:access', 'session:create', 'session:prompt', 'session:read', 'session:events'], enabled: true }), instanceId), businessPath = workspaceConfigPath(root, 'business-access.json')
-      withLock(businessPath, () => { const config = readExternalBusinessConfig(root); config.externalInstances = [...(config.externalInstances ?? []).filter((value: ExternalPolicy) => value.instanceId !== instanceId), policy]; atomic(businessPath, config) })
+      withWorkspaceConfigLockSync(root, 'business-access.json', configurationBusy, () => { const config = readExternalBusinessConfig(root); config.externalInstances = [...(config.externalInstances ?? []).filter((value: ExternalPolicy) => value.instanceId !== instanceId), policy]; atomic(businessPath, config) })
       if (existing?.bindingDigest === bindingDigest && existing.activation?.policyDigest === digest(policy)) instance.activation = existing.activation
       else instance.entryState = 'pending'
       if (existing) registry.instances[registry.instances.indexOf(existing)] = instance

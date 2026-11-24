@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { openWorkspaceConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { dirname, join } from 'node:path'
@@ -189,14 +190,10 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
     if (typeof request.enabled !== 'boolean') return fail('invalid_request', '请明确是否开放即时业务访问')
     const agents = agentRules(request.agents)
     mkdirSync(dirname(path), { recursive: true })
-    const lock = `${path}.lock`, temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-    let descriptor: number
-    try { descriptor = openSync(lock, 'wx', 0o600) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return fail('conflict', '业务访问配置正在更新，当前草稿已保留，请读取最新状态后重试')
-      throw error
-    }
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
+    const descriptor = openWorkspaceConfigLock(assetRoot, 'business-access.json')
     try {
+      if (!tryConfigLock(descriptor)) return fail('conflict', '业务访问配置正在更新，当前草稿已保留，请读取最新状态后重试')
       const current = readConfiguration()
       if (current.revision !== revision) return fail('conflict', '业务访问配置已在其他位置更新，当前草稿已保留，请读取最新状态后重试')
       control.config()
@@ -222,7 +219,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       prepareBusinessRuntimeFile(temporary)
       renameSync(temporary, path)
       control.configurationChanged()
-    } finally { closeSync(descriptor); rmSync(lock); rmSync(temporary, { force: true }) }
+    } finally { closeSync(descriptor); rmSync(temporary, { force: true }) }
   }
   function scopeFor(value: unknown): ControlScope {
     const input = object(value)

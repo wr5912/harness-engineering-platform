@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
 import { build } from 'esbuild'
+import { openWorkspaceConfigLock, tryConfigLock } from '../../env/file-lock.mts'
 import { bindPlatformEntry } from '../src/business-control/runtime-address.ts'
 
 const require = createRequire(import.meta.url)
@@ -168,11 +169,12 @@ test('业务访问配置使用唯一文件与原子 revision 写入，冲突和�
   assert.deepEqual(config.preservedValue, f.config.preservedValue)
   assert.equal((await f.call('saveConfiguration', { ...payload, enabled: true })).error.code, 'conflict')
   assert.equal(readFileSync(f.path, 'utf8'), current)
-  writeFileSync(f.path + '.lock', 'other-writer')
-  assert.equal((await f.call('saveConfiguration', { ...payload, revision: saved.value.revision })).error.code, 'conflict')
-  assert.equal(readFileSync(f.path + '.lock', 'utf8'), 'other-writer')
-  assert.equal(readFileSync(f.path, 'utf8'), current)
-  rmSync(f.path + '.lock')
+  const descriptor = openWorkspaceConfigLock(f.root, 'business-access.json')
+  try {
+    assert.equal(tryConfigLock(descriptor), true)
+    assert.equal((await f.call('saveConfiguration', { ...payload, revision: saved.value.revision })).error.code, 'conflict')
+    assert.equal(readFileSync(f.path, 'utf8'), current)
+  } finally { closeSync(descriptor) }
   const illegal = await f.call('saveConfiguration', { ...payload, revision: saved.value.revision, gateway: {} })
   assert.equal(illegal.error.code, 'invalid_request')
 })
