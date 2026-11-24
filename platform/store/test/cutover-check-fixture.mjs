@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -203,6 +203,7 @@ export async function verifyCutoverCheck({ admin, adminFile, appFile, postgresIm
     mkdirSync(join(current.data, 'mcp'))
     writeFileSync(join(current.data, 'mcp/manager.json'),
       '{"schemaVersion":2,"servers":[],"groups":[],"publicationAuth":{"bearerToken":""}}')
+    let auditArchive
     for (const [predecessor, domain, flag, digest] of [
       ['business-control', 'evaluation', 'HEP_BUSINESS_CONTROL_PG_ENABLED', businessDigest],
       ['evaluation', 'mcp', 'HEP_EVALUATION_PG_ENABLED', preview('evaluation')],
@@ -215,9 +216,53 @@ export async function verifyCutoverCheck({ admin, adminFile, appFile, postgresIm
       const ready = check(domain, preview(domain), archive)
       assert.equal(ready.status, 0, JSON.stringify(ready.body))
       assert.equal(ready.body.predecessors.at(-1).domain, predecessor)
+      if (domain === 'audit') auditArchive = archive
     }
     const audit = await sql`select 1 from hep.domain_imports where workspace_id = ${current.id} and domain = 'audit'`.execute(admin)
     assert.deepEqual(audit.rows, [])
+    const auditFile = join(control, 'state.json')
+    const legacyAudit = JSON.parse(readFileSync(auditFile, 'utf8'))
+    legacyAudit.events = [{ id: 'fixture-cutover-event', at: '2026-11-23T00:00:00Z', action: 'inspect',
+      outcome: 'completed', subjectId: 'fixture-user' }]
+    writeFileSync(auditFile, JSON.stringify(legacyAudit))
+    const auditDigest = preview('audit')
+    const submitAudit = (file, digest = auditDigest) => {
+      const args = ['data', 'migrate-domain', 'audit', '--apply', '--source-digest', digest,
+        '--url-file', appFile, ...(file ? ['--backup-file', file] : [])]
+      return spawnSync(process.execPath, childArgs(current.data, args), childOptions(current.data))
+    }
+    const missingBackup = submitAudit()
+    assert.equal(missingBackup.status, 1)
+    assert.match(missingBackup.stderr, /--backup-file/)
+    const staleBackup = submitAudit(stable.archive)
+    assert.equal(staleBackup.status, 1)
+    assert.match(staleBackup.stderr, /前序域已激活/)
+    const changed = submitAudit(auditArchive, 'f'.repeat(64))
+    assert.equal(changed.status, 1)
+    assert.match(changed.stderr, /摘要已变化/)
+    const performed = submitAudit(auditArchive)
+    assert.equal(performed.status, 0, performed.stderr)
+    const report = JSON.parse(performed.stdout)
+    assert.deepEqual([report.status, report.count, report.source_digest], ['imported', 1, auditDigest])
+    assert.match(report.backup_sha256, /^[a-f0-9]{64}$/)
+    assert.ok(report.backup_audit_id)
+    const otherBackup = backup(current.data, join(root, 'after-audit.dump'))
+    const different = submitAudit(otherBackup.archive)
+    assert.equal(different.status, 1)
+    assert.match(different.stderr, /重试需要原备份/)
+    renameSync(auditFile, auditFile + '.frozen')
+    const replayed = submitAudit(auditArchive)
+    assert.equal(replayed.status, 0, replayed.stderr)
+    assert.deepEqual(JSON.parse(replayed.stdout), { ...report, status: 'unchanged' })
+    const retained = command(current.data, 'data', 'reconcile', 'audit', '--url-file', appFile)
+    assert.equal(retained.status, 0)
+    assert.deepEqual([retained.body.status, retained.body.active, retained.body.database_count, retained.body.legacy_source],
+      ['reconciled', true, 1, 'absent'])
+    const { rows: [receipt] } = await sql`select
+      count(*)::int as count, max(detail->>'backup_audit_id') as "backup"
+      from hep.audit_events where detail->>'workspaceId' = ${current.id} and object_kind = 'audit-domain'
+      and action = 'cutover' and outcome = 'imported-and-activated'`.execute(admin)
+    assert.deepEqual(receipt, { count: 1, backup: report.backup_audit_id })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

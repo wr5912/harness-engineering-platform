@@ -23,6 +23,7 @@ type AuditEvent = {
   requestId?: string
   detail?: Record<string, string | number | boolean | readonly string[] | null>
 }
+type AuditCutover = { program: string; archive: string }
 
 export function appendAuditEvent(db: AuditStore, workspaceId: string, event: AuditEvent) {
   const detail = JSON.stringify({ ...event.detail, workspaceId })
@@ -193,9 +194,24 @@ export function reconcileAudit(root: string, urlFile: string) {
   })
 }
 
-export async function importAudit(root: string, urlFile: string, expectedDigest: string) {
-  const input = legacyAudit(root)
-  if (input.source_digest !== expectedDigest || input.issues.length) throw new Error('旧审计摘要已变化或事件无效，请重新预览')
+async function auditCutoverBackup(db: AuditStore, root: string, workspace: string, expectedDigest: string,
+  cutover: AuditCutover, replay: boolean) {
+  const { backupDigest, readCutoverTarget, reject } = await import('./cutover-evidence.mts')
+  const sha256 = backupDigest(cutover.archive)
+  const { rows: [previous] } = replay ? await sql<{ sha256: string; audit_id: string }>`select
+      detail->>'backup_sha256' as sha256, detail->>'backup_audit_id' as audit_id
+      from hep.audit_events where detail->>'workspaceId' = ${workspace} and actor = 'local-operator'
+        and action = 'cutover' and object_kind = 'audit-domain' and object_id = ${expectedDigest}
+        and outcome = 'imported-and-activated' and detail ? 'backup_audit_id'
+      order by at desc, id desc limit 1`.execute(db) : { rows: [] }
+  if (replay && !previous) reject('cutover_audit_already_imported', '审计域已存在旧导入回执，请使用 hep data reconcile audit 核对')
+  if (previous && previous.sha256 !== sha256) reject('cutover_backup_changed', '审计域重试需要原备份')
+  const target = await readCutoverTarget(db, workspaceIdentity(root), 'audit', cutover.program, sha256,
+    { replay, backupAuditId: previous?.audit_id, requireInstallation: true })
+  return { backup_sha256: sha256, backup_audit_id: target.backup_audit_id }
+}
+
+export async function importAudit(root: string, urlFile: string, expectedDigest: string, cutover?: AuditCutover) {
   return workspaceAudit(root, urlFile, async (db, workspace) => {
     const owner = await sql`select 1 from hep.workspaces where id = ${workspace} for share`.execute(db)
     if (!owner.rows.length) throw new Error('先登记当前 PostgreSQL 工作区')
@@ -203,10 +219,13 @@ export async function importAudit(root: string, urlFile: string, expectedDigest:
     await sql`select pg_advisory_xact_lock(hashtextextended(${lock}, 0))`.execute(db)
     const old = (await sql<{ digest: string; count: number }>`select source_digest as digest, row_count as count
       from hep.domain_imports where workspace_id = ${workspace} and domain = 'audit'`.execute(db)).rows[0]
-    if (old) {
-      if (old.digest !== expectedDigest) throw new Error('审计域已有不同来源的迁移回执')
-      return { status: 'unchanged', count: old.count, source_digest: expectedDigest }
+    if (old && old.digest !== expectedDigest) throw new Error('审计域已有不同来源的迁移回执')
+    const binding = cutover && await auditCutoverBackup(db, root, workspace, expectedDigest, cutover, Boolean(old))
+    const input = legacyAudit(root)
+    if (input.issues.length || (input.source_digest !== expectedDigest && !(binding && old && !input.present))) {
+      throw new Error('旧审计摘要已变化或事件无效，请重新预览')
     }
+    if (old) return { status: 'unchanged', count: old.count, source_digest: expectedDigest, ...binding }
     for (const event of input.events) {
       const key = legacyEventKey(workspace, event.id)
       await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, request_id, outcome, detail)
@@ -217,6 +236,8 @@ export async function importAudit(root: string, urlFile: string, expectedDigest:
     if (legacyAudit(root).source_digest !== expectedDigest) throw new Error('审计导入期间来源变化，事务已取消')
     await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
       values (${workspace}, 'audit', ${expectedDigest}, ${input.events.length}, now())`.execute(db)
-    return { status: 'imported', count: input.events.length, source_digest: expectedDigest }
+    if (binding) await appendAuditEvent(db, workspace, { actor: 'local-operator', action: 'cutover', objectKind: 'audit-domain',
+      objectId: expectedDigest, outcome: 'imported-and-activated', detail: { count: input.events.length, ...binding } })
+    return { status: 'imported', count: input.events.length, source_digest: expectedDigest, ...binding }
   })
 }

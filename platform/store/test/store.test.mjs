@@ -420,8 +420,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       { timeout: 75000 }, () => verifyExternalRoute(urlFile, appFile, image))
     await t.test('旧已导入未激活的业务控制回执以公开 CLI 对账升级并单独激活',
       { timeout: 40000 }, () => verifyExternalStagedImport(urlFile, appFile, image))
-    await t.test('正式切换预检核对源摘要、实例代次、备份回执和逐域权威顺序',
-      { timeout: 60000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
+    await t.test('正式切换预检与审计事务复核源摘要、实例代次、备份回执和逐域权威顺序',
+      { timeout: 120000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await t.test('实例正式切换在事务内校验证据、旧暂存和锁后登记',
       { timeout: 60000 }, () => verifyInstanceCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await t.test('业务控制正式切换在事务内绑定备份和锁后的运行代次',
