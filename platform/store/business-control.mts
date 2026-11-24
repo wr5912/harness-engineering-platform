@@ -479,13 +479,20 @@ export async function refreshBusinessProjection(dataRoot: string, urlFile: strin
 export async function reconcileBusinessAuthority(dataRoot: string, urlFile: string) {
   return withBusinessAuthoritySnapshot(dataRoot, urlFile, async (snapshot, db, workspace) => {
     const flags = await readExternalImportFlags(db, workspace.id)
+    const { rows: [saveIntents] } = await sql<{ pending: number; conflict: number }>`select
+      (count(*) filter (where status = 'pending'))::integer as pending,
+      (count(*) filter (where status = 'conflict'))::integer as conflict
+      from hep.external_save_intents
+      where workspace_id = ${workspace.id} and status in ('pending', 'conflict')`.execute(db)
     const external = { access_imported: flags.external_access_imported, management_imported: flags.external_management_imported,
-      audit_imported: flags.external_audit_imported }
+      audit_imported: flags.external_audit_imported, save_intents: saveIntents }
     const issues: string[] = []
     if (!isDeepStrictEqual(snapshot, readBusinessAuthorityProjection(dataRoot))) issues.push('业务控制投影缺失或未反映当前 PostgreSQL 记录')
     if (!external.access_imported) issues.push('外接会话及调用记录尚未迁入 PostgreSQL')
     if (!external.management_imported) issues.push('外接管理状态及回执尚未迁入 PostgreSQL')
     if (!external.audit_imported) issues.push('外接审计记录尚未迁入 PostgreSQL')
+    if (saveIntents.pending) issues.push('外接登记有未结算保存，请在管理页核对原请求')
+    if (saveIntents.conflict) issues.push('外接登记有保存冲突，请先核对现有登记和访问策略')
     return { authority: 'postgres' as const, sessions: snapshot.sessions.length, restrictions: snapshot.restrictions.length, external, issues }
   })
 }

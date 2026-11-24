@@ -12,6 +12,9 @@ import { promisify } from 'node:util'
 import { activateBusinessControl, backfillExternalBusinessControl, importBusinessControl, planBusinessControlPostgresImport,
   reconcileBusinessAuthority, refreshBusinessProjection } from '../business-control.mts'
 import { setEnvironment } from '../../env/config.mts'
+import { backupDatabase } from '../backup.mts'
+import { refreshInstanceGatewayProjection } from '../instances.mts'
+import { restoreAuthoritativePostgres } from '../restore-authorities.mts'
 import { createStore, readDatabaseUrl } from '../store.mts'
 import { verifyExternalSaves } from './external-save-fixture.mjs'
 
@@ -21,7 +24,7 @@ const { build } = require('esbuild')
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const runFile = promisify(execFile)
 
-export async function verifyExternalRoute(adminFile, appFile) {
+export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
   const root = mkdtempSync(join(tmpdir(), 'hep-external-route-'))
   const install = join(root, 'program')
   const programBefore = process.env.HEP_ROOT
@@ -98,7 +101,8 @@ export async function verifyExternalRoute(adminFile, appFile) {
     await sql`insert into hep.business_control_epochs (workspace_id, restriction_version) values (${old.workspace}, 0)`.execute(admin)
     await refreshBusinessProjection(old.data, appFile)
     const beforeBackfill = await reconcileBusinessAuthority(old.data, appFile)
-    assert.deepEqual(beforeBackfill.external, { access_imported: false, management_imported: false, audit_imported: false })
+    assert.deepEqual(beforeBackfill.external, { access_imported: false, management_imported: false, audit_imported: false,
+      save_intents: { pending: 0, conflict: 0 } })
     assert.equal(beforeBackfill.issues.length, 3, '一致的业务投影不能掩盖三类未迁入的外接记录')
     const reconcileCommand = () => runFile(process.execPath, [fileURLToPath(new URL('../../hep.mts', import.meta.url)),
       'data', 'reconcile', 'business-control', '--data-root', old.data, '--url-file', appFile])
@@ -194,7 +198,8 @@ export async function verifyExternalRoute(adminFile, appFile) {
       where workspace_id = ${old.workspace} and row_kind = 'external-session' and legacy_id = ${abandoned.id}`.execute(admin)
     assert.equal((await backfillCommand(['--apply', '--source-digest', backfill.source_digest])).status, 'imported')
     const afterBackfill = await reconcileBusinessAuthority(old.data, appFile)
-    assert.deepEqual(afterBackfill.external, { access_imported: true, management_imported: true, audit_imported: true })
+    assert.deepEqual(afterBackfill.external, { access_imported: true, management_imported: true, audit_imported: true,
+      save_intents: { pending: 0, conflict: 0 } })
     assert.deepEqual(afterBackfill.issues, [])
     assert.deepEqual(JSON.parse((await reconcileCommand()).stdout), afterBackfill)
     assert.equal((await backfillExternalBusinessControl(old.data, appFile, backfill.source_digest)).status, 'unchanged')
@@ -346,9 +351,27 @@ export async function verifyExternalRoute(adminFile, appFile) {
     const editablePlan = await planBusinessControlPostgresImport(editable.data, appFile)
     await importBusinessControl(editable.data, appFile, editablePlan.source_digest)
     await activateBusinessControl(editable.data, appFile, editablePlan.source_digest)
+    await refreshBusinessProjection(editable.data, appFile)
+    await refreshInstanceGatewayProjection(editable.data, appFile)
+    mkdirSync(join(editable.data, 'mcp'))
+    writeFileSync(join(editable.data, 'mcp/manager.json'), '{"schemaVersion":2,"servers":[],"groups":[]}')
+    writeFileSync(join(editable.data, 'mcp/validate_catalog.py'),
+      'print(\'{"compositions":[],"registered_count":0,"published_count":0,"draft_count":0,"unregistered_count":0}\')\n')
+    const dataCommand = async (...args) => {
+      const command = [fileURLToPath(new URL('../../hep.mts', import.meta.url)), 'data', ...args, '--data-root', editable.data, '--json']
+      try {
+        return { status: 0, body: JSON.parse((await runFile(process.execPath, command)).stdout) }
+      } catch (error) {
+        if (error.code !== 1) throw error
+        return { status: error.code, body: JSON.parse(error.stdout) }
+      }
+    }
     const editableRpc = createExternalInstancesHandler(editable.data)
     await verifyExternalSaves({ admin, root: editable.data, workspace: editable.workspace, originalId: instanceId,
-      call: (action, args) => editableRpc(action, args, signal, owner) })
+      call: (action, args) => editableRpc(action, args, signal, owner), dataCommand,
+      backup: () => backupDatabase(adminFile, join(root, 'pending-save.dump'), postgresImage),
+      restore: archive => restoreAuthoritativePostgres(install, editable.data, adminFile, archive, postgresImage),
+      readOtherWorkspace: () => reconcileBusinessAuthority(live.data, appFile) })
   } finally {
     handler?.close()
     if (server?.listening) {

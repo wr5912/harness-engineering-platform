@@ -28,7 +28,7 @@ async function failRegistryWrite(file, attempt) {
   }
 }
 
-export async function verifyExternalSaves({ admin, call, root, workspace, originalId }) {
+export async function verifyExternalSaves({ admin, call, root, workspace, originalId, dataCommand, backup, restore, readOtherWorkspace }) {
   const registry = join(root, 'config/external-instances.json')
   const access = join(root, 'config/business-access.json')
   const list = async () => (await call('list', {})).value
@@ -41,6 +41,24 @@ export async function verifyExternalSaves({ admin, call, root, workspace, origin
     assert.equal(response.ok, true, JSON.stringify(response.error))
     assert.equal(response.value.found, true)
     return response.value.detail
+  }
+  const reconcile = async (pending, conflict) => {
+    const expected = { pending, conflict }
+    const failed = pending > 0 || conflict > 0
+    const report = await dataCommand('reconcile', 'business-control')
+    assert.equal(report.status, failed ? 1 : 0)
+    assert.equal(report.body.authority, 'postgres')
+    assert.deepEqual(report.body.external.save_intents, expected)
+    assert.deepEqual(report.body.issues, [
+      ...(pending ? ['外接登记有未结算保存，请在管理页核对原请求'] : []),
+      ...(conflict ? ['外接登记有保存冲突，请先核对现有登记和访问策略'] : []),
+    ])
+    assert.doesNotMatch(JSON.stringify(report.body), /save-lost-receipt|save-third-value|forecast\.invalid/)
+    const doctor = await dataCommand('doctor')
+    assert.equal(doctor.status, report.status)
+    const detail = failed ? doctor.body : doctor.body.value
+    assert.deepEqual(detail.domains.business_control, { authority: 'postgres', status: failed ? 'discrepancy' : 'reconciled' })
+    assert.deepEqual(detail.business_control, report.body)
   }
   const policyFile = () => JSON.parse(readFileSync(access, 'utf8'))
   const externalFile = () => JSON.parse(readFileSync(registry, 'utf8'))
@@ -71,6 +89,16 @@ export async function verifyExternalSaves({ admin, call, root, workspace, origin
   assert.ok(!suppressed.instances.some(row => row.id === half.id))
   assert.ok(!suppressed.agents.some(row => row.id === half.agentId))
   const written = [registry, access].map(file => ({ inode: statSync(file).ino, bytes: readFileSync(file) }))
+  await reconcile(1, 0)
+  assert.deepEqual(await intention(lost.requestId), pending)
+  assert.deepEqual((await readOtherWorkspace()).external.save_intents, { pending: 0, conflict: 0 })
+  const archive = backup()
+  assert.equal((await saved(lost.requestId)).instance.id, half.id)
+  assert.equal(await intention(lost.requestId), undefined)
+  await reconcile(0, 0)
+  assert.deepEqual(await restore(archive.archive), archive)
+  await reconcile(1, 0)
+  assert.deepEqual(await intention(lost.requestId), pending)
   assert.equal((await saved(lost.requestId)).instance.id, half.id)
   assert.equal(await intention(lost.requestId), undefined)
   assert.deepEqual([registry, access].map(file => ({ inode: statSync(file).ino, bytes: readFileSync(file) })), written)
@@ -92,6 +120,8 @@ export async function verifyExternalSaves({ admin, call, root, workspace, origin
   writeFileSync(access, JSON.stringify(manual))
   const changedBytes = readFileSync(access)
   assert.equal((await settle(conflict.requestId)).error?.code, 'external_save_conflict')
+  assert.equal((await intention(conflict.requestId)).status, 'conflict')
+  await reconcile(0, 1)
   assert.equal((await intention(conflict.requestId)).status, 'conflict')
   assert.deepEqual(readFileSync(access), changedBytes)
   assert.ok(!(await list()).instances.some(row => row.id === changedId))
@@ -130,4 +160,5 @@ export async function verifyExternalSaves({ admin, call, root, workspace, origin
   assert.equal((await call('save', replacement)).value.instance.entryState, 'disabled')
   assert.equal((await settle(change.requestId)).error?.code, 'external_save_conflict')
   assert.equal((await intention(change.requestId)).status, 'superseded')
+  await reconcile(0, 1)
 }
