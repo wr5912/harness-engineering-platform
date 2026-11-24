@@ -4,8 +4,10 @@ import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { freezeLfxBundle, lfxCanvas, lfxDependencies, loadLfxBundle, validateLfxFlow, verifyFrozenLfxSources } from '../src/mcp/lfx-assets.ts'
-import { assertPublishedDependencies, compositionConfig, compositionReferences, publishCompositionVersion } from '../src/mcp/compositions.ts'
+import { freezeLfxBundle, lfxCanvas, lfxDependencies, lfxDigest, loadLfxBundle, validateLfxFlow, verifyFrozenLfxSources } from '../src/mcp/lfx-assets.ts'
+import { assertPublishedDependencies, compositionConfig, compositionReferences, publishCompositionVersion, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
+import { compositionInputSchema } from '../src/mcp/definition.ts'
+import { compositionWorkflow, executableCatalog } from '../src/mcp/extension.ts'
 import { graphLayout } from '../src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
 import { existsSync } from 'node:fs'
@@ -502,6 +504,22 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   writeFileSync(receiptPath, toolReceipt + ' ')
   assert.throws(build, /threat-tool-receipt.*内容摘要不一致/)
   writeFileSync(receiptPath, toolReceipt)
+  const archive = { id: 'frozen-only' }
+  for (const field of ['previous', 'current']) {
+    const bundle = { engine: 'lfx==1.13.1', flow: flow(), modules: {}, children: {}, typescript: `
+      export const create = () => ({ inputSchema: { type: 'object', required: [${JSON.stringify(field)}] }, connections: () => [] });
+    ` }
+    const flowDigest = lfxDigest(bundle)
+    const folder = join(f.data, 'mcp/compositions', archive.id, 'versions', flowDigest)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'bundle.json'), JSON.stringify(bundle))
+    publishCompositionVersion(archive, { ...config(archive.id), flowDigest })
+  }
+  const catalogFile = join(f.data, 'mcp/compositions.json')
+  const { catalog: currentCatalog, revision } = readCompositions(catalogFile)
+  currentCatalog.compositions.push(archive)
+  writeCompositions(catalogFile, currentCatalog, revision)
+  assert.equal(existsSync(join(f.data, 'mcp/compositions', archive.id, 'src')), false)
   const output = build()
   assert.equal(readFileSync(join(output, 'fixed-source/source.json'), 'utf8'), fixed)
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
@@ -529,10 +547,17 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   process.env.HARNESS_ASSET_ROOT = f.data
   try {
     let stop
-    plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
+    await plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
       effect: apply => { stop = apply() } })
     try {
       assert.equal(extension.workflows['build-report'].inputSchema.description, '固定报告摘要')
+      assert.deepEqual(compositionInputSchema(archive.published, extension).required, ['current'])
+      assert.deepEqual(compositionInputSchema(archive.versions[0].config, extension).required, ['previous'])
+      assert.deepEqual((await compositionWorkflow(archive.versions[0].config, extension).structure(archive.versions[0].config)).native, flow())
+      assert.deepEqual(executableCatalog(currentCatalog, extension).compositions.map(entry => entry.id), [archive.id])
+      const unknown = { ...archive.published, flowDigest: 'a'.repeat(64) }
+      assert.throws(() => compositionInputSchema(unknown, extension), /未装载/)
+      assert.equal(compositionWorkflow(unknown, extension), undefined)
       assert.deepEqual(extension.flow.steps(), ['固定资产查询'])
       const catalog = { compositions: [] }
       extension.seed(catalog, {})

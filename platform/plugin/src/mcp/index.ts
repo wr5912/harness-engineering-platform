@@ -10,7 +10,7 @@ import { assertPublishedDependencies, compositionReferences, compositionConfig, 
 import { programRoot, workspaceConfigPath, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { readInstanceRegistration } from '../../../store/registration.mts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from './execution-receipts.ts'
-import { executableCatalog, type CompositionExecutionContext } from './extension.ts'
+import { compositionWorkflow, executableCatalog, type CompositionExecutionContext } from './extension.ts'
 import { createRegistry, compositionInput, executeComposition, dryRunComposition, compositionStructure, compositionVersion, compositionImplementationDigest, compositionContractCatalogs, compositionContractDrift, saveRegistry, type McpRegistry } from './executor.ts'
 import { callOpenApiOperation, limitedText, loadOpenApi, normalizeConnection, publicConnection, validateSpecUrl, type CredentialRef } from './openapi.ts'
 import { managedDispatch, managementDispatch, type ManagedDispatch } from './control.ts'
@@ -31,13 +31,33 @@ function success<T>(value: T): ConnectionRpcResult<T> {
   return { ok: true, value }
 }
 
+async function loadedDrafts(registry: McpRegistry, root: string) {
+  const drafts = inspectDraftBinding(root)
+  if (!registry.extension?.loadFrozenWorkflow) return drafts
+  const compositions = []
+  for (const item of drafts.compositions) {
+    try {
+      if (await registry.extension.loadFrozenWorkflow(item.config)) compositions.push(item)
+    } catch { /* 不可用的联调包与公开工具隔离。 */ }
+  }
+  return { compositions, error: compositions.length === drafts.compositions.length ? drafts.error : '有固定联调草稿未装载，请重新绑定' }
+}
+
 async function listState(registry: McpRegistry, assetRoot: string, compositionsFile: string) {
   const { catalog, revision } = readCompositions(compositionsFile)
-  const drafts = inspectDraftBinding(assetRoot)
-  const [contracts, contractCatalogs] = await Promise.all([
+  const [drafts, contracts, contractCatalogs] = await Promise.all([
+    loadedDrafts(registry, assetRoot),
     registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()]).catch(() => undefined),
     compositionContractCatalogs(registry).catch(() => undefined),
   ])
+  const binding = (config: ReturnType<typeof compositionConfig>, compositionId: string, versionId?: string) => {
+    try {
+      return { binding: { compositionId, versionId,
+        expectedImplementationDigest: compositionImplementationDigest(config, registry.extension, catalog, registry, contractCatalogs) } }
+    } catch (error) {
+      return { bindingError: error instanceof Error ? error.message : String(error) }
+    }
+  }
   return {
     workspace_id: workspaceIdentity(assetRoot).id,
     connections: [
@@ -58,17 +78,10 @@ async function listState(registry: McpRegistry, assetRoot: string, compositionsF
     ],
     compositions: await Promise.all(catalog.compositions.map(async entry => ({ ...entry,
       ...(entry.draft && contracts ? { reviewTools: await compositionContractDrift(registry, entry.draft, catalog, contracts).catch(() => []) } : {}),
-      inputSchema: entry.published?.workflow && registry.extension?.workflows?.[entry.published.workflow] ? compositionInputSchema(entry.published, registry.extension) : undefined,
-      ...(entry.published ? { binding: { compositionId: entry.id, versionId: entry.publishedVersionId,
-        expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry, contractCatalogs) } } : {}),
-      versions: entry.versions?.map(version => {
-        try {
-          return { ...version, binding: { compositionId: entry.id, versionId: version.versionId,
-            expectedImplementationDigest: compositionImplementationDigest(version.config, registry.extension, catalog, registry, contractCatalogs) } }
-        } catch (error) {
-          return { ...version, bindingError: error instanceof Error ? error.message : String(error) }
-        }
-      }),
+      inputSchema: entry.published && compositionWorkflow(entry.published, registry.extension)?.inputSchema,
+      draftInputSchema: entry.draft?.flowDigest ? compositionWorkflow(entry.draft, registry.extension)?.inputSchema : undefined,
+      ...(entry.published ? binding(entry.published, entry.id, entry.publishedVersionId) : {}),
+      versions: entry.versions?.map(version => ({ ...version, ...binding(version.config, entry.id, version.versionId) })),
       graphs: Object.fromEntries(await Promise.all((['draft', 'published'] as const).filter(key => entry[key]).map(async key => [key, await compositionStructure(entry[key], catalog, registry.extension, true)]))),
     }))),
     draftTools: drafts.compositions.map(item => ({ ...item.config, inputSchema: compositionInputSchema(item.config, registry.extension) })),
@@ -243,14 +256,17 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
       }
       if (endpoint === 'list') return success(await listState(registry, assetRoot, compositionsFile))
       if (endpoint === 'compositionTools') {
-        const { catalog } = readCompositions(compositionsFile), drafts = inspectDraftBinding(assetRoot)
+        const { catalog } = readCompositions(compositionsFile), drafts = await loadedDrafts(registry, assetRoot)
         const available = executableCatalog(catalog, registry.extension ?? (registry.threat ? { threat: registry.threat } : undefined))
         const contractCatalogs = await compositionContractCatalogs(registry).catch(() => undefined)
         const tools = [
-          ...available.compositions.filter(entry => !drafts.compositions.some(item => item.config.toolName === entry.published!.toolName)).map(entry => ({
-            config: entry.published!, binding: { compositionId: entry.id, versionId: entry.publishedVersionId,
-              expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry, contractCatalogs) },
-          })),
+          ...available.compositions.flatMap(entry => {
+            if (drafts.compositions.some(item => item.config.toolName === entry.published!.toolName)) return []
+            try {
+              return [{ config: entry.published!, binding: { compositionId: entry.id, versionId: entry.publishedVersionId,
+                expectedImplementationDigest: compositionImplementationDigest(entry.published, registry.extension, catalog, registry, contractCatalogs) } }]
+            } catch { return [] }
+          }),
           ...drafts.compositions.map(item => ({ config: item.config, binding: undefined })),
         ].map(({ config, binding }) => ({ name: config.toolName, description: config.description || config.title,
           inputSchema: compositionInputSchema(config, registry.extension), annotations: { readOnlyHint: compositionReadonly(config) },
@@ -271,9 +287,10 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         if (!Array.isArray(request.compositionIds) || new Set(request.compositionIds).size !== request.compositionIds.length) throw new Error('请选择不重复的草稿 ID；空数组解除绑定')
         const compositions = await Promise.all(request.compositionIds.map(async (id: string) => {
           const draft = catalog.compositions.find(item => item.id === id)?.draft
-          const native = draft?.workflow && registry.extension?.workflows?.[draft.workflow]?.native
+          const native = draft && compositionWorkflow(draft, registry.extension)?.native
           if (!draft || draft.engine !== 'lfx' || !native) throw new Error(`未装载 LFX 草稿：${id}`)
           const config = { ...draft, flowDigest: native.freeze(draft) }
+          await registry.extension?.loadFrozenWorkflow?.(config)
           const actual = await compositionVersion(assetRoot, config, registry.extension, catalog, registry)
           return { id, config, implementationDigest: actual.implementationDigest }
         }))
@@ -288,6 +305,7 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
         if (!selected) return failure('not_found', '该实例没有绑定此联调草稿')
         const { catalog } = readCompositions(compositionsFile)
         if (!catalog.compositions.find(item => item.id === selected.id)?.draft) return failure('not_found', '联调草稿已删除')
+        await registry.extension?.loadFrozenWorkflow?.(selected.config)
         const actual = await compositionVersion(assetRoot, selected.config, registry.extension, catalog, registry)
         if (actual.implementationDigest !== selected.implementationDigest) throw new Error('联调实现或连接已变化，请重新绑定草稿')
         return success(await executeComposition(registry, assetRoot, selected.config, request.input ?? {}, signal, catalog, false, executionContext(request.execution), actual))
@@ -415,8 +433,9 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
             }
           }
           const entry = catalog.compositions.find(item => item.id === request.compositionId)!
-          const frozen = config.engine === 'lfx' ? { ...config, flowDigest: registry.extension?.workflows?.[config.workflow!]?.native?.freeze(config) } : config
+          const frozen = config.engine === 'lfx' ? { ...config, flowDigest: compositionWorkflow(config, registry.extension)?.native?.freeze(config) } : config
           if (config.engine === 'lfx' && !frozen.flowDigest) throw new Error('LFX 冻结能力尚未装载')
+          if (frozen.flowDigest) await registry.extension?.loadFrozenWorkflow?.(frozen)
           const actual = await compositionVersion(assetRoot, frozen, registry.extension, catalog, registry)
           const published = config.workflow ? { ...frozen, implementation: actual.implementationDigest } : frozen
           publishCompositionVersion(entry, published, config.workflow ? actual.implementationDigest : undefined)

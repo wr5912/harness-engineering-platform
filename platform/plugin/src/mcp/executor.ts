@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
 import { compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, INCIDENT_ID_PATTERN, RUN_ID_PATTERN } from './definition.ts'
 import { compositionConfig, compositionVersionId, readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
-import type { ThreatRuntime, CompositionExtension, CompositionExecutionContext, GraphExecution } from './extension.ts'
+import { compositionWorkflow, type ThreatRuntime, type CompositionExtension, type CompositionExecutionContext, type GraphExecution } from './extension.ts'
 import type { ModelAttempt } from '../evaluation/model-attempts.ts'
 import { executeNested, nestedStructure, nestedWorkflowGraph, validateNested } from './nested.ts'
 import { programRoot, workspaceConfigPath, mcpLocalPath } from '../workspace.ts'
@@ -131,7 +131,7 @@ function connectionIdentities(definition: any, registry?: McpRegistry): any[] {
   const ids = new Set<string>()
   function visit(config: any) {
     if (!config) return
-    if (config.workflow) for (const id of registry?.extension?.workflows?.[config.workflow]?.connections(config) ?? []) ids.add(id)
+    if (config.workflow) for (const id of compositionWorkflow(config, registry?.extension)?.connections(config) ?? []) ids.add(id)
     if (config.kind === 'composite') for (const child of config.dependencies) visit(child.definition)
     else if (config.kind === 'workflow') return
     else if (config.kind === 'threat-stage') { ids.add(config.bindings.socConnectionId); ids.add(config.bindings.reportConnectionId) }
@@ -153,7 +153,7 @@ function contractReferences(registry: McpRegistry, definition: any) {
   const references = new Map<string, Set<string> | undefined>()
   function visit(entry: any) {
     if (!entry) return
-    if (entry.workflow) for (const id of registry.extension?.workflows?.[entry.workflow]?.connections(entry) ?? []) references.set(id, undefined)
+    if (entry.workflow) for (const id of compositionWorkflow(entry, registry.extension)?.connections(entry) ?? []) references.set(id, undefined)
     if (entry.kind === 'composite') {
       for (const child of entry.dependencies) visit(child.definition)
     } else if (entry.kind === 'threat-stage') {
@@ -188,7 +188,12 @@ function compositionImplementation(config?: CompositionConfig, extension?: Compo
   const definition = { ...compositionDefinition, ...normalized, readonly: compositionReadonly(config), inputSchema: compositionInputSchema(config, extension), outputSchema: compositionOutputSchema(config, extension),
     upstream: config?.kind ? { kind: config.kind, ...(config.kind === 'composite' ? { steps: config.steps } : { stage: config.stage, bindings: config.bindings }) } : { kind: 'openapi', steps: config?.flow ? [] : compositionSteps(config) } }
   const dependencies = dependencyDefinitions(config, catalog)
-  const workflowSources = (value: any): any => value && ({ workflow: value.workflow, sourceDigest: value.engine === 'lfx' ? extension?.workflows?.[value.workflow]?.native?.digest(value) : extension?.workflows?.[value.workflow]?.sourceDigest, children: value.dependencies?.map((child: any) => workflowSources(child.definition)) })
+  const workflowSources = (value: any): any => {
+    if (!value) return value
+    const workflow = compositionWorkflow(value, extension)
+    return { workflow: value.workflow, sourceDigest: value.engine === 'lfx' ? workflow?.native?.digest(value) : workflow?.sourceDigest,
+      children: value.dependencies?.map((child: any) => workflowSources(child.definition)) }
+  }
   const businessExtension = extension?.id ? { id: extension.id, sourceDigest: config?.workflow ? workflowSources(dependencies) : extension.sourceDigest ?? 'unknown' } : undefined
   const contracts = registry && contractCatalogs?.size ? [...contractReferences(registry, dependencies)]
     .sort(([left], [right]) => left.localeCompare(right))
@@ -331,8 +336,19 @@ export async function compositionStructure(config?: CompositionConfig, catalog?:
       const graph = await nestedWorkflowGraph(config, catalog ?? { schema_version: '1.0', compositions: [] }, async () => { throw new Error('结构查询不可执行节点') }, async () => ({})).getGraphAsync()
       return { nodes: Object.values(graph.nodes).map((node: any) => ({ id: node.id, ...node.metadata })), edges: graph.edges }
     }
-    const workflow = extension?.workflows?.[config.workflow]
-    if (workflow?.structure) return workflow.structure(config)
+    const workflow = compositionWorkflow(config, extension)
+    if (workflow?.structure) {
+      try { return await workflow.structure(config) }
+      catch (error) {
+        if (!allowUnavailable || !config.flowDigest) throw error
+        return { nodes: [], edges: [], unavailable: error instanceof Error ? error.message : '固定 LFX 工作流无效' }
+      }
+    }
+    if (config.flowDigest && !workflow) {
+      const unavailable = `固定 LFX 工作流未装载：${config.workflow} ${config.flowDigest}`
+      if (allowUnavailable) return { nodes: [], edges: [], unavailable }
+      throw new Error(unavailable)
+    }
   }
   if (config?.kind === 'workflow') return { nodes: [{ id: '__start__' }, { id: config.workflow, title: config.title, workflow: config.workflow, connections: config.connections }, { id: '__end__' }], edges: [{ source: '__start__', target: config.workflow }, { source: config.workflow, target: '__end__' }] }
   if (config?.flow && !extension?.flow && allowUnavailable) return { nodes: [], edges: [], unavailable: '业务组合扩展尚未装载' }
@@ -360,7 +376,7 @@ export async function dryRunComposition(registry: McpRegistry, config: Compositi
     validateNested(config, resolved, new Set(), registry.extension)
     const check = (child: CompositionConfig) => {
       if (child.workflow) {
-        const workflow = registry.extension?.workflows?.[child.workflow]
+        const workflow = compositionWorkflow(child, registry.extension)
         if (!workflow) throw new Error(`工作流尚未装载：${child.workflow}`)
         for (const id of workflow.connections(child)) if (!registry.openapi.has(id) && !registry.mcp.has(id)) throw new Error(`未注册组合依赖连接：${id}`)
       }
@@ -413,14 +429,15 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
   }
   const validated = compositionInput(input, config, registry.extension)
   if (config.workflow) {
-    const workflow = registry.extension?.workflows?.[config.workflow]
+    const workflow = compositionWorkflow(config, registry.extension)
     if (!workflow) throw new Error(`工作流尚未装载：${config.workflow}`)
     if (!runContext.workflowContext) {
       const required = new Set<string>()
       const visit = (value: CompositionConfig) => { for (const step of lfxDependencies(assetRoot, value)) { required.add(step.compositionId); visit(versionConfig(resolvedCatalog, step.compositionId, step.versionId)) } }
       visit(config)
       const frozenCatalog = structuredClone({ ...resolvedCatalog, compositions: resolvedCatalog.compositions.filter(entry => required.has(entry.id) || [entry.draft, entry.published, ...(entry.versions ?? []).map(item => item.config)].some(item => item && compositionVersionId(item) === compositionVersionId(config))) }), frozenConfig = structuredClone(config)
-      const frozenRegistry = { ...registry, extension: { ...registry.extension, workflows: { ...registry.extension?.workflows } }, openapi: new Map(registry.openapi), mcp: new Map(registry.mcp) }
+      const frozenRegistry = { ...registry, extension: { ...registry.extension, workflows: { ...registry.extension?.workflows },
+        ...(registry.extension?.frozenWorkflows ? { frozenWorkflows: new Map(registry.extension.frozenWorkflows) } : {}) }, openapi: new Map(registry.openapi), mcp: new Map(registry.mcp) }
       const compositionId = resolvedCatalog.compositions.find(entry => [entry.draft, entry.published, ...(entry.versions ?? []).map(item => item.config)].some(item => item && compositionVersionId(item) === compositionVersionId(config)))?.id ?? config.workflow
       const accepted = await workflowRuns(registry.runRoot ?? assetRoot).start({ config: frozenConfig, input: validated, catalog: frozenCatalog, version, executionId: runContext.execution_id, compositionId }, workflow,
         context => executeComposition(frozenRegistry, assetRoot, frozenConfig, validated, undefined, frozenCatalog, true, { ...runContext, workflowContext: context }, version),
@@ -441,7 +458,7 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
     workflowContext.composition = async (selection, childInput) => {
       if (!(config.options?.fixedDependencies ?? []).some((item: any) => item.compositionId === selection.compositionId && item.versionId === selection.versionId)) throw new Error('未声明的固定子组合依赖')
       const child = versionConfig(resolvedCatalog, selection.compositionId, selection.versionId)
-      const childWorkflow = child.workflow && registry.extension?.workflows?.[child.workflow]
+      const childWorkflow = compositionWorkflow(child, registry.extension)
       if (!childWorkflow) throw new Error('固定子组合实现未装载')
       const validatedChild = compositionInput(childInput, child, registry.extension)
       const shared = await childWorkflow.prepare?.(validatedChild, child, workflowContext.signal, workflowContext)

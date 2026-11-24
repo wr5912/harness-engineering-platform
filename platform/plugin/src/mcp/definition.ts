@@ -1,5 +1,5 @@
 import type { CompositionConfig } from './compositions.ts'
-import type { CompositionExtension } from './extension.ts'
+import { compositionWorkflow, type CompositionExtension } from './extension.ts'
 
 export const INCIDENT_ID_PATTERN = '^INC-\\d{8}-\\d{6}$'
 export const RUN_ID_PATTERN = '^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
@@ -11,7 +11,7 @@ export const compositionQueries = [
 
 export function compositionInputSchema(config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
   if (config?.workflow) {
-    const workflow = extension?.workflows?.[config.workflow]
+    const workflow = compositionWorkflow(config, extension)
     if (!workflow) throw new Error(`工作流尚未装载：${config.workflow}`)
     return workflow.inputSchema
   }
@@ -29,7 +29,7 @@ export function compositionInputSchema(config?: CompositionConfig, extension?: C
 export function compositionReadonly(config?: CompositionConfig) { return config?.readonly ?? (!config?.kind || Boolean(config.workflow)) }
 
 export function compositionOutputSchema(config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
-  if (config?.workflow) return extension?.workflows?.[config.workflow]?.outputSchema ?? { type: 'object' }
+  if (config?.workflow) return compositionWorkflow(config, extension)?.outputSchema ?? { type: 'object' }
   if (!config?.kind) return compositionDefinition.outputSchema
   return { type: 'object', properties: {
     run_id: { type: 'string' }, incident_id: { type: 'string' }, status: { type: 'string' }, phase_status: { type: 'string' },

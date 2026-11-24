@@ -240,7 +240,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     if (active && selection && !target?.composition_id) onNavigate?.({ page: 'mcp', tab: 'composition', composition_id: selection.id,
       version: selection.version, ...(selection.versionId ? { version_id: selection.versionId } : {}), replace: true })
   }, [active, selection, target?.composition_id, onNavigate])
-  const entries: (CompositionEntry & { reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
+  const entries: (CompositionEntry & { inputSchema?: Record<string, unknown>; draftInputSchema?: Record<string, unknown>; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
   const entry = entries.find(item => item.id === selection?.id)
   const reviewTools = selection?.version === 'draft' ? entry?.reviewTools ?? [] : []
   const frozenVersion = selection?.versionId && selection.version === 'published' ? entry?.versions?.find(item => item.versionId === selection.versionId) : undefined
@@ -318,7 +318,9 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   try { testInput = workflow ? JSON.parse(asset || '{}') : compositionTestInput(config || undefined, asset); if (!testInput || typeof testInput !== 'object' || Array.isArray(testInput)) throw new Error() } catch { inputError = '请输入有效的 JSON 对象' }
   const registeredConnections = data?.connections ?? []
   const connections = data?.connections?.filter((item: any) => item.kind === 'openapi') ?? []
-  const extensionReady = config?.flow ? Boolean(data?.extension?.flow) : workflow ? Boolean(data?.extension?.workflows?.some((item: any) => item.id === config?.workflow)) : config?.kind ? Boolean(data?.extension?.stages) : true
+  const inputSchema = config?.flowDigest ? selection?.version === 'draft' ? entry?.draftInputSchema : entry?.inputSchema
+    : data?.extension?.workflows?.find((item: any) => item.id === config?.workflow)?.inputSchema
+  const extensionReady = config?.flow ? Boolean(data?.extension?.flow) : workflow ? Boolean(inputSchema) : config?.kind ? Boolean(data?.extension?.stages) : true
   const upstream = extensionReady && config && (config.kind === 'threat-stage'
     ? [config.bindings?.socConnectionId, config.bindings?.reportConnectionId].every(id => registeredConnections.some((item: any) => item.id === id))
     : workflow ? Object.values(config.connections ?? {}).every(id => registeredConnections.some((item: any) => item.id === id)) : config.kind === 'composite' ? config.steps?.every(step => entries.find(item => item.id === step.compositionId)?.versions?.some(version => version.versionId === step.versionId))
@@ -551,7 +553,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         {!editor && !historical && <div className="harness-composition-test-dock">
           <button type="button" className="harness-composition-test-toggle" aria-expanded={testOpen} onClick={() => setTestOpen(!testOpen)}><strong>测试与运行</strong><span role="status">{testStatus}</span><span>{testOpen ? '收起' : '展开'}</span></button>
           <CompositionPanel drawer title="测试与运行" open={testOpen && active} onClose={() => setTestOpen(false)} className="harness-composition-test-panel"><section className="harness-composition-test"><p>{workflow ? '按明确范围读取事实并生成报告；缺失或失败不代表正常。' : threat ? '实际执行将按已编译流程调用取证、模型或模拟存储；请使用基本运维测试事件。' : '第一步失败或缺少资产 ID 时，第二步停止执行。'}</p>
-          {workflow ? <label>执行输入 JSON<textarea aria-label="组合执行输入 JSON" disabled={busy} value={asset} onChange={event => { actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={'{"scope":{"assetIds":[123]}}'} />{inputError && <small role="alert">{inputError}</small>}<details><summary>输入 Schema</summary><pre>{JSON.stringify(data?.extension?.workflows?.find((item: any) => item.id === config?.workflow)?.inputSchema, null, 2)}</pre></details></label> : config?.kind === 'threat-stage' && config.stage !== 'collect' ? <>
+          {workflow ? <label>执行输入 JSON<textarea aria-label="组合执行输入 JSON" disabled={busy} value={asset} onChange={event => { actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={'{"scope":{"assetIds":[123]}}'} />{inputError && <small role="alert">{inputError}</small>}<details><summary>输入 Schema</summary><pre>{JSON.stringify(inputSchema, null, 2)}</pre></details></label> : config?.kind === 'threat-stage' && config.stage !== 'collect' ? <>
             {carriedRun && <p role="status">已带入上一阶段返回的运行：<code>{carriedRun}</code>。核对本阶段后再执行。</p>}
             <DetailDrawer title="按已知运行恢复" trigger={carriedRun ? '更换运行（高级恢复）' : '按已知运行恢复（高级）'} active={active} identity={`${selectionKey}:${subflows.map(item => item.title).join('/')}`}><div className="harness-threat-editor"><p>填写已有阶段返回的运行 ID。关闭窗口后输入仍保留，实际执行仍需在本阶段点击“实际执行组合工具”。</p><label>运行 ID<input aria-label="组合运行 ID" disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setContinuedRun(null); setResult(null) }} placeholder="填写已有阶段返回的 run_id" /></label></div></DetailDrawer>
             {!asset && <p>从上一阶段的实际结果选择“继续”，即可自动带入同一运行；也可按已知运行恢复。</p>}

@@ -6,6 +6,7 @@ import { createServer, request } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { programRoot } from '../workspace.ts'
+import type { CompositionConfig } from './compositions.ts'
 import type { CompositionWorkflow, WorkflowContext } from './extension.ts'
 import { freezeLfxBundle, lfxCanvas, lfxDigest, loadLfxBundle, type LfxBundle } from './lfx-assets.ts'
 import { lfxHttpError } from './lfx-http.ts'
@@ -193,4 +194,14 @@ export function lfxWorkflow(root: string, id: string, previous: CompositionWorkf
     },
     execute: (input, config, context) => config.engine === 'lfx' ? execute(context.shared.lfxBundle, input, config, context, invoke) : previous.execute!(input, config, context),
   }
+}
+
+/** 旧版纯 Python 包仍由已登记的当前工作流提供输入合同。新包从自身冻结模块取得合同。 */
+export async function frozenLfxWorkflow(root: string, config: CompositionConfig, current: CompositionWorkflow | undefined, invoke: Invoke) {
+  if (!config.workflow || !config.flowDigest || config.engine !== 'lfx') throw new Error('需要固定 LFX 工作流身份及摘要')
+  const bundle = loadLfxBundle(root, config.workflow, config)
+  const workflow = await typedWorkflow(bundle, invoke)
+  if (!workflow) return current
+  if (!workflow.inputSchema || typeof workflow.connections !== 'function') throw new Error('固定 LFX 工作流合同无效')
+  return lfxWorkflow(root, config.workflow, { ...workflow, sourceDigest: config.flowDigest }, invoke)
 }

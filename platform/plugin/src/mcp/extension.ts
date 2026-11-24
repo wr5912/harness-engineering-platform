@@ -59,14 +59,27 @@ export type CompositionExtension = {
   threat?: ThreatRuntime
   flow?: CompositionFlow
   workflows?: Record<string, CompositionWorkflow>
+  frozenWorkflows?: ReadonlyMap<string, CompositionWorkflow>
+  loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>
   seed?(catalog: Catalog, bindings: ThreatBindings): void
+}
+
+export function frozenWorkflowKey(config: Pick<CompositionConfig, 'workflow' | 'flowDigest'>) {
+  return `${config.workflow}:${config.flowDigest}`
+}
+
+export function compositionWorkflow(config: CompositionConfig, extension?: CompositionExtension) {
+  if (!config.workflow) return undefined
+  if (config.flowDigest && extension?.frozenWorkflows) return extension.frozenWorkflows.get(frozenWorkflowKey(config))
+  return extension?.workflows?.[config.workflow]
 }
 
 /** 目录仍可编辑；工具发现只暴露当前已装载实现能够执行的发布项。 */
 export function executableCatalog(catalog: Catalog, extension?: CompositionExtension): Catalog {
   const available = (config: CompositionConfig, path = new Set<string>()): boolean => {
-    if (config.workflow && !extension?.workflows?.[config.workflow]) return false
-    if (config.kind === 'workflow') return Boolean(extension?.workflows?.[config.workflow!]?.execute)
+    const workflow = compositionWorkflow(config, extension)
+    if (config.workflow && !workflow) return false
+    if (config.kind === 'workflow') return Boolean(workflow?.execute)
     if (config.kind === 'threat-stage') return Boolean(extension?.threat)
     if (config.kind === 'composite') return (config.steps ?? []).every(step => {
       const key = `${step.compositionId}:${step.versionId}`

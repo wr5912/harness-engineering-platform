@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { access, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -58,11 +59,13 @@ async function digest(paths) {
   return hash.digest('hex')
 }
 const { catalog } = readCompositions(join(data, 'compositions.json'))
+const workflowEntry = id => join(data, 'compositions', id, 'src', 'index.ts')
+// 有现行源码的工作流仍可建立草稿。仅有冻结包时按归档装载。
 const ids = [...new Set(catalog.compositions.flatMap(entry => [entry.draft, entry.published, ...(entry.versions ?? []).map(version => version.config)])
-  .filter(config => config?.workflow).map(config => config.workflow))].sort()
+  .filter(config => config?.workflow && (!config.flowDigest || existsSync(workflowEntry(config.workflow)))).map(config => config.workflow))].sort()
 const { build } = programRequire('esbuild')
 const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id => {
-  const compiled = await build({ absWorkingDir: data, entryPoints: [join(data, `compositions/${id}/src/index.ts`)], bundle: true,
+  const compiled = await build({ absWorkingDir: data, entryPoints: [workflowEntry(id)], bundle: true,
     write: false, platform: 'node', target: 'node24', format: 'esm', packages: 'external', metafile: true, logLevel: 'silent',
     alias: aliases, external: [...unresolved.keys()] })
   assertReportModuleImports(compiled.metafile, unresolved)
@@ -70,7 +73,10 @@ const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id =>
   return [id, sourceTreeDigest({ program: programRoot, data: assetRoot, ...fixedRoots },
     [...paths, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
 })))
-const sourceDigest = await digest([...fixedSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(programRoot, 'platform/extensions/fixed-source.mts'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
+const frameworkInputs = ['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts',
+  'src/mcp/compositions.ts', 'src/mcp/definition.ts', 'src/mcp/extension.ts', 'src/mcp/lfx-assets.ts',
+  'src/mcp/lfx-runtime.ts', 'src/mcp/lfx-source-lock.ts', 'src/evaluation/model-attempts.ts']
+const sourceDigest = await digest([...fixedSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(programRoot, 'platform/extensions/fixed-source.mts'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...frameworkInputs.map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
 const pluginFile = join(output, 'plugin.js')
 const compiled = await build({ absWorkingDir: programRoot, entryPoints: [join(directory, 'src/index.ts')], outfile: pluginFile,
@@ -85,7 +91,7 @@ const compiled = await build({ absWorkingDir: programRoot, entryPoints: [join(di
     builder.onResolve({ filter: /^@mcp\/inspection$/ }, () => ({ path: join(directory, 'src/inspection/index.ts') }))
     builder.onResolve({ filter: /^@mcp\/workflows$/ }, () => ({ path: 'workflows', namespace: 'registered-workflows' }))
     builder.onLoad({ filter: /.*/, namespace: 'registered-workflows' }, () => ({ contents:
-      ids.map((id, index) => `import { create as workflow${index} } from ${JSON.stringify(join(data, `compositions/${id}/src/index.ts`))}`).join('\n')
+      ids.map((id, index) => `import { create as workflow${index} } from ${JSON.stringify(workflowEntry(id))}`).join('\n')
       + `\nexport default {${ids.map((id, index) => `${JSON.stringify(id)}:workflow${index}`).join(',')}}`, resolveDir: directory }))
   } }],
 })
