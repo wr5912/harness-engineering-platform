@@ -94,6 +94,30 @@ test('构建期间并行制品修改保留原样，不被更新覆盖', async t 
   assert.equal(readFileSync(f.live, 'utf8'), 'parallel-code'); assert.deepEqual(f.events, ['build'])
 })
 
+test('已登记扩展的程序源码在构建期间变化时拒绝应用', async t => {
+  const f = fixture(t), build = f.services.build
+  const entries = join(f.programRoot, 'platform/extensions/entries.json')
+  const moduleDirectory = join(f.programRoot, 'platform/mcp/fixture-module')
+  const entry = 'platform/mcp/fixture-module/build.mjs'
+  const source = join(moduleDirectory, 'implementation.mjs')
+  mkdirSync(join(entries, '..'), { recursive: true })
+  mkdirSync(moduleDirectory, { recursive: true })
+  writeFileSync(entries, JSON.stringify({ 'fixture-module': entry }))
+  writeFileSync(join(f.programRoot, entry), 'export {}')
+  writeFileSync(source, 'export const value = 1')
+  writeFileSync(join(f.options.dataRoot, 'workspace.json'), JSON.stringify({
+    schemaVersion: 1, id: 'workspace-update-test', extensions: [{ id: 'fixture-module', path: 'extensions/example' }],
+  }))
+  f.services.build = async (...args) => {
+    const artifacts = await build(...args)
+    writeFileSync(source, 'export const value = 2')
+    return artifacts
+  }
+  await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  assert.deepEqual(f.events, ['build'])
+})
+
 test('源码或stage在准备期间变化时拒绝应用，不停止平台', async t => {
   const f = fixture(t), build = f.services.build
   f.services.build = async (...args) => { const entries = await build(...args); writeFileSync(join(f.programRoot, 'platform/plugin/src/index.ts'), 'parallel-source'); return entries }

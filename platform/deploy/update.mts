@@ -9,6 +9,7 @@ import { managerHome } from '../manager-home.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { redactText } from '../plugin/src/redact.ts'
 import { readInstanceRegistration } from '../store/registration.mts'
+import { extensionEntry } from '../extensions/entries.mts'
 
 export type UpdateOptions = { programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean }
 type ServiceState = NonNullable<ReturnType<typeof managedState>>
@@ -47,7 +48,7 @@ function files(path: string): string[] {
   return stat.isDirectory() ? readdirSync(path).sort().filter(name => !['node_modules', '.git', '__pycache__'].includes(name)).flatMap(name => files(join(path, name))) : stat.isFile() ? [path] : []
 }
 function sourceSnapshot(options: UpdateOptions) {
-  const roots = ['platform/plugin/src', 'platform/plugin/assets', 'platform/plugin/business', 'platform/mcp/lfx', 'platform/mcp/security-operations', 'platform/extensions', 'plugins/mcp-manager', 'runtime/adapters/dsh-web/src', 'platform/profile']
+  const roots = ['platform/plugin/src', 'platform/plugin/assets', 'platform/plugin/business', 'platform/mcp/lfx', 'platform/extensions', 'plugins/mcp-manager', 'runtime/adapters/dsh-web/src', 'platform/profile']
   const selected = roots.flatMap(path => files(join(options.programRoot, path)))
   selected.push(join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs'), join(options.programRoot, 'platform/plugin/build-runtime.mts'))
   for (const folder of ['platform/plugin', 'runtime/adapters/dsh-web']) for (const name of ['package.json', 'pnpm-lock.yaml', 'build.mjs']) selected.push(join(options.programRoot, folder, name))
@@ -56,6 +57,9 @@ function sourceSnapshot(options: UpdateOptions) {
   for (const extension of options.clientOnly ? [] : json(join(options.dataRoot, 'workspace.json')).extensions ?? []) {
     const directory = resolve(options.dataRoot, extension.path)
     if (!directory.startsWith(options.dataRoot + '/') || !(extension.path === 'mcp' || extension.path.startsWith('extensions/'))) throw new Error('扩展路径不属于当前数据根')
+    const source = dirname(extensionEntry(extension.id, options.programRoot))
+    if (!source.startsWith(options.programRoot + '/')) throw new Error('扩展来源不属于当前程序根')
+    selected.push(...files(source))
     for (const name of ['manager.json', 'compositions.json']) if (existsSync(join(directory, name))) selected.push(join(directory, name))
     if (extension.path === 'mcp') for (const entry of readdirSync(join(directory, 'compositions'))) {
       selected.push(...files(join(directory, 'compositions', entry, 'src')))
