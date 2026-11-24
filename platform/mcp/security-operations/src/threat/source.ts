@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
-import { existsSync } from 'node:fs'
+import { THREAT_SOURCE_IMPORT } from '../../../../extensions/business-module.mts'
+import { readBusinessFixedSource, readFixedSource, verifyFixedImplementation, writeFixedImplementation } from '../../../../extensions/fixed-source.mts'
 
-export const THREAT_SOURCE_COMMIT = 'c903724269be0ef249182e2fd7024325c7124629'
-export const THREAT_SOURCE_DIRECTORY = 'threat-analysis'
-export type ThreatSource = { root: string; catalog: string; commit: string; digest: string }
+declare const __THREAT_SOURCE_MANIFEST_SHA256__: string
+declare const __THREAT_SOURCE_MANIFEST_BYTES__: number
+export type ThreatSource = { root: string; catalog: string; bridgeModule: string; commit: string; digest: string }
 
 export function defaultThreatStateRoot(assetRoot: string) {
   if (existsSync(join(assetRoot, 'workspace.json'))) return join(assetRoot, 'mcp', '.local')
@@ -16,57 +18,70 @@ export function defaultThreatStateRoot(assetRoot: string) {
 
 export async function ensureThreatSource(assetRoot: string, opts: { stateRoot?: string } = {}) {
   const source = await loadThreatSource(assetRoot, opts.stateRoot ?? defaultThreatStateRoot(assetRoot))
-  return { ...source, directory: source.root, bridgeModule: `${source.root}.mjs` }
+  return { ...source, directory: source.root }
 }
 
-// 算法随程序分发；数据工作区只保存运行缓存与结果。
-export async function loadThreatSource(assetRoot: string, stateRoot: string): Promise<ThreatSource> {
-  const implementation = resolve(process.env.HARNESS_PROGRAM_ROOT || fileURLToPath(new URL('../../../../../', import.meta.url)), 'platform/mcp/security-operations/algorithm')
-  const implementationDigest = await sourceDigest(implementation)
-  const cache = join(stateRoot, 'cache', 'source', `${THREAT_SOURCE_COMMIT}-${implementationDigest.slice(0, 16)}`)
-  const marker = join(cache, 'source.json')
-  let metadata: { digest: string }
-  let cached = false
-  try { await lstat(cache); cached = true } catch (error: any) { if (error.code !== 'ENOENT') throw new Error('threat_source_integrity_failed') }
-  if (!cached) {
-    await mkdir(dirname(cache), { recursive: true })
-    const temporary = `${cache}.${randomUUID()}.tmp`
-    await mkdir(temporary)
-    try {
-      await cp(implementation, join(temporary, 'implementation'), { recursive: true })
-      // source.json 必须在根目录封只读前写入。
-      metadata = { digest: await sourceDigest(join(temporary, 'implementation'), true) }
-      await writeFile(join(temporary, 'source.json'), JSON.stringify(metadata), { mode: 0o444 })
-      await chmod(temporary, 0o555)
-      try { await rename(temporary, cache) }
-      catch (error: any) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error }
-    } catch { throw new Error('threat_source_unavailable') }
-    finally { await rm(temporary, { recursive: true, force: true }).catch(() => undefined) }
+function selectedSource(assetRoot: string) {
+  if (typeof __THREAT_SOURCE_MANIFEST_SHA256__ === 'undefined') return readBusinessFixedSource(assetRoot, THREAT_SOURCE_IMPORT)
+  const file = fileURLToPath(new URL('./fixed-source/source.json', import.meta.url))
+  return readFixedSource(file, { sha256: __THREAT_SOURCE_MANIFEST_SHA256__, bytes: __THREAT_SOURCE_MANIFEST_BYTES__ })
+}
+
+export function threatSourceEntrypoints(source: ReturnType<typeof readFixedSource>) {
+  const { root, catalog, bridge } = source.manifest.entrypoints
+  if (!root || !catalog || !bridge || !catalog.startsWith(root + '/') || !source.files.has(bridge)
+    || source.files.has(root) || source.files.has(catalog)) throw new Error('固定研判源码缺少算法目录、目录表或桥接入口')
+  return { root, catalog, bridge }
+}
+
+async function directoryModes(root: string, mode: number) {
+  await chmod(root, mode)
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (entry.isDirectory()) await directoryModes(join(root, entry.name), mode)
   }
+}
+
+async function createCache(cache: string, source: ReturnType<typeof selectedSource>) {
+  await mkdir(dirname(cache), { recursive: true })
+  const temporary = `${cache}.${randomUUID()}.tmp`
+  await mkdir(temporary)
   try {
-    if ((await lstat(cache)).isSymbolicLink() || (await lstat(marker)).isSymbolicLink()) throw new Error('symlink')
-    metadata = JSON.parse(await readFile(marker, 'utf8'))
-    if (!/^[0-9a-f]{64}$/.test(metadata.digest) || await sourceDigest(join(cache, 'implementation')) !== metadata.digest) throw new Error('digest')
-  } catch { throw new Error('threat_source_integrity_failed') }
-  const root = join(cache, 'implementation', THREAT_SOURCE_DIRECTORY)
-  return { root, catalog: join(root, 'catalog'), commit: THREAT_SOURCE_COMMIT, digest: metadata.digest }
+    await writeFixedImplementation(join(temporary, 'implementation'), source.files, 0o444)
+    await writeFile(join(temporary, 'source.json'), JSON.stringify({ digest: source.manifest.digest }), { mode: 0o444 })
+    await directoryModes(temporary, 0o555)
+    try { await rename(temporary, cache) }
+    catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+  } catch (cause) { throw new Error('threat_source_unavailable', { cause }) }
+  finally {
+    if (existsSync(temporary)) {
+      await directoryModes(temporary, 0o700)
+      await rm(temporary, { recursive: true })
+    }
+  }
 }
 
-async function sourceDigest(root: string, seal = false) {
-  const hash = createHash('sha256')
-  async function walk(folder: string, prefix = ''): Promise<void> {
-    if ((await lstat(folder)).isSymbolicLink()) throw new Error('source_symlink')
-    for (const name of (await readdir(folder)).sort()) {
-      const file = join(folder, name), stat = await lstat(file)
-      if (stat.isSymbolicLink()) throw new Error('source_symlink')
-      if (stat.isDirectory()) await walk(file, `${prefix}${name}/`)
-      else if (stat.isFile()) {
-        hash.update(prefix + name).update('\0').update(await readFile(file))
-        if (seal) await chmod(file, 0o444)
-      } else throw new Error('source_file_type')
-    }
-    if (seal) await chmod(folder, 0o555)
-  }
-  await walk(root)
-  return hash.digest('hex')
+export async function loadThreatSource(assetRoot: string, stateRoot: string): Promise<ThreatSource> {
+  let source: ReturnType<typeof selectedSource>
+  let entrypoints: ReturnType<typeof threatSourceEntrypoints>
+  try {
+    source = selectedSource(assetRoot)
+    entrypoints = threatSourceEntrypoints(source)
+  } catch (cause) { throw new Error('threat_source_integrity_failed', { cause }) }
+  const { commit, digest } = source.manifest
+  const { root, catalog, bridge } = entrypoints
+  const cache = join(stateRoot, 'cache', 'source', `${commit}-${digest.slice(0, 16)}`)
+  const existing = await lstat(cache).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code !== 'ENOENT') throw new Error('threat_source_integrity_failed', { cause })
+  })
+  if (!existing) await createCache(cache, source)
+  const implementation = join(cache, 'implementation'), marker = join(cache, 'source.json')
+  try {
+    if (!(await lstat(cache)).isDirectory() || !(await lstat(marker)).isFile()) throw new Error('source_path')
+    const metadata = JSON.parse(await readFile(marker, 'utf8'))
+    if (metadata.digest !== digest) throw new Error('source_digest')
+    verifyFixedImplementation(implementation, source.manifest)
+  } catch (cause) { throw new Error('threat_source_integrity_failed', { cause }) }
+  return { root: join(implementation, root), catalog: join(implementation, catalog), bridgeModule: join(implementation, bridge), commit, digest }
 }

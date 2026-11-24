@@ -26,7 +26,7 @@ async function remove(folder) {
   async function writable(path) {
     const stat = await lstat(path)
     if (stat.isDirectory()) { await chmod(path, 0o700); for (const name of await readdir(path)) await writable(join(path, name)) }
-    else await chmod(path, 0o600)
+    else if (!stat.isSymbolicLink()) await chmod(path, 0o600)
   }
   await writable(folder)
   await rm(folder, { recursive: true, force: true })

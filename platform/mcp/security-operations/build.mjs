@@ -21,13 +21,18 @@ if (process.argv.includes('--path')) {
   process.exit(0)
 }
 const data = join(assetRoot, 'mcp')
-const { ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, assertReportModuleImports,
+const { ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, THREAT_SOURCE_IMPORT, assertReportModuleImports,
   businessModule, reportModuleBindings } = await import('../../extensions/business-module.mts')
+const { copyFixedSource, readBusinessFixedSource } = await import('../../extensions/fixed-source.mts')
 const { modules, unresolved, aliases: reportAliases } = reportModuleBindings(assetRoot)
 const extensionLeaves = [[ASSET_ALERTS_IMPORT, '资产告警'], [COMPOSITION_TEMPLATES_IMPORT, '编排模板'], [THREAT_REPLAY_IMPORT, '研判复播制品']]
   .map(([specifier, label]) => ({ specifier, label, ...businessModule(assetRoot, specifier) }))
 if (unresolved.has(REPORT_DOCUMENT_IMPORT)) throw unresolved.get(REPORT_DOCUMENT_IMPORT)
+const threatSource = readBusinessFixedSource(assetRoot, THREAT_SOURCE_IMPORT)
+const { threatSourceEntrypoints } = await import('./src/threat/source.ts')
+threatSourceEntrypoints(threatSource)
 const fixedSources = new Map([...modules.values(), ...extensionLeaves].map(entry => [entry.file, 'business/' + entry.path]))
+fixedSources.set(threatSource.file, 'business/' + threatSource.path)
 const fixedRoots = Object.fromEntries([...fixedSources].map(([file, name]) => [name, file]))
 const aliases = workflowImportAliases(programRoot, reportAliases)
 const programRequire = createRequire(join(programRoot, 'platform/plugin/package.json'))
@@ -60,13 +65,15 @@ const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id =>
   return [id, sourceTreeDigest({ program: programRoot, data: assetRoot, ...fixedRoots },
     [...paths, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
 })))
-const sourceDigest = await digest([...fixedSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
+const sourceDigest = await digest([...fixedSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(programRoot, 'platform/extensions/fixed-source.mts'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
 const pluginFile = join(output, 'plugin.js')
 const compiled = await build({ absWorkingDir: programRoot, entryPoints: [join(directory, 'src/index.ts')], outfile: pluginFile,
   bundle: true, write: false, metafile: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent',
   alias: { ...reportAliases, ...Object.fromEntries(extensionLeaves.map(({ specifier, file }) => [specifier, file])) },
-  define: { __MCP_BUILD_DIGEST__: JSON.stringify(sourceDigest), __WORKFLOW_DIGESTS__: JSON.stringify(workflowDigests) },
+  define: { __MCP_BUILD_DIGEST__: JSON.stringify(sourceDigest), __WORKFLOW_DIGESTS__: JSON.stringify(workflowDigests),
+    __THREAT_SOURCE_MANIFEST_SHA256__: JSON.stringify(threatSource.lock.sha256),
+    __THREAT_SOURCE_MANIFEST_BYTES__: JSON.stringify(threatSource.lock.bytes) },
   plugins: [{ name: 'mcp-contract', setup(builder) {
     builder.onResolve({ filter: /^@harness-platform\/mcp\// }, args => ({ path: join(programRoot, 'platform/plugin/src/mcp', args.path.split('/').at(-1) + '.ts') }))
     builder.onResolve({ filter: /^@harness-platform\/security-operations\// }, args => ({ path: join(directory, 'src', args.path.slice('@harness-platform/security-operations/'.length)) }))
@@ -86,6 +93,7 @@ for (const { file, label } of extensionLeaves) {
   }
 }
 await mkdir(output, { recursive: true })
+await copyFixedSource(join(output, 'fixed-source'), threatSource)
 await writeFile(pluginFile, compiled.outputFiles[0].contents)
 const { name, version } = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
 await writeFile(join(output, 'package.json'), JSON.stringify({ type: 'module', name, version }))

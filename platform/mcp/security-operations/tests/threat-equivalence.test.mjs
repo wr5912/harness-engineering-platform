@@ -5,9 +5,10 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/pro
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test, { after } from 'node:test'
-import { THREAT_SOURCE_COMMIT } from '../src/threat/source.ts'
 import { build } from 'esbuild'
-import { reportModuleBindings } from '../../../extensions/business-module.mts'
+import { reportModuleBindings, THREAT_SOURCE_IMPORT } from '../../../extensions/business-module.mts'
+
+import { readBusinessFixedSource } from '../../../extensions/fixed-source.mts'
 
 const repository = process.env.HARNESS_ASSET_ROOT
 const plugin = process.cwd()
@@ -139,7 +140,9 @@ for (const scenario of [
     const api = await modules()
     const stateRoot = join(root, 'platform')
     const source = await api.ensureThreatSource(repository, { stateRoot })
-    assert.equal(source.commit, THREAT_SOURCE_COMMIT)
+    const selected = readBusinessFixedSource(repository, THREAT_SOURCE_IMPORT)
+    assert.equal(source.commit, selected.manifest.commit)
+    assert.equal(source.digest, selected.manifest.digest)
     const originalServices = servicesFor(scenario), candidateServices = servicesFor(scenario)
     const original = await baseline(source, join(root, 'baseline'), originalServices, api.createThreatBridge)
     const runtime = api.createThreatRuntime(repository, candidateServices, { stateRoot, python })

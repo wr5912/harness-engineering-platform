@@ -1,38 +1,39 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { chmod, lstat, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { createNativeThreatServices } from '../src/threat-services.ts'
-import { ensureThreatSource, THREAT_SOURCE_COMMIT, THREAT_SOURCE_DIRECTORY } from '../src/threat/source.ts'
+import { ensureThreatSource } from '../src/threat/source.ts'
+import { THREAT_SOURCE_IMPORT } from '../../../extensions/business-module.mts'
+import { readBusinessFixedSource } from '../../../extensions/fixed-source.mts'
 
-let repository
+let repository, selected
 const active = () => new AbortController().signal
 const defaultRoute = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' }
 const payload = () => ({ model: 'internal-alias', temperature: 0.1, messages: [
   { role: 'system', content: '仅根据基本运维记录给出结构化状态。' },
   { role: 'user', content: '{"asset_id":9107,"status":"ONLINE"}' },
 ], tools: [{ name: 'basic_status', description: '基础状态样例' }] })
-let temporaryHome, previousHome
+let previousBusinessRoot
 before(async () => {
-  previousHome = process.env.DSH_HOME
-  temporaryHome = await mkdtemp(join(tmpdir(), 'threat-native-services-'))
-  process.env.DSH_HOME = temporaryHome
+  const root = process.env.HARNESS_ASSET_ROOT
+  previousBusinessRoot = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  selected = readBusinessFixedSource(root, THREAT_SOURCE_IMPORT)
   repository = await mkdtemp(join(tmpdir(), 'threat-native-history-'))
-  execFileSync('git', ['clone', '--shared', '--no-checkout', process.env.HARNESS_ASSET_ROOT, repository], { stdio: 'ignore' })
+  await writeFile(join(repository, 'workspace.json'), await readFile(join(root, 'workspace.json')))
+  process.env.HARNESS_BUSINESS_AGENTS_ROOT = selected.repository
 })
 after(async () => {
-  if (previousHome === undefined) delete process.env.DSH_HOME
-  else process.env.DSH_HOME = previousHome
+  if (previousBusinessRoot === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previousBusinessRoot
   // 只调整本测试临时目录中的只读 Git 制品，以便完整清理。
   async function writable(path) {
     const stat = await lstat(path)
     if (stat.isDirectory()) { await chmod(path, 0o700); for (const name of await readdir(path)) await writable(join(path, name)) }
     else if (!stat.isSymbolicLink()) await chmod(path, 0o600)
   }
-  if (repository) await rm(repository, { recursive: true, force: true })
-  if (temporaryHome) { await writable(temporaryHome); await rm(temporaryHome, { recursive: true, force: true }) }
+  if (repository) { await writable(repository); await rm(repository, { recursive: true, force: true }) }
 })
 
 function nativeModel(chunks) {
@@ -199,9 +200,10 @@ test('固定源码inferFrozen仅使用两条冻结消息、无工具、一次原
   assert.equal('toolChoice' in model.streams[0], false)
   // 对照 Git 字节，证明执行的是固定来源制品，而非改写后的工作树副本。
   const source = await ensureThreatSource(repository)
-  assert.equal(source.commit, THREAT_SOURCE_COMMIT)
-  assert.ok(source.root.startsWith(temporaryHome + '/'))
-  assert.deepEqual(await readFile(source.bridgeModule), await readFile(new URL(`../algorithm/${THREAT_SOURCE_DIRECTORY}.mjs`, import.meta.url)))
+  assert.equal(source.commit, selected.manifest.commit)
+  assert.equal(source.digest, selected.manifest.digest)
+  assert.ok(source.root.startsWith(join(repository, 'mcp/.local/cache/source') + '/'))
+  assert.deepEqual(await readFile(source.bridgeModule), selected.files.get(selected.manifest.entrypoints.bridge))
 })
 
 test('显式模型不读取默认路由；非法冻结消息在任何模型准备前拒绝', async () => {

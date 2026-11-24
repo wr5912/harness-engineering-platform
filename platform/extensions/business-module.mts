@@ -15,14 +15,15 @@ export const INSPECTION_OPERATIONS_IMPORT = '@hep-extension/inspection-operation
 export const DIAGNOSTIC_EVIDENCE_IMPORT = '@hep-extension/diagnostic-evidence'
 export const ASSET_ALERTS_IMPORT = '@hep-extension/asset-alerts'
 export const COMPOSITION_TEMPLATES_IMPORT = '@hep-extension/composition-templates'
+export const THREAT_SOURCE_IMPORT = '@hep-extension/threat-source'
 export const THREAT_REPLAY_IMPORT = '@hep-extension/threat-replay'
 export const reportModuleImports = [
   REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, FAULT_REPORT_IMPORT, INSPECTION_REPORT_IMPORT, INSPECTION_OPERATIONS_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
   THREAT_REPLAY_IMPORT,
 ] as const
 
-/** 从工作区已声明的业务包导出解析一个内容固定的模块。 */
-export function businessModule(dataRoot: string, specifier: string) {
+/** 解析公开导出的地址和锁，读取方按资产类型核验内容。 */
+export function businessExport(dataRoot: string, specifier: string, extension: '.mjs' | '.json') {
   let workspace
   try {
     workspace = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'))
@@ -50,16 +51,22 @@ export function businessModule(dataRoot: string, specifier: string) {
     const directory = assertCandidatePath(agent, binding.package, true)
     const pkg = JSON.parse(readFileSync(assertCandidatePath(directory, 'package.json'), 'utf8'))
     const target = pkg.exports && Object.hasOwn(pkg.exports, binding.export) ? pkg.exports[binding.export] : undefined
-    if (typeof target !== 'string' || !target.startsWith('./') || !target.endsWith('.mjs')) {
-      throw new Error('公开的 MJS 导出不存在')
+    if (typeof target !== 'string' || !target.startsWith('./') || !target.endsWith(extension)) {
+      throw new Error(extension === '.mjs' ? '公开的 MJS 导出不存在' : '公开的 JSON 导出不存在')
     }
     file = assertCandidatePath(directory, target.slice(2))
   } catch (cause) {
     throw new Error(`业务模块 ${specifier} 的包、公开导出或文件不可用`, { cause })
   }
-  const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex')
-  if (sha256 !== binding.sha256) throw new Error(`业务模块 ${specifier} 与登记的内容摘要不一致`)
-  return { file, repository, path: relative(repository, file), sha256 }
+  return { file, repository, path: relative(repository, file), sha256: binding.sha256 as string, bytes: binding.bytes as number }
+}
+
+/** 从工作区已声明的业务包导出解析一个内容固定的模块。 */
+export function businessModule(dataRoot: string, specifier: string) {
+  const { file, repository, path, sha256 } = businessExport(dataRoot, specifier, '.mjs')
+  const actual = createHash('sha256').update(readFileSync(file)).digest('hex')
+  if (actual !== sha256) throw new Error(`业务模块 ${specifier} 与登记的内容摘要不一致`)
+  return { file, repository, path, sha256 }
 }
 
 /** 编译只接入完成摘要核验的叶；未使用的报告能力可缺省。 */

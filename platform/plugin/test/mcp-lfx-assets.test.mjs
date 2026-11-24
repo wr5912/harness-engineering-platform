@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ASSET_ALERTS_IMPORT, businessModule, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_EVIDENCE_IMPORT,
-  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT } from '../../extensions/business-module.mts'
+  INSPECTION_OPERATIONS_IMPORT, INSPECTION_REPORT_IMPORT, REPORT_ADVICE_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, THREAT_SOURCE_IMPORT } from '../../extensions/business-module.mts'
 import { exportFrozenCompositionSource } from '../../deploy/frozen-compositions.mts'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -400,13 +400,35 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   const replayPath = join(f.packagePath, 'replay-artifacts.mjs')
   const template = 'export function seedThreatCompositions(connectionId, catalog) { catalog.compositions.push({id:"fixed-draft", draft:{connectionId}}) }'
   const templatePath = join(f.packagePath, 'composition-templates.mjs')
-  const register = (advice, source, templateSource = template, replaySource = replay) => {
+  const fixedDirectory = join(f.packagePath, 'composition-v1')
+  const fixedFile = join(fixedDirectory, 'source.json')
+  mkdirSync(fixedDirectory, { recursive: true })
+  const fixedRoot = 'fixture-source', fixedCatalog = fixedRoot + '/catalog', fixedName = fixedRoot + '.mjs'
+  const fixedFiles = { [fixedCatalog + '/catalog.json']: '{}', [fixedName]: 'export const fixed = "固定算法样例"' }
+  const tree = createHash('sha256')
+  const files = {}
+  for (const [name, value] of Object.entries(fixedFiles)) {
+    const contents = Buffer.from(value)
+    tree.update(name).update('\0').update(contents)
+    files[name] = { sha256: createHash('sha256').update(contents).digest('hex'),
+      bytes: contents.length, content: contents.toString('base64') }
+  }
+  const locked = { schemaVersion: 1, commit: 'a'.repeat(40), digest: tree.digest('hex'),
+    origin: { programCommit: 'b'.repeat(40), path: 'fixture-algorithm' },
+    entrypoints: { root: fixedRoot, catalog: fixedCatalog, bridge: fixedName }, files }
+  const fixed = JSON.stringify(locked)
+  const register = (advice, source, templateSource = template, replaySource = replay, algorithm = fixed, declaredBytes) => {
+    const fixedBytes = Buffer.from(algorithm)
+    writeFileSync(fixedFile, fixedBytes)
+    const fixedBinding = { ...f.binding, export: './composition-source-v1',
+      bytes: declaredBytes ?? fixedBytes.length, sha256: createHash('sha256').update(fixedBytes).digest('hex') }
     const assetFile = join(f.packagePath, 'asset-alerts.mjs')
     writeFileSync(assetFile, source)
     writeFileSync(templatePath, templateSource)
     writeFileSync(replayPath, replaySource)
     f.register(advice, {
       [REPORT_DOCUMENT_IMPORT]: documentBinding,
+      [THREAT_SOURCE_IMPORT]: fixedBinding,
       [THREAT_REPLAY_IMPORT]: { ...f.binding, export: './replay-artifacts-v1', sha256: createHash('sha256').update(replaySource).digest('hex') },
       [ASSET_ALERTS_IMPORT]: { ...f.binding, export: './asset-alerts-v1', sha256: createHash('sha256').update(source).digest('hex') },
       [COMPOSITION_TEMPLATES_IMPORT]: { ...f.binding, export: './composition-templates-v1', sha256: createHash('sha256').update(templateSource).digest('hex') },
@@ -414,7 +436,7 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   }
   writeFileSync(join(f.packagePath, 'package.json'), JSON.stringify({
     exports: { './advice': './advice.mjs', './asset-alerts-v1': './asset-alerts.mjs', './report-document-v1': './report-document.mjs',
-      './composition-templates-v1': './composition-templates.mjs', './replay-artifacts-v1': './replay-artifacts.mjs' },
+      './composition-templates-v1': './composition-templates.mjs', './replay-artifacts-v1': './replay-artifacts.mjs', './composition-source-v1': './composition-v1/source.json' },
   }))
   const asset = 'export const assetAlertsFlow = { steps: () => ["固定资产查询"] }'
   assert.throws(build, /资产告警|唯一的工作区导入登记/)
@@ -430,7 +452,32 @@ test('生产扩展把固定报告和草稿模板编进独立插件', async t => 
   writeFileSync(replayPath, 'export function requiredThreatReplayArtifacts() { return [] }')
   assert.throws(build, /threat-replay.*内容摘要不一致/)
   writeFileSync(replayPath, replay)
+  writeFileSync(fixedFile, fixed + ' ')
+  assert.throws(build, /冻结组合源制品缺失或字节摘要不符/)
+  register(f.binding, asset, template, replay, fixed, 1)
+  assert.throws(build, /冻结组合源制品缺失或字节摘要不符/)
+  register(f.binding, asset, template, replay, fixed, 0)
+  assert.throws(build, /固定源码制品字节数或摘要无效/)
+  register(f.binding, asset, template, replay, fixed, 1024 * 1024 + 1)
+  assert.throws(build, /固定源码制品字节数或摘要无效/)
+  const altered = structuredClone(locked)
+  altered.files[fixedName].sha256 = '0'.repeat(64)
+  register(f.binding, asset, template, replay, JSON.stringify(altered))
+  assert.throws(build, /固定源码文件摘要不匹配.*fixture-source/)
+  delete altered.files[fixedName]
+  register(f.binding, asset, template, replay, JSON.stringify(altered))
+  assert.throws(build, /固定源码文件集合或整树摘要不匹配/)
+  register(f.binding, asset, template, replay, JSON.stringify({ ...locked, files: { ...files, 'extra.txt': files[fixedName] } }))
+  assert.throws(build, /固定源码文件集合或整树摘要不匹配/)
+  register(f.binding, asset, template, replay, JSON.stringify({ ...locked, files: { ...files, '../outside.txt': files[fixedName] } }))
+  assert.throws(build, /固定源码文件清单结构无效/)
+  rmSync(fixedFile)
+  symlinkSync(replayPath, fixedFile)
+  assert.throws(build, /threat-source.*包、公开导出或文件不可用/)
+  rmSync(fixedFile)
+  register(f.binding, asset)
   const output = build()
+  assert.equal(readFileSync(join(output, 'fixed-source/source.json'), 'utf8'), fixed)
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
   writeFileSync(f.file, updated)
   const updatedBinding = { ...f.binding, sha256: createHash('sha256').update(updated).digest('hex') }

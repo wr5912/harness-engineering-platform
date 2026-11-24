@@ -65,7 +65,7 @@ export function frozenSourceLocks(root: string, catalog: Catalog): Map<string, S
 }
 
 /** 同一读取缓冲用于字节校验与解码，避免验证后重新打开得到另一份内容。 */
-export function readFrozenObject(file: string, asset: FrozenCompositionAsset): Buffer {
+export function readFrozenObject(file: string, asset: Pick<FrozenCompositionAsset, 'id' | 'sha256' | 'bytes'>): Buffer {
   const mismatch = () => new Error(`冻结组合源制品缺失或字节摘要不符：${asset.id}`)
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw mismatch()
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
