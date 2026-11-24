@@ -22,6 +22,7 @@ export interface ThreatRuntime {
 }
 
 import type { Catalog, CompositionConfig } from './compositions.ts'
+import { compositionWorkflow } from './definition.ts'
 export type WorkflowContext = {
   runId: string; nodeId: string; signal: AbortSignal; shared: any
   composition?(selection: { compositionId: string; versionId: string }, input: Record<string, any>): Promise<any>
@@ -62,16 +63,6 @@ export type CompositionExtension = {
   frozenWorkflows?: ReadonlyMap<string, CompositionWorkflow>
   loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>
   seed?(catalog: Catalog, bindings: ThreatBindings): void
-}
-
-export function frozenWorkflowKey(config: Pick<CompositionConfig, 'workflow' | 'flowDigest'>) {
-  return `${config.workflow}:${config.flowDigest}`
-}
-
-export function compositionWorkflow(config: CompositionConfig, extension?: CompositionExtension) {
-  if (!config.workflow) return undefined
-  if (config.flowDigest && extension?.frozenWorkflows) return extension.frozenWorkflows.get(frozenWorkflowKey(config))
-  return extension?.workflows?.[config.workflow]
 }
 
 /** 目录仍可编辑；工具发现只暴露当前已装载实现能够执行的发布项。 */

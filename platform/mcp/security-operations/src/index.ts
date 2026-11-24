@@ -8,7 +8,8 @@ import { createNativeThreatServices } from './threat-services.ts'
 import { createSoc } from './soc.ts'
 import { diagnosticProposalService } from './diagnostic-services.ts'
 import workflowFactories from '@mcp/workflows'
-import { frozenWorkflowKey, type CompositionExtension, type CompositionWorkflow } from '@harness-platform/mcp/extension'
+import { frozenWorkflowKey } from '@harness-platform/mcp/definition'
+import type { CompositionExtension, CompositionWorkflow } from '@harness-platform/mcp/extension'
 import { frozenLfxWorkflow, lfxWorkflow } from '@harness-platform/mcp/lfx-runtime'
 declare const __MCP_BUILD_DIGEST__: string
 declare const __WORKFLOW_DIGESTS__: Record<string, string>

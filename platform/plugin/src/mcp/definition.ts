@@ -1,5 +1,5 @@
 import type { CompositionConfig } from './compositions.ts'
-import { compositionWorkflow, type CompositionExtension } from './extension.ts'
+import type { CompositionExtension } from './extension.ts'
 
 export const INCIDENT_ID_PATTERN = '^INC-\\d{8}-\\d{6}$'
 export const RUN_ID_PATTERN = '^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
@@ -8,6 +8,16 @@ export const compositionQueries = [
   { toolName: 'get_composition_artifact', title: '读取组合报告', description: '读取原运行已生成的 HTML 或 JSON 报告。', inputSchema: { type: 'object', properties: { run_id: { type: 'string', pattern: RUN_ID_PATTERN }, artifactId: { type: 'string', minLength: 1 } }, required: ['run_id', 'artifactId'], additionalProperties: false } },
   { toolName: 'get_composition_details', title: '分页查询检查明细', description: '按原运行和节点 ID 分页读取已完成的检查事实，不重新执行。节点 ID 从运行查询取得。', inputSchema: { type: 'object', properties: { run_id: { type: 'string', pattern: RUN_ID_PATTERN }, node_id: { type: 'string', minLength: 1 }, offset: { type: 'integer', minimum: 0, default: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 } }, required: ['run_id', 'node_id'], additionalProperties: false } },
 ] as const
+
+export function frozenWorkflowKey(config: Pick<CompositionConfig, 'workflow' | 'flowDigest'>) {
+  return `${config.workflow}:${config.flowDigest}`
+}
+
+export function compositionWorkflow(config: CompositionConfig, extension?: CompositionExtension) {
+  if (!config.workflow) return undefined
+  if (config.flowDigest && extension?.frozenWorkflows) return extension.frozenWorkflows.get(frozenWorkflowKey(config))
+  return extension?.workflows?.[config.workflow]
+}
 
 export function compositionInputSchema(config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
   if (config?.workflow) {
