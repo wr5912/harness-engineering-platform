@@ -202,3 +202,22 @@ class TestSourceContract:
     def test_instance_desired_source_rejects_legacy_manifest(self):
         with pytest.raises(ValueError, match="incompatible legacy source"):
             source_contract.instance_desired_source({"source_id": "experiment:EXP-example-001"})
+
+
+@pytest.mark.parametrize("role", ["standalone", "managed"])
+def test_runtime_metadata_and_input_digests_do_not_resolve_business(tmp_path, role):
+    env = {**os.environ, "HEP_DATA_ROOT": str(tmp_path), "HARNESS_ASSET_ROOT": str(tmp_path),
+           "HARNESS_BUSINESS_AGENTS_ROOT": str(tmp_path / "absent-business")}
+    cli = [sys.executable, str(ADAPTER / "source_contract.py"), "--runtime-role", role]
+
+    def result(*args):
+        completed = subprocess.run([*cli, *args], env=env, capture_output=True, text=True, check=True)
+        return json.loads(completed.stdout)
+
+    for source_args in [(), ("--source", "business:absent")]:
+        identity = result("--image-identity-for", "linux/amd64", *source_args)
+        metadata = result("--image-metadata", "--image-identity-for", "linux/amd64", *source_args)
+        lock = json.loads((ADAPTER / "source.lock.json").read_text(encoding="utf-8"))
+        assert metadata == {**lock, "platform": "linux/amd64", "local_image_tag": identity["tag"],
+                            "build_fingerprint": identity["fingerprint"]}
+        assert result("--image-input-digests", *source_args) == source_contract.image_build_input_digests(runtime_role=role)

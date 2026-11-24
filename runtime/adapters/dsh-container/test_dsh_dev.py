@@ -577,7 +577,18 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         )
         assert (dev.required_env_names(contract)) == (["SEC_OPS_MCP_URL", "DEEPSEEK_API_KEY"])
 
-    def test_platform_projection_is_read_only_and_only_refs_enter_compose(self):
+    @pytest.fixture
+    def legacy_install(self, tmp_path, monkeypatch):
+        adapter = tmp_path / "program/runtime/adapters/dsh-container"
+        read_policy = dev.read_business_model_policy
+
+        def read_fixture_policy(repo):
+            with mock.patch.object(dev, "ADAPTER", adapter):
+                return read_policy(repo)
+
+        monkeypatch.setattr(dev, "read_business_model_policy", read_fixture_policy)
+
+    def test_platform_projection_is_read_only_and_only_refs_enter_compose(self, legacy_install):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary) / "instances"):
             repo = Path(temporary) / "data"
             manifest = repo / "agents/example-agent/manifest.yaml"
@@ -627,7 +638,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
                 dev.assert_model_policy_current(policy, repo=repo)
 
-    def test_fixed_business_model_identity_uses_resolved_snapshot(self, tmp_path):
+    def test_fixed_business_model_identity_uses_resolved_snapshot(self, tmp_path, legacy_install):
         repo = tmp_path / "data"
         origin = tmp_path / "business-agents"
         current = origin / "agents/example-agent/harness.yaml"
@@ -668,7 +679,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             dev._model_policy(secret, "example-agent", source="platform", manifest_sha256="0" * 64)
 
-    def test_direct_launcher_uses_only_confirmed_unified_default(self):
+    def test_direct_launcher_uses_only_confirmed_unified_default(self, legacy_install):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
             manifest = repo / "agents/example-agent/manifest.yaml"
@@ -807,7 +818,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             business_config = json.loads(dev.model_policy_patch(policy, routes, business=True))[-1]["insert"][0]["config"]
             assert (business_config["assetRoot"]) == ("/opt/harness-business-assets")
 
-    def test_policy_file_must_be_regular_absolute_and_match_source(self):
+    def test_policy_file_must_be_regular_absolute_and_match_source(self, legacy_install):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary) / "data"
             manifest = repo / "agents/example-agent/manifest.yaml"

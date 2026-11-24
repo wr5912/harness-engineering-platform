@@ -46,7 +46,14 @@ def test_build_stages_both_contexts_in_tmpdir_and_cleans_after_fetch_failure(tmp
     tool.write_text("""#!/bin/bash
 set -eu
 case "$1" in
-  */source_contract.py) printf 'fixture\n' ;;
+  */source_contract.py)
+    case "$2" in
+      --image-metadata)
+        printf '%s\n' '{"repository":"file:///fixture","commit":"fixture","tree":"fixture","pnpm_lock_sha256":"fixture","package_manager":"pnpm@10","node_base":"node:fixture","platform":"linux/amd64","cli_version":"fixture","local_image_tag":"runtime:fixture","build_fingerprint":"fixture"}' ;;
+      --image-input-digests) printf '{}\n' ;;
+      *) exit 1 ;;
+    esac ;;
+  -c) exec "$FIXTURE_PYTHON" "$@" ;;
   */stage-standalone.mts) test -d "$2"; printf '%s\n' "$2" >> "$FIXTURE_CONTEXTS" ;;
   --input-type=module)
     test -d "$4/.git"
@@ -64,7 +71,8 @@ esac
     sibling.write_text("unrelated")
     contexts = tmp_path / "contexts"
     env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"], TMPDIR=parent.name,
-               HARNESS_ASSET_ROOT=str(tmp_path / "asset"), FIXTURE_TOOL=str(tool), FIXTURE_CONTEXTS=str(contexts))
+               HARNESS_ASSET_ROOT=str(tmp_path / "asset"), FIXTURE_TOOL=str(tool), FIXTURE_CONTEXTS=str(contexts),
+               FIXTURE_PYTHON=os.environ["HEP_PYTHON"])
     result = subprocess.run(
         ["bash", str(script), "--evidence-output", str(tmp_path / "receipt.json"), "--build-network", "host"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10,

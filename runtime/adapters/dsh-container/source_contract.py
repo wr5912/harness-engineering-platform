@@ -143,6 +143,17 @@ def image_build_fingerprint(lock: dict, *, image_platform_name: str | None = Non
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def standard_runtime_image(lock: dict, *, lock_path: Path = LOCK, image_platform_name: str | None = None,
+                           runtime_role: str = "standalone") -> dict:
+    """从平台锁和构建输入解析标准 Runtime 镜像身份。"""
+    selected_platform = image_platform() if image_platform_name is None else image_platform_name
+    fingerprint = image_build_fingerprint(lock, image_platform_name=selected_platform, lock_path=lock_path,
+                                          runtime_role=runtime_role)
+    role_suffix = "-managed" if runtime_role == "managed" else ""
+    tag = f"{lock.get('local_image_tag') or 'hep_runtime:local'}{role_suffix}-{selected_platform.split('/')[1]}-{fingerprint[7:19]}"
+    return {**lock, "platform": selected_platform, "build_fingerprint": fingerprint, "local_image_tag": tag}
+
+
 def strict_json(path: Path, max_bytes: int = 1024 * 1024) -> dict:
     if path.stat().st_size > max_bytes:
         raise ValueError(f"oversized contract: {path.name}")
@@ -257,14 +268,7 @@ def _business_contract(
     # preset_id 是运行时组合身份，agent_id 是业务 Agent 身份；两者允许不同。
     # 实际装载一致性由候选 harness.yaml 与基础 patch 默认值的一致性检查保证。
     declared_preset = preset_id(item["preset"])
-    image = dict(lock)
-    image["platform"] = image_platform()
-    image["build_fingerprint"] = image_build_fingerprint(
-        lock, image_platform_name=image["platform"], lock_path=lock_path
-    )
-    image["local_image_tag"] = (
-        f"{lock.get('local_image_tag') or 'hep_runtime:local'}-{image['platform'].split('/')[1]}-{image['build_fingerprint'][7:19]}"
-    )
+    image = standard_runtime_image(lock, lock_path=lock_path)
     contract = {
         "schema_version": "2.1",
         "source_kind": "business",
@@ -451,6 +455,8 @@ def main() -> None:
     parser.add_argument("--repo", type=Path, default=REPO, help="用户数据工作区根目录")
     parser.add_argument("--image-identity-for", choices=("linux/amd64", "linux/arm64"),
                         help="print the locked standard image identity for a target platform")
+    parser.add_argument("--image-metadata", action="store_true",
+                        help="print locked Standard Runtime build metadata; with --image-identity-for use its target platform")
     parser.add_argument("--runtime-role", choices=("managed", "standalone"), default="standalone")
     parser.add_argument("--field", help="print one top-level scalar field")
     parser.add_argument("--image-input-digests", action="store_true",
@@ -463,20 +469,22 @@ def main() -> None:
     parser.add_argument("--eval-input", help="已确认不含预期答案的被测输入根；只对 subject 角色有效")
     args = parser.parse_args()
     try:
-        if args.image_identity_for:
-            lock = _read_source_lock(LOCK)
-            fingerprint = image_build_fingerprint(lock, image_platform_name=args.image_identity_for, runtime_role=args.runtime_role)
-            role_suffix = "-managed" if args.runtime_role == "managed" else ""
-            print(json.dumps({
-                "tag": f"{lock.get('local_image_tag') or 'hep_runtime:local'}{role_suffix}-{args.image_identity_for.split('/')[1]}-{fingerprint[7:19]}",
-                "fingerprint": fingerprint,
-            }, separators=(",", ":")))
+        if args.image_metadata or args.image_identity_for:
+            image = standard_runtime_image(_read_source_lock(LOCK), image_platform_name=args.image_identity_for,
+                                           runtime_role=args.runtime_role)
+            if not args.image_metadata:
+                image = {"tag": image["local_image_tag"], "fingerprint": image["build_fingerprint"]}
+            print(json.dumps(image, separators=(",", ":")))
             return
-        contract = resolve(args.source, repo=args.repo, require_assets=not args.allow_missing_assets, source_ref=args.source_ref)
         selected = sum(flag is not None and flag is not False
                        for flag in (args.field, args.image_input_digests, args.env_names, args.mount_plan))
         if selected > 1:
             raise ValueError("choose only one of --field、--image-input-digests、--env-names、--mount-plan")
+        if args.image_input_digests:
+            print(json.dumps(image_build_input_digests(runtime_role=args.runtime_role),
+                             ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+            return
+        contract = resolve(args.source, repo=args.repo, require_assets=not args.allow_missing_assets, source_ref=args.source_ref)
         if args.mount_plan:
             plan = mount_plan(
                 contract,
@@ -486,9 +494,6 @@ def main() -> None:
                 eval_input=args.eval_input,
             )
             print(json.dumps(plan, ensure_ascii=False, separators=(",", ":")))
-        elif args.image_input_digests:
-            print(json.dumps(image_build_input_digests(lock_path=Path(contract["runtime_lock"]), runtime_role=args.runtime_role),
-                             ensure_ascii=False, sort_keys=True, separators=(",", ":")))
         elif args.env_names:
             if contract["required_env_names"]:
                 print("\n".join(contract["required_env_names"]))

@@ -112,36 +112,38 @@ if [[ "$task_source_id" == business:* ]]; then
   task_dependency_scope+=(--agent "$task_source_id")
 fi
 "$task_node" "$task_repo_dir/platform/deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_dependency_scope[@]}" >&2
-task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
-task_source_commit="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.commit)"
-task_source_tree="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.tree)"
-task_lock_sha="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.pnpm_lock_sha256)"
-task_package_manager="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.package_manager)"
-task_pnpm_version="${task_package_manager#pnpm@}"
-task_node_base="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.node_base)"
-task_platform="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.platform)"
-task_cli_version="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.cli_version)"
-task_image_tag="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.local_image_tag)"
-task_image_build_fingerprint="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.build_fingerprint)"
-if [[ -n "$task_arch" || "$task_runtime_role" == managed ]]; then
-  if [[ -n "$task_arch" ]]; then task_platform="linux/$task_arch"; fi
-  task_identity="$("$task_python" "$task_adapter_dir/source_contract.py" --image-identity-for "$task_platform" --runtime-role "$task_runtime_role")"
-  task_image_tag="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$task_identity")"
-  task_image_build_fingerprint="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1])["fingerprint"])' "$task_identity")"
+if [[ -n "$task_source_id" ]]; then
+  task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
 fi
-task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --image-input-digests --runtime-role "$task_runtime_role")"
+task_image_metadata_args=(--image-metadata --runtime-role "$task_runtime_role")
+if [[ -n "$task_arch" ]]; then task_image_metadata_args+=(--image-identity-for "linux/$task_arch"); fi
+task_image_metadata="$("$task_python" "$task_adapter_dir/source_contract.py" "${task_image_metadata_args[@]}")"
+task_image_field() {
+  "$task_python" -c '
+import json, sys
+value = json.loads(sys.argv[1]).get(sys.argv[2])
+if not isinstance(value, str):
+    raise SystemExit(f"标准 Runtime 元数据缺少字符串字段：{sys.argv[2]}")
+print(value)
+' "$task_image_metadata" "$1"
+}
+task_source_repository="$(task_image_field repository)"
+task_source_commit="$(task_image_field commit)"
+task_source_tree="$(task_image_field tree)"
+task_lock_sha="$(task_image_field pnpm_lock_sha256)"
+task_package_manager="$(task_image_field package_manager)"
+task_pnpm_version="${task_package_manager#pnpm@}"
+task_node_base="$(task_image_field node_base)"
+task_platform="$(task_image_field platform)"
+task_cli_version="$(task_image_field cli_version)"
+task_image_tag="$(task_image_field local_image_tag)"
+task_image_build_fingerprint="$(task_image_field build_fingerprint)"
+task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --image-input-digests --runtime-role "$task_runtime_role")"
 task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
-task_source_repository="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field image.repository)"
 if [[ -z "$task_evidence_file" ]]; then
-  if [[ "$task_source_id" == business:* ]]; then
-    task_asset_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field asset_root)"
-    task_data_local="$(HEP_DATA_ROOT="$task_asset_root" "$task_node" "$task_repo_dir/platform/paths-cli.mts" --json |
-      "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local')"
-    task_evidence_file="$task_data_local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
-  else
-    task_experiment_root="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field experiment_root)"
-    task_evidence_file="$task_experiment_root/evaluation/evidence/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
-  fi
+  task_data_local="$(HEP_DATA_ROOT="$HARNESS_ASSET_ROOT" "$task_node" "$task_repo_dir/platform/paths-cli.mts" --json |
+    "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).local')"
+  task_evidence_file="$task_data_local/image-build/dsh-image-build-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
 fi
 
 task_temp_parent="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
