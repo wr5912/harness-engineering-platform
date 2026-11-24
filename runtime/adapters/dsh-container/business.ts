@@ -3,7 +3,7 @@ import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, readdirSync,
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess } from '../../../platform/plugin/src/business-control/contracts.ts'
+import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess } from '../../../platform/plugin/src/business-control/contracts.ts'
 import { createBusinessRuntimePatch } from '../../../platform/plugin/src/business-control/patch.ts'
 import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
 import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
@@ -242,7 +242,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const runtimeGeneration = input.runtimeGeneration ?? randomUUID()
   const businessBasePath = `/agents/${input.agentId}/instances/${input.name}/`
   const runtimeConfig = {
-    assetRoot: containerAssets, stateRoot: '/var/lib/dsh/business-control-state', ...(!unrestricted ? { sharedSecretFile: containerSecret } : {}),
+    assetRoot: containerAssets, stateRoot: '/var/lib/dsh/' + BUSINESS_RUNTIME_STATE_DIRECTORY, ...(!unrestricted ? { sharedSecretFile: containerSecret } : {}),
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
     workspacePath: input.workspacePath ?? '/work/harness/workspace', presetId: input.presetId ?? input.agentId,
     localTools: capabilities.localTools,

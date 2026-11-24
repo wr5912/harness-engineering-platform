@@ -27,6 +27,7 @@ import { verifyCutoverCheck } from './cutover-check-fixture.mjs'
 import { verifyInstanceCutover } from './instance-cutover-fixture.mjs'
 import { verifyBusinessControlCutover } from './business-cutover-fixture.mjs'
 import { verifyBusinessPermissionAudit } from './business-permission-audit-fixture.mjs'
+import { verifyRuntimeAuditBacklog } from './runtime-audit-backlog-fixture.mjs'
 
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
@@ -430,6 +431,8 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     app = undefined
     await t.test('已验证运行端观察按原事件保存审计，断库保持重试和身份隔离',
       { timeout: 20000 }, () => verifyBusinessPermissionAudit(admin, appFile))
+    await t.test('Runtime 审计留存窗口只读核对本机待传、绑定和 PostgreSQL 原事件',
+      { timeout: 60_000 }, () => verifyRuntimeAuditBacklog({ admin, appFile }))
     await admin.destroy()
     admin = undefined
     run('stop', container)
