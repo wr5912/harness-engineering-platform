@@ -52,7 +52,7 @@ const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-
 
 test('真实SOC扩展的路径查询只读启用记录，不需要编译器或源码依赖', t => {
   const f = fixture(t), source = new URL('../../../', import.meta.url)
-  for (const file of ['platform/mcp/security-operations/build.mjs', 'platform/mcp/security-operations/workflow-imports.mts',
+  for (const file of ['platform/mcp/security-operations/build.mjs',
     'platform/manager-home.mts',
     'platform/plugin/src/manager-home.ts', 'platform/paths.mts']) {
     const target = join(f.program, file)

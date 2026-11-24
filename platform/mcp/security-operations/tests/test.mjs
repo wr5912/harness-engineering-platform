@@ -7,14 +7,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test, { after } from 'node:test'
 import { reportModuleBindings, REPORT_ADVICE_IMPORT } from '../../../extensions/business-module.mts'
-import { workflowImportAliases } from '../workflow-imports.mts'
+import { workflowImports } from '../../../plugin/src/mcp/workflow-imports.ts'
 
 const framework = dirname(dirname(fileURLToPath(import.meta.url)))
 const assets = process.env.HARNESS_ASSET_ROOT
 const root = join(assets, 'mcp')
 const { modules: reportModules, unresolved, aliases } = reportModuleBindings(assets)
 if (unresolved.size) throw unresolved.values().next().value
-const alias = workflowImportAliases(process.env.HARNESS_PROGRAM_ROOT, aliases)
+const alias = { ...workflowImports(process.env.HARNESS_PROGRAM_ROOT).aliases, ...aliases }
 const previousBusiness = process.env.HARNESS_BUSINESS_AGENTS_ROOT
 process.env.HARNESS_BUSINESS_AGENTS_ROOT = reportModules.get(REPORT_ADVICE_IMPORT).repository
 after(() => {
