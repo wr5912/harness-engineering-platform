@@ -175,19 +175,38 @@ def native_home_environment(home):
 
 
 
-def runtime_dsh(home):
+def packaged_dsh_version(executable):
+    """仅从与实际可执行文件绑定的原生 DSH npm 包读取版本。"""
+    try:
+        entry = Path(executable).resolve(strict=True)
+        package_dir = entry.parent.parent
+        if not os.access(entry, os.X_OK):
+            return None
+        manifest = json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
+        if manifest.get("name") == "@deepseek-ai/dsh" and (package_dir / manifest["bin"]["dsh"]).resolve() == entry:
+            version = manifest.get("version")
+            if isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version):
+                return version
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, RuntimeError):
+        pass
+    return None
+
+
+def runtime_dsh(home, applied_preflight=False):
     executable = os.environ.get("HEP_DSH") or shutil.which("dsh")
     if not executable:
         raise PlatformError("统一环境未找到 DSH；请先准备平台运行资源。")
-    try:
-        result = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True,
-            env=runtime_environment(home), check=True, timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"警告：无法读取已选择的 DSH 版本：{exc}；继续使用所选入口。", file=sys.stderr)
-        return str(Path(executable).absolute()), "unknown"
-    version = result.stdout.strip() or "unknown"
+    version = packaged_dsh_version(executable) if applied_preflight else None
+    if version is None:
+        try:
+            result = subprocess.run(
+                [executable, "--version"], capture_output=True, text=True,
+                env=runtime_environment(home), check=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"警告：无法读取已选择的 DSH 版本：{exc}；继续使用所选入口。", file=sys.stderr)
+            return str(Path(executable).absolute()), "unknown"
+        version = result.stdout.strip() or "unknown"
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version):
         print(f"警告：DSH 版本格式未识别：{version}。", file=sys.stderr)
     manifest_path = PLUGIN / "package.json"
@@ -1045,7 +1064,8 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         initialize_from_browser(host, port)
         home = platform_home()
     workspace = check_workspace()
-    executable, version = runtime_dsh(home)
+    # systemd 先通过预检再启动子进程。正式启动仍执行原生 CLI 版本探测。
+    executable, version = runtime_dsh(home, applied_preflight=applied and dry_run)
     if not state["ready"]:
         use_pnpm_prepared_by_browser()
     profile = home / "profiles" / PROFILE_NAME

@@ -1287,6 +1287,35 @@ entry.chmod(0o755)
         assert self.home.exists()
         assert self.pnpm_trace.exists()
 
+    def test_applied_preflight_reads_only_bound_native_version_without_running_the_cli(self):
+        self.prepare()
+        package = self.root / "native-dsh"
+        entry = package / "lib/bin.js"
+        entry.parent.mkdir(parents=True)
+        recorded = self.root / "native-version-probes"
+        self.write_executable(entry, f"from pathlib import Path\nPath({str(recorded)!r}).touch()\nprint('0.3.0')\n")
+        manifest = {"name": "@deepseek-ai/dsh", "version": VERSION, "bin": {"dsh": "lib/bin.js"}}
+        (package / "package.json").write_text(json.dumps(manifest))
+        env = {**self.env, "HEP_DSH": str(entry)}
+
+        applied = self.run_cli("start", "--applied", "--dry-run", env=env)
+        assert applied.returncode == 0, applied.stderr
+        assert json.loads(applied.stdout)["dsh_version"] == VERSION
+        assert not recorded.exists()
+
+        normal = self.run_cli("start", "--dry-run", env=env)
+        assert normal.returncode == 0, normal.stderr
+        assert json.loads(normal.stdout)["dsh_version"] == "0.3.0"
+        assert recorded.exists()
+        recorded.unlink()
+
+        manifest["bin"]["dsh"] = "lib/other.js"
+        (package / "package.json").write_text(json.dumps(manifest))
+        fallback = self.run_cli("start", "--applied", "--dry-run", env=env)
+        assert fallback.returncode == 0, fallback.stderr
+        assert json.loads(fallback.stdout)["dsh_version"] == "0.3.0"
+        assert recorded.exists()
+
     def test_missing_client_warns_and_edited_profile_remains_launchable(self):
         self.prepare()
         (self.plugin / "lib" / "client.js").unlink()
