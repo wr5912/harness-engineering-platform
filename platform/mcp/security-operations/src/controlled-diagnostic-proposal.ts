@@ -1,5 +1,5 @@
 import { chooseDiagnosticCheck } from '@hep-extension/diagnostic-proposal-selection'
-import { canonical } from './diagnostic-context.ts'
+import { canonical } from '@harness-platform/mcp/json-canonical'
 
 /** 使用真实只读目录、参数 Schema 和原生模型调用评估业务提议。 */
 export async function controlledDiagnosticProposal(services: any, mappings: Parameters<typeof chooseDiagnosticCheck>[0], input: any, config: any, context: any) {
