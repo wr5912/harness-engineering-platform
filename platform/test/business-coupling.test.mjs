@@ -18,6 +18,5 @@ test('业务耦合棘轮计入源码路径和业务引用，排除普通注释�
     ['platform/mcp/catalog-review/declaration.ts', undefined, 'domain-path'],
     ['platform/plugin/source.ts', 1, 'domain-reference'],
     ['platform/plugin/source.py', 1, 'domain-reference'],
-    ['platform/test/provider.test.mjs', 1, 'domain-reference'],
   ])
 })

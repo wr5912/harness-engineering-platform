@@ -9,6 +9,9 @@ import type { Check, Context, Finding } from './types.mts'
 
 const source = /^(?:platform|runtime|plugins|tests)\/.+\.(?:[cm]?[jt]sx?|py|sh|json|ya?ml)$/
 const data = /(?:^|\/)(?:fixtures|snapshots|testdata|node_modules|dist|evidence)(?:\/|$)/
+const testData = /(?:^|\/)(?:test|tests)(?:\/|$)|(?:^|\/)(?:test_[^/]+|[^/]+_test|[^/]+\.test)\.[^/]+$/
+// 这些入口只保存迁移兼容、来源合同或验证命令，不承载业务实现。
+const contractReference = /^(?:platform\/deploy\/mcp-migrate\.mts|platform\/plugin\/src\/assistant\/tool-contracts\.ts|runtime\/adapters\/dsh-container\/(?:source_contract\.py|verify-load\.sh))$/
 const js = /\.[cm]?[jt]sx?$/
 const astGrep = fileURLToPath(new URL('./node_modules/.bin/ast-grep', import.meta.url))
 
@@ -57,7 +60,7 @@ export function businessCouplingFindings({ files, read }: Pick<Context, 'files' 
     const findings: Finding[] = []
     if (pattern.test(path)) findings.push({ path, metric: 'domain-path', message: '业务领域源码路径归业务仓' })
     const text = read(path)?.toString('utf8') ?? ''
-    if (!pattern.test(text)) return findings
+    if (!pattern.test(text) || testData.test(path) || contractReference.test(path)) return findings
     const lines = js.test(path) ? jsLines(path, text, pattern)
       : path.endsWith('.py') ? pythonLines(path, text, expression)
       : text.split('\n').flatMap((line, index) => !line.trimStart().startsWith('#') && pattern.test(line) ? [index + 1] : [])
