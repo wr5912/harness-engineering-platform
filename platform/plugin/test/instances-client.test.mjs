@@ -13,7 +13,7 @@ const previewHash = 'a'.repeat(64)
 const assetDigest = 'sha256:' + 'b'.repeat(64), generationDigest = 'sha256:' + 'c'.repeat(64)
 const modelList = { catalog: { groups: [{ id: 'provider-a', name: '模型服务 A', models: [{ id: 'base-model', name: '基础模型' }, { id: 'variant-model', name: '变体模型' }] }, { id: 'provider-b', name: '模型服务 B', models: [{ id: 'other-model', name: '其他模型' }] }] }, business_allowed: [defaultModel, alternateModel, { provider: 'provider-b', model: 'other-model' }], business_default: defaultModel }
 
-function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser, storage = new Map() } = {}) {
+function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser, storage = new Map(), updateDomains = ['instances'] } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], copied = [], navigations = []
   let cursor = 0, effects = [], changed = false, tree, listener
   const react = { ...require('react'),
@@ -27,7 +27,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
   const props = {
     target,
     onNavigate(target) { navigations.push(target) },
-    updates: { subscribe(fn) { listener = fn; return () => { listener = undefined } }, getSnapshot: () => ({ domains: ['instances'] }) },
+    updates: { subscribe(fn) { listener = fn; return () => { listener = undefined } }, getSnapshot: () => ({ domains: updateDomains }) },
     rpc: { async call(_channel, endpoint, payload) {
       calls.push({ endpoint, payload })
       const result = await respond?.(endpoint, payload)
@@ -527,6 +527,23 @@ test('来源最近评测读取在途时仍可查看创建预览', async () => {
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.equal(ui.calls.filter(call => call.endpoint === 'instances/preview').length, 1)
   assert.match(ui.text(), /确认创建业务实例/)
+  waiting.resolve({ ok: true, value: { experiments: [] } })
+  await ui.settle()
+})
+
+test('来源目录刷新不会重复重置同一来源的最近评测读取', async () => {
+  const waiting = deferred()
+  const ui = page({ updateDomains: ['catalog'], respond(endpoint) {
+    if (endpoint === 'agents/runs/index') return waiting.promise
+  } })
+  const select = label => ui.nodes().find(node => (node.type === 'select' || node.props.role === 'combobox') && node.props['aria-label'] === label)
+  await ui.settle()
+  openCreate(ui); await ui.settle()
+  chooseAgent(ui, '基础助手 · basic-agent')
+  select('选择来源版本').props.onChange({ target: { value: 'experiment:EXP-basic-001' } }); ui.render()
+  const reads = ui.calls.filter(call => call.endpoint === 'agents/runs/index').length
+  ui.invalidate(); await ui.settle()
+  assert.equal(ui.calls.filter(call => call.endpoint === 'agents/runs/index').length, reads)
   waiting.resolve({ ok: true, value: { experiments: [] } })
   await ui.settle()
 })

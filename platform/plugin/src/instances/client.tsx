@@ -538,7 +538,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       if (request === sourceRunRequest.current) setSourceRun({ source: source.source_id, loading: false, error: (error as Error).message, latest: null, checkedAt: new Date().toISOString() })
     })
     return () => { sourceRunRequest.current++ }
-  }, [form.source, sources, sourceRunRefresh])
+  }, [form.source, chosenSource?.agent_id, chosenSource?.experiment_id, chosenSource?.selectable, sourceRunRefresh])
   const changedDomains = useRef(new Set<string>())
   const refreshChanged = useQueuedRefresh(active && instanceView === 'managed', async () => {
     const domains = [...changedDomains.current]
