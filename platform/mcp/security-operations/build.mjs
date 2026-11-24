@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { access, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { managerHome } from '../../manager-home.mts'
-import { workflowImportAliases } from './workflow-imports.mts'
 
 const directory = dirname(fileURLToPath(import.meta.url))
 const programRoot = resolve(directory, '../../..')
@@ -25,6 +24,8 @@ const data = join(assetRoot, 'mcp')
 const { ASSET_ALERTS_IMPORT, COMPOSITION_TEMPLATES_IMPORT, DIAGNOSTIC_PROPOSAL_PROMPT_IMPORT, REPORT_DOCUMENT_IMPORT, THREAT_REPLAY_IMPORT, THREAT_SOURCE_IMPORT, THREAT_STAGE_PROGRAM_IMPORT, THREAT_TOOL_RECEIPT_IMPORT, assertReportModuleImports,
   businessModule, reportModuleBindings } = await import('../../extensions/business-module.mts')
 const { copyFixedSource, readBusinessFixedSource } = await import('../../extensions/fixed-source.mts')
+const workflowImportsFile = join(programRoot, 'platform/plugin/src/mcp/workflow-imports.ts')
+const { workflowImports, workflowSourceDirectory } = await import(workflowImportsFile)
 const { modules, unresolved, aliases: reportAliases } = reportModuleBindings(assetRoot)
 const extensionLeaves = [
   [ASSET_ALERTS_IMPORT, '资产告警'], [COMPOSITION_TEMPLATES_IMPORT, '编排模板'],
@@ -40,7 +41,10 @@ threatSourceEntrypoints(threatSource)
 const fixedSources = new Map([...modules.values(), ...extensionLeaves].map(entry => [entry.file, 'business/' + entry.path]))
 fixedSources.set(threatSource.file, 'business/' + threatSource.path)
 const fixedRoots = Object.fromEntries([...fixedSources].map(([file, name]) => [name, file]))
-const aliases = workflowImportAliases(programRoot, reportAliases)
+const imports = workflowImports(programRoot)
+const aliases = { ...imports.aliases, ...reportAliases }
+const workflowFiles = new Set([...modules.values()].map(entry => entry.file))
+const workflowCompilerInputs = [workflowImportsFile, ...imports.declarations]
 const programRequire = createRequire(join(programRoot, 'platform/plugin/package.json'))
 const { sourceTreeDigest } = await import(join(programRoot, 'platform/plugin/src/mcp/source-digest.ts'))
 const { readCompositions } = await import(join(programRoot, 'platform/plugin/src/mcp/compositions.ts'))
@@ -65,30 +69,34 @@ const ids = [...new Set(catalog.compositions.flatMap(entry => [entry.draft, entr
   .filter(config => config?.workflow && (!config.flowDigest || existsSync(workflowEntry(config.workflow)))).map(config => config.workflow))].sort()
 const { build } = programRequire('esbuild')
 const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id => {
+  const own = workflowSourceDirectory(data, id)
   const compiled = await build({ absWorkingDir: data, entryPoints: [workflowEntry(id)], bundle: true,
     write: false, platform: 'node', target: 'node24', format: 'esm', packages: 'external', metafile: true, logLevel: 'silent',
     alias: aliases, external: [...unresolved.keys()] })
   assertReportModuleImports(compiled.metafile, unresolved)
   const paths = Object.keys(compiled.metafile.inputs).map(path => resolve(data, path)).sort()
+  for (const path of paths) {
+    const file = realpathSync(path)
+    if (!workflowFiles.has(file) && !imports.permits(file, own, true)) {
+      throw new Error('LFX TypeScript 依赖超出本编排或平台 MCP 框架，业务模块只允许已登记业务导出')
+    }
+  }
   return [id, sourceTreeDigest({ program: programRoot, data: assetRoot, ...fixedRoots },
-    [...paths, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
+    [...paths, ...workflowCompilerInputs, join(directory, 'src/soc.ts'), fileURLToPath(import.meta.url)])]
 })))
 const frameworkInputs = ['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts',
   'src/mcp/compositions.ts', 'src/mcp/definition.ts', 'src/mcp/extension.ts', 'src/mcp/lfx-assets.ts',
   'src/mcp/lfx-runtime.ts', 'src/mcp/lfx-source-lock.ts', 'src/evaluation/model-attempts.ts']
-const sourceDigest = await digest([...fixedSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(programRoot, 'platform/extensions/fixed-source.mts'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'workflow-imports.mts'), join(directory, 'package.json'), ...frameworkInputs.map(path => join(programRoot, 'platform/plugin', path))])
+const sourceDigest = await digest([...fixedSources.keys(), join(programRoot, 'platform/extensions/business-module.mts'), join(directory, 'src'), join(programRoot, 'platform/extensions/fixed-source.mts'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), ...workflowCompilerInputs, join(directory, 'package.json'), ...frameworkInputs.map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
 const pluginFile = join(output, 'plugin.js')
 const compiled = await build({ absWorkingDir: programRoot, entryPoints: [join(directory, 'src/index.ts')], outfile: pluginFile,
   bundle: true, write: false, metafile: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent',
-  alias: { ...reportAliases, ...Object.fromEntries(extensionLeaves.map(({ specifier, file }) => [specifier, file])) },
+  alias: { ...aliases, ...Object.fromEntries(extensionLeaves.map(({ specifier, file }) => [specifier, file])) },
   define: { __MCP_BUILD_DIGEST__: JSON.stringify(sourceDigest), __WORKFLOW_DIGESTS__: JSON.stringify(workflowDigests),
     __THREAT_SOURCE_MANIFEST_SHA256__: JSON.stringify(threatSource.lock.sha256),
     __THREAT_SOURCE_MANIFEST_BYTES__: JSON.stringify(threatSource.lock.bytes) },
   plugins: [{ name: 'mcp-contract', setup(builder) {
-    builder.onResolve({ filter: /^@harness-platform\/mcp\// }, args => ({ path: join(programRoot, 'platform/plugin/src/mcp', args.path.split('/').at(-1) + '.ts') }))
-    builder.onResolve({ filter: /^@harness-platform\/security-operations\// }, args => ({ path: join(directory, 'src', args.path.slice('@harness-platform/security-operations/'.length)) }))
-    builder.onResolve({ filter: /^@mcp\/inspection$/ }, () => ({ path: join(directory, 'src/inspection/index.ts') }))
     builder.onResolve({ filter: /^@mcp\/workflows$/ }, () => ({ path: 'workflows', namespace: 'registered-workflows' }))
     builder.onLoad({ filter: /.*/, namespace: 'registered-workflows' }, () => ({ contents:
       ids.map((id, index) => `import { create as workflow${index} } from ${JSON.stringify(workflowEntry(id))}`).join('\n')

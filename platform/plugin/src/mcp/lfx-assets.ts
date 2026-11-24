@@ -1,12 +1,13 @@
 import { programRoot } from '../workspace.ts'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 import { assertReportModuleImports, reportModuleBindings } from '../../../extensions/business-module.mts'
 import { readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
 import { atomicWrite, dataPath } from '../tasks/files.ts'
 import { compositionCatalogPath, frozenBundlePath, frozenObjectStore, frozenStoredObject, installedFrozenSourceRefs, readFrozenObject, readFrozenSourceLock } from './lfx-source-lock.ts'
+import { withinWorkflowSource, workflowImports, workflowSourceDirectory } from './workflow-imports.ts'
 
 export type LfxBundle = { engine: 'lfx==1.13.1'; flow: any; modules: Record<string, string>; children: Record<string, LfxBundle>; typescript?: string }
 export const lfxDigest = (bundle: LfxBundle) => createHash('sha256').update(JSON.stringify(bundle)).digest('hex')
@@ -78,34 +79,30 @@ export function verifyFrozenLfxSources(root: string): number {
 
 export function loadLfxBundle(root: string, id: string, config: CompositionConfig, catalog?: Catalog, ancestors = new Set<string>()): LfxBundle {
   if (!/^[a-z0-9-]{1,80}$/.test(id)) throw new Error('LFX 编排身份无效')
-  const base = join(root, 'mcp', 'compositions', id)
   if (config.flowDigest) {
     const ref = { id, flowDigest: config.flowDigest }
     return lockedLfxBundle(root, ref, catalog) ?? decodeFrozenLfxBundle(readFileSync(dataPath(root, frozenBundlePath(ref))), ref.flowDigest)
   }
-  const flow = validateLfxFlow(JSON.parse(readFileSync(join(base, 'flow.json'), 'utf8')))
-  const own = realpathSync(base), framework = join(programRoot(), 'platform/mcp/security-operations/src')
-  const shared = existsSync(framework) ? realpathSync(framework) : framework
-  const contracts = join(programRoot(), 'platform/plugin/src/mcp')
-  const within = (directory: string, path: string) => { const name = relative(directory, path); return name !== '..' && !name.startsWith('../') && !name.startsWith('..\\') }
+  const data = join(root, 'mcp'), own = workflowSourceDirectory(data, id)
+  const flow = validateLfxFlow(JSON.parse(readFileSync(join(own, 'flow.json'), 'utf8')))
+  const imports = workflowImports(programRoot())
   let typescript: string | undefined
   if (flow.metadata?.hep?.typescript !== undefined) {
     const entry = flow.metadata.hep.typescript
     if (typeof entry !== 'string' || !entry.endsWith('.ts')) throw new Error('LFX TypeScript 入口无效')
-    const source = realpathSync(resolve(base, entry))
-    if (!within(own, source)) throw new Error('LFX TypeScript 入口必须属于本编排')
+    const source = realpathSync(resolve(own, entry))
+    if (!withinWorkflowSource(own, source)) throw new Error('LFX TypeScript 入口必须属于本编排')
     // 只静态编译，不导入业务模块；发布包保存实际执行的完整依赖字节。
     const { modules, unresolved, aliases } = reportModuleBindings(root)
     const reportFiles = new Set([...modules.values()].map(entry => entry.file))
-    const compiled = buildSync({ absWorkingDir: join(root, 'mcp'), entryPoints: [source], bundle: true, write: false, format: 'esm', platform: 'node', target: 'node24', metafile: true, logLevel: 'silent',
-      alias: { '@harness-platform/security-operations': shared, '@harness-platform/mcp': contracts, '@mcp/inspection': join(shared, 'inspection/index.ts'),
-        ...aliases },
+    const compiled = buildSync({ absWorkingDir: data, entryPoints: [source], bundle: true, write: false, format: 'esm', platform: 'node', target: 'node24', metafile: true, logLevel: 'silent',
+      alias: { ...imports.aliases, ...aliases },
       // 同步编译将未登记的能力保留到 metafile，只有实际引用它的编排才拒绝发布。
       external: [...unresolved.keys()] })
     assertReportModuleImports(compiled.metafile!, unresolved)
     for (const path of Object.keys(compiled.metafile!.inputs)) {
-      const actual = realpathSync(resolve(root, 'mcp', path))
-      if (!reportFiles.has(actual) && !within(own, actual) && !within(shared, actual) && !within(contracts, actual)) {
+      const actual = realpathSync(resolve(data, path))
+      if (!reportFiles.has(actual) && !imports.permits(actual, own, true)) {
         throw new Error('LFX TypeScript 依赖超出本编排或平台 MCP 框架，业务模块只允许已登记业务导出')
       }
     }
@@ -114,9 +111,8 @@ export function loadLfxBundle(root: string, id: string, config: CompositionConfi
   const modules: Record<string, string> = {}
   for (const [name, path] of Object.entries(flow.metadata?.hep?.modules ?? {})) {
     if (!/^[a-z][a-z0-9_]*$/.test(name) || typeof path !== 'string') throw new Error('LFX 模块引用无效')
-    const prefix = '@harness-platform/security-operations/'
-    const source = realpathSync(path.startsWith(prefix) ? resolve(shared, path.slice(prefix.length)) : resolve(root, 'mcp', path))
-    if (!within(own, source) && !within(shared, source)) throw new Error('LFX 模块只能来自本编排或平台 MCP 框架')
+    const source = imports.resolveModule(data, path)
+    if (!imports.permits(source, own)) throw new Error('LFX 模块只能来自本编排或平台 MCP 框架')
     modules[name] = readFileSync(source, 'utf8')
   }
   const children: Record<string, LfxBundle> = {}

@@ -37,9 +37,16 @@ function framework(t) {
     if (previousHep === undefined) delete process.env.HEP_ROOT
     else process.env.HEP_ROOT = previousHep
   })
-  const source = join(root, 'platform/mcp/security-operations/src')
+  const extension = join(root, 'platform/extensions/fixture')
+  const source = join(extension, 'src')
+  const registry = join(root, 'platform/extensions/entries.json')
+  const manifest = join(extension, 'workflow-imports.json')
   mkdirSync(source, { recursive: true }); mkdirSync(join(root, 'platform/plugin/src/mcp'), { recursive: true })
-  return source
+  writeFileSync(registry, JSON.stringify({ fixture: 'platform/extensions/fixture/build.mjs' }))
+  writeFileSync(join(extension, 'build.mjs'), '')
+  writeFileSync(manifest, JSON.stringify({ schemaVersion: 1, source: 'src', aliases: { '@fixture/shared': '.', '@fixture/leaf': 'leaf.ts' } }))
+  writeFileSync(join(source, 'leaf.ts'), 'export const leaf = 3')
+  return { source, registry, manifest }
 }
 function save(root, id, native) {
   const dir = join(root, 'mcp/compositions', id)
@@ -194,38 +201,52 @@ test('原生固定子编排参与发布、下架和删除依赖检查，父绑�
 })
 
 test('Python 模块仅允许本编排和 MCP 共用源码，禁止跨包及符号链接逃逸', t => {
-  const root = workspace(t), native = flow(), sharedRoot = framework(t)
+  const root = workspace(t), native = flow(), { source: sharedRoot } = framework(t)
   save(root, 'leaf', native)
   for (const name of ['compositions/leaf/src', 'compositions/sibling/src', 'src']) mkdirSync(join(root, 'mcp', name), { recursive: true })
   const own = join(root, 'mcp/compositions/leaf/src/own.py'), shared = join(sharedRoot, 'shared.py'), other = join(root, 'mcp/compositions/sibling/src/private.py')
   for (const file of [own, shared, other]) writeFileSync(file, 'value = 1')
   const check = path => { native.metadata = { hep: { modules: { code: path } } }; save(root, 'leaf', native); return loadLfxBundle(root, 'leaf', config('leaf')) }
   assert.equal(check('compositions/leaf/src/own.py').modules.code, 'value = 1')
-  assert.equal(check('@harness-platform/security-operations/shared.py').modules.code, 'value = 1')
+  assert.equal(check('@fixture/shared/shared.py').modules.code, 'value = 1')
   assert.throws(() => check('compositions/sibling/src/private.py'), /本编排或平台 MCP 框架/)
   symlinkSync(other, join(root, 'mcp/compositions/leaf/src/link.py'))
   assert.throws(() => check('compositions/leaf/src/link.py'), /本编排或平台 MCP 框架/)
+  symlinkSync(other, join(sharedRoot, 'link.py'))
+  assert.throws(() => check('@fixture/shared/link.py'), /超出登记的源码目录/)
 })
 
 test('TypeScript 静态打包不执行；固定发布后组件及其共用依赖保持原字节', async t => {
-  const root = workspace(t), native = flow(), own = join(root, 'mcp/compositions/typed/src'), sharedRoot = framework(t)
+  const root = workspace(t), native = flow(), own = join(root, 'mcp/compositions/typed/src')
+  const { source: sharedRoot, manifest, registry } = framework(t)
   native.metadata = { hep: { typescript: 'src/index.ts' } }; save(root, 'typed', native)
   mkdirSync(own, { recursive: true }); mkdirSync(join(root, 'mcp/src'), { recursive: true })
   const shared = join(sharedRoot, 'value.ts')
   writeFileSync(shared, 'export const value = 1')
-  writeFileSync(join(own, 'index.ts'), 'import { value } from "@harness-platform/security-operations/value.ts"; export function create() { return { prepare: async () => ({ value }), components: { echo: () => ({ value }) } } }')
+  const entry = join(own, 'index.ts')
+  const component = 'import { value } from "@fixture/shared/value.ts"; import { leaf } from "@fixture/leaf"; export function create() { return { prepare: async () => ({ value, leaf }), components: { echo: () => ({ value }) } } }'
+  writeFileSync(entry, component)
   const first = freezeLfxBundle(root, 'typed', config('typed')), fixed = { ...config('typed'), flowDigest: first }
   writeFileSync(shared, 'export const value = 2')
   assert.notEqual(freezeLfxBundle(root, 'typed', config('typed')), first)
   const workflow = lfxWorkflow(root, 'typed', { inputSchema: {}, sourceDigest: 'current', connections: () => [] }, async () => undefined)
-  assert.equal((await workflow.prepare({}, fixed, new AbortController().signal)).value, 1)
-  assert.equal((await workflow.prepare({}, config('typed'), new AbortController().signal)).value, 2)
-  writeFileSync(join(own, 'index.ts'), 'throw new Error("静态阶段禁止导入"); export function create() {}')
+  const frozen = await workflow.prepare({}, fixed, new AbortController().signal)
+  const current = await workflow.prepare({}, config('typed'), new AbortController().signal)
+  assert.deepEqual([frozen.value, frozen.leaf, current.value, current.leaf], [1, 3, 2, 3])
+  writeFileSync(entry, 'throw new Error("静态阶段禁止导入"); export function create() {}')
   assert.doesNotThrow(() => freezeLfxBundle(root, 'typed', config('typed')))
   save(root, 'sibling', flow()); mkdirSync(join(root, 'mcp/compositions/sibling/src'), { recursive: true })
   writeFileSync(join(root, 'mcp/compositions/sibling/src/private.ts'), 'export const value = 3')
-  writeFileSync(join(own, 'index.ts'), 'import { value } from "../../sibling/src/private.ts"; export { value }')
+  writeFileSync(entry, 'import { value } from "../../sibling/src/private.ts"; export { value }')
   assert.throws(() => freezeLfxBundle(root, 'typed', config('typed')), /本编排或平台 MCP 框架/)
+  symlinkSync(join(root, 'mcp/compositions/typed'), join(root, 'mcp/compositions/link'))
+  assert.throws(() => freezeLfxBundle(root, 'link', config('link')), /源码目录不能由符号链接替换/)
+  writeFileSync(entry, component)
+  rmSync(manifest)
+  assert.throws(() => freezeLfxBundle(root, 'typed', config('typed')), /Could not resolve "@fixture\/shared\/value.ts"/)
+  writeFileSync(registry, '')
+  rmSync(own, { recursive: true })
+  assert.equal(lfxDigest(loadLfxBundle(root, 'typed', fixed)), first)
 })
 
 test('官方 HTTP 嵌套流程执行冻结 TS 组件，状态轮询不复用旧回执', { skip: !python || !existsSync(python) ? '请通过统一入口准备 LFX Runtime' : false }, t => {

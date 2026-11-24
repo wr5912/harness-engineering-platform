@@ -17,6 +17,6 @@ export function mcpImplementationFiles(programRoot: string): string[] {
     const base = `platform/plugin/src/${directory}`
     for (const file of (readdirSync(join(programRoot, base))).filter(file => file.endsWith('.ts')).sort()) implementationFiles.push(`${base}/${file}`)
   }
-  implementationFiles.push('platform/plugin/src/redact.ts', 'platform/plugin/src/mcp/lfx-runtime.ts', 'platform/plugin/src/mcp/lfx-http.ts', 'platform/plugin/src/mcp/lfx-assets.ts', ...['hep_lfx.py', 'server.py', 'requirements.txt'].map(file => `platform/mcp/lfx/${file}`))
+  implementationFiles.push('platform/plugin/src/redact.ts', 'platform/plugin/src/mcp/lfx-runtime.ts', 'platform/plugin/src/mcp/lfx-http.ts', 'platform/plugin/src/mcp/lfx-assets.ts', 'platform/plugin/src/mcp/workflow-imports.ts', ...['hep_lfx.py', 'server.py', 'requirements.txt'].map(file => `platform/mcp/lfx/${file}`))
   return implementationFiles
 }
