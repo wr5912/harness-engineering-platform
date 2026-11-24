@@ -34,8 +34,6 @@ const roleInputs = {
   standalone: [
     'manager-source:mcp-group-server.ts',
     'platform/deploy/agent/runtime/projections.mts',
-    'platform/plugin/src/agents/run-files.ts',
-    'platform/plugin/src/evaluation/review-state.ts',
     'platform/plugin/src/models/harness-runtime.ts',
     'platform/plugin/src/redact.ts',
     'runtime/adapters/dsh-container/runtime-packages.mjs',
@@ -57,7 +55,7 @@ const adapterDirectories = {
 const sharedPackages = ['@modelcontextprotocol/client', 'jose', 'js-yaml', 'zod']
 const standalonePackages = [
   '@hono/node-server', '@modelcontextprotocol/core', '@modelcontextprotocol/node', '@modelcontextprotocol/server',
-  'eventsource-parser', 'eventsource', 'fflate', 'pkce-challenge',
+  'eventsource-parser', 'eventsource', 'pkce-challenge',
 ]
 // 仅平台提供给原生直连 Web 的入口包含 OpenAPI 解析与 HTTP 传输。
 const nativeOpenApiPackages = [

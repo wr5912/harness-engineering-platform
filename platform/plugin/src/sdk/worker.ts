@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { redactRunText } from '../agents/run-files.ts'
+import { redactText } from '../redact.ts'
 import { readSdkOperation, saveSdkOperation, sdkInstance, stopSdkInstance } from './operations.ts'
 import { background } from '../background.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
@@ -13,7 +13,7 @@ const config = JSON.parse(readFileSync(join(directory, 'worker.json'), 'utf8')) 
 }
 const operation = readSdkOperation(directory)
 const secrets = config.secret_env_keys.map(key => process.env[key]).filter((value): value is string => Boolean(value))
-const redact = (text: string) => secrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), redactRunText(text))
+const redact = (text: string) => secrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), redactText(text))
 const cli = config.cli ?? join(config.program, 'runtime/adapters/dsh-container/dsh-dev')
 const environment = { ...withoutPlatformInjectedModelCredential(), HARNESS_ASSET_ROOT: config.root, HARNESS_PROGRAM_ROOT: config.program,
   HARNESS_SDK_OPERATION_ID: operation.id, HARNESS_SDK_STOP_FILE: join(directory, 'stop-requested') }

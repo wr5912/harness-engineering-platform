@@ -14,7 +14,7 @@ import { harnessMcpConnections } from '../mcp/connections.ts'
 import { projectStandaloneBoundary } from '../../../deploy/agent/runtime/projections.mts'
 import { parseHarnessRuntime, projectHarnessPresets } from '../models/harness-runtime.ts'
 import { runtimeInstallationClosure, projectRuntimePackages } from '../../../../runtime/adapters/dsh-container/runtime-packages.mjs'
-import { redactRunText } from '../agents/run-files.ts'
+import { redactText } from '../redact.ts'
 
 const patchSchema = DEFAULT_SCHEMA.extend(new (Type as any)('tag:yaml.org,2002:js', { kind: 'scalar', construct: (value: string) => ({ __dshExpression: value }), represent: (value: any) => value.__dshExpression, predicate: (value: any) => Boolean(value && typeof value === 'object' && typeof value.__dshExpression === 'string') }))
 const forbidden = /(?:harness-platform|harness-business-runtime|harness-model-runtime|business-runtime\.js|platform-mcp-manager|business\/mcp-manager|\/business-control\/)/
@@ -309,7 +309,7 @@ export async function runStandaloneSdk(inputFile: string, exampleInput?: string,
   const forward = async (input: NodeJS.ReadableStream, output: NodeJS.WritableStream) => {
     const reader = createInterface({ input })
     for await (const line of reader) {
-      let safe = redactRunText(line)
+      let safe = redactText(line)
       for (const secret of secrets) safe = safe.replaceAll(secret, '[REDACTED]')
       try { safe = JSON.stringify(JSON.parse(safe)) } catch { /* 普通诊断保留文本格式。 */ }
       output.write(safe + '\n')

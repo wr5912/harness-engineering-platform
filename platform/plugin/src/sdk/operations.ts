@@ -7,7 +7,7 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { runtimeSource } from '../agents/business-source.ts'
 import { dataPath } from '../tasks/files.ts'
 import { programRoot, workspaceIdentity, workspaceLocalPath, workspaceOwnsInstance } from '../workspace.ts'
-import { redactRunText } from '../agents/run-files.ts'
+import { redactText } from '../redact.ts'
 import { instanceModelSelection } from '../models/business-default.ts'
 import { readInstanceRegistration } from '../../../store/registration.mts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
@@ -143,7 +143,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
           options.onChange?.()
           return { ok: true, value: read(id) }
         } catch (error) {
-          operation.status = 'failed'; operation.error = redactRunText((error as Error).message)
+          operation.status = 'failed'; operation.error = redactText((error as Error).message)
           saveSdkOperation(directory, operation)
           throw error
         }
@@ -171,7 +171,7 @@ export function createSdkHandler(root: string, options: { modelPolicy?: SdkModel
       throw new Error('未知 SDK 操作')
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
-      return { ok: false, error: { code: missing ? 'not_found' : 'sdk_operation_failed', message: missing ? 'SDK 调试操作或接入资料不存在' : redactRunText((error as Error).message), details: {} } }
+      return { ok: false, error: { code: missing ? 'not_found' : 'sdk_operation_failed', message: missing ? 'SDK 调试操作或接入资料不存在' : redactText((error as Error).message), details: {} } }
     }
   }
 }
