@@ -5,7 +5,7 @@ import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } fr
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { createThreatBridge } from './bridge.ts'
 import { defaultThreatStateRoot, loadThreatSource } from './source.ts'
-import { threatPython, type ThreatStageProgramInput, type ThreatStageProgramOutput } from '@hep-extension/threat-stage-program'
+import { threatPython, threatStageAdmission, type ThreatStageProgramInput, type ThreatStageProgramOutput } from '@hep-extension/threat-stage-program'
 import type { ThreatArtifact, ThreatBindings, ThreatPhaseStatus, ThreatResult, ThreatRuntime, ThreatRuntimeOptions, ThreatServices, ThreatStage, ThreatTrace } from './types.ts'
 import type { CompositionExecutionContext } from '@harness-platform/mcp/extension'
 import { publicErrorText } from '@hep-extension/report-document'
@@ -137,11 +137,9 @@ export function createThreatRuntime(assetRoot: string, services: ThreatServices,
         }
         if (!sameSource) throw new Error('threat_source_integrity_failed')
         await assertConnections(context)
-        if (stage !== 'collect' && !context.phases.collect) throw new Error('threat_collect_required')
-        if (stage === 'writeback' && context.result.status === 'evidence_ready') throw new Error('threat_inference_required')
-        if (stage === 'report' && !context.phases.writeback) throw new Error('threat_writeback_required')
-        if (stage === 'infer' && context.inference_attempted) return view(id, context, 'unknown')
-        if (stage === 'infer' && context.result.route !== 'five_source') {
+        const admission = threatStageAdmission(stage, context)
+        if (admission === 'unknown') return view(id, context, 'unknown')
+        if (admission === 'skipped') {
           context.phases.infer = 'skipped'; context.phase_status = 'skipped'
           await atomic(contextFile, context)
           return view(id, context)
