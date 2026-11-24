@@ -85,6 +85,19 @@ def test_prebuilt_missing_artifact_only_warns_without_implicit_rebuild(prepared_
     assert "link" in events
 
 
+def test_workspace_extension_entry_uses_data_root_and_rejects_escape(prepared_platform):
+    platform, _repo, data, _home, _events, _artifacts = prepared_platform
+    entry = data / "mcp/extensions/data/build.mjs"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("export {}\n")
+    extension = {"id": "data-extension", "path": "mcp", "entry": "mcp/extensions/data/build.mjs"}
+    assert platform.extension_entry(extension) == entry.resolve()
+    with pytest.raises(platform.PlatformError, match="路径无效"):
+        platform.extension_entry({**extension, "entry": "../outside/build.mjs"})
+    with pytest.raises(platform.PlatformError, match="相对路径"):
+        platform.extension_entry({**extension, "entry": "/tmp/build.mjs"})
+
+
 @pytest.mark.parametrize("with_workspace", [True, False])
 def test_build_only_compiles_without_runtime_or_profile_changes(prepared_platform, with_workspace):
     platform, _repo, data, home, events, _artifacts = prepared_platform

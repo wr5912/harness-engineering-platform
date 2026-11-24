@@ -285,6 +285,17 @@ def workspace_extensions():
 
 
 def extension_entry(extension):
+    declared = extension.get("entry") if isinstance(extension, dict) else None
+    if declared is not None:
+        if not isinstance(declared, str) or not declared or Path(declared).is_absolute():
+            raise PlatformError("工作区扩展 entry 必须是数据根内的相对路径。")
+        parts = Path(declared).parts
+        if any(not part or part in (".", "..") or any(char in part for char in "\\:\x00") for part in parts):
+            raise PlatformError("工作区扩展 entry 路径无效。")
+        target = (asset_root() / declared).resolve()
+        if not target.is_relative_to(asset_root().resolve()):
+            raise PlatformError("工作区扩展 entry 超出数据根。")
+        return target
     entries = json.loads((REPO / "platform/extensions/entries.json").read_text())
     return REPO / entries.get(extension["id"], f"platform/extensions/{extension['id']}/build.mjs")
 
