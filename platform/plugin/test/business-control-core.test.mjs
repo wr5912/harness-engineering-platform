@@ -570,6 +570,7 @@ test('Runtime归属、风险和执行观察汇入中心，重复同步不推进�
   const observation = replica.exportReplicaState(binding)
   assert.deepEqual(observation.sessions.map(value => value.sessionId), ['replica-session-a'])
   assert.equal(observation.events.at(-1).outcome, 'completed')
+  assert.equal(observation.events.at(-1).sourceDigest, binding.sourceDigest)
   assert.equal(replica.status().restrictionVersion, 0)
   f.control.importReplicaState(binding, observation)
   const version = f.control.status().restrictionVersion
@@ -603,6 +604,42 @@ test('Runtime归属、风险和执行观察汇入中心，重复同步不推进�
   assert.equal(f.control.status().restrictionVersion, version)
   assert.equal(new BusinessControl(f.root).contextForSession('replica-session-a').identity.evidence.credentialRef, 'credential-a')
   assert.ok(!JSON.stringify(observation).includes('Bearer '))
+})
+
+test('Runtime 切换绑定后只同步当前来源和代次的事件，旧流水仍可读取', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'business-replica-binding-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, 'runtime')
+  mkdirSync(directory)
+  const previous = { ...binding, sourceDigest: 'sha256:' + 'b'.repeat(64), runtimeGeneration: 'generation-previous' }
+  const subject = { id: 'weather-observer', kind: 'human', identitySource: 'fixture-identity' }
+  const at = '2026-11-23T12:00:00.123Z'
+  const session = { ...previous, sessionId: 'weather-session', subject, subjectId: subject.id, createdAt: at,
+    identity: { evidence: { issuer: subject.identitySource, externalSubject: subject.id, verifiedAt: at } } }
+  const event = (id, runtimeGeneration, sourceDigest) => ({ id, at, sessionId: session.sessionId, subjectId: subject.id,
+    scope: { workspaceId: binding.workspaceId, agentId: binding.agentId, instanceId: binding.instanceId,
+      sessionId: session.sessionId, subjectId: subject.id, runtimeGeneration },
+    action: 'read', outcome: 'completed', restrictionVersion: 1, ...(sourceDigest ? { sourceDigest } : {}) })
+  const events = [event('prior-generation', previous.runtimeGeneration, binding.sourceDigest),
+    event('prior-source', binding.runtimeGeneration, previous.sourceDigest),
+    event('older-unmarked', binding.runtimeGeneration), event('current-source', binding.runtimeGeneration, binding.sourceDigest)]
+  const file = join(directory, 'state.json')
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, restrictionVersion: 1,
+    instances: { [binding.instanceId]: previous }, sessions: { [session.sessionId]: session }, resources: {},
+    riskFacts: {}, localRiskFacts: {}, restrictions: {}, events }) + '\n')
+
+  const source = new BusinessControl(root, directory)
+  source.registerInstance(binding)
+  source.requireSnapshot(binding.instanceId)
+  const observation = source.exportReplicaState(binding)
+  const center = new BusinessControl(root, join(root, 'coordinator'))
+  center.registerInstance(binding)
+  const batch = { id: 'ab12cd34-1234-4321-abcd-ab12cd34ef56', count: 1, index: 0, observation }
+  assert.equal(await center.importReplicaBatch(binding, batch, true), true)
+  assert.deepEqual(center.status().events.map(value => value.id), ['current-source'])
+  assert.deepEqual(new BusinessControl(root, directory).status().events, events)
+  assert.throws(() => center.importReplicaState(binding, { ...observation, events: [events[1]] }), { code: 'replica_event_invalid' })
+  assert.doesNotThrow(() => center.importReplicaState(binding, { ...observation, events: [events[2]] }))
 })
 
 test('每个业务事件自动评估并保留高风险level，解除事实后新事件重新评估恢复', async t => {

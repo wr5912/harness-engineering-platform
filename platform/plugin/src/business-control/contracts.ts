@@ -194,6 +194,7 @@ export interface ControlSnapshot {
 export interface ControlEvent {
   id: string; at: string; requestId?: string; subjectId?: string; sessionId?: string
   scope?: ControlScope
+  sourceDigest?: string
   operationId?: string; action: string; restrictionVersion: number; reason?: string
   outcome: 'allowed' | 'denied' | 'completed' | 'cancelled' | 'unknown' | 'applied'
   authorization?: AuthorizationReceipt

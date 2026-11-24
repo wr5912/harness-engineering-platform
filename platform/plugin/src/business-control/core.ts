@@ -91,6 +91,11 @@ const matches = (scope: ControlScope, context: BusinessContext, serverId?: strin
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const future = (value: string) => Number.isFinite(Date.parse(value)) && Date.parse(value) > Date.now()
 const kinds: OperationKind[] = ['read', 'write', 'resource', 'publish']
+function matchesReplicaEventBinding(event: ControlEvent, binding: InstanceBinding): boolean {
+  const scope = event.scope
+  return event.sourceDigest === binding.sourceDigest && scope?.workspaceId === binding.workspaceId
+    && scope.agentId === binding.agentId && scope.instanceId === binding.instanceId && scope.runtimeGeneration === binding.runtimeGeneration
+}
 interface GatewayRegistration { agentId: string; instanceId: string; sourceDigest?: string; accessMode?: string; identityMode?: string }
 function gatewayRegistration(config: BusinessAccessConfig, agentId?: string, instanceId?: string): GatewayRegistration | undefined {
   return (config.gateway as { instances?: GatewayRegistration[] } | undefined)?.instances?.find(value => value.agentId === agentId && value.instanceId === instanceId)
@@ -344,7 +349,9 @@ export class BusinessControl {
     const facts = Object.values(this.state.localRiskFacts).filter(fact => fact.scope.workspaceId === binding.workspaceId
       && fact.scope.agentId === binding.agentId && fact.scope.instanceId === binding.instanceId
       && fact.scope.runtimeGeneration === binding.runtimeGeneration && (!fact.scope.sessionId || ids.has(fact.scope.sessionId)))
-    return structuredClone({ binding, sessions, riskFacts: facts, events: this.state.events.filter(event => !!event.sessionId && ids.has(event.sessionId)).slice(-50) })
+    const events = this.state.events.filter(event => !!event.sessionId && ids.has(event.sessionId)
+      && matchesReplicaEventBinding(event, binding)).slice(-50)
+    return structuredClone({ binding, sessions, riskFacts: facts, events })
   }
   importReplicaBatch(binding: InstanceBinding, batch: ReplicaBatch, signed = false): boolean | Promise<boolean> {
     if (signed && this.replicaAuditPending.has(binding.instanceId)) return error('replica_audit_busy', 503)
@@ -383,13 +390,15 @@ export class BusinessControl {
     return complete()
   }
   async importSignedReplicaState(binding: InstanceBinding, observation: ReplicaObservation): Promise<void> {
-    if (this.postgresAuthority && Array.isArray(observation?.events) && observation.events.length) {
+    const events = this.postgresAuthority && Array.isArray(observation?.events)
+      ? observation.events.filter(event => matchesReplicaEventBinding(event, binding)) : []
+    if (events.length) {
       if (this.replicaAuditPending.has(binding.instanceId)) return error('replica_audit_busy', 503)
       this.validateReplicaState(binding, observation)
       this.replicaAuditPending.add(binding.instanceId)
       try {
         const { store, url } = await businessPermissionAuditStore()
-        await store.appendReplicaPermissionAudit(this.assetRoot, url, binding, observation.events)
+        await store.appendReplicaPermissionAudit(this.assetRoot, url, binding, events)
       } catch (cause) {
         if ((cause as { code?: string })?.code === 'replica_audit_conflict') return error('replica_audit_conflict', 409)
         return error('postgres_unavailable', 503, '数据服务不可用，尚未确认业务审计同步')
@@ -438,6 +447,7 @@ export class BusinessControl {
       if (!event.id || !event.sessionId || !sessions.has(event.sessionId) || event.subjectId !== sessions.get(event.sessionId)!.subjectId
         || !['allowed', 'denied', 'completed', 'cancelled', 'unknown', 'applied'].includes(event.outcome)
         || !Number.isSafeInteger(event.restrictionVersion)
+        || (event.sourceDigest !== undefined && event.sourceDigest !== binding.sourceDigest)
         || (event.scope && Object.entries(event.scope).some(([key, value]) => !['workspaceId', 'agentId', 'subjectId', 'instanceId', 'runtimeGeneration', 'sessionId', 'serverId'].includes(key)
           || typeof value !== 'string' || value.length > 500 || key !== 'serverId' && value !== (key === 'subjectId' ? event.subjectId : key === 'sessionId' ? event.sessionId : binding[key as keyof InstanceBinding])))
         || (event.authorization && (!['third-party', 'manual-fallback', 'manual'].includes(event.authorization.source)
@@ -482,7 +492,8 @@ export class BusinessControl {
     this.state.events.push({ id: randomUUID(), at: iso(), requestId: context?.requestId,
       subjectId: context?.subject.id, sessionId: context?.scope.sessionId, operationId, action,
       restrictionVersion: this.state.restrictionVersion, outcome, reason,
-      ...(context ? { scope: { ...context.scope } } : {}), ...(authorization ? { authorization: { ...authorization } } : {}) })
+      ...(context ? { scope: { ...context.scope }, sourceDigest: context.sourceDigest } : {}),
+      ...(authorization ? { authorization: { ...authorization } } : {}) })
     this.state.events = this.state.events.slice(-1000)
     this.persist()
   }

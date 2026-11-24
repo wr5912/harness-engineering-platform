@@ -24,6 +24,7 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     identity: { evidence: { externalSubject: subject.id, issuer: subject.identitySource, verifiedAt: time } } }
   const event = { id: 'fixed-weather-terminal', at: time, action: 'read', outcome: 'completed', restrictionVersion: 1,
     sessionId: session.sessionId, subjectId: subject.id, requestId: 'fixture-weather-request', operationId: 'weather-report',
+    sourceDigest: binding.sourceDigest,
     scope: { workspaceId: workspace, agentId: binding.agentId, instanceId: binding.instanceId,
       runtimeGeneration: binding.runtimeGeneration, sessionId: session.sessionId, subjectId: subject.id },
     reason: 'fixture-detail-kept-out', authorization: { source: 'third-party', decision: 'allow', reason: 'fixture-provider-kept-out' } }
@@ -58,6 +59,10 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     await control.importSignedReplicaState(binding, observation([{ ...event, id: 'awaiting-audit-authority' }]))
     assert.deepEqual(await rows(), [])
     await activate('audit')
+    const { sourceDigest: _unknown, ...unmarked } = event
+    await control.importSignedReplicaState(binding, observation([{ ...unmarked, id: 'prior-runtime-unmarked' }]))
+    assert.ok(control.status().events.some(value => value.id === 'prior-runtime-unmarked'))
+    assert.deepEqual(await rows(), [])
 
     await assert.rejects(control.importSignedReplicaState(binding, observation([{ ...event, subjectId: 'different-person' }])),
       { code: 'replica_event_invalid' })
