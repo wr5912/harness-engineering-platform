@@ -121,6 +121,31 @@ test('隐藏页面不读取业务目录，恢复可见后读取', async () => {
   assert.ok(ui.calls.some(call => call.endpoint === 'agents/business/list'))
 })
 
+test('目录读取期间合并实时通知，先显示首份结果再读取一次', async () => {
+  const listeners = new Set()
+  const pending = []
+  const ui = page({ updates: {
+    getSnapshot: () => ({ domains: ['agents'] }),
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+  }, intercept(endpoint) {
+    if (endpoint === 'agents/business/list') return new Promise(resolve => pending.push(resolve))
+  } })
+  for (let index = 0; index < 3; index++) {
+    for (const listener of listeners) listener()
+    await ui.settle()
+  }
+  assert.equal(pending.length, 1)
+  const result = id => ({ ok: true, value: { agents: [catalog(id)], errors: {} } })
+  pending[0](result('first-agent'))
+  await ui.settle()
+  assert.equal(pending.length, 2)
+  assert.ok(ui.nodes().some(node => node.props?.id === 'agent-list-card-first-agent'))
+  pending[1](result('second-agent'))
+  await ui.settle()
+  assert.equal(pending.length, 2)
+  assert.ok(ui.nodes().some(node => node.props?.id === 'agent-list-card-second-agent'))
+})
+
 test('SDK 资产保留 SDK 调试与文档入口', async () => {
   const ui = page({ intercept(endpoint) {
     if (endpoint === 'agents/business/list') return {ok:true,value:{agents:[{...catalog(),profile:'sdk'}],errors:{}}}

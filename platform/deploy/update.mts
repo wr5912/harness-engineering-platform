@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { managedState, ownsPort, platformNodeOptions, processBirth, restoreManagedProcess, serviceOwner } from '../lifecycle.mts'
 import { workspaceIdentity, instanceStateRoot, workspaceLocalPath, workspaceOwnsCwd, mcpLocalPath } from '../plugin/src/workspace.ts'
 import { managerHome } from '../manager-home.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { redactText } from '../plugin/src/redact.ts'
 
-export type UpdateOptions = { programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean }
+export type UpdateOptions = {
+  programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean
+  preparedArtifact?: { scope: 'client' | 'mcp-manager'; path: string; baseSha256: string }
+}
 type ServiceState = NonNullable<ReturnType<typeof managedState>>
 export type BusyItem = { kind: string; id: string; state: string }
 export type UpdateInspection = {
@@ -22,6 +26,7 @@ export type UpdateEntry = { source: string; target: string }
 export interface UpdateServices {
   inspect(options: UpdateOptions): Promise<UpdateInspection>
   build(options: UpdateOptions, stage: string, inspection: UpdateInspection): Promise<UpdateEntry[]>
+  prepareMcpManagerReload?(options: UpdateOptions, inspection: UpdateInspection): Promise<() => Promise<void>>
   lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection): Promise<void>
   verify(options: UpdateOptions): Promise<UpdateInspection>
 }
@@ -33,6 +38,11 @@ export type UpdateReport = {
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const sha = (path: string) => existsSync(path) ? hash(readFileSync(path)) : null
+const mcpManager = 'platform-mcp-manager.js'
+function scopedTarget(options: UpdateOptions) {
+  const name = options.clientOnly ? 'client.js' : options.preparedArtifact?.scope === 'mcp-manager' ? mcpManager : undefined
+  return name && join(options.programRoot, 'platform/plugin/lib', name)
+}
 function atomic(path: string, value: string | Uint8Array, mode = 0o644) {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.update-${process.pid}-${randomUUID()}`
@@ -46,6 +56,7 @@ function files(path: string): string[] {
   return stat.isDirectory() ? readdirSync(path).sort().filter(name => !['node_modules', '.git', '__pycache__'].includes(name)).flatMap(name => files(join(path, name))) : stat.isFile() ? [path] : []
 }
 function sourceSnapshot(options: UpdateOptions) {
+  if (options.preparedArtifact) return sha(options.preparedArtifact.path)
   const roots = ['platform/plugin/src', 'platform/plugin/assets', 'platform/plugin/business', 'platform/mcp/lfx', 'platform/mcp/security-operations', 'platform/extensions', 'plugins/mcp-manager', 'runtime/adapters/dsh-web/src', 'platform/profile']
   const selected = roots.flatMap(path => files(join(options.programRoot, path)))
   selected.push(join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs'))
@@ -117,8 +128,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
   return { overlay: { path, text: value.overlay as string }, userPatch: { path: join(dirname(path), 'cordis.patch.yml'), text: value.userPatch as string }, extensions: value.extensions as Array<{ entry: string; output: string }> }
 }
 
-/** 只读取已有会话与操作，不创建管理任务。凭据仅留在本次HTTP连接内。 */
-export async function readUpdateActivity(options: UpdateOptions, state: ServiceState, workspaceId: string): Promise<BusyItem[]> {
+async function connectUpdateRpc(options: UpdateOptions, state: ServiceState) {
   const url = new URL(state.publicUrl ?? state.url), account = json(join(options.dataRoot, '.local/credentials/admin.json'))
   const request = { redirect: 'error' as const, signal: AbortSignal.timeout(30_000) }
   // 启停通过同步子进程执行，旧连接的关闭事件可能尚未处理；核验不得复用上一进程的连接。
@@ -133,13 +143,32 @@ export async function readUpdateActivity(options: UpdateOptions, state: ServiceS
   const cookie = login.headers.getSetCookie().filter(value => value.startsWith(`${cookieName}=`) || value.startsWith('harness_platform_session=') && !/Max-Age=0(?:;|$)/i.test(value)).map(value => value.split(';')[0]).join('; ')
   if (login.status !== 303 || !cookie) throw new Error(`更新前平台认证失败（HTTP ${login.status}），未应用`)
   async function rpc(endpoint: string, payload: object, native = false) {
+    const failure = endpoint === 'pluginManager/setPluginEnabled' ? '插件热加载失败' : '更新前只读核对失败'
     const response = await fetch(new URL(`${native ? 'api' : 'harness-platform'}/${endpoint}`, url), { ...request, signal: AbortSignal.timeout(native ? 120_000 : 30_000), method: 'POST', headers: { ...headers, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: `platform-update-${randomUUID()}`, method: endpoint, payload }) })
-      .catch(error => { throw new Error(`更新前只读核对失败：${endpoint}（${error.cause?.code ?? error.name}）`) })
-    if (!response.ok) throw new Error(`更新前只读核对失败：${endpoint} HTTP ${response.status}`)
+      .catch(error => { throw new Error(`${failure}：${endpoint}（${error.cause?.code ?? error.name}）`) })
+    if (!response.ok) throw new Error(`${failure}：${endpoint} HTTP ${response.status}`)
     const value = await response.json() as any
-    if (value?.result?.ok !== true) throw new Error(`更新前只读核对失败：${endpoint}`)
+    if (value?.result?.ok !== true) throw new Error(`${failure}：${endpoint}`)
     return value.result.value
   }
+  return rpc
+}
+
+async function prepareMcpManagerReload(options: UpdateOptions, inspection: UpdateInspection) {
+  const rpc = await connectUpdateRpc(options, inspection.state)
+  const rows = await rpc('pluginManager/listPlugins', { args: {} }, true)
+  const entry = Array.isArray(rows) && rows.find(row => row.patchId === 'mcp-session-manager' && row.enabled === true && row.fiberPhase === 'active' && !row.readOnlyReason)
+  if (!entry || typeof entry.entryId !== 'string' || typeof entry.moduleName !== 'string' || !entry.moduleName.startsWith('file:')
+    || realpathSync(fileURLToPath(entry.moduleName)) !== scopedTarget(options)) throw new Error('未找到与更新目标一致的活动 MCP 管理插件')
+  return async () => {
+    const result = await rpc('pluginManager/setPluginEnabled', { args: { id: entry.entryId, enabled: true } }, true)
+    if (result?.application !== 'applied') throw new Error('DSH 未确认 MCP 管理插件热加载')
+  }
+}
+
+/** 只读取已有会话与操作，不创建管理任务。凭据仅留在本次HTTP连接内。 */
+export async function readUpdateActivity(options: UpdateOptions, state: ServiceState, workspaceId: string): Promise<BusyItem[]> {
+  const rpc = await connectUpdateRpc(options, state)
   const inventory = await rpc('inventory', {})
   if (inventory?.root !== options.dataRoot || inventory.workspace?.id !== workspaceId || inventory.workspace?.root !== options.dataRoot) throw new Error('在线工作区身份不符，未应用')
   // 仅客户端更新保留所有会话；无需扫描不会阻塞这次更新的历史记录。
@@ -236,17 +265,25 @@ async function inspect(options: UpdateOptions): Promise<UpdateInspection> {
   const environment = processEnvironment(state.pid)
   if (environment.HARNESS_PROGRAM_ROOT !== options.programRoot || environment.HARNESS_ASSET_ROOT !== options.dataRoot || environment.DSH_HOME !== managerHome(options.dataRoot, environment) || !environment.HOME || !isAbsolute(environment.HOME)) throw new Error('进程程序根、数据根或HOME身份不符，未应用')
   const workspaceId = workspaceIdentity(options.dataRoot).id
-  const prepared = preparedProfile(options, environment)
+  const prepared = options.preparedArtifact ? {} : preparedProfile(options, environment)
   const command = [readlinkSync(`/proc/${state.pid}/exe`), ...readFileSync(`/proc/${state.pid}/cmdline`, 'utf8').split('\0').filter(Boolean).slice(1)]
   // 原地构建可能先于 update；启动记录之后写入的服务端制品不能视为已装载。
   const started = statSync(join(options.dataRoot, '.local/platform-service/state.json')).mtimeMs
-  const pendingActivation = !options.clientOnly && (environment.NODE_OPTIONS !== platformNodeOptions(environment.NODE_OPTIONS, state.nodeHeapMb)
+  const pendingActivation = !scopedTarget(options) && (environment.NODE_OPTIONS !== platformNodeOptions(environment.NODE_OPTIONS, state.nodeHeapMb)
     || Object.keys(liveSnapshot(options)).some(path => path.endsWith('.js')
       && !['client.js', 'sdk-worker.js'].includes(path.split('/').at(-1)!) && statSync(path).mtimeMs > started))
   return { state, workspaceId, environment, command, pendingActivation, ...prepared, busy: await readUpdateActivity(options, state, workspaceId) }
 }
 async function build(options: UpdateOptions, stage: string, inspection: UpdateInspection): Promise<UpdateEntry[]> {
   const output = join(stage, 'artifacts'), environment = { ...inspection.environment, HEP_OFFLINE: '1' }
+  const selected = scopedTarget(options)
+  if (options.preparedArtifact && selected) {
+    const source = join(output, basename(selected))
+    mkdirSync(output, { recursive: true })
+    writeFileSync(source, readFileSync(options.preparedArtifact.path))
+    command(process.execPath, ['--check', source], { cwd: options.programRoot, env: environment, log: join(stage, 'build.log') })
+    return [{ source, target: selected }]
+  }
   const requirements = join(options.programRoot, 'platform/mcp/lfx/requirements.txt')
   if (!options.clientOnly && existsSync(requirements)) {
     const directory = join(options.programRoot, '.local/lfx', sha(requirements)!)
@@ -290,14 +327,27 @@ async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOp
   const args = action === 'start' ? ['start', ...platformAddressArgs(inspection.state)] : ['stop']
   command(join(options.programRoot, 'platform/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout: 120_000 })
 }
-const defaults: UpdateServices = { inspect, build, lifecycle, verify: inspect }
+const defaults: UpdateServices = { inspect, build, lifecycle, verify: inspect, prepareMcpManagerReload }
 
 /** 本机源码制品更新；历史数据和安装清单始终由原工作区维护。 */
 export async function updatePlatform(input: UpdateOptions, services: UpdateServices = defaults): Promise<UpdateReport> {
-  const options = { ...input, programRoot: realpathSync(input.programRoot), dataRoot: realpathSync(input.dataRoot) }
+  const artifact = input.preparedArtifact
+  const clientOnly = input.clientOnly || artifact?.scope === 'client'
+  const mcpManagerUpdate = artifact?.scope === 'mcp-manager'
+  if (mcpManagerUpdate && (clientOnly || input.interruptSessions)) throw new Error('--mcp-manager-artifact 需要独立使用并保留在途会话')
+  const options = { ...input, clientOnly, programRoot: realpathSync(input.programRoot), dataRoot: realpathSync(input.dataRoot) }
+  const target = scopedTarget(options)
+  const expectedBase = artifact?.baseSha256
+  const artifactLabel = mcpManagerUpdate ? ' MCP 管理插件' : '客户端'
+  if (artifact) {
+    if (!target || !expectedBase || !/^[a-f0-9]{64}$/.test(expectedBase) || sha(target) !== expectedBase) throw new Error(`运行中的${artifactLabel}摘要与预期不符，未应用`)
+    const path = resolve(artifact.path)
+    if (!existsSync(path) || !lstatSync(path).isFile()) throw new Error(`更新${artifactLabel}需要本机常规文件`)
+    options.preparedArtifact = { ...artifact, path }
+  }
   const observed = await services.inspect(options)
   const report: UpdateReport = { status: options.dryRun ? 'planned' : 'unchanged', programRoot: options.programRoot, dataRoot: options.dataRoot, workspaceId: observed.workspaceId, pid: observed.state.pid, activation: 'none', busy: observed.busy, changed: [] }
-  if (options.dryRun) { if (observed.busy.length && !options.clientOnly) report.status = 'busy'; return report }
+  if (options.dryRun) { if (observed.busy.length && (!target || mcpManagerUpdate)) report.status = 'busy'; return report }
   const base = join(options.programRoot, '.local/platform-updates'), lock = join(base, 'update.lock')
   mkdirSync(base, { recursive: true, mode: 0o700 })
   try { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) })) }
@@ -310,12 +360,19 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
   }
   const stage = join(base, randomUUID()); mkdirSync(stage, { mode: 0o700 }); report.stage = stage
   let stopped = false, applied = false
+  let reloadMcpManager: (() => Promise<void>) | undefined
   const backups: Array<{ target: string; path: string; mode: number; existed: boolean }> = []
   try {
     const source = sourceSnapshot(options), live = liveSnapshot(options)
+    if (target && expectedBase && live[target] !== expectedBase) throw new Error(`运行中的${artifactLabel}摘要与预期不符，未应用`)
     const entries = await services.build(options, stage, observed)
-    if (options.clientOnly && entries.some(entry => entry.target !== join(options.programRoot, 'platform/plugin/lib/client.js'))) throw new Error('仅客户端更新包含其他目标，未应用')
+    if (target && entries.some(entry => entry.target !== target)) {
+      const scope = options.clientOnly ? '客户端' : 'MCP 管理插件'
+      throw new Error(`仅${scope}更新包含其他目标，未应用`)
+    }
+    if (artifact && (entries.length !== 1 || !existsSync(entries[0].source))) throw new Error('定向更新需要一个有效构建制品，未应用')
     const staged = entries.map(entry => sha(entry.source)), extensions = extensionSnapshot(observed)
+    if (artifact && staged[0] !== source) throw new Error('指定制品在准备期间变化，未应用')
     if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options), live)) throw new Error('源码、Profile或运行制品在构建期间变化；保留构建结果，未应用')
     const current = await services.inspect(options)
     if (current.state.pid !== observed.state.pid || current.state.birth !== observed.state.birth || current.workspaceId !== observed.workspaceId) throw new Error('受管进程在构建期间变化，未应用')
@@ -324,13 +381,18 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options), live) || !sameSnapshot(extensionSnapshot(observed), extensions) || entries.some((entry, index) => sha(entry.source) !== staged[index])) throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
     const changed = entries.filter(entry => sha(entry.source) !== sha(entry.target))
     report.changed = changed.map(entry => relative(options.programRoot, entry.target))
-    const pendingActivation = !options.clientOnly && current.pendingActivation
+    const pendingActivation = !target && current.pendingActivation
     if (!changed.length && !pendingActivation) return report
     const clientOnly = !pendingActivation && changed.every(entry => entry.target === join(options.programRoot, 'platform/plugin/lib/client.js'))
     const workerOnly = !pendingActivation && changed.every(entry => entry.target === join(options.programRoot, 'platform/plugin/lib/sdk-worker.js'))
     const blocking = current.busy.filter(item => !options.interruptSessions || !['session', 'assistant'].includes(item.kind))
     if (!clientOnly && !workerOnly && blocking.length) { report.status = 'busy'; return report }
-    report.activation = clientOnly ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
+    if (mcpManagerUpdate) {
+      if (!services.prepareMcpManagerReload) throw new Error('MCP 管理插件原生热加载不可用')
+      reloadMcpManager = await services.prepareMcpManagerReload(options, current)
+      if (sourceSnapshot(options) !== source || sha(target!) !== expectedBase || sha(entries[0].source) !== staged[0]) throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
+    }
+    report.activation = clientOnly || reloadMcpManager ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
     for (const [index, entry] of changed.entries()) {
       const existed = existsSync(entry.target), path = join(stage, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
       if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
@@ -339,6 +401,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     if (report.activation === 'managed-restart') { stopped = true; await services.lifecycle('stop', options, observed) }
     applied = true
     for (const entry of changed) atomic(entry.target, readFileSync(entry.source), backups.find(item => item.target === entry.target)!.mode)
+    await reloadMcpManager?.()
     if (stopped) { await services.lifecycle('start', options, observed); stopped = false }
     const verified = await services.verify(options)
     if (verified.workspaceId !== observed.workspaceId) throw new Error('更新后工作区身份不符')
@@ -358,6 +421,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
         if (!restored) {
           if (report.activation === 'managed-restart') { stopped = true; await services.lifecycle('stop', options, observed) }
           for (const backup of backups) if (backup.existed) atomic(backup.target, readFileSync(backup.path), backup.mode); else rmSync(backup.target, { force: true })
+          await reloadMcpManager?.()
           if (stopped) { await services.lifecycle('restore', options, observed); stopped = false }
           await services.verify(options); restored = true
         }

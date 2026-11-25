@@ -137,6 +137,22 @@ async function groupServer(t, manager, servers, groups, methods = [], rpcRequest
   return { origin, context, token, client, rpcRequests }
 }
 
+test('分组工具发现只装配一次执行配置，返回前重新核对当前目标', async t => {
+  const manager = await managerModule(t)
+  const servers = [{ id: 'source', enabled: true, url: await fixtureMcp(t, 'source', []), tools: { mode: 'all', names: [] } }]
+  const groups = [{ id: 'discovery', members: [{ serverId: 'source', names: ['echo'] }] }]
+  let reads = 0, bindings = 0
+  const { client } = await groupServer(t, manager, servers, groups, [], [], {
+    readConfiguration: () => { reads++; return { servers, groups, sharedToken: '0'.repeat(64) } },
+    platformFetchForServer: () => { bindings++; return fetch },
+  })
+  const connection = await client(2)
+  reads = 0; bindings = 0
+  assert.deepEqual((await connection.listTools()).tools.map(item => item.name), ['echo'])
+  assert.equal(reads, 2)
+  assert.equal(bindings, 1)
+})
+
 test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调用同源且不泄露给其他实例', async t => {
   const manager = await managerModule(t)
   const root = await mkdtemp(join(tmpdir(), 'group-drafts-'))

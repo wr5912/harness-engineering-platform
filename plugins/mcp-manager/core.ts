@@ -91,7 +91,7 @@ function validateUrl(value: string): string {
   return url.href
 }
 
-function snapshot(config: any) {
+function validatedConfiguration(config: any) {
   const value = config.readConfiguration?.() ?? {
     servers: config.servers.get(), groups: config.groups.get(), sharedToken: config.sharedToken.get(),
   }
@@ -151,6 +151,11 @@ function snapshot(config: any) {
       }
     }
   }
+  return { servers, groups, sharedToken }
+}
+
+function snapshot(config: any) {
+  const { servers, groups, sharedToken } = validatedConfiguration(config)
   return { servers: servers.map(server => {
     const expected = serverFingerprint(server)
     const groupTransport = config.platformTransportForServer?.(server)
@@ -169,8 +174,7 @@ function snapshot(config: any) {
 
 /** 平台数据仓库保存前复用与实际装载相同的配置校验。 */
 export function validateConfiguration(value: { servers: any[]; groups: any[]; sharedToken: string }, openapi?: OpenApiBackend): void {
-  snapshot({ servers: { get: () => value.servers }, groups: { get: () => value.groups },
-    sharedToken: { get: () => value.sharedToken }, platformClient: {}, openapi })
+  validatedConfiguration({ readConfiguration: () => value, platformClient: {}, openapi })
 }
 
 function resolvedUrl(server: any): string | undefined {
@@ -782,9 +786,9 @@ async function serveMcp({ McpServer, createMcpHandler, toNodeHandler }: McpPubli
     ? withGroupRequest(req, method, run, wireRequest ?? rpcRequest) : run()
   const agentDigest = (value: any) => JSON.stringify([value?.id, value?.enabled, value?.specUrl, value?.url, value?.tools])
   const assertTarget = (request?: any) => {
+    if (target.kind === 'group') return assertGroupTarget(target, currentTarget, version, request)
     const current = currentTarget?.()
-    if (target.kind === 'group') assertGroupTarget(target, currentTarget, version, request)
-    if (target.kind === 'agent' && currentTarget && (!current || current.kind !== 'agent' || current.server.enabled === false
+    if (currentTarget && (!current || current.kind !== 'agent' || current.server.enabled === false
       || agentDigest(current.server) !== agentDigest(target.server))) throw new Error('MCP 服务器目标已变化或已停用')
   }
   const handler = createMcpHandler(() => {
@@ -908,8 +912,8 @@ export function apply(ctx: any, config: any, publisher?: McpPublisher): void {
     }
     ctx.logger?.warn(`${message}：${reasons.join('；')}；智能体继续运行，修复后可在 MCP 管理重试`)
   }
-  const currentGroup = (id: string): Extract<Target, { kind: 'group' }> | undefined => {
-    const current = snapshot(config), group = current.groups.find(item => item.id === id)
+  const currentGroup = (id: string, current = snapshot(config)): Extract<Target, { kind: 'group' }> | undefined => {
+    const group = current.groups.find(item => item.id === id)
     return group ? { kind: 'group', group, servers: current.servers } : undefined
   }
   const selectedServers = (servers: any[]) => (config.mountServers ? config.mountServers(servers) : servers).map((server: any) => {
@@ -1021,8 +1025,8 @@ export function apply(ctx: any, config: any, publisher?: McpPublisher): void {
         const current = snapshot(config)
         const group = current.groups.find(item => item.id === id)
         if (!group) return send(res, 404, { error: 'group not found' })
-        await serveMcp(publisher, req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id), version,
-          config.withGroupRequest)
+        await serveMcp(publisher, req, res, { kind: 'group', group, servers: current.servers },
+          () => currentGroup(id, validatedConfiguration(config)), version, config.withGroupRequest)
       })
     } }), 'mcp-manager.groups')
 
