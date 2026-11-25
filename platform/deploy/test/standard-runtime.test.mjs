@@ -97,12 +97,10 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
   write(join(f.candidate, 'dsh/managed/entry.mjs'), 'export {}\n')
   catalog(f, { jose: '6.2.12' })
   write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: { jose: '^7.0.0' } }))
-  for (const entry of ['mcp-manager.js']) {
-    const path = join(f.program, 'platform/plugin/lib', entry)
-    write(path, "import 'jose'\n")
-    assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), new RegExp(`platform/${entry}.*jose`, 's'))
-    write(path, 'export {}\n')
-  }
+  write(join(f.program, 'platform/plugin/lib/mcp-manager.js'), "import 'jose'\n")
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /依赖投影与产物不一致.*mcp-manager\.js/)
+  writeRuntimeProjection(f.program, { 'mcp-manager.js': ['jose'], 'business-runtime.js': [] })
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/mcp-manager\.js.*jose/s)
 })
 
 test('断网探针拒绝镜像安装树中的 MCP 服务端包', t => {
