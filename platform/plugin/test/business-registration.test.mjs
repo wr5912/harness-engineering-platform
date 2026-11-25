@@ -48,7 +48,7 @@ for (const accessMode of ['anonymous', 'authenticated']) for (const identityMode
   await assert.rejects(preflightGatewayRegistration(root, { ...registration, sourceDigest: next, identityMode: identityMode === 'development' ? 'published' : 'development' }), /拒绝覆盖/)
 })
 
-test('CLI 删除经共享事务移除网关登记，保留 HOME 和其它实例', t => {
+test('CLI 注销前复核来源，重复注销不会重建登记或影响其他实例', async t => {
   const root = mkdtempSync(join(tmpdir(), 'business-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const directory = join(root, '.local/instances/probe'), access = join(root, 'config/business-access.json')

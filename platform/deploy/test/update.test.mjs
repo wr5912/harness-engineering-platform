@@ -139,6 +139,51 @@ test('仅客户端变化原子应用并核验，保持原PID且不启停', async
   assert.equal(readFileSync(join(report.stage, 'backup/0'), 'utf8'), 'old-code')
 })
 
+test('指定客户端制品时核对原摘要并在有会话时只热更新客户端', async t => {
+  const busy = [{ kind: 'session', id: 'active', state: 'running' }]
+  const f = fixture(t, { target: 'client.js', initialBusy: busy, afterBuildBusy: busy })
+  const prepared = join(f.programRoot, 'prepared.js')
+  writeFileSync(prepared, 'new-code')
+  const preparedArtifact = { scope: 'client', path: prepared, baseSha256: '0'.repeat(64) }
+  const options = { ...f.options, preparedArtifact }
+  await assert.rejects(updatePlatform(options, f.services), /运行中的客户端摘要与预期不符/)
+  assert.deepEqual(f.events, [])
+  preparedArtifact.baseSha256 = createHash('sha256').update('old-code').digest('hex')
+  const build = f.services.build
+  f.services.build = async (options, ...args) => {
+    assert.equal(options.clientOnly, true)
+    assert.equal(options.preparedArtifact.path, prepared)
+    return build(options, ...args)
+  }
+  const report = await updatePlatform(options, f.services)
+  assert.equal(report.activation, 'native-hmr')
+  assert.equal(report.pid, 123)
+  assert.deepEqual(report.busy, busy)
+  assert.deepEqual(report.changed, ['platform/plugin/lib/client.js'])
+  assert.deepEqual(f.events, ['build', 'verify'])
+  assert.equal(readFileSync(f.live, 'utf8'), 'new-code')
+})
+
+test('MCP 管理插件定向热更新校验原制品摘要，失败时重新装载原制品', async t => {
+  const f = fixture(t, { target: 'platform-mcp-manager.js', failVerify: true })
+  const preparedArtifact = { scope: 'mcp-manager', path: f.live, baseSha256: '0'.repeat(64) }
+  const options = { ...f.options, preparedArtifact }
+  await assert.rejects(updatePlatform(options, f.services), /运行中的 MCP 管理插件摘要与预期不符/)
+  assert.deepEqual(f.events, [])
+  preparedArtifact.baseSha256 = createHash('sha256').update('old-code').digest('hex')
+  const prepared = join(f.programRoot, 'prepared.js')
+  writeFileSync(prepared, 'new-code')
+  preparedArtifact.path = prepared
+  f.services.prepareMcpManagerReload = async () => async () => { f.events.push(`reload:${readFileSync(f.live, 'utf8')}`) }
+  await assert.rejects(updatePlatform(options, f.services), /旧制品已恢复并核验/)
+  assert.deepEqual(f.events, ['build', 'reload:new-code', 'verify', 'reload:old-code', 'verify'])
+  assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  const report = await updatePlatform(options, f.services)
+  assert.equal(report.activation, 'native-hmr')
+  assert.equal(report.pid, 123)
+  assert.equal(readFileSync(f.live, 'utf8'), 'new-code')
+})
+
 test('显式客户端更新保留并行数据扩展与服务端制品，不激活待重载服务端', async t => {
   const busy = [{ kind: 'session', id: 'active', state: 'running' }]
   const f = fixture(t, { target: 'client.js', initialBusy: busy, afterBuildBusy: busy }), build = f.services.build, inspect = f.services.inspect

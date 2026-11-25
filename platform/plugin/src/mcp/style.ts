@@ -84,6 +84,8 @@ export const mcpPageTheme = `
 .harness-mcp-page .harness-mcp-module-toolbar .harness-mcp-tabs button{padding:8px 16px;min-height:38px;border:0;border-radius:var(--hep-control-radius);white-space:nowrap;font-size:13px}
 .harness-mcp-page .harness-mcp-module-toolbar .harness-mcp-tabs button[aria-current=page]{background:var(--hep-primary-soft);color:var(--hep-link);font-weight:600}
 .harness-mcp-page .harness-mcp-module-toolbar .harness-mcp-tabs button:not([aria-current=page]):hover:enabled{background:var(--hep-surface-muted)}
+.harness-mcp-module-toolbar>.harness-mcp-group-actions{margin-left:auto;justify-content:flex-end;flex:none}
+@media(max-width:760px){.harness-mcp-page .harness-mcp-module-toolbar:has(>.harness-mcp-group-actions)>.harness-mcp-tabs{flex-basis:100%;min-width:0}.harness-mcp-module-toolbar>.harness-mcp-group-actions{flex-wrap:wrap}}
 .harness-mcp-page .harness-mcp-save-actions:not(:empty){padding:10px 16px;margin:-6px 0 16px;border:1px solid var(--hep-border);border-radius:12px;background:var(--hep-surface)}
 .harness-mcp-page .mcp-manager .mcp-card{border-radius:var(--hep-radius);box-shadow:0 1px 3px #173b6405}
 .harness-mcp-page .mcp-manager .mcp-sidebar{background:var(--hep-surface);border-color:var(--hep-border)}

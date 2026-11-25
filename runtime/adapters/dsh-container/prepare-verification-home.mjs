@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { runtimeInstallationClosure, projectRuntimePackages } from './runtime-packages.mjs'
 export { installationClosure, runtimeInstallationClosure } from './runtime-packages.mjs'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
+import { managedProfileBundles, profileWithoutManagedBundles } from './profile-bundles.mjs'
 
 const home = '/var/lib/dsh'
 const controls = '/opt/dsh-verification-controls'
@@ -66,7 +68,7 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function readBoundedExisting(path, prior, allowEmpty = false) {
+export function readBoundedExisting(path, prior, allowEmpty = false) {
   if (typeof constants.O_NOFOLLOW !== 'number') {
     throw new Error('O_NOFOLLOW is required for verification home preparation')
   }
@@ -109,8 +111,8 @@ export function ensureTarget(path, source, allowEmpty = false, mutable = false, 
   }
   const existing = readBoundedExisting(path, state, allowEmpty)
   if (!mutable && (existing.length !== controlled.length || sha256(existing) !== sha256(controlled))) {
-    // 仅将字节仍匹配固定来源的旧 Schedule manifest 迁移为受控投影。
-    // Web cordis.patch.yml 是运行设置，始终保留，不能借迁移覆盖用户修改。
+    // 迁移旧 Schedule 和业务指定的 Bundle 时保留其他 Profile 设置。
+    let canMigrate = false
     if (legacySource && existsSync(legacySource)) {
       const legacy = readBoundedExisting(legacySource, lstatSync(legacySource))
       const manifest = JSON.parse(legacy.toString('utf8'))
@@ -118,16 +120,44 @@ export function ensureTarget(path, source, allowEmpty = false, mutable = false, 
       if (Array.isArray(bundles) && bundles.includes('@deepseek-ai/dsh-experimental-schedule-bundle')) {
         manifest.dsh.profile.bundles = bundles.filter(value => value !== '@deepseek-ai/dsh-experimental-schedule-bundle')
         const projected = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`)
-        if (sha256(existing) === sha256(legacy) && sha256(controlled) === sha256(projected)) {
-          const temporary = `${path}.rc2-${process.pid}`
-          writeFileSync(temporary, controlled, { flag: 'wx', mode: 0o600 })
-          renameSync(temporary, path)
-          return
-        }
+        canMigrate = existing.equals(legacy) && controlled.equals(projected)
       }
+      const desired = JSON.parse(controlled.toString('utf8'))
+      const managedNames = managedProfileBundles(desired)
+      if (managedNames.length) {
+        const current = JSON.parse(existing.toString('utf8'))
+        normalizeRetiredSchedule(current)
+        canMigrate ||= isDeepStrictEqual(
+          profileWithoutManagedBundles(current, managedNames),
+          profileWithoutManagedBundles(desired, managedNames),
+        )
+      }
+    }
+    if (canMigrate) {
+      const temporary = `${path}.profile-${process.pid}`
+      writeFileSync(temporary, controlled, { flag: 'wx', mode: 0o600 })
+      renameSync(temporary, path)
+      return
     }
     throw new Error(`verification home target differs from controlled file: ${path}`)
   }
+}
+
+function normalizeRetiredSchedule(manifest) {
+  const bundles = manifest.dsh?.profile?.bundles
+  if (Array.isArray(bundles)) manifest.dsh.profile.bundles = bundles.filter(value => value !== '@deepseek-ai/dsh-experimental-schedule-bundle')
+}
+
+export function migrateVerificationMcpClient(path) {
+  const previous = readBoundedExisting(path, lstatSync(path))
+  const migrated = Buffer.from(previous.toString('latin1').replace(
+    /^( *name:[ \t]*)(['"]?)file:\/\/\/opt\/dsh-managed\/mcp-manager\/index\.mjs\2([ \t]*(?:[ \t]#[^\r\n]*)?\r?)$/gm,
+    '$1$2file:///opt/dsh-standalone/mcp-client-manager.js$2$3',
+  ), 'latin1')
+  if (previous.equals(migrated)) return
+  const temporary = `${path}.mcp-client-${process.pid}`
+  writeFileSync(temporary, migrated, { flag: 'wx', mode: 0o600 })
+  renameSync(temporary, path)
 }
 
 export async function prepareControlledHome() {
@@ -160,7 +190,9 @@ export async function prepareControlledHome() {
   const patch = join(controls, 'locked-user.patch.yml')
   ensureTarget(join(home, 'cordis.patch.yml'), patch)
   const seed = '/opt/dsh-profile-seed/web-profile.seed.patch.yml'
-  ensureTarget(join(home, 'profiles', 'web', 'cordis.patch.yml'), existsSync(seed) ? seed : patch, false, true)
+  const profilePatch = join(home, 'profiles', 'web', 'cordis.patch.yml')
+  ensureTarget(profilePatch, existsSync(seed) ? seed : patch, false, true)
+  migrateVerificationMcpClient(profilePatch)
   ensureTarget(join(home, 'AGENTS.md'), join(controls, 'locked-global.AGENTS.md'), true)
   ensureTarget(join(home, '.env'), join(controls, 'locked-bootstrap.env'))
 

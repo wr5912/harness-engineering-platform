@@ -59,7 +59,7 @@ function validateOptions(command: string, options: Options): void {
     uninstall: ['prefix', 'data-root', 'backup-dir', 'keep-backups', 'confirm-delete'],
     verify: ['prefix', 'data-root', 'url'],
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
-    update: ['prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare'],
+    update: ['prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256'],
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
     'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
@@ -145,6 +145,10 @@ function usage(): string {
     --dry-run                   只核对身份、运行状态和更新范围，不构建或应用
     --interrupt-sessions        明确允许重载中断本机管理会话的在途执行，保留会话记录
     --client-only               仅热更新本机客户端，保留服务端及数据扩展，始终不启停
+    --client-artifact <文件>     使用指定制品热更新本机客户端
+    --client-base-sha256 <摘要> 核对待替换制品的 SHA-256，须与上述选项同时指定
+    --mcp-manager-artifact <文件> 使用指定制品热加载本机 MCP 管理插件
+    --mcp-manager-base-sha256 <摘要> 核对待替换制品的 SHA-256，须与上述选项同时指定
     --json                      输出更新回执
     源码更新保留配置、会话和实例；默认有在途任务或无法确认空闲时不应用。
 
@@ -360,16 +364,26 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 0
     }
     if (command === 'update') {
+      const clientArtifact = text(options, 'client-artifact'), clientBase = text(options, 'client-base-sha256')
+      const mcpArtifact = text(options, 'mcp-manager-artifact'), mcpBase = text(options, 'mcp-manager-base-sha256')
+      if (!!clientArtifact !== !!clientBase) throw new Error('--client-artifact 和 --client-base-sha256 须同时指定')
+      if (!!mcpArtifact !== !!mcpBase) throw new Error('--mcp-manager-artifact 和 --mcp-manager-base-sha256 须同时指定')
+      if (clientArtifact && mcpArtifact) throw new Error('每次只能更新一个指定制品')
+      const preparedArtifact = clientArtifact && clientBase ? { scope: 'client' as const, path: clientArtifact, baseSha256: clientBase }
+        : mcpArtifact && mcpBase ? { scope: 'mcp-manager' as const, path: mcpArtifact, baseSha256: mcpBase } : undefined
       if (['ssh', 'prefix', 'remote-data-root', 'minimal-data', 'install-deps', 'start', 'cancel-prepare'].some(key => options[key] !== undefined)) {
         if (flag(options, 'interrupt-sessions')) throw new Error('--interrupt-sessions 仅适用于当前本机源码平台')
         if (flag(options, 'client-only')) throw new Error('--client-only 仅适用于当前本机源码平台')
+        if (preparedArtifact) throw new Error(`--${preparedArtifact.scope}-artifact 仅适用于当前本机源码平台`)
         const prefix = text(options, 'prefix'), dataRoot = text(options, 'remote-data-root'), ssh = text(options, 'ssh')
         if (!prefix || !dataRoot) throw new Error('update 需要 --prefix 和 --remote-data-root')
         const { updateRemote } = await import('./remote-update.mts')
         return updateRemote(ssh, { prefix, dataRoot, dryRun: flag(options, 'dry-run'), minimalData: flag(options, 'minimal-data'), installDeps: flag(options, 'install-deps'), start: flag(options, 'start'), cancelPrepare: text(options, 'cancel-prepare') === undefined ? undefined : Number(text(options, 'cancel-prepare')) }, resolve(text(options, 'program-root', REPO)!), resolve(text(options, 'data-root', defaultAssetRoot())!))
       }
       const { updatePlatform } = await import('./update.mts')
-      const report = await updatePlatform({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!), dryRun: flag(options, 'dry-run'), interruptSessions: flag(options, 'interrupt-sessions'), clientOnly: flag(options, 'client-only') })
+      const report = await updatePlatform({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
+        dryRun: flag(options, 'dry-run'), interruptSessions: flag(options, 'interrupt-sessions'), clientOnly: flag(options, 'client-only'),
+        preparedArtifact })
       console.log(JSON.stringify(report, null, 2))
       return report.status === 'busy' ? 1 : 0
     }

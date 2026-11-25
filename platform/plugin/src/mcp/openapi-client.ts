@@ -1,3 +1,5 @@
+import { createHash as createSpecHash } from 'node:crypto'
+import { deserialize as deserializeResolvedSpec, serialize as serializeResolvedSpec } from 'node:v8'
 import Swagger from 'swagger-client'
 import converter from 'swagger-converter'
 import RefParser from '@apidevtools/json-schema-ref-parser'
@@ -16,6 +18,9 @@ export type OpenApiDiscovery = { totalOperations: number; availableOperations: n
 export type ApiDescription = { spec: any; base: URL; specUrl: string; version: string; operations: Map<string, any>; documents: Record<string, string>; discovery: OpenApiDiscovery }
 const methods = new Set(['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace', 'query'])
 const versions = new Set(['1.0', '1.1', '1.2', '2.0', '3.0.0', '3.0.1', '3.0.2', '3.0.3', '3.0.4', '3.1.0', '3.1.1', '3.1.2', '3.2.0'])
+const MAX_CACHED_SPECS = 16
+const MAX_CACHED_SPEC_BYTES = 2 * 1024 * 1024
+const resolvedSpecs = new Map<string, { digest: string; bytes: Buffer }>()
 
 function parse(text: string, url: string) {
   let document: any
@@ -40,6 +45,45 @@ function parse(text: string, url: string) {
   }
   visit(document, 0, '#')
   return document
+}
+
+async function resolveModernSpec(spec: any, specUrl: string, read: Reader) {
+  // externalValue 是示例附件，不在发现工具时下载。
+  const examples: { path: string[]; url: string }[] = []
+  const detachExamples = (value: any, path: string[] = []) => {
+    if (!value || typeof value !== 'object') return
+    for (const [key, child] of Object.entries(value)) {
+      if (key === 'examples' && child && !Array.isArray(child)) {
+        for (const [name, example] of Object.entries(child)) if (example && typeof example === 'object' && typeof (example as any).externalValue === 'string') {
+          examples.push({ path: [...path, key, name], url: (example as any).externalValue })
+          delete (example as any).externalValue
+        }
+      }
+      detachExamples(child, [...path, key])
+    }
+  }
+  detachExamples(spec)
+  const resolved = await Swagger.resolve({ spec, url: specUrl, requestInterceptor: (request: any) => ({ ...request,
+    userFetch: async (url: string) => {
+      // ApiDOM 在内部删除 content-type，必须提供可修改的响应头。
+      const response = new HttpResponse(await read(url, 'reference'), { status: 200, headers: new HttpHeaders() })
+      response.headers.delete('content-type')
+      return response
+    } }) })
+  if (resolved.errors?.length) throw new AggregateError(resolved.errors, 'OpenAPI 引用解析失败')
+  const seen = new Set<any>()
+  const localize = (value: any) => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return
+    seen.add(value)
+    if (typeof value.$ref === 'string' && value.$ref.startsWith(`${specUrl}#/`)) value.$ref = value.$ref.slice(specUrl.length)
+    for (const child of Object.values(value)) localize(child)
+  }
+  localize(resolved.spec)
+  for (const example of examples) {
+    const target = example.path.reduce((value: any, key) => value?.[key], resolved.spec)
+    if (target) target.externalValue = example.url
+  }
+  return resolved.spec
 }
 
 /** 两个 MCP 入口共用开源版本策略与请求构造，仅补齐已实测的上游缺口。 */
@@ -71,41 +115,21 @@ export async function readApiDescription(specUrl: string, reader: Reader): Promi
         dereference: { circular: 'ignore', excludedPathMatcher: path => path === '#/definitions' || path === '#/components/schemas' },
       })
     } else {
-      // externalValue 是示例附件，不是 Schema 引用；发现工具不下载任意示例文件。
-      const examples: { path: string[]; url: string }[] = []
-      const detachExamples = (value: any, path: string[] = []) => {
-        if (!value || typeof value !== 'object') return
-        for (const [key, child] of Object.entries(value)) {
-          if (key === 'examples' && child && !Array.isArray(child)) {
-            for (const [name, example] of Object.entries(child)) if (example && typeof example === 'object' && typeof (example as any).externalValue === 'string') {
-              examples.push({ path: [...path, key, name], url: (example as any).externalValue })
-              delete (example as any).externalValue
-            }
+      // 每次重新下载原文。外部引用的结果取决于调用者凭据，只有独立文档可以复用解析结果。
+      const digest = createSpecHash('sha256').update(documents[specUrl]).digest('hex')
+      const cached = resolvedSpecs.get(specUrl)
+      if (cached?.digest === digest) {
+        spec = deserializeResolvedSpec(cached.bytes)
+      } else {
+        spec = await resolveModernSpec(spec, specUrl, read)
+        if (!readFailure && Object.keys(documents).length === 1) {
+          const resolvedBytes = serializeResolvedSpec(spec)
+          if (resolvedBytes.length <= MAX_CACHED_SPEC_BYTES) {
+            resolvedSpecs.delete(specUrl)
+            resolvedSpecs.set(specUrl, { digest, bytes: resolvedBytes })
+            if (resolvedSpecs.size > MAX_CACHED_SPECS) resolvedSpecs.delete(resolvedSpecs.keys().next().value!)
           }
-          detachExamples(child, [...path, key])
         }
-      }
-      detachExamples(spec)
-      const resolved = await Swagger.resolve({ spec, url: specUrl, requestInterceptor: (request: any) => ({ ...request,
-        userFetch: async (url: string) => {
-          // ApiDOM 在内部删除 content-type，必须提供可修改的响应头。
-          const response = new HttpResponse(await read(url, 'reference'), { status: 200, headers: new HttpHeaders() })
-          response.headers.delete('content-type')
-          return response
-        } }) })
-      if (resolved.errors?.length) throw new AggregateError(resolved.errors, 'OpenAPI 引用解析失败')
-      spec = resolved.spec
-      const seen = new Set<any>()
-      const localize = (value: any) => {
-        if (!value || typeof value !== 'object' || seen.has(value)) return
-        seen.add(value)
-        if (typeof value.$ref === 'string' && value.$ref.startsWith(`${specUrl}#/`)) value.$ref = value.$ref.slice(specUrl.length)
-        for (const child of Object.values(value)) localize(child)
-      }
-      localize(spec)
-      for (const example of examples) {
-        const target = example.path.reduce((value: any, key) => value?.[key], spec)
-        if (target) target.externalValue = example.url
       }
     }
   } catch (error) { throw openApiError(readFailure ?? error, { stage: version.startsWith('1.') ? 'conversion' : 'reference', url: specUrl, version }) }
@@ -262,6 +286,24 @@ function unsupportedInput(parameters: any[], body: any): Pick<SkippedOpenApiOper
   }
 }
 
+const maxInt64 = '9223372036854775807'
+const positiveInt64TaskPath = (parameter: any) => parameter.in === 'path' && parameter.name === 'taskId'
+  && parameter.schema?.type === 'integer' && parameter.schema?.format === 'int64'
+
+function acceptsTaskPathValue(parameter: any, schema: any, value: unknown) {
+  if (positiveInt64TaskPath(parameter) && typeof value === 'string') {
+    return /^[1-9][0-9]{0,18}$/.test(value) && (value.length < maxInt64.length || value <= maxInt64)
+  }
+  if (schema.type === 'string') {
+    if (typeof value !== 'string') return false
+    const length = schema.minLength !== undefined || schema.maxLength !== undefined ? [...value].length : value.length
+    return !(length < schema.minLength || length > schema.maxLength)
+      && (schema.pattern === undefined || new RegExp(schema.pattern, 'u').test(value))
+  }
+  return !(positiveInt64TaskPath(parameter) || ['number', 'integer'].includes(schema.type))
+    || Number.isSafeInteger(value) && Number(value) > 0
+}
+
 function operationSchema(spec: any, parameters: any[], body: any, budget: DiscoveryBudget, location: string) {
   const properties: Record<string, any> = Object.create(null), required: string[] = []
   for (const parameter of parameters) {
@@ -273,7 +315,7 @@ function operationSchema(spec: any, parameters: any[], body: any, budget: Discov
     if (parameter.description) properties[parameter.name].description = parameter.description
     if (parameter.example !== undefined) properties[parameter.name].example = parameter.example
     if (parameter.examples) properties[parameter.name].examples = Object.values(parameter.examples).filter((item: any) => item && Object.hasOwn(item, 'value')).map((item: any) => item.value)
-    if (parameter.in === 'path' && parameter.name === 'taskId' && parameter.schema?.type === 'integer' && parameter.schema?.format === 'int64') {
+    if (positiveInt64TaskPath(parameter)) {
       properties[parameter.name] = { oneOf: [{ type: 'string', pattern: '^[1-9][0-9]{0,18}$' }, { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }] }
     }
     if (parameter.required || parameter.in === 'path') required.push(parameter.name)
@@ -316,14 +358,20 @@ function expandFormQueryArrays(url: URL, parameters: readonly any[], args: Recor
   }).join('&')
 }
 
-export function buildApiRequest(source: { spec: any; specUrl: string }, item: any, args: Record<string, any> = {}) {
+export function buildApiRequest(source: { spec: any; specUrl: string }, item: any, args: Record<string, any> = {}, omittedQueryNames: string[] = []) {
   const parameters = { ...args }
   for (const parameter of item.parameters) {
     if (args[parameter.name] === undefined || args[parameter.name] === null) {
       if (parameter.required || parameter.in === 'path') throw new Error(`缺少参数：${parameter.name}`)
       delete parameters[parameter.name]
     }
+    if (parameter.in !== 'path' || parameter.name !== 'taskId') continue
+    if (!acceptsTaskPathValue(parameter, item.inputSchema.properties.taskId, args.taskId)) {
+      throw Object.assign(new Error('任务号超出当前 OpenAPI 路径参数可无损传输的范围'), { code: 'OPENAPI_TASK_ID_CONTRACT_MISMATCH', notSent: true })
+    }
   }
+  // Swagger Client 用 null 跳过参数，避免旧模板隐式发送新参数的 Swagger 2 默认值。
+  for (const name of omittedQueryNames) parameters[name] = null
   if (item.body?.required && args.body === undefined) throw new Error('缺少参数：body')
   if (item.bodyParameter) parameters[item.bodyParameter.name] = args.body
   const contentType = jsonContent(item.body?.content)?.[0]

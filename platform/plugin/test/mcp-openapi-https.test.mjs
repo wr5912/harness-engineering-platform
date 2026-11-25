@@ -10,7 +10,9 @@ import test, { after } from 'node:test'
 import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import Swagger from 'swagger-client'
 import { loadOpenApi as loadPlatform, callOpenApiOperation } from '../src/mcp/openapi.ts'
+import { readApiDescription } from '../src/mcp/openapi-client.ts'
 import { serviceFetch, closeOpenApiTransports } from '../src/mcp/openapi-http.ts'
 
 // 只模拟第三方边界；初始化、目录、调用、资源与管理 HTTP 均使用实际 MCP 管理插件。
@@ -273,6 +275,30 @@ test('显式严格模式保留过期与主机名错误码，恢复默认后均�
   }
 })
 
+test('独立 OpenAPI 3.1 文档重复发现复用解析，每次读取原文且结果互相隔离', async t => {
+  const resolve = t.mock.method(Swagger, 'resolve')
+  const origin = 'https://example.test'
+  const specUrl = origin + '/openapi.json'
+  const document = modern('3.1.2', origin)
+  const reads = []
+  const reader = async (url, stage) => {
+    reads.push({ url, stage })
+    return JSON.stringify(document)
+  }
+  const first = await readApiDescription(specUrl, reader)
+  first.spec.paths['/items'].post.operationId = 'modified_by_caller'
+  const second = await readApiDescription(specUrl, reader)
+  assert.ok(second.operations.has('create_item'))
+  assert.equal(resolve.mock.callCount(), 1)
+  assert.deepEqual(reads, Array(2).fill({ url: specUrl, stage: 'specification' }))
+
+  document.paths['/items'].post.operationId = 'updated_item'
+  const updated = await readApiDescription(specUrl, reader)
+  assert.ok(updated.operations.has('updated_item'))
+  assert.equal(resolve.mock.callCount(), 2)
+  await assert.rejects(readApiDescription(specUrl, async () => { throw new Error('specification unavailable') }), /specification unavailable/)
+})
+
 test('Swagger2/3.0/3.1/3.2 外部 YAML 引用按服务凭据隔离，同 URL 并行解析不串缓存', async t => {
   const f = await fixture(t, async ({ url, request, response, json, origin }) => {
     if (url.pathname === '/shared.yaml') {
@@ -294,6 +320,8 @@ test('Swagger2/3.0/3.1/3.2 外部 YAML 引用按服务凭据隔离，同 URL 并
     const [a, b] = await Promise.all(['tenant-a', 'tenant-b'].map(apiKey => manager.loadOpenApi(config(version + apiKey, specUrl, { apiKey }))))
     assert.equal(a.tools.find(tool => tool.name === 'create_item').inputSchema.properties.body.properties.tenant.const, 'tenant-a')
     assert.equal(b.tools.find(tool => tool.name === 'create_item').inputSchema.properties.body.properties.tenant.const, 'tenant-b')
+    const later = await manager.loadOpenApi(config(version + 'tenant-c', specUrl, { apiKey: 'tenant-c' }))
+    assert.equal(later.tools.find(tool => tool.name === 'create_item').inputSchema.properties.body.properties.tenant.const, 'tenant-c')
   }
 })
 

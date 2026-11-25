@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { networkInterfaces } from 'node:os'
 import { run, safeRelative } from './fsutil.mts'
@@ -11,7 +11,8 @@ export function repositoryOrigin(source: string): string {
   return run('git', ['-C', source, 'remote', 'get-url', name]).trim()
 }
 
-export function snapshotRepository(source: string, target: string, bundle: string, workingTree = false): { commit: string; dirty: boolean; origin: string } {
+export function snapshotRepository(source: string, target: string, bundle: string, workingTree = false,
+  runtimeFile?: (path: string) => boolean): { commit: string; dirty: boolean; origin: string } {
   const commit = run('git', ['-C', source, 'rev-parse', 'HEAD']).trim()
   const dirty = Boolean(run('git', ['-C', source, 'status', '--porcelain']).trim())
   const origin = repositoryOrigin(source)
@@ -42,7 +43,11 @@ export function snapshotRepository(source: string, target: string, bundle: strin
         if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error(`工作树包含不支持的文件类型：${relative}`)
         mkdirSync(dirname(to), { recursive: true })
         if (stat.isSymbolicLink()) symlinkSync(readlinkSync(from), to)
-        else cpSync(from, to, { preserveTimestamps: true })
+        else {
+          cpSync(from, to, { preserveTimestamps: true })
+          // cp 保留源权限。容器挂载的运行文件需要与 Git checkout 同样可读。
+          if (runtimeFile?.(relative)) chmodSync(to, (stat.mode & 0o777) | 0o444 | ((stat.mode & 0o100) ? 0o111 : 0))
+        }
       }
       if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit) throw new Error('仓库 HEAD 在打包时变化，请重新打包')
     }

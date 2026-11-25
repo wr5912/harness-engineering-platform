@@ -1,7 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
+import { assertStandardRuntimeDependencies, platformMcpServerPackages } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import type { Arch } from './manifest.mts'
@@ -12,11 +9,12 @@ export type RuntimeDependencyContract = ReturnType<typeof assertStandardRuntimeD
 
 /** 在镜像自己的 Node/Python 中执行，禁止用宿主依赖或联网安装掩盖缺失。 */
 export function runtimeDependencyProbe(contract: RuntimeDependencyContract) {
-  return `import { existsSync, readFileSync } from 'node:fs';
+  return `import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const contract = ${JSON.stringify(contract)};
 const runtime = '/opt/dsh-standalone';
-const nodeModules = runtime + '/dependencies/node_modules/';
+const dependencyRoot = runtime + '/dependencies';
+const nodeModules = dependencyRoot + '/node_modules/';
 if (contract.role === 'managed') {
   for (const name of ${JSON.stringify([...managedExcludedDependencies, 'hono', 'playwright'])}) {
     if (existsSync(nodeModules + name + '/package.json')) throw new Error(name + ': unexpected platform dependency in managed Runtime');
@@ -33,8 +31,18 @@ for (const specifier of contract.imports) await import(specifier);
 const check = (command, args) => {
   const result = spawnSync(command, args, { encoding: 'utf8' });
   if (result.error || result.status !== 0) throw new Error(command + ': ' + (result.error?.message || result.stderr || result.stdout));
+  return result.stdout;
 };
-check('npm', ['ls', '--omit=dev', '--all', '--prefix', '/opt/dsh-standalone/dependencies']);
+const installed = check('npm', ['ls', '--omit=dev', '--all', '--parseable', '--prefix', dependencyRoot]).trim().split('\\n');
+for (const name of ${JSON.stringify(platformMcpServerPackages)}) {
+  if (contract.role === 'managed' && installed.some(path => path.endsWith('/node_modules/' + name))) throw new Error('共享标准 Runtime 不允许包含 MCP 服务端依赖：' + name);
+}
+const nativeStore = readdirSync('/opt/dsh/node_modules/.pnpm');
+for (const name of [...${JSON.stringify(platformMcpServerPackages)}, '@modelcontextprotocol/server-everything', '@modelcontextprotocol/server-filesystem']) {
+  if (nativeStore.some(entry => entry.startsWith(name.replace('/', '+') + '@'))) {
+    throw new Error('共享标准 Runtime 的原生 DSH 不允许包含 MCP 服务端测试依赖：' + name);
+  }
+}
 check('python3', ['-m', 'pip', 'check']);
 check('python3', ['-c', ${JSON.stringify(`import importlib, importlib.metadata as md, json, sys
 from packaging.requirements import Requirement
@@ -75,20 +83,14 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
     const loadedProblems = verifyImageInfo(info, { arch, fingerprint: expected.fingerprint, id: archiveId })
     if (loadedProblems.length) throw new Error(loadedProblems.join('；'))
   }
-  const directory = mkdtempSync(join(tmpdir(), 'hep-runtime-audit-'))
-  try {
-    const script = join(directory, 'audit.mjs')
-    writeFileSync(script, runtimeDependencyProbe(contract))
-    // 宿主临时目录保持私有，单文件挂载后由镜像内的非 root 用户读取。
-    chmodSync(script, 0o644)
-    console.error(`标准 Runtime 强制校验：${contract.agents.join('、')}；镜像 ${info.id}；禁用网络`)
-    const receipt = JSON.parse(run('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--read-only',
-      '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1',
-      '--platform', `linux/${arch}`,
-      '--entrypoint', 'node', '--mount', `type=bind,source=${script},target=/opt/dsh-standalone/audit.mjs,readonly`, info.id,
-      '/opt/dsh-standalone/audit.mjs'], { timeout: 0 }).trim().split('\n').at(-1)!)
-    if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
-    console.error(`标准 Runtime 本次业务依赖校验通过：${contract.agents.join('、')}`)
-    return { image: info.id, fingerprint: expected.fingerprint, ...receipt, role, scope: contract.scope, agentReports: contract.agentReports }
-  } finally { rmSync(directory, { recursive: true, force: true }) }
+  console.error(`标准 Runtime 强制校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
+  // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
+  const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+    '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--platform', `linux/${arch}`,
+    '--workdir', '/opt/dsh-standalone', '--entrypoint', 'node', info.id, '--input-type=module', '-'],
+    { input: runtimeDependencyProbe(contract), timeout: 0 })
+  const receipt = JSON.parse(output.trim().split('\n').at(-1)!)
+  if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
+  console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
+  return { image: info.id, fingerprint: expected.fingerprint, ...receipt, role, scope: contract.scope, agentReports: contract.agentReports }
 }

@@ -198,12 +198,15 @@ export class McpConfigStore {
     return this.readView()
   }
   prepareRuntimeCatalog(): void {
-    this.withLock(() => this.writeRuntimeCatalog(this.view().value))
+    this.withLock(() => {
+      const { value, revision } = this.view()
+      this.writeRuntimeCatalog(value, revision)
+    })
   }
-  private writeRuntimeCatalog(value: McpConfiguration, commit?: () => void): void {
+  private writeRuntimeCatalog(value: McpConfiguration, revision: string, commit?: () => void): void {
     const path = mcpRuntimeCatalogPath(this.assetRoot)
     const servers = value.servers.map(({ id, enabled, tools, specUrl, url }) => ({ id, enabled, tools, specUrl, url }))
-    const content = JSON.stringify({ schemaVersion: 'runtime', servers, groups: value.groups,
+    const content = JSON.stringify({ schemaVersion: 'runtime', revision, servers, groups: value.groups,
       ...(this.authority ? { authority: 'postgres' } : {}),
       publicationAuth: { bearerToken: value.sharedToken } }) + '\n'
     if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(path, content, 0o600, true, commit)
@@ -243,7 +246,8 @@ export class McpConfigStore {
           atomicReplace(this.configFile, JSON.stringify({ ...document.value, groups: next.groups }, null, 2) + '\n', 0o600, true)
         }
         writeMcpAuthorityProjection(this.assetRoot, result)
-        this.writeRuntimeCatalog({ ...next, servers: result.servers, sharedToken: result.sharedToken })
+        const { value, revision: runtimeRevision } = this.view()
+        this.writeRuntimeCatalog(value, runtimeRevision)
       } catch {
         this.invalidateAuthorityProjection()
         throw new Error('PostgreSQL MCP 登记已保存，投影需要刷新，请核对分组定义后重试')
@@ -273,9 +277,18 @@ export class McpConfigStore {
     if (!lstatSync(this.configFile).isFile()) throw new Error('MCP 配置必须是实体文件')
     const current = this.readView()
     const value = this.nextConfiguration(current, ops, revision)
-    // 先完成运行视图准备，再发布配置版本。
-    this.writeRuntimeCatalog(value, () =>
-      atomicReplace(this.configFile, JSON.stringify(encode(value), null, 2) + '\n', 0o600, true))
+    const content = JSON.stringify(encode(value), null, 2) + '\n'
+    const raw = readFileSync(this.configFile, 'utf8')
+    let committed = false
+    try {
+      this.writeRuntimeCatalog(value, createHash('sha256').update(content).digest('hex'), () => {
+        atomicReplace(this.configFile, content, 0o600, true)
+        committed = true
+      })
+    } catch (error) {
+      if (committed) atomicReplace(this.configFile, raw, 0o600, true)
+      throw error
+    }
     return this.readView()
   }
   private nextConfiguration(current: McpConfigurationView, ops: any[], revision: string) {
@@ -286,11 +299,28 @@ export class McpConfigStore {
       editable.push('sourceTokenDigests')
       next.sourceTokenDigests ??= {}
     }
+    let deletedGroup: string | undefined
     for (const op of ops) {
       const path = op?.path
       if (!Array.isArray(path) || !path.length || !editable.includes(path[0])
-        || path.some((part: unknown) => !/^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]+$/.test(String(part)))
-        || !['set', 'unset'].includes(op.op)) throw new Error('MCP 修改路径或操作无效')
+        || path.some((part: unknown) => !/^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]+$/.test(String(part)))) {
+        throw new Error('MCP 修改路径或操作无效')
+      }
+      if (op.op === 'deleteGroup') {
+        if (ops.length !== 1 || path[0] !== 'groups' || path.length !== 2
+          || typeof path[1] !== 'string' || !current.value.groups.some(group => group.id === path[1])) {
+          throw new Error('删除分组须单独指定已保存的分组 ID')
+        }
+        deletedGroup = path[1]
+        next.groups = current.value.groups.filter(group => group.id !== deletedGroup)
+        continue
+      }
+      if (!['set', 'unset'].includes(op.op)) throw new Error('MCP 修改路径或操作无效')
+      if (path[0] === 'groups' && path.length === 3 && path[2] === 'id'
+        && current.value.groups[Number(path[1])]
+        && (op.op !== 'set' || op.value !== current.value.groups[Number(path[1])].id)) {
+        throw new Error('已保存的分组 ID 不能修改；请单独删除原分组后新建')
+      }
       let parent: any = next
       for (const part of path.slice(0, -1)) {
         if (parent === null || typeof parent !== 'object' || !Object.hasOwn(parent, part)) throw new Error('MCP 修改路径不存在')
@@ -306,6 +336,10 @@ export class McpConfigStore {
     }
     if (!Array.isArray(next.servers) || !Array.isArray(next.groups) || typeof next.sharedToken !== 'string') {
       throw new Error('MCP 配置字段无效')
+    }
+    const nextIds = new Set(next.groups.map(group => group?.id))
+    if (current.value.groups.some(group => group.id !== deletedGroup && !nextIds.has(group.id))) {
+      throw new Error('已保存的分组 ID 固定。删除分组须使用独立的删除操作')
     }
     if (next.groups.length && !next.sharedToken) next.sharedToken = randomBytes(32).toString('hex')
     this.validate(next as McpConfiguration)

@@ -70,6 +70,42 @@ test('命令失败和结果未知均保留真实终态回执，不把 responded 
   }
 })
 
+test('删除先排队，逐项回执落盘后才派发下一项', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root)
+  const first = { name: 'example-one', operation: 'delete' }
+  const second = { name: 'example-two', operation: 'delete' }
+  const firstId = randomUUID(), secondId = randomUUID(), work = deferred()
+  const calls = []
+  assert.equal(store.start(firstId, first, () => { calls.push(first.name); return work.promise }).state, 'queued')
+  assert.equal(store.start(secondId, second, async () => {
+    assert.equal(store.read(firstId, first).result.status, 'unknown')
+    calls.push(second.name)
+    return { ...second, ok: true }
+  }).state, 'queued')
+  await settle()
+  assert.deepEqual(calls, [first.name])
+  assert.equal(store.read(firstId, first).state, 'running')
+  assert.equal(JSON.parse(readFileSync(f.file(secondId))).state, 'queued')
+  work.resolve({ ...first, ok: false, status: 'unknown' })
+  await settle()
+  assert.deepEqual(calls, [first.name, second.name])
+  assert.equal(store.read(secondId, second).result.ok, true)
+})
+
+test('重启遗留的排队回执表示未派发，原 ID 不会补派发', async t => {
+  const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID()
+  const request = { name: 'example-one', operation: 'delete' }
+  store.start(id, request, async () => ({ ...request, ok: true }))
+  await settle()
+  const { result, ...saved } = JSON.parse(readFileSync(f.file(id), 'utf8'))
+  writeFileSync(f.file(id), JSON.stringify({ ...saved, state: 'queued' }))
+  assert.equal(store.read(id, request).result.status, 'not_dispatched')
+  let dispatched = false
+  assert.equal(store.start(id, request, async () => { dispatched = true }).result.status, 'not_dispatched')
+  await settle()
+  assert.equal(dispatched, false)
+})
+
 test('异常和服务重建遗留 running 如实返回 unknown，原 ID 不自动重跑', async t => {
   const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID()
   store.start(id, f.request, async () => { throw new Error('private secret should not persist') })

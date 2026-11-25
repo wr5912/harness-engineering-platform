@@ -101,6 +101,13 @@ fi
 export DSH_WORKSPACE_HOST="$task_temporary_root/workspace"
 export DSH_PRESETS_HOST="$task_candidate_root/presets"
 export DSH_MANAGED_HOST="$task_candidate_root/managed"
+task_profile_projection="$(mktemp -d)"
+trap 'rm -rf -- "$task_profile_projection"' EXIT
+chmod 755 "$task_profile_projection"
+task_profile_modules="$("$task_node" "$task_adapter_dir/profile-compat.ts" --profile-bundles \
+  "$DSH_WEB_PROFILE_MANIFEST_HOST" "$task_profile_projection")"
+DSH_WEB_PROFILE_MODULES_HOST="$("$task_python" -c 'import json,sys; print(json.loads(sys.argv[1]).get("directory", ""))' "$task_profile_modules")"
+export DSH_WEB_PROFILE_MODULES_HOST
 
 task_receipt=("$task_python" "$task_adapter_dir/mutation-receipt.py" --source "$task_source_id")
 task_workspace_sha="$("${task_receipt[@]}" verification-workspace "$DSH_WORKSPACE_HOST")"

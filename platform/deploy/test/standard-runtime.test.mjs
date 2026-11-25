@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, symlinkSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
-import { assertStandardRuntimeImage } from '../standard-runtime.mts'
+import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime.mts'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../check/dependency-rules.mts'
@@ -94,34 +94,61 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
   const f = fixture(t)
   write(join(f.candidate, 'dsh/managed/entry.mjs'), "import '@modelcontextprotocol/server'\n")
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /alpha.*@modelcontextprotocol\/server/s)
-  catalog(f, { '@modelcontextprotocol/server': '2.0.0' })
-  write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: { '@modelcontextprotocol/server': '^3.0.0' } }))
-  const artifact = 'alternate-runtime.js'
-  const source = join(f.program, 'platform/plugin/lib', artifact)
-  write(source, "import '@modelcontextprotocol/server'\n")
-  writeRuntimeProjection(f.program, { [artifact]: ['@modelcontextprotocol/server'] })
-  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /platform\/alternate-runtime.js.*server/s)
-  write(source, 'export {}\n')
-  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /平台业务依赖投影与产物不一致/)
+  write(join(f.candidate, 'dsh/managed/entry.mjs'), 'export {}\n')
+  catalog(f, { jose: '6.2.12' })
+  write(join(f.program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: { jose: '^7.0.0' } }))
+  for (const entry of ['mcp-manager.js']) {
+    const path = join(f.program, 'platform/plugin/lib', entry)
+    write(path, "import 'jose'\n")
+    assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), new RegExp(`platform/${entry}.*jose`, 's'))
+    write(path, 'export {}\n')
+  }
 })
 
-test('托管锁仅略过实际替换的原生 MCP manager 入口，独立包继续校验其依赖', t => {
+test('断网探针拒绝镜像安装树中的 MCP 服务端包', t => {
+  const f = fixture(t), bin = join(f.root, 'audit-bin')
+  write(join(bin, 'npm'), '#!/bin/sh\necho /opt/dsh-standalone/dependencies/node_modules/jose/node_modules/@modelcontextprotocol/server\n', 0o755)
+  const input = runtimeDependencyProbe({ role: 'managed', agents: ['alpha'], node: {}, imports: [], python: [] })
+  const result = spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8', env: { ...process.env, PATH: join(f.root, 'audit-bin') + ':' + process.env.PATH } })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /服务端依赖.*@modelcontextprotocol\/server/)
+})
+
+test('原生 DSH 交付裁剪只删除 MCP 服务端测试依赖', t => {
   const f = fixture(t)
-  const managed = join(f.candidate, 'dsh/managed')
-  const harness = join(f.candidate, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile_manifest: dsh/managed/web-profile.package.json\n'))
-  const entry = "import '@modelcontextprotocol/server'\n"
-  write(join(managed, 'mcp-manager/index.mjs'), entry)
-  catalog(f, { '@modelcontextprotocol/server': '2.0.0', zod: '4.6.6' })
-  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { role: 'managed' }), /index\.mjs.*server/)
-  const seed = join(managed, 'web-profile.seed.patch.yml')
-  write(seed, '- id: mcp-session-manager\n  name: file:///opt/dsh-managed/mcp-manager/index.mjs\n  config: {}\n')
-  assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data, { role: 'managed' }).node, { zod: '4.6.6' })
-  assert.ok(assertStandardRuntimeDependencies(f.program, f.data).node['@modelcontextprotocol/server'])
-  write(join(managed, 'other.mjs'), entry)
-  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { role: 'managed' }), /other\.mjs.*server/)
-  assert.throws(() => assertStandaloneRuntimeRole({ 'io.hep.runtime-role': 'managed' }), /包含浏览器/)
-  assert.doesNotThrow(() => assertStandaloneRuntimeRole())
+  const root = join(f.root, 'dsh')
+  const client = join(root, 'packages/mcp/mcp-client')
+  const modules = join(client, 'node_modules/@modelcontextprotocol')
+  const store = join(root, 'node_modules/.pnpm')
+  const serverEntry = join(store, '@modelcontextprotocol+server@2.2.0')
+  const clientEntry = join(store, '@modelcontextprotocol+client@2.2.0')
+  write(join(serverEntry, 'package.json'), '{}')
+  write(join(clientEntry, 'package.json'), '{}')
+  write(join(client, 'package.json'), JSON.stringify({
+    dependencies: { '@modelcontextprotocol/client': '2.2.0' },
+    devDependencies: { '@modelcontextprotocol/server': '2.2.0' },
+  }))
+  write(join(modules, 'client/package.json'), '{}')
+  symlinkSync(serverEntry, join(modules, 'server'), 'dir')
+  write(join(f.root, 'audit-bin/npm'), '#!/bin/sh\nexit 0\n', 0o755)
+  const input = runtimeDependencyProbe({ agents: [], node: {}, imports: [], python: [] })
+    .replace("'/opt/dsh/node_modules/.pnpm'", JSON.stringify(store))
+  const probe = spawnSync(process.execPath, ['--input-type=module'], { input, encoding: 'utf8', env: { ...process.env, PATH: join(f.root, 'audit-bin') + ':' + process.env.PATH } })
+  assert.equal(probe.status, 1, probe.stderr)
+  assert.match(probe.stderr, /原生 DSH.*@modelcontextprotocol\/server/)
+
+  const script = fileURLToPath(new URL('../../../runtime/adapters/dsh-container/omit-dsh-mcp-test-deps.mjs', import.meta.url))
+  const prune = () => spawnSync(process.execPath, [script, root], { encoding: 'utf8' })
+  write(join(root, 'package.json'), '{"optionalDependencies":{"@modelcontextprotocol/server":"2.2.0"}}')
+  assert.match(prune().stderr, /运行时依赖.*@modelcontextprotocol\/server/)
+  assert.ok(existsSync(serverEntry))
+  write(join(root, 'package.json'), '{}')
+  const result = prune()
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(!existsSync(serverEntry))
+  assert.ok(!existsSync(join(modules, 'server')))
+  assert.ok(existsSync(clientEntry))
+  assert.ok(existsSync(join(modules, 'client')))
 })
 
 test('标准依赖版本或完整性摘要未锁定即失败', t => {
@@ -204,14 +231,15 @@ test('每次缓存复用均在断网容器实测，镜像启动失败禁止返�
   assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { archive }), /81|docker|Command/i)
 })
 
-test('直接构建入口使用不可变镜像 ID，收紧 umask 后非 root 仍可读取探针', t => {
+test('直接构建入口使用不可变镜像 ID，断网探针由标准输入交给 Docker', t => {
   const f = fixture(t)
-  const previousMask = process.umask(0o077)
-  try {
-    assert.equal(assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag: 'dsh:fixture-amd64' }).status, 'passed')
-  } finally { process.umask(previousMask) }
+  assert.equal(assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag: 'dsh:fixture-amd64' }).status, 'passed')
   const run = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse).find(args => args[0] === 'run')
-  assert.match(run[run.length - 2], /^sha256:[0-9a-f]{64}$/)
+  assert.match(run.at(-3), /^sha256:[0-9a-f]{64}$/)
+  assert.deepEqual(run.slice(-2), ['--input-type=module', '-'])
+  assert.equal(run[run.indexOf('--workdir') + 1], '/opt/dsh-standalone')
+  assert.ok(run.includes('--interactive'))
+  assert.ok(!run.includes('--mount'))
 })
 
 test('按实际镜像用途运行离线审计，独立包拒绝托管镜像', t => {

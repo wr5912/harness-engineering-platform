@@ -15,6 +15,7 @@ import { projectStandaloneBoundary } from '../../../deploy/agent/runtime/project
 import { parseHarnessRuntime, projectHarnessPresets } from '../models/harness-runtime.ts'
 import { runtimeInstallationClosure, projectRuntimePackages } from '../../../../runtime/adapters/dsh-container/runtime-packages.mjs'
 import { redactText } from '../redact.ts'
+import { linkManagedProfileBundles, managedProfileBundles } from '../../../../runtime/adapters/dsh-container/profile-bundles.mjs'
 
 const patchSchema = DEFAULT_SCHEMA.extend(new (Type as any)('tag:yaml.org,2002:js', { kind: 'scalar', construct: (value: string) => ({ __dshExpression: value }), represent: (value: any) => value.__dshExpression, predicate: (value: any) => Boolean(value && typeof value === 'object' && typeof value.__dshExpression === 'string') }))
 const forbidden = /(?:harness-platform|harness-business-runtime|harness-model-runtime|business-runtime\.js|platform-mcp-manager|business\/mcp-manager|\/business-control\/)/
@@ -125,7 +126,21 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     { id: 'web', config: { fetchProvider: 'harness-offline-knowledge' } } as any,
   )
   write(join(home, 'standalone/runtime.patch.yml'), dump([...sdkBase, ...business, ...runtimePatch], { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  write(join(home, 'profiles/standalone/package.json'), JSON.stringify({ name: 'standalone-agent-profile', private: true, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', sdk ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app'], patchReload: 'startup' } } }, null, 2) + '\n')
+  const profileDir = join(home, 'profiles/standalone')
+  const bundles = ['@deepseek-ai/dsh-base', sdk ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app']
+  let dependencies: Record<string, string> | undefined
+  const sourceManifest = join(nativeDsh(root, 'managed'), 'web-profile.package.json')
+  if (existsSync(sourceManifest)) {
+    const source = JSON.parse(readFileSync(sourceManifest, 'utf8'))
+    const names = managedProfileBundles(source)
+    linkManagedProfileBundles(join(profileDir, 'node_modules'), names)
+    if (names.length) dependencies = Object.fromEntries(names.map(name => [name, source.dependencies[name]]))
+    bundles.push(...names)
+  }
+  write(join(profileDir, 'package.json'), JSON.stringify({
+    name: 'standalone-agent-profile', private: true, dependencies,
+    dsh: { profile: { bundles, patchReload: 'startup' } },
+  }, null, 2) + '\n')
   // 此处是当前原生模型设置；只在 seed 初始化或 configure 时生成，普通重启不重写。
   if (updateModel) write(join(home, 'profiles/standalone/cordis.patch.yml'), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
 }

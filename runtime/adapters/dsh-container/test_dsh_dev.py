@@ -1856,71 +1856,90 @@ class TestDeleteCommand:
     def teardown_method(self):
         self._temp.cleanup()
 
-    def call(self, effects):
+    def call(self, effects, **options):
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.object(dev, "run", side_effect=effects) as runner, \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             self.runner = runner
             try:
-                dev.command_delete(types.SimpleNamespace(name="delete-probe"))
+                dev.command_delete(types.SimpleNamespace(name="delete-probe", **options))
             except SystemExit as stop:
                 return stop.code, stdout.getvalue(), stderr.getvalue()
         return 0, stdout.getvalue(), stderr.getvalue()
 
-    def test_delete_removes_stopped_container_and_registration_but_keeps_home(self):
+    def test_delete_removes_stopped_container_registration_and_named_home(self):
         stopped = subprocess.CompletedProcess(
             [], 0,
             stdout="abc\texited\tExited (0)\tdsh-dev-delete-probe-dsh-1\tdsh\n", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, _ = self.call([stopped, volume, removed, empty, volume, volume])
+        code, printed, _ = self.call([stopped, volume, removed, empty, volume, empty, empty, empty])
         report = json.loads(printed)
         assert (code) == (0)
         assert (report["deleted"])
         assert (report["registration_deleted"])
-        assert (report["home_preserved_before"])
-        assert (report["home_preserved"])
+        assert report["home_deleted"]
         assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
     def test_delete_removes_stopped_registration_when_container_is_already_gone(self):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
-        code, printed, _ = self.call([empty, volume, volume])
+        code, printed, _ = self.call([empty, volume, empty, empty, empty])
         assert (code) == (0)
         report = json.loads(printed)
         assert (report["deleted"])
         assert (report["state"]) == ("absent")
-        assert (report["home_preserved"])
+        assert report["home_deleted"]
         assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
-    def test_delete_keeps_registration_when_home_recheck_is_unknown(self):
-        stopped = subprocess.CompletedProcess(
-            [], 0,
-            stdout="abc\texited\tExited (0)\tdsh-dev-delete-probe-dsh-1\tdsh\n", stderr="")
-        volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
-        removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    def test_compose_timeout_keeps_pending_delete_and_allows_same_identity_to_retry(self):
+        running = subprocess.CompletedProcess([], 0, stdout="abc\trunning\tUp\tdelete-probe\tdsh\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        unknown_volume = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
-        code, printed, errors = self.call([stopped, volume, removed, empty, volume, unknown_volume])
-        assert (code) != (0)
-        assert (printed) == ("")
-        assert ('"deleted": "unknown"') in (errors)
-        assert ((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
+        path = dev.STATE_ROOT / "delete-probe" / "instance.json"
+        identity = dev.instance_identity(path.read_bytes(), json.loads(path.read_text()))
+        timeout = subprocess.TimeoutExpired(["docker", "compose", "down"], 45)
+        code, printed, errors = self.call([running, empty, timeout], expected_instance_id=identity)
+        assert code != 0
+        assert not printed
+        assert "停止和移除 Docker 容器时等待 45 秒超时，无法确认删除结果" in errors
+        assert "Traceback" not in errors
+        assert "down" in self.runner.call_args.args[0]
+        assert self.runner.call_args.kwargs["kill_group"]
+        assert self.runner.call_args.kwargs["timeout"] == 45
+        assert dev.pending_delete_path("delete-probe").is_file()
+        assert path.is_file()
 
-    def test_delete_keeps_registration_when_home_is_lost_after_delete(self):
-        stopped = subprocess.CompletedProcess(
-            [], 0,
-            stdout="abc\texited\tExited (0)\tdsh-dev-delete-probe-dsh-1\tdsh\n", stderr="")
-        volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
-        removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        code, printed, errors = self.call([empty, empty, empty], expected_instance_id=identity)
+        assert code == 0, errors
+        assert json.loads(printed)["deleted"]
+        assert not dev.pending_delete_path("delete-probe").exists()
+        assert not path.exists()
+
+    def test_delete_retries_when_home_recheck_is_unknown(self):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        gone = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, errors = self.call([stopped, volume, removed, empty, volume, gone])
-        assert (code) != (0)
-        assert (printed) == ("")
-        assert ('"deleted": false') in (errors)
-        assert ((dev.STATE_ROOT / "delete-probe" / "instance.json").is_file())
+        volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
+        unknown = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
+        code, printed, errors = self.call([empty, volume, empty, empty, unknown])
+        assert code != 0
+        assert not printed
+        assert "HOME 卷尚未删除" in errors
+        assert (dev.STATE_ROOT / "delete-probe" / "instance.json").is_file()
+        assert dev.pending_delete_path("delete-probe").is_file()
+        code, printed, errors = self.call([empty, empty, empty])
+        assert code == 0, errors
+        assert json.loads(printed)["home_deleted"]
+        assert not dev.pending_delete_path("delete-probe").exists()
+        assert not (dev.STATE_ROOT / "delete-probe").exists()
+
+    def test_delete_rejects_a_different_registration_before_touching_docker(self):
+        code, printed, errors = self.call([], expected_instance_id="a" * 32)
+        assert code != 0
+        assert not printed
+        assert "实例已变化" in errors
+        assert (dev.STATE_ROOT / "delete-probe" / "instance.json").is_file()
+        assert not dev.pending_delete_path("delete-probe").exists()
+        self.runner.assert_not_called()
 
     def test_delete_stops_running_instance_before_removing_registration(self):
         running = subprocess.CompletedProcess([], 0, stdout=(
@@ -1928,16 +1947,16 @@ class TestDeleteCommand:
             "init\texited\tExited (0)\tdelete-probe-home-init-1\thome-init\n"), stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, errors = self.call([running, volume, empty, empty, volume, volume])
+        code, printed, errors = self.call([running, volume, empty, empty, volume, empty, empty, empty])
         assert (code) == (0), errors
         report = json.loads(printed)
         assert (report["state"]) == ("running")
         assert (report["stop"]["stopped"])
         assert (report["deleted"])
-        assert (report["home_preserved"])
+        assert report["home_deleted"]
         commands = [call.args[0] for call in self.runner.call_args_list]
         assert (any("down" in command for command in commands))
-        assert not (any("rm" in command for command in commands))
+        assert ["docker", "volume", "rm", "dsh-dev-delete-probe-home"] in commands
         assert not ((dev.STATE_ROOT / "delete-probe").exists())
 
     @pytest.mark.parametrize('case_index_1', range(3))
@@ -1958,7 +1977,7 @@ class TestDeleteCommand:
         failed = subprocess.CompletedProcess([], 0, stdout="abc\tdead\tDead\tdelete-probe\tdsh\n", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, errors = self.call([failed, volume, empty, empty, volume, volume])
+        code, printed, errors = self.call([failed, volume, empty, empty, volume, empty, empty, empty])
         assert (code) == (0), errors
         report = json.loads(printed)
         assert (report["state"]) == ("failed")
@@ -1975,7 +1994,7 @@ class TestDeleteCommand:
         assert code != 0
         assert printed == ''
         assert (dev.STATE_ROOT / 'delete-probe' / 'instance.json').is_file()
-        assert 'unknown' in errors or '"deleted": false' in errors
+        assert "Docker 状态无法确认" in errors
         assert self.runner.call_count == 1
 
 
@@ -2362,15 +2381,29 @@ class TestBusinessLifecycleEntry:
             assert (dev.runtime_mounts(contract, analysis_workspace="/analysis")) == ([dependency])
             prepare.assert_not_called()
 
-    def test_delete_uses_shared_gateway_transaction(self):
-        manifest = {"business_control": {"source_digest": "sha256:current"}}
-        with mock.patch.object(dev, "load_instance", return_value=(Path("/fixture"), manifest)), \
-                mock.patch.object(dev, "business_command", return_value={"deleted": True}) as business, \
-                mock.patch.object(dev, "delete_instance") as direct, \
-                contextlib.redirect_stdout(io.StringIO()):
-            dev.command_delete(types.SimpleNamespace(name="business-probe"))
-        business.assert_called_once_with(["--delete", str(dev.REPO), "business-probe"], timeout=None)
-        direct.assert_not_called()
+    def test_delete_unregisters_gateway_before_removing_the_instance(self):
+        name = "business-probe"
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(dev, "STATE_ROOT", Path(directory)):
+            target = dev.instance_dir(name)
+            target.mkdir()
+            manifest = {"business_control": {"source_digest": "sha256:current"}}
+            (target / "instance.json").write_text(json.dumps(manifest))
+
+            def gateway(command, payload, **options):
+                assert (target / "instance.json").is_file()
+                assert payload["manifest"] == manifest
+                return {"deleted": True}
+
+            with mock.patch.object(dev, "load_instance", return_value=(target, manifest)), \
+                    mock.patch.object(dev, "require_docker_registration"), \
+                    mock.patch.object(dev, "project_containers", return_value=[]), \
+                    mock.patch.object(dev, "home_volume", return_value=(None, False)), \
+                    mock.patch.object(dev, "business_command", side_effect=gateway) as business, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                dev.command_delete(types.SimpleNamespace(name=name))
+            assert [call.args[0][0] for call in business.call_args_list] == ["--preflight-unregister", "--unregister"]
+            assert not target.exists()
+            assert not dev.pending_delete_path(name).exists()
 
     @pytest.mark.parametrize('case_index_1', range(4))
     def test_failed_restart_registers_only_the_source_actually_written(self, case_index_1):
@@ -3475,7 +3508,61 @@ class TestBindHomeMigration:
             (directory / "session-fixture.json").write_text('{}')
             assert (dev.selected_home_directory("probe", current, migrate_home=True)) == (str(directory))
 
-    def test_new_instance_bind_home_survives_delete_and_can_be_registered_again(self):
+    def test_business_creation_resets_heartbeat_while_restart_keeps_web_profile(self, tmp_path):
+        seed_directory = tmp_path / "managed"
+        seed_directory.mkdir()
+        seed = seed_directory / "web-profile.seed.patch.yml"
+        seed_text = ("- insert:\n  - id: mcp-session-manager\n    config:\n      servers: [{id: fixture}]\n"
+                     "- id: typert-gateway\n  config: {websocketHeartbeatIntervalMs: 2000, customOption: true}\n")
+        seed.write_text(seed_text)
+        contract = {
+            "source_id": "business:example-agent", "source_kind": "business",
+            "agent_id": "example-agent", "workspace": "/tmp/workspace", "presets": "/tmp/presets",
+            "managed": str(seed_directory), "profile_manifest": str(seed_directory / "web-profile.package.json"),
+            "preset_id": "example-agent", "patch": "/opt/dsh-managed/example.patch.yml",
+            "evaluation_patch": "/opt/dsh-adapter/evaluation-registry.patch.yml", "required_env_names": [],
+            "image": {"local_image_tag": IMAGE_TAG}, "business_control": {"config_file": "/tmp/business.json"},
+        }
+        business = {"compose": "", "patch": "{}", "localModelRoutes": {}, "registration": {}}
+        business_command = dev.business_command
+
+        def initialize_or_unregister(arguments, payload=None, timeout=30):
+            if arguments[0] == "--unregister":
+                return {}
+            return business_command(arguments, payload, timeout)
+
+        with mock.patch.object(dev, "STATE_ROOT", tmp_path / "instances"), \
+             mock.patch.object(dev, "render_business_instance", return_value=business), \
+             mock.patch.object(dev, "business_command", side_effect=initialize_or_unregister), \
+             mock.patch.object(dev, "project_containers", return_value=[]):
+            create = partial(dev.write_instance, mode="verification", contract=contract, port=3081)
+            home = create("probe") / "dsh-home"
+            settings = home / "profiles/web/cordis.patch.yml"
+            initial = yaml.safe_load(settings.read_text())
+            assert initial[0] == yaml.safe_load(seed_text)[0]
+            assert initial[1]["config"] == {"websocketHeartbeatIntervalMs": 5000, "customOption": True}
+            assert seed.read_text() == seed_text
+
+            session = home / "session-fixture.json"
+            session.write_text('{"fixture":true}')
+            for old_value in (8000, 2000):
+                manual = settings.read_text().replace("5000", str(old_value))
+                settings.write_text(manual)
+                create("probe")
+                assert settings.read_text() == manual
+                manifest = dev.load_instance("probe")[1]
+                assert dev.delete_instance("probe", manifest)["home_deleted"]
+                create("probe")
+                assert yaml.safe_load(settings.read_text()) == initial
+                assert not session.exists()
+
+            seed.unlink()
+            renamed = create("probe-other") / "dsh-home/profiles/web/cordis.patch.yml"
+            assert yaml.safe_load(renamed.read_text()) == [
+                {"id": "typert-gateway", "config": {"websocketHeartbeatIntervalMs": 5000}},
+            ]
+
+    def test_new_instance_bind_home_is_removed_and_same_name_starts_clean(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
             contract = {
                 "source_id": "business:example-agent", "source_kind": "business",
@@ -3551,21 +3638,15 @@ class TestBindHomeMigration:
             assert (compose.count("source: ${DSH_HOME_HOST:")) == (2)
             assert ("HARNESS_SITES_CONFIG=/opt/harness-config/sites.json") in (compose)
             assert ("  dsh-dev-probe-home:") not in (compose)
+            (target / "external-link").symlink_to(Path(temporary))
             with mock.patch.object(dev, "project_containers", return_value=[]):
                 report = dev.delete_instance("probe", manifest)
-            assert (report["home_preserved"])
-            assert not ((target / "instance.json").exists())
-            assert (session.read_text()) == ('{"fixture":true}')
-            assert ((target / "asset-load/expected.json").read_text()) == ('{"nonce":"old-load"}')
-            (target / "profile-compat").mkdir()
-            (target / "profile-compat" / "web-profile.package.json").write_text("{}")
-            assert (dev.existing_instance("probe")) is None
-            (target / "unknown-registration").write_text("unrelated")
-            with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
-                dev.existing_instance("probe")
-            (target / "unknown-registration").unlink()
+            assert report["home_deleted"]
+            assert not target.exists()
+            assert Path(temporary).is_dir()
+            assert dev.existing_instance("probe") is None
             dev.write_instance("probe", mode="verification", contract=contract, port=3081)
-            assert (session.read_text()) == ('{"fixture":true}')
+            assert not session.exists()
 
 class TestWorkspaceInstanceOwnership:
     """共享状态目录不能使一个工作区接管另一个工作区的同名实例。"""

@@ -366,7 +366,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
       ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
     for (const [pnpm, environment, source, target, installOptions] of [
       ...programDependencyProjects.map(directory => [buildPnpm, process.env, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
-      [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.local/platform-home', profile), ['--no-frozen-lockfile']] as const,
+      [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.local/platform-home', profile), [existsSync(join(home, profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
     ]) {
       for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
       await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })

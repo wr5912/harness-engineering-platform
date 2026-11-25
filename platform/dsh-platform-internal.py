@@ -404,7 +404,7 @@ def without_codex_patch(source):
 
 
 def uninstall_codex_connect(home):
-    """升级旧 HOME 时清理插件登记、安装文件和插件私有状态。"""
+    """清理平台管理助手 HOME 中的 Codex Connect 注册、安装与专属状态。"""
     profile = home / "profiles" / PROFILE_NAME
     manifest = profile / "package.json"
     if manifest.is_file():
@@ -440,15 +440,20 @@ def uninstall_codex_connect(home):
         if after != before:
             lock.write_text(after)
     modules = profile / "node_modules"
-    for entry in [modules / "dsh-codex-connect", *modules.glob(".pnpm/dsh-codex-connect@*")]:
+    for entry in [
+        modules / "dsh-codex-connect",
+        *modules.glob(".pnpm/dsh-codex-connect@*"),
+        *(modules / ".bin").glob("dsh-codex-connect*"),
+        home / ".openai-codex-auth.json",
+        home / ".openai-codex-auth.json.v1-backup",
+        home / ".openai-codex-trusted-origins.json",
+        home / "dsh-codex-connect",
+        home / "codex-connect-tasks",
+    ]:
         if entry.is_symlink() or entry.is_file():
             entry.unlink()
         elif entry.is_dir():
             shutil.rmtree(entry)
-    for entry in (modules / ".bin").glob("*codex-connect*"):
-        entry.unlink()
-    for name in (".openai-codex-auth.json", ".openai-codex-trusted-origins.json"):
-        (home / name).unlink(missing_ok=True)
 
 
 def create_mcp_json(path, value, mode):
@@ -957,7 +962,8 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
             print("安装管理助手 Profile 依赖…", flush=True)
             environment = {**runtime_environment(home), **native_pnpm_environment(pnpm, os.environ),
                            "npm_config_manage_package_manager_versions": "false"}
-            build_command("管理助手 Profile 依赖安装", [pnpm, "install", "--no-frozen-lockfile"],
+            lock_mode = "--frozen-lockfile" if (profile / "pnpm-lock.yaml").is_file() else "--no-frozen-lockfile"
+            build_command("管理助手 Profile 依赖安装", [pnpm, "install", lock_mode],
                           cwd=profile, env=environment)
     if use_prebuilt:
         installation = workspace_local_path(REPO, "installation.json")

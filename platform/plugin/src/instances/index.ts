@@ -2,13 +2,14 @@ import { instanceDesiredSource } from '../agents/version-source.ts'
 import { businessIdentity, businessSources, businessVersionCatalogAsync, runtimeSource } from '../agents/business-source.ts'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
+import { pendingInstanceDelete } from '../business-control/instance.ts'
 import { businessAccessPath, businessAccess, preflightGatewayRegistration, deleteBusinessInstance } from '../business-control/registration.ts'
 import { businessProviderBindingDigest } from '../business-control/configuration.ts'
 import { instanceState as normalizeInstanceState } from './state.ts'
 import { createInstanceOperationStore, InstanceOperationError } from './operations.ts'
 import { execFile as execFileCallback } from 'node:child_process'
-import { createHmac, randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -41,6 +42,7 @@ export interface InstanceActionRequest {
   name: string
   source?: string
   expected_source_id?: string
+  expected_instance_id?: string
   expected_source_digest?: string
   expected_asset_digest?: string
   expected_generation_digest?: string
@@ -422,6 +424,18 @@ async function manifestFor(assetRoot: string, name: string): Promise<Record<stri
   return manifest
 }
 
+async function deleteRegistration(assetRoot: string, name: string) {
+  const pending = await readJson(pendingInstanceDelete(assetRoot, name))
+  const authoritative = postgresInstanceRegistry(programRoot())
+  const raw = pending || authoritative ? undefined : await readFile(join(instanceStateRoot(assetRoot), name, 'instance.json'))
+  const manifest = pending ? pending.manifest : authoritative ? await manifestFor(assetRoot, name) : JSON.parse(raw!.toString('utf8'))
+  if (!manifest) throw new Error('未找到实例登记')
+  if (!workspaceOwnsInstance(assetRoot, manifest)) throw new Error(`实例 ${name} 不属于当前工作区`)
+  const instanceId = pending ? pending.instance_id
+    : manifest.instance_id || `legacy:${createHash('sha256').update(raw ?? JSON.stringify(manifest)).digest('hex')}`
+  return { manifest, instanceId }
+}
+
 async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
   schema_version: '1.0'
   workspace_id: string
@@ -625,7 +639,8 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
       ...(prepared.provider_config_sha256 ? { provider_config_sha256: prepared.provider_config_sha256 } : {}),
       model_selection: projected.model_selection, model_policy_hash: projected.model_policy_hash }
   }
-  const manifest = await manifestFor(assetRoot, name)
+  const deletion = request.operation === 'delete' ? await deleteRegistration(assetRoot, name) : undefined
+  const manifest = deletion?.manifest ?? await manifestFor(assetRoot, name)
   if (!manifest) throw new Error(`未找到实例 ${name}`)
   const observed = request.operation === 'stop' ? await listInstances(assetRoot, signal) : null
   const row = observed?.instances.find(instance => instance.name === name)
@@ -638,6 +653,7 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
     source_id: manifest.source_id,
     image_tag: manifest.image_tag,
     port: manifest.port,
+    ...(deletion ? { instance_id: deletion.instanceId } : {}),
     ...(observed ? { observed_state: row?.state, observed_at: observed.observed_at } : {}),
     mounts: manifest.mounts,
     retention: retention(request.operation),
@@ -646,8 +662,8 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
 
 function retention(operation: InstanceOperation) {
   return {
-    home: '保留',
-    sessions: '保留在 HOME 卷',
+    home: operation === 'delete' ? '永久删除实例专用 HOME 和目录' : '保留',
+    sessions: operation === 'delete' ? '永久删除本实例的会话和附件' : '保留在 HOME 卷',
     source: '保留',
     runs: '保留',
     registration: operation === 'delete' ? '删除本实例管理登记' : '保留',
@@ -677,12 +693,15 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
   const name = assertName(request.name)
   try {
     return await withInstanceLock([name], async () => {
+      let expectedInstanceId = request.expected_instance_id
       if (request.expected_source_id !== undefined) {
         if (request.operation === 'create') {
           if (request.source !== request.expected_source_id) throw new Error('创建来源与预览来源不一致，请重新预览；本次未执行。')
         } else {
-          const current = await manifestFor(assetRoot, name)
+          const registration = request.operation === 'delete' ? await deleteRegistration(assetRoot, name) : undefined
+          const current = registration ? registration.manifest : await manifestFor(assetRoot, name)
           if (current?.source_id !== request.expected_source_id) throw new Error('实例来源已变化，请刷新后重新预览；本次未执行。')
+          expectedInstanceId ??= registration?.instanceId
         }
       }
       if (modelPolicy && ['create', 'start', 'restart', 'reload'].includes(request.operation) && !request.expected_model_policy_hash) {
@@ -759,10 +778,16 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
           value: { ...output, workspace_capability: workspace ?? prepared.workspace_capability } }
       }
       const command = request.operation === 'delete' ? 'delete' : 'stop'
-      const before = command === 'delete' ? await manifestFor(assetRoot, name) : null
+      const removal = command === 'delete' && expectedInstanceId ? await deleteRegistration(assetRoot, name) : undefined
+      if (expectedInstanceId && removal?.instanceId !== expectedInstanceId) {
+        throw new Error('实例已变化，请重新预览后删除')
+      }
+      const before = command === 'delete' ? await manifestFor(assetRoot, name) : undefined
       signal?.throwIfAborted()
-      const result = before?.business_control ? await deleteBusinessInstance(assetRoot, name, signal)
-        : await runDsh(assetRoot, [command, name])
+      const result = before?.business_control
+        ? await deleteBusinessInstance(assetRoot, name, signal)
+        : await runDsh(assetRoot, [command, name,
+          ...(command === 'delete' && expectedInstanceId ? ['--expected-instance-id', expectedInstanceId] : [])])
       return { name, operation: request.operation, ok: true, value: parseCommandOutput(result.stdout, result.stderr) }
     })
   } catch (error) {
@@ -834,6 +859,11 @@ function actionRequest(payload: unknown): InstanceActionRequest {
     request.apply_source_mcp = optionalBoolean(object.apply_source_mcp, 'apply_source_mcp')
   }
   if (object.expected_source_id !== undefined) request.expected_source_id = assertSource(object.expected_source_id)
+  if (object.expected_instance_id !== undefined) {
+    if (operation !== 'delete' || typeof object.expected_instance_id !== 'string'
+      || !/^(?:[a-f0-9]{32}|legacy:[a-f0-9]{64})$/.test(object.expected_instance_id)) throw new Error('实例删除预览已失效，请重新预览')
+    request.expected_instance_id = object.expected_instance_id
+  }
   if (object.expected_source_digest !== undefined) {
     if (typeof object.expected_source_digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(object.expected_source_digest)) throw new Error('来源摘要无效，请重新预览')
     request.expected_source_digest = object.expected_source_digest

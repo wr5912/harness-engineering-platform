@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -53,8 +53,15 @@ for(const file of ['lib/index.js','lib/client.js','lib/platform-mcp-manager.js',
 import {businessModule} from ${JSON.stringify(moduleSource)};
 const registered=businessModule(process.env.HARNESS_ASSET_ROOT,${JSON.stringify(specifier)});
 const output=join(process.env.HARNESS_ASSET_ROOT,'mcp/.local/build-cache/frozen-output');mkdirSync(output,{recursive:true});writeFileSync(join(output,'plugin.js'),readFileSync(registered.file,'utf8')+';'+ 'export default '+JSON.stringify(readFileSync(join(process.env.HARNESS_ASSET_ROOT,'mcp/input.txt'),'utf8'))+';\\n');symlinkSync(join(process.env.HARNESS_PROGRAM_ROOT,'platform/plugin/node_modules'),join(output,'node_modules'));console.log(output)`)
-  const outputs = compileProgramArtifacts(f.program, f.data)
+  const previousMask = process.umask(0o077)
+  let outputs
+  try { outputs = compileProgramArtifacts(f.program, f.data) }
+  finally { process.umask(previousMask) }
   assert.deepEqual(outputs, [{ id: 'fixture-extension', output: 'mcp/.local/build-cache/frozen-output' }])
+  for (const path of ['platform/plugin/lib', 'platform/plugin/business', 'runtime/adapters/dsh-web/lib']) {
+    assert.equal(statSync(join(f.program, path)).mode & 0o777, 0o755)
+  }
+  assert.equal(statSync(join(f.program, 'platform/plugin/business/runtime.js')).mode & 0o777, 0o644)
   const output = join(f.data, outputs[0].output)
   const extension = await import(pathToFileURL(join(output, 'plugin.js')).href)
   assert.equal(extension.default, '冻结的数据源码')

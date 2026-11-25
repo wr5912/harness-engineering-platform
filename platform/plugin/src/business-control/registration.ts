@@ -30,14 +30,19 @@ export async function businessAccess(assetRoot: string, validate = true, options
   return access as BusinessAccessRegistration
 }
 
-function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string): void {
+function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string, remove = false): void {
   const existing = instances.find(row => row.instanceId === input.instanceId)
   const previousMatches = Boolean(previousSourceDigest && existing?.sourceDigest === previousSourceDigest)
   const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => typeof source === 'string'
     && /^business:([a-z0-9]+(?:-[a-z0-9]+)*)(?:@.+)?$/.exec(source)?.[1] === input.agentId)
+  // 未固定版本的业务来源可以重载出新摘要，已落盘的网关登记可能仍是上一版。
+  const sameUnpinnedSourceForDelete = remove && input.sourceId === `business:${input.agentId}` && existing?.sourceId === input.sourceId
+    && (input.accessMode === 'anonymous' || input.accessMode === 'authenticated')
+    && (input.identityMode === 'development' || input.identityMode === 'published')
+    && typeof existing.sourceDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(existing.sourceDigest) && /^sha256:[a-f0-9]{64}$/.test(input.sourceDigest)
   if (existing && (existing.agentId !== input.agentId || existing.sourceId && existing.sourceId !== input.sourceId && !(previousMatches && sameAgentVersion)
     || existing.sourceDigest && existing.sourceDigest !== input.sourceDigest
-      && !previousMatches
+      && !previousMatches && !sameUnpinnedSourceForDelete
     || input.accessMode && (existing.accessMode ?? 'authenticated') !== input.accessMode
     || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖')
 }
@@ -45,7 +50,7 @@ function assertMatchingRegistration(instances: Record<string, unknown>[], input:
 export async function preflightGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string): Promise<void> {
   const access = await businessAccess(assetRoot, !remove)
   validateBusinessProviderBindings(input.providerBindings, access.gateway.providerRegistrations)
-  assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, previousSourceDigest)
+  assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, previousSourceDigest, remove)
   if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
 }
 
@@ -70,7 +75,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
     const record = await readInstanceRegistration(program, assetRoot, input.instanceId)
     const selected = record && registeredGatewayRoute(assetRoot, record)
     if (!selected) throw new Error('PostgreSQL 实例登记缺少可核验的网关路由')
-    assertMatchingRegistration([{ ...selected }], input)
+    assertMatchingRegistration([{ ...selected }], input, previousSourceDigest, remove)
     const access = await businessAccess(assetRoot, !remove)
     if (!remove && access.enabled !== true && selected.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
     signal?.throwIfAborted()
@@ -84,7 +89,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
     const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
     validateBusinessProviderBindings(input.providerBindings, access.gateway.providerRegistrations)
     const instances = access.gateway.instances as Record<string, unknown>[]
-    assertMatchingRegistration(instances, input, previousSourceDigest)
+    assertMatchingRegistration(instances, input, previousSourceDigest, remove)
     if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
     const existing = instances.find(row => row.instanceId === input.instanceId)
     const next = remove ? instances.filter(row => row.instanceId !== input.instanceId)
@@ -98,7 +103,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
       await writeFile(temporary, JSON.stringify(access, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
       prepareBusinessRuntimeFile(temporary)
     }
-    // 删除前持有共享配置锁并准备好新配置，避免并发删除在 DSH 已删除后才发现锁冲突。
+    signal?.throwIfAborted()
     await beforeCommit?.()
     if (changed) await rename(temporary, path)
   } finally { closeSync(descriptor); await rm(temporary, { force: true }) }

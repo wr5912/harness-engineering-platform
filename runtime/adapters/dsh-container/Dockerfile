@@ -45,6 +45,10 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
     && test -s apps/cli/lib/bin.js \
     && rm -rf /opt/dsh/.git /opt/dsh/.npmrc
 
+# 原生 MCP 客户端的服务端测试依赖只用于构建工作区，不随 Runtime 交付。
+RUN --mount=type=bind,source=omit-dsh-mcp-test-deps.mjs,target=/tmp/omit-dsh-mcp-test-deps.mjs \
+    node /tmp/omit-dsh-mcp-test-deps.mjs /opt/dsh
+
 ARG DSH_NODE_BASE
 FROM ${DSH_NODE_BASE} AS runtime-common
 

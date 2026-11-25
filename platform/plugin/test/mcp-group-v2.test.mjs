@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -12,7 +13,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding, withDraftInstance } from '../src/mcp/draft-bindings.ts'
 import { listCatalog } from '../src/mcp/client-http.ts'
-import { migrateServiceOrigins } from '../../../plugins/mcp-manager/resource-address.ts'
+import { inspectOpenApiTemplate, migrateServiceOrigins } from '../../../plugins/mcp-manager/resource-address.ts'
 
 async function waitFor(check) {
   for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10))
@@ -181,6 +182,22 @@ async function groupServer(t, manager, servers, groups, methods = [], rpcRequest
   }
   return { origin, context, token, client, rpcRequests }
 }
+
+test('分组工具发现只装配一次执行配置，返回前重新核对当前目标', async t => {
+  const manager = await managerModule(t)
+  const servers = [{ id: 'source', enabled: true, url: await fixtureMcp(t, 'source', []), tools: { mode: 'all', names: [] } }]
+  const groups = [{ id: 'discovery', members: [{ serverId: 'source', names: ['echo'] }] }]
+  let reads = 0, bindings = 0
+  const { client } = await groupServer(t, manager, servers, groups, [], [], {
+    readConfiguration: () => { reads++; return { servers, groups, sharedToken: '0'.repeat(64) } },
+    platformFetchForServer: () => { bindings++; return fetch },
+  })
+  const connection = await client(2)
+  reads = 0; bindings = 0
+  assert.deepEqual((await connection.listTools()).tools.map(item => item.name), ['echo'])
+  assert.equal(reads, 2)
+  assert.equal(bindings, 1)
+})
 
 test('分组 HTTP 路由在实例上下文内生成快照，草稿发现和调用同源且不泄露给其他实例', async t => {
   const manager = await managerModule(t)
@@ -625,19 +642,21 @@ test('服务基址迁移后分组工具、资源和模板实际访问新地址�
   const { client } = await groupServer(t, manager, servers, groups)
   const v2 = await client(2)
   const sourceUri = uri => Buffer.from(uri.split('/').at(-1).split('{')[0], 'base64url').toString('utf8')
-  assert.equal(sourceUri((await v2.listResources()).resources[0].uri), `${old}/status`)
+  const originalResource = (await v2.listResources()).resources[0].uri
+  assert.equal(sourceUri(originalResource), '/status')
   const previous = structuredClone({ servers })
   servers[0].specUrl = `${current}/spec`
   migrateServiceOrigins(previous, { servers, groups })
   offline = true
   calls.length = 0
   const resource = (await v2.listResources()).resources[0].uri
-  assert.equal(sourceUri(resource), `${current}/status`)
+  assert.equal(resource, originalResource)
   const template = (await v2.listResourceTemplates()).resourceTemplates[0].uriTemplate
-  assert.equal(sourceUri(template), `${current}/items/{id}{?q}`)
+  assert.equal(sourceUri(template), '/items/{id}{?q}')
   assert.ok((await v2.listTools()).tools.some(tool => tool.name === 'update_item'))
   const uri = new UriTemplate(template).expand({ id: 'A B', q: 'x y' })
-  for (const address of [resource, uri]) {
+  const legacyResource = `mcp-group:/migration/api/r/${Buffer.from(`${old}/status`).toString('base64url')}`
+  for (const address of [resource, legacyResource, uri]) {
     const result = await v2.readResource({ uri: address })
     assert.equal(JSON.parse(result.contents[0].text).label, 'new')
   }
@@ -705,6 +724,97 @@ test('OpenAPI 同一操作只发布一个工具，保留资源读取与已选包
   assert.deepEqual((await v2.listTools()).tools, [])
 })
 
+test('已选 OpenAPI 模板兼容可选查询参数漂移，显式切换后才发布新参数', async t => {
+  const manager = await managerModule(t)
+  const calls = []
+  const query = (name, required = false) => ({ name, in: 'query', required, schema: { type: 'string' } })
+  let parameters = [query('name'), query('ip')]
+  let swagger2 = false
+  const origin = await serve(t, (req, res) => {
+    const url = new URL(req.url, origin)
+    const version = swagger2 ? { swagger: '2.0', host: url.host, schemes: ['http'] } : { openapi: '3.0.0', servers: [{ url: origin }] }
+    const queryParameters = swagger2 ? parameters.map(({ schema, ...parameter }) => ({
+      ...parameter, type: schema.type, ...(parameter.name === 'deptIdExact' ? { default: 'implicit-filter' } : {}),
+    })) : parameters
+    const body = url.pathname === '/openapi.json' ? {
+      ...version, info: { title: 'assets', version: '1' }, paths: {
+        '/soc/asset/list': { get: { operationId: 'list_soc_asset', parameters: queryParameters } },
+        '/other/soc/asset/list': { get: { operationId: 'different_catalog', parameters: queryParameters } },
+      },
+    } : (calls.push(url), { code: 200, rows: [] })
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  })
+  const saved = `${origin}/soc/asset/list{?name,ip}`
+  const updated = `${origin}/soc/asset/list{?ip,deptIdExact,name}`
+  const groups = [{ id: 'assets', members: [{ serverId: 'soc', names: [], resourceTemplates: [saved] }] }]
+  const { client, context } = await groupServer(t, manager, [{ id: 'soc', enabled: true, specUrl: `${origin}/openapi.json` }], groups)
+  const mcp = await client(2)
+  const catalog = () => mcp.listTools()
+  const templates = async () => (await mcp.listResourceTemplates()).resourceTemplates
+  const alias = 'soc__template_list_soc_asset_' + createHash('sha256').update(`t\0${saved}`).digest('hex').slice(0, 12)
+  const original = await catalog()
+  const [{ uriTemplate }] = await templates()
+  const digest = () => context.mcpSessionManager.currentGroup('assets', 2).targetDigest
+  const initialDigest = digest()
+  assert.deepEqual(original.tools.map(item => item.name), ['list_soc_asset'])
+  assert.deepEqual(Object.keys(original.tools[0].inputSchema.properties), ['name', 'ip'])
+
+  const reordered = [query('ip'), query('name')]
+  const expanded = [query('ip'), query('deptIdExact'), query('name')]
+  for (const [spec, compatible] of [[false, reordered], [false, expanded], [true, expanded]]) {
+    swagger2 = spec
+    parameters = compatible
+    const discovered = await catalog()
+    assert.deepEqual(discovered.tools, original.tools)
+    assert.equal(discovered._meta[manager.GROUP_DISCOVERY_META_KEY], undefined)
+    assert.equal(digest(), initialDigest)
+    assert.equal((await templates())[0].uriTemplate, uriTemplate)
+    const result = await mcp.callTool({ name: alias, arguments: { name: 'host-01' } })
+    assert.deepEqual(JSON.parse(result.structuredContent.contents[0].text), { code: 200, rows: [] })
+    const uri = new UriTemplate(uriTemplate).expand({ name: 'host-02' })
+    assert.equal((await mcp.readResource({ uri })).contents[0].uri, uri)
+    const total = calls.length
+    await assert.rejects(mcp.callTool({ name: 'list_soc_asset', arguments: { deptIdExact: 'restricted' } }), /参数/)
+    await assert.rejects(mcp.readResource({ uri: uri + '&deptIdExact=restricted' }), /参数/)
+    const unsavedUri = `mcp-group:/assets/soc/t/${Buffer.from('/soc/asset/list{?ip,deptIdExact,name}').toString('base64url')}`
+    await assert.rejects(mcp.readResource({ uri: unsavedUri }), /范围|不可用|分组/)
+    assert.equal(calls.length, total)
+  }
+  assert.ok(calls.every(url => url.pathname === '/soc/asset/list' && !url.searchParams.has('deptIdExact')))
+
+  swagger2 = false
+  for (const incompatible of [[query('name'), query('ip'), query('deptIdExact', true)], [query('ip')], [query('hostname'), query('ip')], []]) {
+    parameters = incompatible
+    const total = calls.length
+    const discovered = await catalog()
+    assert.deepEqual(discovered.tools, [])
+    assert.match(JSON.stringify(discovered._meta), /已选资源当前不可用/)
+    assert.deepEqual(await templates(), [])
+    await assert.rejects(mcp.callTool({ name: alias, arguments: { name: 'unsafe' } }))
+    await assert.rejects(mcp.readResource({ uri: new UriTemplate(uriTemplate).expand({ name: 'unsafe' }) }))
+    assert.equal(calls.length, total)
+  }
+  parameters = [query('ip'), query('deptIdExact', true), query('name')]
+  groups[0].members[0].resourceTemplates = [updated]
+  assert.notEqual(digest(), initialDigest)
+  assert.deepEqual((await catalog()).tools[0].inputSchema.required, ['deptIdExact'])
+  await assert.rejects(mcp.callTool({ name: 'list_soc_asset', arguments: {} }), /参数/)
+  await mcp.callTool({ name: 'list_soc_asset', arguments: { deptIdExact: 'approved' } })
+  assert.equal(calls.at(-1).searchParams.get('deptIdExact'), 'approved')
+  await assert.rejects(mcp.callTool({ name: alias, arguments: { name: 'stale' } }))
+  await assert.rejects(mcp.readResource({ uri: new UriTemplate(uriTemplate).expand({ name: 'stale' }) }))
+})
+
+test('OpenAPI 模板漂移完整路径必须唯一', () => {
+  const item = (path, parameters) => ({ uriTemplate: `http://example.test${path}{?${parameters.join(',')}}`,
+    httpOperation: { method: 'GET' }, inputSchema: { properties: Object.fromEntries(parameters.map(name => [name, {}])) } })
+  const saved = '/api/soc/asset/list{?name}'
+  const current = item('/api/soc/asset/list', ['name', 'deptIdExact'])
+  assert.equal(inspectOpenApiTemplate(saved, [item('/other/api/soc/asset/list', ['name'])]).state, 'unavailable')
+  assert.equal(inspectOpenApiTemplate(saved, [current, current]).state, 'ambiguous')
+  assert.equal(inspectOpenApiTemplate(saved, [current, item('/api/soc/asset/list', ['newName'])]).state, 'ambiguous')
+})
+
 test('v2 分组可列出并读取包含多个普通变量的来源资源模板', async t => {
   const manager = await managerModule(t), reads = []
   const endpoint = await fixtureMcp(t, 'multi-variable', reads)
@@ -733,7 +843,7 @@ test('旧分组可继续读取同一服务重复成员，v2 拒绝歧义来源',
   assert.deepEqual((await v1.listTools()).tools.map(tool => tool.name), ['mcp__Display__echo', 'mcp__Display__echo'])
   assert.match(context.mcpSessionManager.currentGroup('legacy-group').targetDigest, /^[0-9a-f]{64}$/)
   assert.equal(context.mcpSessionManager.currentGroup('legacy-group', 2), undefined)
-  await assert.rejects(() => client(2), /502|服务 ID 重复/)
+  await assert.rejects(context.mcpSessionManager.listGroupTools('legacy-group', 2), /服务 ID 重复/)
 })
 
 test('分组允许只有 Resource 能力的服务，工具发现不要求上游 tools 能力', async t => {
@@ -957,6 +1067,73 @@ test('复杂 GET 查询只作为原生工具，标量与 int64 组合类型保�
   const grouped = await groupClient(2), listed = await grouped.listTools()
   assert.equal(listed.tools.length, variants.length + 2)
   assert.ok(!listed._meta['io.deepseek.dsh/mcp-group-discovery']?.unavailable?.length)
+})
+
+test('任务号按 OpenAPI 契约逐字传输，超界请求在发到上游前拒绝', async t => {
+  const manager = await managerModule(t), calls = []
+  const contracts = {
+    opaque: {type: 'string', pattern: '^[1-9][0-9]*$'},
+    bounded: {type: 'string', minLength: 4, maxLength: 20, pattern: '^7[0-9]*$'},
+    legacy: {type: 'integer', format: 'int64'},
+    numeric: {type: 'number'},
+  }
+  let endpoint
+  endpoint = await serve(t, (req, res) => {
+    const path = new URL(req.url, endpoint).pathname
+    res.setHeader('content-type', 'application/json')
+    if (path === '/openapi.json') {
+      const operation = (method, name, schema) => ({operationId: `${method}_${name}`,
+        parameters: [{name: 'taskId', in: 'path', required: true, schema}], responses: {200: {description: 'ok'}}})
+      return res.end(JSON.stringify({openapi: '3.0.0', info: {title: 'Task contract', version: '1'},
+        servers: [{url: endpoint}], paths: Object.fromEntries(Object.entries(contracts).map(([name, schema]) => [
+          `/${name}/{taskId}`, {get: operation('read', name, schema), post: operation('start', name, schema)},
+        ]))}))
+    }
+    calls.push([req.method, path])
+    res.end(JSON.stringify({path}))
+  })
+  const templates = Object.keys(contracts).map(name => `${endpoint}/${name}/{taskId}`)
+  const names = Object.keys(contracts).map(name => `start_${name}`)
+  const {origin, token, client: groupClient} = await groupServer(t, manager,
+    [{id: 'api', enabled: true, specUrl: `${endpoint}/openapi.json`, tools: {mode: 'all', names: []}}],
+    [{id: 'queries', members: [{serverId: 'api', names, resourceUris: [], resourceTemplates: templates}]}])
+  const source = new Client({name: 'task-contract', version: '1'}, {versionNegotiation: {mode: 'auto'}})
+  await source.connect(new StreamableHTTPClientTransport(new URL('/mcp/servers/api/v2', origin), {
+    requestInit: {headers: {Authorization: `Bearer ${token}`}},
+  }))
+  t.after(() => source.close())
+  const group = await groupClient(2)
+  const {tools} = await group.listTools()
+  const aliases = Object.fromEntries(Object.keys(contracts).map(name => [name, tools.find(tool =>
+    tool._meta?.['io.deepseek.dsh/mcp-group-tool']?.sourceUri === `${endpoint}/${name}/{taskId}`)?.name]))
+  const call = (client, name, taskId) => client.callTool({name, arguments: {taskId}})
+  const read = (name, id) => source.readResource({uri: `${endpoint}/${name}/${id}`})
+  const prefix = '7123781331989164033'
+  for (const taskId of [prefix, prefix + '1', prefix + '2', prefix + '3'.repeat(13), prefix + '4'.repeat(241)]) {
+    const path = `/opaque/${taskId}`
+    assert.equal(JSON.parse((await read('opaque', taskId)).contents[0].text).path, path)
+    assert.equal(JSON.parse((await call(group, aliases.opaque, taskId)).content[0].text).path, path)
+    assert.equal(JSON.parse((await call(group, 'start_opaque', taskId)).content[0].text).path, path)
+  }
+  for (const [name, taskId] of [['legacy', '9223372036854775807'], ['bounded', prefix + '1'],
+    ['numeric', Number.MAX_SAFE_INTEGER]]) {
+    const path = `/${name}/${taskId}`
+    assert.equal(JSON.parse((await read(name, taskId)).contents[0].text).path, path)
+    assert.equal(JSON.parse((await call(group, aliases[name], taskId)).content[0].text).path, path)
+    assert.equal(JSON.parse((await call(source, `start_${name}`, taskId)).content[0].text).path, path)
+  }
+  const before = calls.length
+  for (const [name, ids] of [
+    ['legacy', ['9223372036854775808', prefix + '1', '01', '%22123%22']],
+    ['bounded', [prefix + '12', '700', '1234']],
+    ['numeric', ['9007199254740992', '001', '1e3', '12.5']],
+  ]) {
+    for (const taskId of ids) await assert.rejects(read(name, taskId), /任务号/)
+  }
+  await assert.rejects(call(group, aliases.legacy, '9223372036854775808'), /任务号/)
+  for (const client of [group, source]) await assert.rejects(call(client, 'start_legacy', '9223372036854775808'), /任务号/)
+  await assert.rejects(call(group, aliases.numeric, 9007199254740992), /任务号/)
+  assert.equal(calls.length, before)
 })
 
 test('三类发现遍历全部分页，模板不支持与坏来源不阻塞其他资源工具，二进制保留原文', async t => {

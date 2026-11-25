@@ -15,7 +15,7 @@ import { restoreRepository } from './repository.mts'
 import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
-import { alignBusinessRepository, copyManagerState, workspaceTargets } from './workspace.mts'
+import { alignBusinessRepository, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
 import { ensurePlatformEnvironment, platformEnvPath, readEnv, setEnvironment } from '../env/config.mts'
 import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -282,7 +282,7 @@ export function install(options: InstallOptions): InstallReport {
     process.env.PATH = env.PATH
     try {
       // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
-      if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome)
+      if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
       const repositories = [
         ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, origin: manifest.source.programOrigin }] : []),
         ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, origin: manifest.source.dataOrigin }] : []),
@@ -304,6 +304,7 @@ export function install(options: InstallOptions): InstallReport {
       if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
       if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs)
     } finally { process.env.PATH = previousPath }
+    restrictManagerCredentialPermissions(workspace?.managerHome ?? workspaceLocalPath(dataRoot, 'platform-home'))
     if (options.skipPrepare) {
       warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
     } else {

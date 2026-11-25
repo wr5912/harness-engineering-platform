@@ -88,7 +88,7 @@ CONTAINER_EVAL_INPUT = "/work/eval-input"
 IMAGE_FINGERPRINT_VERSION = "3"
 IMAGE_LABEL_KEY = "org.harness-engineering-platform.dsh.image-build-fingerprint"
 # source_contract.py 只在宿主读取来源，不进入镜像；路径/目录调整不能改变 Runtime 镜像身份。
-IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "runtime-role.mts", "stage-standalone.mts")
+IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "runtime-role.mts", "omit-dsh-mcp-test-deps.mjs", "stage-standalone.mts")
 IMAGE_ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
 
@@ -111,7 +111,8 @@ def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER
         for path in sorted(directory.rglob("*")):
             if path.is_file() and "node_modules" not in path.parts and path.name != ".gitignore":
                 paths[str(path.relative_to(adapter))] = path
-    for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts", "prepare-verification-home.mjs", "runtime-packages.mjs"):
+    for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts",
+                 "prepare-verification-home.mjs", "runtime-packages.mjs", "profile-bundles.mjs"):
         paths[name] = adapter / name
     program = adapter.parent.parent.parent
     if runtime_role == "managed":

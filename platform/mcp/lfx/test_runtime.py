@@ -8,7 +8,9 @@ import os
 import uuid
 from unittest.mock import patch
 
-from hep_lfx import HepBatch, HepChild, HepInput, current_run, run_graph
+import httpx
+
+from hep_lfx import HepBatch, HepChild, HepInput, component, current_run, invoke, run_graph
 
 
 from flow_fixtures import node, custom, edge, flow
@@ -213,9 +215,28 @@ class TestRuntime:
             assert (event['node_id']) == ('root/typed')
         asyncio.run(scenario())
 
+    def test_typescript_callback_uses_run_deadline_instead_of_short_read_timeout(self):
+        async def scenario():
+            async def handle(request):
+                timeout = request.extensions["timeout"]
+                action = json.loads(request.content)["action"]
+                if action == "component":
+                    assert timeout == {"connect": 65, "read": None, "write": 65, "pool": 65}
+                else:
+                    assert timeout == {"connect": 65, "read": 65, "write": 65, "pool": 65}
+                return httpx.Response(200, json={"value": action})
+
+            async with httpx.AsyncClient(timeout=65, transport=httpx.MockTransport(handle)) as client:
+                token = current_run.set({**self.run, "client": client, "bundle": {"typescript": "fixture"}})
+                try:
+                    assert await component("observe", {}, "observe") == "component"
+                    assert await invoke("fixture", "get_status", {}) == "invoke"
+                finally:
+                    current_run.reset(token)
+        asyncio.run(scenario())
+
     def test_official_http_stream_ignores_external_proxy_for_local_callbacks(self):
         async def scenario():
-            import httpx
             from server import app
             source = ('from lfx.custom import Component\nfrom lfx.io import Output\nfrom lfx.schema import Data\n'
                       'class Result(Component):\n inputs=[]\n outputs=[Output(name="result",method="build")]\n'

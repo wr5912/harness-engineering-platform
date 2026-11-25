@@ -16,6 +16,8 @@ import { runtimeBusinessOutputs } from '../business-build.mts'
 import type { AgentPackageInput, AgentSourceSnapshot } from './types.mts'
 import type { Arch } from '../manifest.mts'
 
+export const platformMcpServerPackages = ['@modelcontextprotocol/server', '@modelcontextprotocol/node']
+
 /** 导出只使用标准镜像已锁定的第三方依赖，不复制宿主 node_modules 或 venv。 */
 export function runtimeDependencies(input: AgentPackageInput, snapshot: AgentSourceSnapshot, role: RuntimeRole = 'standalone') {
   if (!snapshot.dependencies.length) return []
@@ -121,7 +123,8 @@ export function auditReleaseRuntimeDependencies(programRoot: string, assetRoot: 
 function inspectRuntimeDependencies(programRoot: string, assetRoot: string, scope: RuntimeDependencyScope, options: Omit<RuntimeDependencyOptions, 'source'>) {
   const catalog = standardDependencies(programRoot, options.role)
   const directory = join(programRoot, 'runtime/adapters/dsh-container/standalone-deps')
-  const fullLock = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).dependencies
+  const runtime = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+  const fullLock = runtime.dependencies
   const lockedNode = runtimeDependenciesForRole(fullLock, options.role)
   const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'))
   for (const [name, version] of Object.entries(fullLock)) {

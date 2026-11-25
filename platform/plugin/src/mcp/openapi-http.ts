@@ -1,26 +1,12 @@
 import { createHash } from 'node:crypto'
-import { Agent, fetch as undiciFetch } from 'undici'
+import { Agent } from 'undici'
+import { causes, McpHttpError, safeUrl, serverFetch } from './http.ts'
+export { safeUrl } from './http.ts'
 
 export type OpenApiStage = 'specification' | 'reference' | 'conversion' | 'authentication' | 'schema' | 'operation'
 type Context = { stage: OpenApiStage; url: string; method?: string; version?: string; pointer?: string; httpStatus?: number }
 const labels: Record<OpenApiStage, string> = { specification: '读取接口规范', reference: '解析外部引用', conversion: '转换旧版 Swagger',
   authentication: '登录授权', schema: '生成工具参数', operation: '调用上游接口' }
-
-export function safeUrl(value: string): string {
-  try {
-    const url = new URL(value)
-    url.username = ''; url.password = ''
-    for (const name of [...url.searchParams.keys()]) if (/token|secret|passw|credential|auth|signature|api[-_]?key/i.test(name)) url.searchParams.set(name, '[redacted]')
-    return url.href
-  } catch { return '[invalid URL]' }
-}
-
-function causes(error: any, seen = new Set<any>()): any[] {
-  if (!error || typeof error !== 'object' || seen.has(error)) return []
-  seen.add(error)
-  return [error, ...causes(error.cause, seen), ...causes(error.originalError, seen),
-    ...(Array.isArray(error.errors) ? error.errors.flatMap((item: any) => causes(item, seen)) : [])]
-}
 
 export class OpenApiError extends Error {
   readonly details: Context & { code?: string; causes: string[] }
@@ -50,21 +36,22 @@ export function openApiError(error: unknown, context: Context, secrets: string[]
 }
 
 export function errorResponse(error: unknown) {
-  const detail = causes(error).find(item => item instanceof OpenApiError) as OpenApiError | undefined
+  const detail = causes(error).find(item => item instanceof OpenApiError || item instanceof McpHttpError) as OpenApiError | McpHttpError | undefined
   return { error: error instanceof Error ? error.message : String(error), ...(detail ? { details: detail.details } : {}) }
 }
 
 const transports = new Map<string, { fingerprint: string; agent: Agent }>()
+const transportFingerprint = (service: any) => createHash('sha256').update(JSON.stringify([service.specUrl, service.insecureSkipVerify !== false,
+  service.authType, service.authHeader, service.apiKey, service.credentialRef, service.loginUrl, service.loginUsername, service.loginPassword, service.loginTokenPath])).digest('hex')
 
-/** 证书选项仅影响当前服务；fetch 与 Agent 必须来自同一版本的 undici。 */
+/** 证书选项仅影响当前服务；与平台 MCP 共用不限制目标端口的传输。 */
 export async function serviceFetch(service: any, input: string | URL, init: RequestInit = {}, stage: OpenApiStage = 'operation'): Promise<Response> {
   const id = String(service.id || service.specUrl)
-  const fingerprint = createHash('sha256').update(JSON.stringify([service.specUrl, service.insecureSkipVerify !== false,
-    service.authType, service.authHeader, service.apiKey, service.credentialRef, service.loginUrl, service.loginUsername, service.loginPassword, service.loginTokenPath])).digest('hex')
+  const fingerprint = transportFingerprint(service)
   let entry = transports.get(id)
   if (entry && entry.fingerprint !== fingerprint) {
     transports.delete(id)
-    void entry.agent.close().catch(() => {})
+    void entry.agent.destroy().catch(() => {})
     entry = undefined
   }
   if (service.insecureSkipVerify !== false && !entry) {
@@ -76,8 +63,8 @@ export async function serviceFetch(service: any, input: string | URL, init: Requ
   try {
     for (let redirects = 0; ; redirects++) {
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('仅支持不含内嵌凭据的 HTTP(S) 地址')
-      const response = await undiciFetch(url, { ...options, redirect: 'manual', dispatcher: entry?.agent } as any)
-      if (![301, 302, 303, 307, 308].includes(response.status) || !response.headers.has('location') || init.redirect === 'manual') return response as unknown as Response
+      const response = await serverFetch(url, { ...options, redirect: 'manual' }, entry?.agent)
+      if (![301, 302, 303, 307, 308].includes(response.status) || !response.headers.has('location') || init.redirect === 'manual') return response
       await response.body?.cancel()
       if (init.redirect === 'error') throw new Error(`受控调用不允许重定向：HTTP ${response.status}`)
       if (redirects >= 5) throw new Error('HTTP 重定向超过 5 次')
@@ -86,7 +73,7 @@ export async function serviceFetch(service: any, input: string | URL, init: Requ
         // 任意自定义 Header 都可能承载凭据；跨源只保留内容协商字段。
         for (const name of [...options.headers.keys()]) if (!['accept', 'content-type'].includes(name.toLowerCase())) options.headers.delete(name)
       }
-      if (response.status === 303 || [301, 302].includes(response.status) && options.method?.toUpperCase() === 'POST') {
+      if (response.status === 303 && options.method?.toUpperCase() !== 'HEAD' || [301, 302].includes(response.status) && options.method?.toUpperCase() === 'POST') {
         options = { ...options, method: 'GET', body: undefined }
         options.headers.delete('content-type')
       }
@@ -99,5 +86,13 @@ export async function serviceFetch(service: any, input: string | URL, init: Requ
 
 export async function closeOpenApiTransports() {
   const active = [...transports.values()]; transports.clear()
-  await Promise.all(active.map(entry => entry.agent.close()))
+  await Promise.all(active.map(entry => entry.agent.destroy()))
+}
+
+export function retainOpenApiTransports(services: any[]) {
+  const current = new Map(services.filter(service => service.enabled !== false).map(service => [String(service.id || service.specUrl), transportFingerprint(service)]))
+  for (const [id, entry] of transports) if (current.get(id) !== entry.fingerprint) {
+    transports.delete(id)
+    void entry.agent.destroy().catch(() => {})
+  }
 }

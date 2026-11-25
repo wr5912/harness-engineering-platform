@@ -439,7 +439,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
       events: [{ id: 'historical-event' }], additionalHistory: 'keep-history' }
     for (const [repo, file] of [[program, 'platform/deploy/install.sh'], [data, 'workspace.json']]) {
       write(join(repo, file), '{}')
-      write(join(repo, '.gitignore'), '.local/\nnode_modules/\n')
+      write(join(repo, '.gitignore'), '.local/\nnode_modules\n')
       if (repo === data) {
         write(join(data, 'config/business-access.json'), JSON.stringify(sourceAccess))
         write(join(data, 'mcp/manager.json'), JSON.stringify(manager))
@@ -505,7 +505,11 @@ if(existsSync(advance)) {
     write(join(hostResources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch: 'amd64', version: dockerResourceVersions.docker, composeVersion: dockerResourceVersions.compose, files: hostFiles, sources: { docker: {}, compose: {} } }))
     writeChecksums(hostResources, hostFiles)
     write(join(data, patch), '- id: llm-pi-ai\n  config: {}\n')
+    const homeCredential = '.local/platform-home/.credentials.yaml'
+    write(join(data, homeCredential), 'fixture-secret')
+    chmodSync(join(data, homeCredential), 0o644)
     write(join(data, '.local/platform-home/sessions/private'), 'session-state')
+    write(join(data, '.local/platform-home/plugins/subscriptions/auth.json'), 'subscription-state')
     write(join(data, '.local/credentials/models.llm-api-key'), '{}')
     write(join(data, '.local/credentials/business-shared.key'), 'gateway-credential')
     write(join(data, '.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
@@ -532,7 +536,7 @@ process.exit(result.status ?? 1)
 `)
     chmodSync(join(assets, 'git/git'), 0o755)
     const profile = '.local/platform-home/profiles/harness-platform'
-    const manifest = JSON.stringify({ dependencies: { 'dsh-example': '1.0.0' }, dsh: { profile: { bundles: ['dsh-example'] } } })
+    const manifest = JSON.stringify({ optionalDependencies: { 'dsh-example': '1.0.0' }, dsh: { profile: { bundles: ['dsh-example'] } } })
     write(join(data, profile, 'package.json'), manifest)
     write(join(data, profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
     const options = { programRoot: program, dataRoot: data, assetsDir: assets, out: join(root, 'out'), arch: 'amd64',
@@ -550,9 +554,11 @@ process.exit(result.status ?? 1)
     const warningRoot = join(root, 'metadata-warning-unpacked')
     zipExtract(withoutMatchingMetadata.archive, warningRoot)
     assert.equal(readFileSync(join(warningRoot, 'manager-workspace/harness-engineering-platform-data', profile, 'package.json'), 'utf8'), manifest)
+    assert.equal(existsSync(join(warningRoot, 'manager-workspace/harness-engineering-platform-data', profile, 'node_modules/dsh-example')), false)
     write(join(assets, 'data', profile, 'package.json'), manifest)
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'stale lock\n')
     write(join(assets, 'data', profile, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
+    write(join(assets, 'data', profile, 'node_modules/dsh-example/package.json'), '{"name":"dsh-example","version":"1.0.0"}\n')
     write(join(assets, 'data', profile, 'node_modules/dsh-example/index.js'), 'export default true\n')
     write(join(assets, 'data', oldModule), 'export default "retired-runtime"\n')
     const platformLink = join(assets, 'data', profile, 'node_modules/@harness-engineering-platform/harness-platform')
@@ -657,6 +663,11 @@ process.exit(result.status ?? 1)
     assert.ok(existsSync(join(unpacked, 'harness-engineering-platform/platform/plugin/business/runtime.js')))
     assert.equal(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data', patch), 'utf8'), readFileSync(join(data, patch), 'utf8'))
     assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/platform-home/sessions')), true)
+    const bundledCredential = join(unpacked, 'manager-workspace/harness-engineering-platform-data', homeCredential)
+    assert.equal(readFileSync(bundledCredential, 'utf8'), 'fixture-secret')
+    assert.equal(statSync(bundledCredential).mode & 0o777, 0o600)
+    assert.equal(statSync(join(data, homeCredential)).mode & 0o777, 0o644)
+    assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/platform-home/plugins/subscriptions')), false)
     assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/credentials/models.llm-api-key')), true)
     assert.deepEqual(JSON.parse(readFileSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'))), { ...sourceAccess, gateway: { ...sourceAccess.gateway, instances: [] } })
     assert.equal(existsSync(join(unpacked, 'manager-workspace/harness-engineering-platform-data/.local/instances')), false)
@@ -684,6 +695,8 @@ process.exit(result.status ?? 1)
     assert.equal(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/agents/new-agent.txt'), 'utf8'), 'uncommitted-agent')
     assert.equal(JSON.parse(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/workspace.json'), 'utf8')).id, 'current-workspace')
     assert.equal(existsSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/.local/platform-home/sessions')), true)
+    assert.equal(existsSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/.local/platform-home/plugins/subscriptions')), false)
+    assert.equal(readFileSync(join(data, '.local/platform-home/plugins/subscriptions/auth.json'), 'utf8'), 'subscription-state')
     assert.deepEqual(JSON.parse(readFileSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'))).gateway.instances, [])
     assert.equal(existsSync(join(currentRoot, 'manager-workspace/harness-engineering-platform-data/.local/instances')), false)
     assert.deepEqual(JSON.parse(readFileSync(join(data, 'config/business-access.json'))), sourceAccess)
@@ -868,6 +881,8 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
       'mcp/.local/runtime/manager.json', 'mcp/manager.json.lock']) write(join(source, path), 'transient')
     for (const path of ['AGENTS.md', '.agents/skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
     write(join(home, 'profiles/harness-platform/node_modules/obsolete'), 'regenerate')
+    const subscriptionsAuth = 'plugins/subscriptions/auth.json'
+    write(join(home, subscriptionsAuth), 'fixture-subscription')
     process.env.HARNESS_MANAGER_DSH_HOME = home
     process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
@@ -877,6 +892,11 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
       '.local/platform-home/profiles/harness-platform/node_modules', 'mcp/.local/runtime', 'mcp/manager.json.lock']) {
       assert.equal(existsSync(join(target, path)), false)
     }
+    const packagedData = join(root, 'package-data')
+    copyDataState(source, packagedData, true, ['.local/platform-home/plugins/subscriptions'])
+    assert.equal(readFileSync(join(target, '.local/platform-home', subscriptionsAuth), 'utf8'), 'fixture-subscription')
+    assert.equal(existsSync(join(packagedData, '.local/platform-home/plugins/subscriptions')), false)
+    assert.equal(readFileSync(join(packagedData, '.local/platform-home/sessions/private'), 'utf8'), 'sessions/private')
     write(join(source, '.local/artifacts/agent-deployments/export.zip'), 'installation archive')
     write(join(source, '.local/asset-dependencies/old/node_modules/cache'), 'dependency cache')
     const installed = '.local/acceptance/custom-name/installed'

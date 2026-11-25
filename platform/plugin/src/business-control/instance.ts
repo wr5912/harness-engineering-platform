@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
@@ -8,10 +8,14 @@ import type { InstanceBinding, InstanceProviderBindings } from './contracts.ts'
 export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
 export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: string; basePath: string; feedbackSourceId?: string }
 
+export function pendingInstanceDelete(assetRoot: string, name: string): string {
+  return join(instanceStateRoot(assetRoot), `.deleting-${name}.json`)
+}
+
 /** 本机实例保存创建时的访问选择；同步部署配置不能撤销这些实例的网关入口。 */
 export function effectiveGatewayInstances(assetRoot: string, configured: BusinessGatewayInstance[]): BusinessGatewayInstance[] {
   if (postgresInstanceRegistry(programRoot())) return projectedGatewayInstances(assetRoot)
-  const instances = [...configured], root = instanceStateRoot(assetRoot)
+  const instances = configured.filter(instance => !existsSync(pendingInstanceDelete(assetRoot, instance.instanceId))), root = instanceStateRoot(assetRoot)
   let directories
   try { directories = readdirSync(root, { withFileTypes: true }) }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return instances; throw error }
@@ -61,6 +65,7 @@ export async function resolveGatewayInstance(assetRoot: string, selected: Busine
 /** 平台链接与网关代理共用同一份实例来源核对。 */
 export async function resolveBusinessInstance(assetRoot: string, selected: BusinessGatewayInstance): Promise<RegisteredBusinessInstance> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(selected.instanceId)) throw new Error('业务实例名称无效')
+  if (!postgresInstanceRegistry(programRoot()) && existsSync(pendingInstanceDelete(assetRoot, selected.instanceId))) throw new Error('业务实例正在清理')
   const manifest = await readInstanceRegistration(programRoot(), assetRoot, selected.instanceId)
   if (!manifest) throw new Error('未找到业务实例登记')
   return validateBusinessInstance(assetRoot, selected, manifest)

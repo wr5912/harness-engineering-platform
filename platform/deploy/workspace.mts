@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { snapshotRepository } from './repository.mts'
@@ -8,12 +8,21 @@ import { bundlePaths } from './bundle-layout.mts'
 import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { copyWorkspaceBusinessOutputs } from './business-build.mts'
 
+export const managerSubscriptionsState = 'plugins/subscriptions'
+
+/** Git 不记录文件读写权限，DSH 的 credentials-local 要求凭据仅可由属主访问。 */
+export function restrictManagerCredentialPermissions(home: string): void {
+  const credentials = join(home, '.credentials.yaml')
+  if (lstatSync(credentials, { throwIfNoEntry: false })?.isFile()) chmodSync(credentials, 0o600)
+}
+
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
-export function copyManagerState(source: string, target: string): void {
+export function copyManagerState(source: string, target: string, purpose: 'package' | 'update'): void {
   const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local'])
   const files = run('git', ['-C', source, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z']).split('\0').filter(Boolean)
   for (const file of files) {
     if (file.split('/').some(part => transient.has(part)) || ['.openai-codex-auth.json', '.openai-codex-trusted-origins.json'].includes(file)) continue
+    if (purpose === 'package' && (file === managerSubscriptionsState || file.startsWith(managerSubscriptionsState + '/'))) continue
     if (/^profiles\/[^/]+\/(cordis\.yml|harness-platform\.(patch\.yml|sources\.json))$/.test(file)) continue
     const path = safeRelative(file)
     copyTree(join(source, path), join(target, path))
@@ -31,9 +40,13 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     ['business', join(dirname(data), 'business-agents'), bundlePaths.business],
   ] as const) {
     const target = join(staging, path)
-    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree)
+    const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
+      name === 'business' ? file => /^agents\/[^/]+\/dsh\/(?:managed|presets|workspace)\//.test(file) : undefined)
     rmSync(join(target, '.git'), { recursive: true, force: true })
-    if (name === 'manager-home') copyManagerState(source, target)
+    if (name === 'manager-home') {
+      copyManagerState(source, target, 'package')
+      restrictManagerCredentialPermissions(target)
+    }
     if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit)
     repositories.push({ name, source, path, ...repository })
   }

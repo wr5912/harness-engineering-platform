@@ -36,6 +36,8 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
     'runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {
     if (!existsSync(join(programRoot, file))) throw new Error(`打包端构建未生成运行制品：${file}`)
   }
+  // 这些目录由安装后的非 root 进程读取，构建端的 umask 只应约束暂存区。
+  run('/bin/chmod', ['-R', 'a+rX', '--', join(plugin, 'lib'), join(plugin, 'business'), join(programRoot, 'runtime/adapters/dsh-web/lib')])
   if (!dataRoot || !existsSync(join(dataRoot, 'workspace.json'))) return []
   const declared = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions ?? []
   if (!Array.isArray(declared)) throw new Error('workspace.json extensions 必须是列表')

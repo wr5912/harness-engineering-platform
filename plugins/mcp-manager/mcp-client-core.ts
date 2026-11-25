@@ -6,7 +6,7 @@ import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget } from './limits.ts'
 import { listCatalog, validateUrl, withClient } from '../../platform/plugin/src/mcp/client-http.ts'
 import { discover } from './discovery.ts'
-import { matchResourceAddress, resourceAddressIdentity } from './resource-address.ts'
+import { inspectOpenApiTemplate, isOpenApiResourceSource, resolveGroupResourceAddress, resourceAddressIdentity, type OpenApiResourceOptions } from './resource-address.ts'
 export { assertConnectionReady } from './connection.ts'
 
 const containerRuntime = '/opt/dsh/apps/cli/package.json'
@@ -20,7 +20,7 @@ const [{ createScope, scopeParentOf }, McpClient, { validateJsonSchemaValue }] =
 ])
 
 export const name = 'mcp-session-manager'
-export const inject = ['agents', 'webServer', 'connection', 'tools']
+export const inject = ['agents', 'tools']
 
 const key = z.string().required().pattern(/^[A-Za-z0-9_-]{1,32}$/)
 const toolPolicy = z.object({
@@ -57,12 +57,13 @@ export const Config = z.object({
   sharedToken: z.string().default('').volatile(),
 })
 
+
 export interface OpenApiBackend {
   validateSpecUrl(value: string): string
   validateAuthHeader(value: string): string
   loadOpenApi(server: any): Promise<any>
   callOpenApiTool(source: any, name: string, args: any): Promise<any>
-  readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>): Promise<any>
+  readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>, options?: OpenApiResourceOptions): Promise<any>
 }
 
 const namePattern = /^[A-Za-z0-9_-]{1,32}$/
@@ -81,10 +82,14 @@ function serverFingerprint(server: any): string {
   return createHash('sha256').update(JSON.stringify(connection)).digest('hex')
 }
 
-export function snapshot(config: any) {
-  const servers = structuredClone(config.servers.get()) as any[]
-  const groups = structuredClone(config.groups.get()) as any[]
-  const sharedToken = config.sharedToken.get() as string
+
+export function validatedConfiguration(config: any) {
+  const value = config.readConfiguration?.() ?? {
+    servers: config.servers.get(), groups: config.groups.get(), sharedToken: config.sharedToken.get(),
+  }
+  const servers = structuredClone(value.servers) as any[]
+  const groups = structuredClone(value.groups) as any[]
+  const sharedToken = value.sharedToken as string
   if (sharedToken && !/^[0-9a-f]{64}$/.test(sharedToken)) throw new Error('统一 Token 格式无效；请在工具分组页重新生成')
   const ids = new Set<string>()
   const names = new Set<string>()
@@ -143,14 +148,20 @@ export function snapshot(config: any) {
       }
     }
   }
+  return { servers, groups, sharedToken }
+}
+
+export function snapshot(config: any) {
+  const { servers, groups, sharedToken } = validatedConfiguration(config)
   return { servers: servers.map(server => {
     const expected = serverFingerprint(server)
     const groupTransport = config.platformTransportForServer?.(server)
+    const platformFetch = groupTransport?.fetch ?? config.platformFetchForServer?.(server)
     const assertCurrent = () => {
       const current = config.servers.get().find((item: any) => item.id === server.id)
       if (!current || current.enabled === false || serverFingerprint(current) !== expected) throw new Error('MCP 当前连接或工具范围已变化')
     }
-    return { ...server, ...(server.specUrl ? { platformOpenApi: config.openapi } : {}), ...(groupTransport ? { platformFetch: groupTransport.fetch, platformGroup: true } : {}),
+    return { ...server, ...(server.specUrl ? { platformOpenApi: config.openapi } : {}), ...(platformFetch ? { platformFetch } : {}), ...(groupTransport ? { platformGroup: true } : {}),
       platformToolResources: true, platformAssertCurrent: assertCurrent,
       platformRetainedTools: config.platformRetainedTools, platformAssertToolContract: config.platformAssertToolContract,
       platformRequestHeaders: config.platformExecute?.requestHeaders,
@@ -161,8 +172,7 @@ export function snapshot(config: any) {
 
 /** 平台数据仓库保存前复用与实际装载相同的配置校验。 */
 export function validateConfiguration(value: { servers: any[]; groups: any[]; sharedToken: string }, openapi?: OpenApiBackend): void {
-  snapshot({ servers: { get: () => value.servers }, groups: { get: () => value.groups },
-    sharedToken: { get: () => value.sharedToken }, platformClient: {}, openapi })
+  validatedConfiguration({ readConfiguration: () => value, platformClient: {}, openapi })
 }
 
 function resolvedUrl(server: any): string | undefined {
@@ -202,6 +212,7 @@ async function retainedServerTools(server: any, error?: unknown) {
 }
 
 async function liveServerTools(server: any): Promise<any[]> {
+  if (server.platformLocalGroup) return server.platformLocalGroup.tools(server.platformSignal)
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return server.platformToolResources ? source.businessTools : source.tools
@@ -234,6 +245,7 @@ async function callManagedTool(server: any, name: string, args: any, meta?: Reco
   server.platformSignal?.throwIfAborted()
   await server.platformAssertToolContract?.(server.id, name)
   server.platformSignal?.throwIfAborted()
+  if (server.platformLocalGroup) return server.platformLocalGroup.call(name, args, meta, server.platformSignal)
   if (server.specUrl) return server.platformOpenApi.callOpenApiTool(await server.platformOpenApi.loadOpenApi(server), name, args)
   return withClient(server, async client => {
     const tool = (await listCatalog(client, 'tools', server.platformSignal)).find((item: any) => item.name === name)
@@ -260,6 +272,7 @@ async function callManagedTool(server: any, name: string, args: any, meta?: Reco
 
 export async function readManagedResource(server: any, uri: string, args?: Record<string, unknown>): Promise<any> {
   if (server.enabled === false) throw new Error('MCP 服务器已停用')
+  if (server.platformLocalGroup) return server.platformLocalGroup.read(uri, server.platformSignal)
   if (server.specUrl) return server.platformOpenApi.readOpenApiResource(await server.platformOpenApi.loadOpenApi(server), uri, args)
   return withClient(server, client => {
     const dispatch = (signal?: AbortSignal) => client.readResource({ uri }, { signal: signal ?? server.platformSignal })
@@ -474,6 +487,7 @@ function sourceTemplate(value: string): { template: any; variableNames: string[]
 }
 
 export async function resourceCatalog(server: any, kind: 'r' | 't'): Promise<any[]> {
+  if (server.platformLocalGroup) return server.platformLocalGroup.resources(kind, server.platformSignal)
   if (server.specUrl) {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return kind === 'r' ? source.resources : source.resourceTemplates
@@ -505,6 +519,46 @@ async function discoverServer(server: any, groups: string[] = []): Promise<any> 
         ...(templates.status === 'rejected' ? { unavailable: true, error: String(templates.reason) } : {}) } }
 }
 
+function openApiTemplateBindings(server: any, selected: string[], source: any, unavailable: string[]) {
+  const catalog = source.resourceTemplates
+  const candidates = new Set<string>(catalog.map(item => item.uriTemplate))
+  const bindings = new Map<string, { sourceUri: string; item: any; exact: boolean; omittedQueryNames?: string[] }[]>()
+  for (const saved of selected) {
+    const exact = resolveGroupResourceAddress(server, saved, candidates)
+    const drift = exact ? null : inspectOpenApiTemplate(saved, catalog)
+    if (drift && drift.state !== 'compatible') {
+      unavailable.push(`${server.id}: ${saved}（已选资源当前不可用）`)
+      continue
+    }
+    const current = drift ? drift.item.uriTemplate : exact!
+    const matches = catalog.filter(item => item.uriTemplate === current)
+    if (matches.length !== 1) {
+      unavailable.push(`${server.id}: ${saved}（来源资源模板重复）`)
+      continue
+    }
+    const item = matches[0]
+    const sourceUri = drift ? drift.publishedUri : current
+    const entries = bindings.get(current) ?? []
+    if (!entries.some(entry => entry.sourceUri === sourceUri)) {
+      const required = drift && item.inputSchema.required?.filter(name => drift.names.includes(name))
+      entries.push({ sourceUri, exact: Boolean(exact), omittedQueryNames: drift?.added.map(parameter => parameter.name), item: !drift ? item : {
+        ...item, uriTemplate: sourceUri,
+        inputSchema: {
+          ...item.inputSchema,
+          properties: Object.fromEntries(drift.names.map(name => [name, item.inputSchema.properties[name]])),
+          required: required?.length ? required : undefined,
+        },
+      } })
+    }
+    bindings.set(current, entries)
+  }
+  return [...bindings].flatMap(([current, entries]) => {
+    const preferred = entries.length === 1 ? entries[0] : entries.find(entry => entry.exact)
+    if (entries.length > 1) unavailable.push(`${server.id}: ${current}（多个已选模板指向同一资源）`)
+    return preferred ? [{ ...preferred, source, current }] : []
+  })
+}
+
 async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: AbortSignal, unavailable: string[] = []): Promise<any[]> {
   const result: any[] = []
   const uris = new Set<string>()
@@ -513,27 +567,39 @@ async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: 
     const server = target.servers.find(item => item.id === member.serverId && item.enabled)
     if (!server || !selected.length) return { member, server, selected, catalog: [] as any[] }
     let catalog: any[]
-    try { catalog = await resourceCatalog({ ...server, platformSignal: signal ?? server.platformSignal }, kind) }
+    try {
+      const active = { ...server, platformSignal: signal ?? server.platformSignal }
+      if (kind === 't' && server.specUrl && !server.platformSource) {
+        const source = await server.platformOpenApi.loadOpenApi(active)
+        return { server, selected, catalog: source.resourceTemplates, source }
+      }
+      catalog = await resourceCatalog(active, kind)
+    }
     catch (error) {
       if (signal?.aborted) throw error
       return { member, server, selected, catalog: [] as any[], failed: true }
     }
     return { member, server, selected, catalog }
   }))
-  for (const { server, selected, catalog, failed } of catalogs) {
+  for (const { server, selected, catalog, failed, source } of catalogs) {
     if (!server) continue
     if (failed) unavailable.push(server.id)
     const candidates = new Set<string>(catalog.map(item => kind === 'r' ? item.uri : item.uriTemplate))
     const resolved = new Set<string>()
-    for (const uri of selected) {
-      const current = matchResourceAddress(uri, candidates)
+    if (!source) for (const uri of selected) {
+      const current = resolveGroupResourceAddress(server, uri, candidates)
       if (current) resolved.add(current)
       else unavailable.push(`${server.id}: ${uri}（已选资源当前不可用）`)
     }
-    for (const item of catalog) {
+    const entries = source ? openApiTemplateBindings(server, selected, source, unavailable)
+      : catalog.map(item => ({ item, source: undefined, current: undefined, exact: true }))
+    for (const entry of entries) {
+      const { item, current } = entry
       const sourceUri = kind === 'r' ? item.uri : item.uriTemplate
-      if (!resolved.has(sourceUri)) continue
-      const uri = groupResourceUri(target.group.id, server.id, kind, sourceUri)
+      if (!source && !resolved.has(sourceUri)) continue
+      const identity = resourceAddressIdentity(sourceUri)
+      const stable = isOpenApiResourceSource(server) && (!entry.exact || resolveGroupResourceAddress(server, identity, candidates) === sourceUri)
+      const uri = groupResourceUri(target.group.id, server.id, kind, stable ? identity : sourceUri)
       if (uris.has(uri)) throw new Error('MCP 分组 Resource URI 重复')
       uris.add(uri)
       let parsed: ReturnType<typeof sourceTemplate> | undefined
@@ -541,7 +607,7 @@ async function selectedResources(target: GroupTarget, kind: 'r' | 't', signal?: 
         try { parsed = sourceTemplate(sourceUri) }
         catch { unavailable.push(`${server.id}: ${sourceUri}（不支持的资源模板）`); continue }
       }
-      result.push({ server, kind, item, uri, parsed })
+      result.push({ server, kind, item, uri, parsed, source, current, omittedQueryNames: 'omittedQueryNames' in entry ? entry.omittedQueryNames : undefined })
     }
   }
   return result
@@ -582,8 +648,9 @@ export async function callSelectedTool(target: Target, version: GroupVersion, na
       const violations = validateJsonSchemaValue(tool.inputSchema, args, '')
       if (violations.length) throw new Error(`资源工具参数无效：${violations.join('; ')}`)
       const query = Object.entries(args).map(([key, value]) => `${key}=${(Array.isArray(value) ? value : [value]).map(item => encodeURIComponent(String(item))).join(',')}`).join('&')
-      const response = await readGroupResource(target, parsed && query && !server.specUrl ? `${uri}?${query}` : uri, signal, assertCurrent,
-        server.specUrl ? args : undefined)
+      const response = binding.source ? await readBoundOpenApiTemplate(binding, uri, args, assertCurrent)
+        : await readGroupResource(target, parsed && query && !server.specUrl ? `${uri}?${query}` : uri, signal, assertCurrent,
+          server.specUrl ? args : undefined)
       // DSH 将嵌入资源显示为占位符；正文通过 text 交给模型，原始内容保留在 structuredContent。
       return { content: response.contents.map((item: any) => ({ type: 'text', text: typeof item.text === 'string' ? item.text
         : `资源 ${item.uri} 返回二进制内容（${item.mimeType || '未知类型'}），请通过资源读取接口获取。` })),
@@ -621,6 +688,15 @@ function templateValues(query: string | undefined, variableNames: string[]): Rec
   return result
 }
 
+async function readBoundOpenApiTemplate(binding: any, uri: string, args: Record<string, unknown>, assertCurrent?: () => void,
+  uriArguments = false) {
+  assertCurrent?.()
+  binding.server.platformAssertCurrent?.()
+  const response = await binding.server.platformOpenApi.readOpenApiResource(binding.source, binding.current, args,
+    { omittedQueryNames: binding.omittedQueryNames, uriArguments })
+  return { ...response, contents: response.contents?.map((item: any) => ({ ...item, uri })) ?? [] }
+}
+
 export async function readGroupResource(target: GroupTarget, uri: string, signal?: AbortSignal, assertCurrent?: () => void,
   args?: Record<string, unknown>): Promise<any> {
   const proxy = parseProxyResourceUri(uri)
@@ -628,15 +704,30 @@ export async function readGroupResource(target: GroupTarget, uri: string, signal
   const selected = proxy.kind === 'r' ? member?.resourceUris ?? [] : member?.resourceTemplates ?? []
   const server = target.servers.find(item => item.id === proxy.serverId && item.enabled)
   if (proxy.groupId !== target.group.id || !server || !selected.length) throw new Error('Resource URI 不属于当前 MCP 分组')
+  if (proxy.kind === 't' && server.specUrl && !server.platformSource) {
+    const bindings = await selectedResources({ ...target, group: { ...target.group, members: [member] } }, 't', signal)
+    const published = new Set<string>(bindings.map(binding => binding.item.uriTemplate))
+    const matched = resolveGroupResourceAddress(server, proxy.sourceUri, published)
+    const binding = bindings.find(binding => binding.item.uriTemplate === matched)
+    if (!binding) throw new Error('Resource URI 不属于当前 MCP 分组或已不可用')
+    const values = templateValues(proxy.query, binding.parsed.variableNames)
+    if (binding.parsed.requiredNames.some((name: string) => !Object.hasOwn(values, name))) throw new Error('Resource URI 模板缺少路径参数')
+    const wireValues = Object.fromEntries(Object.entries(values)
+      .map(([name, value]) => [name, Array.isArray(value) ? value.join(',') : value]))
+    return readBoundOpenApiTemplate(binding, uri, wireValues, assertCurrent, true)
+  }
   const catalog = await resourceCatalog({ ...server, platformSignal: signal ?? server.platformSignal }, proxy.kind)
   const candidates = new Set<string>(catalog.map(item => proxy.kind === 'r' ? item.uri : item.uriTemplate))
-  if (!selected.some(value => matchResourceAddress(value, candidates) === proxy.sourceUri)) throw new Error('Resource URI 不属于当前 MCP 分组')
+  const currentUri = resolveGroupResourceAddress(server, proxy.sourceUri, candidates)
+  if (!currentUri || !selected.some(value => resolveGroupResourceAddress(server, value, candidates) === currentUri)) {
+    throw new Error('Resource URI 不属于当前 MCP 分组或已不可用')
+  }
   const sources = catalog.filter(item =>
-    (proxy.kind === 'r' ? item.uri : item.uriTemplate) === proxy.sourceUri)
+    (proxy.kind === 'r' ? item.uri : item.uriTemplate) === currentUri)
   if (sources.length !== 1) throw new Error(sources.length ? '来源 Resource URI 重复' : '已选 Resource 在来源中不可用')
-  let upstreamUri = proxy.sourceUri
+  let upstreamUri = currentUri
   if (proxy.kind === 't' && args === undefined) {
-    const { template, variableNames, requiredNames } = sourceTemplate(proxy.sourceUri)
+    const { template, variableNames, requiredNames } = sourceTemplate(currentUri)
     const values = templateValues(proxy.query, variableNames)
     if (requiredNames.some(name => !Object.hasOwn(values, name))) throw new Error('Resource URI 模板缺少路径参数')
     upstreamUri = template.expand(values)
@@ -660,7 +751,7 @@ async function upstream(server: any, method: string, path: string, data?: unknow
   if (!server.managementUrl) throw new Error(`${server.id}: 未设置 OpenAPI 管理地址`)
   const root = validateUrl(server.managementUrl)
   const target = new URL(path, root.endsWith('/') ? root : `${root}/`)
-  const dispatch = (signal?: AbortSignal) => fetch(target, {
+  const dispatch = (signal?: AbortSignal) => (server.platformFetch ?? fetch)(target, {
     method,
     headers: data === undefined ? {} : { 'content-type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
@@ -704,7 +795,7 @@ async function manage(server: any, request: any): Promise<any> {
 }
 
 export type GroupTransportRegistration = (ctx: any, config: any,
-  currentGroup: (id: string) => GroupTarget | undefined) => void
+  currentGroup: (id: string, current?: ReturnType<typeof validatedConfiguration>) => GroupTarget | undefined) => void
 
 export function apply(ctx: any, config: any, registerTransport?: GroupTransportRegistration): void {
   const errorResponse = config.errorResponse ?? ((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
@@ -724,14 +815,37 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     }
     ctx.logger?.warn(`${message}：${reasons.join('；')}；智能体继续运行，修复后可在 MCP 管理重试`)
   }
-  const currentGroup = (id: string): Extract<Target, { kind: 'group' }> | undefined => {
-    const current = snapshot(config), group = current.groups.find(item => item.id === id)
+  const currentGroup = (id: string, current = snapshot(config)): Extract<Target, { kind: 'group' }> | undefined => {
+    const group = current.groups.find(item => item.id === id)
     return group ? { kind: 'group', group, servers: current.servers } : undefined
   }
+  const selectedServers = (servers: any[]) => (config.mountServers ? config.mountServers(servers) : servers).map((server: any) => {
+    if (!server.localGroup) return server
+    const run = async (operation: (target: GroupTarget, assertTarget: () => void) => Promise<any>, meta?: Record<string, unknown>) => {
+      const target = currentGroup(server.id)
+      if (!target) throw new Error('MCP 分组已移除')
+      const assertTarget = () => assertGroupTarget(target, () => currentGroup(server.id), 2, { params: { _meta: meta } })
+      assertTarget()
+      const result = await operation(target, assertTarget)
+      assertTarget()
+      return result
+    }
+    return { ...server, platformLocalGroup: {
+      tools: (signal?: AbortSignal) => run(target => toolsFor(target, 2, signal)),
+      call: (name: string, args: any, meta?: Record<string, unknown>, signal?: AbortSignal) =>
+        run((target, assertTarget) => callSelectedTool(target, 2, name, args, meta, signal, assertTarget), meta),
+      resources: (kind: 'r' | 't', signal?: AbortSignal) => run(target => resourcesFor(target, kind, signal)),
+      read: (uri: string, signal?: AbortSignal) => run((target, assertTarget) => readGroupResource(target, uri, signal, assertTarget)),
+    } }
+  })
   const groupConnection = (id: string) => {
-    if (currentGroup(id)) return { id, enabled: true,
-      url: config.groupUrl ? config.groupUrl(id) : new URL(publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href,
-      headers: [{ name: 'Authorization', value: `Bearer ${config.sharedToken.get()}` }], tools: { mode: 'all', names: [] } }
+    if (currentGroup(id)) {
+      if (!registerTransport) throw new Error('本地 MCP 分组没有发布地址，请配置平台发布的 MCP URL')
+      const server = { id, enabled: true,
+        url: config.groupUrl ? config.groupUrl(id) : new URL(publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href,
+        headers: [{ name: 'Authorization', value: `Bearer ${config.sharedToken.get()}` }], tools: { mode: 'all', names: [] } }
+      return { ...server, platformFetch: config.platformFetchForServer?.(server) }
+    }
     const server = snapshot(config).servers.find(item => item.id === id && item.enabled !== false)
     if (!server?.url) throw new Error('MCP 分组或远端连接不存在')
     return server
@@ -819,7 +933,10 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         return { id: request.groupId, enabled: true, url: config.groupUrl(request.groupId),
           headers: [{ name: 'Authorization', value: `Bearer ${current.sharedToken}` }], tools: { mode: 'all', names: [] } }
       })() : undefined)
-      if (server) server.platformSignal = signal
+      if (server) {
+        server.platformSignal = signal
+        server.platformFetch ??= config.platformFetchForServer?.(server)
+      }
       if (Boolean(request.serverId) === Boolean(request.groupId)) return send(res, 400, { error: '请选择一个服务器或已保存分组' })
       if (!server) return send(res, 404, { error: request.groupId ? '已保存分组不存在，请重新选择' : 'MCP server not found' })
       if (request.groupId && !['test', 'callTool', 'resources', 'resourceTemplates', 'readResource'].includes(request.action)) return send(res, 400, { error: '分组调试不提供来源管理操作' })
@@ -865,7 +982,8 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       if (failed) throw failed.reason
       return
     }
-    const enabled = selected.filter(server => server.enabled && !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server)))
+    const enabled = selected.filter(server => server.enabled && (server.platformLocalGroup
+      || !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server))))
     // 并发发现有界执行；单个上游失败时，其余工具仍可装载。
     const discoveries = await Promise.allSettled(enabled.map(server => {
       const timeoutMs = Number.isSafeInteger(server.platformTimeoutMs) && server.platformTimeoutMs > 0
@@ -889,8 +1007,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         {
           const currentServer = () => {
             const current = snapshot(config)
-            const latest = (config.mountServers ? config.mountServers(current.servers) : current.servers)
-              .find((item: any) => item.id === server.id && item.enabled !== false)
+            const latest = selectedServers(current.servers).find((item: any) => item.id === server.id && item.enabled !== false)
             if (!latest) throw new Error('MCP 服务器已停用或移除')
             return latest
           }
@@ -959,9 +1076,9 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     let current: ReturnType<typeof snapshot>
     try {
       current = snapshot(config)
-      if (config.mountServers) current.servers = config.mountServers(current.servers)
+      current.servers = selectedServers(current.servers)
     } catch (error) { warn('MCP 配置不可用，本次 Session 不装载 MCP 工具', error); return }
-    const version = JSON.stringify([current.servers, current.sharedToken])
+    const version = JSON.stringify([current.servers, current.groups, current.sharedToken])
     let entry = mounted.get(preset)
     const reused = entry?.version === version
     if (!reused) {

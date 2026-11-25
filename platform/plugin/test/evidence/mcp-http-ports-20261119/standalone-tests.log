@@ -1,0 +1,27 @@
+node:internal/test_runner/harness:124
+      throw err;
+      ^
+
+Error: Web 路径适配器无法从当前 Runtime（/home/luopeng/hep-lab/harness-engineering-platform/platform/plugin/package.json）解析 @deepseek-ai/dsh-mcp-resources；请准备同一锁定 Runtime 的完整依赖
+    at runtimeRequire (file:///home/luopeng/hep-lab/harness-engineering-platform/runtime/adapters/dsh-web/src/resolve-runtime.ts:32:9)
+    at runtimeModule (file:///home/luopeng/hep-lab/harness-engineering-platform/runtime/adapters/dsh-web/src/resolve-runtime.ts:36:31)
+    at file:///home/luopeng/hep-lab/harness-engineering-platform/platform/plugin/test/standalone-mcp.test.mjs:18:15
+    at Array.map (<anonymous>)
+    at file:///home/luopeng/hep-lab/harness-engineering-platform/platform/plugin/test/standalone-mcp.test.mjs:18:3
+
+Node.js v24.21.0
+✖ test/standalone-mcp.test.mjs (371.896606ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 383.955168
+
+✖ failing tests:
+
+test at test/standalone-mcp.test.mjs:1:1
+✖ test/standalone-mcp.test.mjs (371.896606ms)
+  'test failed'

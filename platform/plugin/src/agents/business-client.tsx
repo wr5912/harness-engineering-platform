@@ -61,30 +61,38 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
     if (!result.ok) throw new Error(result.error.message)
     return result.value as any
   }, [rpc])
-  const refresh = () => setRevision(value => value + 1)
-  const refreshChanged = useQueuedRefresh(active, async () => { refresh() })
+  const refresh = useQueuedRefresh(active, async () => {
+    const sequence = ++request.current
+    setLoading(true); setError('')
+    try {
+      const value = await call('agents/business/list')
+      if (request.current !== sequence) return
+      setAgents(value.agents)
+      setSelected(current => value.agents.some((item: Agent) => item.id === current) ? current : value.agents[0]?.id ?? '')
+      setError(Object.entries(value.errors).map(([id, reason]) => `${id}：${reason}`).join('；'))
+    } catch (reason) {
+      if (request.current === sequence) setError((reason as Error).message)
+    } finally {
+      if (request.current === sequence) {
+        setLoading(false)
+        setRevision(value => value + 1)
+      }
+    }
+  })
+  useEffect(() => {
+    if (!active) return
+    background('agents/business-client/refresh', refresh)
+    return () => { request.current++ }
+  }, [active, call])
   useEffect(() => updates?.subscribe(() => {
-    if (updates.getSnapshot().domains.some(domain => ['agents', 'instances', 'catalog'].includes(domain))) background('agents/business-client/refreshChanged', refreshChanged)
-  }), [updates])
+    if (updates.getSnapshot().domains.some(domain => ['agents', 'instances', 'catalog'].includes(domain))) background('agents/business-client/refresh', refresh)
+  }), [updates, refresh])
   const descriptionDirty = useCallback((value: boolean) => { dirtyDescription.current = value }, [])
   const canLeave = () => !saving && (!(editing && draft !== asset?.content || dirtyDescription.current) || window.confirm('当前有未保存修改，确认放弃草稿？'))
   const context = (value: Agent) => ({ page: 'agents', agent_id: value.id, source_id: value.source_id, source_root: value.path, tab })
   const navigate = (page: 'instances' | 'evaluation', targetTab?: string, runId?: string) => {
     if (agent) onNavigate?.({ page, agent_id: agent.id, source_id: agent.source_id, ...(page === 'evaluation' ? { experiment_id: agent.source_id } : {}), ...(targetTab ? { tab: targetTab } : {}), ...(runId ? { run_id: runId } : {}) })
   }
-  useEffect(() => {
-    if (!active) return
-    const sequence = ++request.current
-    setLoading(true); setError('')
-    void call('agents/business/list').then(value => {
-      if (request.current !== sequence) return
-      setAgents(value.agents)
-      setSelected(current => value.agents.some((item: Agent) => item.id === current) ? current : value.agents[0]?.id ?? '')
-      setError(Object.entries(value.errors).map(([id, reason]) => `${id}：${reason}`).join('；'))
-    }).catch(reason => { if (request.current === sequence) setError(reason.message) })
-      .finally(() => { if (request.current === sequence) setLoading(false) })
-    return () => { request.current++ }
-  }, [active, call, revision])
   useEffect(() => {
     setVersionDetail(null)
     if (!active || !version || !current) return
@@ -142,7 +150,7 @@ export function BusinessAgentsPage({ rpc, target, onNavigate, onContext, onAssis
   async function save() {
     if (!agent || !asset || saving) return
     setSaving(true); setMessage('')
-    try { await call('agents/edit/apply', { experiment_id: agent.source_id, edits: [{ path: asset.path, content: draft, expected_sha256: asset.sha256 }] }); setEditing(false); setMessage('已保存到业务仓。'); refresh() }
+    try { await call('agents/edit/apply', { experiment_id: agent.source_id, edits: [{ path: asset.path, content: draft, expected_sha256: asset.sha256 }] }); setEditing(false); setMessage('已保存到业务仓。'); void refresh() }
     catch (reason) { setMessage((reason as Error).message + '；草稿已保留。') }
     finally { setSaving(false) }
   }

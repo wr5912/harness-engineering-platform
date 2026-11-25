@@ -491,3 +491,33 @@ test('通用原生 MCP 来源复用同一代理和业务 Session，匿名和有�
   assert.equal(context.platformMcp.servers.get()[0].url, projected.url)
   assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
 })
+
+test('已发布分组的资源链接和模板在上游切换与回切后继续使用当前目录', async t => {
+  const f = await fixture(t, { projected: true })
+  const nextOrigin = await f.nextSource()
+  f.store.mutate([{ op: 'set', path: ['groups', '0'], value: { id: 'asset-proof', members: [{
+    serverId: 'source', names: ['list_assets', 'get_task'],
+    resourceUris: [f.sourceOrigin + '/assets'], resourceTemplates: [f.template],
+  }] } }], f.store.view().revision)
+  const client = new Client({ name: 'published-group-address-test', version: '1' })
+  t.after(() => client.close())
+  await client.connect(new StreamableHTTPClientTransport(new URL(f.platformOrigin + '/hep/mcp/groups/asset-proof/v2'), {
+    requestInit: { headers: { Authorization: 'Bearer ' + f.token } },
+  }))
+  const { resources: [resource] } = await client.listResources()
+  const { resourceTemplates: [template] } = await client.listResourceTemplates()
+  const task = new UriTemplate(template.uriTemplate).expand({ taskId: '8001', pageNum: '2' })
+  for (const origin of [f.sourceOrigin, nextOrigin, f.sourceOrigin]) {
+    f.store.mutate([{ op: 'set', path: ['servers', '0', 'specUrl'], value: origin + '/openapi.json' }], f.store.view().revision)
+    assert.equal((await client.listResources()).resources[0].uri, resource.uri)
+    assert.equal((await client.listResourceTemplates()).resourceTemplates[0].uriTemplate, template.uriTemplate)
+    assert.equal((await client.readResource({ uri: resource.uri })).contents[0].uri, resource.uri)
+    assert.equal(f.calls.at(-1).origin, origin)
+    assert.equal((await client.readResource({ uri: task })).contents[0].uri, task)
+    assert.deepEqual([f.calls.at(-1).origin, f.calls.at(-1).path], [origin, '/tasks/8001?pageNum=2'])
+  }
+  const reads = f.calls.length
+  const outOfRange = new UriTemplate(template.uriTemplate).expand({ taskId: '9007199254740992' })
+  await assert.rejects(client.readResource({ uri: outOfRange }), /任务号超出当前 OpenAPI 路径参数可无损传输的范围/)
+  assert.equal(f.calls.length, reads, '纯数字路径契约拒绝不安全整数，且不访问上游')
+})

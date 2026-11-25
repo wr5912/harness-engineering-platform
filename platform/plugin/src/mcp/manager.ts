@@ -18,7 +18,7 @@ import type { CompositionExtension } from './extension.ts'
 import type { BusinessContext } from '../business-control/contracts.ts'
 import { withDraftInstance } from './draft-bindings.ts'
 import { bindPlatformGroupConnection, mountMcpServers } from './connections.ts'
-import { matchResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
+import { resolveGroupResourceAddress } from '../../../../plugins/mcp-manager/resource-address.ts'
 import { workspaceConfigPath } from '../workspace.ts'
 import { mcpRegistryEnabled, type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 import type { McpConfiguration } from './store.ts'
@@ -29,6 +29,7 @@ export const inject = manager.inject
 export interface ManagerConfig {
   servers: { get(): any[] }
   groups: { get(): any[] }
+  sharedToken?: { get(): string }
   mountServers?: (servers: any[]) => any[]
   dispatch?: (request: any, signal?: AbortSignal) => Promise<{ status: number; value: any }>
   compositionHandler?: ConnectionRpcHandler
@@ -53,10 +54,11 @@ function businessGroups(candidateServers: any[], candidateGroups: any[], platfor
     const members = group.members.flatMap((member: any) => {
       if (direct.has(member.serverId)) return [member]
       const selected = saved.members.find((value: any) => value.serverId === member.serverId)
-      if (!selected || !platform.servers.some(server => server.id === member.serverId && server.enabled !== false)) return []
+      const source = platform.servers.find(server => server.id === member.serverId && server.enabled !== false)
+      if (!selected || !source) return []
       const names = member.names.filter((name: string) => selected.names.includes(name))
       const currentResources = (values: string[], allowed: string[]) => values.flatMap(uri => {
-        const current = matchResourceAddress(uri, new Set(allowed))
+        const current = resolveGroupResourceAddress(source, uri, new Set(allowed))
         return current ? [current] : []
       })
       const resourceUris = currentResources(member.resourceUris ?? [], selected.resourceUris ?? [])
@@ -139,23 +141,28 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   }
   const businessCatalog = () => existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))
     ? store.view().value : readMcpRuntimeCatalog(assetRoot) ?? store.view().value
-  const config = businessRuntime ? { ...suppliedConfig,
-    groups: { get: () => businessGroups(suppliedConfig.servers.get(), suppliedConfig.groups.get(), businessCatalog()) },
-    servers: { get: () => {
-      const platform = businessCatalog(), declared = suppliedConfig.servers.get()
-      const referenced = businessGroups(declared, suppliedConfig.groups.get(), platform).flatMap(group => group.members)
-      const servers = [...declared]
-      for (const member of referenced) if (!declared.some((server: any) => server.id === member.serverId)) {
-        const existing = servers.find(server => server.id === member.serverId)
-        if (existing) existing.tools.names = [...new Set([...existing.tools.names, ...member.names])]
-        else servers.push({ id: member.serverId, enabled: true, tools: { mode: 'selected', names: [...member.names] } })
-      }
-      return businessServers(assetRoot, servers, platform.servers)
-    } },
-  } : { ...suppliedConfig,
-    servers: { get: () => store.view().value.servers },
-    groups: { get: () => store.view().value.groups },
-    sharedToken: { get: () => store.view().value.sharedToken },
+  const readConfiguration = () => {
+    if (!businessRuntime) return store.view().value
+    const current = businessCatalog(), declared = suppliedConfig.servers.get()
+    const groups = businessGroups(declared, suppliedConfig.groups.get(), current)
+    const servers = [...declared]
+    for (const member of groups.flatMap(group => group.members)) if (!declared.some(server => server.id === member.serverId)) {
+      const existing = servers.find(server => server.id === member.serverId)
+      if (existing) existing.tools.names = [...new Set([...existing.tools.names, ...member.names])]
+      else servers.push({ id: member.serverId, enabled: true, tools: { mode: 'selected', names: [...member.names] } })
+    }
+    return { servers: businessServers(assetRoot, servers, current.servers), groups, sharedToken: suppliedConfig.sharedToken?.get() ?? '' }
+  }
+  const config = { ...suppliedConfig,
+    servers: { get: () => readConfiguration().servers },
+    groups: { get: () => readConfiguration().groups },
+    sharedToken: { get: () => readConfiguration().sharedToken },
+  }
+  const withPublishedService = (servers: any[]) => {
+    if (servers.some(server => server.id === COMPOSITION_SERVICE_ID || server.platformComposition)) throw new Error('platform-compositions 是已发布编排的保留服务 ID')
+    if (businessRuntime) return servers
+    const service = publishedService()
+    return service ? [...servers, service] : servers
   }
   let dispatch: ManagerConfig['dispatch']
   const { compositionHandler, platformClient } = platform?.compositionClient(assetRoot, () => config.servers.get(), compositionExtension) ?? {}
@@ -350,13 +357,13 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
     },
     workspaceId: assetRoot,
     groupUrl: (id: string) => platformGroupUrl(assetRoot, id),
-    platformDispatch: (handler: NonNullable<ManagerConfig['dispatch']>) => { dispatch = handler }, servers: { get() {
-    const servers = config.servers.get()
-    if (servers.some(server => server.id === COMPOSITION_SERVICE_ID || server.platformComposition)) throw new Error('platform-compositions 是已发布编排的保留服务 ID')
-    if (businessRuntime) return servers
-    const service = publishedService()
-    return service ? [...servers, service] : servers
-  } } })
+    platformDispatch: (handler: NonNullable<ManagerConfig['dispatch']>) => { dispatch = handler },
+    readConfiguration: () => {
+      const current = readConfiguration()
+      return { ...current, servers: withPublishedService(current.servers) }
+    },
+    servers: { get: () => withPublishedService(config.servers.get()) },
+  })
   ctx.provide('platformMcp', { ...config, compositionHandler, compositionExtension,
     ...(!businessRuntime ? { configuration: () => ({ ...store.view(), publicUrl: platformEntryUrl(assetRoot) }),
       acceptContract: platform?.acceptContract ? (id, digest, signal) => platform.acceptContract!(

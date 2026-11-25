@@ -1,6 +1,6 @@
 import { connectionIssue } from './connection.ts'
 import { copyText } from './clipboard.ts'
-import { matchResourceAddress } from './resource-address.ts'
+import { inspectOpenApiTemplate, matchResourceAddress, resourceAddressIdentity, templateSchemaSignature } from './resource-address.ts'
 import { createParameterEditor, initialArguments, parameterErrors, templateParameterSchema } from './debug-parameters.tsx'
 
 type ModuleLoader = { load(value: { id: string, factory: (require: (name: string) => any) => object }): void }
@@ -138,6 +138,14 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       .mcp-manager .mcp-debug-legacy{margin-top:16px}.mcp-manager .mcp-debug-legacy>summary{cursor:pointer;color:var(--mcp-muted);font-size:14px}
       @media(max-width:1100px){.mcp-manager .mcp-debug-layout{grid-template-columns:minmax(0,1fr)}}
       @media(max-width:760px){.mcp-manager .mcp-layout{grid-template-columns:minmax(0,1fr)}.mcp-manager .mcp-debug-target{align-items:stretch}.mcp-manager .mcp-debug-target>.hep-search-select{flex-basis:100%;width:100%}.mcp-manager .mcp-debug-result{min-height:200px}.mcp-manager .mcp-debug-target>button{margin-left:auto}.mcp-manager .mcp-parameter-item{grid-template-columns:minmax(0,1fr)}}
+      .mcp-manager .mcp-template-dialog{background:var(--hep-surface,#fff);color:var(--hep-text,#172033);border:1px solid var(--hep-border,#d9dfe9);border-radius:12px;width:min(760px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:20px;box-sizing:border-box;overflow:auto}
+      .mcp-template-dialog::backdrop{background:#14213866}
+      .mcp-template-dialog h2,.mcp-template-dialog h3{margin:0}
+      .mcp-template-dialog .mcp-card-head{align-items:flex-start}
+      .mcp-template-dialog article{border-top:1px solid var(--hep-border,#d9dfe9);padding:14px 0;display:grid;gap:8px}
+      .mcp-template-dialog article p,.mcp-template-dialog dl{margin:0}
+      .mcp-template-dialog dl>div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px}
+      .mcp-template-dialog dd{margin:0;overflow-wrap:anywhere}
       @media(pointer:coarse){.mcp-manager .mcp-parameter-field>:is(input,select){min-height:44px}}
       @media(prefers-reduced-motion:reduce){.mcp-manager button,.mcp-manager input,.mcp-manager select,.mcp-manager summary::before{transition:none}.mcp-manager button:active:not(:disabled){transform:none}}
     `
@@ -180,6 +188,10 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       const [scopeQueries, setScopeQueries] = useState({})
       const [servicePane, setServicePane] = useState('tools')
       const [activeGroup, setActiveGroup] = useState(0)
+      const [templateReview, setTemplateReview] = useState(null)
+      const templateRequest = React.useRef(null)
+      const templateDialog = React.useRef(null)
+      const pendingTemplates = React.useRef([])
       const [tokenVisible, setTokenVisible] = useState(false)
       const [templateUri, setTemplateUri] = useState('')
       const [templateArguments, setTemplateArguments] = useState('{}')
@@ -217,6 +229,15 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       const initialTool = React.useRef('')
       useEffect(() => { setBusy(capabilityRequests.current.has(diagnosticView.current)); if (page === 'connection') setStatus('') }, [debugType, toolName, uriText, templateUri])
       const page = ['servers', 'groups', 'connection'].includes(view) ? view : localPage
+      const templateReviewScope = JSON.stringify([active, view, page, draft?.groups[activeGroup]?.id, selectedGroupId, state?.revision])
+      useEffect(() => {
+        return () => { templateRequest.current?.abort(); templateRequest.current = null }
+      }, [templateReviewScope])
+      const visibleTemplateReview = templateReview?.scope === templateReviewScope ? templateReview : null
+      useEffect(() => {
+        const dialog = templateDialog.current
+        if (visibleTemplateReview && dialog && !dialog.open) dialog.showModal()
+      }, [Boolean(visibleTemplateReview)])
       const setPage = next => { setLocalPage(next); if (next === 'servers') onValidationError?.() }
       const openGroupDiagnostic = groupId => { setSelected(`group:${groupId}`); if (onOpenView) onOpenView('connection', undefined, groupId); else setPage('connection') }
       const openDiagnostic = (serverId, name?: string) => { if (name) { initialTool.current = serverId === selectionKey ? '' : name; setToolName(name); setArgumentsText(toolDrafts.current.get(`${serverId}:${name}`) ?? initialArguments(discovered[serverId]?.find(tool => tool.name === name)?.inputSchema)); setDebugType('tools'); setResult(null); setResultBasis(null) }; setSelected(serverId); if (onOpenView) onOpenView('connection', serverId); else setPage('connection') }
@@ -265,6 +286,14 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
         const data = await response.json()
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
         return data
+      }
+      async function readTemplates(serverId, signal) {
+        const data = await readService(serverId, signal)
+        const templates = data.resourceTemplates
+        if (templates?.unavailable || !Array.isArray(templates?.resourceTemplates)) {
+          throw new Error(templates?.error || '服务未返回资源模板目录。')
+        }
+        return { data, catalog: templates.resourceTemplates }
       }
       function recordDiscovery(server, data) {
         setDiscovered(previous => ({ ...previous, [server.id]: data.toolsUnavailable ? undefined : data.tools ?? [] }))
@@ -358,6 +387,11 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       const addServer = () => { setActiveServer(draft.servers.length); setServicePane('connection'); onSelectServerId?.(); setDraft(previous => ({ ...previous, servers: [...previous.servers, emptyServer()] })) }
       const clearCheck = id => { if (id) setChecks(previous => { const next = { ...previous }; delete next[id]; return next }) }
       const serverDraftChanged = server => !server.platformComposition && JSON.stringify(server) !== JSON.stringify((state.value.servers ?? []).find(item => item.id === server.id))
+      const templateConnectionChanged = serverId => {
+        const connection = server => server && { ...server, tools: undefined }
+        return JSON.stringify(connection(draft.servers.find(server => server.id === serverId)))
+          !== JSON.stringify(connection((state.value.servers ?? []).find(server => server.id === serverId)))
+      }
       const checkOf = server => server && !serverDraftChanged(server) && checks[server.id]?.revision === state.revision ? checks[server.id] : null
       const editServer = (index, field, value) => {
         if (field !== 'tools') clearCheck(draft.servers[index]?.id)
@@ -424,6 +458,7 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                   if (matched !== value && !migrated[index].values.includes(matched)) migrated[index].values.push(matched)
                   return [matched]
                 }
+                if (openapi && category.field === 'resourceTemplates' && /^\/(?!\/)/.test(resourceAddressIdentity(value))) return [value]
                 if (!removed[index].values.includes(value)) removed[index].values.push(value)
                 return []
               }))]
@@ -563,6 +598,26 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
               if (server.loginTokenPath && !server.loginTokenPath.split('.').every(part => /^[A-Za-z_][\w-]*$/.test(part))) throw new Error('凭据字段路径无效')
             }
           }
+          const draftAdoptions = pendingTemplates.current.filter(update => {
+            if (update.revision !== value.revision) return false
+            const member = value.groups.find(group => group.id === update.groupId)?.members.find(item => item.serverId === update.serverId)
+            return member?.resourceTemplates?.includes(update.current) && !member.resourceTemplates.includes(update.saved)
+          })
+          for (const update of draftAdoptions) {
+            if (templateConnectionChanged(update.serverId)) {
+              throw new Error(`服务 ${update.serverId} 的连接已有更改，请撤销模板采用后先保存连接，再重新检测。`)
+            }
+          }
+          for (const serverId of new Set(draftAdoptions.map(update => update.serverId))) {
+            const { catalog } = await readTemplates(serverId)
+            for (const update of draftAdoptions.filter(item => item.serverId === serverId)) {
+              const observed = inspectOpenApiTemplate(update.saved, catalog)
+              if (!observed.item || observed.item.uriTemplate !== update.current
+                || templateSchemaSignature(observed.item.inputSchema) !== update.schema) {
+                throw new Error(`服务 ${update.serverId} 的目录已经变化，请重新检测接口更新并核对草稿。`)
+              }
+            }
+          }
           const response = await write([
             { op: 'set', path: ['servers'], value: value.servers },
             { op: 'set', path: ['groups'], value: value.groups },
@@ -576,8 +631,31 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
             setDraft(saved)
           }
           if (response.ok) setCatalog(null)
+          if (response.ok) pendingTemplates.current = []
           if (response.ok) cancelConnectionTests()
         } catch (error) { setStatus(String(error)) }
+        finally { setBusy(false) }
+      }
+      const deleteGroup = async (group, index, savedGroup) => {
+        if (!window.confirm(savedGroup ? `删除分组「${group.id}」？现有 MCP 链接将失效。` : `删除未保存的分组「${group.id}」？`)) return
+        const remaining = previous => previous.groups.filter((_, at) => at !== index)
+        if (!savedGroup) {
+          setDraft(previous => ({ ...previous, groups: remaining(previous) }))
+          setActiveGroup(Math.max(0, index - 1))
+          return
+        }
+        setBusy(true)
+        setStatus('')
+        try {
+          const response = await write([{ op: 'deleteGroup', path: ['groups', group.id] }], draft.revision)
+          if (!response.ok) throw new Error(response.error.message)
+          const saved = response.value
+          draftBase.current = JSON.stringify({ servers: saved.value.servers, groups: saved.value.groups, sharedToken: saved.value.sharedToken })
+          setDraft(previous => ({ ...previous, groups: remaining(previous), revision: saved.revision }))
+          setActiveGroup(Math.max(0, index - 1))
+          setCatalog(null)
+          setStatus('分组已删除，原 MCP 链接已失效。')
+        } catch (error) { setStatus(`删除失败：${error.message}`) }
         finally { setBusy(false) }
       }
       const toggleSelection = (groupIndex, serverId, field, value) => editGroup(groupIndex, group => {
@@ -659,6 +737,86 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
       const duplicateIds = editingGroup ? duplicateMemberIds(editingGroup.members) : []
       const savedGroup = (state.value.groups ?? []).find(group => group.id === editingGroup?.id)
       const savedDuplicateIds = savedGroup ? duplicateMemberIds(savedGroup.members) : []
+      const templateSources = !savedDuplicateIds.length ? (savedGroup?.members ?? []).flatMap(member => {
+        const server = savedServers.find(item => item.id === member.serverId && item.specUrl && !item.platformSource && item.enabled !== false)
+        return server && member.resourceTemplates?.length ? [{ server, saved: member.resourceTemplates }] : []
+      }) : []
+      const canReviewTemplates = active && !busy && !conflict && !duplicateIds.length && templateSources.length > 0
+      const closeTemplateReview = () => {
+        templateRequest.current?.abort()
+        templateRequest.current = null
+        templateDialog.current?.close()
+        setTemplateReview(null)
+      }
+      async function detectTemplateUpdates() {
+        templateRequest.current?.abort()
+        const controller = new AbortController()
+        templateRequest.current = controller
+        const { signal } = controller
+        const scope = templateReviewScope
+        setTemplateReview({ scope, groupId: savedGroup.id, pending: true, results: [] })
+        const results = []
+        // 与连接批量测试共用四路发现上限，避免排队占用超时窗口。
+        for (let start = 0; start < templateSources.length && !signal.aborted; start += 4) {
+          results.push(...await Promise.all(templateSources.slice(start, start + 4).map(async ({ server, saved }) => {
+            const serverId = server.id
+            if (templateConnectionChanged(serverId)) return { serverId, error: '连接草稿已修改，请先保存连接。' }
+            try {
+              const { data, catalog } = await readTemplates(serverId, signal)
+              if (!signal.aborted) recordDiscovery(server, data)
+              return { serverId, rows: saved.map(uri => ({ saved: uri, ...inspectOpenApiTemplate(uri, catalog) })) }
+            } catch (error) { return { serverId, error: error.message } }
+          })))
+          if (!signal.aborted && templateRequest.current === controller) {
+            setTemplateReview({ scope, groupId: savedGroup.id, pending: start + 4 < templateSources.length, results: [...results] })
+          }
+        }
+      }
+      function updateTemplateDraft(serverId, row, undo = false) {
+        const groupId = editingGroup.id
+        const member = editingGroup.members.find(item => item.serverId === serverId)
+        const selected = member?.resourceTemplates ?? []
+        const sameUpdate = update => update.revision === draft.revision && update.groupId === groupId
+          && update.serverId === serverId && update.saved === row.saved
+        const existing = pendingTemplates.current.find(sameUpdate)
+        if (undo) {
+          if (!existing || !selected.includes(existing.current)) return
+          pendingTemplates.current = pendingTemplates.current.filter(update => !sameUpdate(update))
+          const retained = pendingTemplates.current.some(update => update.groupId === groupId && update.serverId === serverId
+            && update.current === existing.current)
+          editGroup(activeGroup, group => {
+            const target = group.members.find(item => item.serverId === serverId)
+            const restored = target.resourceTemplates.filter(uri => uri !== existing.current || retained || existing.alreadySelected)
+            restored.splice(existing.index, 0, row.saved)
+            target.resourceTemplates = [...new Set(restored)]
+          })
+          return
+        }
+        if (!selected.includes(row.saved) || !state.writable || conflict) return
+        const current = row.item.uriTemplate
+        const related = pendingTemplates.current.find(update => update.revision === draft.revision && update.groupId === groupId
+          && update.serverId === serverId && update.current === current)
+        pendingTemplates.current = [...pendingTemplates.current.filter(update => !sameUpdate(update)), {
+          revision: draft.revision, groupId, serverId, saved: row.saved, current, index: selected.indexOf(row.saved),
+          alreadySelected: related?.alreadySelected ?? selected.includes(current),
+          schema: templateSchemaSignature(row.item.inputSchema),
+        }]
+        editGroup(activeGroup, group => {
+          const target = group.members.find(item => item.serverId === serverId)
+          target.resourceTemplates = [...new Set(target.resourceTemplates.map(uri => uri === row.saved ? current : uri))]
+        })
+      }
+      const detectButton = page === 'groups' && <button type="button" disabled={!canReviewTemplates}
+        title={templateSources.length ? undefined : '请先保存分组，并选择已启用的直连 OpenAPI 资源模板。'} onClick={() => void detectTemplateUpdates()}>检测接口更新</button>
+      const tokenNeeded = page === 'groups' && savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !state.value.sharedToken
+      const saveDisabled = busy || !state.writable || !(isDirty || tokenNeeded) || conflict
+      const saveButton = className => <button className={className} type="button"
+        onClick={() => save()} disabled={saveDisabled}>保存更改</button>
+      const stagedTemplate = (serverId, saved) => {
+        const selected = editingGroup.members.find(item => item.serverId === serverId)?.resourceTemplates ?? []
+        return pendingTemplates.current.find(update => update.revision === draft.revision && update.groupId === editingGroup.id
+          && update.serverId === serverId && update.saved === saved && selected.includes(update.current) && !selected.includes(saved))
+      }
       const linkReady = !!savedGroup && !duplicateIds.length && !savedDuplicateIds.length
         && !!state.value.sharedToken && draft.sharedToken === state.value.sharedToken
       const linkedMembers = linkReady ? savedGroup.members : editingGroup?.members ?? []
@@ -677,13 +835,49 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
             ? `${batch.running ? '正在检查' : batch.cancelled ? '检查已取消' : '检查完成'} ${batch.completed}/${batch.total} · 成功 ${batch.succeeded} · 部分可用 ${batch.partial} · 失败 ${batch.failed} · 停用跳过 ${batch.skipped}`
             : '按已保存配置检查已启用服务'}</span>
         </>, connectionTestTarget)}
-        {toolbarTarget && renderToolbar ? renderToolbar(isDirty ? <button className="harness-primary" type="button" onClick={() => save()} disabled={busy || !state.writable}>保存更改</button> : null, toolbarTarget) : <div className="mcp-toolbar">
+        {toolbarTarget && renderToolbar ? renderToolbar(<>{detectButton}{(page === 'groups' || isDirty) && saveButton('harness-primary')}</>, toolbarTarget) : <div className="mcp-toolbar">
           <div><strong>MCP 服务与分组配置</strong><p>保存后新建会话验证连接和工具发现。</p></div>
-          <button className="mcp-primary" type="button" onClick={() => save()} disabled={busy || !state.writable || !isDirty}>保存更改</button>
+          <div className="mcp-actions">{detectButton}{saveButton('mcp-primary')}</div>
         </div>}
+        {visibleTemplateReview && <dialog className="mcp-template-dialog" ref={templateDialog} aria-labelledby="mcp-template-review-title"
+          onCancel={event => { event.preventDefault(); closeTemplateReview() }}>
+          <header className="mcp-card-head"><div><h2 id="mcp-template-review-title">检测接口更新</h2>
+            <p className="mcp-muted">分组 {visibleTemplateReview.groupId} · 对照已保存的 OpenAPI 资源模板参数</p></div>
+            <button type="button" onClick={closeTemplateReview}>关闭</button>
+          </header>
+          {visibleTemplateReview.pending && <p role="status">正在读取接口规范…</p>}
+          {!visibleTemplateReview.pending && !visibleTemplateReview.results.some(result => result.error || result.rows.some(row => row.state !== 'unchanged'))
+            && <p role="status">未发现已选模板地址或参数名称的变化。</p>}
+          {visibleTemplateReview.results.map(({ serverId, error, rows = [] }) => <section key={serverId} aria-label={serverId}>
+            {error && <p role="status">{serverId}：检测失败。{error}</p>}
+            {(error ? templateSources.find(source => source.server.id === serverId)?.saved.map(saved => ({ saved, state: 'unchecked' })) ?? [] : rows)
+              .filter(row => row.state !== 'unchanged' && row.state !== 'unchecked' || stagedTemplate(serverId, row.saved)).map(row => {
+              const selected = editingGroup.members.find(item => item.serverId === serverId)?.resourceTemplates ?? []
+              const staged = stagedTemplate(serverId, row.saved)
+              const current = row.item?.uriTemplate
+              return <article key={row.saved}>
+                <h3>{serverId}{row.item && ` · ${row.item.name}`}</h3>
+                <dl><div><dt>已选模板</dt><dd><code>{row.saved}</code></dd></div>
+                  {current && <div><dt>当前模板</dt><dd><code>{current}</code></dd></div>}
+                  {row.added?.length > 0 && <div><dt>新增参数</dt><dd>{row.added.map(item => `${item.name}（${item.required ? '必填' : '可选'}）`).join('、')}</dd></div>}
+                  {row.removed?.length > 0 && <div><dt>移除参数</dt><dd>{row.removed.join('、')}</dd></div>}
+                </dl>
+                <p>{row.state === 'compatible' ? (row.added.length ? '旧模板可继续调用。' : '仅参数顺序变化，旧模板可继续调用。')
+                  : row.state === 'changed' ? '旧模板不可用。采用新版后，请核对调用方的参数。'
+                  : row.state === 'ambiguous' ? '发现多个匹配模板，请到分组中核对实际接口。'
+                  : row.state === 'unavailable' ? '当前目录没有匹配的资源模板，请在分组中核对接口路径和资源类型。' : ''}</p>
+                <div className="mcp-actions">{staged ? <><span>草稿中已采用 <code>{staged.current}</code>。</span>
+                  <button type="button" disabled={busy} onClick={() => updateTemplateDraft(serverId, row, true)}>撤销采用</button></>
+                  : row.item && <button className="mcp-primary" type="button" disabled={!state.writable || busy || conflict || !selected.includes(row.saved)}
+                    onClick={() => updateTemplateDraft(serverId, row)}>采用新版</button>}</div>
+              </article>
+            })}
+          </section>)}
+          {!visibleTemplateReview.pending && <div className="mcp-actions"><button type="button" onClick={() => void detectTemplateUpdates()}>重新检测</button></div>}
+        </dialog>}
         {conflict && <div className="mcp-note" role="alert">配置已在其他位置更新，当前草稿已保留。原版本保存会发生配置版本冲突。
           <div className="mcp-actions">{button('复制本地草稿', () => copy('draft', draftContent, () => setCopiedDraft(draftContent)))}
-            {button('读取最新配置', () => { setRecoveryDraft(structuredClone(draft)); draftBase.current = incomingContent; setDraft({ servers: structuredClone(state.value.servers ?? []), groups: structuredClone(state.value.groups ?? []), sharedToken: state.value.sharedToken ?? '', revision: state.revision }); setCopiedDraft('') }, copiedDraft !== draftContent)}{copyFeedback('draft', draftContent)}</div>
+            {button('读取最新配置', () => { setRecoveryDraft(structuredClone(draft)); pendingTemplates.current = []; draftBase.current = incomingContent; setDraft({ servers: structuredClone(state.value.servers ?? []), groups: structuredClone(state.value.groups ?? []), sharedToken: state.value.sharedToken ?? '', revision: state.revision }); setCopiedDraft('') }, copiedDraft !== draftContent)}{copyFeedback('draft', draftContent)}</div>
         </div>}
         {recoveryDraft && <div className="mcp-note">之前的草稿已保留，可复制后手工对照最新配置。
           <div className="mcp-actions">{button('复制保留草稿', () => copy('recovery', JSON.stringify(recoveryDraft)))}{copyFeedback('recovery', JSON.stringify(recoveryDraft))}</div>
@@ -849,7 +1043,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                 </aside>
                 {editingGroup ? <div className="mcp-card">
                   <div className="mcp-card-head"><div><h3>{editingGroup.id || '新分组'}</h3><p className="mcp-muted">仅开放此组勾选的工具与资源。</p></div></div>
-                  <section className="mcp-section"><div className="mcp-fields"><label className="mcp-field">分组 ID{input(editingGroup.id, value => editGroup(activeGroup, group => { group.id = value }))}</label></div>
+                  <section className="mcp-section"><div className="mcp-fields"><label className="mcp-field">分组 ID{input(editingGroup.id, value => {
+                    if (!savedGroup) editGroup(activeGroup, group => { group.id = value })
+                  }, { readOnly: Boolean(savedGroup) })}{savedGroup && <small>保存后 ID 固定。使用新 ID 时请删除此分组并重新创建。</small>}</label></div>
                     {/^[A-Za-z0-9_-]{1,32}$/.test(editingGroup.id) && <div className="mcp-actions"><span className="mcp-muted">MCP 链接</span>{linkReady && <code className="mcp-link">{new URL(`mcp/groups/${editingGroup.id}/v2`, state.publicUrl ?? document.baseURI).href}</code>}
                       {button('调试分组', () => openGroupDiagnostic(savedGroup.id), !linkReady)}
                       {button('复制分组链接', () => copy(`group:${editingGroup.id}`, new URL(`mcp/groups/${editingGroup.id}/v2`, state.publicUrl ?? document.baseURI).href), !linkReady)}
@@ -861,10 +1057,10 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                     {editingGroup.id && !/^[A-Za-z0-9_-]{1,32}$/.test(editingGroup.id) && <p className="mcp-muted">分组 ID 须为 1–32 个字母、数字、下划线或连字符。</p>}
                     {!!duplicateIds.length && <div className="mcp-note">服务 {duplicateIds.join('、')} 在此分组中有重复成员，v2 链接不可用。合并会对工具、资源 URI 和资源模板取并集，并改变旧版分组的目标摘要；请保存后重新发现工具。
                       <div className="mcp-actions">{button('合并同源成员', () => mergeDuplicateMembers(activeGroup))}</div></div>}
-                    {!duplicateIds.length && !!savedDuplicateIds.length && <div className="mcp-muted">重复成员已在草稿中合并；保存并等待配置刷新后，v2 链接才可使用。{button("保存更改", () => save(), busy || !state.writable)}</div>}
-                    {!savedGroup && !duplicateIds.length && <div className="mcp-muted">此分组尚未保存；保存后才会生成可用链接。{button("保存更改", () => save(), busy || !state.writable)}</div>}
-                    {!!savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !state.value.sharedToken && <div className="mcp-muted">保存配置时自动准备访问 Token 和分组链接。{button('保存更改', () => save(), busy || !state.writable)}</div>}
-                    {!!savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !!state.value.sharedToken && draft.sharedToken !== state.value.sharedToken && <div className="mcp-muted">新 Token 尚未保存；保存后再复制分组链接。{button("保存更改", () => save(), busy || !state.writable)}</div>}
+                    {!duplicateIds.length && !!savedDuplicateIds.length && <div className="mcp-muted">重复成员已在草稿中合并；保存并等待配置刷新后，v2 链接才可使用。</div>}
+                    {!savedGroup && !duplicateIds.length && <p className="mcp-muted">此分组尚未保存。保存后会生成可用链接。</p>}
+                    {!!tokenNeeded && <div className="mcp-muted">保存配置时自动准备访问 Token 和分组链接。</div>}
+                    {!!savedGroup && !duplicateIds.length && !savedDuplicateIds.length && !!state.value.sharedToken && draft.sharedToken !== state.value.sharedToken && <p className="mcp-muted">保存新 Token 后即可复制分组链接。</p>}
                     {linkReady && isDirty && <p className="mcp-muted">当前草稿尚未保存；链接仍使用上次保存的配置。</p>}
                     <p className="mcp-muted">通过 Authorization: Bearer &lt;统一访问 Token&gt; 调用。分组作为对外命名边界：工具使用原始名称，DSH 连接名使用完整分组 ID，仅添加一次分组命名空间。DSH 名称超过 64 个字符或含不支持的字符时会缩短。</p>
                   </section>
@@ -897,7 +1093,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                           const fullName = publishedName && `mcp__${editingGroup.id}__${publishedName}`
                           const publicName = item?.groupPublicNames?.[editingGroup.id]
                           const shortened = fullName && (fullName.length > 64 || /[^A-Za-z0-9_-]/.test(fullName))
-                          return { value, item, label: item?.title || item?.name || value,
+                          const compatible = !item && server.specUrl && !server.platformSource && section.field === 'resourceTemplates'
+                            && selected.resourceTemplates.includes(value) && inspectOpenApiTemplate(value, section.discovered ?? []).state === 'compatible'
+                          return { value, item, compatible, label: item?.title || item?.name || value,
                             operation, choices: [{ field: section.field, value, title: section.field === 'names' ? '工具调用' : section.field === 'resourceUris' ? '资源读取' : '资源模板读取' }],
                             searchNames: [item?.groupToolName],
                             details: [...new Set([item?.originLabel, item?.name, value, publishedName,
@@ -939,8 +1137,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                           {needsMerge && <p className="mcp-muted">此来源有重复成员，请先合并再编辑选择。</p>}
                           {!server.platformComposition && <button className="mcp-quiet" type="button" onClick={() => void callTest(server.id)} disabled={busy || batch?.running || !server.id || server.enabled === false}>发现工具与资源</button>}
                           {sections.filter(section => section.items.length || !section.merged.length).map(section => <section key={section.field}><h4>{section.title}</h4>
-                            {section.visibleItems.length ? <div className="mcp-tools">{section.visibleItems.map(({ value, item, label, details, operation, choices }) => {
-                              const info = <span className="mcp-check-info"><span>{label}{selected[section.field].includes(value) && Array.isArray(section.discovered) && !item && <span className="mcp-muted">（当前未发现）</span>}</span>
+                            {section.visibleItems.length ? <div className="mcp-tools">{section.visibleItems.map(({ value, item, compatible, label, details, operation, choices }) => {
+                              const info = <span className="mcp-check-info"><span>{label}{selected[section.field].includes(value) && Array.isArray(section.discovered) && !item
+                                && <span className="mcp-muted">{compatible ? '（旧模板可用）' : '（当前未发现）'}</span>}</span>
                                 {operation && <span className="mcp-http-operation"><strong>{operation.method}</strong><code>{operation.path}</code></span>}
                                 {details.filter(detail => detail !== label).map(detail => <small className="mcp-muted" key={detail}>{detail}</small>)}
                               </span>
@@ -959,11 +1158,9 @@ type ModuleLoader = { load(value: { id: string, factory: (require: (name: string
                     {editingGroup.members.filter(member => !visibleServers.some(server => server.id === member.serverId)).map(member => <p className="mcp-note" key={member.serverId}>已选来源 {member.serverId} 不在服务列表中；请恢复该服务或取消此分组引用。</p>)}
                     {!visibleServers.length && <p className="mcp-note">请先添加 MCP 服务器。</p>}
                   </section>
-                  <div className="mcp-actions"><button className="mcp-danger" type="button" onClick={() => {
-                    if (!window.confirm(`删除分组「${editingGroup.id}」？`)) return
-                    setDraft(previous => ({ ...previous, groups: previous.groups.filter((_, at) => at !== activeGroup) }))
-                    setActiveGroup(Math.max(0, activeGroup - 1))
-                  }}>删除分组</button></div>
+                  <div className="mcp-actions"><button className="mcp-danger" type="button"
+                    disabled={busy || Boolean(savedGroup) && (!state.writable || conflict)}
+                    onClick={() => deleteGroup(editingGroup, activeGroup, savedGroup)}>删除分组</button></div>
                 </div> : <div className="mcp-card mcp-empty"><strong>暂无分组</strong><p>从左侧新增工具与资源分组。</p></div>}
               </div>
             </>}

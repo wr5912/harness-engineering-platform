@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto'
 import { assertConnectionReady } from './connection.ts'
 import { DiscoveryBudget, limitedText } from './limits.ts'
 import { discover } from './discovery.ts'
+import type { OpenApiResourceOptions } from './resource-address.ts'
 import { readApiDescription, buildApiRequest, structuredSchema } from '../../platform/plugin/src/mcp/openapi-client.ts'
 import { serviceFetch, openApiError, type OpenApiStage } from '../../platform/plugin/src/mcp/openapi-http.ts'
 
 const MAX_DOCUMENT = 2 * 1024 * 1024
 const MAX_RESULT = 1024 * 1024
-const OPENAPI_RESPONSE_META_KEY = 'io.deepseek.dsh/openapi-response'
+export const OPENAPI_RESPONSE_META_KEY = 'io.deepseek.dsh/openapi-response'
 
 function requestSignal(server: any): AbortSignal {
   const timeout = AbortSignal.timeout(server.platformTimeoutMs ?? 20_000)
@@ -164,8 +165,8 @@ async function loadOpenApiDocument(server: any): Promise<any> {
   return { ...description, tools, businessTools, resources, resourceTemplates, readable, server }
 }
 
-export async function execute(source: any, item: any, args: any): Promise<{ response: Response; text: string; uri: string }> {
-  const { url, init } = buildApiRequest(source, item, args)
+export async function execute(source: any, item: any, args: any, omittedQueryNames?: string[]): Promise<{ response: Response; text: string; uri: string }> {
+  const { url, init } = buildApiRequest(source, item, args, omittedQueryNames)
   const controlled = { serverId: source.server.id, operationId: item.name, kind: 'write',
     target: url.href, method: item.method.toUpperCase(), args,
     schemaDigest: createHash('sha256').update(JSON.stringify(item.raw)).digest('hex') }
@@ -190,17 +191,28 @@ export async function callOpenApiTool(source: any, name: string, args: any): Pro
     isError: !response.ok, _meta: { [OPENAPI_RESPONSE_META_KEY]: { status: response.status } } }
 }
 
-async function readResourceOperation(source: any, item: any, args: any, uri: string): Promise<any> {
-  const { response, text } = await execute(source, item, args)
+async function readResourceOperation(source: any, item: any, args: any, uri: string, omittedQueryNames?: string[]): Promise<any> {
+  const { response, text } = await execute(source, item, args, omittedQueryNames)
   if (!response.ok) throw openApiError(new Error(`HTTP ${response.status} ${response.statusText}`), { stage: 'operation', url: item.uri, method: item.method.toUpperCase(), httpStatus: response.status })
   return { contents: [{ uri, mimeType: response.headers.get('content-type')?.split(';')[0] || 'application/json', text }] }
 }
 
-export async function readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>): Promise<any> {
+function decodeResourcePathArguments(item: any, args: Record<string, unknown>): Record<string, unknown> {
+  const taskId = args.taskId
+  if (typeof taskId !== 'string' || !/^[1-9][0-9]{0,15}$/.test(taskId)
+    || !['integer', 'number'].includes(item.inputSchema.properties.taskId?.type)
+    || !item.parameters.some((parameter: any) => parameter.in === 'path' && parameter.name === 'taskId')) return args
+  const value = Number(taskId)
+  // Resource URI 的路径变量是文本。仅将可以精确表示的纯数值契约转回数字。
+  return Number.isSafeInteger(value) && String(value) === taskId ? { ...args, taskId: value } : args
+}
+
+export async function readOpenApiResource(source: any, uri: string, args?: Record<string, unknown>, options: OpenApiResourceOptions = {}): Promise<any> {
   if (args !== undefined) {
     const resource = [...source.resources, ...source.resourceTemplates].find(item => (item.uri ?? item.uriTemplate) === uri)
     if (!resource) throw new Error('Resource URI 不属于当前 OpenAPI 范围')
-    return readResourceOperation(source, source.operations.get(resource.name), args, uri)
+    const item = source.operations.get(resource.name)
+    return readResourceOperation(source, item, options.uriArguments ? decodeResourcePathArguments(item, args) : args, uri, options.omittedQueryNames)
   }
   const request = new URL(uri)
   if (request.hash) throw new Error('Resource URI 不属于当前 OpenAPI 范围')
@@ -222,7 +234,7 @@ export async function readOpenApiResource(source: any, uri: string, args?: Recor
       const value = request.searchParams.get(name)
       if (value !== null) args[name] = value
     }
-    return readResourceOperation(source, item, args, uri)
+    return readResourceOperation(source, item, decodeResourcePathArguments(item, args), uri)
   }
   throw new Error('Resource URI 不属于当前 OpenAPI 范围')
 }

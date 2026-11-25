@@ -83,7 +83,7 @@ async function fixture(t, mcp) {
   const preset = {}, agent = { id: 'fixture-agent' }, scope = createScope(ctx, agent, { parent: preset })
   agent.ctx = scope.ctx
   t.after(async () => { await scope.dispose(); await loaded.dispose(); await ctx.fiber.dispose() })
-  return { ctx, agent, home, root, emit() { ctx.emit('agent/created', { agent }) } }
+  return { ctx, agent, home, root, routes, emit() { ctx.emit('agent/created', { agent }) } }
 }
 test('组合发现、调用、状态、明细和报告全部请求远端平台，智能体不装配执行器', async t => {
   const calls = [], names = ['run_probe', 'get_composition_run', 'get_composition_details', 'get_composition_artifact']
@@ -137,6 +137,7 @@ test('按名称选择分组工具时，原生客户端发现与调用使用相�
   assert.equal(f.ctx.tools.get('mcp__selected__other', f.agent), undefined)
   const result = await f.ctx.tools.get('mcp__selected__ping', f.agent).execute({}, { agent: f.agent, signal: new AbortController().signal })
   assert.equal(result.content[0].text, 'pong')
+  assert.ok(f.routes.some(route => route.path === '/mcp/groups'), '独立运行时保留原生分组路由')
 })
 
 test('导出种子经独立 Runtime 装载有凭据和匿名的天气来源，保留业务工具和资源身份', async t => {
@@ -219,15 +220,14 @@ test('纯资源分组通过实际 SDK 挂载原生资源和模板，读取保持
   assert.equal(read.contents[0].text, 'resource-value')
   assert.equal(read.contents[0].uri, resources.resources[0].uri)
 })
-test('修改 MCP 地址后按唯一同路径资源重新绑定，歧义与未选资源不装载', async t => {
+test('本地分组只挂载现成 MCP 服务中 URI 精确匹配的资源', async t => {
   const old = 'http://old.invalid:1234', current = 'http://current.invalid:5678'
   const reads = []
   const protocol = createMcpHandler(() => {
     const server = new McpServer({ name: 'moved-resources', version: '1' }, { capabilities: { resources: {} } })
     server.server.setRequestHandler('resources/list', async () => ({ resources: [
       { uri: current + '/status', name: 'get_status' },
-      { uri: current + '/ambiguous', name: 'ambiguous_one' },
-      { uri: 'http://other.invalid/ambiguous', name: 'ambiguous_two' },
+      { uri: current + '/stale', name: 'stale_alias' },
       { uri: current + '/unselected', name: 'unselected' },
     ] }))
     server.server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [
@@ -242,10 +242,10 @@ test('修改 MCP 地址后按唯一同路径资源重新绑定，歧义与未选
   t.after(() => protocol.close())
   const upstream = await serve(t, toNodeHandler(protocol))
   const f = await fixture(t, { servers: [{ id: 'source', enabled: true, url: upstream.origin + '/mcp', tools: { mode: 'all', names: [] } }],
-    groups: [{ id: 'moved', members: [{ serverId: 'source', names: [], resourceUris: [old + '/status', old + '/ambiguous'],
-      resourceTemplates: [old + '/items/{id}'] }] }], sharedToken: 'e'.repeat(64), mountServerIds: ['moved'] })
+    groups: [{ id: 'moved', members: [{ serverId: 'source', names: [], resourceUris: [current + '/status', old + '/stale'],
+      resourceTemplates: [current + '/items/{id}'] }] }], sharedToken: 'e'.repeat(64), mountServerIds: ['moved'] })
   f.emit()
-  await until(() => f.ctx.tools.get('mcp__moved__get_item', f.agent), '迁移后的资源工具')
+  await until(() => f.ctx.tools.get('mcp__moved__get_item', f.agent), '现成 MCP 服务的资源工具')
   const exec = { agent: f.agent, signal: new AbortController().signal }
   const resources = await f.ctx.tools.get('list_mcp_resources', f.agent).execute({ server: 'moved' }, exec)
   assert.equal(resources.resources.length, 1)
@@ -253,7 +253,7 @@ test('修改 MCP 地址后按唯一同路径资源重新绑定，歧义与未选
   const result = await f.ctx.tools.get('mcp__moved__get_item', f.agent).execute({ id: 'one' }, exec)
   assert.equal(result.content[0].text, 'moved-resource')
   assert.deepEqual(reads, [current + '/status', current + '/items/one'])
-  for (const name of ['ambiguous_one', 'ambiguous_two', 'unselected']) assert.equal(f.ctx.tools.get(`mcp__moved__${name}`, f.agent), undefined)
+  for (const name of ['stale_alias', 'unselected']) assert.equal(f.ctx.tools.get(`mcp__moved__${name}`, f.agent), undefined)
   const unselected = 'mcp-group:/moved/source/r/' + Buffer.from(current + '/unselected').toString('base64url')
   await assert.rejects(f.ctx.tools.get('read_mcp_resource', f.agent).execute({ server: 'moved', uri: unselected }, exec))
 })

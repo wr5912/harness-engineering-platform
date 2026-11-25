@@ -38,6 +38,7 @@ const roleInputs = {
     'platform/plugin/src/models/harness-runtime.ts',
     'platform/plugin/src/redact.ts',
     'runtime/adapters/dsh-container/runtime-packages.mjs',
+    'runtime/adapters/dsh-container/profile-bundles.mjs',
   ],
   'native-mcp': [
     'manager-source:mcp-group-server.ts',
@@ -45,6 +46,7 @@ const roleInputs = {
     'manager-source:openapi.ts',
     'platform/plugin/src/mcp/openapi-client.ts',
     'platform/plugin/src/mcp/openapi-http.ts',
+    'platform/plugin/src/mcp/http.ts',
     'platform/plugin/src/standalone/native-mcp.ts',
   ],
 }

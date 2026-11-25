@@ -126,7 +126,7 @@ services:
         target: /var/lib/dsh/node_modules
         read_only: true
       - type: bind
-        source: ./verification-home-controls/module-deny
+        source: ${DSH_WEB_PROFILE_MODULES_HOST:-./verification-home-controls/module-deny}
         target: /var/lib/dsh/profiles/web/node_modules
         read_only: true
       - type: bind

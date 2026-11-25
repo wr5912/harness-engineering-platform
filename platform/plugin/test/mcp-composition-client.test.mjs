@@ -11,10 +11,10 @@ const oldId = 'a'.repeat(64), currentId = 'b'.repeat(64)
 const oldConfig = { toolName: 'find_asset', title: '旧发布标题', description: '旧版说明', connectionId: 'source-one' }
 const currentConfig = { ...oldConfig, title: '当前发布标题', description: '当前说明' }
 
-function workbench(initialTarget = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }, { execute, action, readCatalog, source, queryExecution, readRun, confirm = () => true, storage = new Map(), extraCompositions = [] } = {}) {
+function workbench(initialTarget = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }, { execute, action, readCatalog, source, queryExecution, readRun, confirm = () => true, storage = new Map(), extraCompositions = [], publishedService } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], navigations = [], copied = []
   let cursor, effects, changed, tree, listener
-  let catalog = { revision: 'r1', connections: [{ kind: 'openapi', id: 'source-one' }], extension: null,
+  let catalog = { revision: 'r1', connections: [{ kind: 'openapi', id: 'source-one' }], extension: null, publishedService,
     compositions: [{ id: 'composition-one', published: { ...currentConfig, publishedAt: '2026-10-20T00:00:00Z' }, publishedVersionId: currentId,
       versions: [{ versionId: oldId, config: oldConfig, publishedAt: '2026-10-19T00:00:00Z' }, { versionId: currentId, config: currentConfig, publishedAt: '2026-10-20T00:00:00Z' }],
       graphs: { published: { nodes: [], edges: [] } } }, ...extraCompositions] }
@@ -64,7 +64,9 @@ function workbench(initialTarget = { page: 'mcp', tab: 'composition', compositio
   const menuItem = label => nodes().find(node => node.props?.onSelect && text(node) === label)
   render()
   return { render, settle, nodes, text, button, menuItem, calls, navigations, copied,
-    setActive(value) { props.active = value; render() }, setTarget(value) { props.target = value; render() }, externalUpdate(value) { catalog = value; listener?.(); render() } }
+    setActive(value) { props.active = value; render() }, setTarget(value) { props.target = value; render() },
+    setConfiguration(value) { props.configuration = value; render() },
+    externalUpdate(value) { catalog = value; listener?.(); render() } }
 }
 
 test('删除确认说明完整范围，取消不发送请求；清理失败保留对象并显示原因，成功清空选择', async () => {
@@ -112,6 +114,72 @@ test('组合深链恢复冻结发布版本，失效版本不回退到当前发�
   assert.equal(ui.button('测试（dry）'), undefined)
   assert.equal(ui.calls.filter(call => call.endpoint !== 'mcp/list').every(call => call.endpoint === 'mcp/compositionGraph' && call.payload.compositionId === 'composition-one' && [oldId, 'c'.repeat(64)].includes(call.payload.versionId)), true)
   assert.equal(ui.calls.at(-1).payload.versionId, 'c'.repeat(64))
+})
+
+test('草稿深链显示当前发布状态和版本 ID，并可切换到发布版本', async () => {
+  const draftRoute = id => ({ page: 'mcp', tab: 'composition', composition_id: id, version: 'draft' })
+  const draft = { ...currentConfig, title: '待编辑草稿', toolName: 'find_asset_draft' }
+  const ui = workbench(draftRoute('with-release'), {
+    extraCompositions: [
+      { id: 'with-release', draft, published: currentConfig, publishedVersionId: currentId, versions: [{ versionId: currentId, config: currentConfig }] },
+      { id: 'draft-only', draft },
+    ],
+  })
+  await ui.settle()
+  assert.match(ui.text(), /正在查看草稿 · 已有发布版本/)
+  assert.doesNotMatch(ui.text(), /草稿尚未发布/)
+  const drawer = ui.nodes().find(node => node.props?.title === '编排资料')
+  assert.match(ui.text(drawer), new RegExp(`当前发布版本 ID${currentId}`))
+  const versions = ui.nodes().find(node => node.props?.label === '编排版本')
+  assert.equal(versions.props.value, 'draft')
+  versions.props.onChange(currentId)
+  await ui.settle()
+  assert.equal(ui.navigations.at(-1).version_id, currentId)
+  assert.match(ui.text(), /当前版本已发布/)
+
+  ui.setTarget(draftRoute('draft-only'))
+  await ui.settle()
+  assert.match(ui.text(), /草稿尚未发布/)
+  assert.match(ui.text(), /发布后可加入分组/)
+  assert.doesNotMatch(ui.text(), /当前发布版本 ID/)
+})
+
+test('编排资料用当前发布工具和已保存分组展示运行查询绑定', async () => {
+  const draft = { ...currentConfig, toolName: 'find_asset_draft', kind: 'workflow', workflow: 'fixture' }
+  const published = { ...draft, toolName: 'find_asset', engine: 'lfx' }
+  const serviceId = 'platform-compositions'
+  const runQueries = ['get_composition_run', 'get_composition_artifact']
+  const ui = workbench({ page: 'mcp', tab: 'composition', composition_id: 'fixture', version: 'draft' }, {
+    extraCompositions: [{ id: 'fixture', draft, published, publishedVersionId: currentId }],
+    publishedService: { id: serviceId, tools: { names: [published.toolName, ...runQueries] } },
+  })
+  const group = (names, id = 'group-one') => ({ id, members: [
+    { serverId: serviceId, names },
+    { serverId: 'another-source', names: [published.toolName, ...runQueries] },
+  ] })
+  const saved = groups => ({ status: 'ready', value: { groups } })
+  ui.setConfiguration(saved([group([draft.toolName])]))
+  await ui.settle()
+  assert.match(ui.text(), /当前发布工具未加入分组/)
+  assert.equal(ui.button('group-one'), undefined)
+
+  ui.setConfiguration(saved([group([published.toolName, runQueries[0]])]))
+  await ui.settle()
+  assert.match(ui.text(), /已加入分组，部分分组缺少查询工具/)
+  assert.match(ui.text(), /缺少\s+get_composition_artifact/)
+  assert.doesNotMatch(ui.text(), /缺少\s+get_composition_run/)
+
+  ui.setConfiguration(saved([group([published.toolName, ...runQueries])]))
+  await ui.settle()
+  assert.match(ui.text(), /group-one · 已配置运行查询和报告读取/)
+  assert.doesNotMatch(ui.text(), /缺少查询工具/)
+  ui.button('group-one').props.onClick()
+  assert.equal(ui.navigations.at(-1).tab, 'groups')
+  assert.equal(ui.navigations.at(-1).group_id, 'group-one')
+  ui.setConfiguration({ ...saved([group([published.toolName, ...runQueries])]), error: '读取失败' })
+  await ui.settle()
+  assert.match(ui.text(), /分组配置暂不可用/)
+  assert.equal(ui.button('group-one'), undefined)
 })
 
 test('组合目录冲突后保留草稿，读取最新并手工重应用再保存', async () => {

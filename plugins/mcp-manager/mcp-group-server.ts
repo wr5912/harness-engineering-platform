@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import {
-  assertGroupTarget, callSelectedTool, GROUP_DISCOVERY_META_KEY, GROUP_TARGET_META_KEY, groupTargetDigest,
+  assertGroupTarget, callSelectedTool, validatedConfiguration, GROUP_DISCOVERY_META_KEY, GROUP_TARGET_META_KEY, groupTargetDigest,
   readGroupResource, readManagedResource, resourceCatalog, resourcesFor, send, serverName, snapshot,
   sourceWireCatalog, toolsFor, type GroupTransportRegistration, type GroupVersion, type Target,
 } from './mcp-client-core.ts'
@@ -24,8 +24,8 @@ async function serveMcp(req: any, res: any, target: Target, currentTarget?: () =
     ? withGroupRequest(req, method, run, wireRequest ?? rpcRequest) : run()
   const agentDigest = (value: any) => JSON.stringify([value?.id, value?.enabled, value?.specUrl, value?.url, value?.tools])
   const assertTarget = (request?: any) => {
+    if (target.kind === 'group') return assertGroupTarget(target, currentTarget, version, request)
     const current = currentTarget?.()
-    if (target.kind === 'group') assertGroupTarget(target, currentTarget, version, request)
     if (target.kind === 'agent' && currentTarget && (!current || current.kind !== 'agent' || current.server.enabled === false
       || agentDigest(current.server) !== agentDigest(target.server))) throw new Error('MCP 服务器目标已变化或已停用')
   }
@@ -115,7 +115,7 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
       const current = snapshot(config)
       const group = current.groups.find(item => item.id === id)
       if (!group) return send(res, 404, { error: 'group not found' })
-      await serveMcp(req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id), version,
+      await serveMcp(req, res, { kind: 'group', group, servers: current.servers }, () => currentGroup(id, validatedConfiguration(config)), version,
         config.withGroupRequest)
     })
   } }), 'mcp-manager.groups')

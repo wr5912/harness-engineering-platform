@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { sdkFiles } from '../../../../runtime/adapters/dsh-container/stage-standalone.mts'
 import { projectHarnessPresets } from '../../../plugin/src/models/harness-runtime.ts'
 import { agentCandidateDigest } from '../snapshot.mts'
 import type { AgentSourceSnapshot } from '../types.mts'
@@ -8,7 +9,7 @@ import type { AgentSourceSnapshot } from '../types.mts'
 export function stageSdkRuntime(staging: string, programRoot: string, snapshot: AgentSourceSnapshot): void {
   const root = join(staging, 'runtime')
   mkdirSync(root, { recursive: true })
-  for (const name of ['sdk-runner.mts', 'sdk-preset.mts', 'sdk-profile.patch.yml', 'sdk-module-links.mts', 'prepare-verification-home.mjs']) {
+  for (const name of sdkFiles) {
     const source = join(programRoot, 'runtime/adapters/dsh-container', name)
     if (!existsSync(source)) throw new Error(`SDK 运行组件缺失：${name}`)
     cpSync(source, join(root, name))

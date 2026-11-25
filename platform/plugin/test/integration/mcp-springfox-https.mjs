@@ -1,4 +1,4 @@
-// 先构建 fixtures/springfox-2.9.2；本验收运行真实 Java HTTPS 服务与实际 MCP 插件。
+// 先构建 fixtures/springfox-2.9.2；本验收运行真实 Java HTTP(S) 服务与实际 MCP 插件。
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -10,6 +10,7 @@ import { once } from 'node:events'
 import { build } from 'esbuild'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { serviceFetch, closeOpenApiTransports } from '../../src/mcp/openapi-http.ts'
+import { closeHttpTransports } from '../../src/mcp/http.ts'
 import { loadOpenApi, callOpenApiOperation } from '../../src/mcp/openapi.ts'
 import { managerSources } from '../../build.mjs'
 import { verifyMcpConsumer } from './springfox-mcp-consumer.mjs'
@@ -17,8 +18,12 @@ import { openApiEvidencePath } from '../../../testkit/acceptance-evidence.mts'
 
 const jar = resolve(process.env.HEP_SPRINGFOX_JAR ?? 'test/fixtures/springfox-2.9.2/target/springfox-https-fixture-1.0.jar')
 const output = openApiEvidencePath('springfox', process.env.HEP_SPRINGFOX_EVIDENCE)
+const protocol = process.env.HEP_SPRINGFOX_PROTOCOL ?? 'https'
+assert.ok(['http', 'https'].includes(protocol), 'HEP_SPRINGFOX_PROTOCOL must be http or https')
+const port = Number(process.env.HEP_SPRINGFOX_PORT ?? 0)
 const directory = await mkdtemp(join(tmpdir(), 'hep-springfox-'))
 let java, http, client, javaLog = ''
+const disposers = []
 try {
   await mkdir(output, { recursive: true })
   // 核对运行的 fat JAR，而非仅以 pom 声明作为版本证据。
@@ -40,29 +45,31 @@ print(json.dumps({'passed': True, 'dependencies': result}))
     '-keystore', store, '-storepass', 'fixture-only', '-keypass', 'fixture-only'], { stdio: 'ignore' })
   execFileSync(process.env.HEP_TEST_KEYTOOL ?? 'keytool', ['-exportcert', '-rfc', '-alias', 'fixture', '-keystore', store,
     '-storepass', 'fixture-only', '-file', certificate], { stdio: 'ignore' })
-  java = spawn(process.env.HEP_TEST_JAVA ?? 'java', ['-jar', jar, '--server.address=127.0.0.1', '--server.port=0',
-    '--server.servlet.context-path=/fixture', '--server.ssl.enabled=true', `--server.ssl.key-store=file:${store}`,
+  java = spawn(process.env.HEP_TEST_JAVA ?? 'java', ['-jar', jar, '--server.address=127.0.0.1', `--server.port=${port}`,
+    '--server.servlet.context-path=/fixture', `--server.ssl.enabled=${protocol === 'https'}`, `--server.ssl.key-store=file:${store}`,
     '--server.ssl.key-store-type=PKCS12', '--server.ssl.key-store-password=fixture-only', '--server.ssl.key-alias=fixture'])
   const ready = new Promise((resolve, reject) => {
-    const deadline = setTimeout(() => reject(new Error(`Java HTTPS 启动超时\n${javaLog}`)), 60_000)
+    const deadline = setTimeout(() => reject(new Error(`Java ${protocol} 启动超时\n${javaLog}`)), 60_000)
     java.on('error', reject)
     java.on('exit', code => { clearTimeout(deadline); reject(new Error(`Java 提前退出 ${code}\n${javaLog}`)) })
     for (const stream of [java.stdout, java.stderr]) stream.on('data', data => {
       javaLog += data
-      const match = javaLog.match(/Tomcat started on port\(s\): (\d+) \(https\)/)
-      if (match) { clearTimeout(deadline); resolve(`https://127.0.0.1:${match[1]}/fixture`) }
+      const match = javaLog.match(new RegExp(`Tomcat started on port\\(s\\): (\\d+) \\(${protocol}\\)`))
+      if (match && /Started Application in/.test(javaLog)) { clearTimeout(deadline); resolve(`${protocol}://127.0.0.1:${match[1]}/fixture`) }
     })
   })
   const origin = await ready, specUrl = origin + '/v2/api-docs'
   const server = { id: 'springfox', enabled: true, specUrl,
     authType: 'credential', authHeader: 'X-API-Key', apiKey: 'springfox-test-key', tools: { mode: 'all', names: [] } }
-  await assert.rejects(serviceFetch({ ...server, id: 'strict', insecureSkipVerify: false }, specUrl), /SELF_SIGNED_CERT/)
-  const raw = await (await serviceFetch(server, specUrl, { headers: { 'X-API-Key': server.apiKey } })).text()
+  if (protocol === 'https') await assert.rejects(serviceFetch({ ...server, id: 'strict', insecureSkipVerify: false }, specUrl), /SELF_SIGNED_CERT/)
+  const specification = await serviceFetch(server, specUrl, { headers: { 'X-API-Key': server.apiKey } })
+  const raw = await specification.text()
+  assert.equal(specification.status, 200, `GET ${specUrl}: HTTP ${specification.status}: ${raw}`)
   const spec = JSON.parse(raw)
   await writeFile(join(output, 'generated-swagger.json'), JSON.stringify(spec, null, 2) + '\n')
   // Springfox 默认可省略 schemes；Swagger 2.0 此时继承规范 URL 的协议。
   assert.equal(spec.swagger, '2.0'); assert.equal(spec.basePath, '/fixture')
-  if (spec.schemes) assert.ok(spec.schemes.includes('https'))
+  if (spec.schemes) assert.ok(spec.schemes.includes(protocol))
   assert.ok(spec.definitions.ItemInput.properties.detail.$ref)
   assert.equal(spec.securityDefinitions.fixtureKey.name, 'X-API-Key')
   const getName = spec.paths['/items/{id}'].get.operationId, postName = spec.paths['/items'].post.operationId
@@ -75,7 +82,7 @@ print(json.dumps({'passed': True, 'dependencies': result}))
     outfile: join(directory, 'manager.mjs'), bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
   const manager = await import(pathToFileURL(join(directory, 'manager.mjs')))
   const routes = [], token = 'b'.repeat(64), context = { webServer: { register: route => { routes.push(route); return () => {} }, publicPath: path => path },
-    connection: { requestRejection: () => undefined }, effect: fn => fn(), on: () => {}, provide(name, value) { this[name] = value } }
+    connection: { requestRejection: () => undefined }, effect(fn) { const dispose = fn(); if (dispose) disposers.push(dispose) }, on: () => {}, provide(name, value) { this[name] = value } }
   manager.apply(context, { servers: { get: () => [server] }, groups: { get: () => [] }, sharedToken: { get: () => token } })
   http = createServer((req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname
@@ -113,24 +120,30 @@ print(json.dumps({'passed': True, 'dependencies': result}))
   assert.deepEqual(legacy.discovery, openapiDiscovery)
   const response = await callOpenApiOperation(legacy, postName, { body }, new AbortController().signal)
   assert.equal(response.status, 201); assert.deepEqual(response.json, body)
-  const script = `import assert from 'node:assert/strict'; import { loadOpenApi, callOpenApiOperation } from ${JSON.stringify(new URL('../../src/mcp/openapi.ts', import.meta.url).href)};
+  if (protocol === 'https') {
+    const script = `import assert from 'node:assert/strict'; import { loadOpenApi, callOpenApiOperation } from ${JSON.stringify(new URL('../../src/mcp/openapi.ts', import.meta.url).href)};
     const source = await loadOpenApi(${JSON.stringify({ id: 'springfox-ca', specUrl, insecureSkipVerify: false, authHeader: 'X-API-Key', credentialRef: { kind: 'file', path: credential } })});
     const result = await callOpenApiOperation(source, ${JSON.stringify(postName)}, {body:${JSON.stringify(body)}}, new AbortController().signal);
     assert.equal(result.status,201); assert.deepEqual(result.json,${JSON.stringify(body)}); console.log('strict-private-ca-pass');`
-  const childEnv = { ...process.env, NODE_EXTRA_CA_CERTS: certificate }; delete childEnv.NODE_TLS_REJECT_UNAUTHORIZED
-  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: childEnv })
-  let childOutput = ''; for (const stream of [child.stdout, child.stderr]) stream.on('data', data => childOutput += data)
-  const [code] = await once(child, 'exit'); assert.equal(code, 0, childOutput)
+    const childEnv = { ...process.env, NODE_EXTRA_CA_CERTS: certificate }; delete childEnv.NODE_TLS_REJECT_UNAUTHORIZED
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: childEnv })
+    let childOutput = ''; for (const stream of [child.stdout, child.stderr]) stream.on('data', data => childOutput += data)
+    const [code] = await once(child, 'exit'); assert.equal(code, 0, childOutput)
+  }
   const consumer = await verifyMcpConsumer({ directory,
     platformUrl: `http://127.0.0.1:${http.address().port}/mcp/servers/springfox/v2`, platformToken: token, getName, postName, body })
   await writeFile(join(output, 'runtime-consumer.json'), JSON.stringify(consumer, null, 2) + '\n')
   const result = { passed: true, framework: { 'springfox-swagger-common': '2.9.2', 'springfox-swagger2': '2.9.2', 'swagger-annotations': '1.5.20', 'swagger-models': '1.5.20' },
-    specUrl, swagger: spec.swagger, basePath: spec.basePath, tools: tools.map(tool => tool.name), openapiDiscovery, checks: ['real-framework-generated-spec', 'real-form-data-and-file-parameters', 'operation-level-skip', 'management-discovery-diagnostics', 'default-skip-certificate-verification', 'strict-certificate-rejection', 'authenticated-discovery', 'int64-path', 'enum-and-array-query', 'nested-model', 'json-post-201', 'native-mcp-call', 'legacy-platform-call', 'strict-private-ca-call', ...consumer.checks] }
+    specUrl, swagger: spec.swagger, basePath: spec.basePath, tools: tools.map(tool => tool.name), openapiDiscovery,
+    checks: ['real-framework-generated-spec', 'real-form-data-and-file-parameters', 'operation-level-skip', 'management-discovery-diagnostics',
+      ...(protocol === 'https' ? ['default-skip-certificate-verification', 'strict-certificate-rejection', 'strict-private-ca-call'] : []),
+      'authenticated-discovery', 'int64-path', 'enum-and-array-query', 'nested-model', 'json-post-201', 'native-mcp-call', 'legacy-platform-call', ...consumer.checks] }
   await writeFile(join(output, 'result.json'), JSON.stringify(result, null, 2) + '\n')
   console.log(JSON.stringify(result))
 } finally {
   await writeFile(join(output, 'java.log'), javaLog.trimEnd() + '\n')
   await client?.close(); if (http) { http.closeAllConnections(); await new Promise(resolve => http.close(resolve)) }
+  for (const dispose of disposers.reverse()) await dispose()
   if (java && java.exitCode === null) { java.kill('SIGTERM'); await once(java, 'exit') }
-  await closeOpenApiTransports(); await rm(directory, { recursive: true, force: true })
+  await closeOpenApiTransports(); await closeHttpTransports(); await rm(directory, { recursive: true, force: true })
 }

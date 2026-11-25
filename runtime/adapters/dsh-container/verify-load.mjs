@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { decodeMountPath, fileSnapshot } from './tree-digest.mjs'
 import { runtimeInstallationClosure, validateFallback } from './prepare-verification-home.mjs'
+import { managedProfileBundles } from './profile-bundles.mjs'
 
 const mode = process.env.DSH_HARNESS_MODE
 if (mode !== 'verification') {
@@ -101,6 +102,7 @@ if (!homeMount || !homeMount.options.includes('rw')) {
 }
 
 const homeControlEvidence = {}
+const manifestPath = '/var/lib/dsh/profiles/web/package.json'
 {
   const controls = [
     {
@@ -126,7 +128,7 @@ const homeControlEvidence = {}
   ]
   controls.push({
     key: 'web_profile_manifest',
-    path: '/var/lib/dsh/profiles/web/package.json',
+    path: manifestPath,
     expected: process.env.DSH_EXPECT_WEB_MANIFEST_SHA,
   })
   for (const control of controls) {
@@ -165,18 +167,6 @@ const homeControlEvidence = {}
     sha256: `sha256:${createHash('sha256').update(webPatchBytes).digest('hex')}`,
     size: webPatchBytes.length,
   }
-  const manifestPath = '/var/lib/dsh/profiles/web/package.json'
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const bundles = manifest.dsh?.profile?.bundles
-  const baseBundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
-  const scheduleBundles = [...baseBundles, '@deepseek-ai/dsh-experimental-schedule-bundle']
-  if (manifest.name !== 'dsh-profile-web' || manifest.private !== true
-    || Object.keys(manifest.dependencies ?? {}).length !== 0
-    || manifest.dsh?.profile?.patchReload !== 'startup'
-    || (JSON.stringify(bundles) !== JSON.stringify(baseBundles)
-      && JSON.stringify(bundles) !== JSON.stringify(scheduleBundles))) {
-    throw new Error('web Profile manifest differs from locked startup tuple')
-  }
   for (const path of ['/var/lib/dsh/.env', '/work/harness/workspace/.env']) {
     const content = readFileSync(path, 'utf8')
     if (!/^(?:\s*#[^\n]*\n)+\s*$/.test(content) || /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=/m.test(content)) {
@@ -188,19 +178,51 @@ const homeControlEvidence = {}
   }
 }
 
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+const managedBundles = managedProfileBundles(manifest)
+const bundles = manifest.dsh?.profile?.bundles
+const standardBundles = Array.isArray(bundles) ? bundles.filter(name => !managedBundles.includes(name)) : bundles
+const baseBundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
+const scheduleBundles = [...baseBundles, '@deepseek-ai/dsh-experimental-schedule-bundle']
+if (manifest.name !== 'dsh-profile-web' || manifest.private !== true
+  || Object.keys(manifest.dependencies ?? {}).length !== managedBundles.length
+  || manifest.dsh?.profile?.patchReload !== 'startup'
+  || (JSON.stringify(standardBundles) !== JSON.stringify(baseBundles)
+    && JSON.stringify(standardBundles) !== JSON.stringify(scheduleBundles))) {
+  throw new Error('web Profile manifest differs from locked startup tuple')
+}
+
 const moduleEvidence = {}
-const deniedModulePaths = [
-  '/var/lib/dsh/node_modules',
-  '/var/lib/dsh/profiles/web/node_modules',
-]
-for (const path of deniedModulePaths) {
+const webModulePath = '/var/lib/dsh/profiles/web/node_modules'
+for (const path of ['/var/lib/dsh/node_modules', webModulePath]) {
   const mount = mounts.find(entry => entry.target === path)
   if (!mount || !mount.options.includes('ro')) {
-    throw new Error(`DSH_HOME module deny-layer is not an exact read-only mount: ${path}`)
+    throw new Error(`DSH_HOME module control is not an exact read-only mount: ${path}`)
   }
   const state = lstatSync(path)
-  if (!state.isDirectory() || state.isSymbolicLink()
-    || JSON.stringify(readdirSync(path)) !== JSON.stringify(['POLICY.md'])) {
+  if (!state.isDirectory() || state.isSymbolicLink()) {
+    throw new Error(`DSH_HOME module control is not a regular directory: ${path}`)
+  }
+  if (path === webModulePath && managedBundles.length) {
+    const entries = new Map(managedBundles.map(name => [join(path, name), join('/opt/dsh-managed', name)]))
+    const scopes = new Set(managedBundles.filter(name => name.startsWith('@')).map(name => join(path, name.split('/')[0])))
+    // Inspect package links themselves without descending into the linked bundles.
+    const actual = readdirSync(path, { withFileTypes: true }).flatMap(entry => {
+      const filename = join(path, entry.name)
+      return scopes.has(filename) && entry.isDirectory()
+        ? [entry, ...readdirSync(filename, { withFileTypes: true })] : [entry]
+    })
+    if (actual.length !== entries.size + scopes.size || actual.some(entry => {
+      const filename = join(entry.parentPath, entry.name)
+      return scopes.has(filename) ? !entry.isDirectory()
+        : !entry.isSymbolicLink() || readlinkSync(filename) !== entries.get(filename)
+    })) {
+      throw new Error(`Web Profile module projection differs from the selected managed bundles: ${path}`)
+    }
+    moduleEvidence[path] = { mount_mode: 'ro', module_entries: entries.size, managed_bundles: managedBundles }
+    continue
+  }
+  if (JSON.stringify(readdirSync(path)) !== JSON.stringify(['POLICY.md'])) {
     throw new Error(`DSH_HOME module deny-layer contains package entries: ${path}`)
   }
   const markerSha = fileSha(join(path, 'POLICY.md'), 64 * 1024)
@@ -224,8 +246,7 @@ const criticalModules = [
   '@deepseek-ai/dsh-mcp-client',
   '@deepseek-ai/dsh-agent-instructions',
 ]
-if (JSON.parse(readFileSync('/var/lib/dsh/profiles/web/package.json', 'utf8'))
-  .dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-schedule-bundle')) {
+if (manifest.dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-schedule-bundle')) {
   criticalModules.push('@deepseek-ai/dsh-experimental-schedule-bundle')
 }
 const nativeResolution = linkedFallback ? undefined : await (await import(

@@ -10,6 +10,7 @@ import type { CompositionConfig } from './compositions.ts'
 import type { CompositionWorkflow, WorkflowContext } from './extension.ts'
 import { freezeLfxBundle, lfxCanvas, lfxDigest, loadLfxBundle, type LfxBundle } from './lfx-assets.ts'
 import { lfxHttpError } from './lfx-http.ts'
+import { serverFetch } from './http.ts'
 
 type Invoke = (connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, fingerprint?: string) => Promise<any>
 const moduleDigest = (source: string) => createHash('sha256').update(source).digest('hex')
@@ -76,7 +77,7 @@ async function runtime() {
           startup.signal.throwIfAborted()
           const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(1000)])
           try {
-            const health = await fetch(url + '/health', { signal })
+            const health = await serverFetch(url + '/health', { signal })
             await health.body?.cancel()
             if (health.ok) {
               startup.signal.throwIfAborted()
@@ -134,7 +135,7 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
   const port = (server.address() as any).port
   const headers = { 'content-type': 'application/json', 'x-api-key': host.key }
   const api = async (path: string, body?: any, method = 'POST', signal = context.signal) => {
-    const response = await fetch(host.url + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal })
+    const response = await serverFetch(host.url + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal })
     if (!response.ok) throw await lfxHttpError(response.status, method, path, response.body)
     return response.status === 204 ? null : response.json()
   }
@@ -182,8 +183,9 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
   }
 }
 
-export function lfxWorkflow(root: string, id: string, previous: CompositionWorkflow, invoke: Invoke): CompositionWorkflow {
-  return { ...previous,
+export function lfxWorkflow(root: string, id: string, previous: CompositionWorkflow, invoke: Invoke,
+  options?: { artifactsFromFrozenBundle?: boolean }): CompositionWorkflow {
+  const workflow: CompositionWorkflow = { ...previous,
     native: { digest: config => lfxDigest(loadLfxBundle(root, id, config)), freeze: config => freezeLfxBundle(root, id, config) },
     structure: config => config.engine === 'lfx' ? Promise.resolve(lfxCanvas(loadLfxBundle(root, id, config).flow)) : previous.structure?.(config) ?? Promise.resolve({ nodes: [], edges: [] }),
     prepare: async (input, config, signal, context) => {
@@ -194,6 +196,21 @@ export function lfxWorkflow(root: string, id: string, previous: CompositionWorkf
     },
     execute: (input, config, context) => config.engine === 'lfx' ? execute(context.shared.lfxBundle, input, config, context, invoke) : previous.execute!(input, config, context),
   }
+  if (options?.artifactsFromFrozenBundle) {
+    workflow.artifacts = (result, context) => {
+      if (!context || context.config.engine !== 'lfx') return previous.artifacts?.(result, context) ?? []
+      const bundle = context.shared?.lfxBundle as LfxBundle | undefined
+      const { flowDigest } = context.config
+      const scope = `排故产物生成失败（${id}，Run ${context.runId}${flowDigest ? `，${flowDigest}` : ''}）`
+      if (!bundle) throw new Error(`${scope}：缺少 Run 冻结包`)
+      if (flowDigest && lfxDigest(bundle) !== flowDigest) throw new Error(`${scope}：冻结包与发布摘要不一致`)
+      return typedWorkflow(bundle, invoke).then(frozen => {
+        if (typeof frozen?.artifacts !== 'function') throw new Error(`${scope}：冻结包缺少产物函数`)
+        return frozen.artifacts(result, context)
+      })
+    }
+  }
+  return workflow
 }
 
 /** 旧版纯 Python 包仍由已登记的当前工作流提供输入合同。新包从自身冻结模块取得合同。 */

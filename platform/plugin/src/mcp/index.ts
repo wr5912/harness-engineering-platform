@@ -19,6 +19,7 @@ import { createBusinessControlHandler } from '../business-control/management.ts'
 import { workflowRuns } from './workflow-runs.ts'
 import { lfxDependencies } from './lfx-assets.ts'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding } from './draft-bindings.ts'
+import { serverFetch } from './http.ts'
 
 const SERVER_INFO = { name: 'harness-platform-mcp-composition', version: '0.1.0' }
 const PROTOCOL_VERSION = '2025-06-18'
@@ -176,7 +177,7 @@ async function mcpJsonRpc(connection: any, message: any, session?: { id?: string
   for (const [name, value] of Object.entries(control?.requestHeaders?.(connection.endpointUrl) ?? {})) headers.set(name, value)
   if (session?.id) headers.set('Mcp-Session-Id', session.id)
   if (session?.protocolVersion) headers.set('MCP-Protocol-Version', session.protocolVersion)
-  const dispatch = (controlledSignal?: AbortSignal) => fetch(connection.endpointUrl, { method: 'POST', headers, body: JSON.stringify(message), signal: controlledSignal ?? signal, redirect: 'error' })
+  const dispatch = (controlledSignal?: AbortSignal) => serverFetch(connection.endpointUrl, { method: 'POST', headers, body: JSON.stringify(message), signal: controlledSignal ?? signal, redirect: 'error' })
   const response = control && message.method === 'tools/call'
     ? await control({ serverId: connection.id, operationId: message.params.name, kind: 'write',
       target: connection.endpointUrl, method: message.method, args: message.params.arguments }, dispatch, signal)
@@ -206,8 +207,9 @@ async function listMcpTools(connection: any, signal?: AbortSignal) {
   const headers = await mcpAuthHeaders(connection)
   if ((session as any).id) headers.set('Mcp-Session-Id', (session as any).id)
   if ((session as any).protocolVersion) headers.set('MCP-Protocol-Version', (session as any).protocolVersion)
-  const notified = await fetch(connection.endpointUrl, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }), signal: runSignal })
+  const notified = await serverFetch(connection.endpointUrl, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }), signal: runSignal })
   if (!notified.ok) throw new Error(`MCP initialized 通知失败：HTTP ${notified.status}`)
+  await notified.body?.cancel()
   return await mcpJsonRpc(connection, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, session, runSignal)
 }
 
@@ -218,8 +220,9 @@ async function callMcpTool(connection: any, name: string, args: any, signal?: Ab
   const headers = await mcpAuthHeaders(connection)
   if ((session as any).id) headers.set('Mcp-Session-Id', (session as any).id)
   if ((session as any).protocolVersion) headers.set('MCP-Protocol-Version', (session as any).protocolVersion)
-  const notified = await fetch(connection.endpointUrl, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }), signal: runSignal })
+  const notified = await serverFetch(connection.endpointUrl, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }), signal: runSignal })
   if (!notified.ok) throw new Error(`MCP initialized 通知失败：HTTP ${notified.status}`)
+  await notified.body?.cancel()
   await mcpJsonRpc(connection, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, session, runSignal)
   return await mcpJsonRpc(connection, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args ?? {} } }, session, runSignal, control)
 }

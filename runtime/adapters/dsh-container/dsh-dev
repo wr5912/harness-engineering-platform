@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext, redirect_stderr
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr
 import fcntl
 import hashlib
 import io
@@ -660,10 +660,26 @@ def target_preset(contract: dict) -> str:
 
 
 def run(command: list[str], *, check: bool = True, capture: bool = True,
-        env: dict | None = None, timeout: float | None = 300) -> subprocess.CompletedProcess:
-    completed = subprocess.run(
-        command, text=True, capture_output=capture, check=False, env=env, timeout=timeout
-    )
+        env: dict | None = None, timeout: float | None = 300,
+        kill_group: bool = False) -> subprocess.CompletedProcess:
+    if kill_group:
+        output = subprocess.PIPE if capture else None
+        with subprocess.Popen(command, text=True, stdout=output, stderr=output,
+                              env=env, start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Docker CLI spawns the Compose plugin, which inherits its output pipes.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+            completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    else:
+        completed = subprocess.run(
+            command, text=True, capture_output=capture, check=False, env=env, timeout=timeout
+        )
     if check and completed.returncode != 0:
         detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
         fail(f"命令失败（{command[0]}）：{detail[-400:]}")
@@ -898,7 +914,7 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                    project_workspace: bool = False, dependency_mounts: list[dict] = (),
                    asset_load_directory: str | None = None, workspace_env: bool = False,
                    evaluation_wait: bool = False, health_path: str = "/",
-                   runtime_secret: bool = False) -> str:
+                   runtime_secret: bool = False, profile_modules: str | None = None) -> str:
     """按 Compose 数据结构添加当前实例的挂载、命令和工作区归属。"""
     normalize_mode(mode)
     scoped_project = scoped_project_name(name)
@@ -974,6 +990,9 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
         compose["networks"] = {"default": {"labels": labels}}
 
     mounts = runtime["volumes"]
+    for mount in mounts:
+        if isinstance(mount, dict) and mount.get("target") == "/var/lib/dsh/profiles/web/node_modules":
+            mount["source"] = profile_modules or str(ADAPTER / "verification-home-controls/module-deny")
     mounts.append(bind("${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}", "/opt/harness-config/sites.json"))
     mounts.append(bind("${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}", MODEL_RUNTIME_CONTAINER))
     mounts.append(bind("${DSH_MODEL_PATCH_HOST:?模型授权 Patch 由启动器注入}", MODEL_PATCH_CONTAINER))
@@ -1700,6 +1719,16 @@ def project_native_profile_seed(profile: str, target: Path, home_directory: str 
     return str(directory)
 
 
+def project_profile_modules(profile: str | None, target: Path) -> dict:
+    if not profile or not Path(profile).is_file():
+        return {}
+    if not json.loads(Path(profile).read_text(encoding="utf-8")).get("dependencies"):
+        return {}
+    projected = run([NODE_EXECUTABLE, str(ADAPTER / "profile-compat.ts"), "--profile-bundles",
+                     profile, str(target / "profile-compat/modules")])
+    return json.loads(projected.stdout)
+
+
 def write_instance(name: str, *, mode: str, contract: dict, port: int,
                    image_id: str | None = None, lan_access: bool = False,
                    analysis_workspace: str | None = None,
@@ -1750,8 +1779,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
             if os.geteuid() == 0:
                 def walk_error(error):
                     raise error
-                for current, _, files in os.walk(home_directory, followlinks=False, onerror=walk_error):
-                    for path in (Path(current), *(Path(current) / name for name in files)):
+                for root, _, files in os.walk(home_directory, followlinks=False, onerror=walk_error):
+                    for path in (Path(root), *(Path(root) / name for name in files)):
                         if not path.is_symlink():
                             os.chown(path, 1000, 1000, follow_symlinks=False)
         except OSError as error:
@@ -1789,15 +1818,12 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
         health_path=health_path,
         runtime_secret="runtime_environment_values" in contract,
+        profile_modules=project_profile_modules(runtime_profile, target).get("directory") if not analysis_workspace else None,
     )
     business = None
     if contract.get("business_control"):
         business = render_business_instance(contract, name, port, rendered)
         rendered = business["compose"]
-        (target / "business.patch.yml").write_text(business["patch"], encoding="utf-8")
-        os.chmod(target / "business.patch.yml", 0o600)
-        if os.geteuid() == 0:
-            os.chown(target / "business.patch.yml", 1000, 1000)
     policy = contract.get("model_policy") or (analysis_model_policy(contract["agent_id"]) if analysis_workspace else
         _model_policy({"agent_id": contract["agent_id"], "allowed": [], "default": None}, contract["agent_id"],
                       source="business-config", manifest_sha256=None))
@@ -1824,9 +1850,24 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
                 stream.write("# 此文件用于保存实例覆盖项\n")
         except FileExistsError:
             pass
+    if business and current is None and home_directory:
+        user = runtime_user(home_directory)
+        business_command(["--initialize-web-profile"], {
+            "settings": str(Path(home_directory) / "profiles/web/cordis.patch.yml"),
+            "profileManifest": original_profile,
+            "uid": int(user["DSH_RUNTIME_UID"]), "gid": int(user["DSH_RUNTIME_GID"]),
+        })
+    if business:
+        patch = target / "business.patch.yml"
+        patch.write_text(business["patch"], encoding="utf-8")
+        os.chmod(patch, 0o600)
+        if os.geteuid() == 0:
+            uid, gid = runtime_user(home_directory).get("DSH_RUNTIME_UID", "1000"), runtime_user(home_directory).get("DSH_RUNTIME_GID", "1000")
+            os.chown(patch, int(uid), int(gid))
     (target / "compose.yaml").write_text(rendered, encoding="utf-8")
     manifest = {
         "schema_version": INSTANCE_SCHEMA_VERSION,
+        "instance_id": (current[1].get("instance_id") if current else None) or secrets.token_hex(16),
         "asset_root": str(REPO),
         "workspace_id": workspace_id(REPO),
         **({"home_directory": home_directory} if home_directory else {}),
@@ -2102,7 +2143,7 @@ def first_available_port(name: str, attempted: set[int] | None = None) -> int:
 
 
 @contextmanager
-def instance_startup_lock(timeout: float = 120.0):
+def instance_startup_lock(timeout: float = 120.0, *, deleting: bool = False):
     """互斥选端口、登记与真正监听；只读 fd 也可 flock，供其它账户共用。"""
     while True:
         try:
@@ -2124,6 +2165,8 @@ def instance_startup_lock(timeout: float = 120.0):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
+                    if deleting:
+                        fail("等待宿主机上的实例操作完成超时，本项删除尚未开始，请稍后重试")
                     fail("等待其它实例完成启动超时；未分配端口或更改实例，请稍后重试")
                 time.sleep(0.1)
         yield
@@ -3221,6 +3264,7 @@ def save_runtime_image_previous(name: str, previous: dict) -> None:
 
 def _command_image_switch(args: argparse.Namespace) -> None:
     """只切换镜像；前一登记与验证回执保留在同一实例目录，失败核验恢复结果。"""
+    require_not_deleting(args.name)
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
     if not manifest.get("image_platform"):
@@ -3586,23 +3630,26 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
                                     or not payload["session_id"].strip() or len(payload["session_id"]) > 256):
         fail("SDK session_id 必须为非空字符串且不超过 256 个字符")
     _sdk_cancel_checkpoint(args)
-    current = existing_instance(args.name)
-    if current is not None:
-        if current[1].get("profile") != "sdk":
-            fail("同名实例使用 Web Profile，请为 SDK 使用新的实例名")
-        validate_existing_identity(args.name, current[1], contract, "verification", None)
-        if selected_home_directory(args.name, current) is None:
-            fail("既有 SDK 实例缺少 HOME 登记；拒绝创建空 HOME 替代")
-        require_docker_registration(args.name, current[1])
-    else:
-        require_unused_docker_name(args.name)
-    target = instance_dir(args.name)
-    target.mkdir(parents=True, exist_ok=True)
-    with (target / "sdk.lock").open("w") as lock:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            fail("此 SDK 实例已有执行，等待完成或停止后再试")
+    with ExitStack() as stack:
+        with instance_startup_lock():
+            current = existing_instance(args.name)
+            if current is not None:
+                if current[1].get("profile") != "sdk":
+                    fail("同名实例使用 Web Profile，请为 SDK 使用新的实例名")
+                validate_existing_identity(args.name, current[1], contract, "verification", None)
+                if selected_home_directory(args.name, current) is None:
+                    fail("既有 SDK 实例缺少 HOME 登记；拒绝创建空 HOME 替代")
+                require_docker_registration(args.name, current[1])
+            else:
+                require_unused_docker_name(args.name)
+            target = instance_dir(args.name)
+            target.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(target / "sdk.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            stack.callback(os.close, descriptor)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                fail("此 SDK 实例已有执行，等待完成或停止后再试")
         running_id, query_failed = running_dsh_image_id(args.name)
         if query_failed or running_id:
             fail("此实例容器仍在运行或无法确认状态，未启动另一执行")
@@ -3621,6 +3668,7 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         _sdk_cancel_checkpoint(args)
         manifest = {"schema_version": INSTANCE_SCHEMA_VERSION, "asset_root": str(REPO),
                     "workspace_id": workspace_id(REPO), "name": args.name, "container_name": container_name(args.name),
+                    "instance_id": (current[1].get("instance_id") if current else None) or secrets.token_hex(16),
                     "project": project_name(args.name), "source_id": contract["source_id"],
                     "source_kind": contract["source_kind"], "agent_id": contract["agent_id"],
                     "mode": "verification", "purpose": "sdk", "target_preset": contract["preset_id"],
@@ -3690,6 +3738,10 @@ def command_ps(args: argparse.Namespace) -> None:
                     continue
                 owned = True
                 entry = instance_entry(target, manifest, observation)
+                if pending_delete_path(target.name).is_file():
+                    if show_all:
+                        entries.append(entry)
+                    continue
                 try:
                     generation = (observation.get("generations") or {}).get(manifest.get("container_name") or target.name)
                     loaded = manifest.get("asset_load") or {}
@@ -4052,12 +4104,12 @@ def command_logs(args: argparse.Namespace) -> None:
     sys.stdout.write(redact_secrets(logs))
 
 
-def project_containers(name: str) -> list[dict] | None:
+def project_containers(name: str, *, timeout: float = 300) -> list[dict] | None:
     """查询本实例实际容器状态；查询失败返回 None，由调用方按未知处理。"""
     listing = run(
         ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
          "--format", "{{.ID}}\t{{.State}}\t{{.Status}}\t{{.Names}}\t{{.Label \"com.docker.compose.service\"}}"],
-        check=False,
+        check=False, timeout=timeout,
     )
     if listing.returncode != 0:
         return None
@@ -4104,10 +4156,11 @@ def docker_registration_matches(name: str, containers: list[dict]) -> bool:
     return True
 
 
-def require_docker_registration(name: str, manifest: dict) -> None:
+def require_docker_registration(name: str, manifest: dict, *, timeout: float = 300) -> None:
     require_instance_workspace(name, manifest)
     listed = run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
-                  "--format", '{"ConfigFiles":{{json (.Label "com.docker.compose.project.config_files")}},"WorkingDir":{{json (.Label "com.docker.compose.project.working_dir")}}}'], check=False)
+                  "--format", '{"ConfigFiles":{{json (.Label "com.docker.compose.project.config_files")}},"WorkingDir":{{json (.Label "com.docker.compose.project.working_dir")}}}'],
+                 check=False, timeout=timeout)
     try:
         containers = [json.loads(line) for line in (listed.stdout or "").splitlines() if line.strip()]
         matched = listed.returncode == 0 and docker_registration_matches(name, containers)
@@ -4189,7 +4242,7 @@ def wait_for_instance_listener(name: str, port: int, timeout: float = 120.0) -> 
         time.sleep(0.25)
 
 
-def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
+def home_volume(manifest: dict, *, timeout: float = 300) -> tuple[str | None, bool | None]:
     """按 Compose 自身的卷标签解析本实例 HOME 卷，返回 (卷名, 是否存在)。
 
     Compose 会把项目名前缀加到卷名上，因此不能按模板里的声明名或 `<project>-home` 猜测；
@@ -4203,27 +4256,43 @@ def home_volume(manifest: dict) -> tuple[str | None, bool | None]:
     listing = run(["docker", "volume", "ls",
                    "--filter", f"label=com.docker.compose.project={project}",
                    "--filter", f"label=com.docker.compose.volume={declared}",
-                   "--format", "{{.Name}}"], check=False)
+                   "--format", "{{.Name}}"], check=False, timeout=timeout)
     if listing.returncode != 0:
         return None, None
     names = [line for line in (listing.stdout or "").split() if line]
     if not names:
         return declared, False
+    if len(names) != 1:
+        return None, None
     return names[0], True
 
 
-def stop_instance(name: str, manifest: dict, *, remove: bool = True) -> dict:
+DELETE_DOCKER_TIMEOUT = 45
+DELETE_PROBE_TIMEOUT = 10
+
+
+@contextmanager
+def deletion_stage(name: str, stage: str):
+    try:
+        yield
+    except subprocess.TimeoutExpired as error:
+        fail(f"实例 {name} 在{stage}时等待 {error.timeout:g} 秒超时，无法确认删除结果。请刷新实例状态，核对后可重试删除。")
+
+
+def stop_instance(name: str, manifest: dict, *, remove: bool = True, deleting: bool = False) -> dict:
     """普通停止保留容器与端口；替换和删除移除容器，两者均保留 HOME。"""
-    require_docker_registration(name, manifest)
+    probe_timeout = DELETE_PROBE_TIMEOUT if deleting else 300
+    require_docker_registration(name, manifest, timeout=probe_timeout)
     target = instance_dir(name)
     action = ["down", "--remove-orphans"] if remove else ["stop"]
     completed = run(compose_command(target, name, *action),
-                    check=False, env=instance_compose_env(manifest))
+                    check=False, env=instance_compose_env(manifest),
+                    timeout=DELETE_DOCKER_TIMEOUT if deleting else 300, kill_group=deleting)
     if completed.returncode != 0:
         detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
         fail(f"停止 {name} 失败（docker compose {action[0]} 退出码 {completed.returncode}），实例状态未确认：{detail[-400:]}")
-    containers = project_containers(name)
-    resolved_volume, preserved = home_volume(manifest)
+    containers = project_containers(name, timeout=probe_timeout)
+    resolved_volume, preserved = home_volume(manifest, timeout=probe_timeout)
     report = {
         "name": name,
         "project": manifest.get("project"),
@@ -4355,41 +4424,61 @@ def command_adopt(args: argparse.Namespace) -> None:
         print(json.dumps({**report, "status": "adopted", "backup": str(backup)}, ensure_ascii=False))
 
 
-def delete_instance(name: str, manifest: dict) -> dict:
-    """先停止实例，再删除容器与本地登记，保留 HOME 卷和研究资产。"""
-    require_docker_registration(name, manifest)
+def instance_identity(raw: bytes, manifest: dict) -> str:
+    return manifest.get("instance_id") or "legacy:" + hashlib.sha256(raw).hexdigest()
+
+
+def pending_delete_path(name: str) -> Path:
+    return instance_dir(name).with_name(f".deleting-{name}.json")
+
+
+def require_not_deleting(name: str) -> None:
+    pending = pending_delete_path(name)
+    if pending.exists() or pending.is_symlink():
+        fail(f"实例 {name} 有未完成的删除，请重试删除")
+
+
+def validate_delete_directory(name: str, manifest: dict) -> Path:
     target = instance_dir(name)
-    containers = project_containers(name)
-    report = {
-        "name": name,
-        "project": manifest.get("project"),
-        "registration_dir": str(target),
-    }
-    if containers is None:
-        report["deleted"] = "unknown"
-        report["detail"] = "docker ps 查询失败，无法确认实例是否已停止；拒绝删除登记"
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        raise SystemExit(1)
-    state = normalized_instance_state(containers)
-    report["state"] = state
-    report["containers_before"] = containers
-    if state == "unknown":
-        report["deleted"] = False
-        print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
-        fail(f"实例 {name} 当前状态无法确认，拒绝停止和删除；请刷新状态后重试")
-    before_volume, before_preserved = home_volume(manifest)
-    report["home_volume_before"] = before_volume
-    report["home_preserved_before"] = before_preserved
+    if target.resolve() != target or target.exists() and not target.is_dir():
+        fail("实例目录或其父级不是登记的实体路径")
+    for field, scope in (("home_directory", "dsh-home"), ("project_workspace_host", "project-workspace")):
+        if manifest.get(field):
+            path = target / scope
+            if Path(manifest[field]) != path or path.is_symlink() or path.exists() and not path.is_dir():
+                fail(f"实例 {field} 超出实例目录或归属无法确认")
+    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+        mount = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), line.split()[4]))
+        if mount.is_relative_to(target):
+            fail(f"实例目录仍包含宿主挂载点 {mount}，请解除挂载后重试")
+    return target
+
+
+def delete_instance(name: str, manifest: dict) -> dict:
+    target = validate_delete_directory(name, manifest)
+    with deletion_stage(name, "查询 Docker 容器和 HOME 卷"):
+        require_docker_registration(name, manifest, timeout=DELETE_PROBE_TIMEOUT)
+        containers = project_containers(name, timeout=DELETE_PROBE_TIMEOUT)
+        state = normalized_instance_state(containers) if containers is not None else "unknown"
+        if state == "unknown":
+            fail(f"实例 {name} 的 Docker 状态无法确认，请重试删除")
+        volume, preserved = home_volume(manifest, timeout=DELETE_PROBE_TIMEOUT)
+    if preserved is None:
+        fail(f"实例 {name} 的 HOME 卷归属无法确认，请重试删除")
+    report = {"name": name, "project": manifest.get("project"), "registration_dir": str(target),
+              "containers_before": containers, "home_volume": volume, "state": state}
     if containers:
-        report["stop"] = stop_instance(name, manifest)
+        with deletion_stage(name, "停止和移除 Docker 容器"):
+            report["stop"] = stop_instance(name, manifest, deleting=True)
         containers = report["stop"]["containers"]
     if containers:
         completed = run(compose_command(target, name, "rm", "-f", "-s"),
-                        check=False, env=instance_compose_env(manifest))
+                        check=False, env=instance_compose_env(manifest),
+                        timeout=DELETE_DOCKER_TIMEOUT, kill_group=True)
         if completed.returncode != 0:
             detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
             fail(f"删除 {name} 已停止容器失败（docker compose rm 退出码 {completed.returncode}）：{detail[-400:]}")
-        remaining = project_containers(name)
+        remaining = project_containers(name, timeout=DELETE_PROBE_TIMEOUT)
         if remaining is None:
             report["deleted"] = "unknown"
             report["detail"] = "容器删除后无法复查；拒绝删除登记"
@@ -4400,7 +4489,7 @@ def delete_instance(name: str, manifest: dict) -> dict:
             report["containers_after"] = remaining
             print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
             fail(f"实例 {name} 仍有容器记录，拒绝删除登记")
-    after_volume, after_preserved = home_volume(manifest)
+    after_volume, after_preserved = home_volume(manifest, timeout=DELETE_PROBE_TIMEOUT)
     report["home_volume"] = after_volume
     report["home_preserved"] = after_preserved
     if after_preserved is None:
@@ -4408,7 +4497,7 @@ def delete_instance(name: str, manifest: dict) -> dict:
         report["detail"] = "删除后无法复查 HOME 卷；拒绝删除登记"
         print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
         raise SystemExit(1)
-    if before_preserved is True and after_preserved is not True:
+    if preserved is True and after_preserved is not True:
         report["deleted"] = False
         report["detail"] = "删除后 HOME 卷未保留；拒绝删除登记"
         print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
@@ -4427,16 +4516,63 @@ def delete_instance(name: str, manifest: dict) -> dict:
             (sdk_runtime / RUNTIME_ENV_SECRET_FILE).unlink(missing_ok=True)
     else:
         shutil.rmtree(target)
-    report["deleted"] = True
-    report["registration_deleted"] = True
+    report.update(deleted=True, registration_deleted=True)
     return report
 
 
 def command_delete(args: argparse.Namespace) -> None:
-    """先停止再删除实例容器和登记；不删除 HOME、Session、Agent/source 或历史 Run。"""
-    _, manifest = load_instance(args.name)
-    report = business_command(["--delete", str(REPO), args.name], timeout=None) if manifest.get("business_control") \
-        else delete_instance(args.name, manifest)
+    name = args.name
+    with instance_startup_lock(deleting=True):
+        target = instance_dir(name)
+        pending = pending_delete_path(name)
+        if pending.is_symlink() or pending.exists() and not pending.is_file():
+            fail("实例待删除登记必须是普通文件")
+        if pending.exists():
+            record = json.loads(pending.read_text(encoding="utf-8"))
+            manifest, identity = record["manifest"], record["instance_id"]
+            require_instance_workspace(name, manifest)
+        else:
+            if (target / "instance.json").is_symlink():
+                fail("实例登记必须是普通文件")
+            _, manifest = load_instance(name)
+            raw = json.dumps(manifest, sort_keys=True).encode() if instance_registry().postgres else (target / "instance.json").read_bytes()
+            identity = instance_identity(raw, manifest)
+        expected = getattr(args, "expected_instance_id", None)
+        if expected and expected != identity:
+            fail("实例已变化，请重新预览后删除")
+        validate_delete_directory(name, manifest)
+        sdk_lock = target / "sdk.lock"
+        if sdk_lock.is_symlink():
+            fail("实例 SDK 锁必须是普通文件")
+        descriptor = os.open(sdk_lock, os.O_RDONLY | os.O_NOFOLLOW) if sdk_lock.exists() else None
+        try:
+            if descriptor is not None:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    fail("此 SDK 实例仍有执行，请停止执行后删除")
+            if not pending.exists():
+                try:
+                    require_docker_registration(name, manifest, timeout=DELETE_PROBE_TIMEOUT)
+                    if manifest.get("business_control"):
+                        business_command(["--preflight-unregister", str(REPO), name], {"manifest": manifest})
+                except subprocess.TimeoutExpired as error:
+                    fail(f"实例 {name} 在删除预检时等待 {error.timeout:g} 秒超时，本项删除尚未开始，请稍后重试")
+                with tempfile.NamedTemporaryFile(dir=STATE_ROOT, prefix=".delete-", delete=False) as stream:
+                    temporary = Path(stream.name)
+                    try:
+                        stream.write(json.dumps({"instance_id": identity, "manifest": manifest}).encode())
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                        temporary.replace(pending)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            report = (business_command(["--delete", str(REPO), name], timeout=None)
+                      if manifest.get("business_control") else delete_instance(name, manifest))
+            pending.unlink()
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
     print(json.dumps(report, ensure_ascii=False))
 
 
@@ -4463,6 +4599,7 @@ def validate_existing_identity(name: str, manifest: dict, contract: dict, mode: 
 
 
 def existing_instance(name: str) -> tuple[Path, dict] | None:
+    require_not_deleting(name)
     target = instance_dir(name)
     if instance_registry().postgres:
         try:
@@ -4514,11 +4651,11 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             fail(f"Web 基址适配器缺少构建产物：{filename}")
     if not MODEL_RUNTIME_HOST.is_file() or MODEL_RUNTIME_HOST.is_symlink():
         fail("模型授权插件尚未构建；请先运行 platform/plugin 的 pnpm run build")
-    if analysis_workspace is None:
-        check_managed_plugin_dependencies(contract, getattr(args, "plugin_node_modules", None))
     with tempfile.TemporaryDirectory(prefix="dsh-dev-preflight-") as location:
         root = Path(location)
+        profile_modules = {}
         if not analysis_workspace:
+            profile_modules = project_profile_modules(contract.get("profile_manifest"), root)
             contract = prepare_harness_projection(dict(contract), root, copy_workspace=False)
             project_managed_plugin_availability(contract, root)
         rendered = render_compose(
@@ -4545,6 +4682,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             evaluation_wait=contract.get("evaluation_patch") == "/opt/dsh-adapter/evaluation-registry.patch.yml",
             health_path=f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path(),
             runtime_secret="runtime_environment_values" in contract,
+            profile_modules=profile_modules.get("directory"),
         )
         business = None
         if contract.get("business_control"):
@@ -4567,7 +4705,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
         run(compose_command(root, args.name, "config", "--quiet"), env=environment)
 
 
-def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None) -> None:
+def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None, *, optional_bundles: tuple | list = ()) -> None:
     """核对标准镜像闭包；仅显式可选插件可在缺少依赖时停用。"""
     if external_modules:
         fail("实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules")
@@ -4575,6 +4713,8 @@ def check_managed_plugin_dependencies(contract: dict, external_modules: str | No
     runtime_dependencies = None
     optional = []
     for manifest in sorted(managed.glob("*/package.json")):
+        if manifest.parent.name in optional_bundles:
+            continue
         package = json.loads(manifest.read_text(encoding="utf-8"))
         settings = package.get("hep", {})
         if not isinstance(settings, dict) or not isinstance(settings.get("required", True), bool):
@@ -4783,8 +4923,9 @@ def main() -> None:
     stop_parser.add_argument("name")
     stop_parser.set_defaults(handler=command_stop)
 
-    delete_parser = commands.add_parser("delete", help="先停止再删除实例容器和登记；保留 HOME")
+    delete_parser = commands.add_parser("delete", help="永久删除实例容器、登记和专用 HOME")
     delete_parser.add_argument("name")
+    delete_parser.add_argument("--expected-instance-id")
     delete_parser.set_defaults(handler=command_delete)
 
     promote_parser = commands.add_parser("mcp-promote", help="已停用：MCP 配置由平台服务目录管理")

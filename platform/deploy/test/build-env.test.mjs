@@ -22,7 +22,7 @@ function fixture(t) {
 fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({command:'build',cwd:process.cwd()})+'\\n');
 console.log('normal-build-output');
 if(fs.existsSync(${JSON.stringify(join(directory, 'fail-build'))}))process.exit(37);
-for(const name of ['standalone-bootstrap.js','standalone-plugin.js','standalone-bridge.js','standalone-connection.js','standalone-knowledge.js','model-binding-runtime.js']){fs.mkdirSync('lib',{recursive:true});fs.copyFileSync('source.js',path.join('lib',name))}
+for(const name of ['standalone-bootstrap.js','standalone-plugin.js','standalone-bridge.js','standalone-connection.js','standalone-knowledge.js','model-binding-runtime.js', 'mcp-client-manager.js']){fs.mkdirSync('lib',{recursive:true});fs.copyFileSync('source.js',path.join('lib',name))}
 const web=path.resolve('../../runtime/adapters/dsh-web/lib');fs.mkdirSync(web,{recursive:true});fs.writeFileSync(path.join(web,'platform-webserver.mjs'),'export {};\\n');fs.writeFileSync(path.join(web,'build.outputs.json'),JSON.stringify({schemaVersion:1,files:['platform-webserver.mjs']}));
 `)
   write(join(bin, '.keep'), '')

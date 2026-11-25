@@ -54,6 +54,8 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
       if (endpoint === 'instances/url') return { ok: true, value: { url: `http://127.0.0.1:${instances.find(item => item.name === payload.name).port}/assistant/`, lan_access: false } }
       if (endpoint === 'instances/preview' && payload.operation === 'reload') return { ok: true, value: { operation: payload.operation, name: payload.name,
         plan: { source_id: instances.find(item => item.name === payload.name)?.source_id, current_asset_digest: assetDigest, generation_digest: generationDigest }, model_policy_hash: previewHash } }
+      if (endpoint === 'instances/preview' && payload.operation === 'delete') return { ok: true, value: { ...payload,
+        source_id: instances.find(item => item.name === payload.name)?.source_id, instance_id: 'a'.repeat(32) } }
       if (endpoint === 'instances/preview') return { ok: true, value: { operation: payload.operation, name: payload.name, plan: { source_id: 'experiment:EXP-basic-001', port: payload.port ?? instances.find(item => item.name === payload.name)?.port ?? 3199, ...(payload.operation === 'create' ? { business_control: { source_digest: 'sha256:' + 'a'.repeat(64) } } : {}) }, ...(payload.operation === 'create' ? { access_mode: payload.access_mode, identity_mode: payload.identity_mode } : {}), ...(['create', 'start', 'restart'].includes(payload.operation) ? { model_selection: payload.model_selection ?? instances.find(item => item.name === payload.name)?.model_policy?.default ?? defaultModel, model_policy_hash: previewHash } : {}), ...(payload.operation === 'stop' ? { observed_state: instances.find(item => item.name === payload.name)?.state ?? 'running', observed_at: '2026-10-21T01:00:00.000Z' } : {}) } }
       if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, ok: true } }
       throw new Error('unexpected operation')
@@ -258,16 +260,56 @@ test('运行中 Web 与 SDK 实例均可一次确认删除，只派发删除而�
     } })
     await ui.settle()
     await ui.button('删除').props.onClick(); await ui.settle()
-    assert.match(ui.text(), /先停止实例，再移除容器与本实例管理登记/)
-    assert.match(ui.text(), /进行中的业务请求可能终止/)
+    assert.match(ui.text(), /永久删除其目录、专用 HOME、会话和附件/)
     assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 0)
     await ui.button('确认删除 1 项').props.onClick(); await ui.settle()
     const writes = ui.calls.filter(call => call.endpoint === 'instances/start-operation')
     assert.equal(writes.length, 1)
     assert.equal(writes[0].payload.operation, 'delete')
     assert.equal(writes[0].payload.name, 'running-delete')
+    assert.equal(writes[0].payload.expected_instance_id, 'a'.repeat(32))
     assert.match(ui.text(), /操作回执：成功 1 项/)
   }
+})
+
+test('批量删除分别更新回执，排队期间可将弹窗转到后台再打开', async () => {
+  const instances = ['remove-first', 'remove-next'].map(name => ({ name, state: 'running', source_id: 'experiment:EXP-basic-001' }))
+  const jobs = [deferred(), deferred()]
+  const ui = page({ instances, respond(endpoint, payload) {
+    if (endpoint === 'instances/batch-preview') return { ok: true, value: { previews: payload.items.map(item => ({
+      ...item, ok: true, value: { ...item, instance_id: 'a'.repeat(32), source_id: instances[0].source_id },
+    })) } }
+    const index = payload?.name === 'remove-first' ? 0 : 1
+    if (endpoint === 'instances/start-operation') return { ok: true, value: { ...payload, state: index === 0 ? 'running' : 'queued' } }
+    if (endpoint === 'instances/operation') return jobs[index].promise.then(() => ({
+      ok: true, value: { ...payload, state: 'responded', result: { name: payload.name, operation: payload.operation, ok: true } },
+    }))
+  } })
+  await ui.settle()
+  ui.nodes().find(node => node.type === 'input' && node.props['aria-label'] === '全选当前列表实例').props.onChange({ target: { checked: true } })
+  ui.render()
+  await ui.button('删除').props.onClick(); await ui.settle()
+  const executing = ui.button('确认删除 2 项').props.onClick()
+  await ui.settle()
+  assert.match(ui.text(), /remove-first · 删除 · 正在执行/)
+  assert.match(ui.text(), /remove-next · 删除 · 排队中/)
+  ui.button('转到后台').props.onClick(); ui.render()
+  assert.doesNotMatch(ui.text(), /删除业务实例/)
+  assert.equal(ui.button('删除'), undefined)
+
+  while (!ui.calls.some(call => call.endpoint === 'instances/operation' && call.payload.name === 'remove-first')) {
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+  jobs[0].resolve()
+  await ui.settle()
+  ui.button('查看删除回执（排队 1 项，执行中 0 项）').props.onClick({ currentTarget: {} }); ui.render()
+  assert.match(ui.text(), /已收到 1 \/ 2 项回执/)
+  assert.match(ui.text(), /remove-first · 删除 · 成功/)
+  assert.match(ui.text(), /remove-next · 删除 · 排队中/)
+  jobs[1].resolve()
+  await executing; await ui.settle()
+  assert.match(ui.text(), /成功 2 项/)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 2)
 })
 
 test('资产状态筛选区分待重载、当前和无回执旧实例，详情显示来源摘要与历史回执', async () => {
