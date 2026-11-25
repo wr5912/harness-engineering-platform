@@ -163,12 +163,14 @@ export class BusinessControl {
   private replicaObservedAt = new Map<string, string>()
   private runtimeRegistration?: GatewayRegistration
   private readonly postgresAuthority: boolean
+  private readonly isolatedState: boolean
   private authorityReady = false
   private authorityVersion = -1
   private readonly persistedSessions = new Map<string, string>()
 
   constructor(readonly assetRoot: string, stateRoot?: string) {
     this.postgresAuthority = !stateRoot && postgresBusinessControl(programRoot())
+    this.isolatedState = Boolean(stateRoot)
     this.path = join(stateRoot ?? workspaceLocalPath(assetRoot, 'business-control'), this.postgresAuthority ? 'observations.json' : 'state.json')
     this.state = existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
       schemaVersion: 1, restrictionVersion: 0, instances: {}, sessions: {}, resources: {}, riskFacts: {}, localRiskFacts: {}, restrictions: {}, events: [],
@@ -240,7 +242,7 @@ export class BusinessControl {
     const path = join(this.assetRoot, 'config', 'business-access.json')
     if (!existsSync(path)) return { schemaVersion: 1, enabled: false, agents: [] }
     let value: BusinessAccessConfig
-    try { value = effectiveBusinessAccess(this.assetRoot, JSON.parse(readFileSync(path, 'utf8'))) } catch { return error('control_config_invalid', 503) }
+    try { value = effectiveBusinessAccess(this.assetRoot, JSON.parse(readFileSync(path, 'utf8')), { recoverInstances: !this.isolatedState }) } catch { return error('control_config_invalid', 503) }
     if (value.gateway && this.runtimeRegistration) {
       const gateway = value.gateway as { instances?: GatewayRegistration[] }
       gateway.instances = [this.runtimeRegistration, ...(gateway.instances ?? [])
@@ -270,6 +272,7 @@ export class BusinessControl {
   }
   enabled(): boolean { return this.config().enabled }
   stateDirectory(): string { return dirname(this.path) }
+  usesIsolatedState(): boolean { return this.isolatedState }
   /** 仅由已完成 HMAC、接收实例、路径和重放校验的控制通道调用。 */
   recordAgentAuthentication(binding: InstanceBinding): void {
     const registered = this.state.instances[binding.instanceId]

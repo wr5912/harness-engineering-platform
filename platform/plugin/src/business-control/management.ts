@@ -155,7 +155,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
   }
   function view(): BusinessControlManagementStatus {
     const status = control.status(), { config: stored, revision } = readConfiguration()
-    const config = effectiveBusinessAccess(assetRoot, stored)
+    const config = effectiveBusinessAccess(assetRoot, stored, { recoverInstances: !control.usesIsolatedState() })
     const registered = (config.gateway as { instances?: Array<{ agentId?: string; instanceId?: string; sourceDigest?: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated' }> } | undefined)?.instances ?? []
     const instances = status.instances.map(value => {
       const row = registered.find(item => item.agentId === value.agentId && item.instanceId === value.instanceId)
@@ -196,6 +196,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       if (!tryConfigLock(descriptor)) return fail('conflict', '业务访问配置正在更新，当前草稿已保留，请读取最新状态后重试')
       const current = readConfiguration()
       if (current.revision !== revision) return fail('conflict', '业务访问配置已在其他位置更新，当前草稿已保留，请读取最新状态后重试')
+      const previousText = readFileSync(path, 'utf8')
       control.config()
       const config: BusinessAccessConfig = { ...current.config, enabled: request.enabled, agents }
       for (const key of ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'] as const) if (request[key] !== undefined) {
@@ -218,7 +219,19 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       writeFileSync(temporary, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
       prepareBusinessRuntimeFile(temporary)
       renameSync(temporary, path)
-      control.configurationChanged()
+      try {
+        control.configurationChanged()
+      } catch (error) {
+        const rollback = `${path}.${process.pid}.${randomUUID()}.rollback`
+        try {
+          writeFileSync(rollback, previousText, { mode: 0o600, flag: 'wx' })
+          prepareBusinessRuntimeFile(rollback)
+          renameSync(rollback, path)
+        } finally {
+          rmSync(rollback, { force: true })
+        }
+        throw error
+      }
     } finally { closeSync(descriptor); rmSync(temporary, { force: true }) }
   }
   function scopeFor(value: unknown): ControlScope {

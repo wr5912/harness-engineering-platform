@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url)
 const buildRoot = mkdtempSync(join(tmpdir(), 'business-control-management-build-'))
 await build({ stdin: { contents: "export * from './src/business-control/management.ts'; export * from './src/business-control/core.ts'", resolveDir: process.cwd(), loader: 'ts' },
   outfile: join(buildRoot, 'management.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
-const { createBusinessControlHandler, getBusinessControl } = await import(`file://${join(buildRoot, 'management.mjs')}`)
+const { createBusinessControlHandler, configureBusinessControlStateRoot } = await import(`file://${join(buildRoot, 'management.mjs')}`)
 const clientSource = (await build({ entryPoints: ['src/business-control/ui.tsx'], bundle: true, write: false,
   platform: 'node', format: 'cjs', external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'], logLevel: 'silent', plugins: [{ name: 'object-selector-contract', setup(builder) { builder.onLoad({ filter: /business-control\/window\.tsx$/ }, () => ({ loader: 'tsx', contents: `import React from 'react'; export function GatewayWindows({ children }) { return children }; export function GatewayWindow({ title, trigger, children, active, identity, footer, editing, open, onOpenChange, onClose, closeLabel }) { return <aside data-detail-drawer={title} data-drawer-active={active} data-drawer-identity={identity} data-window-editing={editing} data-window-open={open}>{trigger !== null && <button type="button" onClick={() => onOpenChange?.(true)}>{trigger ?? title}</button>}<section role={open ? 'dialog' : undefined}>{children}</section>{footer}<button type="button" onClick={() => { onOpenChange?.(false); onClose?.() }}>{closeLabel ?? (editing ? '暂存并返回' : '关闭')}</button></aside> }` })); builder.onLoad({ filter: /components\/search-select\.tsx$/ }, () => ({ loader: 'tsx', contents: `import React from 'react'; export function SearchSelect(props) { return <label>{props.label}<select value={props.value} onChange={event => props.onChange(event.target.value)}>{props.options.map(option => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}</select></label> }` })) } }] })).outputFiles[0].text
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
@@ -46,13 +46,13 @@ async function fixture(t) {
       agentAuthentication: { enabled: true, method: 'hmac-sha256' }, agentTrust: { enabled: true } }],
     authentication: { endpoint: `${origin}/authenticate?private=DO_NOT_RETURN` }, identityTrust: { endpoint: `${origin}/trust` },
     riskAssessment: { endpoint: `${origin}/risk?private=DO_NOT_RETURN` },
-    gateway: { sharedSecretFile: '/private/no-return', signingKey: 'DO_NOT_RETURN', instances: [{ agentId: binding.agentId, instanceId: binding.instanceId, sourceId: 'experiment:EXP-soc-001', sourceDigest: binding.sourceDigest }] },
+    gateway: { sharedSecretFile: '/private/no-return', signingKey: 'DO_NOT_RETURN', instances: [{ agentId: binding.agentId, instanceId: binding.instanceId, sourceId: 'experiment:EXP-soc-001', sourceDigest: binding.sourceDigest, accessMode: 'authenticated', identityMode: 'published' }] },
     operations: [{ serverId: 'soc', operationId: 'writeback', kind: 'write', method: 'POST', target: origin + '/business' }],
     preservedValue: { nested: 'DO_NOT_RETURN' } }
   mkdirSync(join(root, 'config'))
   const path = join(root, 'config', 'business-access.json')
   writeFileSync(path, JSON.stringify(config))
-  const control = getBusinessControl(root)
+  const control = configureBusinessControlStateRoot(root, join(root, 'runtime-state'))
   control.registerInstance(binding)
   control.recordAgentAuthentication(binding)
   const initialSnapshot = control.issueSnapshot(binding.instanceId)
@@ -177,6 +177,17 @@ test('业务访问配置使用唯一文件与原子 revision 写入，冲突和�
   } finally { closeSync(descriptor) }
   const illegal = await f.call('saveConfiguration', { ...payload, revision: saved.value.revision, gateway: {} })
   assert.equal(illegal.error.code, 'invalid_request')
+})
+
+test('运行时拒绝协调配置写入时回滚文件，不留下页面失败但配置已落盘的半成功状态', async t => {
+  const f = await fixture(t)
+  const before = readFileSync(f.path, 'utf8')
+  const status = (await f.call('status')).value
+  f.control.requireSnapshot(binding.instanceId)
+  const response = await f.call('saveConfiguration', { revision: status.revision, enabled: false, agents: status.configuration.agents })
+  assert.equal(response.ok, false)
+  assert.equal(response.error.code, 'coordinator_write_required')
+  assert.equal(readFileSync(f.path, 'utf8'), before)
 })
 
 test('基础授权校验合法动作及明确主体，不能写入任意权限字段', async t => {
