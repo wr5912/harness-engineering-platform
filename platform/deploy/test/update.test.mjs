@@ -118,6 +118,27 @@ test('已登记扩展的程序源码在构建期间变化时拒绝应用', async
   assert.deepEqual(f.events, ['build'])
 })
 
+test('工作区显式扩展入口从所属目录构建并纳入并行变化检查', async t => {
+  const f = fixture(t), modulePath = 'extensions/example', entry = modulePath + '/build.mjs'
+  const source = join(f.options.dataRoot, modulePath, 'implementation.mjs')
+  mkdirSync(join(f.options.dataRoot, modulePath), { recursive: true })
+  writeFileSync(join(f.options.dataRoot, entry), 'export {}')
+  writeFileSync(source, 'export const value = 1')
+  writeFileSync(join(f.options.dataRoot, 'workspace.json'), JSON.stringify({
+    schemaVersion: 1, id: 'workspace-update-test', extensions: [{ id: 'fixture-module', path: modulePath, entry }],
+  }))
+  const build = f.services.build
+  f.services.build = async (...args) => {
+    const artifacts = await build(...args)
+    writeFileSync(source, 'export const value = 2')
+    return artifacts
+  }
+  await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  f.services.build = build
+  assert.equal((await updatePlatform(f.options, f.services)).status, 'applied')
+})
+
 test('源码或stage在准备期间变化时拒绝应用，不停止平台', async t => {
   const f = fixture(t), build = f.services.build
   f.services.build = async (...args) => { const entries = await build(...args); writeFileSync(join(f.programRoot, 'platform/plugin/src/index.ts'), 'parallel-source'); return entries }

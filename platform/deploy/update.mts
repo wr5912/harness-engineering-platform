@@ -68,9 +68,10 @@ function sourceSnapshot(options: UpdateOptions) {
   for (const extension of options.clientOnly ? [] : json(join(options.dataRoot, 'workspace.json')).extensions ?? []) {
     const directory = resolve(options.dataRoot, extension.path)
     if (!directory.startsWith(options.dataRoot + '/') || !(extension.path === 'mcp' || extension.path.startsWith('extensions/'))) throw new Error('扩展路径不属于当前数据根')
-    const source = dirname(resolveWorkspaceExtensionEntry(options.programRoot, options.dataRoot, extension))
-    if (!source.startsWith(options.programRoot + '/')) throw new Error('扩展来源不属于当前程序根')
-    selected.push(...files(source))
+    const entry = resolveWorkspaceExtensionEntry(options.programRoot, options.dataRoot, extension)
+    const sourceRoot = extension.entry === undefined ? options.programRoot : directory
+    if (!entry.startsWith(sourceRoot + '/') || realpathSync(entry) !== entry) throw new Error('扩展入口不属于声明的源码目录')
+    selected.push(...files(dirname(entry)))
     for (const name of ['manager.json', 'compositions.json']) if (existsSync(join(directory, name))) selected.push(join(directory, name))
     if (extension.path === 'mcp') for (const entry of readdirSync(join(directory, 'compositions'))) {
       selected.push(...files(join(directory, 'compositions', entry, 'src')))
@@ -303,14 +304,19 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
       writeFileSync(ready, sha(requirements)!)
     }
   }
-  command(process.execPath, ['build.mjs', '--out-dir', output], { cwd: join(options.programRoot, 'platform/plugin'), env: environment, log: join(stage, 'build.log'), timeout: 300_000 })
+  const buildOptions = ['build.mjs', '--out-dir', output, ...(options.clientOnly ? ['--client-only'] : [])]
+  command(process.execPath, buildOptions, { cwd: join(options.programRoot, 'platform/plugin'), env: environment, log: join(stage, 'build.log'), timeout: 300_000 })
+  if (options.clientOnly) {
+    const source = join(output, 'client.js')
+    if (!existsSync(source)) throw new Error('平台客户端构建产物缺失，未应用')
+    return [{ source, target: join(options.programRoot, 'platform/plugin/lib/client.js') }]
+  }
   for (const extension of inspection.extensions ?? []) if (!existsSync(join(extension.output, 'plugin.js'))) command(process.execPath, [extension.entry], { cwd: options.programRoot, env: environment, log: join(stage, `extension-${hash(extension.entry).slice(0, 10)}.log`) })
   const entries: UpdateEntry[] = []
   for (const file of files(output)) {
     const path = relative(output, file)
     const target = path.startsWith('dsh-web/') ? join(options.programRoot, 'runtime/adapters/dsh-web/lib', path.slice(8))
       : path.startsWith('business/') ? join(options.programRoot, 'platform/plugin/business', path.slice(9)) : join(options.programRoot, 'platform/plugin/lib', path)
-    if (options.clientOnly && target !== join(options.programRoot, 'platform/plugin/lib/client.js')) continue
     if (path.startsWith('business/')) writeFileSync(file, readFileSync(file, 'utf8').replaceAll("'../", "'../lib/").replaceAll('"../', '"../lib/'))
     if (path === 'composition-source-index.json') {
       const value = json(file)
@@ -330,12 +336,10 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
   }
   if (inspection.overlay) { const file = join(stage, 'harness-platform.patch.yml'); writeFileSync(file, inspection.overlay.text); entries.push({ source: file, target: inspection.overlay.path }) }
   if (inspection.userPatch) { const file = join(stage, 'cordis.patch.yml'); writeFileSync(file, inspection.userPatch.text, { mode: 0o600 }); entries.push({ source: file, target: inspection.userPatch.path }) }
-  if (!options.clientOnly) {
-    const node = inspection.environment.HEP_NODE || inspection.command?.[0] || process.execPath
-    const prepare = "import { pathToFileURL } from 'node:url'; const { preparePlatformBusinessBuilds } = await import(pathToFileURL(process.argv[1]).href); await preparePlatformBusinessBuilds(process.argv[2], {}, { offline: true });"
-    command(node, ['--input-type=module', '--eval', prepare, join(options.programRoot, 'platform/deploy/business-build.mts'), options.dataRoot],
-      { cwd: options.programRoot, env: environment, log: join(stage, 'business-build.log'), timeout: 300_000 })
-  }
+  const node = inspection.environment.HEP_NODE || inspection.command?.[0] || process.execPath
+  const prepare = "import { pathToFileURL } from 'node:url'; const { preparePlatformBusinessBuilds } = await import(pathToFileURL(process.argv[1]).href); await preparePlatformBusinessBuilds(process.argv[2], {}, { offline: true });"
+  command(node, ['--input-type=module', '--eval', prepare, join(options.programRoot, 'platform/deploy/business-build.mts'), options.dataRoot],
+    { cwd: options.programRoot, env: environment, log: join(stage, 'business-build.log'), timeout: 300_000 })
   return entries
 }
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {

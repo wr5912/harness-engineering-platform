@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import test from 'node:test'
@@ -30,5 +30,15 @@ test('非法输出参数在任何构建副作用前拒绝', () => {
   const before = snapshot()
   assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--out-dir'], { cwd: plugin, stdio: 'pipe' }))
   assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--unsupported'], { cwd: plugin, stdio: 'pipe' }))
+  assert.deepEqual(snapshot(), before)
+})
+
+test('客户端更新的构建入口只暂存管理客户端', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'hep-build-client-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const before = snapshot()
+  execFileSync(process.execPath, ['build.mjs', '--out-dir', directory, '--client-only'], { cwd: plugin, stdio: 'pipe' })
+  assert.deepEqual(readdirSync(directory), ['client.js'])
+  assert.match(readFileSync(join(directory, 'client.js'), 'utf8'), /__ModuleLoader__\.load/)
   assert.deepEqual(snapshot(), before)
 })

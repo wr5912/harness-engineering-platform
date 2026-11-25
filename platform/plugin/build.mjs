@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs'
 import { resolve, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { parseArgs } from 'node:util'
 import { assertBusinessMcpBoundary } from './business-boundary.mts'
 import { mcpImplementationFiles } from './src/mcp/implementation-files.mts'
 
@@ -14,15 +15,33 @@ export { managerSource, managerSources, writeStandaloneBundles } from './build-r
 
 async function main() {
 // 验收可显式指定产物目录，避免覆盖运行中平台正在观察的 lib。
-const outputArgument = process.argv.indexOf('--out-dir')
-const outputDirectory = outputArgument < 0 ? 'lib' : process.argv[outputArgument + 1]
-if (!outputDirectory || (process.argv.length !== 2 && (process.argv.length !== 4 || outputArgument !== 2))) throw new Error('用法：node build.mjs [--out-dir DIRECTORY]')
+const { values: { 'out-dir': stageDirectory, 'client-only': clientOnly } } = parseArgs({
+  options: { 'out-dir': { type: 'string' }, 'client-only': { type: 'boolean' } },
+})
+if (stageDirectory === '') throw new Error('用法：node build.mjs [--out-dir DIRECTORY] [--client-only]')
+const outputDirectory = stageDirectory ?? 'lib'
 const outputPath = path => path === 'lib' ? outputDirectory : path.startsWith('lib/') ? join(outputDirectory, path.slice(4))
-  : outputArgument >= 0 && (path === 'business' || path.startsWith('business/')) ? join(outputDirectory, path) : path
+  : stageDirectory && (path === 'business' || path.startsWith('business/')) ? join(outputDirectory, path) : path
 const build = options => esbuild({ nodePaths: [fileURLToPath(new URL('./node_modules', import.meta.url))], ...options, ...(options.outfile ? { outfile: outputPath(options.outfile) } : {}), ...(options.outdir ? { outdir: outputPath(options.outdir) } : {}) })
-buildRuntimeWeb(outputArgument >= 0 ? outputDirectory : undefined)
-
 const { name } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'))
+const buildClient = () => build({
+  entryPoints: ['src/client.tsx'],
+  outfile: 'lib/client.js',
+  bundle: true,
+  platform: 'browser',
+  target: 'es2022',
+  format: 'cjs',
+  loader: { '.svg': 'dataurl', '.woff2': 'dataurl' },
+  external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  legalComments: 'none',
+  plugins: [managerSources],
+  banner: {
+    js: `window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory:(require)=>{const module={exports:{}};const exports=module.exports;`,
+  },
+  footer: { js: 'return module.exports;}});' },
+})
+if (clientOnly) { await buildClient(); return }
+buildRuntimeWeb(stageDirectory)
 // 固定已打包执行代码的身份，不能用运行时工作树替代实际装载制品。
 const implementationFiles = mcpImplementationFiles(fileURLToPath(new URL('../../', import.meta.url)))
 const implementationHash = createHash('sha256')
@@ -98,35 +117,19 @@ await Promise.all(['index.mjs', 'client.js', 'package.json'].map(file => chmod(o
 // 独立业务 Host 包不声明管理客户端；薄入口继续复用同一份已构建实现。
 await build({ entryPoints: ['business/runtime.ts', 'business/mcp-manager.ts'], outdir: 'business', bundle: false,
   platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
-if (outputArgument >= 0) for (const file of ['runtime.js', 'mcp-manager.js']) {
+if (stageDirectory) for (const file of ['runtime.js', 'mcp-manager.js']) {
   const path = join(outputDirectory, 'business', file)
   await writeFile(path, (await readFile(path, 'utf8')).replaceAll('../lib/', '../'))
 }
 const feedbackPackage = '@harness-engineering-platform/business-feedback'
 await build({ entryPoints: ['business/feedback/index.ts'], outfile: 'business/feedback/index.mjs', bundle: false,
   platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
-if (outputArgument >= 0) await writeFile(outputPath('business/feedback/package.json'), await readFile(new URL('./business/feedback/package.json', import.meta.url)))
+if (stageDirectory) await writeFile(outputPath('business/feedback/package.json'), await readFile(new URL('./business/feedback/package.json', import.meta.url)))
 await build({ entryPoints: ['src/business-control/feedback-client.tsx'], outfile: 'business/feedback/client.js', bundle: true,
   platform: 'browser', target: 'es2022', format: 'cjs', legalComments: 'none', external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(feedbackPackage)},factory:(require)=>{const module={exports:{}};const exports=module.exports;` },
   footer: { js: 'return module.exports;}});' },
 })
-await build({
-  entryPoints: ['src/client.tsx'],
-  outfile: 'lib/client.js',
-  bundle: true,
-  platform: 'browser',
-  target: 'es2022',
-  format: 'cjs',
-  loader: { '.svg': 'dataurl', '.woff2': 'dataurl' },
-  external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  legalComments: 'none',
-  plugins: [managerSources],
-  banner: {
-    js: `window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory:(require)=>{const module={exports:{}};const exports=module.exports;`,
-  },
-  footer: { js: 'return module.exports;}});' },
-})
-
+await buildClient()
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main()
