@@ -81,12 +81,15 @@ def isolated_workspace(tmp_path, monkeypatch):
     for name, value in {"HOME": str(home), "HARNESS_ASSET_ROOT": str(root),
             "HARNESS_PROGRAM_ROOT": str(ADAPTER.parents[2]), "HARNESS_BUSINESS_AGENTS_ROOT": str(business),
             "HARNESS_MANAGER_DSH_HOME": str(home / "manager"), "HEP_NODE": dev.NODE_EXECUTABLE,
+            "HEP_TEST_INSTANCE_REGISTRY": "file",
             "HARNESS_NODE": dev.NODE_EXECUTABLE, "HEP_PYTHON": sys.executable,
             "HARNESS_PYTHON": sys.executable, "XDG_CONFIG_HOME": str(tmp_path / "xdg-config")}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(dev, "REPO", root)
     monkeypatch.setattr(dev, "STATE_ROOT", root / ".local/instances")
     monkeypatch.setattr(dev, "STARTUP_LOCK", tmp_path / "startup.lock")
+    # 纯文件夹具也覆盖清空环境的分支，不能在清空后访问现场 PostgreSQL。
+    monkeypatch.setattr(dev.InstanceRegistry, "postgres", False)
     monkeypatch.setattr(dev, "resolve", partial(_resolve_source, repo=root))
     monkeypatch.setattr(dev, "docker_reserved_instance_ports", lambda _name: set())
     return root, business
@@ -1170,8 +1173,8 @@ class TestEvaluationModeContract:
             assert (key) not in (environment)
 
     def test_compose_env_injects_project_workspace_path_for_writable_source(self):
-        contract = self.contract(project_workspace_host="/tmp/project")
-        contract["workspace_path"] = "/work/project"
+        contract = self.contract(project_workspace_host="/tmp/project",
+                                 business_control={"identity_mode": "development"})
         environment = dev.compose_env(contract, "verification", 3082, "probe-project")
         assert (environment["DSH_WORKSPACE_PATH"]) == ("/work/project")
 

@@ -46,7 +46,7 @@ export interface InstanceActionRequest {
   apply_source_mcp?: boolean
   expected_state?: string
   mode?: 'eval'
-  /** 请求的工作区能力；可写能力必须由 Candidate 的 project_workspace 声明授权。 */
+  /** 预期的工作区能力，由实例阶段和实际运行配置确定。 */
   workspace_mode?: 'read-only' | 'workspace-write'
   business_control?: boolean
   access_mode?: 'authenticated' | 'anonymous'
@@ -88,6 +88,9 @@ type WorkspaceCapability = {
   workspace_mode: 'read-only' | 'workspace-write'
   permission_mode: 'read-only' | 'workspace-write'
   project_workspace_path: string | null
+  workspace_path?: string
+  project_workspace_persistent?: boolean
+  project_workspace_host_sha256?: string
 }
 
 type InstanceRecord = Record<string, unknown> & {
@@ -330,27 +333,26 @@ function instanceSourceRef(manifest?: Record<string, unknown> | null): string | 
   return ref
 }
 
-function workspaceCapability(assetRoot: string, source: string | undefined, manifest?: Record<string, unknown> | null): WorkspaceCapability {
-  const runtime = manifest?.harness_runtime && typeof manifest.harness_runtime === 'object' && !Array.isArray(manifest.harness_runtime)
-    ? manifest.harness_runtime as Record<string, unknown> : source
-      ? runtimeSource(assetRoot, source, instanceSourceRef(manifest)?.slice(4)).harness_runtime as Record<string, unknown> | undefined
-      : undefined
-  const project = runtime?.project_workspace && typeof runtime.project_workspace === 'object' && !Array.isArray(runtime.project_workspace)
-    ? runtime.project_workspace as Record<string, unknown> : undefined
-  const path = typeof project?.path === 'string' ? project.path : null
-  const mounts = manifest?.mounts && typeof manifest.mounts === 'object' && !Array.isArray(manifest.mounts)
-    ? manifest.mounts as Record<string, unknown> : undefined
-  const mountModes = manifest?.mount_modes && typeof manifest.mount_modes === 'object' && !Array.isArray(manifest.mount_modes)
-    ? manifest.mount_modes as Record<string, unknown> : undefined
-  const write = Boolean(path) && !mounts?.analysis_workspace && (manifest === undefined || mountModes?.project_workspace === 'rw')
-  return { workspace_mode: write ? 'workspace-write' : 'read-only', permission_mode: write ? 'workspace-write' : 'read-only', project_workspace_path: path }
+function observedWorkspace(input: unknown): WorkspaceCapability | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
+  const value = input as Record<string, unknown>
+  const mode = value.workspace_mode
+  if ((mode !== 'workspace-write' && mode !== 'read-only') || value.permission_mode !== mode) return undefined
+  return {
+    workspace_mode: mode, permission_mode: mode,
+    project_workspace_path: typeof value.project_workspace_path === 'string' ? value.project_workspace_path : null,
+    ...(typeof value.workspace_path === 'string' ? { workspace_path: value.workspace_path } : {}),
+    ...(typeof value.project_workspace_persistent === 'boolean' ? { project_workspace_persistent: value.project_workspace_persistent } : {}),
+    ...(typeof value.project_workspace_host_sha256 === 'string' ? { project_workspace_host_sha256: value.project_workspace_host_sha256 } : {}),
+  }
 }
 
 function assertWorkspaceCapability(requested: InstanceActionRequest['workspace_mode'], capability: WorkspaceCapability): void {
-  if (requested !== 'workspace-write' || capability.workspace_mode === 'workspace-write') return
-  const error = new Error('当前来源没有可写项目工作区；请在 Candidate harness.yaml 声明 project_workspace.path，并创建新的开发实例') as Error & { diagnostic?: Record<string, unknown> }
-  error.diagnostic = { code: 'workspace_write_unavailable', message: error.message, requested_workspace_mode: requested, ...capability,
-    next_action: '创建带 project_workspace.path 的独立业务开发实例后重新预览' }
+  if (!requested || requested === capability.workspace_mode) return
+  const write = requested === 'workspace-write'
+  const error = new Error(write ? '此实例阶段的工作区只读。请使用开发调试实例保存文件。' : '此实例阶段使用可写任务工作区。请核对实例阶段后重新预览。') as Error & { diagnostic?: Record<string, unknown> }
+  error.diagnostic = { code: write ? 'workspace_write_unavailable' : 'workspace_mode_mismatch', message: error.message,
+    requested_workspace_mode: requested, ...capability }
   throw error
 }
 
@@ -488,10 +490,8 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
       throw new Error('既有实例只能切换同一业务智能体的来源；其他智能体请创建新实例')
     }
   }
-  const workspace = workspaceCapability(assetRoot, requestedSource, manifest)
-  assertWorkspaceCapability(request.workspace_mode, workspace)
-  if (manifest?.profile === 'sdk' || typeof requestedSource === 'string'
-    && runtimeSource(assetRoot, requestedSource, instanceSourceRef(manifest)?.slice(4)).profile === 'sdk') {
+  const runtime = requestedSource && runtimeSource(assetRoot, requestedSource, recordedRef?.slice(4))
+  if (manifest?.profile === 'sdk' || runtime && runtime.profile === 'sdk') {
     throw new Error('SDK 型智能体由 TypeScript 应用启动，请使用 SDK 调试入口提交输入；不创建 Web 实例')
   }
   const registeredDefault = manifest?.model_policy && typeof manifest.model_policy === 'object' && !Array.isArray(manifest.model_policy)
@@ -517,7 +517,15 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
     throw new Error('此旧受控实例未记录启动配置路径；请先核对原启动配置，不自动替换为当前网关配置')
   }
   const accessMode = request.access_mode ?? (manifest ? (registered?.accessMode ?? recordedBusiness?.access_mode) === 'anonymous' ? 'anonymous' : 'authenticated' : 'anonymous')
+  const identityMode = request.identity_mode ?? (manifest ? (registered?.identityMode ?? recordedBusiness?.identity_mode) === 'development' ? 'development' : 'published' : 'development')
   if (businessControl && access?.enabled !== true && accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
+  const mounts = manifest?.mounts as Record<string, unknown> | undefined
+  const write = businessControl && identityMode === 'development' && !mounts?.analysis_workspace
+  const mode = write ? 'workspace-write' : 'read-only'
+  const seed = runtime && runtime.harness_runtime?.project_workspace?.path
+  const workspace: WorkspaceCapability = { workspace_mode: mode, permission_mode: mode,
+    project_workspace_path: write && typeof seed === 'string' ? seed : null }
+  assertWorkspaceCapability(request.workspace_mode, workspace)
   const reloadStatus = (manifest?.asset_reload_attempt as { status?: string } | undefined)?.status
   const interruptedReload = reloadStatus === 'running' || reloadStatus === 'unknown'
   return {
@@ -525,7 +533,7 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
     business_control: businessControl,
     ...(businessControl ? {
       access_mode: accessMode,
-      identity_mode: request.identity_mode ?? (manifest ? (registered?.identityMode ?? recordedBusiness?.identity_mode) === 'development' ? 'development' : 'published' : 'development'),
+      identity_mode: identityMode,
       ...(interruptedReload && typeof registered?.sourceDigest === 'string' ? { registered_source_digest: registered.sourceDigest } : {}),
     } : {}),
     source: requestedSource ? assertSource(requestedSource) : undefined,
@@ -544,6 +552,7 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
     if (request.provider_bindings) args.push('--business-provider-bindings', JSON.stringify(request.provider_bindings))
   }
   if (request.port) args.push('--port', String(request.port))
+  if (request.workspace_mode) args.push('--workspace-mode', request.workspace_mode)
   const sourceRef = instanceSourceRef(request.manifest)
   if (sourceRef) args.push('--source-ref', sourceRef)
   if (dryRun) args.push('--dry-run')
@@ -585,8 +594,9 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
   const name = assertName(request.name)
   if (request.operation === 'reload') {
     const projected = await reloadWithPolicy(assetRoot, request, true, modelPolicy, signal)
-    return { operation: request.operation, name, plan: JSON.parse(projected.result.stdout), retention: retention(request.operation),
-      workspace_capability: projected.workspace_capability,
+    const plan = JSON.parse(projected.result.stdout)
+    return { operation: request.operation, name, plan, retention: retention(request.operation),
+      workspace_capability: observedWorkspace(plan) ?? projected.workspace_capability,
       model_selection: projected.model_selection, model_policy_hash: projected.model_policy_hash }
   }
   if (request.operation === 'create' || request.operation === 'start' || request.operation === 'restart') {
@@ -596,8 +606,9 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
     const agentId = await ensureRealSource(assetRoot, source, instanceSourceRef(prepared.manifest))
     const projected = await runUpWithModelPolicy(assetRoot, upArgs(assetRoot, { ...prepared, name, source }, true), prepared, agentId,
       modelPolicy, prepared.model_selection, undefined, registeredModelSnapshot(prepared.manifest), signal)
-    return { operation: request.operation, name, plan: JSON.parse(projected.result.stdout), retention: retention(request.operation),
-      workspace_capability: prepared.workspace_capability,
+    const plan = JSON.parse(projected.result.stdout)
+    return { operation: request.operation, name, plan, retention: retention(request.operation),
+      workspace_capability: observedWorkspace(plan) ?? prepared.workspace_capability,
       ...(prepared.business_control ? { access_mode: prepared.access_mode, identity_mode: prepared.identity_mode } : {}),
       model_selection: projected.model_selection, model_policy_hash: projected.model_policy_hash }
   }
@@ -709,6 +720,8 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
         // 写入开始后完成 CLI 与网关登记，连接中断不能中止父进程而遗留 Docker 操作和模型锁。
         const projected = await runUpWithModelPolicy(assetRoot, upArgs(assetRoot, { ...prepared, name, source }), prepared, agentId,
           modelPolicy, prepared.model_selection, request.expected_model_policy_hash, registeredModelSnapshot(prepared.manifest))
+        const output = parseCommandOutput(projected.result.stdout, projected.result.stderr)
+        let workspace = observedWorkspace(output.value)
         if (prepared.business_control) {
           try {
             const manifest = await manifestFor(assetRoot, name)
@@ -719,6 +732,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
               throw new Error('受控实例启动后来源登记与预览不一致')
             }
             await businessGatewayEntry(assetRoot, agentId, name)
+            workspace = observedWorkspace(manifest) ?? workspace
           } catch (error) {
             try { await runDsh(assetRoot, ['stop', name]) }
             catch { throw new Error(`实例已启动但网关登记失败，回退状态未知；请刷新实例与网关配置。${(error as Error).message}`) }
@@ -726,7 +740,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
           }
         }
         return { name, operation: request.operation, ok: true, requested_source_id: source,
-          value: { ...parseCommandOutput(projected.result.stdout, projected.result.stderr), workspace_capability: prepared.workspace_capability } }
+          value: { ...output, workspace_capability: workspace ?? prepared.workspace_capability } }
       }
       const command = request.operation === 'delete' ? 'delete' : 'stop'
       const before = command === 'delete' ? await manifestFor(assetRoot, name) : null

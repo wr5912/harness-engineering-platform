@@ -48,6 +48,11 @@ interface InstanceRow {
   observed_at?: string
   mounts?: Record<string, string>
   mount_modes?: Record<string, string>
+  workspace_mode?: 'read-only' | 'workspace-write'
+  workspace_path?: string
+  project_workspace_path?: string | null
+  project_workspace_persistent?: boolean
+  project_workspace_host_sha256?: string
   ps?: string
   model_policy?: { default?: ModelSelection | null }
   asset_status?: {
@@ -177,7 +182,7 @@ interface OperationPreview {
   name: string
   operation: Operation
   ok: boolean
-  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published'; provider_bindings?: Partial<Record<ProviderKind, string | null>> }
+  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published'; provider_bindings?: Partial<Record<ProviderKind, string | null>>; workspace_capability?: Pick<InstanceRow, 'workspace_mode' | 'workspace_path' | 'project_workspace_path' | 'project_workspace_persistent' | 'project_workspace_host_sha256'> }
   error?: Receipt['error']
 }
 
@@ -1370,6 +1375,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               <div className="instance-fact"><dt className="instance-muted">实例登记来源</dt><dd className="instance-fact-value"><strong>{sourceLabel(detail.instance.source_id)}</strong><br/><code>{detail.instance.source_id || '未记录来源 ID'}</code>{detail.instance.source_id && <button type="button" className="instance-button instance-copy-id" onClick={() => { background('instances/client/copySourceId', () => copySourceId(detail.instance.source_id!)) }}>复制来源 ID</button>}{sourceCopyNotice && <small role="status">{sourceCopyNotice}</small>}</dd></div>
               <div className="instance-fact"><dt className="instance-muted">登记默认模型</dt><dd className="instance-fact-value"><strong>{modelLabel(models?.catalog, instanceCurrentModel)}</strong>{instanceCurrentModel?.reasoningEffort && <small>推理档位：{instanceCurrentModel.reasoningEffort}</small>}<small>来自本实例登记，当前 Session 的实际模型需单独核对。</small></dd></div>
               {!isSdk(detail.instance) && <>
+                {detail.instance.workspace_path && <div className="instance-fact"><dt className="instance-muted">任务工作区</dt><dd className="instance-fact-value">
+                  <strong>{detail.instance.workspace_mode === 'workspace-write' ? '可读写' : '只读'}</strong><code>{detail.instance.workspace_path}</code>
+                  {detail.instance.project_workspace_persistent && <small>持久化 · {detail.instance.project_workspace_path ? `来源种子 ${detail.instance.project_workspace_path}` : '空目录初始化'}</small>}
+                  {detail.instance.project_workspace_host_sha256 && <small title={detail.instance.project_workspace_host_sha256}>宿主路径摘要 <code>{detail.instance.project_workspace_host_sha256.slice(0, 19)}…</code></small>}
+                </dd></div>}
                 {assetState(detail.instance) !== 'unknown' && detail.instance.asset_status?.loaded?.unavailable_plugins?.map(plugin => (
                   <div className="instance-fact" key={plugin.id}>
                     <dt className="instance-muted">插件不可用</dt>
@@ -1486,6 +1496,10 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                   {item.operation === 'create' && <div><dt>实例默认模型</dt><dd>{modelLabel(models?.catalog, value?.model_selection)}</dd></div>}
                   {item.operation === 'create' && businessCreate && <div><dt>实例阶段</dt><dd>{value?.identity_mode === 'published' ? value?.access_mode === 'anonymous' ? '对外服务 · 无需身份签名' : '对外服务 · 验证智能体身份签名' : '开发调试 · 不要求发布身份签名'}</dd></div>}
                   {item.operation === 'create' && <div><dt>访问方式</dt><dd>{value?.access_mode === 'anonymous' ? '经过网关，无需认证（共享数据和会话）' : value?.access_mode === 'authenticated' ? '经统一网关，需要个人登录' : '按实例配置'}</dd></div>}
+                  {item.operation === 'create' && value?.workspace_capability?.workspace_path && <div><dt>任务工作区</dt><dd>
+                    {value.workspace_capability.workspace_mode === 'workspace-write' ? '持久可读写' : '只读'} · <code>{value.workspace_capability.workspace_path}</code>
+                    {value.workspace_capability.project_workspace_persistent && <small className="instance-muted">{value.workspace_capability.project_workspace_path ? `来源种子 ${value.workspace_capability.project_workspace_path}` : '空目录初始化'}</small>}
+                  </dd></div>}
                   <div><dt>{item.operation === 'create' ? businessCreate ? '内部 Runtime 端口' : '访问端口' : '影响入口'}</dt><dd>{item.operation === 'create' ? typeof port === 'number' ? `127.0.0.1:${port}` : '未确认' : observed?.business_gateway ? observed.access_url || '网关深链尚未核对' : observed?.port ? `127.0.0.1:${observed.port}` : '未确认'}</dd></div>
                 </dl></div>
                 {item.operation === 'stop' && <div className="instance-preview-warning" role="note"><strong>业务访问将中断</strong><span>进行中的业务请求可能终止，需要再次启动后恢复访问。</span></div>}

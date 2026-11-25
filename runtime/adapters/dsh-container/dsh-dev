@@ -67,6 +67,7 @@ UNSAFE_NO_AUTH_PATCH = "/opt/dsh-adapter/verification-home-controls/web-unsafe-n
 SKIP_TESTING_NOTICE_PATCH = "/opt/dsh-adapter/verification-home-controls/web-skip-testing-notice.patch.yml"
 DISABLE_HMR_PATCH = "/opt/dsh-adapter/verification-home-controls/web-disable-hmr.patch.yml"
 CONTAINER_WORKSPACE = "/work/harness/workspace"
+CONTAINER_PROJECT_WORKSPACE = "/work/project"
 CONTAINER_ANALYSIS_WORKSPACE = "/work/evaluation-run"
 CONTAINER_REFERENCE = "/work/reference"
 # 受控模板不含任何仓库内默认值，凡读取实例 Compose 的命令都必须按实例状态注入这些变量。
@@ -612,10 +613,25 @@ def validate_analysis_workspace(value: str | None, *, repo: Path = REPO) -> str 
     return str(path)
 
 
+def project_workspace_seed(contract: dict) -> str | None:
+    runtime = contract.get("harness_runtime")
+    project = runtime.get("project_workspace") if isinstance(runtime, dict) else None
+    return project.get("path") if isinstance(project, dict) else None
+
+
+def uses_project_workspace(contract: dict) -> bool:
+    # Web 按受信启动阶段选装任务目录。SDK 保留来源显式声明的项目副本。
+    if contract.get("profile") == "web" or contract.get("business_control"):
+        return (contract.get("business_control") or {}).get("identity_mode") == "development"
+    return project_workspace_seed(contract) is not None
+
+
 def workspace_to_register(mode: str, analysis_workspace: str | None = None, contract: dict | None = None) -> str:
-    """被测会话注册 Harness；归因会话注册只读 Run。"""
+    """统一解析 DSH 工作区登记、cwd 及文件工具的容器路径。"""
     normalize_mode(mode)
-    return CONTAINER_ANALYSIS_WORKSPACE if analysis_workspace else (contract or {}).get("workspace_path", CONTAINER_WORKSPACE)
+    if analysis_workspace:
+        return CONTAINER_ANALYSIS_WORKSPACE
+    return CONTAINER_PROJECT_WORKSPACE if uses_project_workspace(contract or {}) else CONTAINER_WORKSPACE
 
 
 def session_preset(contract: dict, mode: str, analysis_workspace: str | None = None) -> str:
@@ -672,7 +688,7 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
     normalize_mode(mode)
     # 业务 Guard 只能依据容器内的受信工作区边界判断文件目标。
     # 该值来自来源合同，不能由调用方通过宿主路径覆盖。
-    workspace_path = CONTAINER_ANALYSIS_WORKSPACE if analysis_workspace else contract.get("workspace_path", CONTAINER_WORKSPACE)
+    workspace_path = workspace_to_register(mode, analysis_workspace, contract)
     environment = docker_process_env(declared_runtime_environment(contract, analysis_workspace)
                                      if "runtime_environment_values" not in contract else {})
     environment.update({
@@ -970,8 +986,8 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
     if analysis_workspace:
         runtime["working_dir"] = CONTAINER_ANALYSIS_WORKSPACE
     elif project_workspace:
-        mounts.append(bind("${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}", "/work/project", False))
-        runtime["working_dir"] = "/work/project"
+        mounts.append(bind("${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}", CONTAINER_PROJECT_WORKSPACE, False))
+        runtime["working_dir"] = CONTAINER_PROJECT_WORKSPACE
         environment = runtime["environment"]
         environment[environment.index("DSH_PERMISSION_MODE=read-only")] = "DSH_PERMISSION_MODE=workspace-write"
 
@@ -1108,18 +1124,19 @@ def check_workspace_compose(compose: dict, name: str, project: str) -> None:
 
 
 def assert_project_workspace_origin(contract: dict, target: Path) -> dict | None:
-    project = contract.get("harness_runtime", {}).get("project_workspace")
+    seed_path = project_workspace_seed(contract)
     workspace = target / "project-workspace"
-    if not project:
-        if workspace.exists() or workspace.is_symlink():
-            fail("同名实例保留着业务工作副本，请使用新实例名；原文件已保留")
-        return
+    writable = uses_project_workspace(contract)
+    if not writable and not (workspace.exists() or workspace.is_symlink()):
+        return None
+    if not writable and not (contract.get("profile") == "web" or contract.get("business_control")):
+        fail("同名实例保留着业务工作副本，请使用新实例名；原文件已保留")
     origin_file = target / "project-workspace-source.json"
     agent_id = contract.get("agent_id")
     if not isinstance(agent_id, str) or not NAME_RE.fullmatch(agent_id):
         fail("业务工作副本缺少智能体身份；原文件已保留")
-    origin = {"agent_id": agent_id, "candidate_source_root": contract["candidate_source_root"], "project_path": project["path"]}
-    if workspace.is_symlink() or workspace.exists() and not workspace.is_dir():
+    origin = {"agent_id": agent_id, "candidate_source_root": contract.get("candidate_source_root"), "project_path": seed_path}
+    if target.is_symlink() or workspace.is_symlink() or workspace.exists() and not workspace.is_dir():
         fail("业务持久工作副本必须是普通目录；原文件已保留")
     if origin_file.is_symlink() or origin_file.exists() and not origin_file.is_file():
         fail("业务工作副本来源回执不是普通文件；原文件已保留")
@@ -1145,26 +1162,23 @@ def assert_project_workspace_origin(contract: dict, target: Path) -> dict | None
                 recorded_agent = manifest.get("agent_id")
             except (OSError, ValueError, TypeError, AttributeError):
                 fail("业务工作副本缺少可确认的实例归属；原文件已保留")
-        if recorded_agent != agent_id or recorded_origin.get("project_path") != project["path"]:
+        # Web 任务目录归属于实例和 Agent。新版本的种子只用于尚未初始化的实例。
+        if recorded_agent != agent_id or (not contract.get("business_control") and recorded_origin.get("project_path") != seed_path):
             fail("同名实例保留的业务工作副本属于其他来源，请使用新实例名；原文件已保留")
-        return {**recorded_origin, "agent_id": recorded_agent}
+        if writable and workspace.exists():
+            return {**recorded_origin, "agent_id": recorded_agent}
     elif workspace.exists():
         fail("保留的业务工作副本缺少来源回执，请先核对其归属；原文件已保留")
-    return origin
+    return origin if writable else None
 
 
-def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: bool = True) -> dict:
-    """角色仍读取只读 Candidate；业务文件只在独立工作副本首次创建时复制。"""
-    runtime = contract.get("harness_runtime")
-    if not runtime:
-        return contract
-    project_origin = assert_project_workspace_origin(contract, target)
+def prepare_runtime_presets(contract: dict, target: Path) -> str:
+    runtime = contract["harness_runtime"]
     candidate = Path(contract["candidate_source_root"])
     if hashlib.sha256((candidate / "harness.yaml").read_bytes()).hexdigest() != runtime["harness_sha256"]:
         fail("Harness 运行声明已变化，请重新预览实例计划")
     if not MODEL_BINDING_HOST.is_file() or MODEL_BINDING_HOST.is_symlink():
         fail("Harness 角色绑定插件尚未构建")
-    projected = dict(contract)
     presets = target / "runtime-presets"
     if presets.is_symlink():
         fail("Preset 运行投影不能是符号链接")
@@ -1181,44 +1195,63 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
         }
     runtime_file.write_text(json.dumps(effective_runtime, ensure_ascii=False), encoding="utf-8")
     run([NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), str(candidate), str(presets), str(runtime_file)])
-    projected["runtime_presets_host"] = str(presets)
-    if runtime.get("project_workspace"):
-        seed = candidate / runtime["project_workspace"]["path"]
+    return str(presets)
+
+
+def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: bool = True) -> dict:
+    """角色读取只读 Candidate。任务工作区仅在实例首次初始化时复制声明的种子。"""
+    origin = assert_project_workspace_origin(contract, target)
+    projected = dict(contract)
+    if contract.get("harness_runtime"):
+        projected["runtime_presets_host"] = prepare_runtime_presets(contract, target)
+    if origin is not None:
         workspace = target / "project-workspace"
         origin_file = target / "project-workspace-source.json"
-        origin = project_origin
-        if seed.is_symlink() or not seed.is_dir() or seed.resolve() != seed:
+        if not origin_file.is_file() or json.loads(origin_file.read_text(encoding="utf-8")) != origin:
+            _atomic_replace(origin_file, json.dumps(origin, ensure_ascii=False).encode(), mode=0o600)
+        if not workspace.exists():
+            if copy_workspace:
+                initialize_project_workspace(workspace, origin)
+            else:
+                workspace.mkdir(mode=0o700)
+        projected["project_workspace_host"] = str(workspace)
+        projected["project_workspace_origin"] = origin
+    return projected
+
+
+def initialize_project_workspace(workspace: Path, origin: dict) -> None:
+    seed_path = origin["project_path"]
+    seed = Path(origin["candidate_source_root"]) / seed_path if seed_path else None
+    if seed is not None:
+        if not seed.is_dir() or seed.resolve() != seed:
             fail("业务工作副本种子必须是普通 Candidate 目录")
         for parent, directories, files in os.walk(seed, followlinks=False):
             for name in directories + files:
                 item = Path(parent) / name
                 if item.is_symlink() or not (item.is_dir() or item.is_file()):
                     fail("业务工作副本种子不能包含符号链接或特殊文件")
-        if workspace.exists() and json.loads(origin_file.read_text(encoding="utf-8")) != origin:
-            origin_file.write_text(json.dumps(origin, ensure_ascii=False), encoding="utf-8")
-        if not workspace.exists():
-            origin_file.write_text(json.dumps(origin, ensure_ascii=False), encoding="utf-8")
-            if copy_workspace:
-                staging = target / "project-workspace.pending"
-                if staging.is_symlink() or staging.exists() and not staging.is_dir():
-                    fail("业务工作副本暂存路径异常；原文件已保留")
-                if staging.exists():
-                    shutil.rmtree(staging)
-                try:
-                    shutil.copytree(seed, staging)
-                    for parent, directories, files in os.walk(staging):
-                        for item in [Path(parent), *(Path(parent) / name for name in files)]:
-                            item.chmod(item.stat().st_mode | stat.S_IWUSR | stat.S_IRUSR)
-                            if os.geteuid() == 0:
-                                os.chown(item, 1000, 1000)
-                    staging.rename(workspace)
-                finally:
-                    if staging.exists():
-                        shutil.rmtree(staging)
-            else:
-                workspace.mkdir()
-        projected["project_workspace_host"] = str(workspace)
-    return projected
+    staging = workspace.with_suffix(".pending")
+    if staging.is_symlink() or staging.exists() and not staging.is_dir():
+        fail("业务工作副本暂存路径异常；原文件已保留")
+    if staging.exists():
+        shutil.rmtree(staging)
+    try:
+        if seed is not None:
+            shutil.copytree(seed, staging)
+        else:
+            staging.mkdir(mode=0o700)
+        for parent, _, files in os.walk(staging):
+            directory = Path(parent)
+            directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
+            for item in (directory, *(directory / name for name in files)):
+                if item != directory:
+                    item.chmod(item.stat().st_mode | stat.S_IWUSR | stat.S_IRUSR)
+                if os.geteuid() == 0:
+                    os.chown(item, 1000, 1000)
+        staging.rename(workspace)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
 
 
 def assert_asset_dependencies(contract: dict, image_id: str | None = None) -> None:
@@ -1675,7 +1708,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         validate_existing_identity(name, manifest, contract, mode, analysis_workspace)
     else:
         target.mkdir(parents=True, exist_ok=True)
-    if not analysis_workspace and contract.get("harness_runtime"):
+    if not analysis_workspace:
         contract.update(prepare_harness_projection(contract, target))
     original_profile = (str(ADAPTER / "verification-home-controls/web-profile.package.json")
                         if analysis_workspace else contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")))
@@ -1832,18 +1865,17 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "context_mounts": [],
         **({"asset_dependencies": contract["asset_dependencies"]} if contract.get("asset_dependencies") and not analysis_workspace else {}),
         **({"native_mcp": True} if contract.get("native_mcp") else {}),
-        **({"harness_runtime": contract["harness_runtime"], "candidate_source_root": contract["candidate_source_root"],
-            "workspace_path": contract.get("workspace_path", CONTAINER_WORKSPACE),
-            "project_workspace_host": contract.get("project_workspace_host")} if contract.get("harness_runtime") and not analysis_workspace else {}),
+        **({"harness_runtime": contract["harness_runtime"], "candidate_source_root": contract["candidate_source_root"]}
+            if contract.get("harness_runtime") and not analysis_workspace else {}),
+        **({"project_workspace_host": contract["project_workspace_host"]}
+            if contract.get("project_workspace_host") and not analysis_workspace else {}),
         "mount_modes": ({"analysis_workspace": "ro"} if analysis_workspace else {
             "workspace": "ro", "presets": "ro", "managed": "ro",
-            **({"project_workspace": "rw"} if contract.get("harness_runtime", {}).get("project_workspace") else {}),
+            **({"project_workspace": "rw"} if contract.get("project_workspace_host") else {}),
             **({"plugin_node_modules": "ro"} if plugin_node_modules else {}),
         }),
-        "workspace_mode": "workspace-write" if contract.get("harness_runtime", {}).get("project_workspace") and not analysis_workspace else "read-only",
-        "permission_mode": "workspace-write" if contract.get("harness_runtime", {}).get("project_workspace") and not analysis_workspace else "read-only",
-        "project_workspace_path": contract.get("harness_runtime", {}).get("project_workspace", {}).get("path")
-            if contract.get("harness_runtime", {}).get("project_workspace") and not analysis_workspace else None,
+        **workspace_capability(mode, contract, analysis_workspace, target,
+                               contract.get("project_workspace_origin")),
         "required_env_names": required_env_names(contract, analysis_workspace),
         "model_policy": model_policy_summary(policy),
         "optional_env_names": [name for name in runtime_env_names(contract, analysis_workspace)
@@ -1893,7 +1925,7 @@ def instance_compose_env(manifest: dict) -> dict:
         "DSH_MANAGED_PATCH_OVERLAY": manifest.get("patch_overlay"),
         "DSH_WORKSPACE_HOST": mounts.get("workspace"),
         "DSH_WORKSPACE_PATH": manifest.get("workspace_path") or (
-            "/work/project" if manifest.get("project_workspace_host") else CONTAINER_WORKSPACE),
+            CONTAINER_PROJECT_WORKSPACE if manifest.get("project_workspace_host") else CONTAINER_WORKSPACE),
         "DSH_PRESETS_HOST": mounts.get("presets"),
         "DSH_MANAGED_HOST": mounts.get("managed"),
         "DSH_PLUGIN_NODE_MODULES_HOST": mounts.get("plugin_node_modules"),
@@ -2255,6 +2287,11 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         }
         if current is not None and current[1]["business_control"].get("source_digest") != launch["sourceDigest"] and not (development or anonymous):
             fail("业务来源资产与实例固定摘要不一致；保留旧实例及 Session，请以新实例名创建新版本")
+    expected_workspace_mode = getattr(args, "workspace_mode", None)
+    if expected_workspace_mode:
+        actual = "workspace-write" if uses_project_workspace(contract) and not args.analysis_workspace else "read-only"
+        if expected_workspace_mode != actual:
+            fail(f"工作区能力与请求不一致：所选实例阶段的实际能力为 {actual}；请重新预览")
     if args.port is None:
         if current is not None:
             args.port = instance_recorded_port(current[1])
@@ -2274,7 +2311,23 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     return contract, current
 
 
-def build_plan(args: argparse.Namespace, contract: dict) -> dict:
+def workspace_capability(mode: str, contract: dict, analysis_workspace: str | None,
+                         target: Path, origin: dict | None) -> dict:
+    path = workspace_to_register(mode, analysis_workspace, contract)
+    persistent = path == CONTAINER_PROJECT_WORKSPACE
+    permission = "workspace-write" if persistent else "read-only"
+    return {
+        "workspace_mode": permission,
+        "permission_mode": permission,
+        "workspace_path": path,
+        "project_workspace_path": origin["project_path"] if persistent and origin is not None else None,
+        "project_workspace_persistent": persistent,
+        **({"project_workspace_host_sha256": "sha256:" + hashlib.sha256(
+            os.fsencode(target / "project-workspace")).hexdigest()} if persistent else {}),
+    }
+
+
+def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | None = None) -> dict:
     lan_access = bool(getattr(args, "lan_access", False))
     unsafe_no_auth = bool(getattr(args, "unsafe_no_auth", False))
     skip_testing_notice = bool(getattr(args, "skip_testing_notice", False))
@@ -2316,14 +2369,11 @@ def build_plan(args: argparse.Namespace, contract: dict) -> dict:
             {"container": "/opt/dsh-managed", "mode": "ro"},
             *([{"container": NATIVE_MCP_CONTAINER, "mode": "ro"}] if contract.get("native_mcp") else []),
             *([{"container": "/opt/harness-candidate", "mode": "ro"}] if contract.get("harness_runtime") else []),
-            *([{"container": "/work/project", "mode": "rw"}] if contract.get("harness_runtime", {}).get("project_workspace") else []),
+            *([{"container": CONTAINER_PROJECT_WORKSPACE, "mode": "rw"}] if uses_project_workspace(contract) else []),
             *([{"container": "/opt/node_modules", "mode": "ro"}]
               if getattr(args, "plugin_node_modules", None) else []),
         ]),
-        "workspace_mode": "workspace-write" if contract.get("harness_runtime", {}).get("project_workspace") and not analysis_workspace else "read-only",
-        "permission_mode": "workspace-write" if contract.get("harness_runtime", {}).get("project_workspace") and not analysis_workspace else "read-only",
-        "project_workspace_path": contract.get("harness_runtime", {}).get("project_workspace", {}).get("path")
-            if contract.get("harness_runtime", {}).get("project_workspace") and not analysis_workspace else None,
+        **workspace_capability(args.mode, contract, analysis_workspace, instance_dir(args.name), project_origin),
         "web_adapter_mount": {"host": str(WEB_ADAPTER), "container": "/opt/dsh-web", "mode": "ro"},
         "context_assets": [],
         "web_cold_start": web_cold_start_hint(args.mode, analysis_workspace, bool(contract.get("business_control")), contract),
@@ -2671,9 +2721,13 @@ def verify_load_receipt(name: str, contract: dict, expected: dict) -> dict:
 
 def reload_one(args: argparse.Namespace) -> None:
     contract, manifest, status = reload_snapshot(args.name)
+    projected = {**contract, "profile": "web", "business_control": manifest.get("business_control")}
+    analysis = manifest.get("mounts", {}).get("analysis_workspace")
+    target = instance_dir(args.name)
+    origin = None if analysis else assert_project_workspace_origin(projected, target)
     plan = {"name": args.name, "source_id": manifest["source_id"], "desired_source_id": contract.get("source_id", manifest["source_id"]), "port": manifest.get("port"),
             "current_asset_digest": status["current_digest"], "generation_digest": status["generation_digest"],
-            "asset_status": status, "model_policy": manifest.get("model_policy"),
+            "asset_status": status, "model_policy": manifest.get("model_policy"), **workspace_capability(manifest["mode"], projected, analysis, target, origin),
             "retention": {"home": "保留", "sessions": "保留", "port": "保留", "model": "保留", "gateway_identity": "保留"}}
     if getattr(args, "apply_source_mcp", False):
         plan["mcp_connection_sync"] = sync_source_mcp(contract, manifest)
@@ -3274,8 +3328,7 @@ def _command_image_switch(args: argparse.Namespace) -> None:
 
 def _command_up(args: argparse.Namespace, contract: dict,
                 current: tuple[Path, dict] | None) -> None:
-    if getattr(args, "analysis_workspace", None) is None:
-        assert_project_workspace_origin(contract, instance_dir(args.name))
+    project_origin = None if getattr(args, "analysis_workspace", None) else assert_project_workspace_origin(contract, instance_dir(args.name))
     explicit = {key: value for key, value in {
         "local_image_tag": getattr(args, "image_tag", None),
         "image_id": getattr(args, "image_id", None),
@@ -3287,7 +3340,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
     if getattr(args, "dry_run", False):
         # 预览也展示环境默认/既有实例镜像；不在 dry-run 中调用 Docker 做身份核对。
         contract["image"] = {**contract.get("image", {}), **selected, **explicit}
-        print(json.dumps(build_plan(args, contract), ensure_ascii=False, indent=2, sort_keys=True))
+        print(json.dumps(build_plan(args, contract, project_origin), ensure_ascii=False, indent=2, sort_keys=True))
         return
     if current is None:
         require_unused_docker_name(args.name)
@@ -3439,9 +3492,10 @@ def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
             record_reload_attempt(args.name, "unknown", "本次装载尚未核验；保留当前服务、HOME 与会话，请刷新实例状态")
             print("已保留当前服务、HOME 与会话；装载结果尚未核验，请刷新实例状态，不自动重试。", file=sys.stderr)
             raise
+    report.update(workspace_capability(args.mode, contract, args.analysis_workspace, target, contract.get("project_workspace_origin")))
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     print(json.dumps({
-        "hint": web_cold_start_hint(args.mode, args.analysis_workspace, bool(contract.get("business_control"))),
+        "hint": web_cold_start_hint(args.mode, args.analysis_workspace, bool(contract.get("business_control")), contract),
         "workspace_to_register": workspace_to_register(args.mode, args.analysis_workspace, contract),
     },
                      ensure_ascii=False), file=sys.stderr)
@@ -3774,9 +3828,11 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         "mount_modes": manifest.get("mount_modes") or {},
         "workspace_mode": manifest.get("workspace_mode", "workspace-write" if manifest.get("project_workspace_host") else "read-only"),
         "permission_mode": manifest.get("permission_mode", "workspace-write" if manifest.get("project_workspace_host") else "read-only"),
-        "project_workspace_path": manifest.get("harness_runtime", {}).get("project_workspace", {}).get("path")
-            if isinstance(manifest.get("harness_runtime"), dict) and isinstance(manifest.get("harness_runtime", {}).get("project_workspace"), dict)
-            else None,
+        "workspace_path": manifest.get("workspace_path") or (
+            CONTAINER_PROJECT_WORKSPACE if manifest.get("project_workspace_host") else (manifest.get("mounts", {}).get("analysis_workspace") and CONTAINER_ANALYSIS_WORKSPACE) or CONTAINER_WORKSPACE),
+        "project_workspace_path": manifest.get("project_workspace_path", project_workspace_seed(manifest)),
+        "project_workspace_persistent": manifest.get("project_workspace_persistent", bool(manifest.get("project_workspace_host"))),
+        "project_workspace_host_sha256": manifest.get("project_workspace_host_sha256"),
         "home_volume": resolved_volume,
         "home_directory": manifest.get("home_directory"),
         "home_preserved": home_preserved,
@@ -4625,6 +4681,8 @@ def main() -> None:
                     help="新建网关实例的身份阶段；已有实例沿用网关登记")
     up.add_argument("--business-provider-bindings", metavar="JSON",
                     help="新建网关实例按服务 ID 选择提供方；省略表示不绑定提供方")
+    up.add_argument("--workspace-mode", choices=("read-only", "workspace-write"),
+                    help="核对预期工作区权限，以受信实例阶段决定实际挂载")
     up.set_defaults(handler=command_up)
 
     adopt = commands.add_parser("adopt", help="预览迁移旧 Compose 项目，保留 HOME 和登记备份")

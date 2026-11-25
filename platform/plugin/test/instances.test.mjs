@@ -888,7 +888,7 @@ test('preview uses real sources and rejects invented sources', async () => {
   }
 })
 
-test('workspace-write requires a declared project workspace and exposes the capability', async t => {
+test('开发实例默认有可写任务目录，发布和评测实例只读', async t => {
   const { module, cleanup } = await loadModule(), fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
@@ -901,6 +901,13 @@ test('workspace-write requires a declared project workspace and exposes the capa
   assert.equal(denied.error.code, 'workspace_write_unavailable')
   assert.equal(denied.error.details?.workspace_mode, 'read-only')
 
+  const create = { operation: 'create', source: 'business:real-agent' }
+  const empty = await handler('preview', { ...create, name: 'empty-workspace' }, signal)
+  assert.equal(empty.ok, true, JSON.stringify(empty))
+  assert.deepEqual(empty.value.workspace_capability, {
+    workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: null,
+  })
+
   const candidate = join(fx.business, 'agents/real-agent/harness.yaml')
   writeFileSync(candidate, readFileSync(candidate, 'utf8') + '\nproject_workspace:\n  path: dsh/workspace/project\n')
   const preview = await handler('preview', {
@@ -910,6 +917,16 @@ test('workspace-write requires a declared project workspace and exposes the capa
   assert.deepEqual(preview.value.workspace_capability, {
     workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'dsh/workspace/project',
   })
+  const published = await handler('preview', { ...create, name: 'published-workspace', identity_mode: 'published' }, signal)
+  assert.equal(published.ok, true, JSON.stringify(published))
+  assert.deepEqual(published.value.workspace_capability, {
+    workspace_mode: 'read-only', permission_mode: 'read-only', project_workspace_path: null,
+  })
+  const rejected = await handler('preview', {
+    ...create, name: 'published-workspace', identity_mode: 'published', workspace_mode: 'workspace-write',
+  }, signal)
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.error.code, 'workspace_write_unavailable')
 })
 
 test('来源候选逐版本解析，个别声明缺失不阻塞其他条目', async t => {

@@ -256,3 +256,33 @@ class TestHarnessRuntime:
         manifest = {"name": "legacy", "project_workspace_host": str(self.target / "project-workspace")}
         with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")):
             assert (dev.home_volume(manifest)) == ((dev.project_name("legacy") + "-home", False))
+
+    def test_managed_business_without_seed_gets_empty_persistent_project_workspace(self):
+        contract = {**self.contract, "source_kind": "business", "profile": "web",
+                    "business_control": {"identity_mode": "development"}}
+        contract.pop("harness_runtime")
+        projected = dev.prepare_harness_projection(contract, self.target)
+        project = Path(projected["project_workspace_host"])
+        assert project.is_dir()
+        assert list(project.iterdir()) == []
+        assert projected["project_workspace_origin"]["project_path"] is None
+        assert "harness_runtime" not in projected
+        assert dev.workspace_to_register("verification", contract=projected) == "/work/project"
+        (project / "draft.md").write_text("draft", encoding="utf-8")
+        # 同 Agent 的来源开始声明种子，保留已经初始化的目录和来源回执。
+        projected = dev.prepare_harness_projection({**contract, "harness_runtime": self.runtime}, self.target)
+        assert (project / "draft.md").read_text(encoding="utf-8") == "draft"
+        assert not (project / "source.ts").exists()
+        assert projected["project_workspace_origin"]["project_path"] is None
+        assert (self.target / "project-workspace-source.json").is_file()
+
+    def test_published_and_evaluation_web_sources_with_seed_are_read_only(self):
+        for business_control in ({"identity_mode": "published"}, None):
+            contract = {**self.contract, "profile": "web", "business_control": business_control}
+            projected = dev.prepare_harness_projection(contract, self.target)
+            assert "project_workspace_host" not in projected
+            assert dev.workspace_to_register("verification", contract=projected) == "/work/harness/workspace"
+            assert not (self.target / "project-workspace").exists()
+        sdk = {**self.contract, "profile": "sdk"}
+        assert dev.uses_project_workspace(sdk)
+        assert dev.workspace_to_register("verification", "/isolated/run", sdk) == "/work/evaluation-run"

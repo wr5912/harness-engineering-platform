@@ -11,6 +11,7 @@ import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-c
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
 import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../platform/store/registration.mts'
+import { defaultProgramRoot } from '../../../platform/paths.mts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
 import { mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../platform/plugin/src/business-control/local-capabilities.ts'
@@ -183,7 +184,7 @@ function businessLaunchModes(access: any, target?: BusinessTarget) {
 
 function readRuntimeBusinessAccess(assetRoot: string) {
   const config = JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8'))
-  return postgresInstanceRegistry(programRoot) ? effectiveBusinessAccess(assetRoot, config) : config
+  return postgresInstanceRegistry(defaultProgramRoot()) ? effectiveBusinessAccess(assetRoot, config) : config
 }
 
 function isUnrestrictedLaunch(access: any, target?: BusinessTarget): boolean { return isUnrestrictedBusinessAccess(businessLaunchModes(access, target)) }
@@ -248,7 +249,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
     workspacePath: input.workspacePath ?? '/work/harness/workspace', presetId: input.presetId ?? input.agentId,
     localTools: capabilities.localTools,
-    ...(postgresInstanceRegistry(programRoot) ? { access: { accessMode: modes.accessMode, identityMode: modes.identityMode } } : {}),
+    ...(postgresInstanceRegistry(defaultProgramRoot()) ? { access: { accessMode: modes.accessMode, identityMode: modes.identityMode } } : {}),
     binding: { workspaceId: input.workspaceId, agentId: input.agentId, instanceId: input.name,
       runtimeGeneration, sourceDigest: input.sourceDigest },
   }
@@ -363,7 +364,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv[2] === '--register') {
       const assetRoot = resolve(process.argv[3]!), instanceId = process.argv[4]!
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)) throw new Error('业务实例名称无效')
-      const manifest = await readInstanceRegistration(programRoot, assetRoot, instanceId)
+      const manifest = await readInstanceRegistration(defaultProgramRoot(), assetRoot, instanceId)
       if (!manifest) throw new Error('未找到业务实例登记')
       const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
         sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,

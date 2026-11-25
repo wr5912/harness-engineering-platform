@@ -335,7 +335,9 @@ def _business_contract(
                     raise ValueError("project workspace seed must be a plain Candidate directory")
         contract["harness_runtime"] = runtime
         contract["candidate_source_root"] = str(candidate)
-        contract["workspace_path"] = "/work/project" if runtime.get("project_workspace") else "/work/harness/workspace"
+        # 受管 Web 路径由启动阶段决定；源解析只给 SDK 保留显式种子的 cwd。
+        if item["profile"] == "sdk" and runtime.get("project_workspace"):
+            contract["workspace_path"] = "/work/project"
     contract.update(_agent_asset_roots(repo, item["agent_id"]))
     contract.update({"reference_root": str(root.parent), "candidate_source_root": str(root.parent),
                      "business_repository": item["business_repository"]})
