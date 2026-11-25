@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { BusinessControlError, getBusinessControl } from './core.ts'
 import { readProviderProtocol } from './protocol-documents.ts'
-import { agentAccessActions, businessOperationMethods, validAgentToolPolicies, type AgentAccessRule, type BusinessAccessConfig, type BusinessContext, type ControlScope, type OperationRule, type ProviderConfig, type Restriction, type RiskFact, type SessionTrustFact } from './contracts.ts'
+import { agentAccessActions, businessOperationMethods, validAgentToolPolicies, type AgentAccessRule, type BusinessAccessConfig, type BusinessContext, type ControlScope, type OperationRule, type ProviderConfig, type Restriction, type RiskFact, type SessionTrustFact, type GatewayProviderRegistration, type BusinessProviderKind } from './contracts.ts'
 import { background } from '../background.ts'
 
 const actions = ['read', 'write', 'publish'] as const
@@ -128,13 +128,14 @@ export interface BusinessControlConfiguration {
   providers: { authentication: boolean; identityTrust: boolean; riskAssessment: boolean; accessAuthorization: boolean }
   operationCount: number
   authentication: BusinessProviderView; identityTrust: BusinessProviderView; riskAssessment: BusinessProviderView & { requiredKinds: string[] }; accessAuthorization: BusinessProviderView
+  providerRegistrations: Array<{ id: string; kind: BusinessProviderKind; name?: string; description?: string; scope?: string[]; endpoint: string; endpointHidden: boolean; timeoutMs?: number }>
   detection: { inputMarkers: string[]; operationMarkers: string[]; reportMarkers: string[] }
   operations: Array<OperationRule & { targetHidden?: boolean }>
 }
 export interface BusinessControlManagementStatus {
   enabled: boolean; restrictionVersion: number; restrictions: Restriction[]; riskFacts: RiskFact[]
   events: ReturnType<ReturnType<typeof getBusinessControl>['status']>['events']
-  instances: Array<{ workspaceId: string; agentId: string; instanceId: string; runtimeGeneration: string; sourceDigest: string
+  instances: Array<{ workspaceId: string; agentId: string; instanceId: string; runtimeGeneration: string; sourceDigest: string; providerBindings?: Record<string, string | null>
     pinnedSourceDigest?: string; identityMode: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; synchronization?: { lastSuccessAt?: string; lastAttemptAt: string; lastError?: string }; applied: boolean; acknowledgement?: { restrictionVersion: number; leaseId: string; at: string } }>
   revision: string; configuration: BusinessControlConfiguration
   sessionTrustFacts: SessionTrustFact[]
@@ -156,12 +157,16 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
   function view(): BusinessControlManagementStatus {
     const status = control.status(), { config: stored, revision } = readConfiguration()
     const config = effectiveBusinessAccess(assetRoot, stored, { recoverInstances: !control.usesIsolatedState() })
-    const registered = (config.gateway as { instances?: Array<{ agentId?: string; instanceId?: string; sourceDigest?: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated' }> } | undefined)?.instances ?? []
+    const registered = (config.gateway as { instances?: Array<{ agentId?: string; instanceId?: string; sourceDigest?: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: Record<string, string | null> }> } | undefined)?.instances ?? []
     const instances = status.instances.map(value => {
       const row = registered.find(item => item.agentId === value.agentId && item.instanceId === value.instanceId)
       const identityMode = row?.identityMode === 'development' ? 'development' as const : 'published' as const
-      return { ...value, identityMode, accessMode: row?.accessMode ?? 'authenticated',
+      return { ...value, identityMode, accessMode: row?.accessMode ?? 'authenticated', ...(row?.providerBindings ? { providerBindings: { ...row.providerBindings } } : {}),
         pinnedSourceDigest: row?.sourceDigest ?? (identityMode === 'published' ? config.agents.find(item => item.agentId === value.agentId)?.sourceDigest : undefined) }
+    })
+    const providerRegistrations = ((config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined)?.providerRegistrations ?? []).map(item => {
+      const view = providerView(item, item.kind === 'riskAssessment' ? 'riskAssessment' : undefined)
+      return { id: item.id, kind: item.kind, ...(item.name ? { name: item.name } : {}), ...(item.description ? { description: item.description } : {}), ...(item.scope ? { scope: [...item.scope] } : {}), endpoint: view.endpoint, endpointHidden: view.endpointHidden, ...(item.timeoutMs !== undefined ? { timeoutMs: item.timeoutMs } : {}) }
     })
     return { ...status, events: status.events.map(event => ({ ...event, ...(event.authorization ? { authorization: { ...event.authorization, ...(event.authorization.provider ? { provider: 'external-provider' } : {}) } } : {}) })), instances, revision,
       sessionTrustFacts: control.sessionTrustFacts(),
@@ -174,7 +179,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
         ...(rule.toolPolicies !== undefined ? { toolPolicies: structuredClone(rule.toolPolicies) } : {}) })),
         providers: { authentication: !!config.authentication, identityTrust: !!config.identityTrust, riskAssessment: !!config.riskAssessment, accessAuthorization: !!config.accessAuthorization },
         operationCount: config.operations?.length ?? 0,
-        authentication: providerView(config.authentication), identityTrust: providerView(config.identityTrust),
+        authentication: providerView(config.authentication), identityTrust: providerView(config.identityTrust), providerRegistrations,
         riskAssessment: { ...providerView(config.riskAssessment, 'riskAssessment'), requiredKinds: config.riskAssessment?.requiredKinds ?? ['write', 'publish'] },
         accessAuthorization: providerView(config.accessAuthorization),
         detection: { inputMarkers: config.detection?.inputMarkers ?? [], operationMarkers: config.detection?.operationMarkers ?? [], reportMarkers: config.detection?.reportMarkers ?? [] },

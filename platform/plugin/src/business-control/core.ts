@@ -8,7 +8,7 @@ import { workspaceLocalPath } from '../../../paths.mts'
 import type {
   AccessDecision, AccessRequest, AgentAuthenticationEvidence, AgentInstanceStatus, AuthenticatedIdentity, AuthenticationInput, BusinessAccessConfig, BusinessContext,
   BusinessOperation, ControlEvent, ControlScope, ControlSnapshot, InstanceBinding, OperationKind,
-  ReplicaBatch, ReplicaObservation, ReplicaSynchronization, ResourceRef, Restriction, RiskFact, SessionBinding, SessionTrustFact, ToolPolicyEffect, ToolPolicyWhen, AuthorizationReceipt, ExternalAccessDecision,
+  ReplicaBatch, ReplicaObservation, ReplicaSynchronization, ResourceRef, Restriction, RiskFact, SessionBinding, SessionTrustFact, ToolPolicyEffect, ToolPolicyWhen, AuthorizationReceipt, ExternalAccessDecision, BusinessProviderKind, GatewayProviderRegistration, InstanceProviderBindings,
 } from './contracts.js'
 import { isPermissionAuditEvent, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies } from './contracts.js'
 import { HttpAuthenticationProvider, HttpIdentityTrustProvider, HttpRiskAssessmentProvider, HttpAccessAuthorizationProvider } from './providers.js'
@@ -97,9 +97,27 @@ function matchesReplicaEventBinding(event: ControlEvent, binding: InstanceBindin
   return event.sourceDigest === binding.sourceDigest && scope?.workspaceId === binding.workspaceId
     && scope.agentId === binding.agentId && scope.instanceId === binding.instanceId && scope.runtimeGeneration === binding.runtimeGeneration
 }
-interface GatewayRegistration { agentId: string; instanceId: string; sourceDigest?: string; accessMode?: string; identityMode?: string }
+interface GatewayRegistration { agentId: string; instanceId: string; sourceDigest?: string; accessMode?: string; identityMode?: string; providerBindings?: InstanceProviderBindings }
 function gatewayRegistration(config: BusinessAccessConfig, agentId?: string, instanceId?: string): GatewayRegistration | undefined {
   return (config.gateway as { instances?: GatewayRegistration[] } | undefined)?.instances?.find(value => value.agentId === agentId && value.instanceId === instanceId)
+}
+const providerKinds: BusinessProviderKind[] = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization']
+function applyInstanceProviders(config: BusinessAccessConfig, binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): BusinessAccessConfig {
+  const selected = binding ? gatewayRegistration(config, binding.agentId, binding.instanceId)?.providerBindings : undefined
+  if (!selected) return config
+  const registrations = ((config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined)?.providerRegistrations ?? [])
+  const byId = new Map(registrations.map(item => [item.id, item]))
+  const result = { ...config }
+  for (const kind of providerKinds) {
+    if (!Object.hasOwn(selected, kind)) { delete result[kind]; continue }
+    const id = selected[kind]
+    if (id === null) { delete result[kind]; continue }
+    const provider = id && byId.get(id)
+    if (!provider || provider.kind !== kind) return error('control_config_invalid', 503)
+    const { id: _id, kind: _kind, name: _name, description: _description, scope: _scope, ...providerConfig } = provider
+    result[kind] = providerConfig
+  }
+  return result
 }
 const maximumReportBytes = 1024 * 1024
 /** 只解析报告工具明确声明的正文，不将普通字符串猜测为 Base64。 */
@@ -238,11 +256,14 @@ export class BusinessControl {
       return error('postgres_unavailable', 503)
     }
   }
-  config(): BusinessAccessConfig {
+  config(binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): BusinessAccessConfig {
     const path = join(this.assetRoot, 'config', 'business-access.json')
     if (!existsSync(path)) return { schemaVersion: 1, enabled: false, agents: [] }
     let value: BusinessAccessConfig
     try { value = effectiveBusinessAccess(this.assetRoot, JSON.parse(readFileSync(path, 'utf8')), { recoverInstances: !this.isolatedState }) } catch { return error('control_config_invalid', 503) }
+    const contextBinding = currentBusinessContext()?.scope
+    const selectedBinding = binding ?? this.runtimeRegistration ?? (contextBinding?.agentId && contextBinding.instanceId ? { agentId: contextBinding.agentId, instanceId: contextBinding.instanceId } : undefined)
+    value = applyInstanceProviders(value, selectedBinding)
     if (value.gateway && this.runtimeRegistration) {
       const gateway = value.gateway as { instances?: GatewayRegistration[] }
       gateway.instances = [this.runtimeRegistration, ...(gateway.instances ?? [])
@@ -268,7 +289,9 @@ export class BusinessControl {
     if (!['anonymous', 'authenticated'].includes(modes.accessMode) || !['development', 'published'].includes(modes.identityMode)) {
       return error('runtime_registration_invalid', 503)
     }
-    this.runtimeRegistration = { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest, ...modes }
+    const configured = gatewayRegistration(this.config(), binding.agentId, binding.instanceId)
+    this.runtimeRegistration = { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest, ...modes,
+      ...(configured?.providerBindings ? { providerBindings: structuredClone(configured.providerBindings) } : {}) }
   }
   enabled(): boolean { return this.config().enabled }
   stateDirectory(): string { return dirname(this.path) }
@@ -563,8 +586,8 @@ export class BusinessControl {
     return value
   }
   isManagement(context?: BusinessContext): boolean { return !!context && shared.managers.has(context) }
-  async authenticate(input: AuthenticationInput, signal = noSignal()): Promise<AuthenticatedIdentity> {
-    const config = this.config()
+  async authenticate(input: AuthenticationInput, signal = noSignal(), binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): Promise<AuthenticatedIdentity> {
+    const config = this.config(binding)
     if (!config.enabled || !config.authentication || !config.identityTrust) return error('authentication_unavailable', 503)
     const authenticated = await new HttpAuthenticationProvider(config.authentication).authenticate(input, signal)
     if (authenticated.kind !== 'authenticated') return error(authenticated.reason, authenticated.kind === 'unavailable' ? 503 : 401)

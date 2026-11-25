@@ -8,6 +8,7 @@ export function isUnrestrictedBusinessAccess(mode: { accessMode?: string; identi
   return mode.accessMode === 'anonymous' || mode.identityMode === 'development'
 }
 export type PluginKind = 'authentication' | 'identity-trust' | 'risk-assessment' | 'access-authorization'
+export type BusinessProviderKind = 'authentication' | 'identityTrust' | 'riskAssessment' | 'accessAuthorization'
 export interface ControlPluginManifest {
   name: string; version: string; contractVersion: 1; kinds: readonly PluginKind[]
   dshCompatibility: string; capabilities: readonly string[]
@@ -112,6 +113,11 @@ export interface BusinessOperation {
   args?: unknown; schemaDigest?: string; resources?: readonly ResourceRef[]
 }
 export interface ProviderConfig { endpoint: string; timeoutMs?: number; testRunId?: string }
+/** 统一网关登记的可复用服务。实例只保存引用，不复制地址或凭据。 */
+export interface GatewayProviderRegistration extends ProviderConfig {
+  id: string; kind: BusinessProviderKind; name?: string; description?: string; scope?: string[]
+}
+export type InstanceProviderBindings = Partial<Record<BusinessProviderKind, string | null>>
 export type ToolPolicyEffect = 'allow' | 'deny' | 'confirm'
 export interface ToolPolicyWhen {
   riskLevels?: Array<'low' | 'high' | 'unknown'>

@@ -2129,6 +2129,17 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     business_file = getattr(args, "business_control", None)
     access_mode = getattr(args, "business_access_mode", None)
     identity_mode = getattr(args, "business_identity_mode", None)
+    provider_bindings = None
+    raw_provider_bindings = getattr(args, "business_provider_bindings", None)
+    if raw_provider_bindings:
+        try:
+            provider_bindings = json.loads(raw_provider_bindings)
+        except (TypeError, json.JSONDecodeError):
+            fail("业务实例提供方绑定无效")
+        if not isinstance(provider_bindings, dict) or any(key not in {"authentication", "identityTrust", "riskAssessment", "accessAuthorization"}
+                                                          or value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value))
+                                                          for key, value in provider_bindings.items()):
+            fail("业务实例提供方绑定无效")
     if (access_mode or identity_mode) and (not business_file or not access_mode or not identity_mode):
         fail("创建访问方式与身份阶段必须同时提供，且仅用于业务控制模式")
     if business_file and (args.analysis_workspace or getattr(args, "migrate_home", False)
@@ -2221,6 +2232,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                **({"identityMode": identity_mode} if identity_mode else {}),
                                                **({"accessMode": access_mode} if access_mode else {}),
                                                **({"startupModes": recorded_modes} if recorded_modes else {}),
+                                               **({"providerBindings": provider_bindings} if provider_bindings is not None else {}),
                                                **({"sourceCandidate": managed_candidate, "sourceRef": contract.get("source_ref")} if managed_candidate else {}),
                                                "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")}})
         if launch["assetRoot"] != str(REPO):
@@ -2239,6 +2251,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             "runtime_generation": (current[1]["business_control"]["runtime_generation"] if current else secrets.token_hex(16)),
             "identity_mode": "development" if launch.get("development") else "published",
             "access_mode": launch["accessMode"],
+            **({"provider_bindings": launch["providerBindings"]} if launch.get("providerBindings") is not None else {}),
         }
         if current is not None and current[1]["business_control"].get("source_digest") != launch["sourceDigest"] and not (development or anonymous):
             fail("业务来源资产与实例固定摘要不一致；保留旧实例及 Session，请以新实例名创建新版本")
@@ -2343,6 +2356,7 @@ def build_plan(args: argparse.Namespace, contract: dict) -> dict:
     if contract.get("business_control"):
         plan.update({"business_control": {"runtime_generation": contract["business_control"]["runtime_generation"],
                                          "source_digest": contract["business_control"]["source_digest"],
+                                         **({"provider_bindings": contract["business_control"]["provider_bindings"]} if contract["business_control"].get("provider_bindings") is not None else {}),
                                          "scheduling_supported": True},
                      "network": "private bridge (host port 127.0.0.1 only)",
                          "risk": "即时任务与原生 Schedule 经实例业务通道执行；尚未验证定时检测、防护闭环。当前能力边界见 docs/platform-design/20_业务访问与运行控制插件开发规范.md。"})
@@ -2396,6 +2410,7 @@ def render_business_instance(contract: dict, name: str, port: int, compose: str)
         "name": name, "agentId": contract["agent_id"], "workspaceId": workspace_id(REPO),
         **({"identityMode": config["identity_mode"]} if config.get("identity_mode") else {}),
         **({"accessMode": config["access_mode"]} if config.get("access_mode") else {}),
+        **({"providerBindings": config["provider_bindings"]} if config.get("provider_bindings") is not None else {}),
         "sourceDigest": config["source_digest"], "runtimeGeneration": config["runtime_generation"],
         "managedPatch": str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed")),
         "port": port, "compose": compose, "profileManifest": contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")),
@@ -4608,6 +4623,8 @@ def main() -> None:
                     help="新建网关实例的访问方式，用于启动前校验；与身份阶段同时传入")
     up.add_argument("--business-identity-mode", choices=("development", "published"),
                     help="新建网关实例的身份阶段；已有实例沿用网关登记")
+    up.add_argument("--business-provider-bindings", metavar="JSON",
+                    help="新建网关实例按服务 ID 选择提供方；省略表示不绑定提供方")
     up.set_defaults(handler=command_up)
 
     adopt = commands.add_parser("adopt", help="预览迁移旧 Compose 项目，保留 HOME 和登记备份")

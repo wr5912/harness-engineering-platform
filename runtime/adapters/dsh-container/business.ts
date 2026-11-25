@@ -3,7 +3,7 @@ import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, readdirSync,
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess } from '../../../platform/plugin/src/business-control/contracts.ts'
+import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess, type InstanceProviderBindings } from '../../../platform/plugin/src/business-control/contracts.ts'
 import { createBusinessRuntimePatch } from '../../../platform/plugin/src/business-control/patch.ts'
 import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
 import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
@@ -96,12 +96,13 @@ export interface BusinessRenderInput {
   name: string; agentId: string; workspaceId: string; sourceDigest: string; runtimeGeneration?: string
   identityMode?: 'development' | 'published'
   accessMode?: 'anonymous' | 'authenticated'
+  providerBindings?: InstanceProviderBindings
   port: number; compose: string; profileManifest: string; basePath: string; presetId?: string; workspacePath?: string; runtimeSettings?: string; managedPatch?: string
   sourcePaths?: { managed: string }
 }
 
 interface BusinessTarget {
-  agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'
+  agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: InstanceProviderBindings
   startupModes?: { identity_mode: 'development' | 'published'; access_mode: 'anonymous' | 'authenticated' }
 }
 
@@ -176,7 +177,8 @@ function businessLaunchModes(access: any, target?: BusinessTarget) {
     || previous && target?.accessMode && previous.accessMode !== target.accessMode) throw new Error('业务实例访问方式无效')
   const identityMode = previous?.identityMode ?? target?.identityMode ?? 'published'
   return { registered: Boolean(selected), development: identityMode === 'development', identityMode,
-    accessMode: previous?.accessMode ?? target?.accessMode ?? 'authenticated' }
+    accessMode: previous?.accessMode ?? target?.accessMode ?? 'authenticated',
+    ...((target?.providerBindings ?? selected?.providerBindings) ? { providerBindings: target?.providerBindings ?? selected?.providerBindings } : {}) }
 }
 
 function readRuntimeBusinessAccess(assetRoot: string) {
@@ -320,6 +322,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   return { compose: yaml.dump(compose, { lineWidth: -1, noRefs: true }), patch: yaml.dump(patch, { lineWidth: -1, noRefs: true, schema: patchSchema }),
     registration: { runtime_generation: runtimeGeneration, source_digest: input.sourceDigest,
       access_mode: modes.accessMode, identity_mode: modes.identityMode,
+      ...(input.providerBindings ?? modes.providerBindings ? { provider_bindings: input.providerBindings ?? modes.providerBindings } : {}),
       origin: `http://127.0.0.1:${input.port}`, scheduling_supported: true },
     runtimeConfig, localModelRoutes: capabilities.localModelRoutes }
 }
@@ -364,7 +367,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!manifest) throw new Error('未找到业务实例登记')
       const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
         sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
-        identityMode: manifest.business_control?.identity_mode }
+        identityMode: manifest.business_control?.identity_mode,
+        ...(manifest.business_control?.provider_bindings ? { providerBindings: manifest.business_control.provider_bindings } : {}) }
       await resolveBusinessInstance(assetRoot, registration)
       await updateGatewayRegistration(assetRoot, registration, false, process.argv[5])
       console.log(JSON.stringify({ url: await businessGatewayEntry(assetRoot, registration.agentId, instanceId) }))

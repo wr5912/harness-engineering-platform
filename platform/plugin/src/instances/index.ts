@@ -18,6 +18,7 @@ import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
 import { checkInstanceRegistrationAvailable, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
+import type { InstanceProviderBindings, BusinessProviderKind } from '../business-control/contracts.ts'
 
 const execFile = promisify(execFileCallback)
 const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -50,6 +51,8 @@ export interface InstanceActionRequest {
   business_control?: boolean
   access_mode?: 'authenticated' | 'anonymous'
   identity_mode?: 'development' | 'published'
+  /** 创建时可选的网关服务引用；省略表示实例不绑定任何新增服务。 */
+  provider_bindings?: InstanceProviderBindings
   port?: number
   allow_missing_env?: boolean
   model_selection?: ModelSelection
@@ -536,6 +539,7 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
     || request.manifest?.business_control?.config_file || businessAccessPath(assetRoot))
   if (request.business_control && request.operation === 'create') {
     args.push('--business-access-mode', request.access_mode!, '--business-identity-mode', request.identity_mode!)
+    if (request.provider_bindings) args.push('--business-provider-bindings', JSON.stringify(request.provider_bindings))
   }
   if (request.port) args.push('--port', String(request.port))
   const sourceRef = instanceSourceRef(request.manifest)
@@ -697,7 +701,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
           }
           await preflightGatewayRegistration(assetRoot, { agentId, instanceId: name, sourceId: source,
             sourceDigest: request.expected_source_digest,
-            accessMode: prepared.access_mode, identityMode: prepared.identity_mode }, false, previousSourceDigest)
+            accessMode: prepared.access_mode, identityMode: prepared.identity_mode, providerBindings: prepared.provider_bindings }, false, previousSourceDigest)
         }
         signal?.throwIfAborted()
         // 写入开始后完成 CLI 与网关登记，连接中断不能中止父进程而遗留 Docker 操作和模型锁。
@@ -776,6 +780,16 @@ function actionRequest(payload: unknown): InstanceActionRequest {
   if (object.identity_mode !== undefined) {
     if (!['development', 'published'].includes(String(object.identity_mode))) throw new Error('智能体身份验证阶段无效')
     request.identity_mode = object.identity_mode as 'development' | 'published'
+  }
+  if (object.provider_bindings !== undefined) {
+    if (!object.provider_bindings || typeof object.provider_bindings !== 'object' || Array.isArray(object.provider_bindings)) throw new Error('提供方绑定无效')
+    const bindings: InstanceProviderBindings = {}
+    for (const [kind, id] of Object.entries(object.provider_bindings)) {
+      if (!(['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'] as BusinessProviderKind[]).includes(kind as BusinessProviderKind)
+        || id !== null && (typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))) throw new Error('提供方绑定无效')
+      bindings[kind as BusinessProviderKind] = id as string | null
+    }
+    request.provider_bindings = bindings
   }
   if (object.source !== undefined) request.source = assertSource(object.source)
   if (object.apply_source_mcp !== undefined) {

@@ -8,7 +8,7 @@ export interface RuntimeImageMaintenanceImage {
   fingerprint?: string
   size?: number
   created?: string
-  source?: { kind: string; commit?: string; scope?: string }
+  source?: { kind?: string; commit?: string; scope?: string }
   standard?: boolean
   warnings?: string[]
 }

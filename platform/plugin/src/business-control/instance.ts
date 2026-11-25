@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 import { readGatewayProjection } from './route-projection.ts'
-import type { InstanceBinding } from './contracts.ts'
+import type { InstanceBinding, InstanceProviderBindings } from './contracts.ts'
 
-export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }
+export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
 export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: string; basePath: string }
 
 /** 本机实例保存创建时的访问选择；同步部署配置不能撤销这些实例的网关入口。 */
@@ -34,7 +34,8 @@ export function registeredGatewayRoute(assetRoot: string, manifest: Record<strin
     || !['development', 'published'].includes(control?.identity_mode)) return
   const registration: BusinessGatewayInstance = { agentId: manifest.agent_id, instanceId: manifest.name,
     sourceId: manifest.source_id, sourceDigest: control.source_digest,
-    accessMode: control.access_mode, identityMode: control.identity_mode }
+    accessMode: control.access_mode, identityMode: control.identity_mode,
+    ...(control.provider_bindings && typeof control.provider_bindings === 'object' && !Array.isArray(control.provider_bindings) ? { providerBindings: control.provider_bindings } : {}) }
   validateBusinessInstance(assetRoot, registration, manifest)
   return registration
 }

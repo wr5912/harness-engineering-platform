@@ -10,7 +10,7 @@ import { createAgentAccessHandler } from '../agent-access/index.ts'
 import { createExternalAccessHandler } from '../instances/external/index.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
-import type { BusinessContext, ControlSnapshot, InstanceBinding, ReplicaBatch, ReplicaObservation, ReplicaSynchronization, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule } from './contracts.ts'
+import type { BusinessContext, ControlSnapshot, InstanceBinding, ReplicaBatch, ReplicaObservation, ReplicaSynchronization, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule, GatewayProviderRegistration } from './contracts.ts'
 
 const CONTEXT_HEADER = 'x-harness-business-context'
 const SIGNATURE_HEADER = 'x-harness-business-signature'
@@ -18,7 +18,7 @@ const SIGNATURE_TTL_MS = 2_000
 export interface BusinessGatewayConfig {
   host: string; port: number; publicOrigin: string; sharedSecretFile?: string
   proxyOrigin?: string
-  instances: BusinessGatewayInstance[]; managementUrl?: string
+  instances: BusinessGatewayInstance[]; managementUrl?: string; providerRegistrations?: GatewayProviderRegistration[]
 }
 export interface RuntimeAssertion { context?: BusinessContext; binding: InstanceBinding; snapshot?: ControlSnapshot; snapshotVersion?: number; acknowledgement?: Pick<ControlSnapshot, 'restrictionVersion' | 'leaseId'>; observation?: ReplicaObservation; batch?: ReplicaBatch; synchronization?: ReplicaSynchronization; requestDigest?: string; issuedAt?: number; nonce?: string }
 
@@ -229,9 +229,9 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     if (!expected) throw new Error('业务请求来源无效')
     return expected
   }
-  const admit = async (req: IncomingMessage, transport: 'http' | 'websocket') => {
+  const admit = async (req: IncomingMessage, transport: 'http' | 'websocket', binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>) => {
     assertOrigin(req)
-    const identity = await control.authenticate({ transport, method: req.method || 'GET', path: req.url || '/', headers: headerForIdentity(req) }, lifetime.signal)
+    const identity = await control.authenticate({ transport, method: req.method || 'GET', path: req.url || '/', headers: headerForIdentity(req) }, lifetime.signal, binding)
     return identity
   }
   const assertionFor = (instance: RegisteredBusinessInstance, context?: BusinessContext): RuntimeAssertion => control.isUnrestrictedInstance(instance.binding)
@@ -247,7 +247,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     const instance = await resolveGatewayInstance(assetRoot, selected)
     const route = match[3] || '/'
     if (!allowedBusinessPath(route, req.method || 'GET', transport)) throw new Error('业务路径未开放')
-    const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await admit(req, transport)
+    const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await admit(req, transport, instance.binding)
     control.registerInstance(instance.binding)
     const context = control.createContext(identity, instance.binding)
     control.assert(context, 'agent:access', [{ kind: 'agent', id: selected.agentId }])

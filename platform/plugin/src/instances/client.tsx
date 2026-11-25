@@ -116,6 +116,7 @@ interface ActionRequest {
   business_control?: boolean
   access_mode?: 'authenticated' | 'anonymous'
   identity_mode?: 'development' | 'published'
+  provider_bindings?: Partial<Record<ProviderKind, string | null>>
   model_selection?: ModelSelection
   expected_model_policy_hash?: string
 }
@@ -163,11 +164,14 @@ interface SourceRun {
   effective_verdict?: string | null
 }
 
+type ProviderKind = 'authentication' | 'identityTrust' | 'riskAssessment' | 'accessAuthorization'
+interface ProviderRegistrationOption { id: string; kind: ProviderKind; name?: string; description?: string; endpoint?: string; endpointHidden?: boolean }
+
 interface OperationPreview {
   name: string
   operation: Operation
   ok: boolean
-  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published' }
+  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published'; provider_bindings?: Partial<Record<ProviderKind, string | null>> }
   error?: Receipt['error']
 }
 
@@ -179,6 +183,8 @@ const labels: Record<Operation, string> = {
   reload: '重载',
   delete: '删除',
 }
+const providerKindLabels: Record<ProviderKind, string> = { authentication: '身份认证服务', identityTrust: '身份信任服务', riskAssessment: '动态风险评估服务', accessAuthorization: '动态防护策略服务' }
+const providerKinds: ProviderKind[] = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization']
 const impacts: Record<Operation, string> = {
   create: '创建实例登记并启动新容器',
   start: '启动此实例容器',
@@ -276,10 +282,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const actionOpener = useRef<HTMLElement | null>(null)
   const createOpener = useRef<HTMLElement | null>(null)
   const runtimeImageOpener = useRef<HTMLElement | null>(null)
-  const [form, setForm] = useState<{ name: string; source: string; port: string; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published' }>({ name: '', source: '', port: '', access_mode: 'anonymous', identity_mode: 'development' })
+  const [form, setForm] = useState<{ name: string; source: string; port: string; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published'; provider_bindings: Partial<Record<ProviderKind, string | null>> }>({ name: '', source: '', port: '', access_mode: 'anonymous', identity_mode: 'development', provider_bindings: {} })
   const [businessGatewayAvailable, setBusinessGatewayAvailable] = useState(false)
   const [sources, setSources] = useState<SourceOption[]>([])
   const [agents, setAgents] = useState<AgentOption[]>([])
+  const [providerRegistrations, setProviderRegistrations] = useState<ProviderRegistrationOption[]>([])
   const [models, setModels] = useState<ModelList | null>(null)
   const [modelLoading, setModelLoading] = useState(false)
   const [modelError, setModelError] = useState('')
@@ -470,17 +477,23 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++sourceRequest.current
     setSourceLoading(true)
     setSourceError('')
-    const [sourceResult, agentResult] = await Promise.allSettled([
+    const [sourceResult, agentResult, gatewayResult] = await Promise.allSettled([
       call<{ sources: SourceOption[]; business_gateway_available?: boolean }>('sources', {}),
       rpc.call(CHANNEL, 'agents/list', {}).then(result => {
         if (!result.ok) throw new Error(result.error.message)
         return result.value as { agents: AgentOption[] }
+      }),
+      rpc.call(CHANNEL, 'mcp/control/status', {}).then(result => {
+        if (!result.ok) throw new Error(result.error.message)
+        return result.value as { configuration?: { providerRegistrations?: ProviderRegistrationOption[] } }
       }),
     ])
     if (request !== sourceRequest.current) return
     if (sourceResult.status === 'fulfilled') { setSources(sourceResult.value.sources); setBusinessGatewayAvailable(sourceResult.value.business_gateway_available === true); setSourcesLoaded(true) }
     else { setBusinessGatewayAvailable(false); setSourceError(sourceResult.reason instanceof Error ? sourceResult.reason.message : String(sourceResult.reason)) }
     if (agentResult.status === 'fulfilled') setAgents(agentResult.value.agents)
+    if (gatewayResult.status === 'fulfilled') setProviderRegistrations(gatewayResult.value.configuration?.providerRegistrations ?? [])
+    else setProviderRegistrations([])
     setSourceLoading(false)
   }
 
@@ -713,6 +726,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       business_control: true,
       access_mode: form.access_mode,
       identity_mode: form.identity_mode,
+      ...(Object.keys(form.provider_bindings).length ? { provider_bindings: form.provider_bindings } : {}),
       ...(createModel && (createModelDraft !== undefined || !chosenSource?.model_binding) ? { model_selection: createModel } : {}),
     }
   }
@@ -1178,8 +1192,16 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           {models && <ModelChoice catalog={models.catalog} allowed={createAllowed} value={createModel || null} label="新实例默认模型" onChange={selection => { setCreateModelDraft(selection); setPreviews([]); setPending(null) }} />}
           {modelLoading ? <LoadingIndicator label="读取业务模型目录" block={!models} /> : createModelIssue && !modelError && <p role="status" className="instance-model-warning">{createModelIssue}</p>}
         </div>
-        <details className="instance-create-advanced"><summary>高级设置 · 端口</summary><div className="instance-create-advanced-body"><label className="instance-field">内部 Runtime 端口（可选）<input aria-label="端口" placeholder="留空从实例端口范围自动分配" value={form.port}
-          onChange={event => updateForm({ ...form, port: event.target.value })} className="instance-field-input" /></label></div></details>
+        <details className="instance-create-advanced"><summary>高级设置 · 端口与业务服务</summary><div className="instance-create-advanced-body"><label className="instance-field">内部 Runtime 端口（可选）<input aria-label="端口" placeholder="留空从实例端口范围自动分配" value={form.port}
+          onChange={event => updateForm({ ...form, port: event.target.value })} className="instance-field-input" /></label>
+          <p className="instance-field-hint">三类业务服务默认均不绑定。需要时按当前网关登记选择，配置会写入实例绑定并在 Runtime 运行期间按实例生效。</p>
+          {providerKinds.map(kind => {
+            const options = providerRegistrations.filter(item => item.kind === kind)
+            return <label className="instance-field" key={kind}>{providerKindLabels[kind]}<select aria-label={providerKindLabels[kind]} value={form.provider_bindings[kind] ?? ''} onChange={event => updateForm({ ...form, provider_bindings: { ...form.provider_bindings, [kind]: event.target.value || null } })}>
+              <option value="">不绑定</option>{options.map(item => <option key={item.id} value={item.id}>{item.name || item.id}{item.description ? ` · ${item.description}` : ''}</option>)}
+            </select>{!options.length && <span className="instance-field-hint">网关尚未登记此类服务。</span>}</label>
+          })}
+        </div></details>
         </>}
         <p className="instance-create-impact">将创建独立实例；现有业务实例不会因创建操作而停止或切换版本。</p>
         </div>

@@ -127,6 +127,27 @@ test('开发调试身份模式在管理状态中明确呈现，来源仍取实�
   assert.equal(status.configuration.agents.length, 0)
 })
 
+test('网关提供方按实例引用，空绑定不继承全局服务，运行期重读配置可切换引用', async t => {
+  const f = await fixture(t)
+  f.config.gateway.providerRegistrations = [
+    { id: 'auth-a', kind: 'authentication', name: '认证 A', endpoint: `${f.origin}/auth-a` },
+    { id: 'auth-b', kind: 'authentication', name: '认证 B', endpoint: `${f.origin}/auth-b` },
+  ]
+  f.config.gateway.instances[0].providerBindings = {}
+  writeFileSync(f.path, JSON.stringify(f.config))
+  f.control.setRuntimeRegistration(binding, { accessMode: 'authenticated', identityMode: 'published' })
+  assert.equal(f.control.config().authentication, undefined)
+  f.config.gateway.instances[0].providerBindings = { authentication: 'auth-a' }
+  writeFileSync(f.path, JSON.stringify(f.config))
+  assert.equal(f.control.config().authentication.endpoint, `${f.origin}/auth-a`)
+  f.config.gateway.instances[0].providerBindings = { authentication: 'auth-b' }
+  writeFileSync(f.path, JSON.stringify(f.config))
+  assert.equal(f.control.config().authentication.endpoint, `${f.origin}/auth-b`)
+  const status = (await f.call('status')).value
+  assert.deepEqual(status.instances[0].providerBindings, { authentication: 'auth-b' })
+  assert.equal(status.configuration.providerRegistrations.length, 2)
+})
+
 test('提供方 HTTP 响应探测仅发 OPTIONS，区分路径响应且不改配置或发业务请求', async t => {
   const f = await fixture(t)
   const before = readFileSync(f.path, 'utf8')

@@ -8,11 +8,14 @@ import { openWorkspaceConfigLock, tryConfigLock } from '../../../env/file-lock.m
 import { instanceStateRoot, programRoot, workspaceConfigPath } from '../workspace.ts'
 import { postgresInstanceRegistry, readInstanceRegistration, savePostgresInstanceRegistration } from '../../../store/registration.mts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
-import { validateBusinessGateway } from './configuration.ts'
+import { validateBusinessGateway, validateBusinessProviderBindings } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { registeredGatewayRoute } from './instance.ts'
+import type { InstanceProviderBindings } from './contracts.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
+
+type GatewayRegistrationInput = { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
 
 export async function businessAccess(assetRoot: string, validate = true, options: { recoverInstances?: boolean } = {}): Promise<Record<string, unknown> & { gateway: Record<string, unknown> }> {
   const access = effectiveBusinessAccess(assetRoot, JSON.parse(await readFile(businessAccessPath(assetRoot), 'utf8')), options) as Record<string, unknown>
@@ -25,7 +28,7 @@ export async function businessAccess(assetRoot: string, validate = true, options
   return access as Record<string, unknown> & { gateway: Record<string, unknown> }
 }
 
-function assertMatchingRegistration(instances: Record<string, unknown>[], input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, previousSourceDigest?: string): void {
+function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string): void {
   const existing = instances.find(row => row.instanceId === input.instanceId)
   const previousMatches = Boolean(previousSourceDigest && existing?.sourceDigest === previousSourceDigest)
   const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => typeof source === 'string'
@@ -37,8 +40,9 @@ function assertMatchingRegistration(instances: Record<string, unknown>[], input:
     || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖')
 }
 
-export async function preflightGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string): Promise<void> {
+export async function preflightGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string): Promise<void> {
   const access = await businessAccess(assetRoot, !remove)
+  validateBusinessProviderBindings(input.providerBindings, (access.gateway as { providerRegistrations?: any[] }).providerRegistrations)
   assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, previousSourceDigest)
   if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
 }
@@ -58,7 +62,7 @@ async function acquireGatewayLock(assetRoot: string, signal?: AbortSignal): Prom
   }
 }
 
-export async function updateGatewayRegistration(assetRoot: string, input: { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published' }, remove = false, previousSourceDigest?: string, beforeCommit?: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+export async function updateGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string, beforeCommit?: () => Promise<void>, signal?: AbortSignal): Promise<void> {
   const program = programRoot()
   if (postgresInstanceRegistry(program)) {
     const record = await readInstanceRegistration(program, assetRoot, input.instanceId)
@@ -76,6 +80,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
   try {
     // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
     const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
+    validateBusinessProviderBindings(input.providerBindings, (access.gateway as { providerRegistrations?: any[] }).providerRegistrations)
     const instances = access.gateway.instances as Record<string, unknown>[]
     assertMatchingRegistration(instances, input, previousSourceDigest)
     if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
@@ -83,7 +88,8 @@ export async function updateGatewayRegistration(assetRoot: string, input: { agen
     const next = remove ? instances.filter(row => row.instanceId !== input.instanceId)
       : [...instances.filter(row => row.instanceId !== input.instanceId), { ...input,
         ...(input.accessMode ? {} : existing?.accessMode ? { accessMode: existing.accessMode } : {}),
-        ...(input.identityMode ? {} : existing?.identityMode ? { identityMode: existing.identityMode } : {}) }]
+        ...(input.identityMode ? {} : existing?.identityMode ? { identityMode: existing.identityMode } : {}),
+        ...(input.providerBindings === undefined && existing?.providerBindings ? { providerBindings: existing.providerBindings } : {}) }]
     const changed = JSON.stringify(instances) !== JSON.stringify(next)
     if (changed) {
       access.gateway.instances = next

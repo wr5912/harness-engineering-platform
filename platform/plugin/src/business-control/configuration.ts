@@ -6,6 +6,35 @@ import { ensureBusinessSecret, prepareBusinessRuntimeFile } from './secret-file.
 import { addressRequiresMigration, automaticAddress, rebasePlatformOperations } from './runtime-address.ts'
 import { programRoot } from '../workspace.ts'
 import { postgresInstanceRegistry } from '../../../store/registration.mts'
+import type { BusinessProviderKind, GatewayProviderRegistration, InstanceProviderBindings } from './contracts.ts'
+
+const providerKinds: BusinessProviderKind[] = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization']
+function validateProviderRegistrations(value: unknown): asserts value is GatewayProviderRegistration[] | undefined {
+  if (value === undefined) return
+  if (!Array.isArray(value) || value.length > 64) throw new Error('业务网关提供方登记无效')
+  const ids = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('业务网关提供方登记无效')
+    const row = item as Record<string, unknown>
+    if (typeof row.id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.id) || ids.has(row.id)
+      || !providerKinds.includes(row.kind as BusinessProviderKind) || typeof row.endpoint !== 'string' || !row.endpoint) throw new Error('业务网关提供方登记无效')
+    ids.add(row.id)
+    try {
+      const endpoint = new URL(row.endpoint)
+      if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error()
+    } catch { throw new Error('业务网关提供方地址必须是无凭据的 HTTP(S) 地址') }
+    if (row.timeoutMs !== undefined && (!Number.isSafeInteger(row.timeoutMs) || (row.timeoutMs as number) < 1 || (row.timeoutMs as number) > 60000)) throw new Error('业务网关提供方超时无效')
+    if (row.scope !== undefined && (!Array.isArray(row.scope) || row.scope.some(scope => typeof scope !== 'string' || !scope.trim()))) throw new Error('业务网关提供方适用范围无效')
+  }
+}
+export function validateBusinessProviderBindings(value: unknown, registrations: GatewayProviderRegistration[] | undefined): asserts value is InstanceProviderBindings | undefined {
+  if (value === undefined) return
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('业务实例提供方绑定无效')
+  const byId = new Map((registrations ?? []).map(item => [item.id, item]))
+  for (const [kind, id] of Object.entries(value)) {
+    if (!providerKinds.includes(kind as BusinessProviderKind) || id !== null && (typeof id !== 'string' || !byId.has(id) || byId.get(id)!.kind !== kind)) throw new Error('业务实例提供方绑定无效')
+  }
+}
 
 export function validateBusinessGateway(value: unknown): asserts value is BusinessGatewayConfig {
   const gateway = value as BusinessGatewayConfig | undefined
@@ -15,6 +44,8 @@ export function validateBusinessGateway(value: unknown): asserts value is Busine
     throw new Error('业务网关配置不完整，请核对 config/business-access.json 后重新启动平台')
   }
   if (gateway.instances.some(item => item.identityMode !== undefined && !['development', 'published'].includes(item.identityMode))) throw new Error('业务实例身份模式无效')
+  validateProviderRegistrations((gateway as unknown as Record<string, unknown>).providerRegistrations)
+  for (const item of gateway.instances) validateBusinessProviderBindings(item.providerBindings, (gateway as unknown as Record<string, unknown>).providerRegistrations as GatewayProviderRegistration[] | undefined)
   const origin = new URL(gateway.publicOrigin)
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
     throw new Error('业务网关 publicOrigin 必须是无路径和凭据的 HTTP(S) 地址')
