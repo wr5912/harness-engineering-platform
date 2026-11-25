@@ -18,6 +18,7 @@ import { externalInstanceTheme } from './external-style.ts'
 import { instanceOperation, instanceOperationId } from './operation-client.ts'
 import { RuntimeImageMaintenance } from './runtime-images-client.tsx'
 import { background } from '../background.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
 
 type Operation = 'create' | 'start' | 'stop' | 'restart' | 'reload' | 'delete'
 
@@ -428,20 +429,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     return result.value as T
   }
 
-  /** 所有只读入口都必须有边界，避免连接层迟到或永不结束时把页面永久锁在 loading。 */
-  function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 10000): Promise<T> {
-    if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return promise
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`${label}超时，请重试。`)), timeoutMs)
-      promise.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
-    })
-  }
-
   async function loadRuntimeImages() {
     setRuntimeImageLoading(true)
     setRuntimeImageError('')
     try {
-      const value = await bounded(call<{ expected?: RuntimeImageIdentity; selected?: RuntimeImageRow | null; items: RuntimeImageRow[] }>('runtime-images/list', {}), 'Runtime 镜像读取')
+      const value = await withUiRequestTimeout(call<{ expected?: RuntimeImageIdentity; selected?: RuntimeImageRow | null; items: RuntimeImageRow[] }>('runtime-images/list', {}), 'Runtime 镜像读取')
       setRuntimeImages(value)
     } catch (err) {
       setRuntimeImageError((err as Error).message)
@@ -492,8 +484,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     if (showIndicator) setSourceLoading(true)
     setSourceError('')
     const [sourceResult, agentResult] = await Promise.allSettled([
-      bounded(call<{ sources: SourceOption[]; business_gateway_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取'),
-      bounded(rpc.call(CHANNEL, 'agents/list', {}).then(result => {
+      withUiRequestTimeout(call<{ sources: SourceOption[]; business_gateway_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取'),
+      withUiRequestTimeout(rpc.call(CHANNEL, 'agents/list', {}).then(result => {
         if (!result.ok) throw new Error(result.error.message)
         return result.value as { agents: AgentOption[] }
       }), '智能体目录读取'),
@@ -516,7 +508,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     if (showIndicator) setModelLoading(true)
     setModelError('')
     try {
-      const result = await bounded(rpc.call(CHANNEL, 'models/list', {}), '模型目录读取')
+      const result = await withUiRequestTimeout(rpc.call(CHANNEL, 'models/list', {}), '模型目录读取')
       if (!result.ok) throw new Error(result.error.message)
       if (request === modelRequest.current) setModels(result.value as ModelList)
     } catch (err) {
@@ -531,7 +523,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++listRequest.current
     if (!background) { foregroundListReads.current++; setLoading(true) }
     if (!background) setError('')
-    const read = bounded(call<{ instances: InstanceRow[]; workspace_id: string }>('list', {}), '实例列表读取').then(data => {
+    const read = withUiRequestTimeout(call<{ instances: InstanceRow[]; workspace_id: string }>('list', {}), '实例列表读取').then(data => {
       if (data.workspace_id) setWorkspaceId(data.workspace_id)
       return data.instances
     })
@@ -586,7 +578,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++sourceRunRequest.current
     if (!source) { setSourceRun(null); return }
     setSourceRun({ source: source.source_id, loading: true, error: '', latest: null })
-    void bounded(rpc.call(CHANNEL, 'agents/runs/index', { agent_id: source.agent_id }), '最近评测读取').then(result => {
+    void withUiRequestTimeout(rpc.call(CHANNEL, 'agents/runs/index', { agent_id: source.agent_id }), '最近评测读取').then(result => {
       if (request !== sourceRunRequest.current) return
       if (!result.ok) throw new Error(result.error.message)
       const entries = (result.value as { experiments?: { experiment_id: string; runs?: SourceRun[] }[] }).experiments
@@ -813,8 +805,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         ? [createRequest()]
         : names.map(name => ({ operation, name, ...(modelSelection ? { model_selection: modelSelection } : {}) }))
       const results: OperationPreview[] = items.length === 1
-        ? [{ name: items[0].name, operation, ok: true, value: await bounded(call<OperationPreview['value']>('preview', items[0]), '实例创建预览') }]
-        : (await bounded(call<{ previews: OperationPreview[] }>('batch-preview', { items }), '实例批量预览')).previews
+        ? [{ name: items[0].name, operation, ok: true, value: await withUiRequestTimeout(call<OperationPreview['value']>('preview', items[0]), '实例创建预览') }]
+        : (await withUiRequestTimeout(call<{ previews: OperationPreview[] }>('batch-preview', { items }), '实例批量预览')).previews
       if (request !== actionPreviewRequest.current) return
       const frozen: ActionRequest[] = []
       const skipped: Receipt[] = []
