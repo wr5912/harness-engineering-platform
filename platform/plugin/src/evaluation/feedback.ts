@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 import { failure } from '../rpc-failure.ts'
 import { createFeedbackStore, type FeedbackListFilter, type FeedbackRecord, type FeedbackRecordInput, type FeedbackState, type FeedbackStore } from '../../../store/feedback.mts'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
@@ -49,7 +50,9 @@ function requiredString(body: JsonMap, name: string, pattern: RegExp, max = 512)
 function optionalString(body: JsonMap, name: string, max = 512): string | undefined {
   const value = body[name]
   if (value === undefined || value === null || value === '') return undefined
-  if (typeof value !== 'string' || value.length > max || /[\u0000\r\n]/.test(value)) throw new FeedbackError('invalid_request', `${name} 格式无效`, { field: name })
+  if (typeof value !== 'string' || value.length > max || (name === 'note' && Buffer.byteLength(value, 'utf8') > 8192) || /[\u0000\r\n]/.test(value)) {
+    throw new FeedbackError('invalid_request', `${name} 格式无效`, { field: name })
+  }
   return value
 }
 
