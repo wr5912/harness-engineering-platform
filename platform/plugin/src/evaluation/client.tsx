@@ -21,6 +21,8 @@ import { withUiRequestTimeout } from '../ui-request.ts'
 
 type DeleteTarget = { kind: 'runs'; runs: Run[] } | { kind: 'case'; experimentId: string; agentId: string; document: CaseDocument }
 type Tab = 'cases' | 'jobs' | 'runs' | 'compare'
+const evaluationReads = new Set(['list', 'detail', 'eval/list', 'eval/status', 'cases/read',
+  'runs/overview', 'runs/show', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare'])
 type RunTab = 'report' | 'results' | 'files' | 'datasets'
 const runTabValue = (value: PlatformNavigation['run_tab']): RunTab => value === 'trace' ? 'files' : value ?? 'report'
 const isTraceFile = (path: string) => /(?:^|\/)(?:trace|judge-trace)\.jsonl$/.test(path)
@@ -245,7 +247,8 @@ export function EvaluationPage({ rpc, updates, onAssistant, onContext, target, o
   const cases: any[] = detail?.evaluation?.cases ?? []
 
   async function call(operation: string, payload: Record<string, unknown> = {}) {
-    const result = await withUiRequestTimeout(rpc.call(CHANNEL, `agents/${operation}`, payload) as Promise<RpcResult>, `评测${operation}读取`)
+    const pending = rpc.call(CHANNEL, `agents/${operation}`, payload) as Promise<RpcResult>
+    const result = await (evaluationReads.has(operation) ? withUiRequestTimeout(pending, '评测数据读取') : pending)
     if (!result.ok) throw Object.assign(new Error(`${result.error.code}: ${result.error.message}`), { rejected: true, code: result.error.code })
     return result.value
   }

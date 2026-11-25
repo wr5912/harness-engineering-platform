@@ -13,7 +13,7 @@ const previewHash = 'a'.repeat(64)
 const assetDigest = 'sha256:' + 'b'.repeat(64), generationDigest = 'sha256:' + 'c'.repeat(64)
 const modelList = { catalog: { groups: [{ id: 'provider-a', name: '模型服务 A', models: [{ id: 'base-model', name: '基础模型' }, { id: 'variant-model', name: '变体模型' }] }, { id: 'provider-b', name: '模型服务 B', models: [{ id: 'other-model', name: '其他模型' }] }] }, business_allowed: [defaultModel, alternateModel, { provider: 'provider-b', model: 'other-model' }], business_default: defaultModel }
 
-function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser, storage = new Map(), updateDomains = ['instances'] } = {}) {
+function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser, storage = new Map(), updateDomains = ['instances'], timers } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], copied = [], navigations = []
   let cursor = 0, effects = [], changed = false, tree, listener
   const react = { ...require('react'),
@@ -23,7 +23,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
     useEffect(effect, deps) { const at = cursor++; if (!dependencies[at] || deps.some((value, index) => !Object.is(value, dependencies[at][index]))) { dependencies[at] = deps; effects.push(() => { cleanups[at]?.(); cleanups[at] = effect() }) } },
   }
   const module = { exports: {} }
-  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback) => setTimeout(callback, 0), require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
+  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback) => setTimeout(callback, 0), ...timers, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
   const props = {
     target,
     onNavigate(target) { navigations.push(target) },
@@ -71,6 +71,52 @@ function deferred() {
   const promise = new Promise(done => { resolve = done })
   return { promise, resolve }
 }
+
+test('实例列表超时释放刷新按钮，迟到列表不能覆盖重读结果', async () => {
+  const deadlines = new Set(), waiting = deferred()
+  let waitForList = false
+  const ui = page({ timers: {
+    setTimeout(callback) { deadlines.add(callback); return callback },
+    clearTimeout(callback) { deadlines.delete(callback) },
+  }, respond(endpoint) {
+    if (endpoint === 'instances/list' && waitForList) return waiting.promise
+  } })
+  await ui.settle()
+  waitForList = true
+  ui.button('刷新列表').props.onClick(); await ui.settle()
+  assert.equal(ui.buttons('刷新列表')[0].props.disabled, true)
+  for (const deadline of deadlines) { deadlines.delete(deadline); deadline() }
+  await ui.settle()
+  assert.ok(ui.button('刷新列表'))
+  assert.match(ui.text(), /实例列表读取超时/)
+  waitForList = false
+  ui.button('刷新列表').props.onClick(); await ui.settle()
+  waiting.resolve({ ok: true, value: { instances: [], workspace_id: 'late-workspace' } })
+  await ui.settle()
+  assert.match(ui.text(), /basic-instance/)
+  assert.doesNotMatch(ui.text(), /实例列表读取超时/)
+})
+
+test('智能体名称及后台模型刷新失败不阻塞已有来源的创建预览', async () => {
+  const waiting = deferred()
+  let failModels = false
+  const ui = page({ updateDomains: ['catalog'], respond(endpoint) {
+    if (endpoint === 'agents/list') return waiting.promise
+    if (endpoint === 'models/list' && failModels) return { ok: false, error: { message: '暂时无法刷新模型' } }
+  } })
+  await ui.settle()
+  openCreate(ui); await ui.settle()
+  chooseAgent(ui, 'basic-agent')
+  assert.ok(ui.button('查看创建预览'))
+  failModels = true
+  ui.invalidate(); await ui.settle()
+  assert.match(ui.text(), /暂时无法刷新模型/)
+  assert.ok(ui.button('查看创建预览'))
+  waiting.resolve({ ok: true, value: { agents: [{ id: 'basic-agent', name: '基础助手' }] } })
+  await ui.settle()
+  await ui.button('查看创建预览').props.onClick(); await ui.settle()
+  assert.ok(ui.button('确认创建'))
+})
 
 function openCreate(ui) {
   ui.button('新建实例').props.onClick({ currentTarget: { focus() {} } })

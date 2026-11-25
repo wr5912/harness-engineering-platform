@@ -84,8 +84,9 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
   const opener = useRef<HTMLElement | null>(null)
   const sourceId = detail.source_id
   const base = `agents/${agentId}`
-  async function call(method: string, body: Record<string, unknown>) {
-    const result = await withUiRequestTimeout(rpc.call(CHANNEL, 'agents/' + method, body), `智能体资料${method}读取`)
+  async function call(method: 'edit/read' | 'edit/apply', body: Record<string, unknown>) {
+    const pending = rpc.call(CHANNEL, 'agents/' + method, body)
+    const result = await (method === 'edit/read' ? withUiRequestTimeout(pending, '智能体资料读取') : pending)
     if (!result.ok) throw new Error(result.error.message)
     return result.value as any
   }
@@ -138,7 +139,7 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
     if (!exportOpen) return
     const request = ++instanceRequest.current
     setInstances([]); setInstanceName(''); setInstanceUrl(''); setInstanceMessage(''); setInstancesLoading(true)
-    void rpc.call(CHANNEL, 'instances/list', {}).then(result => {
+    void withUiRequestTimeout(rpc.call(CHANNEL, 'instances/list', {}), '关联实例读取').then(result => {
       if (request !== instanceRequest.current) return
       if (!result.ok) throw new Error(result.error.message)
       const rows = ((result.value as any).instances ?? []).filter((item: any) => item.source_id === sourceId)
@@ -151,7 +152,7 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
     if (!exportOpen || !instanceName) { setInstanceUrl(''); setInstanceUrlLoading(false); return }
     let current = true
     setInstanceUrl(''); setInstanceMessage(''); setInstanceUrlLoading(true)
-    void rpc.call(CHANNEL, 'instances/url', { name: instanceName }).then(result => {
+    void withUiRequestTimeout(rpc.call(CHANNEL, 'instances/url', { name: instanceName }), '实例接入地址读取').then(result => {
       if (!current) return
       if (!result.ok) throw new Error(result.error.message)
       setInstanceUrl(instanceWebUrl(result.value as any, window.location.hostname)); setInstanceMessage('接入地址来自所选实例当前登记信息。')

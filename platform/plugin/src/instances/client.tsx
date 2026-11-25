@@ -396,7 +396,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const globalDefault = models?.business_default
   const createModel = createModelDraft !== undefined ? createModelDraft
     : chosenSource?.model_binding ?? (modelAllowed(createAllowed, globalDefault) ? globalDefault : null)
-  const createModelIssue = models && !modelError ? modelIssue(models.catalog, createAllowed, createModel) : modelError || '业务模型目录尚未就绪'
+  const createModelIssue = models ? modelIssue(models.catalog, createAllowed, createModel) : modelError || '业务模型目录尚未就绪'
   const instanceAllowed = models?.business_allowed ?? []
   const instanceCurrentModel = detail?.instance.model_policy?.default ?? null
   const activeModelEdit = instanceModelEdit?.name === detail?.instance.name ? instanceModelEdit : null
@@ -481,23 +481,25 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     if (sourceReadBusy.current) return
     sourceReadBusy.current = true
     const request = ++sourceRequest.current
-    if (showIndicator) setSourceLoading(true)
-    setSourceError('')
-    const [sourceResult, agentResult] = await Promise.allSettled([
-      withUiRequestTimeout(call<{ sources: SourceOption[]; business_gateway_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取'),
-      withUiRequestTimeout(rpc.call(CHANNEL, 'agents/list', {}).then(result => {
-        if (!result.ok) throw new Error(result.error.message)
-        return result.value as { agents: AgentOption[] }
-      }), '智能体目录读取'),
-    ])
+    const blocking = showIndicator && !sourcesLoaded
+    if (blocking) setSourceLoading(true)
+    void background('实例来源名称读取', async () => {
+      const result = await withUiRequestTimeout(rpc.call(CHANNEL, 'agents/list', {}), '智能体目录读取')
+      if (request === sourceRequest.current && result.ok) setAgents((result.value as { agents: AgentOption[] }).agents)
+    })
     try {
+      const value = await withUiRequestTimeout(call<{ sources: SourceOption[]; business_gateway_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取')
       if (request !== sourceRequest.current) return
-      if (sourceResult.status === 'fulfilled') { setSources(sourceResult.value.sources); setBusinessGatewayAvailable(sourceResult.value.business_gateway_available === true); setProviderRegistrations(sourceResult.value.provider_registrations ?? []); setSourcesLoaded(true) }
-      else { setBusinessGatewayAvailable(false); setSourceError(sourceResult.reason instanceof Error ? sourceResult.reason.message : String(sourceResult.reason)) }
-      if (agentResult.status === 'fulfilled') setAgents(agentResult.value.agents)
+      setSources(value.sources)
+      setBusinessGatewayAvailable(value.business_gateway_available === true)
+      setProviderRegistrations(value.provider_registrations ?? [])
+      setSourcesLoaded(true)
+      setSourceError('')
+    } catch (error) {
+      if (request === sourceRequest.current) setSourceError((error as Error).message)
     } finally {
       sourceReadBusy.current = false
-      if (showIndicator) setSourceLoading(false)
+      if (blocking) setSourceLoading(false)
     }
   }
 
@@ -505,17 +507,17 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     if (modelReadBusy.current) return
     modelReadBusy.current = true
     const request = ++modelRequest.current
-    if (showIndicator) setModelLoading(true)
-    setModelError('')
+    const blocking = showIndicator && !models
+    if (blocking) setModelLoading(true)
     try {
       const result = await withUiRequestTimeout(rpc.call(CHANNEL, 'models/list', {}), '模型目录读取')
       if (!result.ok) throw new Error(result.error.message)
-      if (request === modelRequest.current) setModels(result.value as ModelList)
+      if (request === modelRequest.current) { setModels(result.value as ModelList); setModelError('') }
     } catch (err) {
       if (request === modelRequest.current) setModelError((err as Error).message)
     } finally {
       modelReadBusy.current = false
-      if (showIndicator) setModelLoading(false)
+      if (blocking) setModelLoading(false)
     }
   }
 
@@ -524,7 +526,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     if (!background) { foregroundListReads.current++; setLoading(true) }
     if (!background) setError('')
     const read = withUiRequestTimeout(call<{ instances: InstanceRow[]; workspace_id: string }>('list', {}), '实例列表读取').then(data => {
-      if (data.workspace_id) setWorkspaceId(data.workspace_id)
+      if (request === listRequest.current && data.workspace_id) setWorkspaceId(data.workspace_id)
       return data.instances
     })
     currentListRead.current = { request, promise: read }
@@ -595,7 +597,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const domains = [...changedDomains.current]
     changedDomains.current.clear()
     const reads: Promise<unknown>[] = []
-    if (!domains.length || domains.includes('instances')) reads.push(refresh(true))
+    if (!domains.length || domains.includes('instances')) reads.push(refresh(listLoaded))
     if (domains.some(domain => ['agents', 'catalog'].includes(domain))) {
       reads.push(loadSources(false), loadModels(false))
       if (detailName.current && !domains.includes('instances')) reads.push(openDetail(detailName.current, true))
@@ -995,9 +997,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     setDetailLoading(true)
     if (!background) setError('')
     try {
-      const nextDetail = await call<Detail>('detail', { name })
+      const nextDetail = await withUiRequestTimeout(call<Detail>('detail', { name }), '实例详情读取')
       if (request !== detailRequest.current || name !== detailName.current) return
-      const nextLogs = await call<{ logs: string }>('logs', { name, tail: 200 }).then(value => ({ logs: value.logs, error: '' }), err => ({ logs: '', error: (err as Error).message }))
+      const nextLogs = await withUiRequestTimeout(call<{ logs: string }>('logs', { name, tail: 200 }), '实例日志读取').then(value => ({ logs: value.logs, error: '' }), err => ({ logs: '', error: (err as Error).message }))
       if (request !== detailRequest.current || name !== detailName.current) return
       setDetail(nextDetail)
       setDetailNotice('')
@@ -1037,7 +1039,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   async function webUrl(name: string) {
-    const result = await call<{ url: string, lan_access: boolean }>('url', { name })
+    const result = await withUiRequestTimeout(call<{ url: string, lan_access: boolean }>('url', { name }), '实例地址读取')
     return instanceWebUrl(result, window.location.hostname)
   }
 
@@ -1176,7 +1178,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <header className="instance-dialog-heading instance-create-heading"><div><h2 id="instance-create-title">创建业务实例</h2><p>通过可读名称选择来源，再查看创建预览。</p></div><button type="button" onClick={() => setCreating(false)} className="instance-dialog-close" aria-label="关闭创建实例">×</button></header>
         <div className="instance-dialog-content instance-create-content">
         <div className="instance-source-picker" aria-label="选择实例来源">
-          {sourceError && <p role="alert" className="instance-error">来源读取失败：{sourceError}</p>}
+          {sourceError && <p role="alert" className="instance-error">来源读取失败：{sourceError}{sourcesLoaded && ' 当前显示上次读取结果，预览会核对实际可用来源。'} <button type="button" className="instance-button" onClick={() => { background('instances/client/loadSources', loadSources) }}>重新读取来源</button></p>}
           <label className="instance-field">来源智能体<SearchSelect label="来源智能体" value={selectedAgent} options={filteredAgents.map(agent => ({ value: agent.id, label: agent.name || agent.id, description: agent.id }))} onChange={selectCreateAgent} placeholder="选择智能体" /></label>
           <label className="instance-field">来源版本<SearchSelect label="选择来源版本" value={form.source && filteredSources.some(item => item.source_id === form.source) ? form.source : ''} options={filteredSources.map(source => ({ value: source.source_id, label: versionLabel(source.source_id), description: `${source.experiment_id} · ${source.selectable ? source.reason : `不可用：${source.reason}`}`, disabled: !source.selectable }))} onChange={value => updateForm({ ...form, source: value })} placeholder="请选择装载版本" disabled={!selectedAgent || sourceLoading} /></label>
           {selectedAgent && sourcesLoaded && !sourceLoading && !sources.some(item => item.agent_id === selectedAgent && item.selectable) && <p role="status" className="instance-muted">此智能体没有可用的装载版本。请检查该版本的装载声明与 Candidate 目录。</p>}
@@ -1198,7 +1200,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <div className="instance-create-model" aria-label="设置新实例默认模型">
           <div className="instance-create-model-heading"><strong>此实例默认模型</strong>{modelError && <button type="button" className="instance-button" disabled={modelLoading} onClick={() => { background('instances/client/loadModels', loadModels) }}>刷新模型{modelLoading ? <LoadingIndicator label="读取业务模型目录" /> : null}</button>}</div>
           <p className="instance-field-hint">{chosenSource?.model_binding && createModelDraft === undefined ? '使用所选版本的主角色模型绑定；此实例也可另选已配置模型。' : '版本未绑定模型时使用“设置 → 模型”的业务统一默认；此实例也可另选已配置模型。'}</p>
-          {modelError && <p role="alert" className="instance-model-warning">模型目录读取失败：{modelError}。请刷新模型后再预览。</p>}
+          {modelError && <p role="alert" className="instance-model-warning">模型目录读取失败：{modelError}。{models ? '当前显示上次读取结果，预览会核对实际可用模型。' : '请刷新模型后再预览。'}</p>}
           {models && <ModelChoice catalog={models.catalog} allowed={createAllowed} value={createModel || null} label="新实例默认模型" onChange={selection => { setCreateModelDraft(selection); setPreviews([]); setPending(null) }} />}
           {modelLoading ? <LoadingIndicator label="读取业务模型目录" block={!models} /> : createModelIssue && !modelError && <p role="status" className="instance-model-warning">{createModelIssue}</p>}
         </div>

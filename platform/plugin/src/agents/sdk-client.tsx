@@ -34,8 +34,9 @@ export function SdkDebugDialog({ rpc, active, source, agentId, label, initialIns
   const [operation, setOperation] = useState<Operation | null>(null), [history, setHistory] = useState<Operation[]>([])
   const [submission, setSubmission] = useState<Submission | null>(null), [busy, setBusy] = useState(false)
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [revision, setRevision] = useState(0)
-  async function call(action: string, payload: Record<string, unknown>) {
-    const result = await withUiRequestTimeout(rpc.call(CHANNEL, `agents/sdk/${action}`, payload) as Promise<Result>, `SDK ${action}读取`)
+  async function call(action: 'guide' | 'status' | 'list' | 'start' | 'stop', payload: Record<string, unknown>) {
+    const pending = rpc.call(CHANNEL, `agents/sdk/${action}`, payload) as Promise<Result>
+    const result = await (action === 'start' || action === 'stop' ? pending : withUiRequestTimeout(pending, 'SDK 调试记录读取'))
     if (!result.ok) throw Object.assign(new Error(result.error.message), { confirmed: true })
     return result.value
   }
@@ -79,7 +80,7 @@ export function SdkDebugDialog({ rpc, active, source, agentId, label, initialIns
           }
         }
       }
-      const results = await Promise.allSettled([call('list', { source }), rpc.call(CHANNEL, 'instances/list', {})])
+      const results = await Promise.allSettled([call('list', { source }), withUiRequestTimeout(rpc.call(CHANNEL, 'instances/list', {}), 'SDK 实例列表读取')])
       if (generation.current !== token) return
       const [operations, listed] = results
       if (operations.status === 'fulfilled') {
