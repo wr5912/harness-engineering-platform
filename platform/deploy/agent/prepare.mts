@@ -52,7 +52,18 @@ export async function prepareAgentResources(input: PrepareAgentInput, hooks: Age
     catch (error) { console.error(`提醒：运行资源清单尚未生成或无法读取；继续按实际归档或镜像准备：${error instanceof Error ? error.message : error}`) }
     if (previous && (![1, 2].includes(previous.schemaVersion ?? 0) || previous.arch !== input.arch)) console.error('提醒：目标运行资源缓存的版本或架构记录不同；按当前资源准备')
   }
-  await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks)
+  const offline = hooks.offline === true
+  if (offline && input.imageArchive && !existsSync(input.imageArchive)) {
+    throw new Error(`离线准备指定的 Runtime 镜像归档不存在：${input.imageArchive}；请先准备归档后重试`)
+  }
+  if (offline && !input.imageArchive && !input.localImageId) {
+    const archive = join(target, 'images/dsh-runtime.tar')
+    const expected = expectedImage(input.programRoot, input.arch)
+    const available = previous?.image ? findAvailableImage(previous.image) : undefined
+    const fallback = available ?? (expected ? findAvailableImage(expected) : undefined)
+    if (!existsSync(archive) && !fallback) throw new Error(`离线准备缺少兼容的 standalone Runtime：目标 linux/${input.arch}，期望指纹 ${expected?.fingerprint ?? '未读取'}；请先准备镜像归档并通过 --image-archive 提供`)
+  }
+  await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   const snapshot = inspectAgentSnapshot(input)
   const missing = runtimeDependencies(input, snapshot).filter(item => !item.ready)
   if (missing.length) throw new Error(missing.map(item => `${item.name}：${item.reason}`).join('；'))

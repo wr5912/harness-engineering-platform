@@ -39,6 +39,7 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, ro
   if (selectedForRole && !image) preparationWarning(`所选镜像 ${selectedForRole.id || selectedForRole.tag} 当前不可用，继续使用已有资源`, hooks)
   if (!matches(image)) image = findAvailableImage({ ...expected, arch })
   if (!matches(image)) {
+    if (hooks.offline) throw new Error(`离线准备缺少兼容的 ${role} Runtime 镜像：目标 linux/${arch}，期望指纹 ${expected.fingerprint}；请先准备匹配镜像归档并通过 --image-archive 提供`)
     // 镜像脚本先检查全部业务插件的 DSH 类型，冷构建需要同版本生成文件。
     await preparePlatformBusinessBuilds(dataRoot, hooks)
     await ensureBuildHost(programRoot, hooks)

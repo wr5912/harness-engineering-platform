@@ -231,6 +231,26 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
   }
 })
 
+test('独立包 CLI 离线缺少 Runtime 时不构建、不联网且不留下半包', t => {
+  const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), pnpm = join(f.root, 'tools/pnpm'), trace = f.trace
+  rmSync(archive)
+  write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
+  write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  write(join(f.program, 'platform/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'platform/plugin/node_modules/.pnpm/lock.yaml')))
+  write(join(f.program, 'platform/plugin/build.mjs'), 'export {}')
+  const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
+    'agent-pack', '--program-root', f.program, '--data-root', f.data, '--arch', 'amd64', '--mode', 'offline',
+    '--agent-id', 'alpha', '--source', f.id, '--resources-dir', f.resources, '--out', f.out], {
+    encoding: 'utf8', env: { ...process.env, HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /离线准备缺少兼容的 standalone Runtime|docker 执行失败/)
+  assert.ok(!readFileSync(trace, 'utf8').split('\n').some(line => line.includes('build-image.sh')))
+  assert.equal(existsSync(join(f.resources, 'resources.json')), true)
+  assert.equal(existsSync(join(f.out, 'manifest.json')), false)
+  assert.equal(existsSync(f.out) && readdirSync(f.out).some(name => name.endsWith('.partial')), false)
+})
+
 test('控制仓指定证据目录后，独立包导出记录不回写数据仓', async t => {
   const f = fixture(t), evidenceDir = join(f.root, 'release/evidence')
   const result = await packAgent({ ...f.input, evidenceDir })

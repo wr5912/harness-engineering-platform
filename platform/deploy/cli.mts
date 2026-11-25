@@ -434,7 +434,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const controller = new AbortController()
       const cancel = () => controller.abort(new Error('独立运行包操作已取消'))
       process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
-      const hooks = { signal: controller.signal, onProgress: (value: any) => console.error(JSON.stringify({ type: 'agent-deployment-progress', ...value })) }
+      const hooks = { signal: controller.signal, offline: mode === 'offline', onProgress: (value: any) => console.error(JSON.stringify({ type: 'agent-deployment-progress', ...value })) }
       try {
         if (command === 'agent-prepare') {
           const { prepareAgentResources } = await import('./agent/prepare.mts')

@@ -90,6 +90,18 @@ test('主机 Docker 无法执行时拒绝跳过标准镜像离线验证', async 
   await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, imageArchive: join(f.resources, 'images/dsh-runtime.tar') }), /docker|90|Command/i)
 })
 
+test('离线缺少兼容 Runtime 时在构建和写入前硬失败', async t => {
+  const f = fixture(t), target = join(f.root, 'offline-missing'), bin = join(f.root, 'offline-bin')
+  write(join(bin, 'docker'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(join(f.root, 'offline-calls'))}, process.argv.slice(2).join(' ') + '\\n'); process.exit(91)\n`, 0o755)
+  const before = process.env.PATH
+  process.env.PATH = `${bin}:${before}`
+  t.after(() => { process.env.PATH = before })
+  await assert.rejects(prepareAgentResources({ ...f.input, resourcesDir: target, mode: 'offline' }, { offline: true }), /离线准备缺少兼容的 standalone Runtime/)
+  assert.equal(existsSync(join(target, 'resources.json')), false)
+  assert.equal(existsSync(join(target, 'images/dsh-runtime.tar')), false)
+  assert.equal(readdirSync(f.root).some(name => name.startsWith('.prepare-')), false)
+})
+
 test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前版本依赖', t => {
   const f = fixture(t)
   write(join(f.candidate, 'dsh/managed/local-provider/package.json'), JSON.stringify({ name: 'local-provider', dependencies: { fixture: '1.0.0' } }))
