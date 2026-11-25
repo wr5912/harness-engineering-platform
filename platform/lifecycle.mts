@@ -445,12 +445,15 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   if (!command || ['-h', '--help'].includes(command)
     || ['prepare', 'start', 'stop', 'restart', 'status', 'autostart'].includes(command) && rest.some(arg => ['-h', '--help'].includes(arg))) {
     console.log(`用法：
-  dsh-platform prepare [--offline] [--build-only | --use-prebuilt]
+  dsh-platform prepare [--offline] [--build-only | --business-only | --use-prebuilt]
   dsh-platform start [启动选项] [--dry-run]
   dsh-platform restart [启动选项]
   dsh-platform stop
   dsh-platform status [--json]
   dsh-platform autostart enable|disable|status [--json]
+
+准备选项：
+  --business-only              只准备当前业务工作树所需的插件制品
 
 启动选项：
   --host IPv4                  本机监听地址，默认沿用当前配置或自动确定
@@ -477,7 +480,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const aliases: Record<string, string> = { '--host': 'HEP_PLATFORM_HOST', '--port': 'HEP_PLATFORM_PORT', '--public-url': 'HEP_PLATFORM_PUBLIC_URL', '--max-old-space-size': 'HEP_PLATFORM_HEAP_MB' }
   const launchFlags = ['--foreground', '--set', '--save', ...Object.keys(aliases)]
   const overrides: string[] = []
-  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--use-prebuilt'], start: ['--recover', '--dry-run', ...launchFlags], restart: launchFlags, stop: [], status: ['--json'] }
+  const allowed: Record<string, string[]> = { prepare: ['--offline', '--build-only', '--business-only', '--use-prebuilt'], start: ['--recover', '--dry-run', ...launchFlags], restart: launchFlags, stop: [], status: ['--json'] }
   if (!allowed[command] && command !== 'autostart') throw new Error(`未知命令：${command}`)
   for (let n = 0; command !== 'autostart' && n < rest.length; n++) {
     const key = rest[n]
@@ -519,17 +522,22 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   }
   if (command === 'prepare') {
     const offline = flags.has('--offline') || process.env.HEP_OFFLINE === '1'
+    const businessOnly = flags.has('--business-only')
+    if (businessOnly && (flags.has('--build-only') || flags.has('--use-prebuilt'))) {
+      throw new ConfigurationError('--business-only 不能与其他准备模式一起使用')
+    }
     const args = ['prepare', ...(offline ? ['--offline'] : []), ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]
     let env = process.env
     if (!flags.has('--build-only')) {
+      const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
+      await preparePlatformBusinessBuilds(dataRoot, {
+        onProgress: ({ message }) => console.error(message),
+      }, { offline, verifyOnly: flags.has('--use-prebuilt'), workingTree: true })
+      if (businessOnly) return 0
       const { preparedNativePnpm, prepareNativePnpm } = await import('./build-env.mts')
       const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
       if (!env.HEP_PNPM) env = { ...env, HEP_PNPM: nativePnpm }
       if (!offline) args.push('--native-pnpm', nativePnpm)
-      const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
-      await preparePlatformBusinessBuilds(dataRoot, {
-        onProgress: ({ message }) => console.error(message),
-      }, { offline, verifyOnly: flags.has('--use-prebuilt') })
     }
     const result = spawnSync(python(), privateArgs(args), { stdio: 'inherit', env })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')

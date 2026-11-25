@@ -11,7 +11,7 @@ import { command, fixture, write } from './agent-fixture.mjs'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
-import { preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { preparePlatformBusinessBuilds, restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 
 test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
@@ -54,6 +54,49 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   await verify()
   assert.equal(command('git', ['rev-parse', 'HEAD'], f.business), commit)
   assert.equal(readFileSync(join(plugin, 'package.json'), 'utf8'), packagedWorkingTree)
+})
+
+test('按输入编址的业务插件可跨无关提交复用，开发准备使用实际工作树', async t => {
+  const f = fixture(t), directory = 'dsh/managed/weather', plugin = join(f.candidate, directory)
+  const pkg = { name: 'weather-fixture', version: '1.0.0' }
+  write(join(plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' }, hep: { build: {
+    identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs', 'weather.txt'], outputs: ['lib/client.js'],
+  } } }))
+  write(join(plugin, 'package-lock.json'), JSON.stringify({ ...pkg, lockfileVersion: 3, packages: { '': pkg } }))
+  write(join(plugin, 'build.mjs'), `
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+assert.match(process.env.HEP_BUSINESS_BUILD_INPUT_SHA256, /^[a-f0-9]{64}$/)
+assert.equal(process.env.HEP_BUSINESS_BUILD_COMMIT, undefined)
+mkdirSync('lib')
+writeFileSync('lib/client.js', 'export default ' + JSON.stringify(readFileSync('weather.txt', 'utf8')))
+`)
+  write(join(plugin, 'weather.txt'), '晴')
+  const commit = message => {
+    command('git', ['add', '.'], f.business)
+    command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message], f.business)
+  }
+  commit('声明可复用业务制品')
+  const output = `${directory}/lib/client.js`, resolve = () => runtimeBusinessOutputs(f.candidate, f.data, f.business)
+  const prepare = (workingTree, hooks = {}) => preparePlatformBusinessBuilds(f.data, hooks, { offline: true, workingTree })
+  assert.ok(resolve().missing.has(output))
+  await prepare(false)
+  const first = resolve().files.get(output)
+  assert.equal(readFileSync(first.sourcePath, 'utf8'), 'export default "晴"')
+
+  write(join(f.candidate, 'evaluation.md'), '# 修改无关的评测用例\n')
+  commit('更新业务用例')
+  assert.deepEqual(resolve().files.get(output), first)
+  const noRebuild = { onProgress() { assert.fail('构建输入相同应复用制品') } }
+  await prepare(true, noRebuild)
+
+  write(join(plugin, 'weather.txt'), '阴')
+  await prepare(false, noRebuild)
+  assert.ok(resolve().missing.has(output), '固定来源依然使用原提交输入')
+  await prepare(true)
+  const changed = resolve().files.get(output)
+  assert.notEqual(changed.sha256, first.sha256)
+  assert.equal(readFileSync(changed.sourcePath, 'utf8'), 'export default "阴"')
 })
 
 test('平台资源镜像更新保留知识原始index与正文，新资源提交后现有知识消费者仍离线复用', async t => {

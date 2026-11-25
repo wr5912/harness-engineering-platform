@@ -23,12 +23,14 @@ interface BusinessBuild {
   directory: string
   root: string
   inputs: FileEntry[]
+  inputSha256?: string
   outputs: string[]
 }
 
 interface BusinessPreparationOptions {
   offline?: boolean
   verifyOnly?: boolean
+  workingTree?: boolean
 }
 
 function declaredPaths(value: unknown, label: string): string[] {
@@ -66,13 +68,19 @@ function businessBuilds(candidate: string): BusinessBuild[] {
       || outputs.some(file => !/^lib\/(?:[A-Za-z0-9][A-Za-z0-9_.-]*\/)*[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file))) {
       throw new Error(`业务插件构建需要 npm build、锁文件及明确的 lib 输出：${directory}`)
     }
-    return [{ directory, root, inputs: declaredInputs(root, inputs), outputs: [...outputs].sort() }]
+    if (build.identity !== undefined && build.identity !== 'commit' && build.identity !== 'inputs') {
+      throw new Error(`业务插件构建的 identity 必须是 commit 或 inputs：${directory}`)
+    }
+    const entries = declaredInputs(root, inputs)
+    const inputSha256 = build.identity === 'inputs' ? sha256Text(JSON.stringify(entries)) : undefined
+    return [{ directory, root, inputs: entries, inputSha256, outputs: [...outputs].sort() }]
   })
 }
 
 function buildKey(build: BusinessBuild, commit: string, identity: typeof localReceipt | typeof installedReceipt): string {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('无法取得业务插件明确的完整 Git 提交')
   const { schemaVersion, ...producer } = identity
+  if (build.inputSha256) return sha256Text(JSON.stringify({ schemaVersion, ...producer, inputSha256: build.inputSha256 }))
   return sha256Text(JSON.stringify({ schemaVersion, commit, ...producer, inputs: build.inputs }))
 }
 
@@ -88,7 +96,9 @@ function cachedFiles(root: string, build: BusinessBuild, commit: string, identit
   if (!existsSync(root)) return
   if (!lstatSync(root).isDirectory()) throw new Error('业务插件构建缓存不是普通目录')
   const receipt = JSON.parse(readFileSync(dataPath(root, 'receipt.json'), 'utf8')), { files } = receipt
-  if (receipt.key !== basename(root) || receipt.commit !== commit || Object.entries(identity).some(([name, value]) => receipt[name] !== value)
+  if (receipt.key !== basename(root) || !/^[a-f0-9]{40}$/.test(receipt.commit)
+    || receipt.inputSha256 !== build.inputSha256 || (!build.inputSha256 && receipt.commit !== commit)
+    || Object.entries(identity).some(([name, value]) => receipt[name] !== value)
     || !Array.isArray(files)
     || JSON.stringify(files.map(entry => entry.path).sort()) !== JSON.stringify(build.outputs)
     || files.some(entry => entry.type !== 'file' || !/^[a-f0-9]{64}$/.test(entry.sha256))) throw new Error('业务插件构建缓存清单不完整')
@@ -99,7 +109,9 @@ function cachedFiles(root: string, build: BusinessBuild, commit: string, identit
 
 function publishBuild(target: string, staging: string, build: BusinessBuild, commit: string, identity: typeof localReceipt | typeof installedReceipt) {
   const files = collectEntries(dataPath(staging, 'files'))
-  writeFileSync(join(staging, 'receipt.json'), JSON.stringify({ ...identity, key: basename(target), commit, files }) + '\n')
+  writeFileSync(join(staging, 'receipt.json'), JSON.stringify({
+    ...identity, key: basename(target), commit, inputSha256: build.inputSha256, files,
+  }) + '\n')
   try { renameSync(staging, target) }
   catch (error) {
     const existing = cachedFiles(target, build, commit, identity)
@@ -116,7 +128,7 @@ function copyEntry(source: string, target: string, entry: FileEntry): void {
   if (sha256File(destination) !== entry.sha256) throw new Error(`业务插件构建文件在复制期间变化：${entry.path}`)
 }
 
-function buildEnvironments(home: string, commit: string, offline: boolean) {
+function buildEnvironments(home: string, source: NodeJS.ProcessEnv, offline: boolean) {
   const base = { HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}` }
   const hostHome = userHome()
   const install: NodeJS.ProcessEnv = { ...base, npm_config_cache: join(hostHome, '.npm'), npm_config_userconfig: join(hostHome, '.npmrc') }
@@ -127,7 +139,7 @@ function buildEnvironments(home: string, commit: string, offline: boolean) {
   }
   if (offline) install.npm_config_offline = 'true'
   // 仅取包进程可读取打包机的 npm 设置。配方用私有 HOME 和自身已锁定的依赖。
-  const build = { ...base, HEP_BUSINESS_BUILD_COMMIT: commit, npm_config_offline: 'true',
+  const build = { ...base, ...source, npm_config_offline: 'true',
     npm_config_userconfig: join(home, 'npm-userrc'), npm_config_globalconfig: join(home, 'npm-globalrc') }
   return { install, build }
 }
@@ -142,7 +154,8 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
   try {
     for (const entry of build.inputs) copyEntry(build.root, source, entry)
     mkdirSync(home, { mode: 0o700 })
-    const env = buildEnvironments(home, commit, offline)
+    const identity = build.inputSha256 ? { HEP_BUSINESS_BUILD_INPUT_SHA256: build.inputSha256 } : { HEP_BUSINESS_BUILD_COMMIT: commit }
+    const env = buildEnvironments(home, identity, offline)
     hooks.onProgress?.({ stage: 'resources', message: `正在准备业务插件构建：${build.directory}` })
     const npm = preparedBuildNpm(env.build)
     const command = { cwd: source, signal: hooks.signal, capture: false }
@@ -180,11 +193,16 @@ export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: Age
   const repository = businessAgentsRoot(dataRoot)
   if (!existsSync(join(repository, '.git'))) return
   const commit = businessGitHead(repository)
-  if (options.verifyOnly) {
-    // 安装介质可保留不同于 HEAD 的工作树。验证运行时将实际加载的构建输入。
-    for (const relative of workspaceCandidates(repository)) {
-      preparedBusinessOutputs(dataPath(repository, relative), dataRoot, commit, true)
+  if (options.verifyOnly || options.workingTree) {
+    const candidates = workspaceCandidates(repository).map(relative => dataPath(repository, relative))
+    if (!options.verifyOnly) {
+      const offline = options.offline ?? process.env.HEP_OFFLINE === '1'
+      for (const candidate of candidates) {
+        for (const build of businessBuilds(candidate)) await prepareBuild(dataRoot, build, commit, hooks, offline)
+      }
     }
+    // 开发和介质验证都核对 Runtime 实际装载的输入，包含未提交的改动。
+    for (const candidate of candidates) preparedBusinessOutputs(candidate, dataRoot, commit, true)
   } else {
     const tree = run('git', ['-C', repository, 'ls-tree', '-r', '--name-only', commit, '--', 'agents']).split('\n')
     const harnesses = new Set(tree.filter(path => /^agents\/[a-z0-9-]+\/harness\.yaml$/.test(path)).map(path => path.split('/')[1]))
@@ -241,7 +259,7 @@ export function managedBusinessOutputs(candidate: string, dataRoot: string, sour
     sourceRef ? businessAgentsRoot(dataRoot) : undefined)
   if (missing.size) {
     const prepare = sourceRef ? '请为该固定版本运行 agent-prepare，或使用包含该版本制品的离线介质'
-      : '请先运行 dsh-platform prepare，或使用包含当前版本制品的离线介质'
+      : '请先运行 dsh-platform prepare --business-only，或使用包含当前构建输入制品的离线介质'
     throw new Error(`托管业务插件构建产物尚未准备：${[...missing].join('、')}；${prepare}`)
   }
   return files
