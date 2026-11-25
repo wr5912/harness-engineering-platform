@@ -135,6 +135,8 @@ class InstanceRegistry:
 
     @cached_property
     def postgres(self) -> bool:
+        if os.environ.get("HEP_TEST_INSTANCE_REGISTRY") == "file":
+            return False
         if not (self.program / "config/hep-platform.env").is_file():
             return False
         return self._call("authority")["enabled"]

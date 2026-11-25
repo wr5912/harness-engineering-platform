@@ -35,6 +35,9 @@ class TestHarnessRuntime:
     @pytest.fixture(autouse=True)
     def setup(self, request):
         self.pytest_request = request
+        self.previous_instance_registry = os.environ.get("HEP_TEST_INSTANCE_REGISTRY")
+        os.environ["HEP_TEST_INSTANCE_REGISTRY"] = "file"
+        self.pytest_request.addfinalizer(self.restore_instance_registry)
         self.temporary = tempfile.TemporaryDirectory()
         self.pytest_request.addfinalizer(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -60,6 +63,12 @@ class TestHarnessRuntime:
         self.runtime = json.loads(result.stdout)
         self.contract = {"agent_id": "sample", "candidate_source_root": str(self.candidate), "harness_runtime": self.runtime,
                          "model_policy": {"default": self.selected_model}}
+
+    def restore_instance_registry(self):
+        if self.previous_instance_registry is None:
+            os.environ.pop("HEP_TEST_INSTANCE_REGISTRY", None)
+        else:
+            os.environ["HEP_TEST_INSTANCE_REGISTRY"] = self.previous_instance_registry
 
     def write(self, path, content):
         target = self.candidate / path
