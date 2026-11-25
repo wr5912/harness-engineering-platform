@@ -116,6 +116,7 @@ test('非法原生字段在持久化前拒绝', async () => {
     { ...base, source_digest: 'bad' },
     { ...base, selected_turn_ids: [] },
     { ...base, note: ' '.repeat(8193) },
+    { ...base, note: '字'.repeat(4097) },
     { ...base, idempotency_key: 'contains space' },
   ]) {
     const response = await call(handler, 'feedback/receive', payload)
