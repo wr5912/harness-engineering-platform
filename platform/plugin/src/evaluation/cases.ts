@@ -18,11 +18,13 @@ const EXPERIMENT_ID = VERSION_ID
 const AGENT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const CASE_ID = /^U-[A-Z0-9]+(?:-[A-Z0-9]+)*$/
 const RUN_ID = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const FEEDBACK_ID = /^feedback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CONTRACT = 'runtime/research/evaluation_contract.py'
 
-/** 运行来源属于当前用例的出处，普通字段编辑不能静默移除。 */
-export function caseSourceReferences(block: string): string[] {
-  return [...block.matchAll(/^<!-- source_run_id: (run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}); source_case_id: (U-[A-Z0-9]+(?:-[A-Z0-9]+)*) -->\r?$/gm)]
+/** 编辑可见正文时保留用例来源和已声明的工具回执要求。 */
+export function caseMetadata(block: string): string[] {
+  const [header] = block.split(/^\*\*用户输入(?: [1-9][0-9]*)?\*\*[ \t]*\r?$/m, 1)
+  return [...header!.matchAll(/^<!-- (?:source_run_id: run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}; source_case_id: U-[A-Z0-9]+(?:-[A-Z0-9]+)*|source_feedback_id: feedback-[0-9a-f-]{36}|required_tool_result: [^\r\n]+) -->\r?$/gm)]
     .map(match => match[0].trim())
 }
 
@@ -51,6 +53,7 @@ export interface CaseManagementServices {
   /** 委托原有资产写入服务，保留 dry 校验和摘要乐观锁。 */
   applyEvaluation(experimentId: string, content: string, expectedSha256: string, signal?: AbortSignal): Promise<unknown>
   readRun(runId: string, signal?: AbortSignal): Promise<RunCaseSource>
+  checkFeedbackSource?(id: string, agentId: string, sourceDigest: unknown): Promise<boolean>
 }
 
 class CaseError extends Error {
@@ -124,8 +127,30 @@ function context(document: Awaited<ReturnType<typeof documentFor>>) {
     draft: { case_id: suggestCaseId(document.parsed.catalog, scene), title: '', scene, inputs: [''], expected_behavior: '', fast: false } }
 }
 
+function feedbackReference(body: JsonMap): string | undefined {
+  if (body.source_feedback_id === undefined) return undefined
+  const id = field(body, 'source_feedback_id')
+  if (!FEEDBACK_ID.test(id)) throw new CaseError('invalid_request', '反馈来源标识无效')
+  return `<!-- source_feedback_id: ${id} -->`
+}
+
+function feedbackCase(document: Awaited<ReturnType<typeof documentFor>>, reference: string) {
+  const row = document.parsed.catalog.find(({ case_id: id }) => {
+    const { start, end } = caseBlockRange(document.content, id, document.parsed)
+    return caseMetadata(document.content.slice(start, end)).includes(reference)
+  })
+  const item = row && document.parsed.cases[row.case_id]
+  if (item && row) return { id: item.case_id, title: item.title, inputs: item.inputs, expected_behavior: item.expected_behavior,
+    scene: row.scene, fast: row.fast, tier: row.fast ? 'fast' : 'full' }
+}
+
 async function prepare(root: string, body: JsonMap, services: CaseManagementServices, signal?: AbortSignal) {
   const document = await documentFor(root, body, signal)
+  const reference = feedbackReference(body)
+  if (reference) {
+    if (!await services.checkFeedbackSource?.(field(body, 'source_feedback_id'), document.agentId, body.source_feedback_digest)) throw new CaseError('conflict', '评测反馈与智能体或来源摘要不一致')
+    if (feedbackCase(document, reference)) throw new CaseError('conflict', '该反馈已有用例，请打开原用例')
+  }
   const expected = field(body, 'expected_sha256')
   if (expected !== document.sha256) throw new CaseError('conflict', '评测用例已被其他任务修改；当前草稿保留，请重新读取后核对')
   const caseId = field(body, 'case_id')
@@ -146,6 +171,7 @@ async function prepare(root: string, body: JsonMap, services: CaseManagementServ
   const newline = document.content.includes('\r\n') ? '\r\n' : '\n'
   const block = [`#### ${caseId} ${title}`, '', ...(body.fast ? ['**评估档位：** `fast`', ''] : []),
     ...(sourceRun ? [`<!-- source_run_id: ${sourceRun}; source_case_id: ${sourceCaseId} -->`, ''] : []),
+    ...(reference ? [reference, ''] : []),
     ...inputs.flatMap((value, index) => [`**用户输入${inputs.length > 1 ? ` ${index + 1}` : ''}**`, '', ...value.split('\n').map(line => `> ${line}`), '']),
     '**预期**', '', ...expectedBehavior.split('\n'), '', ''].join(newline)
   const section = document.parsed.scene_ranges.find(item => item.scene === scene)
@@ -257,7 +283,9 @@ export function createCaseManagementHandler(assetRoot: string, services: CaseMan
       }
       if (endpoint === 'cases/create-context' || endpoint === 'cases/from-run') {
         const document = await documentFor(root, body, signal)
-        const result = context(document)
+        const reference = feedbackReference(body)
+        const linkedCase = reference && feedbackCase(document, reference)
+        const result = { ...context(document), ...(linkedCase ? { linked_case: linkedCase } : {}) }
         if (endpoint === 'cases/from-run') {
           const runId = field(body, 'run_id'), caseId = field(body, 'case_id')
           const source = await sourceCase(services, document.agentId, runId, caseId, signal)
@@ -273,6 +301,7 @@ export function createCaseManagementHandler(assetRoot: string, services: CaseMan
       const result = { case: { id: value.created.case_id, title: value.created.title, inputs: value.created.inputs, expected_behavior: value.created.expected_behavior, scene: value.row!.scene, fast: value.row!.fast, tier: value.row!.fast ? 'fast' : 'full' }, path: value.document.path, sha256: digest(value.content), diff: value.diff,
         note: '新增用例在保存后立即供后续评测选择；已启动和历史 Run 保留冻结口径。' }
       if (endpoint === 'cases/create-preview') return { ok: true, value: { ...result, before_sha256: value.document.sha256, written: false } }
+      if (body.source_feedback_id !== undefined && field(body, 'expected_preview_sha256') !== result.sha256) throw new CaseError('conflict', '反馈用例草稿或文件已变化，请重新预览差异')
       cancelled(signal)
       await services.applyEvaluation(value.document.experimentId, value.content, value.document.sha256, signal)
       return { ok: true, value: { ...result, written: true } }

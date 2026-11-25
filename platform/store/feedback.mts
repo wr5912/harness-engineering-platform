@@ -1,9 +1,11 @@
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { programRoot, workspaceIdentity } from '../plugin/src/workspace.ts'
 import { evaluationDatabase } from './evaluation-registration.mts'
 import { createStore, readDatabaseUrl } from './store.mts'
+import type { FeedbackResolution, FeedbackTurn } from '../plugin/src/business-control/native-feedback.ts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 type Store = ReturnType<typeof createStore>
@@ -28,6 +30,9 @@ export interface FeedbackRecordInput {
   native_version: string
   native_created_at?: number
   native_updated_at?: number
+  turn_evidence?: FeedbackTurn[]
+  tool_evidence_digest?: string
+  user_resolution?: FeedbackResolution
 }
 
 export interface FeedbackRecord extends FeedbackRecordInput {
@@ -35,6 +40,7 @@ export interface FeedbackRecord extends FeedbackRecordInput {
   state: FeedbackState
   created_at: string
   updated_at: string
+  applied_case_id?: string
 }
 
 export interface FeedbackListFilter {
@@ -49,10 +55,13 @@ export interface FeedbackStore {
   get(id: string): Promise<FeedbackRecord | undefined>
   list(filter?: FeedbackListFilter): Promise<FeedbackRecord[]>
   markPendingReview(id: string): Promise<FeedbackRecord | undefined>
+  reject(id: string): Promise<FeedbackRecord | undefined>
+  applyCase<T extends { ok: boolean }>(id: string, caseId: string, apply: (record: FeedbackRecord) => Promise<T>): Promise<T | undefined>
 }
 
-type FeedbackRow = Omit<FeedbackRecord, 'selected_turn_ids' | 'created_at' | 'updated_at'> & {
+type FeedbackRow = Omit<FeedbackRecord, 'selected_turn_ids' | 'turn_evidence' | 'created_at' | 'updated_at'> & {
   selected_turn_ids: unknown
+  turn_evidence: unknown
   created_at: Date
   updated_at: Date
 }
@@ -76,6 +85,10 @@ function rowValue(row: FeedbackRow): FeedbackRecord {
     native_version: row.native_version,
     native_created_at: row.native_created_at == null ? undefined : Number(row.native_created_at),
     native_updated_at: row.native_updated_at == null ? undefined : Number(row.native_updated_at),
+    ...(Array.isArray(row.turn_evidence) ? { turn_evidence: row.turn_evidence as FeedbackTurn[] } : {}),
+    tool_evidence_digest: row.tool_evidence_digest ?? undefined,
+    user_resolution: row.user_resolution ?? undefined,
+    applied_case_id: row.applied_case_id ?? undefined,
     state: row.state,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
@@ -84,9 +97,9 @@ function rowValue(row: FeedbackRow): FeedbackRecord {
 
 function equivalentInput(record: FeedbackRecord, input: FeedbackRecordInput): boolean {
   const fields: (keyof FeedbackRecordInput)[] = ['idempotency_key', 'agent_id', 'source_id', 'source_digest', 'instance_id',
-    'runtime_generation', 'session_id', 'message_id', 'selected_turn_ids', 'rating', 'category', 'note', 'native_version',
-    'native_created_at', 'native_updated_at']
-  return fields.every(field => JSON.stringify(record[field]) === JSON.stringify(input[field]))
+    'session_id', 'message_id', 'selected_turn_ids', 'rating', 'category', 'note', 'native_version',
+    'native_created_at', 'native_updated_at', 'turn_evidence', 'tool_evidence_digest', 'user_resolution']
+  return fields.every(field => isDeepStrictEqual(record[field], input[field]))
 }
 
 async function assertWorkspace(db: Store, workspace: Workspace) {
@@ -105,6 +118,9 @@ function conflictError(): never {
 export function createFeedbackStore(dataRoot: string, urlFile = evaluationDatabase(programRoot())): FeedbackStore | undefined {
   if (!urlFile) return undefined
   const workspace = workspaceIdentity(dataRoot)
+  const columns = sql`id, idempotency_key, agent_id, source_id, source_digest, instance_id, runtime_generation, session_id, message_id,
+    selected_turn_ids, rating, category, note, native_version, native_created_at, native_updated_at, turn_evidence, tool_evidence_digest,
+    user_resolution, applied_case_id, state, created_at, updated_at`
   async function use<T>(action: (db: Store) => Promise<T>): Promise<T> {
     const db = createStore(readDatabaseUrl(urlFile!))
     try { return await action(db) } finally { await db.destroy() }
@@ -114,9 +130,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
       return use(db => db.transaction().execute(async transaction => {
         await assertWorkspace(transaction, workspace)
         await sql`select pg_advisory_xact_lock(hashtextextended(${workspace.id + ':feedback:' + input.idempotency_key}, 0))`.execute(transaction)
-        const { rows: [prior] } = await sql<FeedbackRow>`select id, idempotency_key, agent_id, source_id, source_digest, instance_id,
-          runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at, state, created_at, updated_at from hep.feedback_records
+        const { rows: [prior] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and idempotency_key = ${input.idempotency_key}`.execute(transaction)
         if (prior) {
           const feedback = rowValue(prior)
@@ -126,13 +140,12 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         const id = 'feedback-' + randomUUID()
         await sql`insert into hep.feedback_records (id, workspace_id, idempotency_key, agent_id, source_id, source_digest,
           instance_id, runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at) values (${id}, ${workspace.id}, ${input.idempotency_key}, ${input.agent_id},
+          native_created_at, native_updated_at, turn_evidence, tool_evidence_digest, user_resolution) values (${id}, ${workspace.id}, ${input.idempotency_key}, ${input.agent_id},
           ${input.source_id}, ${input.source_digest}, ${input.instance_id}, ${input.runtime_generation}, ${input.session_id},
           ${input.message_id}, ${JSON.stringify(input.selected_turn_ids)}::jsonb, ${input.rating}, ${input.category ?? null},
-          ${input.note ?? null}, ${input.native_version}, ${input.native_created_at ?? null}, ${input.native_updated_at ?? null})`.execute(transaction)
-        const { rows: [created] } = await sql<FeedbackRow>`select id, idempotency_key, agent_id, source_id, source_digest, instance_id,
-          runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at, state, created_at, updated_at from hep.feedback_records
+          ${input.note ?? null}, ${input.native_version}, ${input.native_created_at ?? null}, ${input.native_updated_at ?? null},
+          ${input.turn_evidence ? JSON.stringify(input.turn_evidence) : null}::jsonb, ${input.tool_evidence_digest ?? null}, ${input.user_resolution ?? null})`.execute(transaction)
+        const { rows: [created] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
         return { status: 'received' as const, feedback: rowValue(created) }
       }))
@@ -140,9 +153,7 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
     get(id) {
       return use(async db => {
         await assertWorkspace(db, workspace)
-        const { rows: [row] } = await sql<FeedbackRow>`select id, idempotency_key, agent_id, source_id, source_digest, instance_id,
-          runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at, state, created_at, updated_at from hep.feedback_records
+        const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and id = ${id}`.execute(db)
         return row ? rowValue(row) : undefined
       })
@@ -152,24 +163,42 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         await assertWorkspace(transaction, workspace)
         await sql`update hep.feedback_records set state = 'pending-review', updated_at = now()
           where workspace_id = ${workspace.id} and id = ${id} and state = 'received'`.execute(transaction)
-        const { rows: [row] } = await sql<FeedbackRow>`select id, idempotency_key, agent_id, source_id, source_digest, instance_id,
-          runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at, state, created_at, updated_at from hep.feedback_records
+        const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
         return row ? rowValue(row) : undefined
+      }))
+    },
+    reject(id) {
+      return use(async db => {
+        await assertWorkspace(db, workspace)
+        const { rows: [row] } = await sql<FeedbackRow>`update hep.feedback_records set state = 'rejected', updated_at = now()
+          where workspace_id = ${workspace.id} and id = ${id} and state in ('received', 'pending-review', 'retryable', 'rejected')
+          returning ${columns}`.execute(db)
+        return row ? rowValue(row) : undefined
+      })
+    },
+    applyCase(id, caseId, apply) {
+      return use(db => db.transaction().execute(async transaction => {
+        await assertWorkspace(transaction, workspace)
+        const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
+          where workspace_id = ${workspace.id} and id = ${id} for update`.execute(transaction)
+        if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId)) return undefined
+        const result = await apply(rowValue(row))
+        if (result.ok && row.state === 'pending-review') await sql`update hep.feedback_records
+          set state = 'accepted', applied_case_id = ${caseId}, updated_at = now()
+          where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
+        return result
       }))
     },
     list(filter = {}) {
       return use(async db => {
         await assertWorkspace(db, workspace)
-        const { rows } = await sql<FeedbackRow>`select id, idempotency_key, agent_id, source_id, source_digest, instance_id,
-          runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at, state, created_at, updated_at from hep.feedback_records
+        const { rows } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id}
           ${filter.agent_id ? sql`and agent_id = ${filter.agent_id}` : sql``}
           ${filter.instance_id ? sql`and instance_id = ${filter.instance_id}` : sql``}
           ${filter.state ? sql`and state = ${filter.state}` : sql``}
-          order by created_at desc, id desc`.execute(db)
+          order by created_at desc, id desc limit 100`.execute(db)
         return rows.map(rowValue)
       })
     },

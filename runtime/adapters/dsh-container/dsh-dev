@@ -634,6 +634,17 @@ def workspace_to_register(mode: str, analysis_workspace: str | None = None, cont
     return CONTAINER_PROJECT_WORKSPACE if uses_project_workspace(contract or {}) else CONTAINER_WORKSPACE
 
 
+def registered_workspace_path(manifest: dict) -> str:
+    """读取实际实例工作区，并兼容未保存 workspace_path 的旧登记。"""
+    if manifest.get("workspace_path"):
+        return manifest["workspace_path"]
+    if manifest.get("project_workspace_host"):
+        return CONTAINER_PROJECT_WORKSPACE
+    if (manifest.get("mounts") or {}).get("analysis_workspace"):
+        return CONTAINER_ANALYSIS_WORKSPACE
+    return CONTAINER_WORKSPACE
+
+
 def session_preset(contract: dict, mode: str, analysis_workspace: str | None = None) -> str:
     """返回业务评测或专用归因 Session 实际运行的 preset。"""
     normalize_mode(mode)
@@ -1924,8 +1935,7 @@ def instance_compose_env(manifest: dict) -> dict:
         "DSH_RUNTIME_MANAGED_PATCH_HOST": manifest.get("runtime_managed_patch_host"),
         "DSH_MANAGED_PATCH_OVERLAY": manifest.get("patch_overlay"),
         "DSH_WORKSPACE_HOST": mounts.get("workspace"),
-        "DSH_WORKSPACE_PATH": manifest.get("workspace_path") or (
-            CONTAINER_PROJECT_WORKSPACE if manifest.get("project_workspace_host") else CONTAINER_WORKSPACE),
+        "DSH_WORKSPACE_PATH": registered_workspace_path(manifest),
         "DSH_PRESETS_HOST": mounts.get("presets"),
         "DSH_MANAGED_HOST": mounts.get("managed"),
         "DSH_PLUGIN_NODE_MODULES_HOST": mounts.get("plugin_node_modules"),
@@ -2159,9 +2169,13 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     if args.analysis_workspace and bool(getattr(args, "unsafe_no_auth", False)):
         fail("归因实例不能启用 --unsafe-no-auth")
     business_file = getattr(args, "business_control", None)
+    feedback_mode = getattr(args, "feedback_mode", False)
+    if feedback_mode and not business_file:
+        fail("评测反馈模式仅用于网关内的开发调试实例")
     access_mode = getattr(args, "business_access_mode", None)
     identity_mode = getattr(args, "business_identity_mode", None)
     provider_bindings = None
+    provider_digest = getattr(args, "expected_provider_config_sha256", None)
     raw_provider_bindings = getattr(args, "business_provider_bindings", None)
     if raw_provider_bindings:
         try:
@@ -2172,6 +2186,10 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                           or value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value))
                                                           for key, value in provider_bindings.items()):
             fail("业务实例提供方绑定无效")
+    if provider_digest and (not business_file or not provider_bindings or not re.fullmatch(r"sha256:[a-f0-9]{64}", provider_digest)):
+        fail("业务实例提供方预览摘要无效")
+    if provider_bindings is not None and not business_file:
+        fail("只能为业务网关实例选择提供方绑定")
     if (access_mode or identity_mode) and (not business_file or not access_mode or not identity_mode):
         fail("创建访问方式与身份阶段必须同时提供，且仅用于业务控制模式")
     if business_file and (args.analysis_workspace or getattr(args, "migrate_home", False)
@@ -2198,6 +2216,8 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
     args.name = args.name or f"{contract['agent_id']}-{PURPOSES[args.mode]}"
     current = existing_instance(args.name)
     if current is not None:
+        if provider_bindings is not None:
+            fail("已有实例继续使用原提供方绑定，不能通过启动参数覆盖")
         _, manifest = current
         validate_existing_identity(args.name, manifest, contract, args.mode, args.analysis_workspace)
     selected_native_mcp = not (args.analysis_workspace or business_file) and profile_uses_mcp_entry(contract.get("profile_manifest"), NATIVE_MCP_ENTRY)
@@ -2265,12 +2285,16 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
                                                **({"accessMode": access_mode} if access_mode else {}),
                                                **({"startupModes": recorded_modes} if recorded_modes else {}),
                                                **({"providerBindings": provider_bindings} if provider_bindings is not None else {}),
+                                               **({"expectedProviderConfigSha256": provider_digest} if provider_digest else {}),
                                                **({"sourceCandidate": managed_candidate, "sourceRef": contract.get("source_ref")} if managed_candidate else {}),
                                                "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")}})
         if launch["assetRoot"] != str(REPO):
             fail("业务启动配置的数据根必须与当前 --repo 一致")
         development = identity_mode == "development" if identity_mode else launch.get("development")
         anonymous = access_mode == "anonymous" if access_mode else launch.get("accessMode") == "anonymous"
+        feedback_mode = feedback_mode or (current is not None and current[1]["business_control"].get("feedback_mode") is True)
+        if feedback_mode and not development:
+            fail("评测反馈模式仅用于开发调试实例")
         if current and not launch.get("registered") and not recorded_modes:
             # 旧失败启动可能只留下 mkdir 的空父目录；已有 HOME 内容不能按默认模式恢复。
             if not access_mode or not identity_mode or home.is_symlink() or home.exists() and (not home.is_dir() or any(not item.is_dir() or item.is_symlink() for item in home.rglob("*"))):
@@ -2283,7 +2307,9 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             "runtime_generation": (current[1]["business_control"]["runtime_generation"] if current else secrets.token_hex(16)),
             "identity_mode": "development" if launch.get("development") else "published",
             "access_mode": launch["accessMode"],
+            **({"feedback_mode": True} if feedback_mode else {}),
             **({"provider_bindings": launch["providerBindings"]} if launch.get("providerBindings") is not None else {}),
+            **({"expected_provider_config_sha256": provider_digest} if provider_digest else {}),
         }
         if current is not None and current[1]["business_control"].get("source_digest") != launch["sourceDigest"] and not (development or anonymous):
             fail("业务来源资产与实例固定摘要不一致；保留旧实例及 Session，请以新实例名创建新版本")
@@ -2406,6 +2432,7 @@ def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | 
     if contract.get("business_control"):
         plan.update({"business_control": {"runtime_generation": contract["business_control"]["runtime_generation"],
                                          "source_digest": contract["business_control"]["source_digest"],
+                                         **({"feedback_mode": True} if contract["business_control"].get("feedback_mode") else {}),
                                          **({"provider_bindings": contract["business_control"]["provider_bindings"]} if contract["business_control"].get("provider_bindings") is not None else {}),
                                          "scheduling_supported": True},
                      "network": "private bridge (host port 127.0.0.1 only)",
@@ -2461,6 +2488,8 @@ def render_business_instance(contract: dict, name: str, port: int, compose: str)
         **({"identityMode": config["identity_mode"]} if config.get("identity_mode") else {}),
         **({"accessMode": config["access_mode"]} if config.get("access_mode") else {}),
         **({"providerBindings": config["provider_bindings"]} if config.get("provider_bindings") is not None else {}),
+        **({"expectedProviderConfigSha256": config["expected_provider_config_sha256"]} if config.get("expected_provider_config_sha256") else {}),
+        **({"feedbackMode": True} if config.get("feedback_mode") else {}),
         "sourceDigest": config["source_digest"], "runtimeGeneration": config["runtime_generation"],
         "managedPatch": str(Path(contract["managed"]) / Path(contract["patch"]).relative_to("/opt/dsh-managed")),
         "port": port, "compose": compose, "profileManifest": contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")),
@@ -3828,8 +3857,7 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         "mount_modes": manifest.get("mount_modes") or {},
         "workspace_mode": manifest.get("workspace_mode", "workspace-write" if manifest.get("project_workspace_host") else "read-only"),
         "permission_mode": manifest.get("permission_mode", "workspace-write" if manifest.get("project_workspace_host") else "read-only"),
-        "workspace_path": manifest.get("workspace_path") or (
-            CONTAINER_PROJECT_WORKSPACE if manifest.get("project_workspace_host") else (manifest.get("mounts", {}).get("analysis_workspace") and CONTAINER_ANALYSIS_WORKSPACE) or CONTAINER_WORKSPACE),
+        "workspace_path": registered_workspace_path(manifest),
         "project_workspace_path": manifest.get("project_workspace_path", project_workspace_seed(manifest)),
         "project_workspace_persistent": manifest.get("project_workspace_persistent", bool(manifest.get("project_workspace_host"))),
         "project_workspace_host_sha256": manifest.get("project_workspace_host_sha256"),
@@ -4681,6 +4709,10 @@ def main() -> None:
                     help="新建网关实例的身份阶段；已有实例沿用网关登记")
     up.add_argument("--business-provider-bindings", metavar="JSON",
                     help="新建网关实例按服务 ID 选择提供方；省略表示不绑定提供方")
+    up.add_argument("--expected-provider-config-sha256", metavar="SHA256",
+                    help="核对创建预览中所选提供方的配置摘要")
+    up.add_argument("--feedback-mode", action="store_true",
+                    help="为开发调试实例启用原生消息评分的评测反馈投影")
     up.add_argument("--workspace-mode", choices=("read-only", "workspace-write"),
                     help="核对预期工作区权限，以受信实例阶段决定实际挂载")
     up.set_defaults(handler=command_up)

@@ -8,13 +8,14 @@ import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-
 import type { ApprovalRequest, ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from './core.ts'
 import type { BusinessContext, BusinessOperation, InstanceBinding } from './contracts.ts'
-import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from './contracts.ts'
+import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, businessFeedbackPath } from './contracts.ts'
 import { readBusinessReport } from './reports.ts'
 import { HttpIdentityTrustProvider } from './providers.ts'
-import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './gateway.ts'
+import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './transport.ts'
 import { replicaBatches } from './replica.ts'
 import { readMcpSharedToken } from '../mcp/store.ts'
 import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
+import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, type NativeFeedbackServices } from './native-feedback.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
@@ -30,6 +31,7 @@ const generalReads = ['session/list', 'session/search', 'session/modelCatalog', 
 /** 自动化任务当前按实例开放；任务目录尚未按访问者过滤，跨用户可见性作为已知缺陷记录。 */
 const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/history', 'schedule/delete', 'schedule/update', 'event:schedule/changed']
 const sessionActions = ['session/page', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
+const nativeFeedbackActions = ['messageFeedback/list', 'messageFeedback/put', 'messageFeedback/delete']
 const sessionEvents = ['event:api-session/activity', 'event:api-session/added', 'event:api-session/error', 'event:api-session/removed', 'event:api-session/status']
 type BusinessAdmission = { peer: PeerScope; context: BusinessContext; release(): Promise<void> } | Extract<PeerAdmission, { rejection: number }>
 function headersOf(request: ConnectionTrustRequest): IncomingMessage['headers'] {
@@ -68,7 +70,7 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     }, 500)
     const monitor = setInterval(() => { for (const [peer, context] of this.businessPeers) {
       try {
-        if (!control.isAnonymousInstance(businessConfig.binding) && !control.enabled()) throw new Error('业务控制已关闭')
+        if ((!control.isUnrestrictedInstance(businessConfig.binding) || !control.isAnonymousInstance(businessConfig.binding)) && !control.enabled()) throw new Error('业务控制已关闭')
         if (peer === this.sharedPeer && !control.isSharedContext(context)) throw new Error('无需登录的共享访问已关闭')
         control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
       }
@@ -302,8 +304,9 @@ function nativeFixedWorkspace(ctx: Context, path?: string): { id: string; path: 
   return path ? (ctx.get('workspaceRegistry') as { list(): { id: string; path: string }[] } | undefined)?.list().find(item => item.path === path) : undefined
 }
 
-export function registerBusinessRemotePolicy(ctx: Context, control: BusinessControl, instanceBinding: InstanceBinding, workspacePath?: string): void {
+export function registerBusinessRemotePolicy(ctx: Context, control: BusinessControl, instanceBinding: InstanceBinding, workspacePath?: string, feedbackMode = false): void {
   const remoteAccess = (ctx as any).remoteAccess
+  const scopedSessionActions = feedbackMode ? [...sessionActions, ...nativeFeedbackActions] : sessionActions
   remoteAccess.registerPolicy(PRINCIPAL, {
     bindings(principal: BusinessPrincipal) {
       const context = principal.context
@@ -314,7 +317,7 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
             if (request.action === 'workspace/create' && !fixedWorkspaceRequest(request.args, workspacePath)) throw new Error('业务工作区使用服务端固定路径')
             const session = addressedSession(request.args, (parentId, childId) => assertChildAddress(control, context, instanceBinding, parentId, childId))
             const scoped = session ? control.sessionContext(context, session) : context
-            if (sessionActions.includes(request.action) && !session && request.args) throw new Error('Session 缺失')
+            if (scopedSessionActions.includes(request.action) && !session && request.args) throw new Error('Session 缺失')
             control.assert(scoped, actionFor(request.action), kind === 'session' ? [{ kind, id: id! }] : [])
             return { kind: 'allow' }
           } catch { return { kind: 'deny', reason: 'business-access-denied' } }
@@ -323,8 +326,8 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
       const owned = control.listSessions(context)
       const workspace = nativeFixedWorkspace(ctx, workspacePath)
       const workspaceActions = workspacePath ? ['workspace/create', 'workspace/follow'] : []
-      return [binding('global', undefined, [...generalReads, ...scheduleActions, 'session/create', ...sessionActions, ...workspaceActions]),
-        ...owned.map(id => binding('session', id, [...generalReads, ...scheduleActions, ...sessionActions, ...sessionEvents, ...(workspacePath ? ['workspace/follow'] : [])])),
+      return [binding('global', undefined, [...generalReads, ...scheduleActions, 'session/create', ...scopedSessionActions, ...workspaceActions]),
+        ...owned.map(id => binding('session', id, [...generalReads, ...scheduleActions, ...scopedSessionActions, ...sessionEvents, ...(workspacePath ? ['workspace/follow'] : [])])),
         ...(workspace ? [binding('workspace', workspace.id, ['workspace/follow', 'session/create'])] : [])]
     },
     explain: () => 'business-access-denied',
@@ -444,7 +447,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   if (ctx.get('connection')) throw new Error('业务 Profile 必须停用默认 owner Connection')
   const control = configureBusinessControlStateRoot(config.assetRoot, config.stateRoot)
   if (config.access) control.setRuntimeRegistration(config.binding, config.access)
-  if (!control.isAnonymousInstance(config.binding) && !control.enabled()) throw new Error('业务 Runtime 控制未启用')
+  if ((!control.isAnonymousInstance(config.binding) || !control.isUnrestrictedInstance(config.binding)) && !control.enabled()) throw new Error('业务 Runtime 控制未启用')
   try {
     await (ctx.get('workspaceRegistry') as { create(path: string): Promise<unknown> }).create(config.workspacePath)
   } catch (error) {
@@ -475,7 +478,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     groupFetch: (id: string, sessionId?: string) => connection.groupFetch(id, sessionId),
     sourceUrl: (id: string) => platformSourceUrl(config.assetRoot, id),
     sourceFetch: (id: string, sessionId?: string) => connection.sourceFetch(id, sessionId) }))
-  registerBusinessRemotePolicy(ctx, control, config.binding, config.workspacePath)
+  registerBusinessRemotePolicy(ctx, control, config.binding, config.workspacePath, config.feedbackMode === true && control.isDevelopmentInstance(config.binding))
   registerBusinessInboxChecks(ctx, control, config.binding)
   ;(ctx as any).on('subagent/start', (info: { id: string; provider: string; local: boolean }) => {
     if (!info.local || info.provider !== 'spawn') return
@@ -486,7 +489,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   })
   // 所有模型工具先恢复Session真实归属；来源声明仅增加精确本地工具，受管MCP仍走平台授权。
   ;(ctx as any).tools.guard((exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown }) => {
-    if (control.isAnonymousInstance(config.binding)) return
+    if (control.isUnrestrictedInstance(config.binding) && control.isAnonymousInstance(config.binding)) return
     const context = exec.agent?.session.id ? control.contextForSession(exec.agent.session.id) : undefined
     if (context) {
       try { control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }]) }
@@ -505,6 +508,19 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     try {
       const base = admission.context
       const requestPath = new URL(req.url || '/', 'http://runtime').pathname
+      if (requestPath === businessFeedbackPath) {
+        if (config.feedbackMode !== true || !control.isDevelopmentInstance(config.binding)) throw new FeedbackCaptureError(404, '本实例未启用评测反馈模式')
+        if (req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json')) throw new FeedbackCaptureError(400, '反馈请求须使用 JSON POST')
+        const request = feedbackSelectionRequest(JSON.parse((await readBody(req)).toString('utf8')))
+        const context = control.sessionContext(base, request.session_id)
+        control.assert(context, 'session:read', [{ kind: 'session', id: request.session_id }])
+        const result = await readNativeFeedback({
+          persistence: ctx.get('sessionPersistence') as NativeFeedbackServices['persistence'],
+          feedback: ctx.get('messageFeedback') as NativeFeedbackServices['feedback'],
+        }, request, lifetime.signal)
+        await sendFetch(res, Response.json(result, { headers: { 'cache-control': 'no-store' } }))
+        return
+      }
       const customRoute = apiRoutes.get(requestPath)
       if (customRoute) {
         await withBusinessContext(base, () => customRoute(req, res, base))
@@ -562,7 +578,11 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
         if (result.result?.ok && result.result.value?.sessionId) { control.bindSession(base, result.result.value.sessionId); (ctx as any).remoteAccess.invalidate(admission.peer.principal) }
       }
       await sendFetch(res, response)
-    } catch { if (!res.headersSent) { res.writeHead(403, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '业务请求被拒绝' })) } else res.destroy() }
+    } catch (error) {
+      if (res.headersSent) res.destroy()
+      else if (error instanceof FeedbackCaptureError) await sendFetch(res, Response.json({ error: error.message }, { status: error.status }))
+      else { res.writeHead(403, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '业务请求被拒绝' })) }
+    }
     finally { await admission.release() }
   } }), 'business Runtime: native API bridge')
 }

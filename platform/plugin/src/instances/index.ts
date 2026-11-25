@@ -3,6 +3,7 @@ import { businessIdentity, businessSources, businessVersionCatalogAsync, runtime
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
 import { businessAccessPath, businessAccess, preflightGatewayRegistration, deleteBusinessInstance } from '../business-control/registration.ts'
+import { businessProviderBindingDigest } from '../business-control/configuration.ts'
 import { instanceState as normalizeInstanceState } from './state.ts'
 import { createInstanceOperationStore, InstanceOperationError } from './operations.ts'
 import { execFile as execFileCallback } from 'node:child_process'
@@ -53,6 +54,8 @@ export interface InstanceActionRequest {
   identity_mode?: 'development' | 'published'
   /** 创建时可选的网关服务引用；省略表示实例不绑定任何新增服务。 */
   provider_bindings?: InstanceProviderBindings
+  expected_provider_config_sha256?: string
+  feedback_mode?: boolean
   port?: number
   allow_missing_env?: boolean
   model_selection?: ModelSelection
@@ -461,7 +464,7 @@ async function assertKnownForMutation(assetRoot: string, name: string, signal?: 
   return state
 }
 
-async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; workspace_capability: WorkspaceCapability }> {
+async function requestForUp(assetRoot: string, request: InstanceActionRequest, requireRecordedModel: boolean): Promise<InstanceActionRequest & { manifest?: any; registered_source_digest?: string; provider_config_sha256?: string; workspace_capability: WorkspaceCapability }> {
   const program = programRoot()
   const hasRegistration = request.operation === 'create' && (postgresInstanceRegistry(program)
     ? await readInstanceRegistration(program, assetRoot, request.name) !== null
@@ -518,7 +521,12 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   }
   const accessMode = request.access_mode ?? (manifest ? (registered?.accessMode ?? recordedBusiness?.access_mode) === 'anonymous' ? 'anonymous' : 'authenticated' : 'anonymous')
   const identityMode = request.identity_mode ?? (manifest ? (registered?.identityMode ?? recordedBusiness?.identity_mode) === 'development' ? 'development' : 'published' : 'development')
+  if (request.feedback_mode && identityMode !== 'development') throw new Error('评测反馈模式仅用于开发调试实例')
   if (businessControl && access?.enabled !== true && accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
+  const providerBindings = request.operation === 'create' ? request.provider_bindings ?? {} : undefined
+  const providerConfigSha256 = providerBindings && businessProviderBindingDigest(providerBindings, access?.gateway.providerRegistrations)
+  if (providerConfigSha256 && access?.enabled !== true) throw new Error('使用指定的业务提供方需要启用业务访问')
+  if (accessMode === 'anonymous' && (providerBindings?.authentication || providerBindings?.identityTrust)) throw new Error('请先选择需要登录的访问方式，再绑定登录认证或身份信任提供方')
   const mounts = manifest?.mounts as Record<string, unknown> | undefined
   const write = businessControl && identityMode === 'development' && !mounts?.analysis_workspace
   const mode = write ? 'workspace-write' : 'read-only'
@@ -534,9 +542,11 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
     ...(businessControl ? {
       access_mode: accessMode,
       identity_mode: identityMode,
+      ...(providerBindings !== undefined ? { provider_bindings: providerBindings } : {}),
       ...(interruptedReload && typeof registered?.sourceDigest === 'string' ? { registered_source_digest: registered.sourceDigest } : {}),
     } : {}),
     source: requestedSource ? assertSource(requestedSource) : undefined,
+    provider_config_sha256: providerConfigSha256,
     workspace_capability: workspace,
     port: request.port ?? optionalPort(manifest?.port),
     model_selection: selectedModel ?? (registeredDefault == null ? undefined : modelSelection(registeredDefault)),
@@ -550,6 +560,8 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
   if (request.business_control && request.operation === 'create') {
     args.push('--business-access-mode', request.access_mode!, '--business-identity-mode', request.identity_mode!)
     if (request.provider_bindings) args.push('--business-provider-bindings', JSON.stringify(request.provider_bindings))
+    if (request.expected_provider_config_sha256) args.push('--expected-provider-config-sha256', request.expected_provider_config_sha256)
+    if (request.feedback_mode) args.push('--feedback-mode')
   }
   if (request.port) args.push('--port', String(request.port))
   if (request.workspace_mode) args.push('--workspace-mode', request.workspace_mode)
@@ -610,6 +622,7 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
     return { operation: request.operation, name, plan, retention: retention(request.operation),
       workspace_capability: observedWorkspace(plan) ?? prepared.workspace_capability,
       ...(prepared.business_control ? { access_mode: prepared.access_mode, identity_mode: prepared.identity_mode } : {}),
+      ...(prepared.provider_config_sha256 ? { provider_config_sha256: prepared.provider_config_sha256 } : {}),
       model_selection: projected.model_selection, model_policy_hash: projected.model_policy_hash }
   }
   const manifest = await manifestFor(assetRoot, name)
@@ -700,6 +713,9 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
       }
       if (request.operation === 'create' || request.operation === 'start' || request.operation === 'restart') {
         const prepared = await requestForUp(assetRoot, request, Boolean(modelPolicy))
+        if (request.operation === 'create' && prepared.provider_config_sha256 !== request.expected_provider_config_sha256) {
+          throw new Error('提供方绑定或配置与预览不一致，请重新预览；本次未执行')
+        }
         const source = prepared.source
         if (!source) throw new Error('创建、启动或重启需要来源')
         const agentId = await ensureRealSource(assetRoot, source, instanceSourceRef(prepared.manifest))
@@ -798,6 +814,7 @@ function actionRequest(payload: unknown): InstanceActionRequest {
     request.identity_mode = object.identity_mode as 'development' | 'published'
   }
   if (object.provider_bindings !== undefined) {
+    if (operation !== 'create') throw new Error('只能在创建实例时选择提供方绑定')
     if (!object.provider_bindings || typeof object.provider_bindings !== 'object' || Array.isArray(object.provider_bindings)) throw new Error('提供方绑定无效')
     const bindings: InstanceProviderBindings = {}
     for (const [kind, id] of Object.entries(object.provider_bindings)) {
@@ -806,6 +823,10 @@ function actionRequest(payload: unknown): InstanceActionRequest {
       bindings[kind as BusinessProviderKind] = id as string | null
     }
     request.provider_bindings = bindings
+  }
+  if (object.feedback_mode !== undefined) {
+    if (operation !== 'create') throw new Error('只能在创建开发调试实例时选择评测反馈模式')
+    request.feedback_mode = optionalBoolean(object.feedback_mode, 'feedback_mode')
   }
   if (object.source !== undefined) request.source = assertSource(object.source)
   if (object.apply_source_mcp !== undefined) {
@@ -816,6 +837,12 @@ function actionRequest(payload: unknown): InstanceActionRequest {
   if (object.expected_source_digest !== undefined) {
     if (typeof object.expected_source_digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(object.expected_source_digest)) throw new Error('来源摘要无效，请重新预览')
     request.expected_source_digest = object.expected_source_digest
+  }
+  if (object.expected_provider_config_sha256 !== undefined) {
+    if (operation !== 'create' || typeof object.expected_provider_config_sha256 !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(object.expected_provider_config_sha256)) {
+      throw new Error('提供方配置摘要无效，请重新预览')
+    }
+    request.expected_provider_config_sha256 = object.expected_provider_config_sha256
   }
   for (const field of ['expected_asset_digest', 'expected_generation_digest'] as const) {
     if (object[field] !== undefined) {

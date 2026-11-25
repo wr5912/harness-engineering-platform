@@ -25,7 +25,8 @@ import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
-import { caseBlockRange, caseSourceReferences, createCaseManagementHandler, type RunCaseSource } from '../evaluation/cases.ts'
+import { caseBlockRange, caseMetadata, createCaseManagementHandler, type RunCaseSource } from '../evaluation/cases.ts'
+import { createFeedbackStore } from '../../../store/feedback.mts'
 import { caseObservation } from '../evaluation/case-observation.ts'
 import { readFixedAsset } from './fixed-asset.ts'
 import { AssetOperationError } from '../tasks/asset-error.ts'
@@ -360,7 +361,7 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal) 
   const newline = oldBlock.includes('\r\n') ? '\r\n' : '\n'
   const tail = oldBlock.match(/(?:\r?\n)*$/)?.[0] || newline
   const body = [`#### ${caseId} ${title}`, '', ...(payload.fast ? ['**评估档位：** `fast`', ''] : []),
-    ...caseSourceReferences(oldBlock).flatMap(reference => [reference, '']),
+    ...caseMetadata(oldBlock).flatMap(reference => [reference, '']),
     ...inputs.flatMap((input, turn) => [`**用户输入${inputs.length > 1 ? ` ${turn + 1}` : ''}**`, '',
       ...input.split('\n').map(line => `> ${line}`), '']), '**预期**', '', ...expectedBehavior.split('\n')].join(newline)
   const content = evaluation.content.slice(0, start) + body + tail + evaluation.content.slice(end)
@@ -553,6 +554,10 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
   const assetDependencies = createAssetDependenciesHandler(root)
   const trainingServers = createTrainingServersHandler(root)
   const caseManagement = createCaseManagementHandler(root, {
+    checkFeedbackSource: async (id, agentId, sourceDigest) => {
+      const record = await createFeedbackStore(root)?.get(id)
+      return !!record?.turn_evidence?.length && record.agent_id === agentId && record.source_digest === sourceDigest && record.state === 'pending-review'
+    },
     applyEvaluation: async (id, content, hash) => {
       return ok(await businessEdit(root, id, [{ path: 'evaluation.md', content, expected_sha256: hash }]))
     },

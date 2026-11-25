@@ -9,7 +9,7 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import test from 'node:test'
-import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../src/business-control/contracts.ts'
+import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, businessFeedbackPath } from '../src/business-control/contracts.ts'
 import { Context, Service } from '@deepseek-ai/cordis'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { createMountedWebServer } from '../../../runtime/adapters/dsh-web/lib/index.mjs'
@@ -23,14 +23,16 @@ import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-run
 import * as Runtime from '../lib/business-runtime.js'
 import { McpConfigStore } from '../src/mcp/store.ts'
 import { writeMcpFixture } from '../../testkit/mcp.mts'
+import { overrideProgramRoot, temporaryDirectory } from '../../testkit/index.mts'
 import { getBusinessControl, withBusinessContext, configureBusinessControlStateRoot, sharedInstanceIdentity } from '../lib/business-control.js'
 import { businessAssertionHeaders, readBusinessAssertion, signBusinessAssertion, verifyBusinessAssertion, registerBusinessReport, setBusinessReportHeaderResolver, allowedBusinessPath, startBusinessGateway } from '../lib/business-gateway.js'
 const wsRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-gateway/package.json'))
 const WebSocket = wsRequire('ws')
 const NativeRemotes = await import(wsRequire.resolve('@deepseek-ai/dsh-api-remotes'))
+test.after(overrideProgramRoot(temporaryDirectory(test, 'hep-gateway-test-program-')))
 const binding = { workspaceId: 'workspace-business-test', agentId: 'soc', instanceId: 'soc-business', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'a'.repeat(64) }
 const identity = id => ({ subject: { id, kind: 'human', identitySource: 'http://identity-fixture.invalid' }, evidence: { issuer: 'http://identity-fixture.invalid', externalSubject: id, method: 'bearer', verifiedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), credentialRef: `credential-${id}` }, expiresAt: new Date(Date.now() + 60000).toISOString() })
-async function nativeSessionServices(ctx, root) {
+async function nativeSessionServices(ctx, root, { nativeFilesystem = false } = {}) {
   const modules = await Promise.all(['dsh-llm', 'dsh-session-projection', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent', 'dsh-agent-loop',
     'dsh-session-persistence-jsonl', 'dsh-session-query-sqlite', 'dsh-agent-default-model', 'dsh-api-session-controller'].map(name => runtimeModule('@deepseek-ai/' + name)))
   const [llm, projections, prompt, tools, agents, loop, persistence, query, model, controller] = modules
@@ -39,11 +41,12 @@ async function nativeSessionServices(ctx, root) {
   await ctx.plugin(persistence, { root: join(root, 'native-sessions'), compression: 'none' })
   await ctx.plugin(query.default, { path: ':memory:', openAt: 'never' })
   await ctx.plugin(model.default, { provider: 'unused-fixture', model: 'unused-fixture' })
+  if (nativeFilesystem) await ctx.plugin((await runtimeModule('@deepseek-ai/dsh-fs-local')).default)
   // 本用例不访问文件或附件；这些无关入口若被误触必须失败。
   await ctx.plugin({ name: 'native-session-unused-ports', apply(ctx) {
     ctx.provide('attachments', { imageLimits: { maxImageBytes: 1, maxImagesPerMessage: 1, maxMessageImageBytes: 1, maxImagePixels: 1, maxImageDimension: 1, mediaTypes: [] } })
     ctx.provide('fileUploads', { registerAgentResolver: () => () => {} })
-    ctx.provide('fs', new Proxy({}, { get() { throw new Error('报告确认不应访问文件服务') } }))
+    if (!nativeFilesystem) ctx.provide('fs', new Proxy({}, { get() { throw new Error('报告确认不应访问文件服务') } }))
   } })
   return controller.default
 }
@@ -75,7 +78,7 @@ class Fixture extends Service {
   async *follow(request, signal) { yield { sessionId: request.address?.sessionId ?? request.sessionId, kind: this.ctx.invocation.peer.principal.kind }; await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
 }
 mark('create'); mark('list'); mark('updateQueue'); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
-async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId } = {}) {
+async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false } = {}) {
   const sharedAnonymous = sharedDevelopment || sharedPublished
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'business-native-'))
   const assetRoot = runtimeInputsOnly ? join(fixtureRoot, 'runtime-inputs') : fixtureRoot
@@ -106,7 +109,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const toolGuards = []
   const agents = new Map()
   let NativeSessionController
-  if (nativeSessions) NativeSessionController = await nativeSessionServices(ctx, fixtureRoot)
+  if (nativeSessions) NativeSessionController = await nativeSessionServices(ctx, fixtureRoot, { nativeFilesystem: feedbackMode })
   else {
     await ctx.plugin({ name: 'fixture-tools', apply(ctx) { ctx.provide('tools', { guard(check) { toolGuards.push(check) } }) } })
     await ctx.plugin({ name: 'fixture-agents', apply(ctx) { ctx.provide('agents', { get: id => agents.get(id) }) } })
@@ -130,9 +133,10 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   }, archivedSessionIds: [], pinnedSessionIds: [] }
   await ctx.plugin({ name: 'fixture-workspace-storage', apply(ctx) { ctx.provide('workspaceRegistry', workspaceRegistry) } })
   if (NativeSessionController) await ctx.plugin(NativeSessionController, { nativeOpen: false })
+  if (feedbackMode) await ctx.plugin((await runtimeModule('@deepseek-ai/dsh-message-feedback')).default, { maxNoteBytes: 8192 })
   const centerRoot = join(fixtureRoot, 'center-assets'); mkdirSync(join(centerRoot, 'config'), { recursive: true }); mkdirSync(join(centerRoot, '.local/instances/soc-business'), { recursive: true }); symlinkSync(join(assetRoot, 'config/business-access.json'), join(centerRoot, 'config/business-access.json')); writeFileSync(join(centerRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId })); writeFileSync(join(centerRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc', asset_root: centerRoot, agent_id: binding.agentId, web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${ctx.webServer.port}` } })); const coordinator = getBusinessControl(centerRoot); coordinator.registerInstance(binding); const gateway = await startBusinessGateway(centerRoot, { ...setupConfig.gateway, sharedSecretFile: secretPath }); t.after(() => gateway.close())
   writeFileSync(join(centerRoot, 'config/mcp-manager.json'), readFileSync(mcpFile), { mode: 0o600 })
-  const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath, workspacePath, binding, localTools, presetId })
+  const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath, workspacePath, binding, localTools, presetId, feedbackMode })
   if (registrationFailure) {
     await assert.rejects(async () => { await loaded }, /业务固定工作区登记失败.*EACCES/)
     return { ctx, workspaceRows, registrationConnections }
@@ -147,6 +151,53 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const rpc = async (id, endpoint, request) => { const path = `/api/${endpoint}`; return fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers(id, path) }, body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: endpoint, payload: { args: { request } } }) }) }
   return { ctx, control, fixture, headers, rpc, context, secret, coordinator, gateway, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
 }
+
+test('真实 DSH 原生评分经 Runtime 保存和读取所选回复，其他主体无法读写', async t => {
+  const { ctx, control, context, workspacePath, headers, rpc } = await setup(t, { development: true, nativeSessions: true, feedbackMode: true })
+  const { createUserMessage, createAssistantMessage } = await runtimeModule('@deepseek-ai/dsh-llm')
+  const sessionId = SessionId('feedback-native-session'), session = ctx.sessions.prepare(sessionId, { meta: { cwd: workspacePath } })
+  const leave = ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  const question = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '按固定记录汇总演示设备' }] })
+  const reply = createAssistantMessage({ source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: '演示设备未核验' }] })
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
+  session.append('user/message', question, { surfaceOp: 'append' })
+  session.append('assistant/message', { turn: 1, step: 1, message: reply, stream: [] }, { surfaceOp: 'append' })
+  session.append('step/end', { turn: 1, step: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const stored = await ctx.sessionPersistence.create(session.header)
+  await stored.append(session.snapshotEvents()); await stored.flush(); await stored.close(); leave()
+  control.bindSession(context('A'), sessionId)
+  const rating = { sessionId, messageId: reply.id, rating: 'negative', note: '需要核对遗漏的检查项', ifVersion: null }
+  assert.equal((await rpc('B', 'messageFeedback/put', rating)).status, 403)
+  const nativePut = await rpc('A', 'messageFeedback/put', rating)
+  assert.equal(nativePut.status, 200, await nativePut.clone().text())
+  const saved = (await nativePut.json()).result.value
+  assert.equal(saved.ok, true, JSON.stringify(saved))
+  const body = { session_id: sessionId, message_id: reply.id }
+  const call = (owner, payload) => fetch(`http://127.0.0.1:${ctx.webServer.port}${businessFeedbackPath}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers(owner, businessFeedbackPath) }, body: JSON.stringify(payload),
+  })
+  assert.equal((await call('B', body)).status, 403)
+  const response = await call('A', body)
+  assert.equal(response.status, 200, await response.clone().text())
+  const selection = await response.json()
+  assert.equal(selection.turns[0].inputs[0].text, '按固定记录汇总演示设备')
+  assert.equal(selection.turns[0].replies[0].id, reply.id)
+  const projection = await call('A', { ...body, native_version: saved.value.version, expected_selection_sha256: selection.selection_sha256 })
+  assert.equal(projection.status, 200)
+  assert.equal((await projection.json()).item.version, saved.value.version)
+  assert.equal((await rpc('B', 'messageFeedback/list', { sessionId })).status, 403)
+  const nativeList = (await (await rpc('A', 'messageFeedback/list', { sessionId })).json()).result.value
+  assert.deepEqual(nativeList.value.items, [saved.value])
+  assert.deepEqual((await ctx.messageFeedback.list({ sessionId })).value.items, [saved.value])
+  const positive = await rpc('A', 'messageFeedback/put', { ...rating, rating: 'positive', note: '固定示例已说明限制', ifVersion: saved.value.version })
+  assert.equal(positive.status, 200)
+  assert.equal((await positive.json()).result.value.value.rating, 'positive')
+  const stale = await call('A', { ...body, native_version: saved.value.version, expected_selection_sha256: selection.selection_sha256 })
+  assert.equal(stale.status, 409)
+})
 test('原生 Fetch 首页与业务 Connection 共用简化响应合同，版本随原生页面输出', async t => {
   const { ctx, workspacePath, headers } = await setup(t, { sharedDevelopment: true })
   const index = join(workspacePath, 'index.html')
@@ -918,7 +969,8 @@ test('网关默认转发业务智能体请求，实例内业务 Runtime 继续�
 
 test('独立业务监听真实认证和代理，清除自报主体及凭据，开放资格与基础权限分别生效', async t => {
   const assetRoot = mkdtempSync(join(tmpdir(), 'business-frontdoor-')); t.after(() => rmSync(assetRoot, { recursive: true, force: true })); mkdirSync(join(assetRoot, 'config')); mkdirSync(join(assetRoot, '.local/instances/soc-business'), { recursive: true }); writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId }))
-  const provider = createServer(async (req, res) => { let text = ''; for await (const bytes of req) text += bytes; const input = JSON.parse(text), expiresAt = new Date(Date.now() + 60000).toISOString(); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(req.url === '/auth' ? { authenticated: input.credential === 'A', subjectId: 'A', credentialId: 'fixture-A', expiresAt } : { valid: true, subjectId: input.subjectId, expiresAt })) }); provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => new Promise(resolve => provider.close(resolve)))
+  const calls = []
+  const provider = createServer(async (req, res) => { let text = ''; for await (const bytes of req) text += bytes; const input = JSON.parse(text), expiresAt = new Date(Date.now() + 60000).toISOString(); calls.push(req.url); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(req.url.startsWith('/auth') ? { authenticated: input.credential === (req.url === '/auth-instance' ? 'B' : 'A'), subjectId: 'A', credentialId: 'fixture-A', expiresAt } : { valid: true, subjectId: input.subjectId, expiresAt })) }); provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => new Promise(resolve => provider.close(resolve)))
   const config = { schemaVersion: 1, enabled: true, authentication: { endpoint: `http://127.0.0.1:${provider.address().port}/auth` }, identityTrust: { endpoint: `http://127.0.0.1:${provider.address().port}/trust` }, agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A'], actions: ['*'] }, { agentId: 'hidden-agent', enabled: true, subjects: ['B'], actions: ['*'] }] }; const save = () => writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify(config)); save()
   const secret = randomBytes(48), secretPath = join(assetRoot, 'business.secret'); writeFileSync(secretPath, secret); const seen = new Map()
   config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, managementUrl: 'http://127.0.0.1:3090', instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'hidden-agent', instanceId: 'hidden-instance' }] }; save()
@@ -1006,6 +1058,28 @@ test('独立业务监听真实认证和代理，清除自报主体及凭据，�
   assert.equal((await frontFetch(origin + secondPath, { method: 'POST', headers: { ...headers, cookie } })).status, 200)
   assert.equal((await frontFetch(origin + '/agents/soc/instances/unknown/api/session/list', { method: 'POST', headers: { ...headers, cookie } })).status, 403)
   assert.equal((await frontFetch(origin + path, { method: 'POST', headers: { ...headers, cookie } })).status, 200)
+  const providerB = { id: 'login-b', kind: 'authentication', endpoint: `http://127.0.0.1:${provider.address().port}/auth-instance` }
+  config.gateway.providerRegistrations = [providerB]
+  config.gateway.instances.find(row => row.instanceId === second.instanceId).providerBindings = { authentication: providerB.id }
+  save()
+  const baseB = `/agents/soc/instances/${second.instanceId}/`
+  const countBefore = calls.length
+  const gated = await frontFetch(origin + baseB, { headers: { ...headers, cookie, accept: 'text/html' } })
+  assert.equal(gated.status, 401)
+  assert.match(await gated.text(), new RegExp(`data-session-endpoint="${baseB}session"`))
+  assert.equal(calls.length, countBefore, '工作区 Cookie 不提交给实例的认证服务')
+  const loginB = await frontFetch(origin + baseB + 'session', { method: 'POST', headers: { ...headers, authorization: 'Bearer B' } })
+  assert.equal(loginB.status, 200)
+  const setCookieB = loginB.headers.get('set-cookie')
+  assert.match(setCookieB, new RegExp(`^harness-business-instance=[^;]+;.*Path=${baseB}`))
+  const cookieB = setCookieB.split(';')[0]
+  assert.equal((await frontFetch(origin + secondPath, { method: 'POST', headers: { ...headers, cookie: cookieB } })).status, 200)
+  assert.deepEqual(calls.slice(countBefore), ['/auth-instance', '/trust', '/auth-instance', '/trust'])
+  assert.equal((await frontFetch(origin + path, { method: 'POST', headers: { ...headers, cookie: cookieB } })).status, 401)
+  providerB.timeoutMs = 1500; save()
+  assert.equal((await frontFetch(origin + secondPath, { method: 'POST', headers: { ...headers, cookie: cookieB } })).status, 401)
+  assert.equal(calls.length, countBefore + 4, '旧认证配置的 Cookie 不发起新的认证请求')
+  assert.equal((await frontFetch(origin + baseB + 'session', { method: 'DELETE', headers: { ...headers, cookie: cookieB } })).status, 200)
   assert.equal((await frontFetch(origin + '/session', { method: 'DELETE', headers: { ...headers, cookie } })).status, 200); assert.equal((await frontFetch(origin + path, { method: 'POST', headers: { ...headers, cookie } })).status, 401)
   config.agents[0].agentTrust = { enabled: false }; save()
   const revokedHome = await frontFetch(origin + '/', { method: 'GET', headers: { ...headers, authorization: 'Bearer A' } }); assert.equal(revokedHome.status, 200); const revokedHtml = await revokedHome.text(); assert.match(revokedHtml, /身份已撤销/); assert.match(revokedHtml, /agent_trust_revoked/); assert.ok(!revokedHtml.includes('href="/agents/soc/"')); for (const label of ['智能体身份', '风险评估', '访问控制']) assert.ok(revokedHtml.includes(label))

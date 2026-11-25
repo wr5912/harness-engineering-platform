@@ -102,14 +102,19 @@ function gatewayRegistration(config: BusinessAccessConfig, agentId?: string, ins
   return (config.gateway as { instances?: GatewayRegistration[] } | undefined)?.instances?.find(value => value.agentId === agentId && value.instanceId === instanceId)
 }
 const providerKinds: BusinessProviderKind[] = ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization']
-function applyInstanceProviders(config: BusinessAccessConfig, binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): BusinessAccessConfig {
-  const selected = binding ? gatewayRegistration(config, binding.agentId, binding.instanceId)?.providerBindings : undefined
+function applyInstanceProviders(config: BusinessAccessConfig, binding?: Pick<ControlScope, 'agentId' | 'instanceId'>): BusinessAccessConfig {
+  const instance = binding && gatewayRegistration(config, binding.agentId, binding.instanceId)
+  const selected = instance?.providerBindings
   if (!selected) return config
   const registrations = ((config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined)?.providerRegistrations ?? [])
   const byId = new Map(registrations.map(item => [item.id, item]))
   const result = { ...config }
   for (const kind of providerKinds) {
-    if (!Object.hasOwn(selected, kind)) { delete result[kind]; continue }
+    if (!Object.hasOwn(selected, kind)) {
+      // 网关登录是独立访问设置，仍可使用工作区的登录提供方。
+      if (instance?.accessMode === 'anonymous' || kind === 'riskAssessment' || kind === 'accessAuthorization') delete result[kind]
+      continue
+    }
     const id = selected[kind]
     if (id === null) { delete result[kind]; continue }
     const provider = id && byId.get(id)
@@ -256,19 +261,20 @@ export class BusinessControl {
       return error('postgres_unavailable', 503)
     }
   }
-  config(binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): BusinessAccessConfig {
+  config(binding?: Pick<ControlScope, 'agentId' | 'instanceId'>): BusinessAccessConfig {
     const path = join(this.assetRoot, 'config', 'business-access.json')
     if (!existsSync(path)) return { schemaVersion: 1, enabled: false, agents: [] }
     let value: BusinessAccessConfig
     try { value = effectiveBusinessAccess(this.assetRoot, JSON.parse(readFileSync(path, 'utf8')), { recoverInstances: !this.isolatedState }) } catch { return error('control_config_invalid', 503) }
     const contextBinding = currentBusinessContext()?.scope
     const selectedBinding = binding ?? this.runtimeRegistration ?? (contextBinding?.agentId && contextBinding.instanceId ? { agentId: contextBinding.agentId, instanceId: contextBinding.instanceId } : undefined)
-    value = applyInstanceProviders(value, selectedBinding)
     if (value.gateway && this.runtimeRegistration) {
       const gateway = value.gateway as { instances?: GatewayRegistration[] }
-      gateway.instances = [this.runtimeRegistration, ...(gateway.instances ?? [])
+      const prior = gatewayRegistration(value, this.runtimeRegistration.agentId, this.runtimeRegistration.instanceId)
+      gateway.instances = [{ ...prior, ...this.runtimeRegistration }, ...(gateway.instances ?? [])
         .filter(row => row.instanceId !== this.runtimeRegistration!.instanceId)]
     }
+    value = applyInstanceProviders(value, selectedBinding)
     if (value.schemaVersion !== 1 || typeof value.enabled !== 'boolean' || !Array.isArray(value.agents)
       || value.agents.some(rule => !rule.agentId || typeof rule.enabled !== 'boolean' || !Array.isArray(rule.subjects) || !Array.isArray(rule.actions)
         || (rule.agentAuthentication !== undefined && (!rule.agentAuthentication || rule.agentAuthentication.method !== 'hmac-sha256' || typeof rule.agentAuthentication.enabled !== 'boolean'))
@@ -285,13 +291,11 @@ export class BusinessControl {
     }
     return value
   }
-  setRuntimeRegistration(binding: InstanceBinding, modes: { accessMode: 'anonymous' | 'authenticated'; identityMode: 'development' | 'published' }): void {
+  setRuntimeRegistration(binding: InstanceBinding, modes: { accessMode: 'anonymous' | 'authenticated'; identityMode: 'development' | 'published'; providerBindings?: InstanceProviderBindings }): void {
     if (!['anonymous', 'authenticated'].includes(modes.accessMode) || !['development', 'published'].includes(modes.identityMode)) {
       return error('runtime_registration_invalid', 503)
     }
-    const configured = gatewayRegistration(this.config(), binding.agentId, binding.instanceId)
-    this.runtimeRegistration = { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest, ...modes,
-      ...(configured?.providerBindings ? { providerBindings: structuredClone(configured.providerBindings) } : {}) }
+    this.runtimeRegistration = { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest, ...structuredClone(modes) }
   }
   enabled(): boolean { return this.config().enabled }
   stateDirectory(): string { return dirname(this.path) }
@@ -586,8 +590,13 @@ export class BusinessControl {
     return value
   }
   isManagement(context?: BusinessContext): boolean { return !!context && shared.managers.has(context) }
-  async authenticate(input: AuthenticationInput, signal = noSignal(), binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): Promise<AuthenticatedIdentity> {
+  authenticationRevision(binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>): string {
+    const { authentication, identityTrust } = this.config(binding)
+    return digest([authentication, identityTrust])
+  }
+  async authenticate(input: AuthenticationInput, signal = noSignal(), binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>, expectedRevision?: string): Promise<AuthenticatedIdentity> {
     const config = this.config(binding)
+    if (expectedRevision && expectedRevision !== digest([config.authentication, config.identityTrust])) return error('authentication_session_changed', 401)
     if (!config.enabled || !config.authentication || !config.identityTrust) return error('authentication_unavailable', 503)
     const authenticated = await new HttpAuthenticationProvider(config.authentication).authenticate(input, signal)
     if (authenticated.kind !== 'authenticated') return error(authenticated.reason, authenticated.kind === 'unavailable' ? 503 : 401)
@@ -766,7 +775,7 @@ export class BusinessControl {
   }
   /** 仅核对身份与静态基础许可；业务执行仍须经 assert/execute 叠加手工限制和自动风险。 */
   assertBase(context: BusinessContext, action: string, resources: readonly ResourceRef[] = [], operation?: BusinessOperation): AccessDecision & { kind: 'allow' } {
-    const config = this.config(), policyVersion = digest(config)
+    const config = this.config(context.scope), policyVersion = digest(config)
     const actionNames = action === 'resource' ? ['resource', 'read'] : [action]
     if (this.isManagement(context)) return { kind: 'allow', policyVersion, restrictionVersion: this.state.restrictionVersion }
     if (this.isAnonymousInstance(context.scope)) {
@@ -815,7 +824,7 @@ export class BusinessControl {
       || execution.operationDigest !== digest(operation) || execution.riskDigest !== digest(this.authorizationRiskFacts(context, operation)))) return error('authorization_changed', 403, '本次访问决定已经过期或操作依据已变化，请重新请求')
     const decision = this.assertBase(context, action, resources, operation)
     if (this.isManagement(context)) return decision
-    const config = this.config(), actionNames = action === 'resource' ? ['resource', 'read'] : [action]
+    const config = this.config(context.scope), actionNames = action === 'resource' ? ['resource', 'read'] : [action]
     const serverId = operation?.serverId ?? context.scope.serverId
     for (const restriction of Object.values(this.state.restrictions)) {
       if (restriction.active && matches(restriction.scope, context, serverId)
@@ -860,7 +869,7 @@ export class BusinessControl {
   }
   private operationRule(context: BusinessContext, operation: BusinessOperation, checkRisk = true): void {
     if (this.isUnrestrictedContext(context)) return
-    const config = this.config(), rule = config.operations?.find(value => value.serverId === operation.serverId && value.operationId === operation.operationId)
+    const config = this.config(context.scope), rule = config.operations?.find(value => value.serverId === operation.serverId && value.operationId === operation.operationId)
     if (!rule) return error('operation_unregistered')
     if (rule.kind !== operation.kind || !matchesOperationTarget(rule.target, operation.target, rule.queryParameters) || rule.method.toUpperCase() !== operation.method.toUpperCase()
       || (rule.schemaDigest !== undefined && rule.schemaDigest !== operation.schemaDigest)) return error('operation_binding_changed')
@@ -967,7 +976,7 @@ export class BusinessControl {
   }
   async reassess(context: BusinessContext, signal = noSignal(), action = 'write', args?: unknown, operationBinding?: AccessRequest['operationBinding'], contentDigest?: string): Promise<RiskFact> {
     this.acceptContext(context)
-    const config = this.config()
+    const config = this.config(context.scope)
     if (!config.riskAssessment) return error('risk_provider_unavailable', 503)
     let fact: RiskFact
     const requestedOperation = operationBinding ?? (contentDigest ? this.executionAuthorization.getStore()?.operation : undefined)
@@ -990,7 +999,7 @@ export class BusinessControl {
     this.acceptContext(context)
     if (this.isUnrestrictedContext(context)) return
     if (['anonymous', 'none'].includes(context.identity?.evidence.method ?? '') && !this.isSharedContext(context)) return error('identity_source_changed', 401)
-    const config = this.config()
+    const config = this.config(context.scope)
     if (!config.riskAssessment) return
     const inspected = stage === 'report' ? reportInspectionInput(input) : input
     // 旧 detection 字段只保留配置兼容；风险、业务场景和敏感性全部由第三方判定。
@@ -1008,7 +1017,7 @@ export class BusinessControl {
     if (!this.enabled()) return error('business_disabled', 503)
     if (!this.available) return error('authorization_unavailable', 503)
     this.acceptContext(context)
-    const config = this.config()
+    const config = this.config(context.scope)
     if (this.isSharedContext(context)) { this.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }]); return }
     if (!config.authentication || !config.identityTrust || !context.identity) return error('identity_unavailable', 503)
     if (context.identity.evidence.issuer !== new URL(config.authentication.endpoint).origin) return error('identity_source_changed', 401)

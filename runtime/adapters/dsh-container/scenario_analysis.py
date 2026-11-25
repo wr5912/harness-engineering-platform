@@ -218,6 +218,51 @@ def _safe_json(path: Path) -> object:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def missing_tool_receipt(run_dir: Path, case: dict) -> str | None:
+    requirement = case.get("required_tool_result")
+    if not requirement:
+        return None
+    tool = requirement["tool"]
+    remaining = set(requirement["actions"] or [None])
+    path = run_dir / "evidence" / case["case_id"] / "tools.jsonl"
+    calls = {}
+    try:
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("missing-tools")
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                log = row["session_log"]
+                event = row["event"]
+                data = event["data"]
+                if event["type"] == "tool/call" and data.get("name") == tool:
+                    arguments = data.get("arguments", {})
+                    if requirement["actions"] and isinstance(arguments, str):
+                        try:
+                            arguments = json.loads(arguments)
+                        except ValueError:
+                            continue
+                    action = arguments.get("action") if requirement["actions"] and isinstance(arguments, dict) else None
+                    if (action is None or isinstance(action, str)) and action in remaining:
+                        calls[(log, data["callId"])] = action
+                if event["type"] == "tool/result":
+                    message = data["message"]
+                    call_id = message.get("toolCallId") or (message.get("source") or {}).get("callId")
+                    key = (log, call_id)
+                    if key in calls:
+                        action = calls.pop(key)
+                        if message.get("isError") is False and not data.get("error"):
+                            remaining.discard(action)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        remaining = set(requirement["actions"] or [None])
+    if remaining:
+        names = "、".join(action for action in requirement["actions"] if action in remaining)
+        return f"缺少 {tool}{'/' + names if names else ''} 的成功工具回执，结果为未定。"
+    return None
+
+
 def _case_evidence(run_dir: Path, case: dict, rows_by_case: dict[str, list[dict]]) -> dict:
     case_id = case["case_id"]
     root = run_dir / "evidence" / case_id
@@ -1012,7 +1057,7 @@ def _parse_json_output(text: str) -> object:
 
 
 def _parse_review(value: object, scene: dict, rows_by_case: dict[str, list[dict]],
-                  run_dir: Path, *, effect_only: bool = False) -> tuple[list[dict], list[dict]]:
+                  run_dir: Path, *, effect_only: bool = False, tool_gaps: dict[str, str] | None = None) -> tuple[list[dict], list[dict]]:
     if not isinstance(value, dict) or set(value) != {"case_reviews", "findings"} \
             or not isinstance(value["case_reviews"], list) or not isinstance(value["findings"], list):
         raise ValueError("analysis-output-invalid")
@@ -1028,11 +1073,12 @@ def _parse_review(value: object, scene: dict, rows_by_case: dict[str, list[dict]
                 or not isinstance(item["reason"], str) or not item["reason"].strip():
             raise ValueError("analysis-output-invalid")
         seen.add(item["case_id"])
+        gap = (tool_gaps or {}).get(item["case_id"]) if item["reviewed_verdict"] == "passed" else None
         reviews.append({
             "case_id": item["case_id"],
             "machine_verdict": case_outcome(rows_by_case[item["case_id"]]),
-            "reviewed_verdict": item["reviewed_verdict"],
-            "reason": item["reason"].strip(),
+            "reviewed_verdict": "inconclusive" if gap else item["reviewed_verdict"],
+            "reason": gap or item["reason"].strip(),
             "evidence_refs": _evidence_refs(item["case_id"], rows_by_case),
         })
     if [item["case_id"] for item in reviews] != selected:
@@ -1186,6 +1232,7 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
     evidence_root.mkdir(parents=True, exist_ok=True)
     rows_by_case = _rows_by_case(rows)
     selected = {case["case_id"]: case for case in inputs["evaluation_cases"]}
+    tool_gaps = {case_id: gap for case_id, case in selected.items() if (gap := missing_tool_receipt(run_dir, case))}
     separated = "review_contract" in inputs
     try:
         if separated:
@@ -1323,7 +1370,7 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
                 continue
             try:
                 reviews, findings = _parse_review(
-                    _parse_json_output(raw["text"]), scene, rows_by_case, run_dir, effect_only=separated,
+                    _parse_json_output(raw["text"]), scene, rows_by_case, run_dir, effect_only=separated, tool_gaps=tool_gaps,
                 )
             except (TypeError, ValueError, json.JSONDecodeError) as first_error:
                 (target / "attempt-01-response.json").write_text(
@@ -1358,7 +1405,7 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
                         raise ValueError("analysis-repair-session-invalid")
                     _validate_evidence_access(raw, required_evidence)
                     reviews, findings = _parse_review(
-                        _parse_json_output(raw["text"]), scene, rows_by_case, run_dir, effect_only=separated,
+                        _parse_json_output(raw["text"]), scene, rows_by_case, run_dir, effect_only=separated, tool_gaps=tool_gaps,
                     )
                 except (KeyError, TypeError, ValueError, RuntimeError, json.JSONDecodeError) as error:
                     reason = str(error) if str(error) else type(error).__name__
@@ -1643,6 +1690,7 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
     if len(value["scenes"]) != len(baseline["scenes"]):
         raise ValueError("analysis.json 场景数量无效")
     rows_by_case = _rows_by_case(rows)
+    tool_gaps = {case["case_id"]: gap for case in inputs["evaluation_cases"] if (gap := missing_tool_receipt(run_dir, case))}
     reviewed = 0
     session_ids = set()
     target_route = None
@@ -1688,7 +1736,7 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
                     raise ValueError("effect-review-session-invalid")
                 _validate_evidence_access(raw, required)
                 reviews, _ = _parse_review(_parse_json_output(raw.get("text", "")), scene, rows_by_case,
-                                            run_dir, effect_only=True)
+                                            run_dir, effect_only=True, tool_gaps=tool_gaps)
                 if reviews != scene["case_reviews"]:
                     raise ValueError("effect-review-output-mismatch")
                 if _safe_json(run_dir / "evidence/analysis/effect-inputs.json") != _effect_inputs(run_dir, inputs):
@@ -1703,6 +1751,7 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
                 if set(review) != {"case_id", "machine_verdict", "reviewed_verdict", "reason", "evidence_refs"} \
                         or review["machine_verdict"] != case_outcome(rows_by_case[case_id]) \
                         or review["reviewed_verdict"] not in VERDICTS \
+                        or review["reviewed_verdict"] == "passed" and case_id in tool_gaps \
                         or not isinstance(review["reason"], str) or not review["reason"].strip() \
                         or review["evidence_refs"] != _evidence_refs(case_id, rows_by_case):
                     raise ValueError("analysis.json Case 复核内容无效")

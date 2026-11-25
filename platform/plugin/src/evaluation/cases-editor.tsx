@@ -4,6 +4,7 @@ import { CHANNEL } from '../protocol.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import type { PlatformPageProps } from '../protocol.ts'
 import { background } from '../background.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
 
 type Draft = { case_id: string; title: string; scene: string; inputs: string[]; expected_behavior: string; fast: boolean }
 export interface CreatedCaseDocument {
@@ -15,6 +16,7 @@ export interface CaseCreationDialogProps extends PlatformPageProps {
   agentId: string
   experimentId: string
   sourceRun?: { run_id: string; case_id: string }
+  sourceFeedback?: string
   active?: boolean
   onDirty?(dirty: boolean): void
   onBusy?(busy: boolean): void
@@ -22,7 +24,7 @@ export interface CaseCreationDialogProps extends PlatformPageProps {
   onClose(): void
 }
 
-export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, active = true, onDirty, onBusy, onSaved, onClose }: CaseCreationDialogProps) {
+export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, sourceFeedback, active = true, onDirty, onBusy, onSaved, onClose }: CaseCreationDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const request = useRef(0)
   const [document, setDocument] = useState<any>(null)
@@ -48,7 +50,8 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
     const id = ++request.current
     setLoading(true); setError(''); setMessage(''); setPreview(null)
     try {
-      const value = await call(sourceRun ? 'cases/from-run' : 'cases/create-context', { experiment_id: experimentId, ...(sourceRun ?? {}) })
+      const value = await withUiRequestTimeout(sourceFeedback ? call('feedback/candidate-context', { feedback_id: sourceFeedback })
+        : call(sourceRun ? 'cases/from-run' : 'cases/create-context', { experiment_id: experimentId, ...(sourceRun ?? {}) }), '读取当前用例与来源')
       if (id !== request.current) return
       if (value.agent_id !== agentId) throw new Error('invalid_request: 所选研究版本与智能体不一致')
       setDocument(value); setConflict(false)
@@ -70,7 +73,14 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
     const id = request.current
     setBusy(true); setError(''); setMessage('')
     try {
-      const value = await call(save ? 'cases/create' : 'cases/create-preview', payload())
+      const pending = sourceFeedback ? call(save ? 'feedback/candidate-apply' : 'feedback/candidate-preview', {
+        feedback_id: sourceFeedback, source_digest: document.candidate.source_digest, draft: payload(),
+        ...(save ? { confirm: true, expected_preview_sha256: preview.sha256 } : {}),
+      }) : call(save ? 'cases/create' : 'cases/create-preview', payload())
+      let response = pending
+      if (!save) response = withUiRequestTimeout(pending, '生成用例预览')
+      else if (sourceFeedback) response = withUiRequestTimeout(pending, '保存反馈用例', 30_000)
+      const value = await response
       if (id !== request.current) return
       if (save) { setLoadedDraft(JSON.stringify(draft)); await onSaved(value); onClose() }
       else { setPreview(value); setMessage('差异预览已生成，尚未写入。确认新增后，后续评测立即使用此用例。') }
@@ -90,7 +100,7 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
     if (active) dialog.current?.showModal()
     background('evaluation/cases-editor/load', load)
     return () => { request.current++; dialog.current?.close() }
-  }, [agentId, experimentId, sourceRun?.run_id, sourceRun?.case_id])
+  }, [agentId, experimentId, sourceRun?.run_id, sourceRun?.case_id, sourceFeedback])
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => { if (dirty || busy) { event.preventDefault(); event.returnValue = '' } }
     window.addEventListener('beforeunload', guard)
@@ -98,11 +108,22 @@ export function CaseCreationDialog({ rpc, agentId, experimentId, sourceRun, acti
   }, [dirty, busy])
 
   return <dialog ref={dialog} className="harness-eval-decision-dialog" aria-labelledby="evaluation-case-create-title" onCancel={event => { event.preventDefault(); close() }}>
-    <div className="harness-eval-section-heading"><div><h2 id="evaluation-case-create-title">{sourceRun ? '从运行记录整理测试用例' : '新增测试用例'}{loading && draft ? <LoadingIndicator label="刷新用例来源" /> : null}</h2><small>{agentId} · {experimentId}</small></div><button type="button" disabled={busy || loading} onClick={close}>关闭</button></div>
+    <div className="harness-eval-section-heading"><div><h2 id="evaluation-case-create-title">{sourceFeedback ? '从反馈整理测试用例' : sourceRun ? '从运行记录整理测试用例' : '新增测试用例'}{loading && draft ? <LoadingIndicator label="刷新用例来源" /> : null}</h2><small>{agentId} · {experimentId}</small></div><button type="button" disabled={busy || loading} onClick={close}>关闭</button></div>
     <div className="harness-eval-dialog-body"><p className="harness-eval-note">新增内容写入智能体共用的 evaluation.md；已启动和历史 Run 保留冻结口径。</p>
+    {sourceFeedback && document?.candidate && <details><summary>反馈证据与实际来源</summary>
+      <p>{document.candidate.instance_id} · {document.candidate.source_id} · <code>{document.candidate.source_digest}</code></p>
+      <p>运行代次 <code>{document.candidate.runtime_generation}</code></p>
+      {document.candidate.note && <p>{document.candidate.note}</p>}
+      {document.requires_input_review && <p role="status">输入含省略内容或附件，请补齐复测所需条件。</p>}
+      <p>回复与工具摘要供复核。请根据实际目标和证据填写通过条件。</p>
+      {(document.candidate.turn_evidence ?? []).map((turn: { id: string; replies: { id: string; text: string }[]; tools: { id: string; name: string; result_sha256?: string; failed?: boolean }[] }) =>
+        <section key={turn.id}>{turn.replies.map(reply => <p key={reply.id}>{reply.text}</p>)}
+          {turn.tools.length > 0 && <ul>{turn.tools.map(tool => <li key={tool.id}>{tool.name} · {tool.failed ? '执行失败' : tool.result_sha256 ? '已有工具结果' : '缺少结果'}</li>)}</ul>}
+        </section>)}
+    </details>}
     {sourceRun && <p className="harness-eval-note">来源：{sourceRun.run_id} / {sourceRun.case_id}。仅复制冻结输入，请调整为新的复现输入并独立填写预期行为；实际回答不会作为参考答案。</p>}
     {loading && !draft && <LoadingIndicator label="读取当前用例与来源" block />}
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{error}{!document && <button type="button" disabled={loading} onClick={() => { background('evaluation/cases-editor/load', load) }}>重新读取</button>}</p>}
     {conflict && <p role="alert">用例文件已变化，请重新读取后核对。<button type="button" disabled={busy || loading} onClick={() => { background('evaluation/cases-editor/load', () => load(true)) }}>保留草稿并重读最新版本</button></p>}
     {draft && <div className="harness-eval-editor">
       <label className="harness-eval-field">用例编号<input aria-label="新增用例编号" disabled={busy || loading} value={draft.case_id} placeholder="U-场景英文缩写-序号" onChange={event => update({ ...draft, case_id: event.target.value })} /><small>沿用场景已有英文缩写；新场景请填写有业务含义的缩写，不能使用 NEW 或 XXX。</small></label>

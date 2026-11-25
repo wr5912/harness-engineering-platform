@@ -34,7 +34,7 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
         sys.path.insert(0, str(import_root))
 
 from evaluation_contract import cases_digest, execution_from, load_evaluation
-from scenario_analysis import analyze, summarize_review, summarize_source_diagnosis, validate_analysis
+from scenario_analysis import analyze, missing_tool_receipt, summarize_review, summarize_source_diagnosis, validate_analysis
 from source_contract import effective_node, resolve, selected_workspace_image
 
 
@@ -1288,6 +1288,11 @@ def command_record(repo: Path, args: argparse.Namespace) -> None:
     if not isinstance(row, dict):
         raise ValueError("trial must be a JSON object")
     validate_trial_row(args.run, row, selected_input_ids(run_dir), run_dir)
+    if row["verdict"] == "passed":
+        selected = read_frozen_inputs(run_dir, manifest)["evaluation_cases"]
+        case = next(item for item in selected if item["case_id"] == row["input_id"])
+        if gap := missing_tool_receipt(run_dir, case):
+            row.update(verdict="inconclusive", observation=gap)
     results = run_dir / "results.jsonl"
     if results.is_file():
         for line in results.read_text(encoding="utf-8").splitlines():
@@ -1384,6 +1389,9 @@ def command_finalize(repo: Path, args: argparse.Namespace) -> None:
         if covered != allowed_input_ids:
             raise ValueError("completed Run must record every selected Case")
     inputs = read_frozen_inputs(run_dir, manifest)
+    tool_gaps = {case["case_id"] for case in inputs["evaluation_cases"] if missing_tool_receipt(run_dir, case)}
+    if any(row["verdict"] == "passed" and row["input_id"] in tool_gaps for row in rows):
+        raise ValueError("缺少冻结用例要求的成功工具回执，无法封存通过结论")
     source_verification = verify_run_source(repo, manifest, inputs)
     final_status = "failed" if args.status == "completed" and source_verification["status"] != "matched" else args.status
     analysis_path = run_dir / "analysis.json"

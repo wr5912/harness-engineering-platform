@@ -3,9 +3,11 @@
 export const BUSINESS_TRANSPORT_VERSION = '3'
 export const BUSINESS_TRANSPORT_HEADER = 'x-harness-business-transport-version'
 export const BUSINESS_RUNTIME_STATE_DIRECTORY = 'business-control-state'
-/** 无需登录时直接放行；需要登录的开发实例沿用原生权限。 */
-export function isUnrestrictedBusinessAccess(mode: { accessMode?: string; identityMode?: string }): boolean {
-  return mode.accessMode === 'anonymous' || mode.identityMode === 'development'
+export const businessFeedbackPath = '/api/business-control/evaluation-feedback'
+/** 无需附加操作控制的共享或开发实例沿用原生权限。 */
+export function isUnrestrictedBusinessAccess(mode: { accessMode?: string; identityMode?: string; providerBindings?: InstanceProviderBindings }): boolean {
+  return (mode.accessMode === 'anonymous' || mode.identityMode === 'development')
+    && !mode.providerBindings?.riskAssessment && !mode.providerBindings?.accessAuthorization
 }
 export type PluginKind = 'authentication' | 'identity-trust' | 'risk-assessment' | 'access-authorization'
 export type BusinessProviderKind = 'authentication' | 'identityTrust' | 'riskAssessment' | 'accessAuthorization'

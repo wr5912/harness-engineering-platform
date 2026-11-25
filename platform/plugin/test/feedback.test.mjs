@@ -1,126 +1,163 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createFeedbackHandler } from '../src/evaluation/feedback.ts'
+import { temporaryDirectory } from '../../testkit/index.mts'
+import { createFeedbackHandler, receiveNativeFeedback } from '../src/evaluation/feedback.ts'
+import { feedbackSelectionRequest, projectFeedbackSelection, readNativeFeedback } from '../src/business-control/native-feedback.ts'
 
-const digest = 'sha256:' + 'a'.repeat(64)
-const base = {
-  idempotency_key: 'native-001', agent_id: 'security-operations-expert', source_id: 'business:security-operations-expert', source_digest: digest,
-  instance_id: 'security-operations-expert-1', runtime_generation: 'generation-1', session_id: 'session-1', message_id: 'message-1',
-  selected_turn_ids: ['message-1'], rating: 'negative', category: 'incorrect', note: '需要人工复核', native_version: 'version-1',
-  native_created_at: 1732500000000, native_updated_at: 1732500001000,
+const binding = { workspaceId: 'workspace-fixture', agentId: 'agent-a', instanceId: 'agent-a-dev', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'a'.repeat(64) }
+const sourceId = 'business:agent-a'
+const item = { messageId: 'reply-2', version: 'version-1', rating: 'negative', category: 'other', note: '正常反馈\n需要人工复核', createdAt: 1732500000000, updatedAt: 1732500001000 }
+
+function turn(turnNumber) {
+  const seq = turnNumber * 10
+  const message = (id, source, text) => ({ id, source: { kind: source }, content: [{ type: 'text', text }] })
+  return [
+    { type: 'turn/start', seq, data: { turn: turnNumber } },
+    { type: 'user/message', seq: seq + 1, surfaceOp: 'append', data: message(`input-${turnNumber}`, 'user', '请核对示例表格') },
+    { type: 'tool/call', seq: seq + 2, data: { turn: turnNumber, callId: 'tool-' + turnNumber, name: 'read-sample', arguments: '{}' } },
+    { type: 'tool/result', seq: seq + 3, data: { turn: turnNumber, message: { toolCallId: 'tool-' + turnNumber, content: [{ type: 'text', text: '完成' }] } } },
+    { type: 'assistant/message', seq: seq + 4, surfaceOp: 'append', data: { turn: turnNumber, message: message(`reply-${turnNumber}`, 'model', '示例表格有一行') } },
+    { type: 'assistant/message', seq: seq + 5, surfaceOp: 'append', data: { turn: turnNumber, message: message(`later-${turnNumber}`, 'model', '之后的说明') } },
+    { type: 'turn/end', seq: seq + 6, data: { turn: turnNumber } },
+  ]
 }
 
-function repository() {
-  const rows = new Map()
-  return {
-    rows,
-    async receive(input) {
-      const prior = [...rows.values()].find(row => row.idempotency_key === input.idempotency_key)
-      if (prior) {
-        assert.deepEqual({ ...prior, id: undefined, state: undefined, created_at: undefined, updated_at: undefined },
-          { ...input, id: undefined, state: undefined, created_at: undefined, updated_at: undefined })
-        return { status: 'duplicate', feedback: prior }
-      }
-      const now = new Date().toISOString()
-      const feedback = { ...input, id: 'feedback-00000000-0000-4000-8000-000000000001', state: 'received', created_at: now, updated_at: now }
-      rows.set(feedback.id, feedback)
-      return { status: 'received', feedback }
-    },
-    async get(id) { return rows.get(id) },
-    async markPendingReview(id) { const row = rows.get(id); if (row?.state === 'received') row.state = 'pending-review'; return row },
-    async list(filter = {}) { return [...rows.values()].filter(row => (!filter.agent_id || row.agent_id === filter.agent_id) && (!filter.instance_id || row.instance_id === filter.instance_id) && (!filter.state || row.state === filter.state)) },
-  }
-}
-
-function call(handler, endpoint, payload) {
-  return handler(endpoint, payload, new AbortController().signal, { principal: { kind: 'owner' } })
-}
-
-test('原生反馈记录进入 received，重复提交保持幂等且不追加记录', async () => {
-  const store = repository()
-  const handler = createFeedbackHandler(mkdtempSync(join(tmpdir(), 'feedback-handler-')), store)
-  const first = await call(handler, 'feedback/receive', base)
-  assert.equal(first.ok, true)
-  assert.equal(first.value.status, 'received')
-  assert.equal(first.value.feedback.state, 'received')
-  const duplicate = await call(handler, 'feedback/receive', base)
-  assert.equal(duplicate.ok, true)
-  assert.equal(duplicate.value.status, 'duplicate')
-  assert.equal(store.rows.size, 1)
-  const listed = await call(handler, 'feedback/list', { state: 'received' })
-  assert.equal(listed.ok, true)
-  assert.equal(listed.value.items.length, 1)
-})
-
-test('复用幂等键但内容不同返回冲突，不覆盖原始事实', async () => {
+function fixture(t, cases) {
+  const root = temporaryDirectory(t, 'hep-feedback-')
   const rows = new Map()
   const store = {
     async receive(input) {
-      const prior = [...rows.values()].find(row => row.idempotency_key === input.idempotency_key)
-      if (prior) {
-        const same = JSON.stringify({ ...prior, id: undefined, state: undefined, created_at: undefined, updated_at: undefined }) === JSON.stringify({ ...input, id: undefined, state: undefined, created_at: undefined, updated_at: undefined })
-        if (!same) throw Object.assign(new Error('幂等键冲突'), { code: 'feedback_idempotency_conflict' })
-        return { status: 'duplicate', feedback: prior }
+      const previous = rows.get(input.idempotency_key)
+      if (previous) {
+        const { id, state, created_at, updated_at, ...prior } = previous
+        if (JSON.stringify(prior) !== JSON.stringify(input)) throw Object.assign(new Error('幂等键冲突'), { code: 'feedback_idempotency_conflict' })
+        return { status: 'duplicate', feedback: previous }
       }
-      const feedback = { ...input, id: 'feedback-00000000-0000-4000-8000-000000000002', state: 'received', created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
-      rows.set(feedback.id, feedback)
+      const timestamp = new Date().toISOString()
+      const feedback = { ...input, id: 'feedback-00000000-0000-4000-8000-000000000001', state: 'received', created_at: timestamp, updated_at: timestamp }
+      rows.set(input.idempotency_key, feedback)
       return { status: 'received', feedback }
     },
-    async get(id) { return rows.get(id) },
-    async markPendingReview(id) { const row = rows.get(id); if (row?.state === 'received') row.state = 'pending-review'; return row },
-    async list() { return [...rows.values()] },
+    async get(id) { return [...rows.values()].find(row => row.id === id) },
+    async markPendingReview(id) { const row = await this.get(id); if (row?.state === 'received') row.state = 'pending-review'; return row },
+    async applyCase(id, caseId, callback) {
+      const row = await this.get(id)
+      if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId)) return undefined
+      const receipt = await callback(row)
+      if (receipt.ok) Object.assign(row, { state: 'accepted', applied_case_id: caseId })
+      return receipt
+    },
+    async list(filter = {}) { return [...rows.values()].filter(row => !filter.state || row.state === filter.state) },
   }
-  const handler = createFeedbackHandler(mkdtempSync(join(tmpdir(), 'feedback-conflict-')), store)
-  assert.equal((await call(handler, 'feedback/receive', base)).ok, true)
-  const conflict = await call(handler, 'feedback/receive', { ...base, rating: 'positive' })
-  assert.equal(conflict.ok, false)
-  assert.equal(conflict.error.code, 'feedback_idempotency_conflict')
-  assert.equal(rows.size, 1)
+  const handler = createFeedbackHandler(root, store, cases), signal = new AbortController().signal
+  const selection = projectFeedbackSelection([...turn(1), ...turn(2), ...turn(3)], item.messageId, 2)
+  const request = feedbackSelectionRequest({ session_id: 'session-fixture', message_id: item.messageId, turn_count: 2, native_version: item.version, expected_selection_sha256: selection.selection_sha256 })
+  const capture = (packet = { ...selection, item }) => receiveNativeFeedback(root, binding, sourceId, request, packet, store)
+  const call = (endpoint, payload, principal = { kind: 'owner' }) => handler(endpoint, payload, signal, { principal })
+  return { root, rows, capture, call, request, selection, signal }
+}
+
+test('旧回复只选同分支向前的连续完整轮次，排除锚点之后的回复及下一个轮次', t => {
+  const { selection } = fixture(t)
+  assert.deepEqual(selection.turns.map(value => value.id), ['turn-10', 'turn-20'])
+  assert.deepEqual(selection.turns[1].replies.map(value => value.id), ['reply-2'])
+  assert.equal(selection.turns[1].inputs[0].text, '请核对示例表格')
+  assert.equal(selection.turns[1].tools[0].failed, false)
+  assert.match(selection.tool_evidence_digest, /^sha256:[a-f0-9]{64}$/)
+  assert.throws(() => projectFeedbackSelection(turn(2), item.messageId, 2), { status: 422 })
+  assert.throws(() => projectFeedbackSelection(turn(2).slice(0, -1), item.messageId, 1), { status: 404 })
+  assert.throws(() => projectFeedbackSelection(turn(2), 'reply-1', 1), { status: 404 })
+  assert.equal(feedbackSelectionRequest({ session_id: 'session-fixture', message_id: item.messageId }).turn_count, 1)
 })
 
-test('候选预览只投影 pending-review，不写入 evaluation.md', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'feedback-preview-'))
-  const evaluation = join(root, 'evaluation.md')
-  writeFileSync(evaluation, '# existing')
-  const store = repository()
-  const handler = createFeedbackHandler(root, store)
-  const created = await call(handler, 'feedback/receive', base)
-  const feedbackId = created.value.feedback.id
-  const preview = await call(handler, 'feedback/candidate-preview', { feedback_id: feedbackId })
-  assert.equal(preview.ok, true)
-  assert.equal(preview.value.candidate.state, 'pending-review')
-  assert.equal(preview.value.feedback_state, 'received')
-  assert.equal(preview.value.write_requires_existing_case_flow, true)
-  assert.equal(readFileSync(evaluation, 'utf8'), '# existing')
-})
-
-test('反馈可显式转入 pending-review，候选预览仍不写入正式用例', async () => {
-  const store = repository()
-  const handler = createFeedbackHandler(mkdtempSync(join(tmpdir(), 'feedback-review-')), store)
-  const created = await call(handler, 'feedback/receive', { ...base, idempotency_key: 'native-review' })
-  const moved = await call(handler, 'feedback/mark-pending-review', { feedback_id: created.value.feedback.id })
-  assert.equal(moved.ok, true)
-  assert.equal(moved.value.feedback.state, 'pending-review')
-  const listed = await call(handler, 'feedback/list', { state: 'pending-review' })
-  assert.equal(listed.ok, true)
-  assert.equal(listed.value.items.length, 1)
-})
-
-test('非法原生字段在持久化前拒绝', async () => {
-  const handler = createFeedbackHandler(mkdtempSync(join(tmpdir(), 'feedback-invalid-')), repository())
-  for (const payload of [
-    { ...base, rating: 'unknown' },
-    { ...base, source_digest: 'bad' },
-    { ...base, selected_turn_ids: [] },
-    { ...base, note: ' '.repeat(8193) },
-    { ...base, note: '字'.repeat(4097) },
-    { ...base, idempotency_key: 'contains space' },
-  ]) {
-    const response = await call(handler, 'feedback/receive', payload)
-    assert.equal(response.ok, false)
-    assert.equal(response.error.code, 'invalid_request')
+test('读取原生反馈以持久化分支边界和当前原生版本为准', async t => {
+  const f = fixture(t)
+  let closed = 0, version = item.version
+  const services = {
+    persistence: { async open(id, access) {
+      assert.equal(id, f.request.session_id); assert.equal(access, 'read')
+      return { inheritedEventCount: 7, async read(offset) { assert.equal(offset, 7); return { events: [...turn(1), ...turn(2)] } }, async close() { closed++ } }
+    } },
+    feedback: { async list({ sessionId }) { assert.equal(sessionId, f.request.session_id); return { ok: true, value: { items: [{ ...item, version }] } } } },
   }
+  assert.equal((await readNativeFeedback(services, f.request, f.signal)).item.version, item.version)
+  version = 'version-2'
+  await assert.rejects(readNativeFeedback(services, f.request, f.signal), { status: 409 })
+  await assert.rejects(readNativeFeedback(services, { ...f.request, expected_selection_sha256: binding.sourceDigest }, f.signal), { status: 409 })
+  assert.equal(closed, 3)
+})
+
+test('网关可信登记填入归属，重复投影只保存一条反馈并拒绝同版本不同内容', async t => {
+  const f = fixture(t)
+  const first = await f.capture()
+  assert.equal(first.status, 'received')
+  assert.equal(first.feedback.source_digest, binding.sourceDigest)
+  assert.equal(first.feedback.runtime_generation, binding.runtimeGeneration)
+  assert.equal(first.feedback.note, item.note)
+  assert.equal((await f.capture()).status, 'duplicate')
+  await assert.rejects(f.capture({ ...f.selection, item: { ...item, rating: 'positive' } }), { status: 409 })
+  assert.equal(f.rows.size, 1)
+})
+
+test('公开管理 RPC 无法伪造原生回执，反馈证据只向管理身份提供', async t => {
+  const f = fixture(t)
+  assert.equal((await f.call('feedback/receive', { ...f.request, source_digest: binding.sourceDigest })).error.code, 'forbidden')
+  assert.equal((await f.call('feedback/list', {}, { kind: 'harness-business' })).error.code, 'forbidden')
+  assert.equal(f.rows.size, 0)
+  assert.throws(() => feedbackSelectionRequest({ ...f.request, agent_id: 'fake' }), { status: 400 })
+  await assert.rejects(f.capture({ ...f.selection, item: { ...item, note: '字'.repeat(4097) } }), { status: 422 })
+  await assert.rejects(f.capture({ ...f.selection, item: { ...item, version: 'version-2' } }), { status: 409 })
+  assert.equal(f.rows.size, 0)
+})
+
+test('反馈进入人工复核，候选预览显示轮次证据且不改写正式用例', async t => {
+  const f = fixture(t), evaluation = join(f.root, 'evaluation.md')
+  writeFileSync(evaluation, '# 现有用例')
+  const { feedback } = await f.capture()
+  const query = { feedback_id: feedback.id }
+  assert.equal((await f.call('feedback/mark-pending-review', query)).value.feedback.state, 'pending-review')
+  const preview = await f.call('feedback/candidate-preview', query)
+  assert.equal(preview.value.feedback_state, 'pending-review')
+  assert.equal(preview.value.candidate.rating, 'negative')
+  assert.deepEqual(preview.value.candidate.turn_evidence, f.selection.turns)
+  assert.equal(readFileSync(evaluation, 'utf8'), '# 现有用例')
+})
+
+test('反馈草稿独立确认预期，应用后断线重试回读同一用例', async t => {
+  const sha256 = 'b'.repeat(64), path = 'agents/agent-a/evaluation.md'
+  let linked, creates = 0
+  const f = fixture(t, async (endpoint, data) => {
+    assert.equal(data.experiment_id, sourceId)
+    if (endpoint === 'cases/create-context') return { ok: true, value: { agent_id: binding.agentId, path, sha256, linked_case: linked,
+      draft: { case_id: 'U-DEMO-001', scene: '演示', title: '', inputs: [''], expected_behavior: '', fast: false } } }
+    if (endpoint === 'cases/create-preview') return { ok: true, value: { sha256, written: false } }
+    assert.equal(endpoint, 'cases/create')
+    assert.equal(data.expected_preview_sha256, sha256)
+    creates++
+    linked = { id: data.case_id, title: data.title, scene: data.scene, inputs: data.inputs, expected_behavior: data.expected_behavior, fast: data.fast, tier: 'full' }
+    return { ok: true, value: { case: linked, sha256, path, written: true } }
+  })
+  const { feedback } = await f.capture()
+  const request = { feedback_id: feedback.id }
+  const { value } = await f.call('feedback/candidate-context', request)
+  assert.equal(value.draft.expected_behavior, '')
+  assert.deepEqual(value.draft.inputs, ['请核对示例表格', '请核对示例表格'])
+  const body = { ...request, source_digest: binding.sourceDigest, draft: { ...value.draft, title: '演示记录', expected_behavior: '逐项核对记录。', expected_sha256: sha256 } }
+  assert.equal((await f.call('feedback/candidate-preview', body)).ok, true)
+  assert.equal((await f.call('feedback/candidate-apply', body)).error.code, 'invalid_request')
+  const accepted = { ...body, confirm: true, expected_preview_sha256: sha256 }
+  assert.equal((await f.call('feedback/candidate-apply', accepted)).value.written, true)
+  assert.equal((await f.call('feedback/candidate-apply', accepted)).value.recovered, true)
+  assert.equal(creates, 1)
+})
+
+test('反馈证据脱敏文本，附件仅记录类型', () => {
+  const events = turn(2)
+  events[1].data.content = [{ type: 'text', text: 'token=fixture-secret' }, { type: 'image' }]
+  const evidence = projectFeedbackSelection(events, item.messageId, 1)
+  assert.doesNotMatch(JSON.stringify(evidence), /fixture-secret/)
+  assert.deepEqual(evidence.turns[0].inputs[0].other_blocks, ['image'])
+  assert.equal(evidence.turns[0].inputs[0].excerpt, true)
 })

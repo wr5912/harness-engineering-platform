@@ -35,3 +35,10 @@ test('版本查询和编辑合同沿用业务 Harness 与 Git tag 的真实来�
   assert.equal(edit.input_schema.properties.source_id.type, 'string')
   assert.match(edit.instructions, /Git tag 只读/)
 })
+
+test('管理助手可以读取评测线索，正式收录使用评测中心既有确认入口', () => {
+  assert.equal(assistantActionContract('agents', 'feedback/list').input_schema.properties.agent_id.type, 'string')
+  assert.deepEqual(Object.keys(assistantActionContract('agents', 'feedback/candidate-preview').input_schema.properties), ['feedback_id'])
+  assert.equal(assistantActions.agents.includes('feedback/receive'), false)
+  assert.equal(assistantActions.agents.includes('feedback/candidate-apply'), false)
+})

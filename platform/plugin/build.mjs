@@ -17,7 +17,8 @@ async function main() {
 const outputArgument = process.argv.indexOf('--out-dir')
 const outputDirectory = outputArgument < 0 ? 'lib' : process.argv[outputArgument + 1]
 if (!outputDirectory || (process.argv.length !== 2 && (process.argv.length !== 4 || outputArgument !== 2))) throw new Error('用法：node build.mjs [--out-dir DIRECTORY]')
-const outputPath = path => path === 'lib' ? outputDirectory : path.startsWith('lib/') ? join(outputDirectory, path.slice(4)) : path === 'business' && outputArgument >= 0 ? join(outputDirectory, 'business') : path
+const outputPath = path => path === 'lib' ? outputDirectory : path.startsWith('lib/') ? join(outputDirectory, path.slice(4))
+  : outputArgument >= 0 && (path === 'business' || path.startsWith('business/')) ? join(outputDirectory, path) : path
 const build = options => esbuild({ nodePaths: [fileURLToPath(new URL('./node_modules', import.meta.url))], ...options, ...(options.outfile ? { outfile: outputPath(options.outfile) } : {}), ...(options.outdir ? { outdir: outputPath(options.outdir) } : {}) })
 buildRuntimeWeb(outputArgument >= 0 ? outputDirectory : undefined)
 
@@ -101,6 +102,15 @@ if (outputArgument >= 0) for (const file of ['runtime.js', 'mcp-manager.js']) {
   const path = join(outputDirectory, 'business', file)
   await writeFile(path, (await readFile(path, 'utf8')).replaceAll('../lib/', '../'))
 }
+const feedbackPackage = '@harness-engineering-platform/business-feedback'
+await build({ entryPoints: ['business/feedback/index.ts'], outfile: 'business/feedback/index.mjs', bundle: false,
+  platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
+if (outputArgument >= 0) await writeFile(outputPath('business/feedback/package.json'), await readFile(new URL('./business/feedback/package.json', import.meta.url)))
+await build({ entryPoints: ['src/business-control/feedback-client.tsx'], outfile: 'business/feedback/client.js', bundle: true,
+  platform: 'browser', target: 'es2022', format: 'cjs', legalComments: 'none', external: ['react', 'react/jsx-runtime', 'react-dom'],
+  banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(feedbackPackage)},factory:(require)=>{const module={exports:{}};const exports=module.exports;` },
+  footer: { js: 'return module.exports;}});' },
+})
 await build({
   entryPoints: ['src/client.tsx'],
   outfile: 'lib/client.js',

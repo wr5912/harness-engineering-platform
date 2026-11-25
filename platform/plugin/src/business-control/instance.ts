@@ -6,7 +6,7 @@ import { readGatewayProjection } from './route-projection.ts'
 import type { InstanceBinding, InstanceProviderBindings } from './contracts.ts'
 
 export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
-export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: string; basePath: string }
+export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: string; basePath: string; feedbackSourceId?: string }
 
 /** 本机实例保存创建时的访问选择；同步部署配置不能撤销这些实例的网关入口。 */
 export function effectiveGatewayInstances(assetRoot: string, configured: BusinessGatewayInstance[]): BusinessGatewayInstance[] {
@@ -76,5 +76,10 @@ function validateBusinessInstance(assetRoot: string, selected: BusinessGatewayIn
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(url.hostname)) throw new Error('业务 Runtime 必须使用本机或私网地址')
   const expectedBase = `/agents/${selected.agentId}/instances/${selected.instanceId}/`
   if (manifest.web_base_path !== expectedBase) throw new Error('业务实例 Web 基址与实例入口不一致')
-  return { origin: url.origin, basePath: expectedBase.replace(/\/$/, ''), binding: { workspaceId: workspaceIdentity(assetRoot).id, agentId: selected.agentId, instanceId: selected.instanceId, runtimeGeneration: registration.runtime_generation, sourceDigest: registration.source_digest } }
+  const businessSource = `business:${selected.agentId}`
+  const feedback = registration.feedback_mode === true && registration.identity_mode === 'development'
+    && typeof manifest.source_id === 'string' && (manifest.source_id === businessSource || manifest.source_id.startsWith(businessSource + '@'))
+  return { origin: url.origin, basePath: expectedBase.replace(/\/$/, ''),
+    ...(feedback ? { feedbackSourceId: manifest.source_id } : {}),
+    binding: { workspaceId: workspaceIdentity(assetRoot).id, agentId: selected.agentId, instanceId: selected.instanceId, runtimeGeneration: registration.runtime_generation, sourceDigest: registration.source_digest } }
 }

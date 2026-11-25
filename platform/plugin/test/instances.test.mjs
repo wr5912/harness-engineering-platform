@@ -929,6 +929,38 @@ test('开发实例默认有可写任务目录，发布和评测实例只读', as
   assert.equal(rejected.error.code, 'workspace_write_unavailable')
 })
 
+test('创建预览冻结所选提供方配置，其他提供方变化不影响摘要', async t => {
+  const { module, cleanup } = await loadModule()
+  const fx = fixture()
+  t.after(() => { fx.cleanup(); cleanup() })
+  const handler = module.createInstancesHandler(fx.root)
+  const signal = new AbortController().signal
+  const file = join(fx.root, 'config/business-access.json')
+  const config = JSON.parse(readFileSync(file, 'utf8'))
+  config.gateway.providerRegistrations = [
+    { id: 'risk-local', kind: 'riskAssessment', endpoint: 'http://127.0.0.1:52010/risk' },
+    { id: 'risk-other', kind: 'riskAssessment', endpoint: 'http://127.0.0.1:52011/risk' },
+  ]
+  const save = () => writeFileSync(file, JSON.stringify(config))
+  save()
+  const request = { operation: 'create', name: 'provider-frozen', source: 'business:real-agent', provider_bindings: { riskAssessment: 'risk-local' } }
+  const preview = await handler('preview', request, signal)
+  assert.equal(preview.ok, true, JSON.stringify(preview))
+  const digest = preview.value.provider_config_sha256
+  assert.match(digest, /^sha256:[0-9a-f]{64}$/)
+  config.gateway.providerRegistrations[1].timeoutMs = 200
+  save()
+  assert.equal((await handler('preview', request, signal)).value.provider_config_sha256, digest)
+  config.gateway.providerRegistrations[0].timeoutMs = 300
+  save()
+  const trace = join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls')
+  const before = readFileSync(trace, 'utf8')
+  const rejected = await handler('run', { ...request, expected_provider_config_sha256: digest, expected_source_digest: preview.value.plan.business_control.source_digest }, signal)
+  assert.equal(rejected.value.ok, false)
+  assert.match(rejected.value.error.message, /提供方绑定或配置与预览不一致/)
+  assert.equal(readFileSync(trace, 'utf8'), before)
+})
+
 test('来源候选逐版本解析，个别声明缺失不阻塞其他条目', async t => {
   const { module, cleanup } = await loadModule()
   const fx = fixture()

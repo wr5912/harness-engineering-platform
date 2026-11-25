@@ -6,15 +6,21 @@ import { workspaceIdentity } from '../plugin/src/workspace.ts'
 import { gatewayProjectionPath } from '../plugin/src/business-control/route-projection.ts'
 
 type RouteSource = Record<string, unknown>
+const providerKinds = new Set(['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'])
 
 /** 仅投影业务路由需要的登记字段，实例运行环境和凭据均不进入缓存。 */
 export function projectedRegistration(payload?: RouteSource): RouteSource | null {
   const control = payload?.business_control
   if (!payload || payload.route_ready === false || !control || typeof control !== 'object' || Array.isArray(control)) return null
   const { name, agent_id, source_id, source_ref, asset_root, workspace_id, web_base_path } = payload
-  const { origin, runtime_generation, source_digest, access_mode, identity_mode } = control as RouteSource
+  const { origin, runtime_generation, source_digest, access_mode, identity_mode, provider_bindings, feedback_mode } = control as RouteSource
+  if (provider_bindings !== undefined && (!provider_bindings || typeof provider_bindings !== 'object' || Array.isArray(provider_bindings)
+    || Object.entries(provider_bindings).some(([kind, id]) => !providerKinds.has(kind)
+      || id !== null && (typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))))) return null
   return { name, agent_id, source_id, source_ref, asset_root, workspace_id, web_base_path,
-    business_control: { origin, runtime_generation, source_digest, access_mode, identity_mode } }
+    business_control: { origin, runtime_generation, source_digest, access_mode, identity_mode,
+      ...(provider_bindings === undefined ? {} : { provider_bindings }),
+      ...(feedback_mode === true && identity_mode === 'development' ? { feedback_mode: true } : {}) } }
 }
 
 export function invalidateGatewayProjection(root: string) {

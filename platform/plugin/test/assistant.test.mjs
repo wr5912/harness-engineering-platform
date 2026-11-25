@@ -493,17 +493,20 @@ test('业务实例创建冻结来源摘要、访问方式并使用统一网关�
   assert.deepEqual(contract.input_schema.properties.access_mode.enum, ['authenticated', 'anonymous'])
   assert.deepEqual(contract.input_schema.properties.identity_mode.enum, ['development', 'published'])
   const digest = 'sha256:' + 'b'.repeat(64)
+  const providerDigest = 'sha256:' + 'c'.repeat(64)
   const f = fixture(t, async endpoint => {
     if (endpoint === 'instances/preview') return { ok: true, value: {
       name: 'biz-one', operation: 'create', source_id: 'business:test-agent',
-      plan: { source_id: 'business:test-agent', port: 18600, business_control: { source_digest: digest } },
+      plan: { source_id: 'business:test-agent', port: 18600, business_control: { source_digest: digest, feedback_mode: true } },
       access_mode: 'anonymous', identity_mode: 'development',
+      provider_config_sha256: providerDigest,
       model_selection: { provider: 'fixture', model: 'default' }, model_policy_hash: 'a'.repeat(64),
     } }
     if (endpoint === 'instances/url') return { ok: true, value: { url: 'http://172.16.138.228:53105/agents/security-operations-expert/instances/biz-one/', lan_access: true } }
   })
   const id = (await f.rpc('session', { task: '创建业务受控实例' })).value.session_id
-  const pending = f.execute(id, 'instances', 'run', { name: 'biz-one', operation: 'create', source: 'business:test-agent', port: 18600 })
+  const pending = f.execute(id, 'instances', 'run', { name: 'biz-one', operation: 'create', source: 'business:test-agent', port: 18600,
+    provider_bindings: { riskAssessment: 'fixture-risk' }, feedback_mode: true })
   const card = await f.operation(id)
   assert.equal(card.input.business_control, true)
   assert.equal(card.input.expected_source_digest, digest)
@@ -515,6 +518,9 @@ test('业务实例创建冻结来源摘要、访问方式并使用统一网关�
   const run = f.calls.find(call => call.endpoint === 'instances/run')
   assert.equal(run.input.business_control, true)
   assert.equal(run.input.expected_source_digest, digest)
+  assert.equal(run.input.expected_provider_config_sha256, providerDigest)
+  assert.deepEqual(run.input.provider_bindings, { riskAssessment: 'fixture-risk' })
+  assert.equal(run.input.feedback_mode, true)
   assert.equal(run.input.access_mode, 'anonymous')
   assert.equal(receipt.result.value.entry_url, 'http://172.16.138.228:53105/agents/security-operations-expert/instances/biz-one/')
 })

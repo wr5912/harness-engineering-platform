@@ -15,6 +15,8 @@ await build({ entryPoints: [new URL('../src/evaluation/cases.ts', import.meta.ur
 const { createCaseManagementHandler, parseEvaluationDocument } = await import(`file://${join(buildRoot, 'cases.mjs')}`)
 const experiment = 'business:alpha'
 const runId = 'run-11111111-1111-4111-8111-111111111111'
+const feedbackId = 'feedback-11111111-1111-4111-8111-111111111111'
+const feedbackDigest = 'sha256:' + 'a'.repeat(64)
 const hash = content => createHash('sha256').update(content).digest('hex')
 function write(path, content) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content) }
 function fixture() {
@@ -27,6 +29,7 @@ function fixture() {
   let source = { run_id: runId, manifest: { agent_id: 'alpha', source_id: experiment, experiment_id: experiment, status: 'completed' }, cases: [{ case_id: 'U-CASE-001', frozen: { title: '原失败输入', inputs: ['原运行输入'], expected_behavior: '旧预期不自动采纳' }, trials: [{ verdict: 'failed' }], output: ['实际失败回答绝不作为预期'] }] }
   const handler = createCaseManagementHandler(root, {
     readRun: async id => { reads.push(id); return source },
+    checkFeedbackSource: async (id, agent, digest) => id === feedbackId && agent === 'alpha' && digest === feedbackDigest,
     applyEvaluation: async (id, content, expected) => {
       assert.equal(id, experiment)
       assert.equal(hash(readFileSync(evaluation, 'utf8')), expected)
@@ -58,6 +61,25 @@ test('新增预览使用真实合同且不写入，确认后新多轮 fast 用�
   assert.equal(parsed.cases['U-CASE-001'].expected_behavior, '返回 pong。')
   assert.equal(parsed.catalog.find(item => item.case_id === 'U-CASE-002').scene, '其他')
   assert.equal((await call(fx, 'cases/create-context')).value.draft.case_id, 'U-CASE-004')
+}))
+
+test('反馈来源只写入既有用例合同，冻结差异并拒绝重复登记', () => withFixture(async fx => {
+  const draft = await payload(fx, { source_feedback_id: feedbackId, source_feedback_digest: feedbackDigest })
+  const mismatched = await call(fx, 'cases/create-preview', { ...draft, source_feedback_digest: 'sha256:' + 'b'.repeat(64) })
+  assert.equal(mismatched.error.code, 'conflict')
+  const preview = await call(fx, 'cases/create-preview', draft)
+  assert.equal(preview.ok, true, JSON.stringify(preview))
+  assert.match(preview.value.diff, /source_feedback_id: feedback-/)
+  const stale = await call(fx, 'cases/create', { ...draft, title: '预览后修改的名称', expected_preview_sha256: preview.value.sha256 })
+  assert.equal(stale.error.code, 'conflict')
+  assert.equal(fx.writes.length, 0)
+  const saved = await call(fx, 'cases/create', { ...draft, expected_preview_sha256: preview.value.sha256 })
+  assert.equal(saved.ok, true, JSON.stringify(saved))
+  const context = await call(fx, 'cases/create-context', { source_feedback_id: feedbackId })
+  assert.equal(context.value.linked_case.id, draft.case_id)
+  assert.deepEqual(context.value.linked_case.inputs, draft.inputs)
+  assert.equal((await call(fx, 'cases/create-preview', await payload(fx, { source_feedback_id: feedbackId, source_feedback_digest: feedbackDigest }))).error.code, 'conflict')
+  assert.equal(fx.writes.length, 1)
 }))
 
 test('同 ID、陈旧摘要和空白等价重复输入拒绝写入', () => withFixture(async fx => {

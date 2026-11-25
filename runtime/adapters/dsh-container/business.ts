@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess, type InstanceProviderBindings } from '../../../platform/plugin/src/business-control/contracts.ts'
 import { createBusinessRuntimePatch } from '../../../platform/plugin/src/business-control/patch.ts'
+import { businessProviderBindingDigest } from '../../../platform/plugin/src/business-control/configuration.ts'
 import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
 import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
 import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
@@ -97,13 +98,14 @@ export interface BusinessRenderInput {
   name: string; agentId: string; workspaceId: string; sourceDigest: string; runtimeGeneration?: string
   identityMode?: 'development' | 'published'
   accessMode?: 'anonymous' | 'authenticated'
-  providerBindings?: InstanceProviderBindings
+  providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
+  feedbackMode?: boolean
   port: number; compose: string; profileManifest: string; basePath: string; presetId?: string; workspacePath?: string; runtimeSettings?: string; managedPatch?: string
   sourcePaths?: { managed: string }
 }
 
 interface BusinessTarget {
-  agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: InstanceProviderBindings
+  agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: InstanceProviderBindings; expectedProviderConfigSha256?: string
   startupModes?: { identity_mode: 'development' | 'published'; access_mode: 'anonymous' | 'authenticated' }
 }
 
@@ -152,8 +154,10 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
   if (!statSync(config.assetRoot).isDirectory()) throw new Error('业务数据根或共享密钥文件无效')
   const access = readRuntimeBusinessAccess(config.assetRoot)
   if (access.schemaVersion !== 1 || typeof access.enabled !== 'boolean') throw new Error('业务访问配置无效')
-  if (!access.enabled && businessLaunchModes(access, target).accessMode !== 'anonymous') throw new Error('业务访问配置尚未启用')
-  if (!isUnrestrictedLaunch(access, target)) validateSigningKey(config)
+  const modes = businessLaunchModes(access, target)
+  const unrestricted = isUnrestrictedBusinessAccess(modes)
+  if (!access.enabled && (!unrestricted || modes.accessMode !== 'anonymous')) throw new Error('业务访问配置尚未启用')
+  if (!unrestricted) validateSigningKey(config)
   const origin = new URL(config.coordinatorOrigin)
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error('协调器必须使用不含路径和凭据的 HTTP 来源地址')
   if (['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址')
@@ -177,17 +181,20 @@ function businessLaunchModes(access: any, target?: BusinessTarget) {
   if ([previous?.accessMode, target?.accessMode].some(mode => mode !== undefined && !['anonymous', 'authenticated'].includes(mode))
     || previous && target?.accessMode && previous.accessMode !== target.accessMode) throw new Error('业务实例访问方式无效')
   const identityMode = previous?.identityMode ?? target?.identityMode ?? 'published'
-  return { registered: Boolean(selected), development: identityMode === 'development', identityMode,
-    accessMode: previous?.accessMode ?? target?.accessMode ?? 'authenticated',
-    ...((target?.providerBindings ?? selected?.providerBindings) ? { providerBindings: target?.providerBindings ?? selected?.providerBindings } : {}) }
+  const accessMode = previous?.accessMode ?? target?.accessMode ?? 'authenticated'
+  const providerBindings: InstanceProviderBindings | undefined = target?.providerBindings ?? selected?.providerBindings
+  const providerDigest = providerBindings && businessProviderBindingDigest(providerBindings, access.gateway?.providerRegistrations)
+  if (target?.expectedProviderConfigSha256 && target.expectedProviderConfigSha256 !== providerDigest) throw new Error('提供方绑定或配置与预览不一致，请重新预览；本次未执行')
+  if (providerDigest && !access.enabled) throw new Error('业务访问配置尚未启用')
+  if (accessMode === 'anonymous' && (providerBindings?.authentication || providerBindings?.identityTrust)) throw new Error('请先选择需要登录的访问方式，再绑定登录认证或身份信任提供方')
+  return { registered: Boolean(selected), development: identityMode === 'development', identityMode, accessMode,
+    ...(providerBindings ? { providerBindings } : {}) }
 }
 
 function readRuntimeBusinessAccess(assetRoot: string) {
   const config = JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8'))
   return postgresInstanceRegistry(defaultProgramRoot()) ? effectiveBusinessAccess(assetRoot, config) : config
 }
-
-function isUnrestrictedLaunch(access: any, target?: BusinessTarget): boolean { return isUnrestrictedBusinessAccess(businessLaunchModes(access, target)) }
 
 function validateSigningKey(config: BusinessLaunchConfig): void {
   const path = config.sharedSecretFile
@@ -202,6 +209,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     || !Number.isInteger(input.port) || input.port < 1 || input.port > 65535) throw new Error('业务实例登记参数无效')
   const access = readRuntimeBusinessAccess(config.assetRoot)
   const modes = businessLaunchModes(access, input)
+  if (input.feedbackMode && !modes.development) throw new Error('评测反馈模式仅用于开发调试实例')
   const unrestricted = isUnrestrictedBusinessAccess(modes)
   if (!unrestricted) validateSigningKey(config)
   const compose = yaml.load(input.compose)
@@ -238,6 +246,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     groups,
   }
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'platform/plugin')
+  if (input.feedbackMode && !existsSync(join(pluginRoot, 'business/feedback/client.js'))) throw new Error('评测反馈客户端尚未构建')
   if (manager) for (const file of ['lib/mcp-manager.js', 'business/mcp-manager.js']) {
     if (!existsSync(join(pluginRoot, file)) || !statSync(join(pluginRoot, file)).isFile()) throw new Error('业务 MCP manager 插件尚未构建')
   }
@@ -249,7 +258,11 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
     workspacePath: input.workspacePath ?? '/work/harness/workspace', presetId: input.presetId ?? input.agentId,
     localTools: capabilities.localTools,
-    ...(postgresInstanceRegistry(defaultProgramRoot()) ? { access: { accessMode: modes.accessMode, identityMode: modes.identityMode } } : {}),
+    ...(input.feedbackMode ? { feedbackMode: true } : {}),
+    ...(postgresInstanceRegistry(defaultProgramRoot()) || modes.providerBindings !== undefined ? { access: {
+      accessMode: modes.accessMode, identityMode: modes.identityMode,
+      ...(modes.providerBindings !== undefined ? { providerBindings: modes.providerBindings } : {}),
+    } } : {}),
     binding: { workspaceId: input.workspaceId, agentId: input.agentId, instanceId: input.name,
       runtimeGeneration, sourceDigest: input.sourceDigest },
   }
@@ -323,6 +336,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   return { compose: yaml.dump(compose, { lineWidth: -1, noRefs: true }), patch: yaml.dump(patch, { lineWidth: -1, noRefs: true, schema: patchSchema }),
     registration: { runtime_generation: runtimeGeneration, source_digest: input.sourceDigest,
       access_mode: modes.accessMode, identity_mode: modes.identityMode,
+      ...(input.feedbackMode ? { feedback_mode: true } : {}),
       ...(input.providerBindings ?? modes.providerBindings ? { provider_bindings: input.providerBindings ?? modes.providerBindings } : {}),
       origin: `http://127.0.0.1:${input.port}`, scheduling_supported: true },
     runtimeConfig, localModelRoutes: capabilities.localModelRoutes }
@@ -405,7 +419,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'MCP manager 声明冲突或缺少连接列表', 'MCP 连接身份无效或重复',
       '业务数据根或共享密钥文件无效', '业务访问配置尚未启用', '协调器必须使用不含路径和凭据的 HTTP 来源地址',
       '业务实例身份模式无效',
+      '评测反馈模式仅用于开发调试实例',
+      '评测反馈客户端尚未构建',
       '业务实例访问方式无效',
+      '业务实例提供方绑定无效', '提供方绑定或配置与预览不一致，请重新预览；本次未执行',
+      '请先选择需要登录的访问方式，再绑定登录认证或身份信任提供方',
       '业务实例创建模式快照无效',
       'bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址', '业务插件根路径无效',
       '业务 Runtime 插件尚未构建', '业务 MCP manager 插件尚未构建', '业务来源 MCP 配置种子无效',

@@ -135,7 +135,7 @@ test('网关提供方按实例引用，空绑定不继承全局服务，运行�
   ]
   f.config.gateway.instances[0].providerBindings = {}
   writeFileSync(f.path, JSON.stringify(f.config))
-  f.control.setRuntimeRegistration(binding, { accessMode: 'authenticated', identityMode: 'published' })
+  f.control.setRuntimeRegistration(binding, { accessMode: 'anonymous', identityMode: 'development' })
   assert.equal(f.control.config().authentication, undefined)
   f.config.gateway.instances[0].providerBindings = { authentication: 'auth-a' }
   writeFileSync(f.path, JSON.stringify(f.config))
@@ -146,6 +146,14 @@ test('网关提供方按实例引用，空绑定不继承全局服务，运行�
   const status = (await f.call('status')).value
   assert.deepEqual(status.instances[0].providerBindings, { authentication: 'auth-b' })
   assert.equal(status.configuration.providerRegistrations.length, 2)
+  // PostgreSQL 登记经启动投影进入容器，即使容器内配置不含实例行。
+  f.config.gateway.instances = []
+  writeFileSync(f.path, JSON.stringify(f.config))
+  f.control.setRuntimeRegistration(binding, { accessMode: 'authenticated', identityMode: 'development', providerBindings: {} })
+  assert.equal(f.control.config().authentication.endpoint, f.config.authentication.endpoint)
+  assert.equal(f.control.config().riskAssessment, undefined)
+  f.control.setRuntimeRegistration(binding, { accessMode: 'authenticated', identityMode: 'development', providerBindings: { authentication: 'auth-a' } })
+  assert.equal(f.control.config().authentication.endpoint, `${f.origin}/auth-a`)
 })
 
 test('提供方 HTTP 响应探测仅发 OPTIONS，区分路径响应且不改配置或发业务请求', async t => {

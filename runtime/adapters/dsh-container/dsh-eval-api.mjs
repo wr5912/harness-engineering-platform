@@ -664,6 +664,11 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(error => {
   const reason = /^[a-z0-9-]+$/.test(error?.message ?? '') ? error.message : (error?.name ?? 'Error')
-  process.stderr.write(`dsh-eval-api failed: ${reason}\n`)
+  const detail = [
+    typeof error?.rpc_method === 'string' && /^[A-Za-z][A-Za-z0-9/_-]{0,127}$/.test(error.rpc_method) ? error.rpc_method : '',
+    Number.isInteger(error?.http_status) ? `HTTP ${error.http_status}` : '',
+    typeof error?.error_code === 'string' && /^[A-Za-z0-9/_-]{1,120}$/.test(error.error_code) ? error.error_code : '',
+  ].filter(Boolean)
+  process.stderr.write(`dsh-eval-api failed: ${reason}${detail.length ? ` (${detail.join(', ')})` : ''}\n`)
   process.exitCode = 2
 })

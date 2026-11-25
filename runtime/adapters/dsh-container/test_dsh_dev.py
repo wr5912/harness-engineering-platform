@@ -3177,6 +3177,7 @@ spec = importlib.util.spec_from_loader('startup_probe', SourceFileLoader('startu
 dev = importlib.util.module_from_spec(spec); spec.loader.exec_module(dev)
 base = Path(directory); dev.REPO = base / name; dev.REPO.mkdir()
 dev.STATE_ROOT = dev.REPO / 'instances'
+dev.InstanceRegistry.postgres = False
 (dev.REPO / 'config').mkdir()
 (dev.REPO / 'config/sites.json').write_text(json.dumps({'assistant':'/assistant/'}))
 dev.STARTUP_LOCK = base / 'startup.lock'; dev.instance_port_range = lambda: (int(port), int(port) + 1)

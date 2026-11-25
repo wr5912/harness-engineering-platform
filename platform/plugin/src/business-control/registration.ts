@@ -11,13 +11,15 @@ import { prepareBusinessRuntimeFile } from './secret-file.ts'
 import { validateBusinessGateway, validateBusinessProviderBindings } from './configuration.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
 import { registeredGatewayRoute } from './instance.ts'
-import type { InstanceProviderBindings } from './contracts.ts'
+import type { GatewayProviderRegistration, InstanceProviderBindings } from './contracts.ts'
 
 export function businessAccessPath(assetRoot: string): string { return workspaceConfigPath(assetRoot, 'business-access.json') }
 
 type GatewayRegistrationInput = { agentId: string; instanceId: string; sourceId: string; sourceDigest: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
 
-export async function businessAccess(assetRoot: string, validate = true, options: { recoverInstances?: boolean } = {}): Promise<Record<string, unknown> & { gateway: Record<string, unknown> }> {
+type BusinessAccessRegistration = Record<string, unknown> & { gateway: Record<string, unknown> & { providerRegistrations?: GatewayProviderRegistration[] } }
+
+export async function businessAccess(assetRoot: string, validate = true, options: { recoverInstances?: boolean } = {}): Promise<BusinessAccessRegistration> {
   const access = effectiveBusinessAccess(assetRoot, JSON.parse(await readFile(businessAccessPath(assetRoot), 'utf8')), options) as Record<string, unknown>
   const gateway = access.gateway
   if (access.schemaVersion !== 1 || typeof access.enabled !== 'boolean' || !gateway || typeof gateway !== 'object'
@@ -25,7 +27,7 @@ export async function businessAccess(assetRoot: string, validate = true, options
     throw new Error(validate ? '业务网关尚未配置，无法创建受控实例' : '业务网关登记配置无效，拒绝删除受控实例')
   }
   if (validate) validateBusinessGateway(gateway)
-  return access as Record<string, unknown> & { gateway: Record<string, unknown> }
+  return access as BusinessAccessRegistration
 }
 
 function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string): void {
@@ -42,7 +44,7 @@ function assertMatchingRegistration(instances: Record<string, unknown>[], input:
 
 export async function preflightGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string): Promise<void> {
   const access = await businessAccess(assetRoot, !remove)
-  validateBusinessProviderBindings(input.providerBindings, (access.gateway as { providerRegistrations?: any[] }).providerRegistrations)
+  validateBusinessProviderBindings(input.providerBindings, access.gateway.providerRegistrations)
   assertMatchingRegistration(access.gateway.instances as Record<string, unknown>[], input, previousSourceDigest)
   if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
 }
@@ -80,7 +82,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
   try {
     // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
     const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
-    validateBusinessProviderBindings(input.providerBindings, (access.gateway as { providerRegistrations?: any[] }).providerRegistrations)
+    validateBusinessProviderBindings(input.providerBindings, access.gateway.providerRegistrations)
     const instances = access.gateway.instances as Record<string, unknown>[]
     assertMatchingRegistration(instances, input, previousSourceDigest)
     if (!remove && access.enabled !== true && input.accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')

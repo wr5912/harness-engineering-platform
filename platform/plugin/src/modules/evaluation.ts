@@ -16,7 +16,7 @@ export function apply(ctx: Context) {
   const { assetRoot, notify } = modules
   const evaluate = createAgentsHandler(assetRoot, () => notify(['agents', 'catalog']), {}, platformModelProjection(ctx, assetRoot), undefined, 'evaluation')
   const manageEvaluation = managedRpc(assetRoot, notify, 'agents', evaluate)
-  const feedback = managedRpc(assetRoot, notify, 'agents', createFeedbackHandler(assetRoot))
+  const feedback = managedRpc(assetRoot, notify, 'agents', createFeedbackHandler(assetRoot, undefined, evaluate))
   modules.register(ctx, 'evaluation', async (endpoint, payload, signal, peer) => {
     if (endpoint.startsWith('feedback/')) return feedback(endpoint, payload, signal, peer)
     if (endpoint !== 'recent') return manageEvaluation(endpoint, payload, signal, peer)

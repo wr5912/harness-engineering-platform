@@ -37,12 +37,44 @@ elif name=="run_record.py":
     elif sys.argv[3]=="record": json.loads(sys.stdin.read())
 elif sys.argv[1]=="up":
     image="sha256:"+"1"*64
-    print(json.dumps({"image_tag":"fixture","image_id":image,"image_ref":image,"image_build_fingerprint":image,"platform":"fixture"}))
+    print(json.dumps({"image_tag":"fixture","image_id":image,"image_ref":image,"image_build_fingerprint":image,"platform":"fixture","workspace_path":"/work/project"}))
 elif sys.argv[1]=="url": print("http://127.0.0.1:3081/?token=fixture-only")
 '''
 
 
 class TestEvaluationAccess:
+    def test_failed_tool_cannot_support_a_successful_effect_review(self):
+        import scenario_analysis
+
+        case = {"case_id": "U-FIXTURE-001", "required_tool_result": {"tool": "fixture.report", "actions": ["read", "report"]}}
+        trace = self.root / "evidence" / case["case_id"] / "tools.jsonl"
+        trace.parent.mkdir(parents=True)
+        read_call = {"type": "tool/call", "data": {"name": "fixture.report", "callId": "read", "arguments": {"action": "read"}}}
+        report_call = {"type": "tool/call", "data": {"name": "fixture.report", "callId": "report", "arguments": '{"action":"report"}'}}
+        read_result = {"type": "tool/result", "data": {"message": {"toolCallId": "read", "isError": False}}}
+        report_failed = {"type": "tool/result", "data": {"message": {"toolCallId": "report", "isError": True}}}
+        report_succeeded = {"type": "tool/result", "data": {"message": {"toolCallId": "report", "isError": False}}}
+        main_log = "session.jsonl"
+        rows = [(main_log, event) for event in (read_call, read_result, report_call, report_failed)]
+        rows.append(("other-session.jsonl", report_succeeded))
+
+        def write_trace():
+            trace.write_text("\n".join(json.dumps({"session_log": log, "event": event}) for log, event in rows))
+
+        write_trace()
+        gap = scenario_analysis.missing_tool_receipt(self.root, case)
+        assert "fixture.report/report" in gap
+        result = {"case_reviews": [{"case_id": case["case_id"], "reviewed_verdict": "passed", "reason": "报告已生成"}], "findings": []}
+        trials = {case["case_id"]: [{"verdict": "inconclusive", "execution_status": "completed", "evidence_ref": str(trace.parent.relative_to(self.root))}]}
+        reviews, _ = scenario_analysis._parse_review(result, {"selected_case_ids": [case["case_id"]]}, trials, self.root,
+                                                    tool_gaps={case["case_id"]: gap})
+        assert reviews[0]["reviewed_verdict"] == "inconclusive"
+        retry_call = {**report_call, "data": {**report_call["data"], "callId": "report-retry"}}
+        retry_result = {**report_succeeded, "data": {"message": {"toolCallId": "report-retry", "isError": False}}}
+        rows.extend([(main_log, retry_call), (main_log, retry_result)])
+        write_trace()
+        assert scenario_analysis.missing_tool_receipt(self.root, case) is None
+
     def test_browser_driver_uses_measured_tools_image_and_keeps_existing_image_fallback(self):
         image = "sha256:" + "f" * 64
         for available, expected in ((image, image), (None, "fixture-runtime")):
@@ -120,7 +152,7 @@ class TestEvaluationAccess:
     @pytest.fixture(autouse=True)
     def setup(self, request):
         self.pytest_request = request
-        self.environment_patch = mock.patch.dict(os.environ, {})
+        self.environment_patch = mock.patch.dict(os.environ, {"HEP_TEST_INSTANCE_REGISTRY": "file"})
         self.environment_patch.start()
         self.pytest_request.addfinalizer(self.environment_patch.stop)
         self.temporary = tempfile.TemporaryDirectory()
@@ -154,10 +186,12 @@ class TestEvaluationAccess:
     @pytest.mark.parametrize('case_index_1', range(2))
     def test_business_evaluation_starts_through_gateway_but_fixture_remains_isolated(self, case_index_1):
         image = 'sha256:' + '1' * 64
-        report = {'image_tag': 'fixture', 'image_id': image, 'image_ref': image, 'image_build_fingerprint': image, 'platform': 'fixture'}
         fixture = tuple((None, '/fixture.json'))[case_index_1]
+        workspace = '/work/harness/workspace' if fixture else '/work/project'
+        report = {'image_tag': 'fixture', 'image_id': image, 'image_ref': image, 'image_build_fingerprint': image,
+                  'platform': 'fixture', 'workspace_path': workspace}
         with mock.patch.object(evaluation, 'checked_process', return_value=subprocess.CompletedProcess([], 0, json.dumps(report), '')) as run:
-            evaluation.start_instance('business:fixture', 'probe', mcp_fixture=fixture)
+            assert evaluation.start_instance('business:fixture', 'probe', mcp_fixture=fixture)["workspace_path"] == workspace
             command = run.call_args.args[0]
             assert ('--business-control' in command) == (fixture is None)
             if fixture is None:
@@ -173,7 +207,7 @@ class TestEvaluationAccess:
         image = 'sha256:' + '1' * 64
         report = {'image_tag': 'fixture', 'image_id': image,
                   'image_ref': producer.image_reference('fixture', image),
-                  'image_build_fingerprint': image, 'platform': 'linux/amd64'}
+                  'image_build_fingerprint': image, 'platform': 'linux/amd64', 'workspace_path': '/work/project'}
         monkeypatch.setattr(evaluation, 'checked_process', lambda *args, **kwargs:
                             subprocess.CompletedProcess([], 0, json.dumps(report), ''))
         assert evaluation.start_instance('business:fixture', 'probe') == report
@@ -187,6 +221,17 @@ class TestEvaluationAccess:
                             subprocess.CompletedProcess([], 0, json.dumps(report), ''))
         with pytest.raises(evaluation.EvaluationError, match='不可变镜像引用不一致'):
             evaluation.start_instance('business:fixture', 'probe')
+
+    @pytest.mark.parametrize("executor", ["api", "browser"])
+    def test_driver_receives_actual_runtime_workspace(self, executor, monkeypatch):
+        monkeypatch.setattr(evaluation, "driver_command", lambda *_: (["driver"], "/work/evidence"))
+        monkeypatch.setattr(evaluation, "run_cancellable_process", mock.Mock(
+            return_value=subprocess.CompletedProcess([], 0, '{"rows":[]}', '')))
+        evaluation.run_driver(executor, "http://127.0.0.1:3081/", [],
+                              {"preset_id": "fixture", "workspace_path": "/work/project", "judge_model_route": {}},
+                              self.root, 10, "fixture")
+        payload = json.loads(evaluation.run_cancellable_process.call_args.kwargs["input_text"])
+        assert payload["workspace"] == "/work/project"
 
     @pytest.mark.parametrize('case_index_1', range(3))
     def test_business_url_must_equal_validated_registered_gateway(self, case_index_1):
@@ -591,6 +636,11 @@ class TestEvaluationModelPolicy:
         self.pytest_request.addfinalizer(temporary.cleanup)
         self.root = Path(temporary.name)
         self.patch(mock.patch.object(evaluation, "REPO", self.root))
+        self.patch(mock.patch.object(evaluation, "selected_workspace_image", return_value={}))
+        # 文件模型策略夹具模拟未安装的程序，不读取现场默认模型。
+        installed = evaluation.ADAPTER.parents[2] / "config/hep-platform.env"
+        is_file = Path.is_file
+        self.patch(mock.patch.object(Path, "is_file", lambda path: path != installed and is_file(path)))
         agent = self.root / "agents/example-agent"
         agent.mkdir(parents=True)
         manifest = agent / "manifest.yaml"
@@ -620,6 +670,7 @@ class TestEvaluationModelPolicy:
         self.contract = {
             "source_kind": "business", "source_id": "business:example-agent", "experiment_id": "example-agent",
             "agent_id": "example-agent", "required_env_names": ["DEEPSEEK_API_KEY", "LOCAL_LLM_BASE_URL", "OPS_MCP_URL"],
+            "candidate_root": str(agent / "dsh"),
             "image": {"local_image_tag": "fixture", "build_fingerprint": "sha256:" + "1" * 64},
         }
         self.cases = [{"case_id": "U-INS-001"}]
@@ -647,7 +698,7 @@ class TestEvaluationModelPolicy:
         image = "sha256:" + "1" * 64
         reply = subprocess.CompletedProcess([], 0, json.dumps({
             "image_tag": "fixture", "image_id": image, "image_ref": image,
-            "image_build_fingerprint": image, "platform": "fixture",
+            "image_build_fingerprint": image, "platform": "fixture", "workspace_path": "/work/project",
         }), "")
         with mock.patch.object(evaluation, "checked_process", return_value=reply) as process:
             evaluation.start_instance(self.contract["source_id"], "eval-fixture", path)
@@ -758,7 +809,7 @@ class TestEvaluationInterpreter:
         fallback.write_text("#!/bin/sh\necho unavailable-python3 >&2\nexit 77\n")
         fallback.chmod(0o755)
         environment = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
-                           HEP_PYTHON=sys.executable, HARNESS_PYTHON=sys.executable)
+                           HEP_PYTHON=sys.executable, HARNESS_PYTHON=sys.executable, HEP_TEST_INSTANCE_REGISTRY="file")
         environment.pop("DSH_EVAL_DSH_DEV", None)
         self.patch(mock.patch.dict(os.environ, environment, clear=True))
         self.patch(mock.patch.object(evaluation, "REPO", self.root))

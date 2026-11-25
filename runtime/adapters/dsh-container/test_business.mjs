@@ -8,6 +8,8 @@ import test from 'node:test'
 import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, renderBusinessInstance, syncSourceMcp } from './business.ts'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
 import { bindPlatformEntry } from '../../../platform/plugin/src/business-control/runtime-address.ts'
+import { overrideProgramRoot } from '../../../platform/testkit/index.mts'
+import { projectedRegistration } from '../../../platform/store/gateway-projection.mts'
 const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
 const yaml = require('js-yaml')
 
@@ -17,6 +19,7 @@ function legacyFixtureCredential(root) {
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'business-startup-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.after(overrideProgramRoot(root))
   const pluginRoot = join(root, 'plugin'), assetRoot = join(root, 'data'), managed = join(root, 'managed')
   mkdirSync(join(pluginRoot, 'lib'), { recursive: true }); mkdirSync(join(assetRoot, 'config'), { recursive: true }); mkdirSync(managed)
   mkdirSync(join(pluginRoot, 'business'))
@@ -97,6 +100,31 @@ test('启动配置只读核验，拒绝容器不可达协调器、未构建插�
   }
   writeFileSync(f.file, JSON.stringify(f.config)); writeFileSync(f.config.sharedSecretFile, 'short')
   assert.throws(() => readBusinessLaunchConfig(f.file))
+})
+
+test('已配置控制提供方的共享实例使用签名通道，启动前拒绝过期预览', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.config.assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true,
+    gateway: { instances: [], providerRegistrations: [{ id: 'risk-fixture', kind: 'riskAssessment', endpoint: 'http://host.docker.internal:53189/risk' }] } }))
+  const input = { ...f.input, accessMode: 'anonymous', identityMode: 'development', providerBindings: { riskAssessment: 'risk-fixture' } }
+  const rendered = renderBusinessInstance(f.config, input)
+  assert.deepEqual(rendered.runtimeConfig.access.providerBindings, input.providerBindings)
+  assert.deepEqual(rendered.registration.provider_bindings, input.providerBindings)
+  assert.ok(yaml.load(rendered.compose).services.dsh.volumes.some(volume => volume.source === f.config.sharedSecretFile && volume.read_only))
+  assert.throws(() => readBusinessLaunchConfig(f.file, { ...input, expectedProviderConfigSha256: 'sha256:' + 'a'.repeat(64) }), /配置与预览不一致/)
+})
+
+test('网关缓存保留业务绑定和开发反馈开关，只对外投影许可字段', () => {
+  const control = { origin: 'http://127.0.0.1:53421', runtime_generation: 'test-generation', source_digest: 'sha256:' + 'a'.repeat(64),
+    access_mode: 'anonymous', identity_mode: 'development', provider_bindings: { riskAssessment: 'risk-fixture' }, feedback_mode: true,
+    internal_data: '不要进入缓存' }
+  const record = { name: 'zz-test-projection', agent_id: 'daily-inspection-assistant', business_control: control }
+  const projected = projectedRegistration(record)
+  assert.equal(projected.business_control.feedback_mode, true)
+  assert.deepEqual(projected.business_control.provider_bindings, control.provider_bindings)
+  assert.equal(projected.business_control.internal_data, undefined)
+  assert.equal(projectedRegistration({ ...record, business_control: { ...control, identity_mode: 'published' } }).business_control.feedback_mode, undefined)
+  assert.equal(projectedRegistration({ ...record, business_control: { ...control, provider_bindings: { unknown: 'invalid' } } }), null)
 })
 
 test('开发模式从数据根登记读取，不依赖启动配置副本', t => {

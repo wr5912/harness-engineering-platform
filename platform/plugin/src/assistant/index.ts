@@ -15,7 +15,7 @@ import { mcpCredentialEdit } from './mcp.ts'
 // 平台工具在原生 Session 中执行，以平台管理身份调用业务接口。
 const managementPeer = { principal: { kind: 'owner' } } as unknown as Parameters<ConnectionRpcHandler>[3]
 import { assistantConfiguration, normalizeManagementContext, type NativeSkills } from './business-assets.ts'
-import { assistantActions, assistantActionContract, type AssistantDomain } from './tool-contracts.ts'
+import { assistantActions, assistantActionContract, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
 import { TOOL_INPUT_JSON_RETRY_POLICY, toolInputJsonRetrySchema } from './tool-input-recovery.ts'
 import { decisionExtractionModelContract, normalizeDecisionModelSubmission } from '../evaluation/decision-dataset-contract.ts'
 import type { DocumentReader } from './documents.ts'
@@ -51,6 +51,7 @@ const readActions = new Set(['research/read-reference', 'research/validate', 'le
 for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/usage', 'runtime-images/prune']) readActions.add(action)
 for (const action of ['control/status', 'compositionDetails']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
+for (const action of feedbackReadActions) readActions.add(action)
 readActions.add('cases/renumber-preview')
 readActions.add('cases/reorder-preview')
 readActions.add('versions/migration-plan')
@@ -293,6 +294,12 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
         if (!['development', 'published'].includes(value.identity_mode)) throw new Error('业务实例预览缺少身份验证阶段，请重新核对')
         frozen.access_mode = value.access_mode
         frozen.identity_mode = value.identity_mode
+        const providerDigest = value.provider_config_sha256
+        if (Object.values(input.provider_bindings ?? {}).some(Boolean) && (typeof providerDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(providerDigest))) {
+          throw new Error('业务实例预览缺少提供方配置摘要，请重新核对')
+        }
+        if (providerDigest) frozen.expected_provider_config_sha256 = providerDigest
+        if (input.feedback_mode === true && value.plan?.business_control?.feedback_mode !== true) throw new Error('业务实例预览缺少评测反馈模式，请重新核对')
       }
       return frozen
     }

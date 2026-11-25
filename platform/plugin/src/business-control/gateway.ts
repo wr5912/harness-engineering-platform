@@ -1,109 +1,27 @@
 import { background } from '../background.ts'
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { sharedInstanceIdentity, getBusinessControl } from './core.ts'
 import { resolveGatewayInstance, type BusinessGatewayInstance, type RegisteredBusinessInstance } from './instance.ts'
-import { readMcpSharedToken } from '../mcp/store.ts'
 import { createAgentAccessHandler } from '../agent-access/index.ts'
 import { createExternalAccessHandler } from '../instances/external/index.ts'
+import { limitedText } from '../../../../plugins/mcp-manager/limits.ts'
+import { receiveNativeFeedback } from '../evaluation/feedback.ts'
+import { FeedbackCaptureError, feedbackSelectionRequest, type FeedbackSelection, type NativeFeedbackItem } from './native-feedback.ts'
+import { businessFeedbackPath } from './contracts.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
-import type { BusinessContext, ControlSnapshot, InstanceBinding, ReplicaBatch, ReplicaObservation, ReplicaSynchronization, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule, GatewayProviderRegistration } from './contracts.ts'
+import type { BusinessContext, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule, GatewayProviderRegistration } from './contracts.ts'
 
-const CONTEXT_HEADER = 'x-harness-business-context'
-const SIGNATURE_HEADER = 'x-harness-business-signature'
-const SIGNATURE_TTL_MS = 2_000
+import { BusinessTransportError, businessAssertionHeaders, readBusinessAssertionValue, readBusinessSecret, requireBusinessToken, signBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './transport.ts'
+
+const instanceRoute = /^\/agents\/([a-z0-9-]+)\/instances\/([a-z0-9-]+)(\/.*)?$/
+const namedLogin = ({ providerBindings }: BusinessGatewayInstance) => Boolean(providerBindings?.authentication || providerBindings?.identityTrust)
 export interface BusinessGatewayConfig {
   host: string; port: number; publicOrigin: string; sharedSecretFile?: string
   proxyOrigin?: string
   instances: BusinessGatewayInstance[]; managementUrl?: string; providerRegistrations?: GatewayProviderRegistration[]
-}
-export interface RuntimeAssertion { context?: BusinessContext; binding: InstanceBinding; snapshot?: ControlSnapshot; snapshotVersion?: number; acknowledgement?: Pick<ControlSnapshot, 'restrictionVersion' | 'leaseId'>; observation?: ReplicaObservation; batch?: ReplicaBatch; synchronization?: ReplicaSynchronization; requestDigest?: string; issuedAt?: number; nonce?: string }
-
-export function businessAssertionHeaders(assertion: RuntimeAssertion): Record<string, string> {
-  return { [CONTEXT_HEADER]: Buffer.from(JSON.stringify(assertion)).toString('base64url') }
-}
-export function readBusinessAssertion(headers: IncomingMessage['headers'], binding: InstanceBinding): RuntimeAssertion {
-  try {
-    const encoded = headers[CONTEXT_HEADER]
-    if (typeof encoded !== 'string' || encoded.length > 256_000) throw new Error()
-    return readBusinessAssertionValue(JSON.parse(Buffer.from(encoded, 'base64url').toString()), binding)
-  } catch { throw new BusinessTransportError('binding', '业务上下文或实例绑定无效') }
-}
-/** 正文已按传输字节校验，无需转换成 Header 再施加编码长度限制。 */
-export function readBusinessAssertionValue(value: unknown, binding: InstanceBinding): RuntimeAssertion {
-  try {
-    const assertion = value as RuntimeAssertion
-    if (!assertion?.binding || Object.entries(binding).some(([key, value]) => assertion.binding[key as keyof InstanceBinding] !== value)) throw new Error()
-    if (assertion.context && (assertion.context.sourceDigest !== binding.sourceDigest
-      || ['workspaceId', 'agentId', 'instanceId', 'runtimeGeneration'].some(key => assertion.context!.scope?.[key as keyof BusinessContext['scope']] !== binding[key as keyof InstanceBinding]))) throw new Error()
-    return assertion
-  } catch { throw new BusinessTransportError('binding', '业务上下文或实例绑定无效') }
-}
-export class BusinessTransportError extends Error {
-  constructor(readonly stage: string, message: string) { super(`business_${stage}_invalid: ${message}`) }
-}
-export function requireBusinessToken(authorization: unknown, assetRoot: string): void {
-  let expected: Buffer
-  try { expected = Buffer.from(`Bearer ${readMcpSharedToken(assetRoot)}`) }
-  catch { throw new BusinessTransportError('token', '业务接入凭据不可用') }
-  const actual = Buffer.from(typeof authorization === 'string' ? authorization : '')
-  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new BusinessTransportError('token', '业务接入凭据无效')
-}
-
-export function readBusinessSecret(path?: string): Buffer {
-  if (!path) throw new Error('需要登录的发布实例缺少业务接入共享密钥')
-  const value = readFileSync(path)
-  if (value.length < 32) throw new Error('业务接入共享密钥必须至少为 32 字节')
-  return value
-}
-
-/** 只固定 RPC 方法与参数，排除每次传输生成的 JSON-RPC ID。 */
-export function businessRpcDigest(value: { method?: unknown; params?: unknown }): string {
-  if (!value || typeof value.method !== 'string' || !value.method) throw new Error('业务 MCP 请求体无效')
-  const payload = { method: value.method, ...(value.params === undefined ? {} : { params: value.params }) }
-  const canonical = JSON.stringify(payload, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
-    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
-  return createHash('sha256').update(canonical).digest('hex')
-}
-
-/** 绑定实际接收实例、HTTP 方法和路径；不把入站用户 Header 当作身份。 */
-export function signBusinessAssertion(secret: Buffer, assertion: RuntimeAssertion, method: string, path: string): Record<string, string> {
-  const encoded = Buffer.from(JSON.stringify(assertion)).toString('base64url')
-  return { [CONTEXT_HEADER]: encoded, [SIGNATURE_HEADER]: createHmac('sha256', secret).update(`${method}\n${path}\n${encoded}`).digest('base64url') }
-}
-export function verifyBusinessAssertion(secret: Buffer, headers: IncomingMessage['headers'], method: string, path: string, binding: InstanceBinding, nonces: Map<string, number>, now = Date.now()): RuntimeAssertion {
-  const encoded = headers[CONTEXT_HEADER]; const signature = headers[SIGNATURE_HEADER]
-  if (typeof encoded !== 'string' || encoded.length > 256_000 || typeof signature !== 'string') throw new Error('缺少受信业务上下文')
-  const expected = createHmac('sha256', secret).update(`${method}\n${path}\n${encoded}`).digest()
-  const supplied = Buffer.from(signature, 'base64url')
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Error('业务上下文签名无效')
-  const assertion = readBusinessAssertion(headers, binding)
-  verifyFreshAssertion(assertion, nonces, now)
-  return assertion
-}
-function verifyFreshAssertion(assertion: RuntimeAssertion, nonces: Map<string, number>, now = Date.now()): void {
-  if (typeof assertion.issuedAt !== 'number' || !Number.isSafeInteger(assertion.issuedAt) || Math.abs(now - assertion.issuedAt) > SIGNATURE_TTL_MS || typeof assertion.nonce !== 'string' || assertion.nonce.length < 16) throw new Error('业务上下文已失效')
-  for (const [nonce, expiry] of nonces) if (expiry < now) nonces.delete(nonce)
-  if (nonces.has(assertion.nonce)) throw new Error('业务上下文已使用')
-  nonces.set(assertion.nonce, now + SIGNATURE_TTL_MS)
-}
-
-export function signBusinessControlAssertion(secret: Buffer, assertion: RuntimeAssertion, method: string, path: string): { assertion: RuntimeAssertion; signature: string } {
-  return { assertion, signature: createHmac('sha256', secret).update(`${method}\n${path}\n${JSON.stringify(assertion)}`).digest('base64url') }
-}
-export function verifyBusinessControlAssertion(secret: Buffer, body: Record<string, any>, method: string, path: string, binding: InstanceBinding, nonces: Map<string, number>): RuntimeAssertion {
-  // 已有控制调用仍可完成；新 Runtime 直接签 JSON 正文，不携带 Header 编码的观察。
-  if (body[CONTEXT_HEADER]) return verifyBusinessAssertion(secret, body, method, path, binding, nonces)
-  if (typeof body.signature !== 'string') throw new Error('缺少受信控制签名')
-  const expected = createHmac('sha256', secret).update(`${method}\n${path}\n${JSON.stringify(body.assertion)}`).digest()
-  const supplied = Buffer.from(body.signature, 'base64url')
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Error('控制正文签名无效')
-  const assertion = readBusinessAssertionValue(body.assertion, binding)
-  verifyFreshAssertion(assertion, nonces)
-  return assertion
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
@@ -125,7 +43,7 @@ async function readControlRequest(req: IncomingMessage): Promise<Record<string, 
   return value
 }
 function escapeHtml(value: unknown): string { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;') }
-function renderBusinessGatewayHome(input: { identity?: AuthenticatedIdentity; availableAgents: { agentId: string }[]; anonymousInstances?: BusinessGatewayInstance[]; unavailableCount?: number; rules: AgentAccessRule[]; facts: RiskFact[]; restrictions: Restriction[]; authenticationMessage: string; managementUrl?: string; riskProvider: boolean; accessProvider: boolean; agentStatuses: { agentId: string; instanceId: string; pinnedSourceDigest?: string; status: AgentInstanceStatus }[]; operations: readonly OperationRule[] }): string {
+function renderBusinessGatewayHome(input: { identity?: AuthenticatedIdentity; availableAgents: { agentId: string }[]; anonymousInstances?: BusinessGatewayInstance[]; unavailableCount?: number; rules: AgentAccessRule[]; facts: RiskFact[]; restrictions: Restriction[]; authenticationMessage: string; managementUrl?: string; sessionEndpoint?: string; riskProvider: boolean; accessProvider: boolean; agentStatuses: { agentId: string; instanceId: string; pinnedSourceDigest?: string; status: AgentInstanceStatus }[]; operations: readonly OperationRule[] }): string {
   const { identity, availableAgents, rules, facts, restrictions } = input
   const pair = (label: string, value: unknown) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`
   const scoped = (scope: { instanceId?: string; sessionId?: string; serverId?: string }) => [scope.instanceId && `实例 ${scope.instanceId}`, scope.sessionId && `会话 ${scope.sessionId}`, scope.serverId && `服务 ${scope.serverId}`].filter(Boolean).join('；') || 'Agent 范围（适用于全部实例）'
@@ -160,7 +78,7 @@ function renderBusinessGatewayHome(input: { identity?: AuthenticatedIdentity; av
   const visitor = identity ? `<p class="visitor">当前访问者：${escapeHtml(identity.subject.id)}；会话有效至 ${escapeHtml(identity.expiresAt)}。个人登录用于区分业务上下文，不代替智能体的凭据、可信来源与实例绑定核验。</p>` : input.anonymousInstances?.length ? '<p>无需登录的实例可直接打开；其他业务实例使用个人凭据登录。无需登录的访问者共享同一实例的历史和工作区数据。</p>' : '<p>先使用个人凭据登录；登录身份用于会话隔离，智能体身份、风险评估与访问控制的对象是业务 Agent。</p>'
   const publicLinks = (input.anonymousInstances ?? []).map(item => `<p><a href="/agents/${escapeHtml(item.agentId)}/instances/${escapeHtml(item.instanceId)}/">${escapeHtml(item.agentId)} · ${escapeHtml(item.instanceId)}</a>（无需登录；共享此实例的历史和数据）</p>`).join('')
   const directory = identity ? `<h2>我的业务智能体</h2>${availableAgents.length ? availableAgents.map(item => `<p><a href="/agents/${escapeHtml(item.agentId)}/">${escapeHtml(item.agentId)}</a></p>`).join('') : '<p>当前没有可以进入的已认证业务智能体。</p>'}${publicLinks}${input.unavailableCount ? `<p role="status">${input.unavailableCount} 个已登记实例无法核对，请在平台实例管理检查来源与状态。</p>` : ''}` : publicLinks ? `<h2>无需登录的业务智能体</h2>${publicLinks}` : ''
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>统一网关</title><style>body{max-width:1000px;margin:5vh auto;padding:24px;font:16px/1.6 system-ui;background:Canvas;color:CanvasText}h1,h2,h3{line-height:1.3}.notice{padding:14px 18px;border:1px solid #b58b31;border-radius:8px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:24px}.card{padding:20px;border:1px solid #8886;border-radius:10px;min-width:0}.card h2{margin-top:0;font-size:20px}dt{font-weight:600}dd{margin:0 0 10px;overflow-wrap:anywhere}li{overflow-wrap:anywhere}.agent-risk{border-top:1px solid #8884;margin-top:16px}input,button{font:inherit;padding:7px 10px;margin:4px}input{max-width:65%}a{color:LinkText}@media(max-width:900px){.cards{grid-template-columns:1fr}body{padding:16px;margin:1vh auto}}</style></head><body><h1>统一网关</h1><p>所有实例经网关核对来源与接入通道；发布实例另需通过智能体身份签名和访问规则。</p>${visitor}<p class="notice"><strong>原生定时任务已开放。</strong>定时任务尚未纳入检测、防护闭环；到期投递不代表巡检或报表已经执行，需核对实际任务回执。</p><form id="login"><label>${identity ? '更换个人凭据' : '个人访问凭据'} <input id="credential" type="password" autocomplete="off" required></label><button>登录</button></form><p id="message" role="status">${escapeHtml(input.authenticationMessage)}</p>${identity ? '<button id="logout">退出</button>' : ''}${directory}<div class="cards"><section class="card"><h2>智能体身份</h2><h3>认证方式与凭据</h3>${auth}<h3>可信来源与身份状态</h3>${trust}</section><section class="card"><h2>风险评估</h2><p>开启第三方风险评估后，适用的业务输入、工具执行、报告发布和下载会自动触发评估，并按策略联动访问限制；手动重评用于辅助复核。</p><p>${input.riskProvider ? '已配置风险提供方；以下展示当前业务上下文内 Agent 的真实评估记录。' : '未启用第三方风险评估；业务请求继续按访问控制策略和手动限制执行。'}</p>${identity ? riskRows || '<p>当前没有可核验的实例风险状态。</p>' : '<p>登录后展示本人可见业务 Agent 的自动评估状态、时间、依据和限制。</p>'}</section><section class="card"><h2>访问控制</h2><p>${input.accessProvider ? '第三方访问控制优先，服务无法提供有效结果时使用手动配置；明确禁止仍执行禁止。' : '当前使用手动访问策略。'}</p>${authorization}</section></div><p>${management || '功能配置请在平台“统一网关”管理页完成。'}业务入口不提供管理配置写入。</p><script>const output=document.getElementById('message');document.getElementById('login').onsubmit=async e=>{e.preventDefault();const field=document.getElementById('credential');const value=field.value;field.value='';const response=await fetch('/session',{method:'POST',headers:{authorization:'Bearer '+value}});if(response.ok)location.reload();else output.textContent='凭据无效或身份服务不可用。'};const logout=document.getElementById('logout');if(logout)logout.onclick=async()=>{await fetch('/session',{method:'DELETE'});location.reload()};</script></body></html>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>统一网关</title><style>body{max-width:1000px;margin:5vh auto;padding:24px;font:16px/1.6 system-ui;background:Canvas;color:CanvasText}h1,h2,h3{line-height:1.3}.notice{padding:14px 18px;border:1px solid #b58b31;border-radius:8px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:24px}.card{padding:20px;border:1px solid #8886;border-radius:10px;min-width:0}.card h2{margin-top:0;font-size:20px}dt{font-weight:600}dd{margin:0 0 10px;overflow-wrap:anywhere}li{overflow-wrap:anywhere}.agent-risk{border-top:1px solid #8884;margin-top:16px}input,button{font:inherit;padding:7px 10px;margin:4px}input{max-width:65%}a{color:LinkText}@media(max-width:900px){.cards{grid-template-columns:1fr}body{padding:16px;margin:1vh auto}}</style></head><body><h1>统一网关</h1><p>所有实例经网关核对来源与接入通道；发布实例另需通过智能体身份签名和访问规则。</p>${visitor}<p class="notice"><strong>原生定时任务已开放。</strong>定时任务尚未纳入检测、防护闭环；到期投递不代表巡检或报表已经执行，需核对实际任务回执。</p><form id="login" data-session-endpoint="${escapeHtml(input.sessionEndpoint ?? '/session')}"><label>${identity ? '更换个人凭据' : '个人访问凭据'} <input id="credential" type="password" autocomplete="off" required></label><button>登录</button></form><p id="message" role="status">${escapeHtml(input.authenticationMessage)}</p>${identity ? '<button id="logout">退出</button>' : ''}${directory}<div class="cards"><section class="card"><h2>智能体身份</h2><h3>认证方式与凭据</h3>${auth}<h3>可信来源与身份状态</h3>${trust}</section><section class="card"><h2>风险评估</h2><p>开启第三方风险评估后，适用的业务输入、工具执行、报告发布和下载会自动触发评估，并按策略联动访问限制；手动重评用于辅助复核。</p><p>${input.riskProvider ? '已配置风险提供方；以下展示当前业务上下文内 Agent 的真实评估记录。' : '未启用第三方风险评估；业务请求继续按访问控制策略和手动限制执行。'}</p>${identity ? riskRows || '<p>当前没有可核验的实例风险状态。</p>' : '<p>登录后展示本人可见业务 Agent 的自动评估状态、时间、依据和限制。</p>'}</section><section class="card"><h2>访问控制</h2><p>${input.accessProvider ? '第三方访问控制优先，服务无法提供有效结果时使用手动配置；明确禁止仍执行禁止。' : '当前使用手动访问策略。'}</p>${authorization}</section></div><p>${management || '功能配置请在平台“统一网关”管理页完成。'}业务入口不提供管理配置写入。</p><script>const output=document.getElementById('message');const form=document.getElementById('login');form.onsubmit=async e=>{e.preventDefault();const field=document.getElementById('credential');const value=field.value;field.value='';const response=await fetch(form.dataset.sessionEndpoint,{method:'POST',headers:{authorization:'Bearer '+value}});if(response.ok)location.reload();else output.textContent='凭据无效或身份服务不可用。'};const logout=document.getElementById('logout');if(logout)logout.onclick=async()=>{await fetch(form.dataset.sessionEndpoint,{method:'DELETE'});location.reload()};</script></body></html>`
 }
 function renderInstanceChoice(agentId: string, instances: BusinessGatewayInstance[], unavailableCount = 0): string {
   const links = instances.map(value => `<li><a href="/agents/${escapeHtml(agentId)}/instances/${escapeHtml(value.instanceId)}/">${escapeHtml(value.instanceId)}</a>${value.sourceId ? ` · ${escapeHtml(value.sourceId)}` : ''}</li>`).join('')
@@ -202,19 +120,21 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   }
   const { createProxyServer } = await import('httpxy')
   const proxy = createProxyServer({ xfwd: false, ws: true })
-  const sessions = new Map<string, { headers: Record<string, string | undefined>; expiresAt: number }>()
+  const sessions = new Map<string, { headers: Record<string, string | undefined>; expiresAt: number; base: string; revision: string }>()
   const connections = new Set<Duplex>()
   const browserConnections = new Map<string, Set<Duplex>>()
   const cookieValue = (req: IncomingMessage, name: string) => req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`))?.slice(name.length + 1)
-  const browserSessionId = (req: IncomingMessage) => cookieValue(req, 'harness-business')
+  const sessionBase = (selected?: BusinessGatewayInstance) => selected && namedLogin(selected) ? `/agents/${selected.agentId}/instances/${selected.instanceId}/` : '/'
+  const sessionCookie = (base: string) => base === '/' ? 'harness-business' : 'harness-business-instance'
+  const browserSessionId = (req: IncomingMessage, selected?: BusinessGatewayInstance) => cookieValue(req, sessionCookie(sessionBase(selected)))
   const lifetime = new AbortController()
   background('装载业务控制权限投影', () => control.refreshAuthority(), { signal: lifetime.signal })
-  const headerForIdentity = (req: IncomingMessage): Record<string, string | undefined> => {
-    if (req.headers.authorization) return businessRequestHeaders(req)
-    const key = browserSessionId(req)
+  const credentialForIdentity = (req: IncomingMessage, selected?: BusinessGatewayInstance): { headers: Record<string, string | undefined>; revision?: string } => {
+    if (req.headers.authorization) return { headers: businessRequestHeaders(req) }
+    const key = browserSessionId(req, selected)
     const session = key ? sessions.get(key) : undefined
-    if (!session || session.expiresAt <= Date.now()) return {}
-    return session.headers
+    if (!session || session.base !== sessionBase(selected) || session.expiresAt <= Date.now()) return { headers: {} }
+    return session
   }
   const requestOrigin = (req: IncomingMessage): URL | undefined => {
     // 门户转发 Host 时可能去掉端口；只接受已配置的代理来源及其协议。
@@ -229,9 +149,10 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     if (!expected) throw new Error('业务请求来源无效')
     return expected
   }
-  const admit = async (req: IncomingMessage, transport: 'http' | 'websocket', binding?: Pick<InstanceBinding, 'agentId' | 'instanceId'>) => {
+  const admit = async (req: IncomingMessage, transport: 'http' | 'websocket', selected?: BusinessGatewayInstance, expectedRevision?: string) => {
     assertOrigin(req)
-    const identity = await control.authenticate({ transport, method: req.method || 'GET', path: req.url || '/', headers: headerForIdentity(req) }, lifetime.signal, binding)
+    const { headers, revision } = credentialForIdentity(req, selected)
+    const identity = await control.authenticate({ transport, method: req.method || 'GET', path: req.url || '/', headers }, lifetime.signal, selected, expectedRevision ?? revision)
     return identity
   }
   const assertionFor = (instance: RegisteredBusinessInstance, context?: BusinessContext): RuntimeAssertion => control.isUnrestrictedInstance(instance.binding)
@@ -239,15 +160,17 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     : { binding: instance.binding, context, snapshotVersion: control.currentRestrictionVersion(), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') }
   const prepare = async (req: IncomingMessage, transport: 'http' | 'websocket', res?: ServerResponse) => {
     const url = new URL(req.url || '/', origin)
-    const match = /^\/agents\/([a-z0-9-]+)\/instances\/([a-z0-9-]+)(\/.*)?$/.exec(url.pathname)
+    const match = instanceRoute.exec(url.pathname)
     if (!match) throw new Error('请选择已开放业务实例')
     const selected = currentInstances().find(instance => instance.agentId === match[1] && instance.instanceId === match[2])
     if (!selected) throw new Error('业务实例未开放')
     const externalOrigin = selected.accessMode === 'anonymous' ? requestOrigin(req) ?? origin : assertOrigin(req)
     const instance = await resolveGatewayInstance(assetRoot, selected)
     const route = match[3] || '/'
+    if (route === businessFeedbackPath) assertOrigin(req)
     if (!allowedBusinessPath(route, req.method || 'GET', transport)) throw new Error('业务路径未开放')
-    const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await admit(req, transport, instance.binding)
+    const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await admit(req, transport, selected)
+    const sessionId = selected.accessMode === 'anonymous' || req.headers.authorization ? undefined : browserSessionId(req, selected)
     control.registerInstance(instance.binding)
     const context = control.createContext(identity, instance.binding)
     control.assert(context, 'agent:access', [{ kind: 'agent', id: selected.agentId }])
@@ -269,7 +192,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     Object.assign(req.headers, control.isUnrestrictedInstance(instance.binding) ? businessAssertionHeaders(assertionFor(instance, context))
       : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), assertionFor(instance, context), req.method || 'GET', path))
     req.headers.host = new URL(instance.origin).host
-    return instance
+    return { ...instance, sessionId }
   }
   const machineAccess = createAgentAccessHandler(assetRoot)
   const externalAccess = createExternalAccessHandler(assetRoot)
@@ -297,7 +220,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
             } catch { unavailableCount++ }
             continue
           }
-          if (identity) {
+          if (identity && !namedLogin(selected)) {
             const rule = control.config().agents.find(item => item.agentId === selected.agentId)
             if (selected.identityMode !== 'development' && (!rule?.enabled || !rule.subjects.includes(identity.subject.id)
               || !rule.actions.includes('*') && !rule.actions.includes('agent:access'))) continue
@@ -324,23 +247,34 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         res.end(renderBusinessGatewayHome({ identity, availableAgents: [...new Map(availableAgents.map(item => [item.agentId, item])).values()], anonymousInstances, unavailableCount, rules, facts: identity ? status.riskFacts.filter(fact => fact.scope.subjectId === identity.subject.id && visible(fact.scope)) : [], restrictions: identity ? status.restrictions.filter(item => visible(item.scope)) : [], authenticationMessage, managementUrl: currentManagementUrl(), riskProvider: !!control.config().riskAssessment, accessProvider: !!control.config().accessAuthorization, agentStatuses, operations: control.config().operations || [] }))
         return
       }
-      if (req.url === '/session' && req.method === 'POST') {
-        const identity = await admit(req, 'http')
-        const bearer = businessRequestHeaders(req)
-        if (!bearer.authorization) return json(res, 401, { error: '个人凭据缺失' })
-        const previousId = browserSessionId(req)
-        if (previousId) { sessions.delete(previousId); for (const socket of browserConnections.get(previousId) || []) socket.destroy(); browserConnections.delete(previousId) }
+      const login = /^\/agents\/([a-z0-9-]+)\/instances\/([a-z0-9-]+)\/session$/.exec(req.url || '')
+      if ((req.url === '/session' || login) && (req.method === 'POST' || req.method === 'DELETE')) {
+        const origin = assertOrigin(req)
+        const selected = login ? currentInstances().find(item => item.agentId === login[1] && item.instanceId === login[2]) : undefined
+        if (login && (!selected || selected.accessMode === 'anonymous' || !namedLogin(selected))) return json(res, 404, { error: '实例未开放单独登录' })
+        const base = sessionBase(selected), key = browserSessionId(req, selected)
+        const cookie = `${sessionCookie(base)}=`
+        const attributes = `; HttpOnly; SameSite=Strict; Path=${base}${origin.protocol === 'https:' ? '; Secure' : ''}`
+        const clear = () => {
+          if (!key || sessions.get(key)?.base !== base) return
+          sessions.delete(key)
+          for (const socket of browserConnections.get(key) || []) socket.destroy()
+          browserConnections.delete(key)
+        }
+        if (req.method === 'DELETE') {
+          clear()
+          res.setHeader('set-cookie', cookie + attributes + '; Max-Age=0')
+          return json(res, 200, { ended: true })
+        }
+        if (!req.headers.authorization) return json(res, 401, { error: '个人凭据缺失' })
+        const revision = control.authenticationRevision(selected)
+        const identity = await admit(req, 'http', selected, revision)
+        if (control.authenticationRevision(selected) !== revision) return json(res, 409, { error: '登录配置已变化，请重试' })
+        clear()
         const id = randomBytes(32).toString('base64url')
-        sessions.set(id, { headers: bearer, expiresAt: Date.parse(identity.expiresAt) })
-        res.setHeader('set-cookie', `harness-business=${id}; HttpOnly; SameSite=Strict; Path=/${assertOrigin(req).protocol === 'https:' ? '; Secure' : ''}`)
+        sessions.set(id, { headers: businessRequestHeaders(req), expiresAt: Date.parse(identity.expiresAt), base, revision })
+        res.setHeader('set-cookie', cookie + id + attributes)
         return json(res, 200, { subject: identity.subject, expiresAt: identity.expiresAt })
-      }
-      if (req.url === '/session' && req.method === 'DELETE') {
-        assertOrigin(req)
-        const key = browserSessionId(req)
-        if (key) { sessions.delete(key); for (const socket of browserConnections.get(key) || []) socket.destroy(); browserConnections.delete(key) }
-        res.setHeader('set-cookie', 'harness-business=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
-        return json(res, 200, { ended: true })
       }
       const legacy = /^\/agents\/([a-z0-9-]+)\/$/.exec(req.url || '')
       if (legacy && req.method === 'GET') {
@@ -411,17 +345,45 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
             : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
       }
       const instance = await prepare(req, 'http', res)
+      if (new URL(req.url || '/', instance.origin).pathname === instance.basePath + businessFeedbackPath) {
+        if (!instance.feedbackSourceId) throw new FeedbackCaptureError(404, '本实例未启用评测反馈模式')
+        if (req.method !== 'POST') throw new FeedbackCaptureError(405, '反馈请求须使用 JSON POST')
+        let body: unknown
+        try { body = await readControlRequest(req) } catch { throw new FeedbackCaptureError(400, '反馈请求须使用 JSON POST') }
+        const request = feedbackSelectionRequest(body)
+        const headers = new Headers({ 'content-type': 'application/json' })
+        for (const [name, value] of Object.entries(req.headers)) {
+          if (typeof value === 'string' && (name.startsWith('x-harness-') || name === 'x-forwarded-host' || name === 'x-forwarded-proto')) headers.set(name, value)
+        }
+        const abort = new AbortController()
+        res.once('close', () => abort.abort())
+        let answer: Response
+        try { answer = await fetch(new URL(req.url!, instance.origin), { method: 'POST', headers, body: JSON.stringify(request),
+          redirect: 'error', signal: AbortSignal.any([lifetime.signal, abort.signal, AbortSignal.timeout(5000)]) }) }
+        catch { throw new FeedbackCaptureError(503, '实例原生反馈读取失败，可稍后重试') }
+        if (!answer.ok) {
+          const message = await limitedText(answer, 4096).then(value => JSON.parse(value)?.error).catch(() => undefined)
+          throw new FeedbackCaptureError(answer.status, typeof message === 'string' ? message.slice(0, 180) : '实例未确认原生反馈')
+        }
+        const packet = await limitedText(answer, 512 * 1024).then(value => JSON.parse(value) as FeedbackSelection & { item?: NativeFeedbackItem })
+          .catch(() => { throw new FeedbackCaptureError(503, '实例反馈回执无效或超出大小限制') })
+        if (!request.native_version) return json(res, 200, packet)
+        const receipt = await receiveNativeFeedback(assetRoot, instance.binding, instance.feedbackSourceId, request, packet)
+        return json(res, 200, { status: receipt.status, feedback_id: receipt.feedback.id, native_version: receipt.feedback.native_version })
+      }
       await proxy.web(req, res, { target: instance.origin })
     } catch (error) {
+      if (error instanceof FeedbackCaptureError && !res.headersSent) return json(res, error.status, { error: error.message })
       const status = (error as { httpStatus?: number }).httpStatus || 403
-      const match = /^\/agents\/([a-z0-9-]+)(?:\/instances\/[a-z0-9-]+)?\/$/.exec(req.url || '')
-      let knownAgent = false
-      try { knownAgent = !!match && currentInstances().some(item => item.agentId === match[1]) } catch { /* 配置失效时保持拒绝。 */ }
+      const match = /^\/agents\/([a-z0-9-]+)(?:\/instances\/([a-z0-9-]+))?\/$/.exec(req.url || '')
+      let selected: BusinessGatewayInstance | undefined
+      try { if (match) selected = currentInstances().find(item => item.agentId === match[1] && (!match[2] || item.instanceId === match[2])) } catch { /* 配置失效时保持拒绝。 */ }
       if (!res.headersSent && status === 401 && req.method === 'GET' && req.headers.accept?.includes('text/html')
-        && requestOrigin(req) && match && knownAgent) {
+        && requestOrigin(req) && selected) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(renderBusinessGatewayHome({ availableAgents: [], rules: [], facts: [], restrictions: [],
           authenticationMessage: '请先登录，再访问业务智能体。', managementUrl: currentManagementUrl(),
+          sessionEndpoint: sessionBase(match?.[2] ? selected : undefined) + 'session',
           riskProvider: !!control.config().riskAssessment, accessProvider: !!control.config().accessAuthorization, agentStatuses: [], operations: [] }))
         return
       }
@@ -441,7 +403,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   })
   const controlNonces = new Map<string, number>()
   server.on('connection', socket => { connections.add(socket); socket.once('close', () => connections.delete(socket)) })
-  server.on('upgrade', (req, socket, head) => { const sessionId = browserSessionId(req); void prepare(req, 'websocket').then(instance => { if (sessionId) { const owned = browserConnections.get(sessionId) ?? new Set<Duplex>(); owned.add(socket); browserConnections.set(sessionId, owned); socket.once('close', () => { owned.delete(socket); if (!owned.size) browserConnections.delete(sessionId) }) }; return proxy.ws(req, socket as import('node:net').Socket, { target: instance.origin }, head) }).catch(() => rejectSocket(socket)) })
+  server.on('upgrade', (req, socket, head) => { void prepare(req, 'websocket').then(instance => { const { sessionId } = instance; if (sessionId) { const owned = browserConnections.get(sessionId) ?? new Set<Duplex>(); owned.add(socket); browserConnections.set(sessionId, owned); socket.once('close', () => { owned.delete(socket); if (!owned.size) browserConnections.delete(sessionId) }) }; return proxy.ws(req, socket as import('node:net').Socket, { target: instance.origin }, head) }).catch(() => rejectSocket(socket)) })
   try {
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)

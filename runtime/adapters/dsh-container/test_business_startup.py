@@ -20,12 +20,13 @@ SPEC.loader.exec_module(dev)
 
 class TestBusinessStartup:
     @pytest.fixture(autouse=True)
-    def setup(self, request):
+    def setup(self, request, monkeypatch):
         self.pytest_request = request
         temporary = tempfile.TemporaryDirectory()
         self.pytest_request.addfinalizer(temporary.cleanup)
         self.root = Path(temporary.name)
         self.state = self.root / "instances"
+        monkeypatch.setattr(dev.InstanceRegistry, "postgres", False)
         self.contract = {"source_id": "business:soc", "source_kind": "business", "agent_id": "soc", "preset_id": "soc",
                          "workspace": str(self.root / "workspace"), "presets": str(self.root / "presets"), "managed": str(self.root / "managed"),
                          "image": {"local_image_tag": "standard-image"}, "required_env_names": []}

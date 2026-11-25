@@ -5,7 +5,7 @@ import { instanceStateRoot } from '../paths.mts'
 import { workspaceIdentity, workspaceOwnsInstance } from '../plugin/src/workspace.ts'
 import {
   BUSINESS_RUNTIME_STATE_DIRECTORY, isPermissionAuditEvent, isUnrestrictedBusinessAccess,
-  type ControlEvent, type InstanceBinding,
+  type ControlEvent, type InstanceBinding, type InstanceProviderBindings,
 } from '../plugin/src/business-control/contracts.ts'
 import { verifyReplicaPermissionAudit } from './business-permission-audit.mts'
 import { listInstanceRegistrations, postgresInstanceRegistry } from './registration.mts'
@@ -89,9 +89,10 @@ function retainedCoverage(state: RecordValue, binding: InstanceBinding, pending:
   return { retained: { current, historical: [...history.values()], unattributed }, events }
 }
 
-function transport(access: unknown, identity: unknown): NonNullable<Entry['transport']> {
+function transport(access: unknown, identity: unknown, providers: unknown): NonNullable<Entry['transport']> {
   if ((access !== 'anonymous' && access !== 'authenticated') || (identity !== 'development' && identity !== 'published')) return 'unknown'
-  return isUnrestrictedBusinessAccess({ accessMode: access, identityMode: identity }) ? 'unsigned' : 'signed'
+  const providerBindings = record(providers) as InstanceProviderBindings | undefined
+  return isUnrestrictedBusinessAccess({ accessMode: access, identityMode: identity, providerBindings }) ? 'unsigned' : 'signed'
 }
 
 function pendingAuditIds(state: RecordValue): Set<string> | undefined {
@@ -112,7 +113,7 @@ async function inspectInstance(data: string, urlFile: string, workspaceId: strin
     return { ...entry, agent, status: 'unverified', reason: 'registration_binding_missing' }
   }
   const identity = { ...entry, agent, runtime_generation: generation, source_digest: source,
-    transport: transport(control?.access_mode, control?.identity_mode) }
+    transport: transport(control?.access_mode, control?.identity_mode, control?.provider_bindings) }
   if (!row.home_directory) return { ...identity, status: 'unverified', reason: 'home_not_registered' }
   const home = join(instanceStateRoot(data), name, 'dsh-home')
   if (typeof row.home_directory !== 'string' || !isAbsolute(row.home_directory) || resolve(row.home_directory) !== home) {

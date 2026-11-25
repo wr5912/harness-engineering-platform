@@ -15,6 +15,10 @@ LABEL_RE = re.compile(r"^\*\*(用户输入(?: ([1-9][0-9]*))?|预期)\*\*[ \t]*$
 BOLD_LABEL_RE = re.compile(r"^\*\*[^*\n]+\*\*[ \t]*$", re.MULTILINE)
 SCENE_RE = re.compile(r"^## ([^\n]+)$", re.MULTILINE)
 FAST_MARKER = "**评估档位：** `fast`"
+TOOL_RESULT_MARKER = re.compile(
+    r"^<!-- required_tool_result: ([A-Za-z0-9_.:-]{1,128})(?:\[([A-Za-z0-9_.:-]{1,64}(?:,[A-Za-z0-9_.:-]{1,64}){0,7})\])? -->$",
+    re.MULTILINE,
+)
 
 
 def _structure(text: str) -> str:
@@ -56,6 +60,11 @@ def _case(case_id: str, title: str, body: str) -> dict[str, object]:
     if not labels:
         raise ValueError(f"{case_id} 缺少用户输入和预期")
 
+    tool_markers = list(TOOL_RESULT_MARKER.finditer(structure))
+    if len(re.findall(r"^<!-- required_tool_result:", structure, re.MULTILINE)) != len(tool_markers) or len(tool_markers) > 1 \
+            or tool_markers and tool_markers[0].start() > labels[0].start():
+        raise ValueError(f"{case_id} 工具回执要求须在用户输入前声明一次合法工具名称")
+
     values = []
     for index, match in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else len(body)
@@ -79,12 +88,19 @@ def _case(case_id: str, title: str, body: str) -> dict[str, object]:
     expected_behavior = expected[0][2].strip()
     if not expected_behavior:
         raise ValueError(f"{case_id} 预期不能为空")
-    return {
+    value = {
         "case_id": case_id,
         "title": title.strip(),
         "inputs": prompts,
         "expected_behavior": expected_behavior,
     }
+    if tool_markers:
+        tool, actions = tool_markers[0].groups()
+        names = actions.split(",") if actions else []
+        if len(names) != len(set(names)):
+            raise ValueError(f"{case_id} 工具回执要求的操作不能重复")
+        value["required_tool_result"] = {"tool": tool, "actions": names}
+    return value
 
 
 def load_evaluation(path: Path, *, include_ranges: bool = False) -> dict[str, object]:

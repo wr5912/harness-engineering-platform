@@ -120,6 +120,8 @@ interface ActionRequest {
   source?: string
   expected_source_id?: string
   expected_source_digest?: string
+  expected_provider_config_sha256?: string
+  feedback_mode?: boolean
   expected_asset_digest?: string
   expected_generation_digest?: string
   expected_state?: string
@@ -182,7 +184,7 @@ interface OperationPreview {
   name: string
   operation: Operation
   ok: boolean
-  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published'; provider_bindings?: Partial<Record<ProviderKind, string | null>>; workspace_capability?: Pick<InstanceRow, 'workspace_mode' | 'workspace_path' | 'project_workspace_path' | 'project_workspace_persistent' | 'project_workspace_host_sha256'> }
+  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published'; provider_config_sha256?: string; workspace_capability?: Pick<InstanceRow, 'workspace_mode' | 'workspace_path' | 'project_workspace_path' | 'project_workspace_persistent' | 'project_workspace_host_sha256'> }
   error?: Receipt['error']
 }
 
@@ -293,7 +295,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const actionOpener = useRef<HTMLElement | null>(null)
   const createOpener = useRef<HTMLElement | null>(null)
   const runtimeImageOpener = useRef<HTMLElement | null>(null)
-  const [form, setForm] = useState<{ name: string; source: string; port: string; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published'; provider_bindings: Partial<Record<ProviderKind, string | null>> }>({ name: '', source: '', port: '', access_mode: 'anonymous', identity_mode: 'development', provider_bindings: {} })
+  const [form, setForm] = useState<{ name: string; source: string; port: string; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published'; feedback_mode: boolean; provider_bindings: Partial<Record<ProviderKind, string | null>> }>({ name: '', source: '', port: '', access_mode: 'anonymous', identity_mode: 'development', feedback_mode: false, provider_bindings: {} })
   const [businessGatewayAvailable, setBusinessGatewayAvailable] = useState(false)
   const [sources, setSources] = useState<SourceOption[]>([])
   const [agents, setAgents] = useState<AgentOption[]>([])
@@ -740,6 +742,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   }
 
   function createRequest(): ActionRequest {
+    const providers = Object.fromEntries(Object.entries(form.provider_bindings).filter(([kind, value]) =>
+      value && (form.access_mode === 'authenticated' || (kind !== 'authentication' && kind !== 'identityTrust'))))
     return {
       operation: 'create',
       name: form.name,
@@ -748,7 +752,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       business_control: true,
       access_mode: form.access_mode,
       identity_mode: form.identity_mode,
-      ...(Object.keys(form.provider_bindings).length ? { provider_bindings: form.provider_bindings } : {}),
+      ...(form.identity_mode === 'development' && form.feedback_mode ? { feedback_mode: true } : {}),
+      ...(Object.keys(providers).length ? { provider_bindings: providers } : {}),
       ...(createModel && (createModelDraft !== undefined || !chosenSource?.model_binding) ? { model_selection: createModel } : {}),
     }
   }
@@ -857,6 +862,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             return { ...result, ok: false, error: { message } }
           }
           frozen.push({ ...item, model_selection: selected, expected_model_policy_hash: hash, expected_source_id: source,
+            ...(result.value.provider_config_sha256 ? { expected_provider_config_sha256: result.value.provider_config_sha256 } : {}),
             ...(typeof sourceDigest === 'string' ? { expected_source_digest: sourceDigest } : {}), port: plannedPort as number })
         } else if (operation === 'reload') {
           const asset = result.value.plan?.current_asset_digest
@@ -1207,7 +1213,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </select><span className="instance-field-hint">开发调试仍经统一网关；对外服务时再启用智能体身份验证。</span></label>
         <label className="instance-field">访问方式<select aria-label="访问方式" value={form.access_mode} onChange={event => updateForm({ ...form, access_mode: event.target.value as 'authenticated' | 'anonymous' })} className="instance-field-input">
           <option value="authenticated">经过网关，需要登录</option><option value="anonymous">经过网关，无需认证（共享数据和会话）</option>
-        </select><span className="instance-field-hint">无需登录时，所有访问者共享此实例的历史会话、任务与工作区数据。未发布实例不做风险评估，网关全部放行。</span></label>
+        </select><span className="instance-field-hint">无需登录时，所有访问者共享此实例的历史会话、任务与工作区数据。风险评估和访问控制按实例所选服务执行。</span></label>
         <div className="instance-create-model" aria-label="设置新实例默认模型">
           <div className="instance-create-model-heading"><strong>此实例默认模型</strong>{modelError && <button type="button" className="instance-button" disabled={modelLoading} onClick={() => { background('instances/client/loadModels', loadModels) }}>刷新模型{modelLoading ? <LoadingIndicator label="读取业务模型目录" /> : null}</button>}</div>
           <p className="instance-field-hint">{chosenSource?.model_binding && createModelDraft === undefined ? '使用所选版本的主角色模型绑定；此实例也可另选已配置模型。' : '版本未绑定模型时使用“设置 → 模型”的业务统一默认；此实例也可另选已配置模型。'}</p>
@@ -1217,11 +1223,15 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </div>
         <details className="instance-create-advanced"><summary>高级设置 · 端口与业务服务</summary><div className="instance-create-advanced-body"><label className="instance-field">内部 Runtime 端口（可选）<input aria-label="端口" placeholder="留空从实例端口范围自动分配" value={form.port}
           onChange={event => updateForm({ ...form, port: event.target.value })} className="instance-field-input" /></label>
-          <p className="instance-field-hint">三类业务服务默认均不绑定。需要时按当前网关登记选择，配置会写入实例绑定并在 Runtime 运行期间按实例生效。</p>
+          {form.identity_mode === 'development' && <label><input type="checkbox" checked={form.feedback_mode}
+            onChange={event => updateForm({ ...form, feedback_mode: event.target.checked })} /> 启用评测反馈</label>}
+          <p className="instance-field-hint">可按实例选择已登记的业务服务。需要登录的实例默认使用网关的认证和身份配置。</p>
           {providerKinds.map(kind => {
             const options = providerRegistrations.filter(item => item.kind === kind)
-            return <label className="instance-field" key={kind}>{providerKindLabels[kind]}<select aria-label={providerKindLabels[kind]} value={form.provider_bindings[kind] ?? ''} onChange={event => updateForm({ ...form, provider_bindings: { ...form.provider_bindings, [kind]: event.target.value || null } })}>
-              <option value="">不绑定</option>{options.map(item => <option key={item.id} value={item.id}>{item.name || item.id}{item.description ? ` · ${item.description}` : ''}</option>)}
+            const login = kind === 'authentication' || kind === 'identityTrust'
+            if (login && form.access_mode === 'anonymous') return null
+            return <label className="instance-field" key={kind}>{providerKindLabels[kind]}<select aria-label={providerKindLabels[kind]} value={form.provider_bindings[kind] ?? ''} onChange={event => updateForm({ ...form, provider_bindings: { ...form.provider_bindings, [kind]: event.target.value || undefined } })}>
+              <option value="">{login ? '使用网关默认' : '不绑定'}</option>{options.map(item => <option key={item.id} value={item.id}>{item.name || item.id}{item.description ? ` · ${item.description}` : ''}</option>)}
             </select>{!options.length && <span className="instance-field-hint">网关尚未登记此类服务。</span>}</label>
           })}
         </div></details>

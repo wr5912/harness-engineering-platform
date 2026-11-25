@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
+import { createHash } from 'node:crypto'
 import type { BusinessGatewayConfig } from './gateway.ts'
 import { ensureBusinessSecret, prepareBusinessRuntimeFile } from './secret-file.ts'
 import { addressRequiresMigration, automaticAddress, rebasePlatformOperations } from './runtime-address.ts'
@@ -34,6 +35,18 @@ export function validateBusinessProviderBindings(value: unknown, registrations: 
   for (const [kind, id] of Object.entries(value)) {
     if (!providerKinds.includes(kind as BusinessProviderKind) || id !== null && (typeof id !== 'string' || !byId.has(id) || byId.get(id)!.kind !== kind)) throw new Error('业务实例提供方绑定无效')
   }
+}
+
+/** 只冻结此次实例引用的配置，其他登记变化无需重做创建预览。 */
+export function businessProviderBindingDigest(bindings: InstanceProviderBindings, registrations?: GatewayProviderRegistration[]): string | undefined {
+  validateBusinessProviderBindings(bindings, registrations)
+  if (!Object.values(bindings).some(Boolean)) return undefined
+  const entries = providerKinds.map(kind => {
+    const id = bindings[kind]
+    const provider = id && registrations?.find(item => item.id === id)
+    return [kind, id, provider && { endpoint: provider.endpoint, timeoutMs: provider.timeoutMs, scope: provider.scope, testRunId: provider.testRunId }]
+  })
+  return 'sha256:' + createHash('sha256').update(JSON.stringify(entries)).digest('hex')
 }
 
 export function validateBusinessGateway(value: unknown): asserts value is BusinessGatewayConfig {

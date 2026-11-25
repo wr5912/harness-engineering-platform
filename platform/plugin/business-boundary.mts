@@ -27,6 +27,7 @@ const roleInputs = {
     'platform/store/registration.mts',
     'platform/store/mcp-credentials-projection.mts',
     'platform/plugin/src/background.ts',
+    'platform/plugin/src/redact.ts',
     'platform/plugin/src/platform-entry.ts',
     ...['compositions', 'configuration-shape', 'control', 'credential-path', 'definition', 'draft-bindings', 'manager', 'store']
       .map(name => `platform/plugin/src/mcp/${name}.ts`),

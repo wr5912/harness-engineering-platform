@@ -24,7 +24,7 @@ signal.signal(signal.SIGTERM,m.request_cancellation)
 agent=base/"business-agents/agents/basic"; run_id="run-11111111-1111-4111-8111-111111111111"; run=base/"evolution/runs"/run_id
 cases=[{"case_id":"U-BASIC-001","inputs":["查询基础状态"],"expected_behavior":"展示基础状态"}]
 contract={"source_kind":"business","source_id":"business:basic","agent_id":"basic","experiment_id":"basic","experiment_root":str(agent),"image":{"build_fingerprint":"fixture"}}
-def initialize(*args):
+def initialize(*args, **kwargs):
     run.mkdir(parents=True)
     (run/"inputs.lock.json").write_text(json.dumps({"evaluation_cases":cases,"judge_contract":{"model_route":{"provider":"fixture","model":"fixture"}}}))
     (run/"run.yaml").write_text("status: running\n")
@@ -34,8 +34,9 @@ def initialize(*args):
     return run_id
 def start(*args):
     (base/"instance-started").write_text("yes")
-    return {"image_build_fingerprint":"fixture","image_tag":"fixture","image_id":"fixture","image_ref":"fixture","platform":"fixture"}
+    return {"image_build_fingerprint":"fixture","image_tag":"fixture","image_id":"fixture","image_ref":"fixture","platform":"fixture","workspace_path":"/work/project"}
 def driver(*args):
+    assert args[3]["workspace_path"]=="/work/project"
     program="import os,time,sys,subprocess;from pathlib import Path;child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);Path("+repr(str(base/"descendant.pid"))+").write_text(str(child.pid));Path("+repr(str(base/"driver.pid"))+").write_text(str(os.getpid()));time.sleep(60)"
     (base/"ready").write_text("driver")
     return m.run_process([sys.executable,"-c",program],timeout=70)
@@ -47,8 +48,8 @@ def stop(*args):
 def record(run_id,case_id,result): (run/"recorded.json").write_text(json.dumps(result))
 def finalize(run_id,status): (run/"run.yaml").write_text("status: "+status+"\n")
 g=m.execute.__globals__
-g.update(REPO=base,resolve=lambda *a,**kw:contract,load_evaluation=lambda p:{},select_case_ids=lambda *a:["U-BASIC-001"],execution_for=lambda *a:cases,dry_run_payload=lambda *a,**kw:{"missing_env_names":[]},initialize_run=initialize,authentication_url=lambda *a:"http://127.0.0.1:1/",start_instance=start,run_driver=driver,stop_instance=stop,record_trial=record,finalize_run=finalize,
-existing_instance_identity=lambda *a:{"instance_name":"existing","instance_owned":False,"asset_status":{"current_digest":"fixture"},"generation":{"id":"fixed"},"image_build_fingerprint":"fixture","image_tag":"fixture","image_id":"fixture","image_ref":"fixture","platform":"fixture"})
+g.update(REPO=base,runs_root=lambda repo:repo/"evolution/runs",selected_workspace_image=lambda *_:{},resolve=lambda *a,**kw:contract,load_evaluation=lambda p:{},select_case_ids=lambda *a:["U-BASIC-001"],execution_for=lambda *a:cases,dry_run_payload=lambda *a,**kw:{"missing_env_names":[]},initialize_run=initialize,authentication_url=lambda *a:"http://127.0.0.1:1/",start_instance=start,run_driver=driver,stop_instance=stop,record_trial=record,finalize_run=finalize,
+existing_instance_identity=lambda *a:{"instance_name":"existing","instance_owned":False,"asset_status":{"current_digest":"fixture"},"generation":{"id":"fixed"},"image_build_fingerprint":"fixture","image_tag":"fixture","image_id":"fixture","image_ref":"fixture","platform":"fixture","workspace_path":"/work/project"})
 raise SystemExit(m.execute(types.SimpleNamespace(source="business:basic",case=[],mode="fast",executor="api",review="none",compare_to=None,dry_run=False,model=None,timeout_seconds=30,instance_name="existing" if mode=="existing" else None)))
 '''
 

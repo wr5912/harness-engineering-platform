@@ -17,7 +17,7 @@ import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 
@@ -370,6 +370,9 @@ def start_instance(source: str, name: str, model_policy_path: str | None = None,
         raise EvaluationError("DSH 启动结果缺少有效构建指纹")
     if report["image_ref"] != report["image_id"]:
         raise EvaluationError("DSH 启动结果的不可变镜像引用不一致")
+    workspace = report.get("workspace_path")
+    if not isinstance(workspace, str) or not PurePosixPath(workspace).is_absolute():
+        raise EvaluationError("DSH 启动结果缺少实际工作区路径")
     return report
 
 
@@ -488,7 +491,7 @@ def run_driver(
     payload = {
         "schema_version": "1.0",
         "auth_url": auth_url,
-        "workspace": contract.get("workspace_path", "/work/harness/workspace"),
+        "workspace": contract["workspace_path"],
         "preset_id": contract["preset_id"],
         "timeout_ms": timeout_seconds * 1000,
         "evidence_root": container_evidence,
@@ -641,6 +644,7 @@ def existing_instance_identity(args: argparse.Namespace, contract: dict) -> dict
                                   label="核对指定评测实例", timeout=60)
         identity = dsh_dev.validate_image_identity(contract, (target, manifest))
         return {**identity, **json.loads(checked.stdout), "generation": generation,
+                "workspace_path": dsh_dev.registered_workspace_path(manifest),
                 "business_control": manifest["business_control"]}
     except SystemExit as error:
         raise EvaluationError("指定实例的工作区、运行状态、模型或镜像核对失败；未修改实例") from error
@@ -761,7 +765,7 @@ def execute(args: argparse.Namespace) -> int:
     if getattr(args, "instance_name", None):
         identity = existing_instance_identity(args, contract)
         args.existing_image = {key: identity[key] for key in ("image_id", "image_build_fingerprint", "platform")}
-        plan["instance"] = {key: identity[key] for key in ("instance_name", "instance_owned", "asset_status", "generation", "image_ref")}
+        plan["instance"] = {key: identity[key] for key in ("instance_name", "instance_owned", "asset_status", "generation", "image_ref", "workspace_path")}
     if args.compare_to:
         plan["compare_to_run_id"] = args.compare_to
     if source_ref:
@@ -914,6 +918,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
                 "image_ref": image_identity["image_ref"],
                 "image_build_fingerprint": image_identity["image_build_fingerprint"],
                 "platform": image_identity["platform"],
+                "workspace_path": image_identity["workspace_path"],
                 "instance_name": instance_name,
                 "instance_owned": instance_owned,
                 **({key: image_identity[key] for key in ("asset_status", "generation")} if not instance_owned else {}),
@@ -933,7 +938,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
 
             runtime_rows, stop_reason = normalize_runtime_rows(
                 run_driver(
-                    args.executor, auth_url, cases, contract,
+                    args.executor, auth_url, cases, {**contract, "workspace_path": image_identity["workspace_path"]},
                     run_dir / "evidence", args.timeout_seconds, image_identity["image_ref"], persist_case,
                     **({"schedule": locked_inputs["case_schedule"]} if "case_schedule" in locked_inputs else {}),
                 ),

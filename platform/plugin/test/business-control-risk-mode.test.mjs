@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { overrideProgramRoot } from '../../testkit/index.mts'
 
 const buildRoot = mkdtempSync(join(tmpdir(), 'business-risk-mode-build-'))
 await build({ stdin: { contents: "export * from './src/business-control/management.ts'; export * from './src/business-control/core.ts'; export * from './src/business-control/reports.ts'; export { registerBusinessInboxChecks } from './src/business-control/runtime.ts'; export { managedDispatch } from './src/mcp/control.ts'", resolveDir: process.cwd(), loader: 'ts' }, outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' })
-const { createBusinessControlHandler, getBusinessControl, withBusinessContext, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
+const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }
 const future = () => new Date(Date.now() + 60000).toISOString()
@@ -16,6 +17,7 @@ const binding = { workspaceId: 'workspace', agentId: 'soc', instanceId: 'risk-mo
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'business-risk-mode-'))
+  t.after(overrideProgramRoot(root))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const remote = { revoked: false, denied: [], version: 1, riskCalls: 0, trustCalls: 0, trustGate: undefined, reportCalls: 0, reportBody: '<html>REPORT-MARKER</html>', denyMarked: false, evidence: undefined, riskInputs: [] }
   const server = createServer(async (request, response) => {
@@ -76,6 +78,28 @@ test('关闭风险评估后可显式解除所选手工限制，其他限制仍�
   assert.equal(final.value.change.currentPermission, 'allow')
   assert.equal(f.remote.riskCalls, 0)
   assert.ok(f.remote.trustCalls >= 2, '显式解除仍重新核对用户身份')
+})
+
+test('共享实例按各自绑定执行风险评估，空绑定不调用同工作区全局提供方', async t => {
+  const f = await fixture(t)
+  const other = { ...binding, instanceId: 'risk-mode-unbound' }
+  f.config.riskAssessment = { endpoint: f.origin + '/global-risk' }
+  f.config.gateway.providerRegistrations = [{ id: 'local-risk', kind: 'riskAssessment', endpoint: f.origin + '/named-risk' }]
+  const shared = { accessMode: 'anonymous', identityMode: 'development' }
+  Object.assign(f.config.gateway.instances[0], shared, { providerBindings: { riskAssessment: 'local-risk' } })
+  f.config.gateway.instances.push({ agentId: other.agentId, instanceId: other.instanceId, sourceDigest: other.sourceDigest, ...shared, providerBindings: {} })
+  f.save()
+  f.control.registerInstance(other)
+  const boundContext = f.control.createContext(sharedInstanceIdentity(binding), binding)
+  const otherContext = f.control.createContext(sharedInstanceIdentity(other), other)
+  assert.equal(f.control.isUnrestrictedContext(otherContext), true)
+  assert.equal(f.control.isUnrestrictedContext(boundContext), false)
+  assert.equal(await f.control.inspect(otherContext, 'input', '普通业务记录'), undefined)
+  assert.equal(f.remote.riskCalls, 0)
+  const fact = await f.control.inspect(boundContext, 'input', '普通业务记录')
+  assert.equal(fact.source, f.origin + '/named-risk')
+  assert.equal(fact.scope.instanceId, binding.instanceId)
+  assert.equal(f.remote.riskCalls, 1)
 })
 
 test('关闭评估时真实 Inbox 接缝不运行自动检测，基础拒绝仍生效；重新开启按第三方拒绝', async t => {
