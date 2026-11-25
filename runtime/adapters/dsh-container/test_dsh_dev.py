@@ -1165,8 +1165,19 @@ class TestEvaluationModeContract:
         environment = dev.compose_env(self.contract(), "verification", 3082, "probe-eval")
         assert (environment["DSH_ADAPTER_HOST"]) == (str(ADAPTER))
         assert (environment["DSH_WORKSPACE_HOST"]) == ("/tmp/ws")
+        assert (environment["DSH_WORKSPACE_PATH"]) == ("/work/harness/workspace")
         for key in ("DSH_DEV_TARGET_HOST", "DSH_MANAGED_PATCH_OVERLAY", "DSH_REFERENCE_HOST"):
             assert (key) not in (environment)
+
+    def test_compose_env_injects_project_workspace_path_for_writable_source(self):
+        contract = self.contract(project_workspace_host="/tmp/project")
+        contract["workspace_path"] = "/work/project"
+        environment = dev.compose_env(contract, "verification", 3082, "probe-project")
+        assert (environment["DSH_WORKSPACE_PATH"]) == ("/work/project")
+
+    def test_instance_compose_env_defaults_legacy_state_to_readonly_workspace(self):
+        environment = dev.instance_compose_env({"name": "legacy", "mounts": {"workspace": "/tmp/ws"}})
+        assert (environment["DSH_WORKSPACE_PATH"]) == ("/work/harness/workspace")
 
     def test_selected_profile_is_persisted_for_compose_lifecycle(self):
         contract = self.contract()

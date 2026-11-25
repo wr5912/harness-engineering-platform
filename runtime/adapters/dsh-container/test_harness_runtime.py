@@ -100,6 +100,7 @@ class TestHarnessRuntime:
         rendered = dev.render_compose((ADAPTER / 'verification.compose.yaml').read_text(), mode='verification', name='migrated-role', project=dev.project_name('migrated-role'), port=18501, harness_runtime=True, project_workspace=True, dependency_mounts=mounts)
         assert 'working_dir: /work/project' in rendered
         assert 'DSH_PERMISSION_MODE=workspace-write' in rendered
+        assert 'DSH_WORKSPACE_PATH=${DSH_WORKSPACE_PATH:?容器工作区路径由所选来源注入}' in rendered
         mounts = {mount['target']: mount for mount in yaml.safe_load(rendered)['services']['dsh']['volumes']}
         assert mounts['/opt/harness-candidate']['read_only']
         assert not mounts['/work/project']['read_only']

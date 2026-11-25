@@ -670,6 +670,9 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
                 image_id: str | None = None, analysis_workspace: str | None = None,
                 plugin_node_modules: str | None = None) -> dict:
     normalize_mode(mode)
+    # 业务 Guard 只能依据容器内的受信工作区边界判断文件目标。
+    # 该值来自来源合同，不能由调用方通过宿主路径覆盖。
+    workspace_path = CONTAINER_ANALYSIS_WORKSPACE if analysis_workspace else contract.get("workspace_path", CONTAINER_WORKSPACE)
     environment = docker_process_env(declared_runtime_environment(contract, analysis_workspace)
                                      if "runtime_environment_values" not in contract else {})
     environment.update({
@@ -683,6 +686,7 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
         "DSH_EVALUATION_WAIT_HOST": str(EVALUATION_WAIT_HOST),
         "DSH_MODEL_PATCH_HOST": str(instance_dir(name) / "model.patch.yml"),
         "DSH_EVAL_TARGET_PRESET": ANALYSIS_PRESET if analysis_workspace else target_preset(contract),
+        "DSH_WORKSPACE_PATH": workspace_path,
         "DSH_EVALUATION_PATCH": contract["evaluation_patch"],
         "DSH_WEB_PROFILE_MANIFEST_HOST": (
             str(ADAPTER / "verification-home-controls/web-profile.package.json")
@@ -1888,6 +1892,8 @@ def instance_compose_env(manifest: dict) -> dict:
         "DSH_RUNTIME_MANAGED_PATCH_HOST": manifest.get("runtime_managed_patch_host"),
         "DSH_MANAGED_PATCH_OVERLAY": manifest.get("patch_overlay"),
         "DSH_WORKSPACE_HOST": mounts.get("workspace"),
+        "DSH_WORKSPACE_PATH": manifest.get("workspace_path") or (
+            "/work/project" if manifest.get("project_workspace_host") else CONTAINER_WORKSPACE),
         "DSH_PRESETS_HOST": mounts.get("presets"),
         "DSH_MANAGED_HOST": mounts.get("managed"),
         "DSH_PLUGIN_NODE_MODULES_HOST": mounts.get("plugin_node_modules"),

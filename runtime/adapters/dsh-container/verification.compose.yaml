@@ -71,6 +71,7 @@ services:
       - DSH_HOME=/var/lib/dsh
       - DSH_HARNESS_MODE=verification
       - DSH_PERMISSION_MODE=read-only
+      - DSH_WORKSPACE_PATH=${DSH_WORKSPACE_PATH:?容器工作区路径由所选来源注入}
       - DSH_TELEMETRY_DISABLED=1
       - NODE_USE_ENV_PROXY=1
       - DSH_EVAL_TARGET_PRESET=${DSH_EVAL_TARGET_PRESET:?业务 Preset 由所选来源注入}
