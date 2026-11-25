@@ -5,6 +5,7 @@ import { recentRuns } from '../dashboard.ts'
 import { failure } from '../rpc-failure.ts'
 import { managedRpc } from './rpc.ts'
 import { platformModelProjection } from './model-projection.ts'
+import { createFeedbackHandler } from '../evaluation/feedback.ts'
 
 export { recentRuns } from '../dashboard.ts'
 export const name = 'hep-evaluation'
@@ -15,7 +16,9 @@ export function apply(ctx: Context) {
   const { assetRoot, notify } = modules
   const evaluate = createAgentsHandler(assetRoot, () => notify(['agents', 'catalog']), {}, platformModelProjection(ctx, assetRoot), undefined, 'evaluation')
   const manageEvaluation = managedRpc(assetRoot, notify, 'agents', evaluate)
+  const feedback = managedRpc(assetRoot, notify, 'agents', createFeedbackHandler(assetRoot))
   modules.register(ctx, 'evaluation', async (endpoint, payload, signal, peer) => {
+    if (endpoint.startsWith('feedback/')) return feedback(endpoint, payload, signal, peer)
     if (endpoint !== 'recent') return manageEvaluation(endpoint, payload, signal, peer)
     const agentIds = (payload as { agentIds?: unknown })?.agentIds
     if (!Array.isArray(agentIds) || agentIds.some(id => typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))) {

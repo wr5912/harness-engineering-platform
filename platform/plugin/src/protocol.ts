@@ -5,7 +5,7 @@ export const CHANNEL = '/harness-platform'
 // 服务端模块处理去掉前缀后的 endpoint，页面使用同一个原生认证 RPC。
 export const DOMAIN_PREFIXES = ['agents/', 'instances/', 'mcp/', 'models/', 'assistant/'] as const
 export function isEvaluationAction(action: string): boolean {
-  return /^(?:cases|datasets|eval|runs)\//.test(action)
+  return /^(?:cases|datasets|eval|runs|feedback)\//.test(action)
 }
 
 export type PageId = 'home' | 'conversations' | 'agents' | 'evaluation' | 'instances' | 'gateway' | 'mcp' | 'modules'
