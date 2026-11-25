@@ -781,7 +781,9 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
   function registerTools(registry: { register(tool: any): any }) {
     for (const domain of Object.keys(actions) as Domain[]) registry.register({
       name: `platform_${domain}`,
-      description: `${domain === 'browser' ? '平台页面核验工具。' : `平台${domain}工具。`}context 读取固定任务与页面上下文${domain === 'agents' ? '，普通管理会话还返回 model_catalog 中业务可选的实际 provider/model 和推理档位' : ''}；describe(input.action=操作名)读取单个操作的参数合同。优先查已有对象和能力，再执行；工具权限遵循 DSH 原生设置，写入前核对预览与目标。`,
+      description: domain === 'browser'
+        ? '验证实际页面加载、控件交互、布局或截图时使用 inspect。同一页面的相关步骤可合在一次 actions 中。实例状态、来源和地址用 platform_instances，MCP 配置和连接用 platform_mcp，评测和 Run 用 platform_agents。describe 可读取 inspect 的参数合同。'
+        : `平台${domain}工具。context 读取固定任务与页面上下文${domain === 'agents' ? '，普通管理会话还返回 model_catalog 中业务可选的实际 provider/model 和推理档位' : ''}；describe(input.action=操作名)读取单个操作的参数合同。优先查已有对象和能力，再执行；工具权限遵循 DSH 原生设置，写入前核对预览与目标。`,
       parameters: { type: 'object', properties: { action: { type: 'string', enum: ['context', 'describe', ...actions[domain]] }, input: { type: 'object', additionalProperties: true } }, required: ['action', 'input'], additionalProperties: false },
       output: { schema: { type: 'object', additionalProperties: true }, render: (args: any, value: any) => [{ type: 'text', text: JSON.stringify(modelToolValue(domain, args.action, value)) }], presentationMeta: (args: any, value: any) => {
         const projected = modelToolValue(domain, args.action, value)
