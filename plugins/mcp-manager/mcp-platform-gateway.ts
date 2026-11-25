@@ -5,6 +5,8 @@ import { registerGroupServer } from './mcp-group-server.ts'
 import * as openapi from './openapi.ts'
 import { errorResponse } from '../../platform/plugin/src/mcp/openapi-http.ts'
 
+export const inject = [...core.inject, 'webServer', 'connection']
+
 export function validateConfiguration(value: Parameters<typeof core.validateConfiguration>[0]): void {
   core.validateConfiguration(value, openapi)
 }

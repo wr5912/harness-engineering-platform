@@ -274,6 +274,7 @@ test('平台 MCP 入口不暴露原生 Settings 配置，业务入口保留自�
     const platform = await import('../lib/platform-mcp-manager.js')
     const business = await import('../lib/mcp-manager.js')
     assert.equal(platform.name, 'mcp-session-manager')
+    assert.ok(platform.inject.includes('webServer') && platform.inject.includes('connection'))
     assert.equal(typeof platform.apply, 'function')
     assert.equal(platform.Config, undefined)
     assert.ok(business.Config)
