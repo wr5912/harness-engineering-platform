@@ -17,6 +17,7 @@ import { caseObservation, observationLabel, type CaseObservation } from './case-
 import type { PlatformNavigation, PlatformPageProps } from '../protocol.ts'
 import type { PlatformUpdates } from '../realtime/client.ts'
 import { background } from '../background.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
 
 type DeleteTarget = { kind: 'runs'; runs: Run[] } | { kind: 'case'; experimentId: string; agentId: string; document: CaseDocument }
 type Tab = 'cases' | 'jobs' | 'runs' | 'compare'
@@ -244,7 +245,7 @@ export function EvaluationPage({ rpc, updates, onAssistant, onContext, target, o
   const cases: any[] = detail?.evaluation?.cases ?? []
 
   async function call(operation: string, payload: Record<string, unknown> = {}) {
-    const result = await rpc.call(CHANNEL, `agents/${operation}`, payload) as RpcResult
+    const result = await withUiRequestTimeout(rpc.call(CHANNEL, `agents/${operation}`, payload) as Promise<RpcResult>, `评测${operation}读取`)
     if (!result.ok) throw Object.assign(new Error(`${result.error.code}: ${result.error.message}`), { rejected: true, code: result.error.code })
     return result.value
   }

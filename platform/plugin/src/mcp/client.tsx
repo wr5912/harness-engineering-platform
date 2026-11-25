@@ -18,6 +18,7 @@ import type { PlatformUpdates } from '../realtime/client.ts'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
 import { compositionTestInput, isThreatComposition, ThreatConfigurationFields, ThreatRunResult, threatEditorStyle } from './threat-editor.tsx'
 import { background } from '../background.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
 
 type LivePageProps = { updates?: PlatformUpdates; onContext?(context: Record<string, unknown>): void }
 type NavigationProps = { target?: PlatformNavigation; onNavigate?(target: PlatformNavigation): void; active?: boolean }
@@ -68,14 +69,14 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
   }, [active, target?.page, target?.tab])
   const refreshConfiguration = useQueuedRefresh(active, async () => {
     await Promise.allSettled([
-      rpc.call(CHANNEL, 'mcp/configuration', {}).then(response => {
+      withUiRequestTimeout(rpc.call(CHANNEL, 'mcp/configuration', {}), 'MCP 数据配置读取').then(response => {
         setState(response.ok ? { status: 'ready', writable: true, ...(response.value as object) }
           : (previous: any) => previous.status === 'ready' ? { ...previous, error: response.error.message }
             : { status: 'unavailable', error: response.error.message })
       }).catch(error => setState((previous: any) => previous.status === 'ready'
         ? { ...previous, error: `读取 MCP 数据配置失败：${transportDetail(error)}` }
         : { status: 'unavailable', error: `读取 MCP 数据配置失败：${transportDetail(error)}` })),
-      page === 'composition' ? Promise.resolve() : rpc.call(CHANNEL, 'mcp/list', {}).then(response => {
+      page === 'composition' ? Promise.resolve() : withUiRequestTimeout(rpc.call(CHANNEL, 'mcp/list', {}), 'MCP 服务目录读取').then(response => {
         if (response.ok) updateCatalog(response.value as Parameters<typeof updateCatalog>[0])
         else setServiceError(response.error.message)
       }).catch(error => setServiceError(`读取已发布组合服务失败：${transportDetail(error)}`)).finally(() => setServiceLoaded(true)),
@@ -358,7 +359,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     const id = ++requestId.current
     setCatalogLoading(true)
     try {
-      const response = await rpc.call(CHANNEL, 'mcp/list', {})
+      const response = await withUiRequestTimeout(rpc.call(CHANNEL, 'mcp/list', {}), 'MCP 编排目录读取')
       if (id !== requestId.current) return
       if (response.ok) { accept(response.value); setError(''); setConflictDetected(false) }
       else setError(response.error.message)

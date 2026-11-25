@@ -5,6 +5,7 @@ import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { SearchSelect } from '../components/search-select.tsx'
 import { instanceWebUrl } from '../instances/url.ts'
 import { background } from '../background.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
 
 type Asset = { path: string; content: string; sha256: string; editable?: boolean; reason?: string }
 type Skill = Asset & { name: string; description: string; body: string }
@@ -84,7 +85,7 @@ export function AgentDescriptionPanel({ rpc, detail, agentId, onSaved, onEditAss
   const sourceId = detail.source_id
   const base = `agents/${agentId}`
   async function call(method: string, body: Record<string, unknown>) {
-    const result = await rpc.call(CHANNEL, 'agents/' + method, body)
+    const result = await withUiRequestTimeout(rpc.call(CHANNEL, 'agents/' + method, body), `智能体资料${method}读取`)
     if (!result.ok) throw new Error(result.error.message)
     return result.value as any
   }

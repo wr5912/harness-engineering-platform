@@ -3,6 +3,7 @@ import { CHANNEL, type PlatformPageProps } from '../protocol.ts'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { background } from '../background.ts'
+import { withUiRequestTimeout } from '../ui-request.ts'
 
 type Operation = {
   id: string; workspace_id?: string; source: string; instance_id: string; status: string; request_id?: string
@@ -34,7 +35,7 @@ export function SdkDebugDialog({ rpc, active, source, agentId, label, initialIns
   const [submission, setSubmission] = useState<Submission | null>(null), [busy, setBusy] = useState(false)
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [revision, setRevision] = useState(0)
   async function call(action: string, payload: Record<string, unknown>) {
-    const result = await rpc.call(CHANNEL, `agents/sdk/${action}`, payload) as Result
+    const result = await withUiRequestTimeout(rpc.call(CHANNEL, `agents/sdk/${action}`, payload) as Promise<Result>, `SDK ${action}读取`)
     if (!result.ok) throw Object.assign(new Error(result.error.message), { confirmed: true })
     return result.value
   }
