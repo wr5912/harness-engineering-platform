@@ -7,6 +7,7 @@ import { standardNodeModulesRoot } from '../deploy/standard-dependencies.mts'
 import { managedBusinessOutputs } from '../deploy/business-build.mts'
 import { sha256File } from '../deploy/manifest.mts'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
+import { pluginTypePaths } from '../plugin/typecheck.mts'
 import { declarationsRoot, readDshLock, sourceLockPath } from './source.mts'
 import type { Finding } from '../check/types.mts'
 import { inspectDshInternals } from './boundary.mts'
@@ -211,7 +212,7 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   }
   const overrides = { paths: mapped, typeRoots: [join(modules, '@types')], noEmit: true }
   const platform = compileProject(compiler, {
-    extends: join(programRoot, 'platform/plugin/tsconfig.json'), compilerOptions: { ...overrides, paths },
+    extends: join(programRoot, 'platform/plugin/tsconfig.json'), compilerOptions: { ...overrides, paths: { ...pluginTypePaths(programRoot, dataRoot), ...paths } },
   }, '平台插件', programRoot)
   const projectOptions = { ...overrides, module: 'ESNext', moduleResolution: 'Bundler', target: 'ES2023', jsx: 'react-jsx',
     skipLibCheck: true, allowJs: true, strict: false, allowImportingTsExtensions: true, types: ['node'] }

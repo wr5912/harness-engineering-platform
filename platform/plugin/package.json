@@ -38,7 +38,7 @@
     }
   },
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "node typecheck.mts",
     "build": "pnpm run check && node build.mjs",
     "test": "../../platform/test.sh test-plugin",
     "test:business-access": "../../platform/test.sh test-business-access"

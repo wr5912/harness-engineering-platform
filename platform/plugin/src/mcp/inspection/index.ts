@@ -26,7 +26,7 @@ export function tools(soc: Soc) {
     if (!cache.has(key)) cache.set(key, call())
     return cache.get(key)!
   }
-  const preparation = createInspectionPreparation(request, connection => soc.fingerprint?.(connection))
+  const preparation = createInspectionPreparation(request, (connection: string) => soc.fingerprint?.(connection))
   return { request, ...preparation }
 }
 

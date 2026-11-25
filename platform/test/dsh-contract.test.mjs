@@ -53,7 +53,7 @@ function testSources(t) {
   write(program, 'runtime/adapters/dsh-container/standalone-deps/package.json', { dependencies: {} })
   write(program, 'platform/plugin/package.json', { type: 'module' })
   write(program, 'platform/plugin/tsconfig.json', {
-    compilerOptions: { target: 'ES2023', module: 'NodeNext', skipLibCheck: true, strict: true, allowImportingTsExtensions: true },
+    compilerOptions: { target: 'ES2023', module: 'NodeNext', skipLibCheck: true, strict: true, allowJs: true, allowImportingTsExtensions: true },
     include: ['src/**/*.ts'],
   })
   symlinkSync(join(project, 'platform/plugin/node_modules'), join(program, 'platform/plugin/node_modules'))
@@ -85,6 +85,30 @@ test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插�
   assert.ok(diagnostic)
   assert.equal(diagnostic.line, 2)
   assert.match(diagnostic.message, /TS2345/)
+})
+
+test('C-EXT-02 使用工作区核验的业务导出及平台框架合同', t => {
+  const { program, business, native, data, write, runBound } = testSources(t)
+  const path = 'agents/sample/dsh/managed/labels', module = 'export const label = "sample"\n'
+  write(business, join(path, 'package.json'), { exports: { './label': './label.mjs' } })
+  write(business, join(path, 'label.mjs'), module)
+  write(data, 'workspace.json', { extensions: [{ imports: { '@hep-extension/inspection-report': {
+    source: 'business:sample', package: 'dsh/managed/labels', export: './label',
+    sha256: createHash('sha256').update(module).digest('hex'),
+  } } }] })
+  write(program, 'platform/plugin/src/mcp/formatter.ts', 'export function format(value: string): string { return value }\n')
+  write(program, 'platform/plugin/src/index.ts', 'import { label } from "@hep-extension/inspection-report"\nimport { format } from "@harness-platform/mcp/formatter"\nexport const value = format(label)\n')
+  const check = () => runBound('check', '--declarations', native)
+  const compatible = check()
+  assert.equal(compatible.code, 0, JSON.stringify(compatible.receipt))
+  write(program, 'platform/plugin/src/mcp/formatter.ts', 'export function format(value: number): number { return value }\n')
+  const incompatible = check()
+  assert.equal(incompatible.code, 1)
+  assert.ok(incompatible.receipt.findings.some(item => item.path.endsWith('src/index.ts') && item.line === 3 && /TS2345/.test(item.message)))
+  write(business, join(path, 'label.mjs'), 'export const label = 42\n')
+  const altered = check()
+  assert.equal(altered.code, 1)
+  assert.ok(altered.receipt.findings.some(item => item.path.endsWith('src/index.ts') && item.line === 1 && /TS2307/.test(item.message)))
 })
 
 test('C-EXT-02 从当前业务回执装载声明并保留真实源码诊断', t => {
