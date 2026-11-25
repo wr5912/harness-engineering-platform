@@ -179,8 +179,13 @@ if (args[0] === 'ps') {
       process.exit(1)
     }
   }
-  fs.rmSync(directory, {recursive:true, force:true})
-  out({name:args[1], deleted:true, home_deleted:true})
+  fs.rmSync(file, {force:true})
+  if (fs.existsSync(path.join(__dirname, 'fail-gateway-commit'))) {
+    const access = path.join(process.env.HARNESS_ASSET_ROOT, 'config/business-access.json')
+    fs.renameSync(access, access + '.saved')
+    fs.mkdirSync(access)
+  }
+  out({name:args[1], deleted:true, home_preserved:true})
 } else if (args[0] === 'url') {
   if (!['running-one', 'new-business'].includes(args[1])) { process.stderr.write('实例没有运行中的容器'); process.exit(1) }
   const manifest = JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev', args[1], 'instance.json')))
@@ -194,16 +199,24 @@ if (args[0] === 'ps') {
 }
 `)
   writeFileSync(join(adapter, 'dsh-dev'), `#!/usr/bin/env python3
-import json,os,sys,subprocess
+import hashlib,json,os,sys,subprocess
 from pathlib import Path
 node = ${JSON.stringify(process.execPath)}
 script = ${JSON.stringify(join(adapter, 'dsh-dev-fixture.cjs'))}
-def load_instance(name):
+def load_delete_registration(name, expected=None):
     state = Path(os.environ['HARNESS_INSTANCE_STATE_ROOT']) if os.environ.get('HARNESS_INSTANCE_STATE_ROOT') else Path(os.environ['XDG_STATE_HOME']) / 'dsh-dev' if os.environ.get('XDG_STATE_HOME') else Path(os.environ['HARNESS_ASSET_ROOT']) / '.local/instances'
-    path = state / name / 'instance.json'
-    return path.parent, json.loads(path.read_text())
+    raw = (state / name / 'instance.json').read_bytes()
+    manifest = json.loads(raw)
+    identity = manifest.get('instance_id') or 'legacy:' + hashlib.sha256(raw).hexdigest()
+    if expected and expected != identity:
+        raise SystemExit('实例已变化，请重新预览后删除')
+    return manifest, identity
 def delete_instance(name, manifest):
-    return json.loads(subprocess.check_output([node, script, 'delete', name], text=True))
+    _, identity = load_delete_registration(name)
+    result = subprocess.run([node, script, 'delete', name, '--expected-instance-id', identity], capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(result.stderr.strip())
+    return json.loads(result.stdout)
 if __name__ == '__main__':
     os.execv(node, [node, script, *sys.argv[1:]])
 `)
@@ -1129,7 +1142,7 @@ test('165 项删除委托 CLI 逐项核验，保留失败回执且不扫描全�
   assert.equal(result.value.receipts.length, 165)
   assert.equal(result.value.receipts.filter(item => item.ok).length, 164)
   assert.equal(result.value.receipts[83].ok, false)
-  assert.equal(result.value.receipts[164].value.value.home_deleted, true)
+  assert.equal(result.value.receipts[164].value.value.home_preserved, true)
   const running = await handler('run', { operation: 'delete', name: 'running-one', expected_instance_id: 'a'.repeat(32) }, new AbortController().signal)
   assert.equal(running.value.ok, true)
   const rejected = await handler('run', { operation: 'delete', name: 'unknown-one', expected_instance_id: 'a'.repeat(32) }, new AbortController().signal)

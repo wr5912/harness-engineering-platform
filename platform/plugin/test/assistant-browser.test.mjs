@@ -320,7 +320,7 @@ test('iframe 输入与公开合同仅开放精确标题和显式有界索引', (
     assert.equal(schema.properties.frame_index.minimum, 0)
     assert.equal(schema.properties.frame_index.maximum, 99)
   }
-  assert.match(contract.instructions, /必须显式提供/)
+  assert.match(contract.instructions, /须显式提供/)
 })
 
 // 执行实际 driver，只替换 Playwright 外部边界；本夹具不会加载或启动真实浏览器。

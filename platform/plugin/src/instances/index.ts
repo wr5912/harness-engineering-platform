@@ -662,8 +662,8 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
 
 function retention(operation: InstanceOperation) {
   return {
-    home: operation === 'delete' ? '永久删除实例专用 HOME 和目录' : '保留',
-    sessions: operation === 'delete' ? '永久删除本实例的会话和附件' : '保留在 HOME 卷',
+    home: '保留',
+    sessions: '保留在实例 HOME',
     source: '保留',
     runs: '保留',
     registration: operation === 'delete' ? '删除本实例管理登记' : '保留',
@@ -778,14 +778,10 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
           value: { ...output, workspace_capability: workspace ?? prepared.workspace_capability } }
       }
       const command = request.operation === 'delete' ? 'delete' : 'stop'
-      const removal = command === 'delete' && expectedInstanceId ? await deleteRegistration(assetRoot, name) : undefined
-      if (expectedInstanceId && removal?.instanceId !== expectedInstanceId) {
-        throw new Error('实例已变化，请重新预览后删除')
-      }
       const before = command === 'delete' ? await manifestFor(assetRoot, name) : undefined
       signal?.throwIfAborted()
       const result = before?.business_control
-        ? await deleteBusinessInstance(assetRoot, name, signal)
+        ? await deleteBusinessInstance(assetRoot, name, signal, expectedInstanceId)
         : await runDsh(assetRoot, [command, name,
           ...(command === 'delete' && expectedInstanceId ? ['--expected-instance-id', expectedInstanceId] : [])])
       return { name, operation: request.operation, ok: true, value: parseCommandOutput(result.stdout, result.stderr) }

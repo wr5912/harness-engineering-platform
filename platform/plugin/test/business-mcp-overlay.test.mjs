@@ -505,6 +505,8 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   const saved = JSON.parse(readFileSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'), 'utf8'))
   const savedGroup = saved.groups.find(group => group.id === selected.id)
   const member = savedGroup.members.find(row => row.serverId === 'ai-soc-master'), source = saved.servers.find(server => server.id === member.serverId)
+  assert.deepEqual(savedGroup.members.find(row => row.serverId === 'platform-compositions')?.names,
+    ['discover_assets', 'get_composition_run', 'get_composition_artifact'])
   assert.equal(member.serverId, 'ai-soc-master')
   assert.deepEqual(member.names, writes)
   assert.equal(member.resourceTemplates.length, 4)
@@ -635,7 +637,7 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     assert.deepEqual(directory.tools, [])
     const status = await backend.status(exec('empty-status'))
     assert.equal(status.tooling_ready, false)
-    assert.equal(status.binding_error, 'ASSET_GROUP_BINDING_NOT_UNIQUE')
+    assert.equal(status.binding_error, 'ASSET_GROUP_BINDING_MISSING')
     assert.ok(status.interfaces.every(item => item.registered_count === 0 && !item.source_verified))
     for (const name of [...writes, ...reads]) await assert.rejects(context.mcpSessionManager.callGroupTool(selected.id, 2, name,
       { taskId: 8001, body: { autoAdopt: false } }, remote._meta, exec(`empty-${name}`)), /不属于当前 MCP 范围/)
@@ -654,8 +656,9 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
       ...(!writes.includes(tool.name) ? { sourceUri: platformConfig.groups[0].members[0].resourceTemplates[reads.indexOf(tool.name)] } : {}),
     })
     const status = await backend.status(exec('ready-status'))
-    assert.equal(status.tooling_ready, true)
-    assert.equal(status.binding_error, null)
+    assert.equal(status.interfaces_loaded, true)
+    assert.equal(status.tooling_ready, false)
+    assert.equal(status.discovery_composition.code, 'ASSET_GROUP_BINDING_MISSING', '仅有 SOC 接口的夹具不能证明资产发现编排已就绪')
     assert.ok(status.interfaces.every(item => item.registered_count === 1 && item.source_verified))
     assert.equal(status.task_query_template_count, 1)
     assert.equal(status.task_scope_template_count, 1)

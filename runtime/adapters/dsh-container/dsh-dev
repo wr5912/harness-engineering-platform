@@ -4428,6 +4428,22 @@ def instance_identity(raw: bytes, manifest: dict) -> str:
     return manifest.get("instance_id") or "legacy:" + hashlib.sha256(raw).hexdigest()
 
 
+def load_delete_registration(name: str, expected: str | None = None) -> tuple[dict, str]:
+    target = instance_dir(name)
+    if (target / "instance.json").is_symlink():
+        fail("实例登记必须是普通文件")
+    try:
+        raw = instance_registry().read_payload(target)
+    except FileNotFoundError:
+        fail(f"未找到实例 {name} 的登记；先执行 dsh-dev up")
+    manifest = json.loads(raw)
+    require_instance_workspace(name, manifest)
+    identity = instance_identity(raw, manifest)
+    if expected and identity != expected:
+        fail("实例已变化，请重新预览后删除")
+    return manifest, identity
+
+
 def pending_delete_path(name: str) -> Path:
     return instance_dir(name).with_name(f".deleting-{name}.json")
 
@@ -4532,11 +4548,7 @@ def command_delete(args: argparse.Namespace) -> None:
             manifest, identity = record["manifest"], record["instance_id"]
             require_instance_workspace(name, manifest)
         else:
-            if (target / "instance.json").is_symlink():
-                fail("实例登记必须是普通文件")
-            _, manifest = load_instance(name)
-            raw = json.dumps(manifest, sort_keys=True).encode() if instance_registry().postgres else (target / "instance.json").read_bytes()
-            identity = instance_identity(raw, manifest)
+            manifest, identity = load_delete_registration(name)
         expected = getattr(args, "expected_instance_id", None)
         if expected and expected != identity:
             fail("实例已变化，请重新预览后删除")

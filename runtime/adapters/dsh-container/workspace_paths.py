@@ -118,7 +118,8 @@ class InstanceRegistry:
         self.data = data
         self.node = node
 
-    def _call(self, operation: str, name: str | None = None, value: dict | None = None, generation: str | None = None):
+    def _call(self, operation: str, name: str | None = None, value: dict | None = None, generation: str | None = None,
+              *, raw: bool = False):
         entry = self.program / "platform/store/instance-io-cli.mts"
         args = [self.node, str(entry), operation, str(self.program), str(self.data)]
         if name is not None:
@@ -131,7 +132,7 @@ class InstanceRegistry:
             raise InstancePortConflict(result.stderr.strip() or "实例端口已被其他登记占用")
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "无法访问 PostgreSQL 实例登记")
-        return json.loads(result.stdout)
+        return result.stdout.removesuffix("\n").encode() if raw else json.loads(result.stdout)
 
     @cached_property
     def postgres(self) -> bool:
@@ -148,6 +149,14 @@ class InstanceRegistry:
         if value is None:
             raise FileNotFoundError(directory.name)
         return value
+
+    def read_payload(self, directory: Path) -> bytes:
+        if not self.postgres:
+            return (directory / "instance.json").read_bytes()
+        payload = self._call("read", directory.name, raw=True)
+        if payload == b"null":
+            raise FileNotFoundError(directory.name)
+        return payload
 
     def write(self, directory: Path, manifest: dict, generation: str | None = None):
         if self.postgres:

@@ -109,7 +109,7 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
   } finally { closeSync(descriptor); await rm(temporary, { force: true }) }
 }
 
-export async function deleteBusinessInstance(assetRoot: string, name: string, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {
+export async function deleteBusinessInstance(assetRoot: string, name: string, signal?: AbortSignal, expectedInstanceId?: string): Promise<{ stdout: string; stderr: string }> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error('实例名必须是小写 kebab-case')
   const directory = join(instanceStateRoot(assetRoot), name), path = join(directory, 'instance.json')
   const program = programRoot()
@@ -126,8 +126,8 @@ export async function deleteBusinessInstance(assetRoot: string, name: string, si
       // 与 CLI 共用底层容器删除；调用后不再取消，避免中止已开始的 Docker 操作。
       try {
         result = await promisify(execFileCallback)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c',
-          'import json,runpy,sys; m=runpy.run_path(sys.argv[1]); _,manifest=m["load_instance"](sys.argv[2]); print(json.dumps(m["delete_instance"](sys.argv[2],manifest),ensure_ascii=False))',
-          join(programRoot(), 'runtime/adapters/dsh-container/dsh-dev'), name], {
+          'import json,runpy,sys; m=runpy.run_path(sys.argv[1]); manifest,_=m["load_delete_registration"](sys.argv[2],sys.argv[3]); print(json.dumps(m["delete_instance"](sys.argv[2],manifest),ensure_ascii=False))',
+          join(programRoot(), 'runtime/adapters/dsh-container/dsh-dev'), name, expectedInstanceId ?? ''], {
           cwd: assetRoot, env: { ...process.env, HARNESS_ASSET_ROOT: assetRoot, HARNESS_PROGRAM_ROOT: programRoot() },
           encoding: 'utf8', maxBuffer: 1024 * 1024,
         })

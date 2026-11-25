@@ -66,6 +66,9 @@ from pathlib import Path
 def load_instance(name):
     path = Path(os.environ['HARNESS_ASSET_ROOT']) / '.local/instances' / name / 'instance.json'
     return path.parent,json.loads(path.read_text())
+def load_delete_registration(name,expected):
+    _,manifest = load_instance(name)
+    return manifest,manifest.get('instance_id')
 def delete_instance(name,manifest):
     path,_ = load_instance(name)
     (path / 'instance.json').unlink()

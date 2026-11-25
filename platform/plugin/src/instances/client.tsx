@@ -205,7 +205,7 @@ const impacts: Record<Operation, string> = {
   stop: '停止并移除此实例容器',
   restart: '停止旧容器并以同一来源重建',
   reload: '按当前资产重建目标容器，核验实际加载；保留 HOME、会话、端口、模型与网关身份。进行中的请求可能中断，不会自动重放。',
-  delete: '停止实例并永久删除其目录、专用 HOME、会话和附件。',
+  delete: '停止实例并移除容器与管理登记，保留实例 HOME、会话和附件。',
 }
 
 const detailTabs = [{ id: 'overview', label: '概览' }, { id: 'embed', label: '网站嵌入' }, { id: 'logs', label: '运行日志' }, { id: 'receipts', label: '操作回执' }] as const
