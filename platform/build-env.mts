@@ -5,7 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, r
 import { createRequire } from 'node:module'
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
-const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare', 'lfx-prepare'])
+const buildCommands = new Set(['release-plan', 'release-prepare', 'pack', 'agent-preview', 'agent-prepare', 'lfx-prepare'])
 
 export function preparedBuildNpm(environment: NodeJS.ProcessEnv = process.env): string {
   const nodeDirectory = dirname(environment.HEP_NODE || process.execPath)

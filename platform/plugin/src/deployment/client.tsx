@@ -92,7 +92,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
     catch (error) { if (generation.current === token) { setError((error as Error).message); setCancelling(false) } }
   }
   const issues = preview?.issues ?? []
-  const ready = Boolean(preview)
+  const ready = preview?.resourceReady === true && !issues.some((issue: { code?: string }) => issue.code === 'dependencies_missing')
   const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MB`
   return <dialog ref={dialog} className="harness-asset-dialog agent-deployment-dialog" aria-labelledby="agent-deployment-title" onCancel={event => { event.preventDefault(); onClose() }}>
     <h2 id="agent-deployment-title">导出独立运行包</h2>
@@ -105,18 +105,18 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
           <label className="agent-field">部署网络<select value={mode} disabled={busy} onChange={event => { setMode(event.target.value); setPreview(null) }}><option value="online">在线部署</option><option value="offline">离线部署</option></select></label>
         </div>
         <p className="agent-muted">{mode === 'offline' ? '保留本地知识，并归档可读取的必需静态参考。目标内网的模型和 MCP 服务仍需可达。' : '包含运行依赖和已有本地知识，允许使用外部模型、MCP 及在线参考。'}</p>
-        {busy && <LoadingIndicator label="检查与准备安装包" />}
-        {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? '已准备' : preview.canPrepareResources ? '生成时自动准备' : '需要导入对应架构资源'}</dd></div></dl>
+        {busy && <LoadingIndicator label="检查安装包" />}
+        {preview && <section aria-label="导出检查结果"><dl className="harness-fields"><div><dt>资产文件</dt><dd>{preview.files?.length ?? preview.fileCount ?? '已核对'}</dd></div><div><dt>运行资源</dt><dd>{preview.resourceReady ? preview.image?.archiveAvailable ? '兼容归档可用' : '兼容本地镜像可用' : '需要准备对应架构资源'}</dd></div></dl>
           {issues.length > 0 && <ul className="agent-deployment-issues">{issues.map((issue: any, index: number) => <li key={index}>{issue.message ?? String(issue)}</li>)}</ul>}
-          {!preview.resourceReady && !preview.canPrepareResources && <>
+          {!ready && <>
             <button type="button" onClick={() => setResourcesHelp(!resourcesHelp)}>查看运行资源准备步骤</button>
-            {resourcesHelp && <section aria-label="运行资源准备步骤"><p>在所选架构的在线准备机上，使用相同程序与数据版本运行：</p><pre className="harness-asset-content">{`./platform/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --arch ${arch} --mode ${mode}`}</pre><p>将生成的 .local/deploy-assets/{arch}/ 复制到当前平台程序目录中的同名位置，再点击“检查安装包”。准备机需具备匹配的标准 DSH 镜像；新增运行依赖须先纳入标准镜像的依赖清单。</p><p className="agent-muted">也可通过 CLI 的 --image-archive 导入对应架构的标准镜像。目标机需预装 Docker 和 Compose。</p></section>}
+            {resourcesHelp && <section aria-label="运行资源准备步骤"><p>在联网准备机上使用相同程序与数据版本，先激活工作区环境。</p><pre className="harness-asset-content">{`source ./tools/hep-env.sh --inherit\n./harness-engineering-platform/platform/dsh-deploy agent-prepare --agent-id ${target.agent_id} --source ${target.experiment_id} --arch ${preview.arch} --mode online`}</pre><p>将程序目录内的 .local/deploy-assets/{preview.arch}/ 和 .local/docker-resources/{preview.arch}/ 带到当前平台，再点击“检查安装包”。已有兼容归档可通过 --image-archive 提供。</p></section>}
           </>}
           {preview.notices?.map((notice: string) => <p key={notice} className="agent-muted">{notice}</p>)}
           {mode === 'offline' && preview.knowledge?.references?.some((ref: any) => ref.kind === 'document') && <>
             <button type="button" onClick={() => setSourcesOpen(!sourcesOpen)}>{sourcesOpen ? '收起本地资料选择' : '使用已有本地资料补充离线参考'}</button>
-            {sourcesOpen && <section aria-label="补充离线资料"><p className="agent-muted">可为参考链接选择当前版本中的文档；其余资料在生成时尝试下载。新资料请先通过知识整理或资产入口保存到当前版本，再重新检查。</p>
-              {[...new Set<string>(preview.knowledge.references.filter((ref: any) => ref.kind === 'document').map((ref: any) => ref.url))].map(url => <label key={url} className="agent-field"><span className="agent-deployment-url" title={url}>{url}</span><select value={knowledgeSources[url] ?? ''} onChange={event => setKnowledgeSources(previous => ({ ...previous, [url]: event.target.value }))}><option value="">自动取得参考资料</option>{preview.files.filter((file: any) => /\.(?:md|markdown|txt|html?|pdf|docx)$/i.test(file.path)).map((file: any) => <option key={file.path} value={file.path.replace(/^harness\//, '')}>{file.path.replace(/^harness\//, '')}</option>)}</select></label>)}
+            {sourcesOpen && <section aria-label="补充离线资料"><p className="agent-muted">请选择当前版本中的文档，或使用已归档的参考资料。新资料可先保存到当前版本，再重新检查。</p>
+              {[...new Set<string>(preview.knowledge.references.filter((ref: any) => ref.kind === 'document').map((ref: any) => ref.url))].map(url => <label key={url} className="agent-field"><span className="agent-deployment-url" title={url}>{url}</span><select value={knowledgeSources[url] ?? ''} onChange={event => setKnowledgeSources(previous => ({ ...previous, [url]: event.target.value }))}><option value="">使用已归档资料</option>{preview.files.filter((file: any) => /\.(?:md|markdown|txt|html?|pdf|docx)$/i.test(file.path)).map((file: any) => <option key={file.path} value={file.path.replace(/^harness\//, '')}>{file.path.replace(/^harness\//, '')}</option>)}</select></label>)}
             </section>}
           </>}
           {ready && <p role="status">可以生成安装包。包内包含连接凭据，请妥善保管。</p>}
@@ -129,7 +129,7 @@ export function DeploymentDialog({ rpc, active, target, jobId, onClose }: Pick<P
       {error && <p role="alert">{error}</p>}
     </div>
     <div className="agent-actions agent-dialog-actions">
-      {!job && <><button type="button" disabled={busy} onClick={() => { background('deployment/client/check', check) }}>检查安装包</button><button type="button" className="agent-primary" disabled={busy || !ready} onClick={() => void start()}>{preview?.canPrepareResources && !preview.resourceReady ? '准备并生成安装包' : '生成安装包'}</button></>}
+      {!job && <><button type="button" disabled={busy} onClick={() => { background('deployment/client/check', check) }}>检查安装包</button><button type="button" className="agent-primary" disabled={busy || !ready} onClick={() => void start()}>生成安装包</button></>}
       {job?.state === 'running' && <button type="button" disabled={cancelling} onClick={() => { background('deployment/client/cancel', cancel) }}>{cancelling ? '正在取消…' : '取消导出'}</button>}
       {job?.state === 'submitting' && submission && <button type="button" disabled={busy} onClick={() => { background('deployment/client/submit', () => submit(submission)) }}>重新确认本次导出</button>}
       {job && !['running', 'submitting'].includes(job.state) && <button type="button" onClick={() => { setJob(null); setPreview(null); setError(''); setCancelling(false); setSubmission(null); try { sessionStorage.removeItem(storageKey) } catch {} }}>重新检查</button>}

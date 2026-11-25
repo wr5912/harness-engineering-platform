@@ -234,21 +234,51 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
 test('独立包 CLI 离线缺少 Runtime 时不构建、不联网且不留下半包', t => {
   const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar'), pnpm = join(f.root, 'tools/pnpm'), trace = f.trace
   rmSync(archive)
-  write(pnpm, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 11.28.5\n', 0o755)
+  write(pnpm, '#!/bin/sh\necho "unexpected-pnpm" >&2\nexit 90\n', 0o755)
+  write(join(f.root, 'audit-bin/docker'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(trace)}, JSON.stringify(process.argv.slice(2))+'\\n');process.exit(91)\n`, 0o755)
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
   write(join(f.program, 'platform/plugin/pnpm-lock.yaml'), readFileSync(join(f.program, 'platform/plugin/node_modules/.pnpm/lock.yaml')))
-  write(join(f.program, 'platform/plugin/build.mjs'), 'export {}')
+  write(join(f.program, 'platform/plugin/build.mjs'), 'throw Error("unexpected-platform-build")')
   const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname,
     'agent-pack', '--program-root', f.program, '--data-root', f.data, '--arch', 'amd64', '--mode', 'offline',
     '--agent-id', 'alpha', '--source', f.id, '--resources-dir', f.resources, '--out', f.out], {
-    encoding: 'utf8', env: { ...process.env, HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '1' },
+    encoding: 'utf8', env: { ...process.env, HEP_NODE: process.execPath, HEP_PNPM: pnpm, HEP_OFFLINE: '0' },
   })
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /离线准备缺少兼容的 standalone Runtime|docker 执行失败/)
-  assert.ok(!readFileSync(trace, 'utf8').split('\n').some(line => line.includes('build-image.sh')))
+  assert.match(result.stderr, /离线准备缺少兼容的 standalone Runtime.*linux\/amd64.*sha256:.*--image-archive/)
+  assert.doesNotMatch(result.stderr, /unexpected-pnpm|unexpected-platform-build/)
+  assert.ok(readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse).every(args => args[0] === 'image' && args[1] === 'inspect'))
   assert.equal(existsSync(join(f.resources, 'resources.json')), true)
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
   assert.equal(existsSync(f.out) && readdirSync(f.out).some(name => name.endsWith('.partial')), false)
+})
+
+test('独立包复用同构建指纹的本机镜像，临时归档随导出清理', async t => {
+  const f = fixture(t)
+  const archive = join(f.resources, 'images/dsh-runtime.tar'), docker = join(f.root, 'audit-bin/docker')
+  const saved = join(f.root, 'local-runtime.tar')
+  write(saved, readFileSync(archive))
+  rmSync(archive)
+  const command = readFileSync(docker, 'utf8')
+  write(docker, command.replace("if (args[0] === 'image'", `if (args[0] === 'save') fs.copyFileSync(${JSON.stringify(saved)}, args[args.indexOf('-o')+1]);\nelse if (args[0] === 'image'`), 0o755)
+  const input = { ...f.input, mode: 'offline' }
+  const preview = previewAgentPackage(input)
+  assert.equal(preview.image.localAvailable, true)
+  assert.equal(preview.image.archiveAvailable, false)
+  const result = await packAgent(input)
+  assert.equal(result.manifest.image.id, preview.image.id)
+  assert.deepEqual(readdirSync(join(f.out, '.staging')), [])
+  assert.equal(existsSync(archive), false)
+  const calls = readFileSync(f.trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(calls.filter(args => args[0] === 'save').length, 1)
+  assert.ok(!calls.some(args => ['pull', 'build'].includes(args[0])))
+})
+
+test('显式 managed 归档优先核验并拒绝，即使资源目录和本机已有兼容镜像', async t => {
+  const f = fixture(t)
+  const managed = fixture(t, 'amd64', 'business:alpha', { role: 'managed' })
+  await assert.rejects(packAgent({ ...f.input, mode: 'offline', imageArchive: join(managed.resources, 'images/dsh-runtime.tar') }), /standalone.*归档.*浏览器/)
+  assert.equal(existsSync(f.out), false)
 })
 
 test('控制仓指定证据目录后，独立包导出记录不回写数据仓', async t => {
@@ -302,14 +332,16 @@ test('未承接的迁移运行声明在独立包预览和打包前明确拒绝�
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
 })
 
-test('镜像身份缺失时不允许导出标准资源', async t => {
+test('资源清单缺少镜像 ID 时使用已核验归档中的实际身份', async t => {
   const f = fixture(t), path = join(f.resources, 'resources.json')
   const resource = JSON.parse(readFileSync(path, 'utf8'))
+  const id = resource.image.id
   delete resource.image.id
   write(path, JSON.stringify(resource))
   const preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
-  await assert.rejects(packAgent(f.input), /镜像|image|资源/)
+  const packed = await packAgent(f.input)
+  assert.equal(packed.manifest.image.id, id)
 })
 
 test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 manifest 或普通预览', async t => {

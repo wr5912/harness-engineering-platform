@@ -85,7 +85,7 @@ test('只有 js-yaml 和相同锁不足以当作完整依赖，缺失声明包�
   const f = fixture(t)
   await prepareBuildEnvironment('release-plan', f.root, f.env)
   rmSync(join(f.plugin, 'node_modules/fflate'), { recursive: true })
-  await prepareBuildEnvironment('agent-pack', f.root, f.env)
+  await prepareBuildEnvironment('agent-prepare', f.root, f.env)
   assert.deepEqual(f.rows().map(row => row.command), ['npm', 'pnpm', 'build', 'pnpm', 'build'])
   assert.ok(existsSync(join(f.plugin, 'node_modules/fflate/index.cjs')))
 })
@@ -140,8 +140,8 @@ test('真实 release-plan 先正常构建再读取镜像身份，安装和构建
   assert.equal(source, 2)
 })
 
-test('release-prepare、pack及直接agent入口均正常构建当前源码，不因旧制品存在跳过', async t => {
-  for (const command of ['release-prepare', 'pack', 'agent-preview', 'agent-pack', 'agent-prepare']) {
+test('平台打包与显式资源准备正常构建当前源码，不因旧制品存在跳过', async t => {
+  for (const command of ['release-prepare', 'pack', 'agent-preview', 'agent-prepare']) {
     const f = fixture(t)
     await prepareBuildEnvironment(command, f.root, f.env)
     assert.ok(existsSync(join(f.root, 'runtime/adapters/dsh-web/lib/build.outputs.json')), command)

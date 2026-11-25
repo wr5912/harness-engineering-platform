@@ -23,6 +23,7 @@ export interface KnowledgeOptions {
   localSources?: Array<{ url: string; path: string; required?: boolean }>
   requiredUrls?: string[]
   fetcher?: (url: string, signal?: AbortSignal) => Promise<KnowledgeFetchResult>
+  allowNetwork?: boolean
 }
 
 const EXCLUDED = new Set(['.git', '.local', 'node_modules', '__pycache__', 'sessions', 'cache', 'RuntimeHOME'])
@@ -220,7 +221,10 @@ export async function collectKnowledge(options: KnowledgeOptions): Promise<Knowl
         const source = previous.source
         const path = resolve(previous.directory, source.path)
         result = { url: source.finalUrl, statusCode: 200, bytes: readFileSync(path), contentType: ({ html: 'text/html', text: 'text/plain', pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })[source.format], representation: source.representation }
-      } else result = await (options.fetcher ?? defaultFetcher)(url, options.signal)
+      } else {
+        if (options.allowNetwork === false) throw new Error('离线准备缺少已保存的资料')
+        result = await (options.fetcher ?? defaultFetcher)(url, options.signal)
+      }
       options.signal?.throwIfAborted()
       if (result.statusCode < 200 || result.statusCode >= 300) throw new Error(`HTTP ${result.statusCode}`)
       if (result.truncated) throw new Error('来源读取被截断')
@@ -255,7 +259,7 @@ export async function collectKnowledge(options: KnowledgeOptions): Promise<Knowl
         WEB_BLOCKED_URL: '原生网页读取不支持此目标地址', WEB_REDIRECT_BLOCKED: '资料跳转到未支持的地址',
         WEB_UNSUPPORTED_CONTENT_TYPE: '资料格式不支持', WEB_PROVIDER_ERROR: '无法连接资料来源',
       }
-      const fixedReasons = new Set(['来源读取被截断', '重定向地址含凭据', '文档超过 32 MiB', '返回内容不是支持的知识文档', '来源没有可读正文', '本地资料不在冻结资产内', '本地资料格式不支持', '本地资料超过 32 MiB'])
+      const fixedReasons = new Set(['来源读取被截断', '重定向地址含凭据', '文档超过 32 MiB', '返回内容不是支持的知识文档', '来源没有可读正文', '本地资料不在冻结资产内', '本地资料格式不支持', '本地资料超过 32 MiB', '离线准备缺少已保存的资料'])
       const issue = error as { code?: string; message?: string }
       const reason = error instanceof DocumentParseError ? error.message : webReasons[issue.code ?? '']
         ?? (issue.message && (/^HTTP \d{3}$/.test(issue.message) || fixedReasons.has(issue.message)) ? issue.message : '未能完整读取资料')

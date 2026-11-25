@@ -5,11 +5,10 @@ import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
-import { inspectImageArchive, verifyImageInfo } from '../image.mts'
-import { safeRelative, zipArguments, writeZipInstaller } from '../fsutil.mts'
+import { zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
-import { inspectAgentResources, defaultAgentResourcesDir } from './prepare.mts'
+import { defaultAgentResourcesDir, saveAgentRuntimeImage, selectAgentRuntime } from './prepare.mts'
 import { agentSeed } from './seed.mts'
 import { platformGroupUrl } from '../../plugin/src/business-control/group-link.ts'
 import { agentCommand } from './process.mts'
@@ -36,17 +35,31 @@ const knowledgeRoots = (snapshot: AgentSourceSnapshot, staging?: string) => [{
 export function previewAgentPackage(input: AgentPackageInput) {
   const normalized = { ...input, resourcesDir: input.resourcesDir ?? defaultAgentResourcesDir(input) }
   const snapshot = inspectAgentSnapshot(normalized)
-  const resources = inspectAgentResources(normalized)
-  const issues = [...resources.issues, ...runtimeDependencies(normalized, snapshot).filter(item => !item.ready).map(item => ({ code: 'dependencies_missing', message: `业务依赖尚未准备：${item.name}${item.reason ? `；${item.reason}` : ''}`, path: item.sourceFile ?? item.path }))]
+  const dependencies = runtimeDependencies(normalized, snapshot)
+  const issues: Array<{ code: string; message: string; path?: string }> = dependencies.filter(item => !item.ready)
+    .map(item => ({ code: 'dependencies_missing', message: `业务依赖尚未准备：${item.name}${item.reason ? `；${item.reason}` : ''}`, path: item.sourceFile ?? item.path }))
+  let image
+  try {
+    const selection = selectAgentRuntime(normalized)
+    image = { id: selection.image.id,
+      tag: selection.image.repoTags?.find(tag => tag === selection.expected.tag) ?? selection.image.repoTags?.[0] ?? selection.image.id,
+      fingerprint: selection.expected.fingerprint, arch: input.arch, role: 'standalone',
+      localAvailable: !selection.archive, archiveAvailable: Boolean(selection.archive) }
+  } catch (error) {
+    issues.push({ code: 'resources_missing', message: (error as Error).message })
+  }
+  if (image) {
+    try { verifyDockerResourceFiles(workspaceLocalPath(input.programRoot, 'docker-resources', input.arch), input.arch) }
+    catch { issues.push({ code: 'docker_resources_missing', message: `缺少已核验的 ${input.arch} Docker 资源，请先运行 agent-prepare。` }) }
+  }
   const knowledge = inspectKnowledge({ roots: knowledgeRoots(snapshot), mode: input.mode })
   return {
     agentId: snapshot.agentId, experimentId: snapshot.experimentId, profile: snapshot.source.profile ?? 'web', arch: input.arch, mode: input.mode,
     candidateSha256: snapshot.candidateSha256, dirty: snapshot.git.dirty,
     files: snapshot.files.map(file => ({ path: `harness/${file.sourcePath}`, sha256: file.sha256 })),
     omitted: snapshot.omitted,
-    dependencyPackages: runtimeDependencies(normalized, snapshot).map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
-    resourceReady: Boolean(resources.manifest?.image?.archive && existsSync(join(resources.directory, resources.manifest.image.archive))), issues,
-    image: resources.manifest?.image,
+    dependencyPackages: dependencies.map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
+    resourceReady: Boolean(image) && !issues.some(issue => issue.code === 'docker_resources_missing'), issues, image,
     knowledge,
   }
 }
@@ -69,22 +82,16 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const normalized = { ...input, resourcesDir }
   hooks.signal?.throwIfAborted()
   hooks.onProgress?.({ stage: 'preview', message: '正在核对版本和运行资源' })
+  const runtime = selectAgentRuntime(normalized)
   const snapshot = inspectAgentSnapshot(normalized)
-  const resources = inspectAgentResources(normalized)
   const missing = runtimeDependencies(normalized, snapshot).filter(item => !item.ready)
-  const problems = [...resources.issues.filter(item => !item.message.startsWith('image.tag 与标准 Runtime')).map(item => item.message), ...missing.map(item => `${item.name}：${item.reason}`)]
-  if (problems.length) throw new Error(problems.join('；'))
-  const resourceManifest = resources.manifest ?? JSON.parse(readFileSync(join(resourcesDir, 'resources.json'), 'utf8'))
-  const imagePath = join(resourcesDir, safeRelative(resourceManifest.image.archive))
-  const imageIdentity = imageArchiveIdentity(imagePath)
-  const image = inspectImageArchive(imagePath, resourceManifest.image.tag!)
-  const imageProblems = verifyImageInfo(image, { id: resourceManifest.image.id, arch: input.arch, fingerprint: resourceManifest.image.fingerprint })
-  if (imageProblems.length) throw new Error(imageProblems.join('；'))
-  const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id, role: 'standalone' }, input.experimentId)
-  const actualImage = { ...resourceManifest.image, id: image.id,
-    tag: image.repoTags?.find(tag => tag === resourceManifest.image.tag) ?? image.repoTags?.[0] ?? image.id,
-    fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'],
-    arch: (image.arch ?? input.arch) as AgentPackageInput['arch'] }
+  if (missing.length) throw new Error(missing.map(item => `${item.name}：${item.reason}`).join('；'))
+  const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
+  verifyDockerResourceFiles(hostResources, input.arch)
+  const image = runtime.image
+  const actualImage = { id: image.id,
+    tag: image.repoTags?.find(tag => tag === runtime.expected.tag) ?? image.repoTags?.[0] ?? image.id,
+    fingerprint: runtime.expected.fingerprint, arch: input.arch }
 
   const out = resolve(input.out ?? workspaceLocalPath(input.assetRoot, 'artifacts/agent-deployments'))
   mkdirSync(out, { recursive: true, mode: 0o700 })
@@ -92,9 +99,16 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
   const stagingParent = join(out, '.staging')
   mkdirSync(stagingParent, { recursive: true, mode: 0o700 })
   const staging = mkdtempSync(join(stagingParent, 'agent-'))
+  const imagePath = runtime.archive ?? staging + '.image.tar'
   const archive = join(out, `${name}.zip`), partial = archive + '.partial'
   let result: { archive: string; size: number; sha256: string; manifest: AgentPackageManifest }
   try {
+    if (!runtime.archive) {
+      hooks.onProgress?.({ stage: 'image', message: '正在归档本机已核验的 standalone 镜像' })
+      await saveAgentRuntimeImage(image, runtime.expected.tag, imagePath, hooks)
+    }
+    const imageIdentity = imageArchiveIdentity(imagePath)
+    const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id, role: 'standalone' }, input.experimentId)
     writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
     // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
@@ -113,7 +127,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     })
     const knowledge = await collectKnowledge({ roots: knowledgeRoots(snapshot, staging), mode: input.mode,
       outDir: join(staging, 'harness/dsh/workspace/knowledge/offline'), signal: hooks.signal,
-      localSources,
+      localSources, allowNetwork: false,
       onProgress: (progress: any) => hooks.onProgress?.({ stage: 'knowledge', message: progress.message ?? '正在收集引用资料' }) })
     const requiredKnowledge = knowledge.missing.filter(item => item.required)
     if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
@@ -133,10 +147,8 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
       profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
       profilePatch: snapshot.source.patch })
-    const hostResources = realpathSync(workspaceLocalPath(input.programRoot, 'docker-resources', input.arch))
-    verifyDockerResourceFiles(hostResources, input.arch)
     const bundledHostResources = join(staging, 'host-resources')
-    await copy(hostResources, bundledHostResources, hooks)
+    await copy(realpathSync(hostResources), bundledHostResources, hooks)
     verifyDockerResourceFiles(bundledHostResources, input.arch)
     await copy(join(input.programRoot, 'platform/deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
     hooks.onProgress?.({ stage: 'image', message: '已核对标准镜像，归档时直接读取镜像文件' })
@@ -165,8 +177,13 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     writeExportRecord(input.assetRoot, name, { manifest, sourceFiles: snapshot.files, omitted: snapshot.omitted, knowledge, dependencies: runtimeDependencies(normalized, snapshot) }, input.evidenceDir)
     result = { archive, size: statSync(archive).size, sha256, manifest }
+  } catch (error) {
+    rmSync(archive, { force: true })
+    rmSync(archive + '.sha256', { force: true })
+    throw error
   } finally {
     rmSync(staging, { recursive: true, force: true })
+    if (!runtime.archive) rmSync(imagePath, { force: true })
     if (existsSync(partial)) rmSync(partial)
     hooks.onProgress?.({ stage: 'cleanup', message: '本次导出的临时资产和半包已清理' })
   }

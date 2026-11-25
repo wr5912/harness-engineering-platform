@@ -134,7 +134,7 @@ export function createDeployments(assetRoot: string, services: DeploymentService
         const { seed, notices = [] } = await services.seed(selected, signal)
         const preview = await execute('preview', inputOf(selected, seed, root), signal)
         const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-        return { ok: true, value: { ...preview, notices, hostArch, canPrepareResources: selected.arch === hostArch } }
+        return { ok: true, value: { ...preview, notices, hostArch } }
       }
       if (!selected.expected_candidate_sha256) console.warn('导出未提供预览摘要；继续使用当前已保存资产')
       const id = selected.request_id ?? randomUUID()

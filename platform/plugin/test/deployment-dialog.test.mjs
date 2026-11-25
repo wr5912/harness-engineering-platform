@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 const require = createRequire(import.meta.url)
 const source = (await build({ entryPoints: [new URL('../src/deployment/client.tsx', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react/jsx-runtime'] })).outputFiles[0].text
 
-test('导出检查的资源和来源提示不禁用按钮，实际点击仍提交当前来源', async () => {
+test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来源和预览摘要', async () => {
   const states = [], calls = [], storage = new Map()
   let cursor = 0, tree
   const react = { ...require('react'), useEffect() {},
@@ -20,9 +20,11 @@ test('导出检查的资源和来源提示不禁用按钮，实际点击仍提�
     require: name => name === 'react' ? react : require(name),
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
   })
+  let resourcesReady = false
   const props = { active: true, target: { agent_id: 'alpha', experiment_id: 'business:alpha', label: 'Alpha' }, onClose() {},
     rpc: { async call(_channel, endpoint, input) { calls.push({ endpoint, input }); return { ok: true, value: endpoint.endsWith('/preview')
-      ? { arch: 'arm64', candidateSha256: 'a'.repeat(64), resourceReady: false, canPrepareResources: false, files: [], issues: [{ code: 'resources_warning', severity: 'error', message: '来源与镜像登记不同' }] }
+      ? { arch: 'arm64', candidateSha256: 'a'.repeat(64), resourceReady: resourcesReady, files: [],
+        issues: resourcesReady ? [] : [{ code: 'resources_missing', message: '缺少对应镜像归档' }] }
       : { id: input.request_id, state: 'completed' } } } } }
   const render = () => { cursor = 0; tree = module.exports.DeploymentDialog(props) }
   const nodes = value => Array.isArray(value) ? value.flatMap(nodes) : value && typeof value === 'object' ? [value, ...nodes(value.props?.children)] : []
@@ -32,8 +34,14 @@ test('导出检查的资源和来源提示不禁用按钮，实际点击仍提�
   assert.equal(button('生成安装包').props.disabled, true, '尚未选择当前来源时先读取预览')
   await button('检查安装包').props.onClick()
   await new Promise(resolve => setImmediate(resolve)); render()
+  assert.equal(button('生成安装包').props.disabled, true)
+  assert.ok(text(tree).includes('缺少对应镜像归档'))
+  assert.ok(button('查看运行资源准备步骤'))
+  assert.equal(calls.some(call => call.endpoint.endsWith('/export')), false)
+  resourcesReady = true
+  await button('检查安装包').props.onClick()
+  await new Promise(resolve => setImmediate(resolve)); render()
   assert.equal(button('生成安装包').props.disabled, false)
-  assert.ok(text(tree).includes('来源与镜像登记不同'))
   button('生成安装包').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   const submitted = calls.find(call => call.endpoint.endsWith('/export'))

@@ -176,7 +176,8 @@ function usage(): string {
     --expected-candidate-sha256 <摘要>  agent-pack 核对先前预览的实际资产
     --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./standalone_agent_launcher restart 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
-    --image-archive <tar>       agent-prepare 导入该架构标准镜像
+    --image-archive <tar>       为 agent-prepare 或 agent-pack 指定兼容 standalone 镜像归档
+    agent-prepare --mode online 可显式构建缺失的运行资源；agent-pack 使用已有资源。
 
   dsh-deploy agent-artifacts --source business:<ID> --mode publish|prepare [--data-root <目录>]
     按业务制品组校验字节。publish 写数据工作区的制品库，prepare 在业务检出恢复原路径。
@@ -409,9 +410,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         programRoot: resolve(text(options, 'program-root', REPO)!), assetRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
         agentId, experimentId: source, arch: archOf(text(options, 'arch')), mode,
         resourcesDir: text(options, 'resources-dir'), out: text(options, 'out'), expectedCandidateSha256: text(options, 'expected-candidate-sha256'),
-        evidenceDir: text(options, 'evidence-dir'),
+        evidenceDir: text(options, 'evidence-dir'), imageArchive: text(options, 'image-archive'),
       }
-      await prepareBuildEnvironment(command, input.programRoot)
+      const offline = mode === 'offline' || process.env.HEP_OFFLINE === '1'
+      if (command !== 'agent-pack' && !offline) await prepareBuildEnvironment(command, input.programRoot)
       if (command === 'agent-preview') {
         const { previewAgentPackage } = await import('./agent/pack.mts')
         const preview = previewAgentPackage(input)
@@ -434,11 +436,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const controller = new AbortController()
       const cancel = () => controller.abort(new Error('独立运行包操作已取消'))
       process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
-      const hooks = { signal: controller.signal, offline: mode === 'offline', onProgress: (value: any) => console.error(JSON.stringify({ type: 'agent-deployment-progress', ...value })) }
+      const hooks = { signal: controller.signal, offline, onProgress: (value: any) => console.error(JSON.stringify({ type: 'agent-deployment-progress', ...value })) }
       try {
         if (command === 'agent-prepare') {
-          const { prepareAgentResources } = await import('./agent/prepare.mts')
-          const result = await prepareAgentResources({ ...input, imageArchive: text(options, 'image-archive') }, hooks)
+          const { AgentRuntimeUnavailable, prepareAgentResources, selectAgentRuntime } = await import('./agent/prepare.mts')
+          let selected
+          try { selected = selectAgentRuntime(input) }
+          catch (error) {
+            if (offline || input.imageArchive || !(error instanceof AgentRuntimeUnavailable)) throw error
+            const { prepareLocalRuntimeImage } = await import('./prepare.mts')
+            const image = await prepareLocalRuntimeImage({ programRoot: input.programRoot, dataRoot: input.assetRoot,
+              arch: input.arch, role: 'standalone', source }, hooks)
+            selected = selectAgentRuntime({ ...input, localImageId: image.id })
+          }
+          const result = await prepareAgentResources(input, hooks, selected)
           const { prepareDockerResources } = await import('./docker-resources.mts')
           const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
           await prepareDockerResources(input.arch, hostResources, hooks)
@@ -464,19 +475,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           console.error('agent-pack: 已收集当前业务 MCP 配置；自定义模型连接可通过 --seed-file 携带，或安装后使用 ./standalone_agent_launcher configure 重新配置。')
         }
         const { packAgent } = await import('./agent/pack.mts')
-        const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
-        const resources = inspectAgentResources(input)
-        for (const warning of resources.issues) console.error(`agent-pack warning: ${warning.message}`)
-        if (resources.issues.length || !resources.manifest?.image?.archive || !existsSync(join(resources.directory, resources.manifest.image.archive))) {
-          const { prepareRuntimeImage } = await import('./prepare.mts')
-          const suppliedArchive = text(options, 'image-archive')
-          const archive = suppliedArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
-          if (!suppliedArchive) await prepareRuntimeImage(input.programRoot, input.arch, archive, input.experimentId, hooks, input.assetRoot)
-          await prepareAgentResources({ ...input, imageArchive: archive }, hooks)
-        }
-        const { prepareDockerResources } = await import('./docker-resources.mts')
-        const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
-        await prepareDockerResources(input.arch, hostResources, hooks)
         const result = await packAgent({ ...input, seed }, hooks)
         console.log(JSON.stringify({ archive: result.archive, size: result.size, sha256: result.sha256,
           agentId, experimentId: input.experimentId, arch: input.arch, mode: input.mode }, null, 2))
@@ -504,7 +502,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
         try {
-          const hooks = { signal: controller.signal, onProgress: (value: any) => console.error(value.message) }
+          const hooks = { signal: controller.signal, offline: process.env.HEP_OFFLINE === '1', onProgress: (value: any) => console.error(value.message) }
           const { imageArchive: sharedArchive, ...agent } = plan.agent
           if (kind !== 'agent' || sharedArchive) await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, kind === 'agent' ? `business:${agentId}` : undefined, hooks, dataRoot)
           if (kind !== 'agent') await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
