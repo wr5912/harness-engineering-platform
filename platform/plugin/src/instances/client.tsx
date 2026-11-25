@@ -62,9 +62,37 @@ interface RuntimeImageRow {
   tag?: string
   arch: 'amd64' | 'arm64'
   fingerprint?: string
+  role?: 'managed' | 'standalone'
+  source?: { kind?: string; commit?: string; tree?: string; repository?: string; version?: string; scope?: string; evidence_sha256?: string }
+  local?: boolean
+  archive?: string | boolean
+  exportable?: boolean
+  verified?: boolean
   standard: boolean
   warnings: string[]
   tags?: string[]
+}
+
+function runtimeImageRoleLabel(image: RuntimeImageRow): string {
+  return image.role || '未记录'
+}
+
+function runtimeImageVerifiedLabel(image: RuntimeImageRow): string {
+  return (image.verified ?? image.standard) ? '已核验' : '未核验'
+}
+
+function runtimeImageLocalLabel(image: RuntimeImageRow): string {
+  return image.local === false ? '本地：不可用' : '本地：可用'
+}
+
+function runtimeImageArchiveLabel(image: RuntimeImageRow): string {
+  return image.archive === true || typeof image.archive === 'string' ? '归档：可用' : '归档：未提供'
+}
+
+function runtimeImageExportLabel(image: RuntimeImageRow): string {
+  if (image.role === 'managed') return '不可用于独立导出'
+  if (image.role === 'standalone') return image.exportable === false ? '不可用于独立导出' : image.standard ? '可用于独立导出' : '导出资格待核对'
+  return image.exportable === true && image.standard ? '可用于独立导出' : '独立导出资格待核对'
 }
 
 interface RuntimeImageIdentity {
@@ -1169,7 +1197,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             <div className="runtime-image-current-card"><span className="instance-muted">当前标准镜像</span><strong>{runtimeImages.selected?.tag || runtimeImages.selected?.id || '未选择'}</strong>{runtimeImages.selected && <small>{runtimeImages.selected.arch} · Image ID {runtimeImages.selected.id} · 指纹 {runtimeImages.selected.fingerprint || '未记录'}</small>}<code>当前构建标签：{runtimeImages.expected?.tag || '未读取'}</code></div>
             {runtimeImageCandidates.length === 0
               ? <div className="instance-embed-empty">{runtimeImageTagMatches.length === 0 ? <>当前锁定标准镜像未在本机找到。请准备或导入标签为 <code>{runtimeImages.expected?.tag || '当前 HEP Runtime tag'}</code> 的镜像后重新读取。</> : <>已找到当前锁定标签，但镜像未通过架构或构建指纹校验。请重新准备标签为 <code>{runtimeImages.expected?.tag}</code> 的标准镜像。</>}</div>
-              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong><span className="instance-muted">每行可设为默认或查看详情</span></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前' : '可用'}</span></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => { background('instances/client/selectRuntimeImage', () => selectRuntimeImage(image)) }}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
+              : <><div className="runtime-image-list-heading"><strong>可用标准镜像 · {runtimeImageRows.length}</strong><span className="instance-muted">每行可设为默认或查看详情</span></div><div className="runtime-image-table-toolbar"><label className="instance-search-field">搜索镜像<input aria-label="搜索标准镜像" placeholder="标签 / Image ID / 指纹" value={runtimeImageQuery} onChange={event => setRuntimeImageQuery(event.target.value)} className="instance-field-input" /></label><label className="instance-filter-field">排序<select aria-label="标准镜像排序" value={runtimeImageSort} onChange={event => setRuntimeImageSort(event.target.value as 'status' | 'arch' | 'tag')} className="instance-field-input"><option value="status">当前默认优先</option><option value="arch">架构</option><option value="tag">镜像名称</option></select></label></div><div className="runtime-image-table-wrap"><table className="runtime-image-table"><thead><tr><th>状态与资格</th><th>镜像名称</th><th>架构</th><th>Image ID</th><th>构建指纹</th><th>操作</th></tr></thead><tbody>{runtimeImageRows.map(image => <tr key={image.id}><td><span className="instance-state-badge" data-state="running">{image.id === runtimeImages.selected?.id ? '当前' : '可用'}</span><small className="instance-muted">角色：{runtimeImageRoleLabel(image)}</small><small className="instance-muted">{runtimeImageLocalLabel(image)} · {runtimeImageArchiveLabel(image)}</small><small className="instance-muted">{runtimeImageVerifiedLabel(image)} · {runtimeImageExportLabel(image)}</small></td><td><code title={image.tag}>{image.tag || image.id}</code></td><td>{image.arch}</td><td><code title={image.id}>{image.id.slice(0, 19)}…</code></td><td><code title={image.fingerprint}>{image.fingerprint?.slice(7, 19) || '未记录'}…</code></td><td><button type="button" className="instance-button" disabled={runtimeImageLoading || image.id === runtimeImages.selected?.id} onClick={() => { background('instances/client/selectRuntimeImage', () => selectRuntimeImage(image)) }}>{image.id === runtimeImages.selected?.id ? '当前默认' : '设为默认'}</button><button type="button" className="instance-button" onClick={() => setRuntimeImageMessage(`镜像详情：${image.tag || image.id}；架构 ${image.arch}；Image ID ${image.id}；角色 ${runtimeImageRoleLabel(image)}；${runtimeImageLocalLabel(image)}；${runtimeImageArchiveLabel(image)}；${runtimeImageVerifiedLabel(image)}；${runtimeImageExportLabel(image)}；构建指纹 ${image.fingerprint || '未记录'}`)}>查看详情</button></td></tr>)}</tbody></table></div>{runtimeImageRows.length === 0 && <p className="instance-muted">没有符合搜索条件的标准镜像。</p>}</>}
           </>}
           <RuntimeImageMaintenance call={call} images={runtimeImages?.items ?? []} onImported={loadRuntimeImages} active={active && runtimeImageOpen} />
         </div>

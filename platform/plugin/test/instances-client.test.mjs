@@ -1419,3 +1419,26 @@ test('无tag标准Runtime镜像展示Image ID且可真正设为默认', async ()
   assert.match(ui.text(), /已将 sha256:untagged-standard 设为默认镜像/)
   assert.equal(ui.buttons('当前默认')[0]?.props.disabled, true)
 })
+
+test('标准 Runtime 镜像展示角色与独立包资格，托管镜像不冒充 standalone', async () => {
+  const ui = page({ respond(endpoint) {
+    if (endpoint === 'instances/runtime-images/list') return { ok: true, value: {
+      expected: { tag: 'hep:expected' },
+      selected: null,
+      items: [
+        { id: 'sha256:managed', tag: 'hep:managed', arch: 'amd64', role: 'managed', fingerprint: 'sha256:managed-fingerprint', standard: true, warnings: [] },
+        { id: 'sha256:standalone', tag: 'hep:standalone', arch: 'amd64', role: 'standalone', fingerprint: 'sha256:standalone-fingerprint', standard: true, warnings: [] },
+      ],
+    } }
+  } })
+  await ui.settle()
+  await ui.button('标准 Runtime 镜像').props.onClick({ currentTarget: { focus() {} } }); await ui.settle()
+  const text = ui.text()
+  assert.match(text, /角色：managed/)
+  assert.match(text, /角色：standalone/)
+  assert.match(text, /不可用于独立导出/)
+  assert.match(text, /可用于独立导出/)
+  assert.match(text, /本地：可用/)
+  assert.match(text, /归档：未提供/)
+  assert.match(text, /已核验/)
+})
