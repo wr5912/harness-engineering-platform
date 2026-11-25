@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { temporaryDirectory } from '../../testkit/index.mts'
 import { createFeedbackHandler, receiveNativeFeedback } from '../src/evaluation/feedback.ts'
 import { feedbackSelectionRequest, projectFeedbackSelection, readNativeFeedback } from '../src/business-control/native-feedback.ts'
@@ -9,6 +11,58 @@ import { feedbackSelectionRequest, projectFeedbackSelection, readNativeFeedback 
 const binding = { workspaceId: 'workspace-fixture', agentId: 'agent-a', instanceId: 'agent-a-dev', runtimeGeneration: 'generation-1', sourceDigest: 'sha256:' + 'a'.repeat(64) }
 const sourceId = 'business:agent-a'
 const item = { messageId: 'reply-2', version: 'version-1', rating: 'negative', category: 'other', note: '正常反馈\n需要人工复核', createdAt: 1732500000000, updatedAt: 1732500001000 }
+
+test('评测客户端随原生反馈弹窗登记和卸载，沿用该 Session 的原生控制器', async () => {
+  const overlay = 'conversation.input.overlay', actions = 'conversation.chat.assistant-actions'
+  const rows = new Map([[overlay, []], [actions, []]])
+  const listeners = new Map()
+  const notify = key => listeners.get(key)?.()
+  const add = (name, entry) => { rows.get(name).push(entry); notify(name) }
+  const remove = (name, entry) => { rows.set(name, rows.get(name).filter(row => row !== entry)); notify(name) }
+  const slots = {
+    entries: name => rows.get(name),
+    subscribe(name, listener) { listeners.set(name, listener); return () => listeners.delete(name) },
+    register({ name, inject, locale, ...options }, component) {
+      const entry = { options, inject, locale, component }
+      add(name, entry)
+      return () => remove(name, entry)
+    },
+  }
+  const require = createRequire(import.meta.url)
+  const bundle = new URL('../business/feedback/client.js', import.meta.url)
+  let client
+  const loadModule = name => name === '@deepseek-ai/dsh-client-ui-primitives' ? {} : require(name)
+  const loader = { load: ({ factory }) => { client = factory(loadModule) } }
+  runInNewContext(readFileSync(bundle, 'utf8'), { window: { __ModuleLoader__: loader }, queueMicrotask })
+
+  const state = {}, nativeSubmit = () => {}, currentFeedback = messageId => ({ messageId })
+  const originalDialog = {
+    options: { id: 'feedback-dialog', order: 2 }, locale: 'feedback', component: () => null,
+    inject: sessionId => ({ hooks: { dialog: state }, submit: nativeSubmit, originalSessionId: sessionId }),
+  }
+  let dispose
+  client.apply({ slots, effect: setup => { dispose = setup() } })
+  add(overlay, originalDialog)
+  await Promise.resolve()
+  assert.deepEqual(rows.get(overlay), [originalDialog])
+
+  const originalActions = { options: { id: 'feedback' }, locale: 'feedback', component: () => null, inject: () => ({ current: currentFeedback }) }
+  add(actions, originalActions)
+  await Promise.resolve()
+  const extended = rows.get(overlay).find(entry => entry.options.priority === -1)
+  assert.equal(extended.options.id, originalDialog.options.id)
+  const session = extended.inject('session-fixture')
+  assert.equal(session.originalSessionId, 'session-fixture')
+  assert.equal(session.nativeState, state)
+  assert.equal(session.submit, nativeSubmit)
+  assert.equal(session.currentFeedback, currentFeedback)
+  assert.deepEqual(rows.get(actions), [originalActions])
+
+  remove(actions, originalActions)
+  await Promise.resolve()
+  assert.deepEqual(rows.get(overlay), [originalDialog])
+  dispose()
+})
 
 function turn(turnNumber) {
   const seq = turnNumber * 10

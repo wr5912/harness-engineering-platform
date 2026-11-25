@@ -107,7 +107,7 @@ await build({ entryPoints: ['business/feedback/index.ts'], outfile: 'business/fe
   platform: 'node', target: 'node24', format: 'esm', legalComments: 'none' })
 if (outputArgument >= 0) await writeFile(outputPath('business/feedback/package.json'), await readFile(new URL('./business/feedback/package.json', import.meta.url)))
 await build({ entryPoints: ['src/business-control/feedback-client.tsx'], outfile: 'business/feedback/client.js', bundle: true,
-  platform: 'browser', target: 'es2022', format: 'cjs', legalComments: 'none', external: ['react', 'react/jsx-runtime', 'react-dom'],
+  platform: 'browser', target: 'es2022', format: 'cjs', legalComments: 'none', external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(feedbackPackage)},factory:(require)=>{const module={exports:{}};const exports=module.exports;` },
   footer: { js: 'return module.exports;}});' },
 })
