@@ -1,7 +1,7 @@
 import type { PageId, PlatformNavigation } from './protocol.ts'
 
 const pages: PageId[] = ['home', 'conversations', 'agents', 'evaluation', 'instances', 'gateway', 'mcp', 'modules']
-const fields = ['agent_id', 'experiment_id', 'run_id', 'case_id', 'job_id', 'instance_name', 'source_id', 'server_id', 'group_id', 'composition_id', 'version_id', 'tab'] as const
+const fields = ['agent_id', 'experiment_id', 'run_id', 'case_id', 'feedback_id', 'job_id', 'instance_name', 'source_id', 'server_id', 'group_id', 'composition_id', 'version_id', 'tab'] as const
 const runTabs = ['report', 'results', 'trace', 'files', 'datasets'] as const
 const assetPath = (value: string | null | undefined): value is string => Boolean(value && value.length <= 2048 && !/[\\\0\r\n]/.test(value) && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'))
 

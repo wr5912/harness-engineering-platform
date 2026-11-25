@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 
 const require = createRequire(import.meta.url)
 const compiled = await build({ entryPoints: [new URL('../src/evaluation/cases-editor.tsx', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'] })
-function dialog(sourceRun, onCall) {
+function dialog(sourceRun, onCall, options = {}) {
   const states = [], dependencies = [], cleanups = []
   let cursor, effects, changed, tree, failSave = false, sha = 'initial', generatedId = 'U-CASE-003', closed = 0
   const calls = [], saved = [], listeners = new Set(), dirties = [], busyStates = []
@@ -21,13 +21,14 @@ function dialog(sourceRun, onCall) {
   vm.runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText: () => null } : require(name), window: { confirm: () => true, addEventListener: (name, fn) => { if (name === 'beforeunload') listeners.add(fn) }, removeEventListener: (name, fn) => listeners.delete(fn) } })
   const props = { agentId: 'alpha', experimentId: 'EXP-alpha-001', sourceRun, active: true, onDirty: value => dirties.push(value), onBusy: value => busyStates.push(value), onSaved: value => saved.push(value), onClose: () => closed++, rpc: { call: async (_channel, endpoint, payload) => {
     calls.push({ endpoint, payload })
-    await onCall?.(endpoint, payload)
+    const response = await onCall?.(endpoint, payload)
+    if (response !== undefined) return response
     if (endpoint.endsWith('create-context') || endpoint.endsWith('from-run')) return { ok: true, value: { agent_id: 'alpha', sha256: sha, scenes: ['基础', '其他'], case_id_suggestions: { '基础': generatedId, '其他': 'U-OTHER-001' }, ...(sourceRun ? { source_run_id: sourceRun.run_id, source_case_id: sourceRun.case_id } : {}), draft: { case_id: generatedId, title: sourceRun ? '复现输入' : '', scene: '基础', inputs: [sourceRun ? '冻结的用户输入' : ''], expected_behavior: '', fast: false } } }
     if (failSave && endpoint.endsWith('cases/create')) return { ok: false, error: { code: 'conflict', message: '文件已被其他任务修改' } }
     if (endpoint.endsWith('create-preview')) return { ok: true, value: { diff: '+#### U-CASE-003 新用例' } }
     if (endpoint.endsWith('cases/create')) return { ok: true, value: { case: { ...payload, id: payload.case_id }, sha256: 'saved', path: 'agents/alpha/evaluation.md' } }
     throw new Error(`unexpected endpoint ${endpoint}`)
-  } } }
+  } }, ...options }
   function render() { let count = 0; do { if (++count > 50) throw new Error('render did not settle'); cursor = 0; changed = false; effects = []; tree = module.exports.CaseCreationDialog(props); effects.forEach(effect => effect()) } while (changed); return tree }
   async function settle() { for (let index = 0; index < 6; index++) { render(); await new Promise(resolve => setImmediate(resolve)) }; return render() }
   function nodes(value) { if (!arguments.length) value = tree; if (Array.isArray(value)) return value.flatMap(item => nodes(item)); if (!value || typeof value !== 'object') return []; if (['CaseExpected', 'CaseExpectedPreview'].includes(value.type?.name)) return nodes(value.type(value.props)); return [value, ...(value.props?.children === undefined ? [] : nodes(value.props.children))] }
@@ -72,6 +73,35 @@ test('从 Run 转用例保留来源，预期为空且多轮输入可编辑', asy
     const preview = ui.calls.find(item => item.endpoint.endsWith('create-preview'))
     assert.equal(preview.payload.source_run_id, source.run_id); assert.equal(preview.payload.source_case_id, source.case_id)
     assert.deepEqual([...preview.payload.inputs], ['冻结的用户输入', '请续查同一次结果'])
+  } finally { ui.cleanup() }
+})
+
+test('反馈加入用例回执中断后只回读已保存关联，不重发写入', async () => {
+  const feedback = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f', caseId = 'U-MOCK-001'
+  const caseDocument = { case: { id: caseId, title: '核对模拟台账' }, sha256: 'saved', path: 'agents/alpha/evaluation.md' }
+  const ui = dialog(undefined, async (endpoint, payload) => {
+    if (endpoint.endsWith('candidate-context')) return { ok: true, value: { agent_id: 'alpha', sha256: 'base',
+      candidate: { source_digest: 'fixture' }, draft: { case_id: '', title: '', scene: '台账', inputs: ['核对模拟数据'], expected_behavior: '', fast: false } } }
+    if (endpoint.endsWith('candidate-preview')) return { ok: true, value: { sha256: 'planned', diff: '+ 提炼预期' } }
+    if (endpoint.endsWith('candidate-apply')) throw new Error('连接中断')
+    if (endpoint.endsWith('feedback/list')) return { ok: true, value: { items: [{ id: feedback, applied_case_id: caseId }] } }
+    if (endpoint.endsWith('cases/read')) {
+      assert.equal(payload.experiment_id, 'business:alpha'); assert.equal(payload.case_id, caseId)
+      return { ok: true, value: caseDocument }
+    }
+  }, { inline: true, sourceFeedback: feedback, experimentId: 'business:alpha' })
+  try {
+    await ui.settle()
+    assert.match(ui.text(), /当前场景没有可自动续用的编号/)
+    assert.equal(ui.button('预览加入用例').props.disabled, true)
+    ui.change('新增用例编号', caseId)
+    ui.change('新增用例名称', '核对模拟台账'); ui.change('新增用例预期行为', '根据回执核对条目数。')
+    ui.button('预览加入用例').props.onClick(); await ui.settle()
+    ui.button('确认加入用例').props.onClick(); await ui.settle()
+    assert.equal(ui.saved.length, 0)
+    ui.button('核对写入结果').props.onClick(); await ui.settle()
+    assert.equal(ui.calls.filter(call => call.endpoint.endsWith('candidate-apply')).length, 1)
+    assert.equal(ui.saved[0].case.id, caseId); assert.equal(ui.saved[0].recovered, true)
   } finally { ui.cleanup() }
 })
 

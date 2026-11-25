@@ -59,6 +59,7 @@ test('评测Run、实例来源与MCP组合版本可精确往返，非法动作�
   for (const target of [
     { page: 'evaluation', agent_id: 'demo', experiment_id: 'EXP-demo-001', run_id: 'run-550e8400-e29b-41d4-a716-446655440000', tab: 'runs' },
     { page: 'evaluation', agent_id: 'demo', experiment_id: 'EXP-demo-001', intent: 'start_eval' },
+    { page: 'evaluation', agent_id: 'demo', instance_name: 'demo-001', tab: 'feedback', feedback_id: 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f' },
     { page: 'instances', instance_name: 'demo-001', source_id: 'experiment:EXP-demo-001', tab: 'logs' },
     { page: 'mcp', server_id: 'my-server', tab: 'servers' },
     { page: 'mcp', group_id: 'inspection-readonly', tab: 'connection' },

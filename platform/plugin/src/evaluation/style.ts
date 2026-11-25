@@ -17,6 +17,19 @@ export const evaluationPageTheme = `
 .harness-eval-tabs span,.harness-eval-section-heading h2>span{font-size:12px;font-variant-numeric:tabular-nums;background:var(--hep-surface-muted);color:var(--hep-muted);border-radius:12px;padding:2px 8px;margin-left:8px}
 .harness-eval-filters{display:flex;align-items:end;flex-wrap:wrap;gap:16px;margin-bottom:20px}.harness-eval-filters>label,.harness-eval-field,.harness-eval-editor>label,.harness-eval-input-turn>label,.harness-eval-compare-controls>label{display:grid;gap:8px;min-width:0;font-size:13px;color:var(--hep-muted)}
 .harness-eval-filters>label{flex:1 1 180px;max-width:560px}.harness-eval-filters>input{flex:1 1 220px}.harness-eval-filters>select{width:auto;flex:0 1 200px}
+.harness-eval-feedback{padding:20px;min-width:0}
+.harness-eval-feedback[hidden]{display:none}
+.harness-eval-feedback>.harness-eval-filters{margin-top:16px}
+.harness-eval-feedback-table td small{display:block;margin-top:4px}
+.harness-eval-feedback-table td:first-child{max-width:360px;overflow-wrap:anywhere}
+.harness-eval-feedback-facts{display:flex;flex-wrap:wrap;gap:8px 16px;margin:8px 0 20px;font-size:13px;color:var(--hep-muted)}
+.harness-eval-feedback-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:20px}
+.harness-eval-feedback-grid>section{min-width:0;border:1px solid var(--hep-border);border-radius:12px;padding:16px}
+.harness-eval-feedback-evidence :is(p,dd,code){white-space:pre-wrap;overflow-wrap:anywhere}
+.harness-eval-feedback-evidence dt{color:var(--hep-muted);font-size:13px}
+.harness-eval-feedback-evidence dd{margin:0 0 10px}
+.harness-eval-feedback-editor .harness-eval-actions,.harness-eval-feedback-grid>section>.harness-eval-actions{margin-top:16px}
+@media(max-width:760px){.harness-eval-feedback{padding:16px}.harness-eval-feedback-grid{grid-template-columns:minmax(0,1fr)}}
 .harness-eval-section-heading{display:flex;justify-content:space-between;gap:16px;align-items:center;margin-bottom:20px;flex-wrap:wrap}.harness-eval-section-heading>div{min-width:0}.harness-eval-section-heading h2{overflow-wrap:anywhere}.harness-eval-section-heading small{display:block;margin-top:6px}
 .harness-eval-muted,.harness-eval-note{font-size:13px;color:var(--hep-muted);line-height:1.75}.harness-eval-note{margin:12px 0 20px}
 .harness-eval-mobile-filter-toggle{display:none}

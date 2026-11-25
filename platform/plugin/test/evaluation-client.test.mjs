@@ -1362,12 +1362,13 @@ test('坏记录保留带提示的旧行，其余记录更新，恢复后清除�
   } finally { ui.cleanup() }
 })
 
-test('三工作面与新建范围保持单一来源，切回快速评测不泄漏自选用例', async () => {
+test('评测反馈为独立页签，新建评测切回快速范围不泄漏自选用例', async () => {
   const ui = workbench({ target: { page: 'evaluation', tab: 'cases', agent_id: 'alpha', experiment_id: expA } })
   try {
     await ui.settle()
     const navigation = ui.byLabel('评测工作区')
-    assert.deepEqual(ui.nodes(navigation).filter(node => node.props?.role === 'tab').map(node => node.props.id), ['evaluation-tab-runs', 'evaluation-tab-cases', 'evaluation-tab-compare'])
+    assert.deepEqual(ui.nodes(navigation).filter(node => node.props?.role === 'tab').map(node => node.props.id), ['evaluation-tab-runs', 'evaluation-tab-cases', 'evaluation-tab-feedback', 'evaluation-tab-compare'])
+    assert.equal(ui.nodes().some(node => node.type === 'button' && !node.props.role && ui.text(node) === '评测反馈'), false)
     assert.equal(ui.byLabel('执行 C-2'), undefined, '用例库不维护运行范围')
     ui.button('新建评测').props.onClick(); ui.render()
     ui.button('自选用例').props.onClick(); ui.render()
@@ -1379,6 +1380,20 @@ test('三工作面与新建范围保持单一来源，切回快速评测不泄�
     const preview = ui.calls.filter(item => item.action === 'eval/preview').at(-1).payload
     assert.equal(preview.mode, 'fast')
     assert.equal(preview.cases, undefined)
+  } finally { ui.cleanup() }
+})
+
+test('从已关联反馈进入执行预览时只选择对应的用例', async () => {
+  const ui = workbench({ target: { page: 'evaluation', tab: 'feedback', agent_id: 'alpha', experiment_id: expA } })
+  try {
+    await ui.settle()
+    ui.nodes().find(node => node.type?.name === 'FeedbackPage').props.onEvaluate('C-2', 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f')
+    await ui.settle()
+    assert.equal(ui.button('自选用例').props['aria-pressed'], true)
+    assert.equal(ui.byLabel('执行 C-2').props.checked, true)
+    await ui.button('执行预览').props.onClick(); await ui.settle()
+    assert.deepEqual(Array.from(ui.calls.find(call => call.action === 'eval/preview').payload.cases), ['C-2'])
+    assert.equal(ui.calls.some(call => call.action === 'eval/start'), false)
   } finally { ui.cleanup() }
 })
 
@@ -1463,7 +1478,7 @@ test('评测模块工具行合并，Run 身份和原始资料共用受页签约�
     await ui.settle()
     const toolbar = ui.nodes().find(node => node.props?.className === 'harness-eval-toolbar')
     assert.ok(toolbar)
-    assert.match(ui.text(toolbar), /评测记录测试用例结果比较新建评测/)
+    assert.match(ui.text(toolbar), /评测记录测试用例评测反馈结果比较新建评测/)
     const drawer = () => ui.nodes().find(node => node.type?.name === 'DetailDrawer' && node.props.title === '技术来源与 Run 信息')
     assert.equal(drawer().props.identity, `${runA}:report`)
     assert.equal(drawer().props.active, true)

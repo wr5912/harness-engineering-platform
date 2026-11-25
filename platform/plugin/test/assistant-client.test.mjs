@@ -61,7 +61,15 @@ test('每个新任务使用独立 Session；融合确认可以续接原任务，
     return { ok: true, value: endpoint === 'assistant/session' ? { session_id: body.session_id } : { proposals: [] } }
   })
   await f.assistant.create('检查版本', { page: 'agents', experiment_id: 'EXP-a' })
-  await f.assistant.create('检查实例', { page: 'instances', instance_name: 'one' })
+  const feedbackContext = {
+    page: 'evaluation', tab: 'feedback', agent_id: 'alpha', instance_name: 'alpha-dev',
+    feedback_id: 'feedback-11111111-1111-4111-8111-111111111111', source_session_id: 'session-business',
+    source_message_id: 'reply-4', selected_turn_ids: ['turn-30', 'turn-40'],
+  }
+  await f.assistant.create('提炼验收用例草稿', feedbackContext)
+  const feedbackTask = calls.find(([, endpoint, body]) => endpoint === 'assistant/session' && body.task === '提炼验收用例草稿')[2]
+  assert.equal(feedbackTask.session_id, 'session-2', '来源业务会话独立于新建的管理会话')
+  assert.deepEqual(JSON.parse(JSON.stringify(feedbackTask.context)), feedbackContext, '按原顺序保留准确的选轮范围')
   assert.deepEqual(f.preparedSessions, [{ repository_id: 'data' }, { repository_id: 'data' }])
   assert.deepEqual(f.workspaceCreates, [])
   assert.deepEqual(f.nativeCreates, [])

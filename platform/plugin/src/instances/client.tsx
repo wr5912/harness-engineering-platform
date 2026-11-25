@@ -1482,7 +1482,11 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               </> : <p className="instance-muted">本实例沿用自己的登记默认模型；修改统一默认模型不会改变已登记实例。</p>}
               {!['running', 'stopped', 'absent'].includes(detail.instance.state || '') && <p className="instance-model-warning">当前状态无法安全确认更改操作，请刷新或先处理实例状态。</p>}
             </div>
-            }<div className="instance-session-note"><strong>会话与数据</strong><p>{detail.session_scope.note || '未记录会话说明。'}</p></div>
+            }<div className="instance-session-note"><strong>会话与数据</strong><p>{detail.session_scope.note || '未记录会话说明。'}</p>
+              {onNavigate && detail.instance.agent_id && detail.instance.source_id?.startsWith('business:') && !isSdk(detail.instance) &&
+                <button type="button" className="instance-button" onClick={() => onNavigate({ page: 'evaluation', tab: 'feedback',
+                  agent_id: detail.instance.agent_id, instance_name: detail.instance.name })}>查看反馈</button>}
+            </div>
 
             {onNavigate && detail.instance.source_id?.startsWith('experiment:') && <button type="button" className="instance-run-link" onClick={() => onNavigate({ page: 'evaluation', tab: 'runs', agent_id: detail.instance.agent_id, experiment_id: detail.instance.source_id?.startsWith('experiment:') ? detail.instance.source_id.slice('experiment:'.length) : sourceById.get(detail.instance.source_id || '')?.experiment_id })}>查看来源版本评测</button>}
           </section>
