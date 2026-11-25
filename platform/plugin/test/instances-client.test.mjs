@@ -23,7 +23,9 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
     useEffect(effect, deps) { const at = cursor++; if (!dependencies[at] || deps.some((value, index) => !Object.is(value, dependencies[at][index]))) { dependencies[at] = deps; effects.push(() => { cleanups[at]?.(); cleanups[at] = effect() }) } },
   }
   const module = { exports: {} }
-  const schedule = timers?.setTimeout ?? ((callback) => setTimeout(callback, 0))
+  // 回执轮询可以快进。页面读取期限保持真实时长，超时用例通过注入的时钟触发。
+  const schedule = timers?.setTimeout ?? ((callback, duration) => duration === 1_000
+    ? setTimeout(callback, 0) : setTimeout(callback, duration).unref())
   const cancel = timers?.clearTimeout ?? clearTimeout
   vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback, duration) => { timeoutDurations.push(duration); return schedule(callback, duration) }, clearTimeout: cancel, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
   const props = {
