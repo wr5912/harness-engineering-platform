@@ -10,8 +10,8 @@ export function createBusinessRuntimePatch(config: BusinessRuntimeConfig, runtim
   const disabled = ['connection', 'open-in-app', 'ui-open-in-app', 'ui-agent-preset', 'directory-picker']
   if (mcpManagerPlugin) disabled.push('mcp-manager')
   return [...disabled.map(id => ({ id, disabled: true })),
-    // 装载原生Node客户端面以保留真实浏览器模块；独立realm只容纳惰性ClientHandle，不创建默认owner Host。
-    { insert: [{ id: 'business-client-connection', name: '@deepseek-ai/dsh-client-connection/client', isolate: { connection: true } }] },
+    // DSH 浏览器模块扫描接受包根或文件路径。挂载原生 Node 客户端入口，让扫描找到所属包，同时隔离惰性 ClientHandle。
+    { insert: [{ id: 'business-client-connection', name: '/opt/dsh/packages/client/connection/lib/client.node.js', isolate: { connection: true } }] },
     { insert: [{ id: 'business-runtime', name: runtimePlugin, inject: ['webServer', 'remoteAccess', 'tools', 'approval', 'workspaceRegistry'], config }] },
     ...(config.feedbackMode ? [{ insert: [{ id: 'business-feedback', name: runtimePlugin.slice(0, runtimePlugin.lastIndexOf('/') + 1) + 'feedback/index.mjs' }] }] : []),
     ...(mcpManagerPlugin ? [{ insert: [{ id: 'business-mcp-manager', name: mcpManagerPlugin, inject: ['businessRuntime'], config: { ...mcpManagerConfig, assetRoot: config.assetRoot } }] }] : [])]
