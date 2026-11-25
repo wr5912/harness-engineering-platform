@@ -82,6 +82,41 @@ function RoundPreview({ preview }: { preview: FeedbackSelection }) {
   </ol>
 }
 
+function useRoundDraft(sessionId: SessionId, target: MessageTarget | undefined) {
+  const [edited, setEdited] = useState<Form | null>(null)
+  const reading = useRef<AbortController | null>(null)
+  const form = target && (edited?.target === target ? edited : { target, count: 1, resolution: '' } satisfies Form)
+  useLayoutEffect(() => () => reading.current?.abort(), [target])
+
+  function update(patch: Partial<Form>) {
+    if (!form) return
+    if (patch.count !== undefined) {
+      reading.current?.abort()
+      patch = { ...patch, reading: false, preview: undefined, error: undefined }
+    }
+    setEdited(previous => ({ ...(previous?.target === target ? previous : form), ...patch }))
+  }
+
+  async function flipPreview() {
+    if (!form || !validCount(form.count)) return
+    reading.current?.abort()
+    if (form.reading || form.preview) { update({ reading: false, preview: undefined }); return }
+    const controller = new AbortController()
+    reading.current = controller
+    update({ reading: true, error: undefined })
+    try {
+      const preview = await capture<FeedbackSelection>({ session_id: sessionId, message_id: form.target.messageId,
+        turn_count: form.count }, controller.signal)
+      if (!controller.signal.aborted) update({ preview })
+    } catch (cause) {
+      if (!controller.signal.aborted) update({ error: (cause as Error).message })
+    } finally {
+      if (!controller.signal.aborted) update({ reading: false })
+    }
+  }
+  return { form, update, flipPreview, cancelRead: () => reading.current?.abort() }
+}
+
 function EvaluationFields({ form, held, update, flipPreview, retry }: {
   form: Form
   held: HeldDraft | null
@@ -90,12 +125,13 @@ function EvaluationFields({ form, held, update, flipPreview, retry }: {
   retry: () => Promise<void>
 }) {
   const error = held?.error ?? form.error
+  const report = (cause: Error) => update({ error: cause.message })
   return <>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
       <Button variant="outline" size="sm" aria-expanded={!!form.settings} disabled={!!held}
         onClick={() => update({ settings: !form.settings })}>轮次设定</Button>
       <Button variant="outline" size="sm" aria-expanded={!!(form.preview || form.reading)} disabled={!!held || !validCount(form.count)}
-        onClick={() => { void flipPreview() }}>预览</Button>
+        onClick={() => { flipPreview().catch(report) }}>预览</Button>
     </div>
     {form.settings && <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', marginBlockStart: '0.5rem' }}>
       <label>最近轮数 <input type="number" min={1} max={20} value={form.count || ''} disabled={!!held}
@@ -109,120 +145,88 @@ function EvaluationFields({ form, held, update, flipPreview, retry }: {
     {form.reading && <p role="status">正在读取所选轮次</p>}
     {form.preview && <RoundPreview preview={form.preview} />}
     {error && <p role="alert">{error}</p>}
-    {held?.error && held.submission && <Button variant="outline" size="sm" onClick={() => { void retry() }}>重试保存</Button>}
+    {held?.error && held.submission && <Button variant="outline" size="sm" onClick={() => { retry().catch(report) }}>重试保存</Button>}
   </>
 }
 
-function withEvaluation(NativeDialog: ComponentType<FeedbackDialogProps>) {
-  return function EvaluationDialog(props: DialogProps) {
-    const native = props.useDialog(snapshot => snapshot)
-    const [held, setHeld] = useState<HeldDraft | null>(null)
-    const [edited, setEdited] = useState<Form | null>(null)
-    const reading = useRef<AbortController | null>(null)
-    const operation = useRef<{ dismissed: boolean } | null>(null)
-    const view = held?.view ?? native
-    const target = view.target?.kind === 'message' ? view.target : undefined
-    const form = target && (edited?.target === target ? edited : { target, count: 1, resolution: '' } satisfies Form)
-    const mount = useModalField(target, props.t('dialog.title'), props.t('dialog.detail'))
-    useLayoutEffect(() => () => reading.current?.abort(), [target])
-
-    function update(patch: Partial<Form>) {
-      if (!form) return
-      setEdited(previous => ({ ...(previous?.target === target ? previous : form), ...patch }))
-    }
-
-    async function flipPreview() {
-      if (!form || !validCount(form.count)) return
-      reading.current?.abort()
-      if (form.reading || form.preview) { update({ reading: false, preview: undefined }); return }
-      const controller = new AbortController()
-      reading.current = controller
-      update({ reading: true, error: undefined })
-      try {
-        const preview = await capture<FeedbackSelection>({ session_id: props.sessionId, message_id: form.target.messageId,
-          turn_count: form.count }, controller.signal)
-        if (!controller.signal.aborted) update({ preview })
-      } catch (cause) {
-        if (!controller.signal.aborted) update({ error: (cause as Error).message })
-      } finally {
-        if (!controller.signal.aborted) update({ reading: false })
-      }
-    }
-
-    async function complete(attempt: { dismissed: boolean }, draft: HeldDraft, submission: Submission) {
-      try { await capture(submission) }
-      catch (cause) {
-        if (attempt.dismissed) return
-        const { status, message } = cause as Error & { status?: number }
-        const retryable = status === undefined || status >= 500 || status === 429 || status === 408
-        setHeld({ ...draft, ...(retryable ? { submission } : {}), error: '原生评价已保存，评测反馈保存失败。' + message })
-      }
-    }
-
-    async function retry() {
-      if (!held?.submission || operation.current) return
-      const attempt = { dismissed: false }, draft = { view: held.view }
-      operation.current = attempt
-      setHeld(draft)
-      try { await complete(attempt, draft, held.submission) }
-      finally {
-        operation.current = null
-        if (!attempt.dismissed) setHeld(current => current?.error ? current : null)
-      }
-    }
-
-    async function submit() {
-      if (!form || !mount) return props.submit()
-      if (operation.current || held) return
-      if (!validCount(form.count)) { update({ error: '最近轮数须为 1 至 20 的整数' }); return }
-      const attempt = { dismissed: false }, draft = { view: native }
-      operation.current = attempt
-      reading.current?.abort()
-      update({ reading: false, error: undefined })
-      setHeld(draft)
-      const address = { session_id: props.sessionId, message_id: form.target.messageId, turn_count: form.count }
-      try {
-        const selected = form.preview ?? await capture<FeedbackSelection>(address)
-        if (attempt.dismissed || props.nativeState.getSnapshot().target !== form.target) return
-        const previousVersion = props.currentFeedback(form.target.messageId)?.version
-        await props.submit()
-        const after = props.nativeState.getSnapshot()
-        if (after.failure !== null || after.toast === native.toast) return
-        const item = props.currentFeedback(form.target.messageId)
-        if (!item || item.version === previousVersion || item.rating !== form.target.rating) {
-          if (!attempt.dismissed) setHeld({ ...draft, error: '原生评价已保存，评测反馈未能核对本次评分版本。' })
-          return
-        }
-        await complete(attempt, draft, { ...address, native_version: item.version,
-          expected_selection_sha256: selected.selection_sha256, ...(form.resolution ? { user_resolution: form.resolution } : {}) })
-      } catch (cause) {
-        if (!attempt.dismissed) update({ error: (cause as Error).message })
-      } finally {
-        operation.current = null
-        if (!attempt.dismissed) setHeld(current => current?.error ? current : null)
-      }
-    }
-
-    function dismiss() {
-      if (operation.current) operation.current.dismissed = true
-      setHeld(null)
-      props.dismiss()
-    }
-
-    const display = held ? { ...held.view, failure: null, toast: 0, submitting: true } : native
-    return <>
-      <NativeDialog {...props} useDialog={selector => selector(display)} submit={submit} dismiss={dismiss}
-        t={held?.error ? (key, values) => key === 'submitting'
-          ? (held.submission ? '评测反馈待保存' : '评测反馈未保存') : props.t(key, values) : props.t} />
-      {mount && form && createPortal(<EvaluationFields form={form} held={held} retry={retry} flipPreview={flipPreview}
-        update={patch => {
-          if (patch.count !== undefined) {
-            reading.current?.abort()
-            update({ ...patch, reading: false, preview: undefined, error: undefined })
-          } else update(patch)
-        }} />, mount)}
-    </>
+async function storeSubmission(view: FeedbackDialogState, submission: Submission): Promise<HeldDraft | null> {
+  try {
+    await capture(submission)
+    return null
+  } catch (cause) {
+    const { status, message } = cause as Error & { status?: number }
+    const retryable = status === undefined || status >= 500 || status === 429 || status === 408
+    return { view, ...(retryable ? { submission } : {}), error: '原生评价已保存，评测反馈保存失败。' + message }
   }
+}
+
+function EvaluationDialog({ NativeDialog, ...props }: DialogProps & { NativeDialog: ComponentType<FeedbackDialogProps> }) {
+  const native = props.useDialog(snapshot => snapshot)
+  const [held, setHeld] = useState<HeldDraft | null>(null)
+  const operation = useRef<{ dismissed: boolean } | null>(null)
+  const view = held?.view ?? native
+  const target = view.target?.kind === 'message' ? view.target : undefined
+  const { form, update, flipPreview, cancelRead } = useRoundDraft(props.sessionId, target)
+  const mount = useModalField(target, props.t('dialog.title'), props.t('dialog.detail'))
+
+  async function retry() {
+    if (!held?.submission || operation.current) return
+    const attempt = { dismissed: false }
+    operation.current = attempt
+    setHeld({ view: held.view })
+    try {
+      const result = await storeSubmission(held.view, held.submission)
+      if (!attempt.dismissed) setHeld(result)
+    } finally { operation.current = null }
+  }
+
+  async function submit() {
+    if (!form || !mount) return props.submit()
+    if (operation.current || held) return
+    if (!validCount(form.count)) { update({ error: '最近轮数须为 1 至 20 的整数' }); return }
+    const attempt = { dismissed: false }
+    operation.current = attempt
+    cancelRead()
+    update({ reading: false, error: undefined })
+    setHeld({ view: native })
+    const address = { session_id: props.sessionId, message_id: form.target.messageId, turn_count: form.count }
+    let result: HeldDraft | null = null
+    try {
+      const selected = form.preview ?? await capture<FeedbackSelection>(address)
+      if (attempt.dismissed || props.nativeState.getSnapshot().target !== form.target) return
+      const previousVersion = props.currentFeedback(form.target.messageId)?.version
+      await props.submit()
+      const after = props.nativeState.getSnapshot()
+      if (after.failure !== null || after.toast === native.toast) return
+      const item = props.currentFeedback(form.target.messageId)
+      if (!item || item.version === previousVersion || item.rating !== form.target.rating) {
+        result = { view: native, error: '原生评价已保存，评测反馈未能核对本次评分版本。' }
+        return
+      }
+      result = await storeSubmission(native, { ...address, native_version: item.version,
+        expected_selection_sha256: selected.selection_sha256, ...(form.resolution ? { user_resolution: form.resolution } : {}) })
+    } catch (cause) {
+      if (!attempt.dismissed) update({ error: (cause as Error).message })
+    } finally {
+      operation.current = null
+      if (!attempt.dismissed) setHeld(result)
+    }
+  }
+
+  function dismiss() {
+    if (operation.current) operation.current.dismissed = true
+    setHeld(null)
+    props.dismiss()
+  }
+
+  const display = held ? { ...held.view, failure: null, toast: 0, submitting: true } : native
+  return <>
+    <NativeDialog {...props} useDialog={selector => selector(display)} submit={submit} dismiss={dismiss}
+      t={held?.error ? (key, values) => key === 'submitting'
+        ? (held.submission ? '评测反馈待保存' : '评测反馈未保存') : props.t(key, values) : props.t} />
+    {mount && form && createPortal(<EvaluationFields form={form} held={held} retry={retry} flipPreview={flipPreview}
+      update={update} />, mount)}
+  </>
 }
 
 function nativeEntry(entries: readonly StoredEntry[], id: string) {
@@ -244,6 +248,7 @@ export function apply(ctx: Context) {
         active = undefined
         if (!dialog || !actions) return
         // 复用锁定 DSH 注册的原生组件及同一个 Session 控制器。
+        const NativeDialog = dialog.component as ComponentType<FeedbackDialogProps>
         const injectDialog = dialog.inject as unknown as (sessionId: SessionId) => FeedbackDialogInjected
         const injectActions = actions.inject as unknown as (sessionId: SessionId) => MessageFeedbackInjected
         const dispose = ctx.slots.register({
@@ -252,7 +257,7 @@ export function apply(ctx: Context) {
             const original = injectDialog(sessionId)
             return { ...original, sessionId, nativeState: original.hooks.dialog, currentFeedback: injectActions(sessionId).current }
           },
-        }, withEvaluation(dialog.component as ComponentType<FeedbackDialogProps>))
+        }, (props: DialogProps) => <EvaluationDialog {...props} NativeDialog={NativeDialog} />)
         active = { dialog, actions, dispose }
       })
     }
