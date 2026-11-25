@@ -386,7 +386,7 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean }> {
+async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean; provider_registrations?: Array<{ id: string; kind: string; name?: string; description?: string }> }> {
   const sources: RegisteredSource[] = []
   const business = businessSources(assetRoot)
   const versions = await businessVersionCatalogAsync(assetRoot, Object.keys(business.sources), signal)
@@ -399,11 +399,13 @@ async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ s
       ...(source?.harness_runtime?.model_bindings?.main ? { model_binding: source.harness_runtime.model_bindings.main } : {}),
     })
   }
-  const businessGatewayAvailable = await businessAccess(assetRoot).then(() => true, () => false)
+  const access = await businessAccess(assetRoot).then(value => value, () => undefined)
+  const businessGatewayAvailable = !!access
+  const providerRegistrations = (access?.gateway as { providerRegistrations?: Array<{ id: string; kind: string; name?: string; description?: string }> } | undefined)?.providerRegistrations
   return { sources: sources.sort((a, b) => a.agent_id.localeCompare(b.agent_id)
       || Number(b.source_id.startsWith('business:')) - Number(a.source_id.startsWith('business:'))
       || b.experiment_id.localeCompare(a.experiment_id, 'en', { numeric: true })),
-    business_gateway_available: businessGatewayAvailable }
+    business_gateway_available: businessGatewayAvailable, ...(providerRegistrations ? { provider_registrations: providerRegistrations.map(({ id, kind, name, description }) => ({ id, kind, ...(name ? { name } : {}), ...(description ? { description } : {}) })) } : {}) }
 }
 
 async function manifestFor(assetRoot: string, name: string): Promise<Record<string, unknown> | null> {

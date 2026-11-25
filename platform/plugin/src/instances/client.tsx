@@ -323,6 +323,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const actionPreviewRequest = useRef(0)
   const detailName = useRef<string | undefined>(undefined)
   const sourceRequest = useRef(0)
+  const sourceReadBusy = useRef(false)
+  const modelReadBusy = useRef(false)
+  const foregroundListReads = useRef(0)
   const sourceRunRequest = useRef(0)
   const modelRequest = useRef(0)
   const detailSection = useRef<HTMLElement>(null)
@@ -425,11 +428,20 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     return result.value as T
   }
 
+  /** 所有只读入口都必须有边界，避免连接层迟到或永不结束时把页面永久锁在 loading。 */
+  function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 10000): Promise<T> {
+    if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') return promise
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${label}超时，请重试。`)), timeoutMs)
+      promise.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
+    })
+  }
+
   async function loadRuntimeImages() {
     setRuntimeImageLoading(true)
     setRuntimeImageError('')
     try {
-      const value = await call<{ expected?: RuntimeImageIdentity; selected?: RuntimeImageRow | null; items: RuntimeImageRow[] }>('runtime-images/list', {})
+      const value = await bounded(call<{ expected?: RuntimeImageIdentity; selected?: RuntimeImageRow | null; items: RuntimeImageRow[] }>('runtime-images/list', {}), 'Runtime 镜像读取')
       setRuntimeImages(value)
     } catch (err) {
       setRuntimeImageError((err as Error).message)
@@ -473,50 +485,53 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     }
   }
 
-  async function loadSources() {
+  async function loadSources(showIndicator = true) {
+    if (sourceReadBusy.current) return
+    sourceReadBusy.current = true
     const request = ++sourceRequest.current
-    setSourceLoading(true)
+    if (showIndicator) setSourceLoading(true)
     setSourceError('')
-    const [sourceResult, agentResult, gatewayResult] = await Promise.allSettled([
-      call<{ sources: SourceOption[]; business_gateway_available?: boolean }>('sources', {}),
-      rpc.call(CHANNEL, 'agents/list', {}).then(result => {
+    const [sourceResult, agentResult] = await Promise.allSettled([
+      bounded(call<{ sources: SourceOption[]; business_gateway_available?: boolean; provider_registrations?: ProviderRegistrationOption[] }>('sources', {}), '来源读取'),
+      bounded(rpc.call(CHANNEL, 'agents/list', {}).then(result => {
         if (!result.ok) throw new Error(result.error.message)
         return result.value as { agents: AgentOption[] }
-      }),
-      rpc.call(CHANNEL, 'mcp/control/status', {}).then(result => {
-        if (!result.ok) throw new Error(result.error.message)
-        return result.value as { configuration?: { providerRegistrations?: ProviderRegistrationOption[] } }
-      }),
+      }), '智能体目录读取'),
     ])
-    if (request !== sourceRequest.current) return
-    if (sourceResult.status === 'fulfilled') { setSources(sourceResult.value.sources); setBusinessGatewayAvailable(sourceResult.value.business_gateway_available === true); setSourcesLoaded(true) }
-    else { setBusinessGatewayAvailable(false); setSourceError(sourceResult.reason instanceof Error ? sourceResult.reason.message : String(sourceResult.reason)) }
-    if (agentResult.status === 'fulfilled') setAgents(agentResult.value.agents)
-    if (gatewayResult.status === 'fulfilled') setProviderRegistrations(gatewayResult.value.configuration?.providerRegistrations ?? [])
-    else setProviderRegistrations([])
-    setSourceLoading(false)
+    try {
+      if (request !== sourceRequest.current) return
+      if (sourceResult.status === 'fulfilled') { setSources(sourceResult.value.sources); setBusinessGatewayAvailable(sourceResult.value.business_gateway_available === true); setProviderRegistrations(sourceResult.value.provider_registrations ?? []); setSourcesLoaded(true) }
+      else { setBusinessGatewayAvailable(false); setSourceError(sourceResult.reason instanceof Error ? sourceResult.reason.message : String(sourceResult.reason)) }
+      if (agentResult.status === 'fulfilled') setAgents(agentResult.value.agents)
+    } finally {
+      sourceReadBusy.current = false
+      if (showIndicator) setSourceLoading(false)
+    }
   }
 
-  async function loadModels() {
+  async function loadModels(showIndicator = true) {
+    if (modelReadBusy.current) return
+    modelReadBusy.current = true
     const request = ++modelRequest.current
-    setModelLoading(true)
+    if (showIndicator) setModelLoading(true)
     setModelError('')
     try {
-      const result = await rpc.call(CHANNEL, 'models/list', {})
+      const result = await bounded(rpc.call(CHANNEL, 'models/list', {}), '模型目录读取')
       if (!result.ok) throw new Error(result.error.message)
       if (request === modelRequest.current) setModels(result.value as ModelList)
     } catch (err) {
       if (request === modelRequest.current) setModelError((err as Error).message)
     } finally {
-      if (request === modelRequest.current) setModelLoading(false)
+      modelReadBusy.current = false
+      if (showIndicator) setModelLoading(false)
     }
   }
 
   async function refresh(background = false) {
     const request = ++listRequest.current
-    setLoading(true)
+    if (!background) { foregroundListReads.current++; setLoading(true) }
     if (!background) setError('')
-    const read = call<{ instances: InstanceRow[]; workspace_id: string }>('list', {}).then(data => {
+    const read = bounded(call<{ instances: InstanceRow[]; workspace_id: string }>('list', {}), '实例列表读取').then(data => {
       if (data.workspace_id) setWorkspaceId(data.workspace_id)
       return data.instances
     })
@@ -551,16 +566,19 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       return rows
     } catch (err) {
       if (request === listRequest.current) setRefreshError((err as Error).message)
-      else return await newerRead()
+      else return undefined
     } finally {
-      if (request === listRequest.current) setLoading(false)
+      if (!background) {
+        foregroundListReads.current = Math.max(0, foregroundListReads.current - 1)
+        if (!foregroundListReads.current) setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     operationLifetime.current = new AbortController()
     for (const domain of ['instances', 'agents', 'catalog']) changedDomains.current.add(domain)
-    background('instances/client/refreshChanged', refreshChanged)
+    background('instances/client/initial', refreshChanged)
     return () => { operationLifetime.current?.abort(); listRequest.current++; detailRequest.current++; sourceRequest.current++; sourceRunRequest.current++; modelRequest.current++ }
   }, [])
   useEffect(() => {
@@ -568,7 +586,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const request = ++sourceRunRequest.current
     if (!source) { setSourceRun(null); return }
     setSourceRun({ source: source.source_id, loading: true, error: '', latest: null })
-    void rpc.call(CHANNEL, 'agents/runs/index', { agent_id: source.agent_id }).then(result => {
+    void bounded(rpc.call(CHANNEL, 'agents/runs/index', { agent_id: source.agent_id }), '最近评测读取').then(result => {
       if (request !== sourceRunRequest.current) return
       if (!result.ok) throw new Error(result.error.message)
       const entries = (result.value as { experiments?: { experiment_id: string; runs?: SourceRun[] }[] }).experiments
@@ -587,7 +605,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     const reads: Promise<unknown>[] = []
     if (!domains.length || domains.includes('instances')) reads.push(refresh(true))
     if (domains.some(domain => ['agents', 'catalog'].includes(domain))) {
-      reads.push(loadSources(), loadModels())
+      reads.push(loadSources(false), loadModels(false))
       if (detailName.current && !domains.includes('instances')) reads.push(openDetail(detailName.current, true))
     }
     await Promise.allSettled(reads)
@@ -795,8 +813,8 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         ? [createRequest()]
         : names.map(name => ({ operation, name, ...(modelSelection ? { model_selection: modelSelection } : {}) }))
       const results: OperationPreview[] = items.length === 1
-        ? [{ name: items[0].name, operation, ok: true, value: await call<OperationPreview['value']>('preview', items[0]) }]
-        : (await call<{ previews: OperationPreview[] }>('batch-preview', { items })).previews
+        ? [{ name: items[0].name, operation, ok: true, value: await bounded(call<OperationPreview['value']>('preview', items[0]), '实例创建预览') }]
+        : (await bounded(call<{ previews: OperationPreview[] }>('batch-preview', { items }), '实例批量预览')).previews
       if (request !== actionPreviewRequest.current) return
       const frozen: ActionRequest[] = []
       const skipped: Receipt[] = []
@@ -1238,7 +1256,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
           <label className="instance-filter-field">登记来源<SearchSelect label="实例登记来源筛选" value={sourceFilter} onChange={value => { setSourceFilter(value); if (!value) onNavigate?.({ page: 'instances' }) }} options={[{ value: '', label: '全部来源' }, ...sources.map(source => ({ value: source.source_id, label: source.experiment_id, description: agentName(source.agent_id) }))]} /></label>
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
-          <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/refreshChanged', refreshChanged) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
+          <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/manual-refresh', () => refresh(false)) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
         <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={creating} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh(true)); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreating(true) }}>新建实例</button></div>
         </div>
         {listLoaded && <div className="instance-state-overview" aria-busy={loading}><DistributionChart title="实例状态分布" description={`${refreshError ? '上次观察；当前状态待核对。' : ''}当前搜索、来源与资产筛选下共 ${scopedInstances.length} 项登记；状态仅筛选下方列表。`} variant="bars" totalLabel="项登记" emptyText="当前搜索、来源与资产筛选范围没有实例登记。"
