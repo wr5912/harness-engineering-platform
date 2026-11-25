@@ -20,6 +20,11 @@ import { RuntimeImageMaintenance } from './runtime-images-client.tsx'
 import { background } from '../background.ts'
 import { withUiRequestTimeout } from '../ui-request.ts'
 
+// `instances/preview` may build and validate a complete runtime projection. It
+// must have a separate deadline from ordinary list/detail reads, which remain
+// short so a stalled background refresh cannot keep the page busy.
+const INSTANCE_PREVIEW_TIMEOUT_MS = 120_000
+
 type Operation = 'create' | 'start' | 'stop' | 'restart' | 'reload' | 'delete'
 
 interface InstanceRow {
@@ -806,9 +811,10 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       const items: ActionRequest[] = operation === 'create'
         ? [createRequest()]
         : names.map(name => ({ operation, name, ...(modelSelection ? { model_selection: modelSelection } : {}) }))
+      const previewTimeoutMs = INSTANCE_PREVIEW_TIMEOUT_MS * Math.max(1, items.length)
       const results: OperationPreview[] = items.length === 1
-        ? [{ name: items[0].name, operation, ok: true, value: await withUiRequestTimeout(call<OperationPreview['value']>('preview', items[0]), '实例创建预览') }]
-        : (await withUiRequestTimeout(call<{ previews: OperationPreview[] }>('batch-preview', { items }), '实例批量预览')).previews
+        ? [{ name: items[0].name, operation, ok: true, value: await withUiRequestTimeout(call<OperationPreview['value']>('preview', items[0]), '实例创建预览', previewTimeoutMs) }]
+        : (await withUiRequestTimeout(call<{ previews: OperationPreview[] }>('batch-preview', { items }), '实例批量预览', previewTimeoutMs)).previews
       if (request !== actionPreviewRequest.current) return
       const frozen: ActionRequest[] = []
       const skipped: Receipt[] = []

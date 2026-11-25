@@ -14,7 +14,7 @@ const assetDigest = 'sha256:' + 'b'.repeat(64), generationDigest = 'sha256:' + '
 const modelList = { catalog: { groups: [{ id: 'provider-a', name: '模型服务 A', models: [{ id: 'base-model', name: '基础模型' }, { id: 'variant-model', name: '变体模型' }] }, { id: 'provider-b', name: '模型服务 B', models: [{ id: 'other-model', name: '其他模型' }] }] }, business_allowed: [defaultModel, alternateModel, { provider: 'provider-b', model: 'other-model' }], business_default: defaultModel }
 
 function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }], respond, target, browser, storage = new Map(), updateDomains = ['instances'], timers } = {}) {
-  const states = [], dependencies = [], cleanups = [], calls = [], copied = [], navigations = []
+  const states = [], dependencies = [], cleanups = [], calls = [], copied = [], navigations = [], timeoutDurations = []
   let cursor = 0, effects = [], changed = false, tree, listener
   const react = { ...require('react'),
     useState(initial) { const at = cursor++; if (!(at in states)) states[at] = initial; return [states[at], value => { const next = typeof value === 'function' ? value(states[at]) : value; if (!Object.is(next, states[at])) { states[at] = next; changed = true } }] },
@@ -23,7 +23,9 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
     useEffect(effect, deps) { const at = cursor++; if (!dependencies[at] || deps.some((value, index) => !Object.is(value, dependencies[at][index]))) { dependencies[at] = deps; effects.push(() => { cleanups[at]?.(); cleanups[at] = effect() }) } },
   }
   const module = { exports: {} }
-  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback) => setTimeout(callback, 0), ...timers, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
+  const schedule = timers?.setTimeout ?? ((callback) => setTimeout(callback, 0))
+  const cancel = timers?.clearTimeout ?? clearTimeout
+  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback, duration) => { timeoutDurations.push(duration); return schedule(callback, duration) }, clearTimeout: cancel, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
   const props = {
     target,
     onNavigate(target) { navigations.push(target) },
@@ -63,7 +65,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
   const buttons = name => nodes().filter(node => node.type === 'button' && text(node) === name)
   const tab = name => nodes().find(node => node.props?.role === 'tab' && text(node) === name)
   render()
-  return { render, settle, text, nodes, button, buttons, tab, calls, copied, navigations, unmount() { cleanups.forEach(cleanup => cleanup?.()) }, setActive(value) { props.active = value; render() }, setTarget(next) { props.target = next; render() }, invalidate() { listener() } }
+  return { render, settle, text, nodes, button, buttons, tab, calls, copied, navigations, timeoutDurations, unmount() { cleanups.forEach(cleanup => cleanup?.()) }, setActive(value) { props.active = value; render() }, setTarget(next) { props.target = next; render() }, invalidate() { listener() } }
 }
 
 function deferred() {
@@ -116,6 +118,28 @@ test('智能体名称及后台模型刷新失败不阻塞已有来源的创建�
   await ui.settle()
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.ok(ui.button('确认创建'))
+})
+
+test('实例创建预览使用独立期限，覆盖真实 dry-run 的构建耗时', async () => {
+  const waiting = deferred()
+  const deadlines = new Set()
+  let previewName
+  const ui = page({ timers: {
+    setTimeout(callback) { deadlines.add(callback); return callback },
+    clearTimeout(callback) { deadlines.delete(callback) },
+  }, respond(endpoint, payload) {
+    if (endpoint === 'instances/preview') { previewName = payload.name; return waiting.promise }
+  } })
+  await ui.settle()
+  openCreate(ui); await ui.settle()
+  chooseAgent(ui, 'basic-agent')
+  const preview = ui.button('查看创建预览').props.onClick()
+  await ui.settle()
+  assert.ok(ui.timeoutDurations.some(duration => duration >= 120_000), `预览期限不足：${ui.timeoutDurations.join(', ')}`)
+  assert.equal(deadlines.size, 1)
+  waiting.resolve({ ok: true, value: { operation: 'create', name: previewName, plan: { source_id: 'experiment:EXP-basic-001', port: 3199, business_control: { source_digest: 'sha256:' + 'a'.repeat(64) } }, model_selection: defaultModel, model_policy_hash: previewHash } })
+  await preview; await ui.settle()
+  assert.doesNotMatch(ui.text(), /实例创建预览超时/)
 })
 
 function openCreate(ui) {
