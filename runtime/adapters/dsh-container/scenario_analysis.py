@@ -29,6 +29,9 @@ CATEGORIES = {
     "domain_knowledge", "harness_mechanism", "unknown",
 }
 VERDICTS = ("passed", "failed", "inconclusive")
+SOURCE_DIAGNOSIS_MODES = ("always", "on-failure")
+SOURCE_DIAGNOSIS_SKIPPED = "本次 Run 使用按失败诊断模式，全部已选用例的独立业务复核已通过。"
+EFFECT_REVIEW_RUNNING = "full 证据复核正在执行。"
 ANALYSIS_ROOT = "/work/evaluation-run"
 ANALYSIS_TOOLS = ["glob", "grep", "read"]
 SUPPORTED_ROUTE_FIELDS = {"provider", "model", "maxTokens", "reasoningEffort"}
@@ -109,6 +112,41 @@ def _base_analysis(rows: list[dict], inputs: dict, review_status: str, reason: s
 def _empty_source_diagnosis(status: str, reason: str) -> dict:
     return {"status": status, "conclusion": "inconclusive", "reason": reason, "scope": [],
             "findings": [], "analysis_session": None, "diagnostic": None}
+
+
+def source_diagnosis_mode(value: object, *, executor: object, review_mode: str) -> str:
+    if value == "always":
+        return "always"
+    if value != "on-failure":
+        raise ValueError("源码诊断策略须为 always 或 on-failure")
+    if executor != "api" or review_mode != "ai":
+        raise ValueError("--source-diagnosis on-failure 仅用于 API 执行与 AI 业务复核")
+    return "on-failure"
+
+
+def _frozen_source_diagnosis_mode(inputs: dict, review_mode: str) -> str:
+    mode = source_diagnosis_mode(inputs.get("source_diagnosis_mode", "always"),
+                                 executor=inputs.get("executor"), review_mode=review_mode)
+    if mode == "on-failure" and "review_contract" not in inputs:
+        raise ValueError("source-diagnosis-review-contract-missing")
+    return mode
+
+
+def _effect_review_passed(scenes: list[dict], selected: set[str], rows_by_case: dict[str, list[dict]]) -> bool:
+    reviewed = set()
+    for scene in scenes:
+        if not scene["selected_case_ids"]:
+            continue
+        if scene["review_status"] != "completed" or scene["diagnostic"] is not None or not scene["analysis_session"]:
+            return False
+        for review in scene["case_reviews"]:
+            case_id = review["case_id"]
+            rows = rows_by_case[case_id]
+            if case_id in reviewed or review["reviewed_verdict"] != "passed" or not review["evidence_refs"] \
+                    or not rows or any(row["execution_status"] != "completed" for row in rows):
+                return False
+            reviewed.add(case_id)
+    return bool(selected) and reviewed == selected
 
 
 def _review_route(run_dir: Path, inputs: dict) -> dict:
@@ -1227,7 +1265,8 @@ def _diagnostic(analysis: dict, stage: str, reason: str, evidence_ref: str | Non
 def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_seconds: int = 300,
                 model_policy_path: str | None = None) -> dict:
     """用一个只读 Run 的独立 DSH 实例按场景复核 full Run。"""
-    analysis = _base_analysis(rows, inputs, "failed", "full 证据复核正在执行。")
+    mode = _frozen_source_diagnosis_mode(inputs, inputs.get("review_mode", "ai"))
+    analysis = _base_analysis(rows, inputs, "failed", EFFECT_REVIEW_RUNNING)
     evidence_root = run_dir / "evidence" / "analysis"
     evidence_root.mkdir(parents=True, exist_ok=True)
     rows_by_case = _rows_by_case(rows)
@@ -1440,10 +1479,14 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
     finally:
         try:
             if separated and auth_url and image_ref and sys.exc_info()[0] is None:
-                sources = list(dict.fromkeys([*common_sources, *(path for paths in case_sources.values() for path in paths)]))
-                analysis["source_diagnosis"] = _source_diagnose(
-                    run_dir, rows, inputs, sources, auth_url, image_ref, model_route, timeout_seconds,
-                    effect_sessions)
+                if mode == "on-failure" and analysis["review_reason"] == EFFECT_REVIEW_RUNNING \
+                        and _effect_review_passed(analysis["scenes"], set(selected), rows_by_case):
+                    analysis["source_diagnosis"] = _empty_source_diagnosis("not_requested", SOURCE_DIAGNOSIS_SKIPPED)
+                else:
+                    sources = list(dict.fromkeys([*common_sources, *(path for paths in case_sources.values() for path in paths)]))
+                    analysis["source_diagnosis"] = _source_diagnose(
+                        run_dir, rows, inputs, sources, auth_url, image_ref, model_route, timeout_seconds,
+                        effect_sessions)
         finally:
             if up_attempted:
                 try:
@@ -1453,18 +1496,18 @@ def review_full(run_dir: Path, rows: list[dict], inputs: dict, *, timeout_second
                     reason = str(error)
                     path = evidence_root / "stop-diagnostic.json"
                     path.write_text(json.dumps({"stage": "instance-stop", "reason": reason}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    if analysis["review_reason"] == "full 证据复核正在执行。":
+                    if analysis["review_reason"] == EFFECT_REVIEW_RUNNING:
                         _diagnostic(analysis, "instance-stop", reason, str(path.relative_to(run_dir)))
                     raise ProcessCleanupError("analysis-instance-stop-unconfirmed") from error
 
     completed = [scene for scene in analysis["scenes"] if scene["review_status"] == "completed"]
     analysis["reviewed_case_count"] = sum(len(scene["case_reviews"]) for scene in completed)
     selected_scenes = [scene for scene in analysis["scenes"] if scene["selected_case_ids"]]
-    if analysis["review_reason"] == "full 证据复核正在执行。" \
+    if analysis["review_reason"] == EFFECT_REVIEW_RUNNING \
             and selected_scenes and all(scene["review_status"] == "completed" for scene in selected_scenes):
         analysis["review_status"] = "completed"
         analysis["review_reason"] = "所有已选 Case 均已完成场景化证据复核。"
-    elif analysis["review_reason"] == "full 证据复核正在执行。":
+    elif analysis["review_reason"] == EFFECT_REVIEW_RUNNING:
         analysis["review_status"] = "failed"
         analysis["review_reason"] = next(
             scene["review_reason"] for scene in selected_scenes if scene["review_status"] == "failed"
@@ -1604,7 +1647,8 @@ def _readable_group(run_dir: Path, bundle: str, expected_sources: list[str]) -> 
     return selected[0]["parts"]
 
 
-def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_sessions: set[str], route: dict) -> None:
+def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_sessions: set[str], route: dict, *,
+                               review_mode: str, skipped_after_review: bool) -> None:
     fields = {"status", "conclusion", "reason", "scope", "findings", "analysis_session", "diagnostic"}
     if not isinstance(value, dict) or set(value) != fields \
             or value["status"] not in {"completed", "incomplete", "not_requested"} \
@@ -1620,9 +1664,14 @@ def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_
                   or pair[0] > pair[1] for pair in item["read_ranges"])
            for item in value["scope"]):
         raise ValueError("source-diagnosis-scope-invalid")
-    requested = inputs.get("review_mode") == "ai"
+    requested = review_mode == "ai" and not skipped_after_review
     if (value["status"] == "not_requested") != (not requested):
         raise ValueError("source-diagnosis-mode-invalid")
+    if skipped_after_review and (value["reason"] != SOURCE_DIAGNOSIS_SKIPPED or any(
+        os.path.lexists(run_dir / path) for path in ("evidence/analysis/source-diagnosis", "evidence/analysis/harness.json",
+                                                    "evidence/analysis/readable/source-diagnosis")
+    )):
+        raise ValueError("source-diagnosis-skip-evidence-invalid")
     if value["status"] != "completed" and (value["findings"] or value["conclusion"] != "inconclusive"):
         raise ValueError("source-diagnosis-unverified-conclusion")
     session = value["analysis_session"]
@@ -1675,6 +1724,8 @@ def _validate_source_diagnosis(value: object, run_dir: Path, inputs: dict, used_
 
 def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: dict) -> None:
     separated = "review_contract" in inputs
+    review_mode = inputs.get("review_mode", "ai" if inputs.get("selection_mode") == "full" else "none")
+    mode = _frozen_source_diagnosis_mode(inputs, review_mode)
     if not separated and isinstance(value, dict) and value.get("schema_version") == "1.0":
         _validate_legacy(value, run_dir, rows, inputs)
         return
@@ -1793,7 +1844,6 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
                 raise ValueError("analysis.json 缺口归因引用无效")
     if reviewed != value["reviewed_case_count"]:
         raise ValueError("analysis.json 已复核 Case 数不一致")
-    review_mode = inputs.get("review_mode", "ai" if inputs.get("selection_mode") == "full" else "none")
     if review_mode == "none" and (value["review_status"] != "not_requested" or reviewed):
         raise ValueError("未请求证据复核的 Run 不应执行复核")
     if review_mode == "ai" and value["review_status"] == "not_requested":
@@ -1816,4 +1866,7 @@ def validate_analysis(value: object, run_dir: Path, rows: list[dict], inputs: di
                     raw = _safe_json(path)
                     if isinstance(raw.get("session_id"), str) and raw["session_id"]:
                         session_ids.add(raw["session_id"])
-        _validate_source_diagnosis(value["source_diagnosis"], run_dir, inputs, session_ids, target_route)
+        skipped = mode == "on-failure" and value["review_status"] == "completed" and _effect_review_passed(
+            value["scenes"], {case["case_id"] for case in inputs["evaluation_cases"]}, rows_by_case)
+        _validate_source_diagnosis(value["source_diagnosis"], run_dir, inputs, session_ids, target_route,
+                                   review_mode=review_mode, skipped_after_review=skipped)

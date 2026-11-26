@@ -34,7 +34,8 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
         sys.path.insert(0, str(import_root))
 
 from evaluation_contract import cases_digest, execution_from, load_evaluation
-from scenario_analysis import analyze, missing_tool_receipt, summarize_review, summarize_source_diagnosis, validate_analysis
+from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, analyze, missing_tool_receipt, source_diagnosis_mode,
+                               summarize_review, summarize_source_diagnosis, validate_analysis)
 from source_contract import effective_node, resolve, selected_workspace_image
 
 
@@ -277,11 +278,14 @@ def candidate_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def run_input_fingerprint(contract: dict, source_digest: str, cases: list[dict], model_policy: str | None) -> str:
-    """绑定预览与实际封存的来源、用例、模型策略及镜像身份。"""
+def run_input_fingerprint(contract: dict, source_digest: str, cases: list[dict], model_policy: str | None, *,
+                          source_diagnosis: str = "always") -> str:
+    """绑定预览与实际封存的来源、用例、模型策略、源码诊断策略及镜像身份。"""
     inputs = [contract["source_id"], contract.get("source_ref"), source_digest, cases_digest(cases),
               hashlib.sha256(Path(model_policy).read_bytes()).hexdigest() if model_policy else None,
               contract.get("image", {})]
+    if source_diagnosis != "always":
+        inputs.append(["source_diagnosis_mode", source_diagnosis])
     return hashlib.sha256(json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -763,6 +767,11 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
     rows = [json.loads(line) for line in rows_path.read_text(encoding="utf-8").splitlines() if line.strip()] if rows_path.is_file() else []
     analysis_path = run_dir / "analysis.json"
     analysis = json.loads(analysis_path.read_text(encoding="utf-8")) if analysis_path.is_file() else {}
+    diagnosis = analysis.get("source_diagnosis")
+    if inputs.get("source_diagnosis_mode") == "on-failure" and isinstance(diagnosis, dict) \
+            and diagnosis.get("status") == "not_requested" and manifest["status"] in FINAL_STATUSES:
+        if analysis_path.is_symlink() or hashlib.sha256(analysis_path.read_bytes()).hexdigest() != manifest.get("analysis_sha256"):
+            raise ValueError("按失败诊断 Run 的封存 analysis.json 摘要不匹配")
     reviews = {item["case_id"]: item for scene in analysis.get("scenes", [])
                for item in scene.get("case_reviews", [])}
     findings = (analysis.get("source_diagnosis", {}).get("findings", []) if inputs.get("review_contract") else
@@ -862,6 +871,7 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
             "review_mode", "configured_capabilities", "dependency_env",
             "program_origin", "asset_origin", "business_origin", "evaluation_implementation", "declared_guard", "source_ref", "source_snapshot_root", "evaluation_source", "mcp_fixture",
         )}, **({"review_contract": inputs["review_contract"]} if "review_contract" in inputs else {}),
+            "source_diagnosis_mode": inputs.get("source_diagnosis_mode", "always"),
             "candidate_trees": {key: {"tree_sha256": value.get("tree_sha256"),
                                         "file_count": value.get("file_count")}
                                   for key, value in inputs.get("harness_trees", {}).items()},
@@ -869,7 +879,7 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
         "candidate_path": inputs.get("candidate_path", f"business-agents/agents/{manifest['agent_id']}"),
         "image": image,
         "summary": summary,
-        **({"source_diagnosis": analysis.get("source_diagnosis")} if "review_contract" in inputs else {}),
+        **({"source_diagnosis": diagnosis} if "review_contract" in inputs else {}),
         "uncovered_case_ids": [item["case_id"] for item in inputs.get("case_catalog", [])
                                if item["case_id"] not in frozen],
         "cases": cases,
@@ -1080,6 +1090,9 @@ def command_compare(repo: Path, args: argparse.Namespace) -> None:
 
 
 def command_init(repo: Path, args: argparse.Namespace) -> None:
+    review_mode = args.review_mode or ("ai" if args.selection_mode == "full" else "none")
+    diagnosis_mode = source_diagnosis_mode(getattr(args, "source_diagnosis", "always"),
+                                          executor=args.executor, review_mode=review_mode)
     if evaluation_pg_enabled():
         evaluation_store(repo, "verify")
     allocated_id = os.environ.get("HARNESS_EVAL_RUN_ID")
@@ -1121,8 +1134,10 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
     candidate = Path(contract["candidate_root"]).parent
     source_digest = candidate_digest(candidate)
     expected_inputs = getattr(args, "expected_inputs_sha256", None)
-    if expected_inputs and expected_inputs != run_input_fingerprint(contract, source_digest, cases, getattr(args, "model_policy", None)):
-        raise ValueError("评测来源、用例、模型策略或 Runtime 在预览后已变化，请重新预览")
+    if expected_inputs and expected_inputs != run_input_fingerprint(
+        contract, source_digest, cases, getattr(args, "model_policy", None), source_diagnosis=diagnosis_mode,
+    ):
+        raise ValueError("评测来源、用例、模型策略、源码诊断策略或 Runtime 在预览后已变化，请重新预览")
     run_dir = runs_root(repo) / run_id
     runs = runs_root(repo)
     runs.mkdir(parents=True, exist_ok=True)
@@ -1165,7 +1180,8 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "evaluation_cases": cases,
             "case_catalog": catalog,
             "selection_mode": args.selection_mode,
-            "review_mode": args.review_mode or ("ai" if args.selection_mode == "full" else "none"),
+            "review_mode": review_mode,
+            **({"source_diagnosis_mode": diagnosis_mode} if diagnosis_mode != "always" else {}),
             "configured_capabilities": contract["config_markers"],
             "declared_guard": contract.get("guard"),
             "evaluation_implementation": evaluation_implementation(),
@@ -1502,6 +1518,7 @@ def main() -> None:
     init_parser.add_argument("--compare-to", help="已封存的同 Agent Run ID，封存时在报告中加入对照")
     init_parser.add_argument("--selection-mode", choices=("fast", "full", "explicit"), default="explicit")
     init_parser.add_argument("--review-mode", choices=("ai", "none"), help="默认沿用选择档位的历史复核行为")
+    init_parser.add_argument("--source-diagnosis", choices=SOURCE_DIAGNOSIS_MODES, default="always")
     record_parser = commands.add_parser("record", help="追加一条观察")
     record_parser.add_argument("--run", required=True)
     record_parser.add_argument("trial_file", help="Trial JSON 文件；- 表示标准输入")

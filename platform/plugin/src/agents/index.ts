@@ -382,7 +382,17 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal) 
 function evalArgs(payload: JsonMap, dryRun: boolean, modelPolicyPath?: string, mcpFixturePath?: string) {
   const source = stringField(payload, 'source')
   if (source.startsWith('experiment:')) experimentIdValue(source.slice('experiment:'.length), 'source')
-  const args = [DSH_EVAL, '--source', source, '--mode', optionalString(payload, 'mode') ?? 'fast', '--executor', optionalString(payload, 'executor') ?? 'api', '--review', optionalString(payload, 'review') ?? 'none']
+  const executor = optionalString(payload, 'executor') ?? 'api'
+  const review = optionalString(payload, 'review') ?? 'none'
+  const args = [DSH_EVAL, '--source', source, '--mode', optionalString(payload, 'mode') ?? 'fast', '--executor', executor, '--review', review]
+  const sourceDiagnosis = payload.source_diagnosis
+  if (sourceDiagnosis !== undefined) {
+    if (sourceDiagnosis !== 'always' && sourceDiagnosis !== 'on-failure') throw new RpcError('invalid_request', 'source_diagnosis 必须是 always 或 on-failure')
+    if (sourceDiagnosis === 'on-failure' && (executor !== 'api' || review !== 'ai')) {
+      throw new RpcError('invalid_request', '按需源码诊断仅用于 API 执行和 AI 复核的开发对照')
+    }
+    args.push('--source-diagnosis', sourceDiagnosis)
+  }
   const cases = payload.cases
   if (Array.isArray(cases)) for (const item of cases) if (typeof item === 'string' && item) args.push('--case', item)
   if (payload.concurrency !== undefined) {

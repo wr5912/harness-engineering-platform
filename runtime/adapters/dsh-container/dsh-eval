@@ -31,7 +31,8 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
         sys.path.insert(0, str(import_root))
 
 from evaluation_contract import execution_for, load_evaluation
-from scenario_analysis import ProcessCleanupError, analyze, review_full, run_cancellable_process, process_error_detail
+from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, ProcessCleanupError, analyze, process_error_detail,
+                               review_full, run_cancellable_process, source_diagnosis_mode)
 from source_contract import effective_node, resolve, selected_workspace_image, strict_json
 from run_record import (candidate_digest, prepare_review_model_policy, review_model_contract,
                         run_input_fingerprint, runs_root)
@@ -135,7 +136,8 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
                    model_policy: str | None = None, evaluation_source: str | None = None,
                    concurrency: int = 1, parallel_cases: list[str] | None = None,
                    run_id: str | None = None, expected_inputs_sha256: str | None = None,
-                   instance_name: str | None = None) -> str:
+                   instance_name: str | None = None,
+                   source_diagnosis: str = "always") -> str:
     command = [
         sys.executable, str(RUN_RECORD), "--repo", str(REPO), "init",
         "--source", source, "--kind", "research", "--executor", executor,
@@ -165,6 +167,8 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
         command.extend(("--model-policy", model_policy))
     if expected_inputs_sha256:
         command.extend(("--expected-inputs-sha256", expected_inputs_sha256))
+    if source_diagnosis != "always":
+        command.extend(("--source-diagnosis", source_diagnosis))
     if instance_name:
         command.extend(("--instance-name", instance_name))
     completed = checked_process(command, label="创建 Run", timeout=180)
@@ -738,6 +742,14 @@ def execute(args: argparse.Namespace) -> int:
     source_only = bool(getattr(args, "source_check", False))
     if source_only and (not args.dry_run or getattr(args, "model_policy", None) or getattr(args, "model", None)):
         raise EvaluationError("--source-check 只用于不指定模型的 --dry-run 来源与 Case 校验")
+    selection_mode = "explicit" if args.case else args.mode
+    if args.executor == "browser" and args.review == "ai":
+        raise EvaluationError("浏览器通道仅执行 UI 冒烟；业务复核请使用 --executor api")
+    review_mode = "none" if args.executor == "browser" else args.review or ("ai" if selection_mode == "full" else "none")
+    diagnosis_mode = source_diagnosis_mode(getattr(args, "source_diagnosis", "always"),
+                                          executor=args.executor, review_mode=review_mode)
+    if source_only and diagnosis_mode == "on-failure":
+        raise EvaluationError("--source-check 无法预览按失败诊断的实际评测输入")
     source_ref = getattr(args, "source_ref", None)
     source_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source") if getattr(args, key, None)}
     contract = resolve(args.source, repo=REPO, **source_options)
@@ -745,10 +757,6 @@ def execute(args: argparse.Namespace) -> int:
         contract = {**contract, "image": {**contract["image"], **selected_workspace_image(REPO)}}
     evaluation_path = Path(contract.get("evaluation_path", REPO / "agents" / contract["agent_id"] / "evaluation.md"))
     catalog = load_evaluation(evaluation_path)
-    selection_mode = "explicit" if args.case else args.mode
-    if args.executor == "browser" and args.review == "ai":
-        raise EvaluationError("浏览器通道仅执行 UI 冒烟；业务复核请使用 --executor api")
-    review_mode = "none" if args.executor == "browser" else args.review or ("ai" if selection_mode == "full" else "none")
     case_ids = select_case_ids(catalog, args.case, args.mode)
     cases = execution_for(evaluation_path, case_ids)
     concurrency = getattr(args, "concurrency", 1)
@@ -762,6 +770,7 @@ def execute(args: argparse.Namespace) -> int:
     plan = dry_run_payload(contract, cases, args.executor, args.mode, selection_mode, review_mode,
                            model_policy_path, expected_model,
                            source_only=source_only)
+    plan["source_diagnosis"] = diagnosis_mode
     plan["case_schedule"] = {"concurrency": concurrency, "parallel_cases": parallel_cases}
     if getattr(args, "instance_name", None):
         identity = existing_instance_identity(args, contract)
@@ -784,7 +793,8 @@ def execute(args: argparse.Namespace) -> int:
             if review_model_contract(args.executor, review_mode):
                 prepare_review_model_policy(REPO, contract["agent_id"], model_policy_path, contract=contract)
             digest = candidate_digest(Path(contract["candidate_root"]).parent)
-            plan["inputs_sha256"] = run_input_fingerprint(contract, digest, cases, model_policy_path)
+            plan["inputs_sha256"] = run_input_fingerprint(contract, digest, cases, model_policy_path,
+                                                          source_diagnosis=diagnosis_mode)
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
     if plan["missing_env_names"]:
@@ -808,6 +818,8 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
     existed_before = allocated_dir is not None and os.path.lexists(allocated_dir)
     try:
         selected_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source", "mcp_fixture", "model_policy", "expected_inputs_sha256", "instance_name") if getattr(args, key, None)}
+        if getattr(args, "source_diagnosis", "always") != "always":
+            selected_options["source_diagnosis"] = args.source_diagnosis
         if allocated_id:
             selected_options["run_id"] = allocated_id
         if getattr(args, "concurrency", 1) != 1 or getattr(args, "parallel_case", []):
@@ -1051,6 +1063,8 @@ def main() -> None:
     parser.add_argument("--parallel-case", action="append", default=[], help="明确确认互不影响的独立 Case ID，可重复指定多个 ID；不重放未知动作")
     parser.add_argument("--executor", choices=("api", "browser"), default="api", help="执行通道")
     parser.add_argument("--review", choices=("ai", "none"), help="API 证据复核；默认 full 为 ai，其余为 none；浏览器仅支持 none")
+    parser.add_argument("--source-diagnosis", choices=SOURCE_DIAGNOSIS_MODES, default="always",
+                        help="源码诊断策略；on-failure 仅用于 API + AI 业务复核，全部用例通过时跳过源码诊断")
     parser.add_argument("--model", help="记录本次 Session 预期使用的模型 ID，不改变 Runtime 设置")
     parser.add_argument("--model-policy", metavar="PATH",
                         help="平台投影的非秘密模型策略 JSON；用于评测实例装载并按策略核对环境变量")

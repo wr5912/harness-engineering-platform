@@ -1087,6 +1087,44 @@ test('未配置模型投影且未选扩展参数时，评测仍保留原CLI来�
   } finally { await rm(fx.root, { recursive: true, force: true }) }
 })
 
+test('开发对照的按需源码诊断绑定预览和启动，正式评测默认不改', async t => {
+  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  t.after(() => rm(fx.root, { recursive: true, force: true }))
+  const inputsSha256 = '7'.repeat(64)
+  write(join(fx.root, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
+    'def value(flag): return sys.argv[sys.argv.index(flag)+1] if flag in sys.argv else None',
+    `print(json.dumps({"source_diagnosis":value("--source-diagnosis"),"inputs_sha256":"${inputsSha256}","expected":value("--expected-inputs-sha256")}))`,
+  ].join('\n')))
+  const handler = createAgentsHandler(fx.root), signal = new AbortController().signal
+  const request = { source: 'business:test-agent', cases: ['U-CASE-001'], mode: 'full', executor: 'api', review: 'ai' }
+  const formal = await rpc(handler, 'eval/preview', request)
+  assert.equal(formal.command.includes('--source-diagnosis'), false)
+  assert.equal(formal.result.source_diagnosis, null)
+  const explicit = await rpc(handler, 'eval/preview', { ...request, source_diagnosis: 'always' })
+  assert.equal(explicit.result.source_diagnosis, 'always')
+
+  const development = { ...request, source_diagnosis: 'on-failure' }
+  for (const invalid of [{ source_diagnosis: 'never' }, { source_diagnosis: null }, { executor: 'browser' }, { review: undefined }, { review: 'none' }]) {
+    const rejection = await handler('eval/preview', { ...development, ...invalid }, signal)
+    assert.equal(rejection.ok, false)
+    assert.equal(rejection.error.code, 'invalid_request')
+  }
+  const preview = await rpc(handler, 'eval/preview', development)
+  assert.equal(preview.result.source_diagnosis, 'on-failure')
+  assert.equal(preview.command[preview.command.indexOf('--source-diagnosis') + 1], 'on-failure')
+  const requestWithRun = { ...development, run_id: preview.run_id }
+  const conflict = await handler('eval/start', { ...requestWithRun, source_diagnosis: 'always' }, signal)
+  assert.equal(conflict.ok, false)
+  assert.equal(conflict.error.code, 'conflict')
+  assert.equal(existsSync(join(fx.root, 'evolution/runs', preview.run_id)), false)
+  const started = await rpc(handler, 'eval/start', requestWithRun)
+  const finished = await waitForJob(handler, started.run_id)
+  assert.equal(started.run_id, preview.run_id)
+  assert.equal(finished.status, 'completed')
+  assert.equal(finished.result.source_diagnosis, 'on-failure')
+  assert.equal(finished.result.expected, inputsSha256)
+})
+
 test('从 Run 转入的用例经过普通编辑仍保留来源引用，注释不进入输入与预期', async () => {
   const { createAgentsHandler } = await loadServer()
   const fx = fixture()

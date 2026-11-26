@@ -791,6 +791,32 @@ class TestEvaluationModelPolicy:
         with redirect_stderr(io.StringIO()), pytest.raises(evaluation.EvaluationError, match="--model-policy"):
             evaluation.execute(args)
 
+    def test_preview_locks_normalized_source_diagnosis_policy(self, capsys):
+        args = types.SimpleNamespace(source=self.contract["source_id"], case=["U-INS-001"], mode="full",
+                                     executor="api", review="ai", model=None, model_policy=str(self.policy),
+                                     compare_to=None, dry_run=True)
+        self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
+        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
+        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
+        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
+        plans = []
+        for mode in (None, "always", "on-failure"):
+            if mode:
+                args.source_diagnosis = mode
+            assert evaluation.execute(args) == 0
+            plans.append(json.loads(capsys.readouterr().out))
+        default, forced, on_failure = plans
+        assert [plan["source_diagnosis"] for plan in plans] == ["always", "always", "on-failure"]
+        assert default["inputs_sha256"] == forced["inputs_sha256"] != on_failure["inputs_sha256"]
+
+    @pytest.mark.parametrize("executor,review", [("browser", "none"), ("api", "none")])
+    def test_on_failure_source_diagnosis_requires_api_business_review(self, executor, review):
+        args = types.SimpleNamespace(source=self.contract["source_id"], case=[], mode="fast",
+                                     executor=executor, review=review, dry_run=True, source_diagnosis="on-failure")
+        with mock.patch.object(evaluation, "resolve") as resolve, pytest.raises(ValueError, match="仅用于 API 执行与 AI 业务复核"):
+            evaluation.execute(args)
+        resolve.assert_not_called()
+
     def test_business_evaluation_retains_environment_preflight_without_legacy_validation(self):
         args = types.SimpleNamespace(source=self.contract["source_id"], case=["U-INS-001"], mode="fast",
                                      executor="api", review="none", model="MiMo-V2.6-Flash",
@@ -958,6 +984,7 @@ class TestSeparateReview:
                               "content": "SOURCE-BODY-ONLY" * 12000, "classification": "source"}]
         self.tasks = []
         self.partial = set()
+        self.effect_verdict = "passed"
         self.same_session = False
         self.source_error = None
         self.unknown_source_route = False
@@ -981,7 +1008,8 @@ class TestSeparateReview:
                                  "result": {"is_error": False, "read": {"path": item["path"], "offset": 1, "line_numbers": lines, "total_lines": item["total_lines"]}}})
             output = {"findings": []}
             if task == "effect":
-                output["case_reviews"] = [{"case_id": case["case_id"], "reviewed_verdict": "passed", "reason": "完整业务执行证据符合冻结预期"} for case in value["cases"]]
+                output["case_reviews"] = [{"case_id": case["case_id"], "reviewed_verdict": self.effect_verdict,
+                                           "reason": "已按冻结预期核对业务执行证据"} for case in value["cases"]]
                 assert ("inputs.lock.json") not in (value["evidence_sources"])
                 assert ("evidence/analysis/harness.json") not in (value["evidence_sources"])
                 projection = self.analysis._safe_json(self.run / "evidence/analysis/effect-inputs.json")
@@ -1034,6 +1062,48 @@ class TestSeparateReview:
         summary = self.analysis.summarize_source_diagnosis(result)
         assert (summary["status"]) == ("completed")
         assert (summary["required_parts"]) == (summary["read_parts"])
+
+    def set_source_diagnosis(self, mode):
+        self.inputs.update(executor="api", source_diagnosis_mode=mode)
+        self.write_inputs()
+        self.lock_before = (self.run / "inputs.lock.json").read_bytes()
+
+    def test_on_failure_uses_complete_independent_verdict_without_scanning_sources(self):
+        self.set_source_diagnosis("on-failure")
+        result = self.review(source_error=AssertionError("业务独立复核通过时不应读取源码"))
+        assert self.tasks == ["effect"]
+        assert result["review_status"] == "completed"
+        assert self.analysis.summarize_review(result)["overall_verdict"] == "passed"
+        assert result["source_diagnosis"] == self.analysis._empty_source_diagnosis("not_requested", self.analysis.SOURCE_DIAGNOSIS_SKIPPED)
+        assert not (self.run / "evidence/analysis/source-diagnosis").exists()
+        assert not (self.run / "evidence/analysis/harness.json").exists()
+        (self.run / "evidence/analysis/source-diagnosis").mkdir()
+        with pytest.raises(ValueError, match="source-diagnosis-skip-evidence-invalid"):
+            self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
+
+    @pytest.mark.parametrize("outcome", ["failed", "inconclusive", "unread-evidence", "unfinished-trial"])
+    def test_on_failure_scans_sources_after_review_or_execution_gaps(self, outcome):
+        self.set_source_diagnosis("on-failure")
+        if outcome == "unread-evidence":
+            self.partial = {"effect"}
+        elif outcome == "unfinished-trial":
+            self.rows[0]["execution_status"] = "error"
+            (self.run / "results.jsonl").write_text(json.dumps(self.rows[0]) + "\n")
+        else:
+            self.effect_verdict = outcome
+        result = self.review()
+        assert "source" in self.tasks
+        assert result["source_diagnosis"]["status"] == "completed"
+        assert all(item["complete"] for item in result["source_diagnosis"]["scope"])
+        result["source_diagnosis"] = self.analysis._empty_source_diagnosis("not_requested", self.analysis.SOURCE_DIAGNOSIS_SKIPPED)
+        with pytest.raises(ValueError, match="source-diagnosis-mode-invalid"):
+            self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
+
+    def test_always_forces_source_scan_after_success(self):
+        self.set_source_diagnosis("always")
+        result = self.review()
+        assert self.tasks == ["effect", "source"]
+        assert result["source_diagnosis"]["status"] == "completed"
 
     def test_source_completion_cannot_upgrade_unread_effect(self):
         self.partial = {"effect"}

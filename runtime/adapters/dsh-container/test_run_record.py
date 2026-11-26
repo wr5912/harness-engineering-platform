@@ -124,8 +124,31 @@ run_record.main()
         assert (actual) == (expected)
         for identity, run in ((first, directory), (expected, explicit)):
             assert (json.loads((run / "inputs.lock.json").read_text())["run_id"]) == (identity)
+            assert run_record.run_view(self.root, identity)["source"]["source_diagnosis_mode"] == "always"
             assert (run_record.read_run_manifest(run / "run.yaml")["run_id"]) == (identity)
             assert not ((run / ".initialization.json").exists())
+
+    def test_initialization_rejects_diagnosis_drift_and_freezes_the_preview_policy(self):
+        args = self.args("run-" + str(uuid.uuid4()))
+        args.executor, args.review_mode = "api", "ai"
+        contract = run_record.resolve(args.source, repo=self.root)
+        candidate = Path(contract["candidate_root"]).parent
+        cases = run_record.execution_from(run_record.load_evaluation(Path(contract["evaluation_path"])), args.case)
+        args.expected_inputs_sha256 = run_record.run_input_fingerprint(
+            contract, run_record.candidate_digest(candidate), cases, None, source_diagnosis="on-failure",
+        )
+        run = self.root / "evolution/runs" / args.run_id
+        with mock.patch.object(run_record, "selected_workspace_image", return_value={}), \
+                mock.patch.object(run_record, "freeze_review_contract", return_value={}), \
+                redirect_stdout(io.StringIO()):
+            with pytest.raises(ValueError, match="源码诊断策略.*预览后已变化"):
+                run_record.command_init(self.root, args)
+            assert not run.exists()
+            args.source_diagnosis = "on-failure"
+            run_record.command_init(self.root, args)
+        frozen = json.loads((run / "inputs.lock.json").read_text())
+        assert frozen["source_diagnosis_mode"] == "on-failure"
+        assert run_record.run_view(self.root, args.run_id)["source"]["source_diagnosis_mode"] == "on-failure"
 
     @pytest.mark.parametrize('case_index_1', range(3))
     def test_occupied_directory_and_invalid_id_never_change_existing_data(self, case_index_1):

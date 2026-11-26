@@ -51,6 +51,17 @@ test('固定业务版本与历史实验使用各自的真实读取入口', () =>
   assert.match(historical.instructions, /business\/detail 与 business\/read/)
 })
 
+test('评测动作提供开发按需源码诊断，保留正式评测默认方式', () => {
+  for (const action of ['eval/preview', 'eval/start']) {
+    const contract = assistantActionContract('agents', action)
+    assert.deepEqual(contract.input_schema.properties.source_diagnosis.enum, ['always', 'on-failure'])
+    assert.ok(!contract.input_schema.required?.includes('source_diagnosis'))
+    assert.match(contract.instructions, /正式评测沿用 always/)
+  }
+  const batch = assistantActionContract('agents', 'eval/batch-start')
+  assert.deepEqual(batch.input_schema.properties.requests.items.properties.source_diagnosis.enum, ['always', 'on-failure'])
+})
+
 test('管理助手可以读取评测线索，正式收录使用评测中心既有确认入口', () => {
   assert.equal(assistantActionContract('agents', 'feedback/list').input_schema.properties.agent_id.type, 'string')
   assert.deepEqual(Object.keys(assistantActionContract('agents', 'feedback/candidate-preview').input_schema.properties), ['feedback_id'])
