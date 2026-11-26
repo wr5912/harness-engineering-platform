@@ -6,6 +6,7 @@ import { load as loadYaml } from 'js-yaml'
 import { workspaceIdentity, workspaceLocalPath, workspaceOwnsCwd } from '../workspace.ts'
 import { measureRunModelUsage, type UsageTrace } from './model-usage.ts'
 import { assertFrozenSourceIdentity, frozenBusinessRunIdentity } from './run-identity.ts'
+import type { ArchivedEvaluationArtifacts } from './run-owner.ts'
 
 type MapValue = Record<string, any>
 type RunControl = {
@@ -22,6 +23,7 @@ type Options = {
   environment(): NodeJS.ProcessEnv; redact(text: string): string; onChange?: () => void;
   cleanup?: (runId: string) => void;
   staging?: string;
+  archived?: (runId: string) => Promise<ArchivedEvaluationArtifacts | undefined>;
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const RUN = /^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -156,21 +158,30 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
       throw new EvaluationJobError('run_read_failed', '运行控制、Run 清单与冻结输入的业务来源不一致')
     return run
   }
-  function receipt(job: RunControl, run?: Run, full = true): MapValue {
+  function receiptIdentity(job: RunControl, run?: Run, waitingForStore = false): MapValue {
     const result: MapValue = { run_id: run?.id ?? (job.schema_version === '2.0' ? job.run_id : null), run_created: Boolean(run), source: job.source, cases: job.cases ?? [],
       actual_model_calls: null, token_usage: null, observed_token_usage: null, token_usage_complete: false,
       token_usage_note: '尚未取得可核验轨迹，总 Token 和费用未知。', model_calls_complete: false,
       model_calls_basis: '轨迹请求头仅在配置变化时产生，不能据此推算实际模型调用或内部重试次数。' }
     if (!run) return result
     const { inputs, manifest } = run
-    const waitingForStore = options.staging && FINAL.has(manifest.status) && !existsSync(join(run.path, '.postgres-sealed.json'))
     Object.assign(result, { run_status: waitingForStore ? 'unknown' : manifest.status, frozen_inputs_available: run.frozen_inputs_available,
       recovery_note: waitingForStore ? 'Run 已在本地封存，等待提交至 PostgreSQL' : manifest.recovery_note, experiment_id: manifest.source_id, agent_id: manifest.agent_id,
       source: manifest.source_id, cases: inputs.evaluation_cases?.map((item: MapValue) => item.case_id) ?? (manifest.recovery_note ? [] : job.cases ?? []),
       candidate_sha256: inputs.candidate_sha256, evaluation_sha256: inputs.evaluation_sha256,
       program_origin: inputs.program_origin, evaluation_implementation: inputs.evaluation_implementation,
       source_ref: inputs.source_ref, evaluation_source: inputs.evaluation_source, mcp_fixture: inputs.mcp_fixture, sessions: [], instance_name: null })
-    try { const execution = JSON.parse(readFileSync(join(run.path, 'execution.json'), 'utf8')); for (const name of ['instance_name', 'instance_owned', 'instance_stopped', 'cleanup_complete', 'failure_reason', 'deadline_at']) result[name] = execution[name] } catch {}
+    return result
+  }
+  function executionReceipt(result: MapValue, execution: MapValue) {
+    for (const name of ['instance_name', 'instance_owned', 'instance_stopped', 'cleanup_complete', 'failure_reason', 'deadline_at']) {
+      result[name] = execution[name]
+    }
+  }
+  function receipt(job: RunControl, run?: Run, full = true): MapValue {
+    const result = receiptIdentity(job, run, Boolean(run && options.staging && FINAL.has(run.manifest.status) && !existsSync(join(run.path, '.postgres-sealed.json'))))
+    if (!run) return result
+    try { executionReceipt(result, JSON.parse(readFileSync(join(run.path, 'execution.json'), 'utf8'))) } catch {}
     if (!full) return result
     const sessions = new Set<string>(), traces: UsageTrace[] = []
     const walk = (folder: string) => {
@@ -186,7 +197,7 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
       }
     }
     walk(join(run.path, 'evidence'))
-    Object.assign(result, measureRunModelUsage(run.path, inputs, traces)); result.sessions = [...sessions]
+    Object.assign(result, measureRunModelUsage(run.path, run.inputs, traces)); result.sessions = [...sessions]
     try { result.summary = JSON.parse(readFileSync(join(run.path, 'summary.json'), 'utf8')) } catch {}
     try { result.artifacts = JSON.parse(readFileSync(join(run.path, 'artifacts/index.json'), 'utf8')).artifacts } catch {}
     return result
@@ -239,6 +250,8 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     catch (error) { const message = options.redact((error as Error).message), changed = job.status !== 'unknown' || job.error !== message; job.status = 'unknown'; job.error = message; const file = pathFor(keyFor(job)); if (changed && existsSync(file)) { let current: MapValue = {}; try { current = JSON.parse(readFileSync(file, 'utf8')) } catch {} if (current.run_id === job.run_id && current.request_sha256 === job.request_sha256 && current.workspace_id === job.workspace_id && current.asset_root === job.asset_root) save(job) } throw new EvaluationJobError('cleanup_failed', message) }
   }
   function recoverFailedCreation(job: RunControl): boolean {
+    // 切换后旧控制回执仍可能对应数据库已封存的 Run，暂存缺失不能证明创建失败。
+    if (options.staging) return false
     if (job.schema_version !== '2.0' || live.has(keyFor(job)) || starting.has(keyFor(job)) || !(job.pid ? processGone(job.pid, job.process_start) : job.process_finished === true)) return false
     let confirmed = job.process_finished === true && Number.isInteger(job.exit_code)
     if (!confirmed && job.source.startsWith('business:')) {
@@ -251,12 +264,13 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
   function snapshot(job: RunControl, full = true): MapValue {
     const run = runDirectory(job), id = keyFor(job)
     if (!run) { try { if (recoverFailedCreation(job)) throw new EvaluationJobError('not_found', '原评测创建失败，临时数据已清理，请重新预览。') } catch (error) { if ((error as EvaluationJobError).code !== 'cleanup_failed') throw error } }
-    if (cleanupLegacy(job, run)) throw new EvaluationJobError('not_found', '此旧启动请求未生成 Run，失败临时数据已清理。')
+    if (!options.staging && cleanupLegacy(job, run)) throw new EvaluationJobError('not_found', '此旧启动请求未生成 Run，失败临时数据已清理。')
     const alive = live.has(id) || ownsProcess(job, root)
     let state: RunControl['status'] = legacyCancelling.has(id) ? 'cancelling' : job.status
     if (run && FINAL.has(run.manifest.status)) {
       state = options.staging && !existsSync(join(run.path, '.postgres-sealed.json')) ? 'unknown' : run.manifest.status
     }
+    else if (options.staging && !run && FINAL.has(state)) state = 'unknown'
     else if (alive && FINAL.has(state)) state = 'unknown'
     else if (!FINAL.has(state) && !alive && !starting.has(id)
       && !(state === 'preparing' && !job.pid && job.owner_pid && job.owner_start && !processGone(job.owner_pid, job.owner_start))) state = 'unknown'
@@ -299,6 +313,79 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
       return { ...observed, ...actual, result: actual }
     }
     throw new EvaluationJobError('not_found', '未找到可继续的运行记录，请重新预览。')
+  }
+  async function archivedSnapshot(id: string, archive: ArchivedEvaluationArtifacts, local: RunControl | undefined, signal?: AbortSignal) {
+    const read = (path: string) => archive.read(path, signal)
+    const json = async (path: string) => {
+      const data = await read(path)
+      return data ? JSON.parse(data.toString('utf8')) as MapValue : undefined
+    }
+    const manifestBytes = await read('run.yaml')
+    const manifest = (manifestBytes ? loadYaml(manifestBytes.toString('utf8')) : await json('run.json')) as MapValue | undefined
+    if (!manifest || typeof manifest !== 'object' || !FINAL.has(manifest.status)) throw new Error('数据库归档缺少终态 Run 清单')
+    const [inputs, execution] = await Promise.all([json('inputs.lock.json'), json('execution.json')])
+    const rejectIdentity = (message: string): never => { throw new Error(message) }
+    const frozen = frozenBusinessRunIdentity(id, manifest, rejectIdentity)
+    assertFrozenSourceIdentity(inputs ?? {}, frozen, rejectIdentity)
+    if (execution) assertFrozenSourceIdentity(execution, frozen, rejectIdentity)
+    if (local && local.source !== frozen.experiment_id) throw new Error('运行控制与数据库归档来源不一致')
+    if (local?.request_sha256 && execution?.request_sha256 && local.request_sha256 !== execution.request_sha256) {
+      throw new Error('运行控制与数据库归档请求摘要不一致')
+    }
+    const observed: RunControl = { ...local, schema_version: '2.0', run_id: id, workspace_id: identity.id, asset_root: root,
+      source: frozen.experiment_id, status: manifest.status, started_at: manifest.created_at, updated_at: manifest.finished_at ?? manifest.created_at,
+      stdout: options.redact(local?.stdout ?? ''), stderr: options.redact(local?.stderr ?? ''), process_finished: true,
+      request_sha256: execution?.request_sha256 ?? local?.request_sha256 }
+    const run = { path: `evolution/runs/${id}`, id, manifest, inputs: inputs ?? {}, frozen_inputs_available: Boolean(inputs) }
+    const result = receiptIdentity(observed, run)
+    if (execution) executionReceipt(result, execution)
+    const sessions = new Set<string>(), traces: UsageTrace[] = []
+    for (const path of archive.paths) {
+      if (!path.startsWith('evidence/')) continue
+      if (path.endsWith('/checks.json')) {
+        const checks = await json(path)
+        if (checks?.session_id) sessions.add(checks.session_id)
+        if (checks?.judge?.session_id) sessions.add(checks.judge.session_id)
+      } else if (/(?:^|\/)(?:judge-)?trace\.jsonl$/.test(path)) {
+        const data = await read(path)
+        const text = data?.toString('utf8')
+        try { traces.push({ path: `${run.path}/${path}`, rows: text?.split('\n').filter(Boolean).map(line => JSON.parse(line)) ?? [{}] }) }
+        catch { traces.push({ path: `${run.path}/${path}`, rows: [{}] }) }
+      }
+    }
+    const modelEvidence = Object.hasOwn(run.inputs, 'managed_role_snapshot') ? 'evidence/managed/role-tool-matrix.yaml' : 'evidence/analysis/harness.json'
+    const declaredFiles = run.inputs.harness_trees?.managed?.files
+    const modelDeclaration = Array.isArray(declaredFiles) && declaredFiles.some(file => file?.path === 'role-tool-matrix.yaml')
+    const [modelBytes, summary, artifacts] = await Promise.all([
+      modelDeclaration ? read(modelEvidence) : undefined, json('summary.json'), json('artifacts/index.json'),
+    ])
+    Object.assign(result, measureRunModelUsage(run.path, run.inputs, traces, path => path === modelEvidence ? modelBytes : undefined),
+      { sessions: [...sessions], summary, artifacts: artifacts?.artifacts })
+    const { job_id: _legacyId, ...retained } = observed
+    return { ...retained, ...(local?.job_id ? { legacy_id: local.job_id } : {}), ...result, result: { ...local?.result, ...result },
+      log_note: '已从 PostgreSQL 封存的 Run 核对状态和证据；控制日志仅保留已有截断显示。' }
+  }
+  async function observeStatus(id: string, signal?: AbortSignal): Promise<MapValue> {
+    pathFor(id)
+    if (!options.archived || prepared.has(id) || live.has(id) || starting.has(id)) return status(id)
+    let local: RunControl | undefined
+    let localError: unknown
+    try { if (existsSync(pathFor(id))) local = read(id) }
+    catch (error) {
+      if (!RUN.test(id)) throw error
+      localError = error
+    }
+    if (local && ownsProcess(local, root)) return status(id)
+    const runId = local?.run_id ?? local?.result?.run_id ?? id
+    if (!RUN.test(runId)) return status(id)
+    try {
+      const archive = await options.archived(runId)
+      if (archive) return await archivedSnapshot(runId, archive, local, signal)
+    } catch (error) {
+      throw new EvaluationJobError('run_read_failed', `数据库归档状态无法核对，已保留运行控制：${options.redact((error as Error).message)}`)
+    }
+    if (localError) throw localError
+    return status(id)
   }
   function list() {
     const runs = new Map<string, any>(), pending: any[] = [], errors: { path: string; message: string; code?: string }[] = []
@@ -501,5 +588,5 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     }
     return { runs, failed: null, not_started: [] }
   }
-  return { reserve, start, status, cancel, list, lookup, startBatch, remove }
+  return { reserve, start, status, observeStatus, cancel, list, lookup, startBatch, remove }
 }

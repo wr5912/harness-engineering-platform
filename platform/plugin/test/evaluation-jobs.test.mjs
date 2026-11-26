@@ -163,6 +163,53 @@ test('Run已commit而执行交接失败仍保留真实失败Run', async t => {
   assert.equal(jobs.list().runs[0].run_id, result.run_id)
 })
 
+test('PostgreSQL 切换后使用归档回读终态 Run，旧控制回执保留，缺少完整计量仍报告未知', async t => {
+  const fx = await fixture(t)
+  const original = fx.create()
+  const { run_id: runId } = await accepted(original)
+  await waitFor(() => original.status(runId), value => value.process_finished === true)
+  const controlPath = statePath(fx.root, runId)
+  const controlBytes = readFileSync(controlPath, 'utf8')
+  const originalRun = join(fx.root, 'evolution/runs', runId)
+  const files = new Map(['run.yaml', 'inputs.lock.json'].map(path => [path, readFileSync(join(originalRun, path))]))
+  files.set('execution.json', Buffer.from(JSON.stringify({ run_id: runId, request_sha256: JSON.parse(controlBytes).request_sha256,
+    instance_owned: true, instance_stopped: true, cleanup_complete: true })))
+  renameSync(originalRun, join(fx.root, 'already-archived'))
+  let owner = 'sealed'
+  const jobs = fx.create({ staging: join(fx.root, '.local/evaluation-staging'), cleanup: () => assert.fail('不能清理既有控制回执'),
+    archived: async id => {
+      assert.equal(id, runId)
+      if (owner === 'unavailable') throw new Error('数据库连接不可用')
+      return owner === 'sealed' ? { paths: [...files.keys()], read: async path => files.get(path) } : undefined
+    } })
+  await jobs.list()
+  const observed = await jobs.observeStatus(runId)
+  assert.equal(observed.status, 'completed')
+  assert.equal(observed.run_created, true)
+  assert.equal(observed.process_finished, true)
+  assert.equal(observed.cleanup_complete, true)
+  assert.equal(observed.request_sha256, JSON.parse(controlBytes).request_sha256)
+  assert.deepEqual(observed.cases, base.cases)
+  assert.equal(observed.model_calls_complete, false)
+  assert.equal(observed.token_usage_complete, false)
+  assert.equal(readFileSync(controlPath, 'utf8'), controlBytes)
+
+  owner = 'unavailable'
+  await assert.rejects(jobs.observeStatus(runId), error => error.code === 'run_read_failed')
+  assert.equal(readFileSync(controlPath, 'utf8'), controlBytes)
+  owner = 'missing'
+  const unknown = await jobs.observeStatus(runId)
+  assert.equal(unknown.run_created, false)
+  assert.equal(unknown.status, 'unknown')
+  assert.equal(readFileSync(controlPath, 'utf8'), controlBytes)
+  owner = 'sealed'
+  writeFileSync(controlPath, '无效旧控制')
+  assert.equal((await jobs.observeStatus(runId)).status, 'completed', '数据库归档可独立核对终态')
+  assert.equal(readFileSync(controlPath, 'utf8'), '无效旧控制')
+  unlinkSync(controlPath)
+  assert.equal((await jobs.observeStatus(runId)).run_created, true, '已迁移且无旧控制回执的 Run 仍可回读')
+})
+
 test('服务恢复从同一Run查询并取消原进程，Run证据持续保留', async t => {
   const fx = await fixture(t, "process.on('SIGTERM',()=>{finish('cancelled');console.log(JSON.stringify({run_id:runId,cancelled:true,instance_stopped:true}));process.exit(2)});console.error('ready');setInterval(()=>{},1000)")
   const original = fx.create(), result = await accepted(original)

@@ -25,6 +25,7 @@ import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
+import { archivedEvaluationArtifacts } from '../evaluation/run-owner.ts'
 import { caseBlockRange, caseMetadata, createCaseManagementHandler, type RunCaseSource } from '../evaluation/cases.ts'
 import { createFeedbackStore } from '../../../store/feedback.mts'
 import { caseObservation } from '../evaluation/case-observation.ts'
@@ -545,11 +546,12 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
   modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler, scope: 'all' | 'business' | 'evaluation' = 'all'): AgentsHandler {
   const root = rootOf(assetRoot)
   const sdk = createSdkHandler(root, { modelPolicy, onChange })
+  const staging = scope !== 'business' && evaluationEnabled() ? evaluationStaging(root) : undefined
   const jobs = scope !== 'business' ? createEvaluationJobs(root, {
     command: (payload, runId, inputsSha256) => evalCommand(root, { ...payload, run_id: runId }, false, modelPolicy, runId, inputsSha256),
     environment: () => programEnvironment(root), redact: text => redact(text, 16 * 1024), onChange,
     cleanup: runId => cleanupEvalPolicies(root, runId),
-    staging: evaluationEnabled() ? evaluationStaging(root) : undefined,
+    staging, archived: staging ? runId => archivedEvaluationArtifacts(root, runId) : undefined,
   }) : undefined
   const datasets = createDecisionDatasetHandler(root)
   const assetBuild = createAssetBuildHandler(root)
@@ -649,7 +651,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'eval/start': return ok(await jobs!.start(body))
         case 'eval/batch-start': return ok(await jobs!.startBatch(body.requests, undefined, signal))
         case 'eval/list': return ok(jobs!.list())
-        case 'eval/status': return ok(jobs!.status(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
+        case 'eval/status': return ok(await jobs!.observeStatus(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id'), signal))
         case 'eval/cancel': return ok(jobs!.cancel(stringField(body, body.run_id !== undefined ? 'run_id' : 'job_id')))
         case 'runs/delete': return ok(jobs!.remove(body.run_ids))
         case 'runs/index': return await runRecord(root, 'index', body, signal)

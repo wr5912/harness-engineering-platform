@@ -9,9 +9,10 @@ type Event = { type: string; seq?: number; data?: Record<string, any>; [key: str
 type Role = ModelRole
 export type UsageTrace = { path: string; rows: { session_log?: string; event?: Event }[] }
 type Session = { id: string; seeded: boolean; role: Role; events: Map<number, Event> }
+type ReadModelEvidence = (path: 'evidence/managed/role-tool-matrix.yaml' | 'evidence/analysis/harness.json') => Buffer | undefined
 
 /** 只读本次 Run 的原文字节；历史记录不从当前 Candidate 补写声明。 */
-function lockedLocalModelRoutes(run: string, inputs: Record<string, any>): LocalModelRoute[] {
+function lockedLocalModelRoutes(inputs: Record<string, any>, read: ReadModelEvidence): LocalModelRoute[] {
   const managed = inputs.harness_trees?.managed
   if (!managed || !Array.isArray(managed.files) || managed.files.some((item: any) => !item || typeof item !== 'object'))
     throw new Error('local-model-routes-lock-missing')
@@ -26,18 +27,14 @@ function lockedLocalModelRoutes(run: string, inputs: Record<string, any>): Local
   if (marked) {
     if (inputs.managed_role_snapshot !== 'evidence/managed/role-tool-matrix.yaml')
       throw new Error('local-model-routes-snapshot-invalid')
-    if (['evidence', 'evidence/managed'].some(name => !existsSync(join(run, name)) || !lstatSync(join(run, name)).isDirectory()))
-      throw new Error('local-model-routes-snapshot-invalid')
-    const path = join(run, inputs.managed_role_snapshot)
-    if (!existsSync(path) || !lstatSync(path).isFile()) throw new Error('local-model-routes-snapshot-missing')
-    bytes = readFileSync(path)
+    const snapshot = read(inputs.managed_role_snapshot)
+    if (!snapshot) throw new Error('local-model-routes-snapshot-missing')
+    bytes = snapshot
   } else {
-    if (['evidence', 'evidence/analysis'].some(name => !existsSync(join(run, name)) || !lstatSync(join(run, name)).isDirectory()))
-      throw new Error('local-model-routes-legacy-missing')
-    const path = join(run, 'evidence/analysis/harness.json')
-    if (!existsSync(path) || !lstatSync(path).isFile()) throw new Error('local-model-routes-legacy-missing')
+    const historical = read('evidence/analysis/harness.json')
+    if (!historical) throw new Error('local-model-routes-legacy-missing')
     let harness: Record<string, any>
-    try { harness = JSON.parse(readFileSync(path, 'utf8')) } catch { throw new Error('local-model-routes-legacy-invalid') }
+    try { harness = JSON.parse(historical.toString('utf8')) } catch { throw new Error('local-model-routes-legacy-invalid') }
     const sources = Array.isArray(harness?.files) ? harness.files.filter((item: any) => item?.tree === 'managed'
       && item.path === 'role-tool-matrix.yaml') : []
     if (sources.length !== 1 || typeof sources[0].content !== 'string' || sources[0].sha256 !== declaration.sha256)
@@ -52,10 +49,21 @@ function lockedLocalModelRoutes(run: string, inputs: Record<string, any>): Local
   catch { throw new Error('local-model-routes-invalid') }
 }
 
+function readLocalModelEvidence(run: string, file: Parameters<ReadModelEvidence>[0]) {
+  const parent = file.startsWith('evidence/managed/') ? 'evidence/managed' : 'evidence/analysis'
+  if (['evidence', parent].some(name => !existsSync(join(run, name)) || !lstatSync(join(run, name)).isDirectory())) {
+    if (parent === 'evidence/managed') throw new Error('local-model-routes-snapshot-invalid')
+    return
+  }
+  const path = join(run, file)
+  if (existsSync(path) && lstatSync(path).isFile()) return readFileSync(path)
+}
+
 /** 按封存声明核算一个 Run；无法核对时不把混有本地事件的数值当作调用下界。 */
-export function measureRunModelUsage(run: string, inputs: Record<string, any>, files: UsageTrace[]) {
+export function measureRunModelUsage(run: string, inputs: Record<string, any>, files: UsageTrace[],
+  read: ReadModelEvidence = file => readLocalModelEvidence(run, file)) {
   try {
-    const localModelRoutes = lockedLocalModelRoutes(run, inputs)
+    const localModelRoutes = lockedLocalModelRoutes(inputs, read)
     return { ...measureModelUsage(files, { localModelRoutes }), local_model_routes_verification: 'verified' as const }
   } catch (error) {
     const measured = measureModelUsage(files)
