@@ -33,7 +33,8 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
 from evaluation_contract import execution_for, load_evaluation
 from scenario_analysis import ProcessCleanupError, analyze, review_full, run_cancellable_process, process_error_detail
 from source_contract import effective_node, resolve, selected_workspace_image, strict_json
-from run_record import candidate_digest, run_input_fingerprint, runs_root
+from run_record import (candidate_digest, prepare_review_model_policy, review_model_contract,
+                        run_input_fingerprint, runs_root)
 
 
 RUN_RECORD = ADAPTER / "run_record.py"
@@ -780,6 +781,8 @@ def execute(args: argparse.Namespace) -> int:
         plan["mcp_fixture"] = json.loads(projected.stdout)["metadata"]
     if args.dry_run:
         if not source_only:
+            if review_model_contract(args.executor, review_mode):
+                prepare_review_model_policy(REPO, contract["agent_id"], model_policy_path, contract=contract)
             digest = candidate_digest(Path(contract["candidate_root"]).parent)
             plan["inputs_sha256"] = run_input_fingerprint(contract, digest, cases, model_policy_path)
         print(json.dumps(plan, ensure_ascii=False, indent=2))

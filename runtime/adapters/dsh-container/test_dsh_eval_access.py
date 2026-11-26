@@ -741,6 +741,37 @@ class TestEvaluationModelPolicy:
         assert (plan["case_ids"]) == (["U-INS-001"])
         assert (plan["preflight_scope"]) == ("source-and-cases")
 
+    @pytest.mark.parametrize("executor,review,default_available", [
+        ("api", "ai", False), ("api", "none", False), ("browser", "none", False), ("api", "ai", True),
+    ])
+    def test_preview_checks_independent_review_model_without_creating_run(self, executor, review, default_available):
+        if not default_available:
+            default = self.root / "config/business-model-default.json"
+            default.write_text(json.dumps({"schema_version": "1.2", "default": {
+                "provider": "local-qwen", "model": "Qwen3.8-27B",
+            }}), encoding="utf-8")
+            policy = json.loads(self.policy.read_text(encoding="utf-8"))
+            policy["business_model_revision"] = hashlib.sha256(default.read_bytes()).hexdigest()
+            self.policy.write_text(json.dumps(policy), encoding="utf-8")
+        args = types.SimpleNamespace(source=self.contract["source_id"], case=["U-INS-001"], mode="full",
+                                     executor=executor, review=review, model=None, model_policy=str(self.policy),
+                                     compare_to=None, dry_run=True)
+        self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
+        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
+        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
+        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
+        run = self.patch(mock.patch.object(evaluation, "execute_owned_run"))
+        before = sorted(self.root.rglob("*"))
+        if executor == "api" and not default_available:
+            with pytest.raises(ValueError, match="业务默认评审模型不在当前可用模型范围中"):
+                evaluation.execute(args)
+        else:
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                assert evaluation.execute(args) == 0
+            assert re.fullmatch(r"[0-9a-f]{64}", json.loads(output.getvalue())["inputs_sha256"])
+        assert sorted(self.root.rglob("*")) == before
+        run.assert_not_called()
+
     def test_source_check_cannot_replace_runtime_model_preflight(self):
         args = types.SimpleNamespace(source=self.contract["source_id"], case=["U-INS-001"], mode="fast",
                                      executor="api", review="none", model=None, model_policy=None,

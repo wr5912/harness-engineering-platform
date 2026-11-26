@@ -165,9 +165,15 @@ def evaluation_implementation() -> dict:
     return result
 
 
-def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path: str | None,
-                           *, contract: dict | None = None) -> dict:
-    """冻结业务统一默认模型供独立评审使用，不继承被测 Harness 的模型绑定。"""
+def review_model_contract(executor: str | None, review_mode: str) -> str | None:
+    if review_mode == "ai":
+        return "review_contract"
+    return "judge_contract" if executor == "api" else None
+
+
+def prepare_review_model_policy(repo: Path, agent_id: str, policy_path: str | None,
+                                *, contract: dict | None = None) -> tuple[dict, dict]:
+    """解析业务统一默认模型，预览和 Run 封存共用同一份独立评审策略。"""
     spec = importlib.util.spec_from_loader("run_review_dsh_dev", SourceFileLoader(
         "run_review_dsh_dev", str(ADAPTER / "dsh-dev")))
     dev = importlib.util.module_from_spec(spec)
@@ -177,6 +183,8 @@ def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path
         original = source.read_bytes() if source.exists() else b""
         policy = dev.read_model_policy(policy_path, agent_id, repo=repo, contract=contract)
         business = dev.read_business_model_policy(repo)
+        if policy["business_model_revision"] != business["revision"]:
+            raise ValueError("评测模型策略与当前业务默认模型配置修订不一致，请重新预览")
         route = business["default"]
         if business["migration_required"] or route is None:
             raise ValueError("评测模型策略没有明确可用的默认评审模型")
@@ -190,21 +198,26 @@ def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path
         projected["default"] = route
         projected["patch"] = [{**entry, "config": route} if entry["id"] == "agent-default-model" else entry
                               for entry in policy["patch"]]
-        content = (json.dumps(projected, ensure_ascii=False, indent=2) + "\n").encode()
-        relative = "evidence/analysis/model-policy.json"
-        target = run_dir / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-        target.chmod(0o444)
-        frozen_policy = dev.read_model_policy(str(target.resolve()), agent_id, repo=repo, contract=contract)
-        review_policy = dev.analysis_model_policy(agent_id, frozen_policy)
+        review_policy = dev.analysis_model_policy(agent_id, projected)
     except SystemExit as error:
         raise ValueError("评测模型策略无法按当前显式配置装载") from error
     route = review_policy.get("default")
     if not isinstance(route, dict) or not route.get("provider") or not route.get("model"):
         raise ValueError("评测模型策略没有明确可用的默认评审模型")
+    return projected, review_policy
+
+
+def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path: str | None,
+                           *, contract: dict | None = None) -> dict:
+    projected, review_policy = prepare_review_model_policy(repo, agent_id, policy_path, contract=contract)
+    content = (json.dumps(projected, ensure_ascii=False, indent=2) + "\n").encode()
+    relative = "evidence/analysis/model-policy.json"
+    target = run_dir / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    target.chmod(0o444)
     return {"schema_version": 1, "effect_scope": "business-evidence", "source_scope": "frozen-harness",
-            "model_route": route, "model_policy_sha256": review_policy["sha256"],
+            "model_route": review_policy["default"], "model_policy_sha256": review_policy["sha256"],
             "model_policy_snapshot": {"path": relative, "sha256": hashlib.sha256(content).hexdigest()}}
 
 
@@ -1166,12 +1179,10 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
                                  if contract.get("business_root") else None),
             "evaluation_path": str(evaluation_path),
         }
-        if inputs["review_mode"] == "ai":
-            inputs["review_contract"] = freeze_review_contract(repo, agent_id, run_dir,
-                                                                getattr(args, "model_policy", None), contract=contract)
-        elif args.executor == "api":
-            inputs["judge_contract"] = freeze_review_contract(repo, agent_id, run_dir,
-                                                               getattr(args, "model_policy", None), contract=contract)
+        model_contract = review_model_contract(args.executor, inputs["review_mode"])
+        if model_contract:
+            inputs[model_contract] = freeze_review_contract(repo, agent_id, run_dir,
+                                                             getattr(args, "model_policy", None), contract=contract)
         if getattr(args, "evaluation_source", None):
             inputs["evaluation_source"] = args.evaluation_source
         # 运行记录保存声明原字节，供复核与计量共用；摘要只引用已锁 Harness 条目。
