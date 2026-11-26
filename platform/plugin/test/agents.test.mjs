@@ -1396,6 +1396,23 @@ test('用例按选中区块保存，多轮与档位回读一致，冲突和无�
   assert.deepEqual((await rpc(handler, 'cases/list', { agent_id: 'test-agent' })).cases.map(row => row.id), ['U-CASE-001', 'U-CASE-002'])
 })
 
+test('带反馈来源的用例写入只能经反馈复核入口', async t => {
+  const { createAgentsHandler } = await loadServer()
+  const { root } = fixture()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const handler = createAgentsHandler(root), signal = new AbortController().signal
+  const experiment_id = 'business:test-agent'
+  const before = await rpc(handler, 'cases/create-context', { experiment_id })
+  const draft = { ...before.draft, title: '复测目录', inputs: ['查询示例目录'], expected_behavior: '返回示例条目。', expected_sha256: before.sha256 }
+  const feedback = { source_feedback_id: 'feedback-00000000-0000-4000-8000-000000000001', source_feedback_digest: 'sha256:' + 'a'.repeat(64) }
+  for (const endpoint of ['cases/create-preview', 'cases/create']) {
+    const rejected = await handler(endpoint, { ...draft, experiment_id, ...feedback }, signal)
+    assert.equal(rejected.error.code, 'confirmation_required')
+  }
+  assert.equal((await rpc(handler, 'cases/create-preview', { ...draft, experiment_id })).written, false)
+  assert.equal((await rpc(handler, 'cases/create-context', { experiment_id, source_feedback_id: feedback.source_feedback_id })).sha256, before.sha256)
+})
+
 test('删除用例沿用 dry 保存和摘要校验，Run 删除只移除选中证据', async t => {
   const { createAgentsHandler } = await loadServer()
   const { root } = fixture()

@@ -539,8 +539,10 @@ async function readRunEvidence(root: string, payload: JsonMap, signal?: AbortSig
   return ok(await previewRunFile(root, stringField(payload, 'run_id'), entry.path, signal))
 }
 
+type AgentsHandler = (...args: [...Parameters<ConnectionRpcHandler>, internalSource?: 'feedback-review']) => ReturnType<ConnectionRpcHandler>
+
 export function createAgentsHandler(assetRoot: string, onChange?: () => void, capabilityOptions: CapabilityOptions = {},
-  modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler, scope: 'all' | 'business' | 'evaluation' = 'all'): ConnectionRpcHandler {
+  modelPolicy?: EvalModelPolicyProvider, deployment?: ConnectionRpcHandler, scope: 'all' | 'business' | 'evaluation' = 'all'): AgentsHandler {
   const root = rootOf(assetRoot)
   const sdk = createSdkHandler(root, { modelPolicy, onChange })
   const jobs = scope !== 'business' ? createEvaluationJobs(root, {
@@ -567,7 +569,7 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
       return result.value as unknown as RunCaseSource
     },
   })
-  return async (endpoint, payload, signal, peer) => {
+  return async (endpoint, payload, signal, peer, internalSource) => {
     if (signal.aborted) return failure(new RpcError('aborted', '智能体操作已取消'))
     if (scope !== 'all' && isEvaluationAction(endpoint) !== (scope === 'evaluation')) {
       return failure(new RpcError('not_found', '未知的智能体操作', { endpoint }))
@@ -631,9 +633,13 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
         case 'cases/reorder-preview':
         case 'cases/reorder':
         case 'cases/create-context':
-        case 'cases/from-run':
+        case 'cases/from-run': return await caseManagement(endpoint, body, signal, peer)
         case 'cases/create-preview':
-        case 'cases/create': return await caseManagement(endpoint, body, signal, peer)
+        case 'cases/create':
+          if (internalSource !== 'feedback-review' && (Object.hasOwn(body, 'source_feedback_id') || Object.hasOwn(body, 'source_feedback_digest'))) {
+            throw new RpcError('confirmation_required', '请在评测反馈中预览并确认关联用例')
+          }
+          return await caseManagement(endpoint, body, signal, peer)
         case 'eval/preview': {
           const preview = await evalPreview(root, body, signal, modelPolicy)
           if (!preview.ok) return preview
