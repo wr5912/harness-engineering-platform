@@ -23,6 +23,9 @@ export interface ThreatRuntime {
 
 import type { Catalog, CompositionConfig } from './compositions.ts'
 import { compositionWorkflow } from './definition.ts'
+import type { Soc } from './action-api.ts'
+import type { CompositionContract } from './composition-contract.ts'
+import type { LfxBundle } from './lfx-assets.ts'
 export type WorkflowContext = {
   runId: string; nodeId: string; signal: AbortSignal; shared: any
   composition?(selection: { compositionId: string; versionId: string }, input: Record<string, any>): Promise<any>
@@ -34,7 +37,7 @@ type WorkflowArtifact = { id: string; filename: string; contentType: string; bod
 type WorkflowArtifactContext = Pick<WorkflowContext, 'runId' | 'shared'> & { config: CompositionConfig }
 export type CompositionWorkflow = {
   responseMode?: 'complete'
-  native?: { digest(config: CompositionConfig): string; freeze(config: CompositionConfig): string }
+  native?: { digest(config: CompositionConfig): string; freeze?(config: CompositionConfig): string; bundle?: LfxBundle }
   inputSchema: Record<string, any>
   outputSchema?: Record<string, any>
   sourceDigest: string
@@ -68,6 +71,12 @@ export type CompositionStageContract = {
   input(config: Pick<CompositionConfig, 'kind' | 'stage'>, runIdPattern: string): { key: string; description: string; pattern: string }
   output: { properties: Record<string, unknown>; required: readonly string[] }
 }
+export type ResolvedCompositionBinding = {
+  contract: CompositionContract
+  contractDigest: string
+  sourceDigest: string
+  workflow?: CompositionWorkflow
+}
 /** DSH 原生插件登记实际业务运行器；平台不从工作区自动执行源码。 */
 export type CompositionExtension = {
   id?: string
@@ -77,8 +86,11 @@ export type CompositionExtension = {
   sequencePolicy?: CompositionSequencePolicy
   stageContract?: CompositionStageContract
   workflows?: Record<string, CompositionWorkflow>
+  lfxAdapter?: Soc
   frozenWorkflows?: ReadonlyMap<string, CompositionWorkflow>
   loadFrozenWorkflow?(config: CompositionConfig): Promise<CompositionWorkflow | undefined>
+  /** 平台为本次解析生成，调用进入队列后随运行保留。 */
+  resolveComposition?: (config: CompositionConfig) => ResolvedCompositionBinding | undefined
   seed?(catalog: Catalog, bindings: ThreatBindings): void
 }
 
@@ -86,6 +98,7 @@ export type CompositionExtension = {
 export function executableCatalog(catalog: Catalog, extension?: CompositionExtension): Catalog {
   const available = (config: CompositionConfig, path = new Set<string>()): boolean => {
     const workflow = compositionWorkflow(config, extension)
+    if (config.engine === 'lfx' && config.flowDigest && extension?.lfxAdapter) return true
     if (config.workflow && !workflow) return false
     if (config.kind === 'workflow') return Boolean(workflow?.execute)
     if (config.kind === 'threat-stage') return Boolean(extension?.threat)

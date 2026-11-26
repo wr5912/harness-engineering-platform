@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import { dirname, join } from 'node:path'
 import type { ThreatBindings, ThreatStage } from './extension.ts'
 import { compositionQueries } from './definition.ts'
+import { compositionContractDigest, validateCompositionContract, type CompositionContract } from './composition-contract.ts'
 import { COMPOSITION_SERVICE_ID } from './connections.ts'
 export { COMPOSITION_SERVICE_ID } from './connections.ts'
 export type { ThreatBindings, ThreatStage } from './extension.ts'
@@ -16,7 +17,11 @@ export type CompositionConfig = {
   engine?: 'lfx'; flowDigest?: string
   readonly?: boolean
 }
-export type CompositionVersion = { versionId: string; publishedAt?: string; implementationDigest?: string; config: CompositionConfig }
+export type LegacyCompositionContract = { contract: CompositionContract; contractDigest: string; sourceDigest: string }
+export type CompositionVersion = {
+  versionId: string; publishedAt?: string; implementationDigest?: string; config: CompositionConfig
+  legacyContract?: LegacyCompositionContract
+}
 export type CompositionEntry = { id: string; draft?: CompositionConfig; published?: CompositionConfig & { publishedAt?: string }; versions?: CompositionVersion[]; publishedVersionId?: string }
 export type Catalog = { schema_version: '1.0'; compositions: CompositionEntry[] }
 
@@ -83,20 +88,52 @@ export function compositionVersionId(config: CompositionConfig) {
   return createHash('sha256').update(JSON.stringify(compositionConfig(config))).digest('hex')
 }
 
-export function versionConfig(catalog: Catalog, compositionId: string, versionId: string): CompositionConfig {
+export function compositionVersionRecord(catalog: Catalog, compositionId: string, versionId: string): CompositionVersion {
   const version = catalog.compositions.find(entry => entry.id === compositionId)?.versions?.find(item => item.versionId === versionId)
   if (!version) throw new Error('子组合已发布版本不存在，请选择具体版本')
-  return version.config
+  return version
 }
 
-export function publishCompositionVersion(entry: CompositionEntry, config: CompositionConfig, implementationDigest?: string) {
+export function versionConfig(catalog: Catalog, compositionId: string, versionId: string): CompositionConfig {
+  return compositionVersionRecord(catalog, compositionId, versionId).config
+}
+
+export function findCompositionVersion(catalog: Catalog, config: CompositionConfig): CompositionVersion | undefined {
+  const entry = catalog.compositions.find(item => item.published === config || item.versions?.some(version => version.config === config))
+  const versionId = compositionVersionId(config)
+  if (entry) return entry.versions?.find(version => version.versionId === versionId)
+  const matches = catalog.compositions.flatMap(item => item.versions?.filter(version => version.versionId === versionId) ?? [])
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+export function validatedLegacyContract(version: CompositionVersion | undefined): LegacyCompositionContract | undefined {
+  if (!version || version.legacyContract === undefined) return undefined
+  const { config, legacyContract: record } = version
+  try {
+    if (!record || Object.keys(record).length !== 3 || typeof record.sourceDigest !== 'string' || !/^[a-f0-9]{64}$/.test(record.sourceDigest)
+      || (config.flowDigest && config.flowDigest !== record.sourceDigest)) throw new Error('来源摘要无效')
+    const contract = validateCompositionContract(record.contract)
+    if (compositionContractDigest(contract) !== record.contractDigest) throw new Error('合同摘要无效')
+    return { ...record, contract }
+  } catch (cause) {
+    throw new Error(`编排 ${config.toolName} 固定版本 ${version.versionId} 的合同或来源摘要不符`, { cause })
+  }
+}
+
+export function publishCompositionVersion(entry: CompositionEntry, config: CompositionConfig, implementationDigest?: string, legacyContract?: LegacyCompositionContract) {
   const versionId = compositionVersionId(config)
   const publishedAt = new Date().toISOString()
-  entry.versions ??= []
-  if (!entry.versions.some(version => version.versionId === versionId)) entry.versions.push({ versionId, publishedAt, config: compositionConfig(config) })
-  const version = entry.versions.find(version => version.versionId === versionId)!
+  const previous = entry.versions?.find(version => version.versionId === versionId)
+  const version: CompositionVersion = previous ?? { versionId, publishedAt, config: compositionConfig(config) }
   if (version.implementationDigest && implementationDigest && version.implementationDigest !== implementationDigest) throw new Error('固定版本实现不可替换，请重新发布新版本')
+  if (legacyContract) {
+    const validated = validatedLegacyContract({ ...version, legacyContract })!
+    if (version.legacyContract && JSON.stringify(version.legacyContract) !== JSON.stringify(validated)) throw new Error('固定版本合同不可替换，请重新发布新版本')
+    version.legacyContract = validated
+  }
   if (implementationDigest) version.implementationDigest = implementationDigest
+  entry.versions ??= []
+  if (!previous) entry.versions.push(version)
   entry.published = { ...compositionConfig(config), publishedAt }
   entry.publishedVersionId = versionId
   delete entry.draft
@@ -146,16 +183,26 @@ export function readCompositions(file: string, ownsLock = false) {
   return { catalog, revision: createHash('sha256').update([text, ...contents].join('\0')).digest('hex') }
 }
 
+function assertVersionHistory(previous: Catalog, catalog: Catalog, deletedId?: string): void {
+  for (const entry of previous.compositions) for (const version of entry.versions ?? []) {
+    if (entry.id === deletedId && !catalog.compositions.some(item => item.id === deletedId)) continue
+    const retained = catalog.compositions.find(item => item.id === entry.id)?.versions?.find(item => item.versionId === version.versionId)
+    if (!retained || JSON.stringify(retained.config) !== JSON.stringify(version.config)
+      || version.implementationDigest !== undefined && retained.implementationDigest !== version.implementationDigest
+      || version.legacyContract !== undefined && JSON.stringify(retained.legacyContract) !== JSON.stringify(version.legacyContract)) throw new Error('已发布组合版本不可修改或移除')
+  }
+  for (const entry of catalog.compositions) for (const version of entry.versions ?? []) {
+    const existing = previous.compositions.find(item => item.id === entry.id)?.versions?.find(item => item.versionId === version.versionId)
+    if (existing?.legacyContract === undefined) validatedLegacyContract(version)
+  }
+}
+
 export function writeCompositions(file: string, catalog: Catalog, expectedRevision: unknown, deletedId?: string) {
   if (deletedId !== undefined && (!/^[a-z0-9-]{1,80}$/.test(deletedId) || catalog.compositions.some(entry => entry.id === deletedId))) throw new Error('待删除编排身份无效或仍在目录中')
   const previous = readCompositions(file)
   if (previous.revision !== expectedRevision) throw new Error('编排目录已变化，请刷新后重试；当前草稿未覆盖')
   validateCatalog(catalog)
-  for (const entry of previous.catalog.compositions) for (const version of entry.versions ?? []) {
-    if (entry.id === deletedId && !catalog.compositions.some(item => item.id === deletedId)) continue
-    const retained = catalog.compositions.find(item => item.id === entry.id)?.versions?.find(item => item.versionId === version.versionId)
-    if (!retained || JSON.stringify(retained.config) !== JSON.stringify(version.config)) throw new Error('已发布组合版本不可修改或移除')
-  }
+  assertVersionHistory(previous.catalog, catalog, deletedId)
   mkdirSync(dirname(file), { recursive: true })
   const lock = `${file}.lock`, descriptor = openSync(lock, 'wx')
   try {

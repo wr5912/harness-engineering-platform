@@ -51,10 +51,15 @@ export function apply(ctx: Context, config: ManagerConfig) {
     manager,
     ...contractTools(contracts),
     publishedService(assetRoot, extension) {
-      const catalog = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json')).catalog
+      const { catalog, revision } = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json'))
       const { compositions: drafts, error: draftBindingError } = inspectDraftBinding(assetRoot)
       const available = executableCatalog(catalog, extension)
-      return { ...publishedCompositionService({ ...available, compositions: [...available.compositions.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }), draftBindingError }
+      const supported = new Set(available.compositions.map(item => item.id))
+      // 虚拟服务登记只提供路由身份，冻结合同和制品可用性由真实发现入口核验。
+      const published = catalog.compositions.filter(item => item.published && (supported.has(item.id)
+        || item.published.engine === 'lfx' && Boolean(extension.lfxAdapter || extension.loadFrozenWorkflow)))
+      return { ...publishedCompositionService({ ...catalog, compositions: [...published.filter(item => !drafts.some(draft => draft.config.toolName === item.published?.toolName)), ...drafts.map(item => ({ id: item.id, published: item.config }))] }),
+        publicationRevision: revision, draftBindingError }
     },
     compositionClient(assetRoot, servers, extension) {
       const compositionHandler = createManagedMcpHandler(assetRoot, servers, { extension, contracts, observeInvocation })

@@ -64,6 +64,63 @@ test('来源重复返回同一个发现游标时终止分页', async () => {
   assert.deepEqual(cursors, [undefined, 'weather-fixture-page'])
 })
 
+test('DSH 使用发现时的组合版本，复用同一 Preset 的新会话重发现 Schema', async t => {
+  const manager = await managerModule(t)
+  const [{ Context }, { ToolRuntime }, { apply: applyNativeToolExecutor }, { createScope }, { SystemPrompt }] = await Promise.all([
+    '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-system-prompt',
+  ].map(name => runtimeModule(name)))
+  const binding = digit => ({ compositionId: 'fixed-note', versionId: digit.repeat(64),
+    contractDigest: digit.repeat(64), expectedImplementationDigest: digit.repeat(64) })
+  const definition = (field, fixed) => ({ name: 'read_note', description: '读取固定样例',
+    inputSchema: { type: 'object', properties: { [field]: { type: 'string' } }, required: [field] }, _meta: { harness: fixed } })
+  const first = definition('previousLabel', binding('1')), second = definition('currentLabel', binding('2'))
+  let published = first
+  const calls = [], platformClient = {
+    async listTools() { return { tools: [published] } },
+    async callTool(request) {
+      calls.push(request)
+      return { content: [{ type: 'text', text: '固定样例' }] }
+    },
+  }
+  const ctx = new Context(), scopes = [], preset = {}
+  const services = ctx.plugin({ name: 'fixed-composition-mount-services', apply(inner) {
+    inner.provide('webServer', { register: () => () => {}, publicPath: path => path })
+    inner.provide('connection', { requestRejection() {} })
+    new SystemPrompt(inner, {})
+    new ToolRuntime(inner); applyNativeToolExecutor(inner)
+  } })
+  await services
+  const plugin = ctx.plugin({ name: 'fixed-composition-mount', inject: ['webServer', 'connection', 'tools'], apply(inner) {
+    manager.apply(inner, { servers: { get: () => [{ id: 'platform-compositions', serverName: 'compositions', enabled: true,
+      platformComposition: true, tools: { mode: 'all', names: [] } }] }, platformClient,
+    groups: { get: () => [] }, sharedToken: { get: () => '' } })
+  } })
+  await plugin
+  t.after(async () => {
+    for (const scope of scopes) await scope.dispose()
+    await plugin.dispose(); await services.dispose(); await ctx.fiber.dispose()
+  })
+  const session = async id => {
+    const agent = { id, session: { id } }
+    const scope = createScope(ctx, agent, { parent: preset })
+    agent.ctx = scope.ctx; scopes.push(scope)
+    await ctx.serial('agent/created', { agent })
+    return agent
+  }
+  const name = 'mcp__compositions__read_note'
+  const oldAgent = await session('old-session')
+  await waitFor(() => ctx.tools.get(name, oldAgent))
+  const oldTool = ctx.tools.get(name, oldAgent)
+  published = second
+  await oldTool.execute({ previousLabel: '旧版本样例' }, { agent: oldAgent })
+  assert.deepEqual(calls[0]._meta.harness, first._meta.harness)
+
+  const newAgent = await session('new-session')
+  await waitFor(() => ctx.tools.schemas(newAgent).find(item => item.name === name)?.parameters.required?.includes('currentLabel'))
+  await ctx.tools.get(name, newAgent).execute({ currentLabel: '新版本样例' }, { agent: newAgent })
+  assert.deepEqual(calls[1]._meta.harness, second._meta.harness)
+})
+
 test('共享 OpenAPI 入口保留工具成功和失败的 HTTP 状态', async t => {
   const upstreamAuthorization = []
   let base

@@ -48,13 +48,21 @@ export function frozenWorkflowKey(config: Pick<CompositionConfig, 'workflow' | '
   return `${config.workflow}:${config.flowDigest}`
 }
 
+export function compositionBinding(config?: CompositionConfig, extension?: CompositionExtension) {
+  return config && extension?.resolveComposition?.(config)
+}
+
 export function compositionWorkflow(config: CompositionConfig, extension?: CompositionExtension) {
   if (!config.workflow) return undefined
-  if (config.flowDigest && extension?.frozenWorkflows) return extension.frozenWorkflows.get(frozenWorkflowKey(config))
+  const resolved = compositionBinding(config, extension)
+  if (resolved) return resolved.workflow
+  if (config.flowDigest) return extension?.frozenWorkflows?.get(frozenWorkflowKey(config))
   return extension?.workflows?.[config.workflow]
 }
 
 export function compositionInputSchema(config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
+  const resolved = compositionBinding(config, extension)
+  if (resolved) return resolved.contract.inputSchema
   if (config?.workflow) {
     const workflow = compositionWorkflow(config, extension)
     if (!workflow) throw new Error(`工作流尚未装载：${config.workflow}`)
@@ -72,7 +80,13 @@ export function compositionInputSchema(config?: CompositionConfig, extension?: C
 export function compositionReadonly(config?: CompositionConfig) { return config?.readonly ?? (!config?.kind || Boolean(config.workflow)) }
 
 export function compositionOutputSchema(config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
-  if (config?.workflow) return compositionWorkflow(config, extension)?.outputSchema ?? { type: 'object' }
+  const resolved = compositionBinding(config, extension)
+  if (resolved) return resolved.contract.outputSchema
+  if (config?.workflow) {
+    const workflow = compositionWorkflow(config, extension)
+    if (config.flowDigest && !workflow) throw new Error(`工作流尚未装载：${config.workflow}`)
+    return workflow?.outputSchema ?? { type: 'object' }
+  }
   if (!config?.kind) {
     const schema = compositionDefinition.outputSchema
     const properties = config?.flow && extension?.flow?.contract?.outputProperties

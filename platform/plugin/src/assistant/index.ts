@@ -428,9 +428,12 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
       if (!listed.ok) return wireValue(listed)
       const entry = listed.value.compositions.find((item: any) => item.published?.toolName === input.toolName)
       if (!entry?.publishedVersionId) throw new Error('已发布工具不存在，请重新读取工具目录')
+      if (entry.bindingError) throw new Error(entry.bindingError)
       const businessInput = action === 'callTool' ? input.arguments ?? {} : input.input ?? {}
       action = 'callPublishedComposition'
-      input = { toolName: entry.published.toolName, compositionId: entry.id, versionId: entry.publishedVersionId, input: businessInput }
+      input = { toolName: entry.published.toolName, compositionId: entry.id, versionId: entry.publishedVersionId, input: businessInput,
+        ...(entry.binding?.contractDigest ? { contractDigest: entry.binding.contractDigest } : {}),
+        ...(entry.binding?.expectedImplementationDigest ? { expectedImplementationDigest: entry.binding.expectedImplementationDigest } : {}) }
       preview = { action, title: entry.published.title, description: entry.published.description, ...input }
     }
     if (domain === 'agents' && ['edit/apply', 'decision/update'].includes(action)) {

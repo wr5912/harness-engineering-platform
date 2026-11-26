@@ -12,7 +12,7 @@ export const assistantActions: Record<AssistantDomain, readonly string[]> = {
   instances: ['list', 'detail', 'url', 'logs', 'preview', 'batch-preview', 'run', 'batch',
     'runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/import',
     'runtime-images/select', 'runtime-images/usage', 'runtime-images/update-instance', 'runtime-images/rollback', 'runtime-images/prune'],
-  mcp: ['list', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'seedThreatCompositions', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
+  mcp: ['list', 'configuration', 'saveConfiguration', 'test', 'resources', 'resourceTemplates', 'readResource', 'callTool', 'sources/list', 'sources/create', 'sources/refresh', 'sources/toggle', 'sources/components', 'sources/logs', 'sources/preview', 'sources/invoke', 'saveCompositionDraft', 'bindCompositionDrafts', 'publishComposition', 'rollbackComposition', 'withdrawComposition', 'deleteComposition', 'executeComposition', 'dryRunComposition', 'callPublishedComposition', 'compositionRun', 'compositionArtifact', 'compositionDetails', 'compositionSource', 'compositionGraph', 'seedThreatCompositions', 'control/status', 'control/saveConfiguration', 'control/restrict', 'control/reassess', 'control/release'],
   browser: ['inspect'],
 }
 
@@ -109,9 +109,11 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['sources/toggle', 'serverId sourceId enabled'], ['sources/preview sources/invoke', 'serverId sourceId toolName arguments', '按 sources/components 返回的组件合同提供参数。'],
     ['saveCompositionDraft', 'compositionId newId revision draft', 'revision 来自 list；新编排省略 compositionId，可用 newId 指定稳定 ID；更新时必须指定已有 compositionId。'],
     ['bindCompositionDrafts', 'instanceName compositionIds revision', '对实际实例固定 LFX 草稿用于端到端联调，不发布。仅该实例的实际来源可发现和执行这些固定草稿；分组仍需选择对应工具名。实现或来源变化后重新绑定；compositionIds=[] 解除绑定。'],
-    ['publishComposition executeComposition dryRunComposition', 'compositionId version revision input', '先保存草稿；version=draft/published，发布只接受 draft；使用当前 revision。'],
+    ['dryRunComposition executeComposition', 'compositionId version versionId revision input', 'version=draft/published，使用当前 revision；固定历史版本同时提供 versionId。草稿 dry 回执包含 candidateDigest 和实现摘要，供发布确认。'],
+    ['publishComposition', 'compositionId version revision input expectedCandidateDigest expectedImplementationDigest', '发布已保存的 draft。将本次 dry 回执中的 candidateDigest 和 version.implementationDigest 分别传入期望字段，发布通过后才切换当前版本。'],
+    ['rollbackComposition', 'compositionId versionId revision input', '使用当前 revision 和目标历史 versionId。校验该版本合同、输入和依赖后切回当前指针，保留草稿与原运行。'],
     ['withdrawComposition deleteComposition', 'compositionId revision', '使用 list 返回的身份与 revision。下架停止新调用，已受理运行继续；删除须先下架、解除引用且无在途运行，清理该编排完整资产目录（源码、文档及发布包），历史运行记录保留。旧删除残留或清理失败时，先核对登记与资产目录，再使用原 compositionId 和最新 revision 显式继续清理。结果未知先回读，不自动重复写入。'],
-    ['callPublishedComposition', 'toolName input', '服务器从当前目录固定实际已发布版本，按 DSH 原生权限执行。'],
+    ['callPublishedComposition', 'toolName input', '提案从当前目录核对实际发布版本及合同摘要，确认时按原版本和 DSH 原生权限执行。'],
     ['compositionSource', 'selection path expected_sha256', '省略 path 列实际源码目录；selection.version 只取 draft/published，固定历史版本同时传 version=published 和实际 versionId；path 和 expected_sha256 使用目录回执。仅读实际文件，不执行。'],
     ['compositionGraph', 'compositionId version versionId', '读取实际控制流程图；当前选择传 version=draft/published，固定历史版本传实际 versionId，二者择一；versionId 不是 draft/published。查询不执行节点。'],
     ['compositionRun', 'run_id'], ['compositionArtifact', 'run_id artifactId'], ['seedThreatCompositions', 'revision bindings', '仅在业务扩展实际装载且用户要求时使用。'],

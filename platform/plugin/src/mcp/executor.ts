@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
-import { compositionAssetInput, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionStageInput, compositionWorkflow } from './definition.ts'
-import { compositionConfig, compositionVersionId, readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
+import { compositionAssetInput, compositionBinding, compositionDefinition, compositionInputSchema, compositionOutputSchema, compositionReadonly, compositionStageInput, compositionWorkflow } from './definition.ts'
+import { compositionConfig, compositionVersionId, findCompositionVersion, readCompositions, versionConfig, type Catalog, type CompositionConfig } from './compositions.ts'
 import type { ThreatRuntime, CompositionExtension, CompositionExecutionContext, GraphExecution } from './extension.ts'
 import type { ModelAttempt } from '../evaluation/model-attempts.ts'
 import { executeNested, nestedStructure, nestedWorkflowGraph, validateNested } from './nested.ts'
@@ -20,6 +20,8 @@ import { currentBusinessContext } from '../business-control/core.ts'
 import type { McpContractStore } from '../../../store/mcp-contracts.mts'
 import type { ContractCatalog, ContractStatus } from '../../../mcp/contracts.mts'
 import { mcpImplementationFiles } from './implementation-files.mts'
+import { resolveComposition } from './composition-version.ts'
+import { validateCompositionValue } from './composition-contract.ts'
 
 export type ConnectionStatus = {
   registered: boolean
@@ -116,7 +118,6 @@ function canonical(value: any): string {
 function dependencyDefinitions(config: CompositionConfig | undefined, catalog?: Catalog, path = new Set<string>()): any {
   if (!config) return null
   const normalized = compositionConfig(config)
-  delete normalized.implementation
   if (normalized.kind !== 'composite') return normalized
   return { ...normalized, dependencies: normalized.steps!.map(step => {
     const key = `${step.compositionId}:${step.versionId}`
@@ -125,6 +126,13 @@ function dependencyDefinitions(config: CompositionConfig | undefined, catalog?: 
     return { compositionId: step.compositionId, versionId: step.versionId,
       definition: dependencyDefinitions(versionConfig(catalog, step.compositionId, step.versionId), catalog, new Set([...path, key])) }
   }) }
+}
+
+// 实现摘要不含回写的实现字段，解析依赖时仍使用原固定配置身份。
+function dependencyIdentity(definition: any): any {
+  if (!definition) return definition
+  const { implementation: _implementation, dependencies, ...config } = definition
+  return { ...config, ...(dependencies ? { dependencies: dependencies.map((child: any) => ({ ...child, definition: dependencyIdentity(child.definition) })) } : {}) }
 }
 function connectionIdentities(definition: any, registry?: McpRegistry): any[] {
   if (!definition || !registry) return []
@@ -194,7 +202,10 @@ function compositionImplementation(config?: CompositionConfig, extension?: Compo
     return { workflow: value.workflow, sourceDigest: value.engine === 'lfx' ? workflow?.native?.digest(value) : workflow?.sourceDigest,
       children: value.dependencies?.map((child: any) => workflowSources(child.definition)) }
   }
-  const businessExtension = extension?.id ? { id: extension.id, sourceDigest: config?.workflow ? workflowSources(dependencies) : extension.sourceDigest ?? 'unknown' } : undefined
+  const businessExtension = extension?.id ? {
+    id: extension.id, sourceDigest: config?.workflow ? workflowSources(dependencies) : extension.sourceDigest ?? 'unknown',
+    ...(config?.workflow && extension.sourceDigest ? { adapterDigest: extension.sourceDigest } : {}),
+  } : undefined
   const contracts = registry && contractCatalogs?.size ? [...contractReferences(registry, dependencies)]
     .sort(([left], [right]) => left.localeCompare(right))
     .flatMap(([id, names]) => {
@@ -204,9 +215,12 @@ function compositionImplementation(config?: CompositionConfig, extension?: Compo
         .map(({ name, fixed, fields }) => ({ name, fixed, fields }))
       return [{ id, tools }]
     }) : []
-  const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies,
+  const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies: dependencyIdentity(dependencies),
     connections: connectionIdentities(dependencies, registry), ...(contracts.length ? { contracts } : {}) })).digest('hex')
+  const contractDigest = compositionBinding(config, extension)?.contractDigest
   return { sourceDigest, businessExtension, digest: implementationDigest, implementationDigest, definition,
+    ...(contractDigest ? { contractDigest } : {}),
+    ...(config?.flowDigest ? { flowDigest: config.flowDigest } : {}),
     ...(config ? { versionId: compositionVersionId(config) } : {}) }
 }
 
@@ -254,6 +268,8 @@ function inputLimit(value: unknown): number {
 }
 
 export function compositionInput(input: Record<string, any>, config?: CompositionConfig, extension?: CompositionExtension): Record<string, any> {
+  const resolved = compositionBinding(config, extension)
+  if (resolved && (config?.workflow || config?.kind)) return validateCompositionValue(resolved.contract, 'input', input)
   if (config?.workflow) {
     const parsed = fromJSONSchema(compositionInputSchema(config, extension)).safeParse(input)
     if (!parsed.success) throw new Error(`组合输入无效：${parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('；')}`)
@@ -267,7 +283,8 @@ export function compositionInput(input: Record<string, any>, config?: Compositio
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['asset', 'limit'].includes(key))) throw new Error('组合输入仅接受 asset 和 limit')
   const asset = inputString(input.asset, 'asset')
   if (config?.flow) compositionAssetInput(extension).validateAsset(asset)
-  return { asset, limit: inputLimit(input.limit) }
+  const normalized = { asset, limit: inputLimit(input.limit) }
+  return resolved ? validateCompositionValue(resolved.contract, 'input', normalized) : normalized
 }
 
 function compositionSteps(config?: CompositionConfig, extension?: CompositionExtension) {
@@ -375,11 +392,16 @@ export async function dryRunComposition(registry: McpRegistry, config: Compositi
   if (config.kind) {
     const resolved = catalog ?? { schema_version: '1.0' as const, compositions: [] }
     validateNested(config, resolved, registry.extension)
+    const checked = new Set<string>()
     const check = (child: CompositionConfig) => {
+      const key = compositionVersionId(child)
+      if (checked.has(key)) return
+      checked.add(key)
       if (child.workflow) {
         const workflow = compositionWorkflow(child, registry.extension)
         if (!workflow) throw new Error(`工作流尚未装载：${child.workflow}`)
         for (const id of workflow.connections(child)) if (!registry.openapi.has(id) && !registry.mcp.has(id)) throw new Error(`未注册组合依赖连接：${id}`)
+        if (workflow.native?.bundle) for (const step of lfxDependencies('', child, workflow.native.bundle)) check(versionConfig(resolved, step.compositionId, step.versionId))
       }
       if (child.kind === 'composite') {
         if (child.workflow && child.steps?.some(step => step.when && step.when !== 'always')) throw new Error('工作流子组合仅支持明确的输入依赖；不支持威胁分析的阶段条件')
@@ -413,11 +435,26 @@ function assertReadonlyOperation(source: Awaited<ReturnType<typeof loadOpenApi>>
   if (operation.method !== 'get') throw new Error(`只读组合拒绝非 GET 操作：${operationId}`)
 }
 
+function outputError(result: Record<string, any>, config: CompositionConfig, extension?: CompositionExtension) {
+  const binding = compositionBinding(config, extension)
+  if (!binding) return
+  try { validateCompositionValue(binding.contract, 'output', result) }
+  catch (error) {
+    return { code: 'composition_output_invalid', message: error instanceof Error ? error.message : '组合输出无效' }
+  }
+}
+
 export async function executeComposition(registry: McpRegistry, assetRoot: string, config: CompositionConfig, input: Record<string, any>, signal?: AbortSignal, catalog?: Catalog, nested = false, execution?: CompositionExecutionContext, checkedVersion?: Awaited<ReturnType<typeof compositionVersion>>): Promise<any> {
   const context = registry.access?.context()
   if (context && typeof input.run_id === 'string') registry.access!.assertRunRead(context, input.run_id)
   if (context && typeof input.resume_run_id === 'string') registry.access!.assertRunRead(context, input.resume_run_id)
   const resolvedCatalog = catalog ?? readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json')).catalog
+  if (!compositionBinding(config, registry.extension)) {
+    const published = !!config.flowDigest || !!findCompositionVersion(resolvedCatalog, config)
+    const resolved = await resolveComposition(assetRoot, config, resolvedCatalog, registry.extension, { published })
+    config = resolved.config
+    registry = { ...registry, extension: resolved.extension }
+  }
   const version = checkedVersion ?? await compositionVersion(assetRoot, config, registry.extension, resolvedCatalog, registry)
   const attempts: ModelAttempt[] = []
   const inheritedRecorder = execution?.recordAttempt
@@ -433,8 +470,16 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
     const workflow = compositionWorkflow(config, registry.extension)
     if (!workflow) throw new Error(`工作流尚未装载：${config.workflow}`)
     if (!runContext.workflowContext) {
-      const required = new Set<string>()
-      const visit = (value: CompositionConfig) => { for (const step of lfxDependencies(assetRoot, value)) { required.add(step.compositionId); visit(versionConfig(resolvedCatalog, step.compositionId, step.versionId)) } }
+      const required = new Set<string>(), visited = new Set<string>()
+      const visit = (value: CompositionConfig) => {
+        for (const step of lfxDependencies(assetRoot, value, compositionWorkflow(value, registry.extension)?.native?.bundle)) {
+          const key = `${step.compositionId}:${step.versionId}`
+          if (visited.has(key)) continue
+          visited.add(key)
+          required.add(step.compositionId)
+          visit(versionConfig(resolvedCatalog, step.compositionId, step.versionId))
+        }
+      }
       visit(config)
       const frozenCatalog = structuredClone({ ...resolvedCatalog, compositions: resolvedCatalog.compositions.filter(entry => required.has(entry.id) || [entry.draft, entry.published, ...(entry.versions ?? []).map(item => item.config)].some(item => item && compositionVersionId(item) === compositionVersionId(config))) }), frozenConfig = structuredClone(config)
       const frozenRegistry = { ...registry, extension: { ...registry.extension, workflows: { ...registry.extension?.workflows },
@@ -451,7 +496,7 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
       if (workflow.responseMode === 'complete') return {
         ok: accepted.status === 'completed', version: accepted.version,
         result: accepted.result ?? accepted, receipts: [], graph_execution: graphExecution(),
-        ...(accepted.error ? { error: { code: 'workflow_failed', message: typeof accepted.error === 'string' ? accepted.error : accepted.error.message } } : {}),
+        ...(accepted.error ? { error: { code: accepted.error.code ?? 'workflow_failed', message: typeof accepted.error === 'string' ? accepted.error : accepted.error.message } } : {}),
       }
       return { ok: true, version: accepted.version, result: accepted, receipts: [], graph_execution: graphExecution() }
     }
@@ -485,6 +530,11 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
         }, (values, input) => workflow.aggregate!(values, input, workflowContext), workflowContext).invoke({ input: validated, values: {} }, { signal: workflowContext.signal })
         result = state.result
       }
+      const invalid = outputError(result, config, registry.extension)
+      if (invalid) {
+        workflowContext.progress({ status: 'failed', error: invalid.message, result })
+        return { ok: false, result: { ...result, run_id: workflowContext.runId }, version, receipts: [], graph_execution: graphExecution(), error: invalid }
+      }
       workflowContext.progress({ status: 'completed', result })
       return { ok: true, result: { ...result, run_id: workflowContext.runId }, version, receipts: [], graph_execution: graphExecution() }
     } catch (error) {
@@ -509,13 +559,15 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
       const ok = ['completed', 'skipped'].includes(state.result.phase_status) && state.result.status !== 'claim_failed'
       if (context && typeof state.result.run_id === 'string') registry.access!.bindRun(context, state.result.run_id)
       const complete = state.result.replayed === true || config.stage !== 'infer' || state.result.llm_invoked === false || attempts.length > 0
-      return { ok, version, receipts: [], result: state.result, graph_execution: graphExecution(complete),
-        ...(!ok ? { error: { code: state.result.status === 'claim_failed' ? 'claim_failed' : 'threat_stage_failed',
-          message: state.result.status === 'claim_failed' ? 'SOC 事件认领失败' : state.result.phase_status === 'unknown' ? '威胁分析阶段状态尚未确认' : '威胁分析阶段执行失败' } } : {}) }
+      const error = ok ? outputError(state.result, config, registry.extension)
+        : { code: state.result.status === 'claim_failed' ? 'claim_failed' : 'threat_stage_failed',
+          message: state.result.status === 'claim_failed' ? 'SOC 事件认领失败' : state.result.phase_status === 'unknown' ? '威胁分析阶段状态尚未确认' : '威胁分析阶段执行失败' }
+      return { ok: !error, version, receipts: [], result: state.result, graph_execution: graphExecution(complete), ...(error ? { error } : {}) }
     }
     runSignal.throwIfAborted()
     const result = await executeNested(config, resolvedCatalog, validated, (child, args) => executeComposition(registry, assetRoot, child, args, runSignal, resolvedCatalog, true, runContext), registry.extension)
-    return { ...result, version, graph_execution: graphExecution((result as any).graph_complete !== false) }
+    const invalid = result.ok && outputError(result.result, config, registry.extension)
+    return { ...result, ...(invalid ? { ok: false, error: invalid } : {}), version, graph_execution: graphExecution(result.graph_complete !== false) }
   }
   const runSignal = totalSignal(signal)
   const sources = new Map<string, any>()
@@ -534,12 +586,14 @@ export async function executeComposition(registry: McpRegistry, assetRoot: strin
     return value
   }, registry.extension)
     .invoke({ input: validated as { asset: string; limit: number }, alerts: [], receipts: [], trace: [] }, { signal: runSignal })
+  const value = { asset: result.asset, alerts: result.alerts, trace: result.trace, ...(result.alertSummary ? { alertSummary: result.alertSummary } : {}) }
+  const error = result.error ?? outputError(value, config, registry.extension)
   return {
-    ok: !result.error,
+    ok: !error,
     version,
     graph_execution: graphExecution(),
     receipts: result.receipts,
-    result: { asset: result.asset, alerts: result.alerts, trace: result.trace, ...(result.alertSummary ? { alertSummary: result.alertSummary } : {}) },
-    ...(result.error ? { error: result.error } : {}),
+    result: value,
+    ...(error ? { error } : {}),
   }
 }

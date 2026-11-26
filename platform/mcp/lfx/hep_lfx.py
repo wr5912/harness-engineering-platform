@@ -178,12 +178,22 @@ class HepChild(HepComponent):
             raise ValueError("固定子编排未冻结：" + key)
         run = current_run.get()
         cache = run.setdefault("child_tasks", {})
-        cache_key = current_path.get() + "/" + self._id + ":" + key + ":" + json.dumps(payload(self.value), sort_keys=True)
+        validate_contract = run.get("validate_child_contracts")
+        child_input = payload(self.value)
+        if validate_contract:
+            child_input = await callback("child-input", key=key, value=child_input)
+        path = current_path.get() + "/" + self._id
+        cache_key = path + ":" + key + ":" + json.dumps(child_input, sort_keys=True)
         if cache_key in cache:
             return Data(data=await cache[cache_key])
+
+        async def execute():
+            output = await run_graph(bundle["flow"], child_input, path)
+            return await callback("child-output", key=key, value=output) if validate_contract else output
+
         token = current_run.set({**run, "bundle": bundle})
         try:
-            task = asyncio.create_task(run_graph(bundle["flow"], payload(self.value), current_path.get() + "/" + self._id))
+            task = asyncio.create_task(execute())
             cache[cache_key] = task
             return Data(data=await task)
         finally:

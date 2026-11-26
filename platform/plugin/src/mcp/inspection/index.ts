@@ -38,8 +38,17 @@ export {
   renderInspectionOperationsParts, renderInspectionOperationsHtml, renderInspectionReport,
 } from '@hep-extension/inspection-report'
 
-export function base(soc: Soc, withRules = false): Pick<CompositionWorkflow, 'inputSchema' | 'connections' | 'prepare' | 'artifacts'> {
-  return { inputSchema, connections: config => [...new Set(Object.values(config.connections ?? {}))], prepare: (input, config, signal, context) => tools(soc).prepare(input, config, signal, withRules, context), artifacts }
+const outputSchema = {
+  type: 'object', required: ['kind', 'status', 'complete'],
+  properties: {
+    kind: { type: 'string' }, status: { type: 'string', enum: ['completed', 'incomplete'] }, complete: { type: 'boolean' },
+    run_id: { type: 'string' }, generated_at: { type: 'string' },
+    items: { type: 'array', items: { type: 'object' } }, counts: { type: 'object' }, checks: { type: 'object' },
+  },
+}
+
+export function base(soc: Soc, withRules = false): Pick<CompositionWorkflow, 'inputSchema' | 'outputSchema' | 'connections' | 'prepare' | 'artifacts'> {
+  return { inputSchema, outputSchema, connections: config => [...new Set(Object.values(config.connections ?? {}))], prepare: (input, config, signal, context) => tools(soc).prepare(input, config, signal, withRules, context), artifacts }
 }
 
 export function scopeComponent(soc: Soc, withRules = false) {

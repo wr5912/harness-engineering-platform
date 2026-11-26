@@ -11,18 +11,25 @@ import type { CompositionWorkflow, WorkflowContext } from './extension.ts'
 import { freezeLfxBundle, lfxCanvas, lfxDigest, loadLfxBundle, type LfxBundle } from './lfx-assets.ts'
 import { lfxHttpError } from './lfx-http.ts'
 import { serverFetch } from './http.ts'
+import type { Soc } from './action-api.ts'
+import { validateCompositionValue, type CompositionContract } from './composition-contract.ts'
 
-type Invoke = (connection: string, operation: string, args: Record<string, any>, signal: AbortSignal, fingerprint?: string) => Promise<any>
 const moduleDigest = (source: string) => createHash('sha256').update(source).digest('hex')
-async function typedWorkflow(bundle: LfxBundle, invoke: Invoke): Promise<CompositionWorkflow | undefined> {
+export async function typedWorkflow(bundle: LfxBundle, invoke: Soc): Promise<CompositionWorkflow | undefined> {
   if (!bundle.typescript) return undefined
   const module = await import('data:text/javascript;base64,' + Buffer.from(bundle.typescript).toString('base64'))
   return module.create(invoke)
 }
 
 /** 每个节点独立派发；缓存与重试必须由了解业务语义的组件决定。 */
-export function lfxCallbacks(config: any, context: WorkflowContext, invoke: Invoke, components: Record<string, CompositionWorkflow['components']> = {}) {
+export function lfxCallbacks(config: any, context: WorkflowContext, invoke: Soc, components: Record<string, CompositionWorkflow['components']> = {},
+  childContracts?: ReadonlyMap<string, CompositionContract>) {
   return async (value: any) => {
+    if (value.action === 'child-input' || value.action === 'child-output') {
+      const contract = childContracts?.get(value.key)
+      if (!contract) throw new Error(`固定子编排合同未装载：${value.key}`)
+      return validateCompositionValue(contract, value.action === 'child-input' ? 'input' : 'output', value.value)
+    }
     if (value.action === 'invoke') {
       if (!Object.values(config.connections ?? {}).includes(value.connection)) throw new Error('LFX 使用了未绑定的连接')
       return context.call(() => invoke(value.connection, value.operation, value.arguments, context.signal, context.shared?.connection_fingerprints?.[value.connection]))
@@ -103,7 +110,7 @@ async function runtime() {
   return starting
 }
 
-async function execute(bundle: LfxBundle, input: any, config: any, context: WorkflowContext, invoke: Invoke) {
+async function execute(bundle: LfxBundle, input: any, config: any, context: WorkflowContext, invoke: Soc, childContracts?: ReadonlyMap<string, CompositionContract>) {
   const host = await runtime(), token = randomUUID(), runKey = randomUUID(), flowId = randomUUID()
   const components: Record<string, CompositionWorkflow['components']> = {}
   async function register(current: LfxBundle) {
@@ -111,7 +118,7 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
     for (const child of Object.values(current.children)) await register(child)
   }
   await register(bundle)
-  const callback = lfxCallbacks(config, context, invoke, components)
+  const callback = lfxCallbacks(config, context, invoke, components, childContracts)
   let callbackError: string | undefined
   const server = createServer((request, response) => {
     background('处理 LFX Worker 回调', async () => {
@@ -140,7 +147,8 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
     return response.status === 204 ? null : response.json()
   }
   try {
-    await api(`/hep/runs/${runKey}`, { bundle, input, shared: { ...context.shared, lfxBundle: undefined }, config, callback: `http://127.0.0.1:${port}`, token })
+    await api(`/hep/runs/${runKey}`, { bundle, input, shared: { ...context.shared, lfxBundle: undefined }, config,
+      validate_child_contracts: !!childContracts, callback: `http://127.0.0.1:${port}`, token })
     await api('/flows/upload/', { name: config.title, id: flowId, data: bundle.flow.data })
     // 长节点可能数分钟没有 SSE 帧；由工作流 signal 控制时限，避免 fetch 的响应体空闲超时。
     const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
@@ -183,7 +191,7 @@ async function execute(bundle: LfxBundle, input: any, config: any, context: Work
   }
 }
 
-export function lfxWorkflow(root: string, id: string, previous: CompositionWorkflow, invoke: Invoke,
+export function lfxWorkflow(root: string, id: string, previous: CompositionWorkflow, invoke: Soc,
   options?: { artifactsFromFrozenBundle?: boolean }): CompositionWorkflow {
   const workflow: CompositionWorkflow = { ...previous,
     native: { digest: config => lfxDigest(loadLfxBundle(root, id, config)), freeze: config => freezeLfxBundle(root, id, config) },
@@ -213,12 +221,25 @@ export function lfxWorkflow(root: string, id: string, previous: CompositionWorkf
   return workflow
 }
 
-/** 旧版纯 Python 包仍由已登记的当前工作流提供输入合同。新包从自身冻结模块取得合同。 */
-export async function frozenLfxWorkflow(root: string, config: CompositionConfig, current: CompositionWorkflow | undefined, invoke: Invoke) {
-  if (!config.workflow || !config.flowDigest || config.engine !== 'lfx') throw new Error('需要固定 LFX 工作流身份及摘要')
-  const bundle = loadLfxBundle(root, config.workflow, config)
-  const workflow = await typedWorkflow(bundle, invoke)
-  if (!workflow) return current
-  if (!workflow.inputSchema || typeof workflow.connections !== 'function') throw new Error('固定 LFX 工作流合同无效')
-  return lfxWorkflow(root, config.workflow, { ...workflow, sourceDigest: config.flowDigest }, invoke)
+/** 发布解析器已经核验全部字节；准备、执行和产物生成保留这一份快照。 */
+export function resolvedLfxWorkflow(root: string, config: CompositionConfig, bundle: LfxBundle, contract: CompositionContract,
+  declared: CompositionWorkflow | undefined, invoke: Soc, childContracts: ReadonlyMap<string, CompositionContract>): CompositionWorkflow {
+  const sourceDigest = config.flowDigest!
+  return {
+    sourceDigest, inputSchema: contract.inputSchema, outputSchema: contract.outputSchema,
+    ...(contract.responseMode === 'complete' ? { responseMode: 'complete' } : {}),
+    connections: declared?.connections ?? (value => Object.values(value.connections ?? {})),
+    native: { digest: () => sourceDigest, bundle },
+    structure: async () => lfxCanvas(bundle.flow),
+    async prepare(input, selected, signal, context) {
+      const runtime = await typedWorkflow(bundle, invoke)
+      const snapshot = await runtime?.prepare?.(input, selected, signal, context)
+      return { ...snapshot, asset_root: root, lfxBundle: bundle }
+    },
+    execute: (input, selected, context) => execute(bundle, input, selected, context, invoke, childContracts),
+    ...(declared?.artifacts ? { async artifacts(result, context) {
+      const runtime = await typedWorkflow(bundle, invoke)
+      return await runtime?.artifacts?.(result, context) ?? []
+    } } : {}),
+  }
 }

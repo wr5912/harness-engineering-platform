@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { compositionExecutionDigest } from './execution-receipts.ts'
 import type { CompositionConfig, Catalog } from './compositions.ts'
 import type { CompositionWorkflow, WorkflowContext } from './extension.ts'
+import { lfxDigest } from './lfx-assets.ts'
 
 const roots = new Map<string, { active: Set<string>; queue: (() => Promise<void>)[]; running: number }>()
 const admissions = new Map<string, { binding: string; promise: Promise<any> }>()
@@ -85,14 +86,21 @@ export function workflowRuns(root: string) {
       metrics.peak_concurrency = Math.max(metrics.peak_concurrency, requests)
       try { return await call() } finally { const next = waiting.shift(); if (next) next(); else requests-- }
     }
-    let prepared = await prepare({ call: limited })
+    let previous: any
     if (request.input.resume_run_id !== undefined) {
-      const previous = read(request.input.resume_run_id)
+      previous = read(request.input.resume_run_id)
       if (!previous || !terminal.has(previous.status) || state.active.has(previous.run_id)) throw new Error('延续来源不存在或仍在执行；不重发')
       if (previous.composition_id !== request.compositionId || previous.version?.versionId !== request.version.versionId) throw new Error('延续必须使用原固定编排版本')
+      if (previous.version?.contractDigest && previous.version.contractDigest !== request.version.contractDigest) throw new Error('延续合同与原固定编排不一致')
       const scopeInput = (value: any) => { const { resume_run_id: _resume, ...rest } = value; return rest }
       if (compositionExecutionDigest(scopeInput(previous.input)) !== compositionExecutionDigest(scopeInput(request.input))) throw new Error('延续不能改变冻结对象、服务、时间范围')
       if (!previous.snapshot?.diagnostic_loop) throw new Error('原运行没有可恢复诊断快照')
+      if (request.config.flowDigest && (!previous.snapshot.lfxBundle || lfxDigest(previous.snapshot.lfxBundle) !== request.config.flowDigest)) {
+        throw new Error('延续快照的编排制品与原发布摘要不一致')
+      }
+    }
+    let prepared = await prepare({ call: limited })
+    if (previous) {
       if (compositionExecutionDigest(previous.snapshot.connection_fingerprints) !== compositionExecutionDigest(prepared.connection_fingerprints)) throw new Error('延续连接已变化；先核原请求，禁止切换来源')
       prepared = structuredClone(previous.snapshot)
       prepared.diagnostic_id ??= previous.run_id
@@ -145,7 +153,8 @@ export function workflowRuns(root: string) {
         record.status = 'running'; record.started_at = now(); persist()
         const value = await execute(context)
         record.result = value.result ?? value
-        const artifacts = await workflow.artifacts?.(record.result, { runId, shared: context.shared, config: request.config }) ?? []
+        const artifacts = value.error?.code === 'composition_output_invalid' ? []
+          : await workflow.artifacts?.(record.result, { runId, shared: context.shared, config: request.config }) ?? []
         record.artifacts.push(...artifacts)
         record.status = value.ok === false ? 'failed' : 'completed'
         if (value.error) record.error = value.error
@@ -249,6 +258,7 @@ export function workflowRuns(root: string) {
     const version = value.version && typeof value.version === 'object' ? {
       versionId: value.version.versionId, workflow: value.version.workflow, toolName: value.version.toolName,
       implementationDigest: value.version.implementationDigest, digest: value.version.digest,
+      contractDigest: value.version.contractDigest, flowDigest: value.version.flowDigest,
       sourceDigest: value.version.sourceDigest, gitCommit: value.version.gitCommit, gitDirty: value.version.gitDirty,
       programCommit: value.version.programCommit, programDirty: value.version.programDirty,
     } : value.version

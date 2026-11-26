@@ -58,6 +58,7 @@
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-services.test.mjs"
     ],
     "test-composition-runtime": [
+      "platform/plugin/test/mcp-composition-version.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-equivalence.test.mjs",

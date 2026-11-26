@@ -6,6 +6,7 @@ import { readCompositions, type Catalog } from './compositions.ts'
 
 export type FrozenCompositionAsset = { id: string; publishedVersionId: string; flowDigest: string; sha256: string; bytes: number }
 type FrozenFlow = Pick<FrozenCompositionAsset, 'id' | 'flowDigest'>
+export type FrozenVersionRef = Pick<FrozenCompositionAsset, 'id' | 'flowDigest' | 'publishedVersionId'>
 export type SourceLock = { schemaVersion: 1; asset: FrozenCompositionAsset; mode: number }
 const sourceNamespace = 'lfx-compositions'
 export const frozenCompositionSourceDirectory = workspaceLocalRelativePath('artifacts', sourceNamespace)
@@ -13,6 +14,13 @@ export const compositionCatalogPath = 'mcp/compositions.json'
 export const maxTrackedCompositionBytes = 1024 * 1024
 const digest = /^[a-f0-9]{64}$/
 const compositionId = /^[a-z0-9-]{1,80}$/
+
+export function frozenVersionRefs(catalog: Catalog): FrozenVersionRef[] {
+  return catalog.compositions.flatMap(entry => (entry.versions ?? []).flatMap(version => {
+    const { flowDigest, workflow } = version.config
+    return flowDigest ? [{ id: workflow ?? entry.id, flowDigest, publishedVersionId: version.versionId }] : []
+  }))
+}
 
 export function frozenBundlePath({ id, flowDigest }: FrozenFlow): string {
   if (!compositionId.test(id) || !digest.test(flowDigest)) throw new Error('LFX 冻结编排身份或摘要无效')
@@ -44,22 +52,20 @@ export function readFrozenSourceLock(root: string, ref: FrozenFlow, catalog?: Ca
     throw new Error(`冻结组合源制品锁无效：${ref.id}`)
   }
   assertFrozenAsset(lock.asset)
-  const entries = catalog ?? readCompositions(dataPath(root, compositionCatalogPath)).catalog
-  const entry = entries.compositions.find(entry => entry.id === ref.id)
-  if (lock.asset.id !== ref.id || lock.asset.flowDigest !== ref.flowDigest || !entry?.versions?.some(
-    version => version.versionId === lock.asset.publishedVersionId && version.config.flowDigest === ref.flowDigest,
+  const versions = frozenVersionRefs(catalog ?? readCompositions(dataPath(root, compositionCatalogPath)).catalog)
+  if (lock.asset.id !== ref.id || lock.asset.flowDigest !== ref.flowDigest || !versions.some(
+    version => version.id === ref.id && version.publishedVersionId === lock.asset.publishedVersionId && version.flowDigest === ref.flowDigest,
   )) throw new Error(`冻结组合源制品锁与数据版本不符：${ref.id}`)
   return lock
 }
 
 export function frozenSourceLocks(root: string, catalog: Catalog): Map<string, SourceLock> {
   const locks = new Map<string, SourceLock>()
-  for (const entry of catalog.compositions) {
-    const digests = new Set(entry.versions?.map(version => version.config.flowDigest).filter((value): value is string => Boolean(value)))
-    for (const flowDigest of digests) {
-      const lock = readFrozenSourceLock(root, { id: entry.id, flowDigest }, catalog)
-      if (lock) locks.set(frozenBundlePath(lock.asset), lock)
-    }
+  for (const ref of frozenVersionRefs(catalog)) {
+    const path = frozenBundlePath(ref)
+    if (locks.has(path)) continue
+    const lock = readFrozenSourceLock(root, ref, catalog)
+    if (lock) locks.set(path, lock)
   }
   return locks
 }

@@ -73,7 +73,13 @@ const MAX_RESPONSE = 1024 * 1024
 
 function serverFingerprint(server: any): string {
   // platformClient 是装载时注入的本地组合执行器，不是可编辑连接身份。
-  const { platformClient, ...connection } = server
+  const { platformClient, publicationRevision, ...connection } = server
+  if (connection.platformComposition) {
+    // 公开目录改变不会使按原版本绑定、仍在同一来源范围内的调用失效。
+    delete connection.publishedTools
+    delete connection.draftBindingError
+    if (connection.tools?.mode === 'all') connection.tools = { mode: 'all' }
+  }
   if (connection.platformConnection) {
     // 托管连接固定服务身份；平台入口、上游地址和凭据由每次请求动态解析。
     delete connection.url
@@ -248,16 +254,17 @@ async function callManagedTool(server: any, name: string, args: any, meta?: Reco
   if (server.platformLocalGroup) return server.platformLocalGroup.call(name, args, meta, server.platformSignal)
   if (server.specUrl) return server.platformOpenApi.callOpenApiTool(await server.platformOpenApi.loadOpenApi(server), name, args)
   return withClient(server, async client => {
+    if (server.platformComposition || ((server.platformGroup || server.platformConnection === 'group') && fixedCompositionRequest(meta))) {
+      // 组合入口以一次版本解析核对工具名和版本，避免调用前再用当前目录筛选。
+      server.platformAssertCurrent?.()
+      return client.callTool({ name, arguments: args, _meta: meta }, { signal: server.platformSignal,
+        timeout: server.platformComposition ? 36 * 60_000 : server.platformTimeoutMs ?? 60_000 })
+    }
     const tool = (await listCatalog(client, 'tools', server.platformSignal)).find((item: any) => item.name === name)
     if (!tool) throw new Error('工具不属于当前 MCP 范围')
     const dispatch = (signal?: AbortSignal) => client.callTool({ name, arguments: args, ...(meta ? { _meta: meta } : {}) }, {
-      signal: signal ?? server.platformSignal, timeout: server.platformComposition ? 36 * 60_000 : server.platformTimeoutMs ?? 60_000,
+      signal: signal ?? server.platformSignal, timeout: server.platformTimeoutMs ?? 60_000,
     })
-    if (server.platformComposition) {
-      // 已发布组合保留固定版本与业务上下文；真实目标授权在每个叶子派发时执行。
-      server.platformAssertCurrent?.()
-      return dispatch()
-    }
     if (server.platformGroup) {
       // 平台分组的叶子派发已经完成业务授权；外层连接不代表实际来源。
       server.platformAssertCurrent?.()
@@ -311,6 +318,26 @@ export type GroupVersion = 1 | 2
 export const GROUP_TARGET_META_KEY = 'io.deepseek.dsh/mcp-group-target'
 export const GROUP_DISCOVERY_META_KEY = 'io.deepseek.dsh/mcp-group-discovery'
 export const GROUP_TOOL_META_KEY = 'io.deepseek.dsh/mcp-group-tool'
+
+function fixedCompositionRequest(meta?: Record<string, unknown>): boolean {
+  const binding = meta?.harness as { compositionId?: unknown; versionId?: unknown } | undefined
+  return typeof binding?.compositionId === 'string' && typeof binding.versionId === 'string'
+}
+
+function compositionDiscoveryServer(server: any): boolean {
+  return Boolean(server.platformComposition || server.platformLocalGroup || server.platformGroup || server.platformConnection === 'group')
+}
+
+function discoveredCompositionBinding(server: any, tool: any): Record<string, unknown> | undefined {
+  const origin = tool._meta?.[GROUP_TOOL_META_KEY]
+  if (!server.platformComposition && !(compositionDiscoveryServer(server) && origin?.serverId === 'platform-compositions' && origin.kind === 'tool')) return
+  const binding = tool._meta?.harness
+  if (!fixedCompositionRequest({ harness: binding })) return
+  const { compositionId, versionId, contractDigest, expectedImplementationDigest, draft } = binding
+  return { harness: { compositionId, versionId, ...(contractDigest ? { contractDigest } : {}),
+    ...(expectedImplementationDigest ? { expectedImplementationDigest } : {}), ...(draft === true ? { draft } : {}) } }
+}
+
 /** 与既有业务 MCP 桥使用同一身份合同，凭据轮换不改变目标摘要。 */
 export function groupTargetDigest(target: GroupTarget, version: GroupVersion = 1): string {
   if (version === 2 && new Set(target.group.members.map((member: any) => member.serverId)).size !== target.group.members.length) {
@@ -445,7 +472,8 @@ export async function toolsFor(target: Target, version: GroupVersion = 1, signal
     for (const tool of tools) {
       if (member.names.includes(tool.name)) {
         const name = `mcp__${serverName(server)}__${tool.name}`
-        result.push({ ...tool, name })
+        result.push({ ...tool, name, _meta: { ...tool._meta,
+          [GROUP_TOOL_META_KEY]: { serverId: server.id, kind: 'tool', sourceName: tool.name } } })
       }
     }
   }
@@ -635,13 +663,15 @@ async function resourceToolsFor(target: GroupTarget, signal?: AbortSignal, unava
 
 export async function callSelectedTool(target: Target, version: GroupVersion, name: string, args: any, meta?: Record<string, unknown>, signal?: AbortSignal,
   assertCurrent?: () => void): Promise<any> {
+  const fixed = fixedCompositionRequest(meta)
   let owner = target.kind === 'group' && version === 2 ? undefined : toolOwner(target, name, version)
   if (target.kind === 'group' && version === 2) {
     const bindings = await groupToolBindings(target, signal, [], name)
     const matches = bindings.filter(binding => binding.name === name || binding.aliases.includes(name))
     if (matches.length > 1 || matches.some(binding => binding.conflict)) throw new Error('MCP 分组工具名冲突，请调整分组选择并重新发现')
     const binding = matches[0]?.aliasResources?.[name] ?? matches[0]
-    if (!binding?.tool) throw new Error('工具不属于当前 MCP 范围或来源当前不可用')
+    if (!binding || (!binding.tool && !(binding.kind === 'tool' && binding.server.platformComposition))) throw new Error('工具不属于当前 MCP 范围或来源当前不可用')
+    if (fixed && binding.kind !== 'tool') throw new Error('固定组合工具不属于当前 MCP 来源')
     owner = { server: binding.server, rawName: binding.sourceName }
     if (binding.kind !== 'tool') {
       const { tool, uri, parsed, server } = binding
@@ -658,6 +688,7 @@ export async function callSelectedTool(target: Target, version: GroupVersion, na
     }
   }
   if (!owner) throw new Error('工具不属于当前 MCP 范围')
+  if (fixed && target.kind === 'group' && !owner.server.platformComposition) throw new Error('固定组合工具不属于当前 MCP 来源')
   assertCurrent?.()
   return callManagedTool({ ...owner.server, platformSignal: signal ?? owner.server.platformSignal }, owner.rawName, args, meta)
 }
@@ -797,11 +828,19 @@ async function manage(server: any, request: any): Promise<any> {
 export type GroupTransportRegistration = (ctx: any, config: any,
   currentGroup: (id: string, current?: ReturnType<typeof validatedConfiguration>) => GroupTarget | undefined) => void
 
+type MountedServers = Map<string, { scope: any; signature: string }>
+
+async function disposeMountedServers(servers: MountedServers) {
+  const mounted = [...servers.values()]
+  servers.clear()
+  await Promise.all(mounted.map(item => item.scope.dispose()))
+}
+
 export function apply(ctx: any, config: any, registerTransport?: GroupTransportRegistration): void {
   const errorResponse = config.errorResponse ?? ((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
   const publicPath = (path: string) => ctx.webServer.publicPath?.(path) ?? path
   const withToolContext = (execution: any, task: () => Promise<any>) => config.withToolContext ? config.withToolContext(execution, task) : task()
-  const mounted = new Map<object, { version: string; ready: Promise<any[]>; users: number;
+  const mounted = new Map<object, { version: string; ready: Promise<MountedServers>; users: number;
     unavailable: Set<string>; retry?: Promise<void> }>()
   const registeredTools = new Map<string, number>()
   const registeredResourceServers = new Map<string, number>()
@@ -970,14 +1009,10 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     finally { req.removeListener('aborted', abort); res.removeListener('close', abort) }
   } }), 'mcp-manager.admin')
 
-  const loadServers = async (selected: any[], preset: object, scopes: any[], unavailable: Set<string>) => {
+  const loadServers = async (selected: any[], preset: object, scopes: MountedServers, unavailable: Set<string>) => {
     if (selected.length > 1) {
       // 每个连接独立完成发现与注册；慢或失效来源不延迟健康工具的可见性。
-      const results = await Promise.allSettled(selected.map(async server => {
-        const owned: any[] = []
-        try { await loadServers([server], preset, owned, unavailable) }
-        finally { scopes.push(...owned) }
-      }))
+      const results = await Promise.allSettled(selected.map(server => loadServers([server], preset, scopes, unavailable)))
       const failed = results.find(result => result.status === 'rejected') as PromiseRejectedResult | undefined
       if (failed) throw failed.reason
       return
@@ -1000,9 +1035,19 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         unavailable.add(server.id)
         continue
       }
-      const discoveredTools = result.value
+      const discoveredTools = result.value.filter((item: any) => server.tools.mode === 'all' || server.tools.names.includes(item.name))
+      const signature = JSON.stringify(discoveredTools)
+      const existing = scopes.get(server.id)
+      if (existing?.signature === signature) {
+        unavailable.delete(server.id)
+        continue
+      }
+      if (existing) {
+        scopes.delete(server.id)
+        await existing.scope.dispose()
+      }
       const scope = createScope(ctx, preset)
-      scopes.push(scope)
+      scopes.set(server.id, { scope, signature })
       try {
         {
           const currentServer = () => {
@@ -1035,14 +1080,15 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
             }, 'mcp-manager.group-resources')
           })
           // 直接复用原生工具桥；避免进程内 HTTP loopback 丢失每次调用的业务主体。
-          for (const tool of discoveredTools.filter((item: any) => server.tools.mode === 'all' || server.tools.names.includes(item.name))) {
+          for (const tool of discoveredTools) {
             const publicName = publicToolName(serverName(server), tool.name)
+            const fixed = discoveredCompositionBinding(server, tool)
             scope.ctx.effect(() => {
               const unregister = scope.ctx.tools.register(McpClient.createMcpToolDefinition(scope.ctx, {
               name: publicName, rawName: tool.name,
               description: tool.description ?? '', inputSchema: tool.inputSchema, outputSchema: tool.outputSchema,
               call: (args: any, execution: any) => withToolContext(execution, async () => {
-                return callManagedTool({ ...currentServer(), platformSignal: execution.signal }, tool.name, args)
+                return callManagedTool({ ...currentServer(), platformSignal: execution.signal }, tool.name, args, fixed)
               }),
               }))
               const registration = `${server.id}\0${publicName}`
@@ -1060,7 +1106,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         }
         unavailable.delete(server.id)
       } catch (error) {
-        scopes.pop()
+        scopes.delete(server.id)
         await scope.dispose()
         unavailable.add(server.id)
         warn(`MCP 服务 ${server.id} 工具注册失败，本次 Session 不装载该服务`, error)
@@ -1087,14 +1133,14 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       const ready = (async () => {
         if (previous) {
           await previous.retry?.catch(() => {})
-          await Promise.all((await previous.ready.catch(() => [])).map(scope => scope.dispose()))
+          await previous.ready.then(disposeMountedServers, () => {})
         }
-        const scopes: any[] = []
+        const scopes: MountedServers = new Map()
         try {
           await loadServers(current.servers, preset, scopes, unavailable)
           return scopes
         } catch (error) {
-          await Promise.all(scopes.map(scope => scope.dispose()))
+          await disposeMountedServers(scopes)
           throw error
         }
       })()
@@ -1107,7 +1153,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       if (active.users === 0) {
         if (mounted.get(preset) === active) mounted.delete(preset)
         await active.retry?.catch(() => {})
-        await Promise.all((await active.ready.catch(() => [])).map(scope => scope.dispose()))
+        await active.ready.then(disposeMountedServers, () => {})
       }
     }
     active.users++
@@ -1117,21 +1163,14 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       try {
         await active.ready
         if (active.users === 0) return
-        if (reused && active.unavailable.size) {
-          // 新 Session 到达时已有重试可能仍使用恢复前的结果；结束后再核对一次。
+        const refresh = current.servers.filter(server => active.unavailable.has(server.id) || compositionDiscoveryServer(server))
+        if (reused && refresh.length) {
+          // 平台分组配置稳定时，编排发布仍可改变工具定义和绑定。
           await active.retry
+          if (active.users === 0 || mounted.get(preset) !== active) return
           active.retry ??= (async () => {
             const scopes = await active.ready
-            const added: any[] = []
-            const pending = new Set(active.unavailable)
-            try {
-              await loadServers(current.servers.filter(server => pending.has(server.id)), preset, added, active.unavailable)
-              scopes.push(...added)
-            } catch (error) {
-              for (const id of pending) active.unavailable.add(id)
-              await Promise.all(added.map(scope => scope.dispose()))
-              throw error
-            }
+            await loadServers(refresh, preset, scopes, active.unavailable)
           })().finally(() => { active.retry = undefined })
           await active.retry
         }

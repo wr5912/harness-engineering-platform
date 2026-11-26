@@ -246,7 +246,9 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     if (active && selection && !target?.composition_id) onNavigate?.({ page: 'mcp', tab: 'composition', composition_id: selection.id,
       version: selection.version, ...(selection.versionId ? { version_id: selection.versionId } : {}), replace: true })
   }, [active, selection, target?.composition_id, onNavigate])
-  const entries: (CompositionEntry & { inputSchema?: Record<string, unknown>; draftInputSchema?: Record<string, unknown>; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
+  type SchemaView = { inputSchema?: Record<string, unknown>; bindingError?: string }
+  const entries: (Omit<CompositionEntry, 'versions'> & SchemaView & { versions?: (NonNullable<CompositionEntry['versions']>[number] & SchemaView)[];
+    draftInputSchema?: Record<string, unknown>; draftBindingError?: string; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
   const entry = entries.find(item => item.id === selection?.id)
   const reviewTools = selection?.version === 'draft' ? entry?.reviewTools ?? [] : []
   const frozenVersion = selection?.versionId && selection.version === 'published' ? entry?.versions?.find(item => item.versionId === selection.versionId) : undefined
@@ -324,8 +326,10 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   try { testInput = workflow ? JSON.parse(asset || '{}') : compositionTestInput(config || undefined, asset); if (!testInput || typeof testInput !== 'object' || Array.isArray(testInput)) throw new Error() } catch { inputError = '请输入有效的 JSON 对象' }
   const registeredConnections = data?.connections ?? []
   const connections = data?.connections?.filter((item: any) => item.kind === 'openapi') ?? []
-  const inputSchema = config?.flowDigest ? selection?.version === 'draft' ? entry?.draftInputSchema : entry?.inputSchema
-    : data?.extension?.workflows?.find((item: any) => item.id === config?.workflow)?.inputSchema
+  const currentSchema = data?.extension?.workflows?.find((item: any) => item.id === config?.workflow)?.inputSchema
+  const inputSchema: Record<string, unknown> | undefined = selection?.version === 'draft'
+    ? entry?.draftInputSchema ?? (entry?.draftBindingError ? undefined : currentSchema)
+    : frozenVersion?.inputSchema ?? (historical || entry?.bindingError ? undefined : entry?.inputSchema ?? (config?.flowDigest ? undefined : currentSchema))
   const extensionReady = config?.flow ? Boolean(data?.extension?.flow) : workflow ? Boolean(inputSchema) : config?.kind ? Boolean(data?.extension?.stages) : true
   const upstream = extensionReady && config && (config.kind === 'threat-stage'
     ? [config.bindings?.socConnectionId, config.bindings?.reportConnectionId].every(id => registeredConnections.some((item: any) => item.id === id))
@@ -422,6 +426,12 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         accept(value); setEditor(null); setRecoveryDraft(null); setConflictDetected(false); select(saved, 'draft', undefined, false)
       } else if (endpoint === 'publishComposition') {
         requestId.current++
+        if (value.catalogRefreshError) {
+          setError(`编排已发布（${value.publication.versionId}）。目录暂未刷新：${value.catalogRefreshError}`)
+          setResult(value.dry)
+          updates?.invalidate(['mcp'])
+          return
+        }
         accept(value)
         const saved = value.compositions.find((item: CompositionEntry) => item.id === payload.compositionId)
         select(saved, 'published', saved.publishedVersionId, false); setResult(value.dry)
@@ -590,7 +600,8 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
             {!asset && <p>从上一阶段的实际结果选择“继续”，即可自动带入同一运行；也可按已知运行恢复。</p>}
           </> : <label>{threat ? '事件 ID' : '查询资产'}<input aria-label={threat ? '组合事件 ID' : '组合查询资产'} disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={threat ? 'INC-20261015-000001' : config?.flow ? '资产 ID，如 9106' : '资产 ID、主机名或 IP'} /></label>}
           <div className="harness-mcp-actions"><button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('dryRunComposition', selectedPayload)) }}>测试（dry）</button>
-            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError) || reviewTools.length > 0} onClick={() => { background('mcp/client/action', () => action('publishComposition', { ...selectedPayload, expectedImplementationDigest: result?.mode === 'dry' ? result.version?.implementationDigest : undefined })) }}>发布工具</button>}
+            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError) || reviewTools.length > 0} onClick={() => { background('mcp/client/action', () => action('publishComposition', { ...selectedPayload,
+              ...(result?.mode === 'dry' ? { expectedCandidateDigest: result.candidateDigest, expectedImplementationDigest: result.version?.implementationDigest } : {}) })) }}>发布工具</button>}
             <button type="button" disabled={busy || Boolean(unresolved) || !asset.trim() || Boolean(inputError) || !upstream || !entry?.published && selection?.version === 'published'} onClick={() => { background('mcp/client/execute', execute) }}>实际执行组合工具</button></div>
           {reviewTools.length > 0 && <p role="status">上游工具合同需复核 · {reviewTools.map(item => item.service + '/' + item.tool).join('、')}</p>}
           {attempt?.selection_key === selectionKey && <section className="harness-composition-recovery" aria-label="组合执行回执"><p role="status">{attempt.state === 'responded' ? '已收到原执行回执' : attempt.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'}</p>{attempt.message && <p>{attempt.message}</p>}<p>执行标识：<code>{attempt.execution_id}</code></p>{attempt.asset !== asset && <p>当前输入已变化，下面核对的仍是原请求：<code>{attempt.asset}</code>。</p>}<button type="button" disabled={busy} onClick={() => { background('mcp/client/recover', recover) }}>核对原请求</button>{attempt.run_ids?.map(runId => <button key={runId} type="button" disabled={busy} onClick={() => { background('mcp/client/readOriginalRun', () => readOriginalRun(runId)) }}>读取原运行 {runId}</button>)}{recoveredRuns.map(run => <ThreatRunResult key={run.run_id} rpc={rpc} execution={{ result: run }} />)}</section>}

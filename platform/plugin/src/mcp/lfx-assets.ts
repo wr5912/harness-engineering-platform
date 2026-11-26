@@ -8,8 +8,12 @@ import { readCompositions, versionConfig, type Catalog, type CompositionConfig }
 import { atomicWrite, dataPath } from '../tasks/files.ts'
 import { compositionCatalogPath, frozenBundlePath, frozenObjectStore, frozenStoredObject, installedFrozenSourceRefs, readFrozenObject, readFrozenSourceLock } from './lfx-source-lock.ts'
 import { withinWorkflowSource, workflowImports, workflowSourceDirectory } from './workflow-imports.ts'
+import { validateCompositionContract, type CompositionContract } from './composition-contract.ts'
 
-export type LfxBundle = { engine: 'lfx==1.13.1'; flow: any; modules: Record<string, string>; children: Record<string, LfxBundle>; typescript?: string }
+export type LfxBundle = {
+  engine: 'lfx==1.13.1'; flow: any; modules: Record<string, string>; children: Record<string, LfxBundle>; typescript?: string
+  schemaVersion?: 2; contract?: CompositionContract
+}
 export const lfxDigest = (bundle: LfxBundle) => createHash('sha256').update(JSON.stringify(bundle)).digest('hex')
 
 /** 只验证序列化结构，不导入组件、不构造 Graph、不访问上游。 */
@@ -40,7 +44,7 @@ export function validateLfxFlow(flow: any) {
   return flow
 }
 
-function flowChildren(flow: any): { compositionId: string; versionId: string }[] {
+export function flowChildren(flow: any): { compositionId: string; versionId: string }[] {
   return flow.data.nodes.flatMap((node: any) => {
     const template = node.data.node.template
     if (node.data.type === 'HepBatch') return flowChildren(template.body.value)
@@ -48,14 +52,29 @@ function flowChildren(flow: any): { compositionId: string; versionId: string }[]
   })
 }
 
-export function lfxDependencies(root: string, config: CompositionConfig) {
-  return config.engine === 'lfx' ? [...flowChildren(loadLfxBundle(root, config.workflow!, config).flow), ...(config.options?.fixedDependencies ?? [])] : config.steps ?? []
+export function lfxDependencies(root: string, config: CompositionConfig, bundle?: LfxBundle): { compositionId: string; versionId: string }[] {
+  return config.engine === 'lfx' ? [...flowChildren((bundle ?? loadLfxBundle(root, config.workflow!, config)).flow), ...(config.options?.fixedDependencies ?? [])] : config.steps ?? []
+}
+
+function validateBundle(bundle: LfxBundle): void {
+  const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+  if (bundle?.engine !== 'lfx==1.13.1' || !record(bundle.modules) || !record(bundle.children)
+    || Object.values(bundle.modules).some(source => typeof source !== 'string')
+    || (bundle.typescript !== undefined && typeof bundle.typescript !== 'string')
+    || (bundle.schemaVersion !== undefined && bundle.schemaVersion !== 2)
+    || (bundle.schemaVersion === undefined && bundle.contract !== undefined)) throw new Error('固定 LFX 制品格式或引擎无效')
+  if (bundle.schemaVersion === 2) validateCompositionContract(bundle.contract)
+  validateLfxFlow(bundle.flow)
+  const expected = new Set(flowChildren(bundle.flow).map(child => `${child.compositionId}:${child.versionId}`))
+  const children = Object.entries(bundle.children)
+  if (children.length !== expected.size || children.some(([key]) => !expected.has(key))) throw new Error('固定 LFX 子编排内容不完整或身份不符')
+  for (const [, child] of children) validateBundle(child)
 }
 
 export function decodeFrozenLfxBundle(bytes: Buffer, digest: string): LfxBundle {
   const bundle = JSON.parse(bytes.toString('utf8'))
   if (lfxDigest(bundle) !== digest) throw new Error('固定 LFX 流程内容与发布摘要不一致')
-  validateLfxFlow(bundle.flow)
+  validateBundle(bundle)
   return bundle
 }
 
@@ -66,15 +85,24 @@ function lockedLfxBundle(root: string, ref: { id: string; flowDigest: string }, 
   return decodeFrozenLfxBundle(readFrozenObject(object, lock.asset), ref.flowDigest)
 }
 
-/** 核对恢复或现行工作区里的全部锁，包含退为历史版本的制品。 */
+/** 恢复后核对现行发布、源锁及仍随工作区保存的历史包。 */
 export function verifyFrozenLfxSources(root: string): number {
   const refs = installedFrozenSourceRefs(root)
-  if (!refs.length) return 0
   const { catalog } = readCompositions(dataPath(root, compositionCatalogPath))
+  const checked = new Set<string>()
   for (const ref of refs) {
     if (!lockedLfxBundle(root, ref, catalog)) throw new Error(`核验期间冻结组合源制品锁消失：${ref.id}`)
+    checked.add(frozenBundlePath(ref))
   }
-  return refs.length
+  for (const entry of catalog.compositions) for (const version of entry.versions ?? []) {
+    const { workflow, flowDigest } = version.config
+    if (!workflow || !flowDigest) continue
+    const file = frozenBundlePath({ id: workflow, flowDigest })
+    if (checked.has(file) || (version.versionId !== entry.publishedVersionId && !existsSync(dataPath(root, file)))) continue
+    loadLfxBundle(root, workflow, version.config, catalog)
+    checked.add(file)
+  }
+  return checked.size
 }
 
 export function loadLfxBundle(root: string, id: string, config: CompositionConfig, catalog?: Catalog, ancestors = new Set<string>()): LfxBundle {
@@ -123,20 +151,23 @@ export function loadLfxBundle(root: string, id: string, config: CompositionConfi
     const definition = versionConfig(versions, child.compositionId, child.versionId)
     if (definition.engine !== 'lfx' || !definition.flowDigest) throw new Error('LFX 子编排需要已冻结的原生版本')
     if (Object.entries(definition.connections ?? {}).some(([alias, connection]) => config.connections?.[alias] !== connection)) throw new Error('父 LFX 编排必须包含子编排的相同连接绑定')
-    children[key] = loadLfxBundle(root, child.compositionId, definition, versions, new Set([...ancestors, key]))
+    children[key] = loadLfxBundle(root, definition.workflow!, definition, versions, new Set([...ancestors, key]))
   }
   return { engine: 'lfx==1.13.1', flow, modules, children, ...(typescript === undefined ? {} : { typescript }) }
 }
 
-export function freezeLfxBundle(root: string, id: string, config: CompositionConfig) {
-  const bundle = loadLfxBundle(root, id, { ...config, flowDigest: undefined }), digest = lfxDigest(bundle)
+export function persistLfxBundle(root: string, id: string, bundle: LfxBundle, catalog?: Catalog) {
+  const digest = lfxDigest(bundle)
   const ref = { id, flowDigest: digest }
-  if (lockedLfxBundle(root, ref)) return digest
+  if (lockedLfxBundle(root, ref, catalog)) return digest
   const file = dataPath(root, frozenBundlePath(ref))
-  if (existsSync(file)) {
-    if (lfxDigest(JSON.parse(readFileSync(file, 'utf8'))) !== digest) throw new Error('固定 LFX 发布目录已损坏')
-  } else atomicWrite(file, JSON.stringify(bundle) + '\n')
+  if (existsSync(file)) decodeFrozenLfxBundle(readFileSync(file), digest)
+  else atomicWrite(file, JSON.stringify(bundle) + '\n')
   return digest
+}
+
+export function freezeLfxBundle(root: string, id: string, config: CompositionConfig) {
+  return persistLfxBundle(root, id, loadLfxBundle(root, id, { ...config, flowDigest: undefined }))
 }
 
 /** 兼容既有详情面板的只读视图，原生 flow 同时原样返回；此视图从不持久化或执行。 */

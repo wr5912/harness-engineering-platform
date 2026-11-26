@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { freezeLfxBundle, lfxCanvas, lfxDependencies, lfxDigest, loadLfxBundle, validateLfxFlow, verifyFrozenLfxSources } from '../src/mcp/lfx-assets.ts'
 import { assertPublishedDependencies, compositionConfig, compositionReferences, publishCompositionVersion, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
-import { compositionInputSchema, compositionWorkflow, frozenWorkflowKey } from '../src/mcp/definition.ts'
+import { compositionInputSchema, compositionWorkflow } from '../src/mcp/definition.ts'
+import { resolveComposition } from '../src/mcp/composition-version.ts'
 import { executableCatalog } from '../src/mcp/extension.ts'
 import { graphLayout } from '../src/mcp/graph-layout.ts'
 import { lfxWorkflow } from '../src/mcp/lfx-runtime.ts'
@@ -247,6 +248,30 @@ test('TypeScript 静态打包不执行；固定发布后组件及其共用依赖
   writeFileSync(registry, '')
   rmSync(own, { recursive: true })
   assert.equal(lfxDigest(loadLfxBundle(root, 'typed', fixed)), first)
+})
+
+test('从旧发布登记恢复的草稿按当前源码生成候选，归档仍使用原合同', async t => {
+  const root = workspace(t), native = flow(), id = 'candidate'
+  framework(t)
+  native.metadata = { hep: { typescript: 'src/index.ts' } }
+  save(root, id, native)
+  const source = join(root, 'mcp/compositions', id, 'src/index.ts')
+  mkdirSync(join(source, '..'), { recursive: true })
+  const change = key => writeFileSync(source, `export const create = () => ({
+    inputSchema: { type: 'object', required: ['${key}'] }, outputSchema: { type: 'object' }, connections: () => [],
+  })`)
+  change('previous')
+  const fixed = { ...config(id), flowDigest: freezeLfxBundle(root, id, config(id)) }
+  const entry = { id }
+  publishCompositionVersion(entry, fixed)
+  const catalog = { schema_version: '1.0', compositions: [entry] }
+  const adapter = { lfxAdapter: async () => assert.fail('冻结合同不访问上游') }
+  change('current')
+  const candidate = await resolveComposition(root, fixed, catalog, adapter, { candidate: true })
+  const archived = await resolveComposition(root, fixed, catalog, adapter, { published: true })
+  assert.notEqual(candidate.config.flowDigest, fixed.flowDigest)
+  assert.deepEqual(candidate.contract.inputSchema.required, ['current'])
+  assert.deepEqual(archived.contract.inputSchema.required, ['previous'])
 })
 
 test('官方 HTTP 嵌套流程执行冻结 TS 组件，状态轮询不复用旧回执', { skip: !python || !existsSync(python) ? '请通过统一入口准备 LFX Runtime' : false }, t => {
@@ -553,6 +578,9 @@ export const assertThreatModelBinding = () => undefined`
   writeCompositions(catalogFile, currentCatalog, revision)
   assert.equal(existsSync(join(f.data, 'mcp/compositions', archive.id, 'src')), false)
   const output = build()
+  const draftSource = join(f.data, 'mcp/compositions/build-report/src/index.ts')
+  writeFileSync(draftSource, readFileSync(draftSource, 'utf8') + '\n// 草稿源码修改只影响编排发布。\n')
+  assert.equal(build(), output)
   assert.equal(readFileSync(join(output, 'fixed-source/source.json'), 'utf8'), fixed)
   const updated = 'export function codeLabel() { return "更新的固定报告摘要" }'
   writeFileSync(f.file, updated)
@@ -582,14 +610,14 @@ export const assertThreatModelBinding = () => undefined`
     await plugin.apply({ platformMcp: { compositionExtension: extension, servers: { get: () => [] } },
       effect: apply => { stop = apply() } })
     try {
-      assert.equal(extension.workflows['build-report'].inputSchema.description, '固定报告摘要')
-      const publishedFactory = extension.frozenWorkflows.get(frozenWorkflowKey(archive.published))
-      const previousFactory = extension.frozenWorkflows.get(frozenWorkflowKey(archive.versions[0].config))
-      assert.ok(publishedFactory && previousFactory)
-      assert.notEqual(publishedFactory, previousFactory)
-      assert.deepEqual(compositionInputSchema(archive.published, extension).required, ['current'])
-      assert.deepEqual(compositionInputSchema(archive.versions[0].config, extension).required, ['previous'])
-      assert.deepEqual((await compositionWorkflow(archive.versions[0].config, extension).structure(archive.versions[0].config)).native, flow())
+      assert.equal(typeof extension.lfxAdapter, 'function')
+      assert.equal(extension.workflows['build-report'], undefined)
+      const current = await resolveComposition(f.data, archive.published, currentCatalog, extension, { published: true })
+      const previous = await resolveComposition(f.data, archive.versions[0].config, currentCatalog, extension, { published: true })
+      assert.notEqual(current.contractDigest, previous.contractDigest)
+      assert.deepEqual(current.contract.inputSchema.required, ['current'])
+      assert.deepEqual(previous.contract.inputSchema.required, ['previous'])
+      assert.deepEqual((await previous.workflow.structure(previous.config)).native, flow())
       assert.deepEqual(executableCatalog(currentCatalog, extension).compositions.map(entry => entry.id), [archive.id])
       const unknown = { ...archive.published, flowDigest: 'a'.repeat(64) }
       assert.throws(() => compositionInputSchema(unknown, extension), /未装载/)

@@ -13,8 +13,14 @@ import { execFileSync } from 'node:child_process'
 import { compositionQueries } from '../src/mcp/definition.ts'
 const queryNames = compositionQueries.map(item => item.toolName)
 import { compositionConfig, publishCompositionVersion, readCompositions, writeCompositions } from '../src/mcp/compositions.ts'
+import { compositionContractDigest } from '../src/mcp/composition-contract.ts'
 import { mappedInput } from '../src/mcp/nested.ts'
 import { registerFixedCompositionTools, withFixedCompositionExecution } from '../src/workflows/fixed-composition.ts'
+
+function legacyContract(workflow, responseMode = 'accepted') {
+  const contract = { schemaVersion: 1, inputSchema: workflow.inputSchema, outputSchema: { type: 'object' }, responseMode }
+  return { contract, contractDigest: compositionContractDigest(contract), sourceDigest: workflow.sourceDigest }
+}
 
 async function loadMcpModule(native = false) {
   process.env.HARNESS_PROGRAM_ROOT = new URL('../../../', import.meta.url).pathname
@@ -905,7 +911,7 @@ test('阶段模型观察上下文由执行器传递，父子图回执合并同�
     await recordAttempt({ ...identity, attempt_id: 'attempt-one', status: 'started', time: 1 })
     await recordAttempt({ ...identity, attempt_id: 'attempt-one', status: 'completed', time: 2, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } })
     if (failAfterModel) throw new Error('阶段在模型完成后失败')
-    return { run_id: input.run_id, phase_status: 'completed', status: 'completed', llm_invoked: true }
+    return { run_id: input.run_id, incident_id: 'INC-20261015-000001', phase_status: 'completed', status: 'completed', artifacts: [], llm_invoked: true }
   } } }
   const rpc = module.createMcpHandler(root, { compositionsFile, extension })
   const binding = (await rpc('list', {})).value.compositions[0].binding
@@ -1023,7 +1029,7 @@ test('组合执行按预存身份回读，丢回执、并发和服务重建均�
     await execution.onRun(runId)
     calls++; started()
     await new Promise(resolve => { release = resolve })
-    return { run_id: runId, incident_id: input.incident_id, phase_status: 'completed', status: 'completed' }
+    return { run_id: runId, incident_id: input.incident_id, phase_status: 'completed', status: 'completed', artifacts: [] }
   }, async inspect() { return { run_id: runId, phase_status: 'completed', status: 'completed' } } } }
   const rpc = module.createMcpHandler(root, { compositionsFile, extension })
   const listed = (await rpc('list', {})).value
@@ -1076,7 +1082,7 @@ test('嵌套组合的原生Run关联追加保存，阶段失败保持未知且�
   const extension = { id: 'nested-receipts', sourceDigest: 'a'.repeat(64), threat: { async execute(stage, bindings, input, signal, execution) {
     const id = ['run-11111111-1111-4111-8111-111111111111', 'run-22222222-2222-4222-8222-222222222222'][calls++]; await execution.onRun(id); await execution.onRun(id)
     if (calls === 2) throw new Error('外部回执不可读')
-    return { run_id: id, incident_id: input.incident_id, phase_status: 'completed', status: 'completed' }
+    return { run_id: id, incident_id: input.incident_id, phase_status: 'completed', status: 'completed', artifacts: [] }
   } } }
   const rpc = module.createMcpHandler(root, { compositionsFile, extension }), revision = (await rpc('list', {})).value.revision
   const request = { compositionId: parent.id, version: 'published', versionId: parent.publishedVersionId, revision, input: { incident_id: 'INC-20261015-000001' }, execution: { execution_id: 'nested-request' } }
@@ -1097,17 +1103,20 @@ test('短流程调用直接返回最终结果和错误，同一在途请求不�
   const module = await loadMcpModule(), root = await mkdtemp(join(tmpdir(), 'mcp-complete-workflow-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const file = join(root, 'compositions.json'), entry = { id: 'short' }
-  publishCompositionVersion(entry, { kind: 'workflow', workflow: 'short', toolName: 'short', title: '短流程', description: '' })
-  await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
   let calls = 0, release
   const gate = new Promise(resolve => { release = resolve })
-  const workflow = { responseMode: 'complete', inputSchema: { type: 'object', properties: { fail: { type: 'boolean' } } }, sourceDigest: 'a'.repeat(64), connections: () => [],
+  const workflow = { inputSchema: { type: 'object', properties: { fail: { type: 'boolean' } } }, sourceDigest: 'a'.repeat(64), connections: () => [],
     async execute(input) { calls++; await gate; if (input.fail) throw new Error('缺少真实动作参数 sourceIp'); return { stage: 'prepared', deviceId: 'actual-device', items: [{ error: '真实预览阻塞' }] } } }
+  const config = { kind: 'workflow', workflow: 'short', toolName: 'short', title: '短流程', description: '' }
+  publishCompositionVersion(entry, { ...config, title: '异步流程' }, undefined, legacyContract(workflow))
+  const acceptedVersion = entry.publishedVersionId
+  publishCompositionVersion(entry, config, undefined, legacyContract(workflow, 'complete'))
+  await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [entry] }))
   const handler = module.createMcpHandler(root, { compositionsFile: file, servers: () => [], extension: { workflows: { short: workflow } } })
   const rpc = (method, args) => module.managementDispatch(root, () => handler(method, args))
   const request = { toolName: 'short', input: {}, execution: { execution_id: 'same-short' } }
   const first = rpc('callPublishedComposition', request)
-  while (!calls) await new Promise(resolve => setTimeout(resolve, 5))
+  while (!calls) await Promise.race([first.then(result => assert.fail(JSON.stringify(result))), new Promise(resolve => setTimeout(resolve, 5))])
   const duplicate = rpc('callPublishedComposition', request)
   release()
   const [result, repeated] = await Promise.all([first, duplicate])
@@ -1124,8 +1133,7 @@ test('短流程调用直接返回最终结果和错误，同一在途请求不�
   assert.equal(failed.value.ok, false, JSON.stringify(failed))
   assert.equal(failed.value.result.status, 'failed')
   assert.match(failed.value.error.message, /sourceIp/)
-  delete workflow.responseMode
-  const accepted = await rpc('callPublishedComposition', { toolName: 'short', input: {}, execution: { execution_id: 'long' } })
+  const accepted = await rpc('callPublishedComposition', { toolName: 'short', compositionId: entry.id, versionId: acceptedVersion, input: {}, execution: { execution_id: 'long' } })
   assert.equal(accepted.value.result.status, 'accepted')
   while ((await rpc('compositionRun', { run_id: accepted.value.result.run_id })).value.status === 'accepted') await new Promise(resolve => setTimeout(resolve, 5))
 })
@@ -1136,10 +1144,10 @@ test('管理调用返回已接受回执，发布父依赖阻止下架，删除�
   const file = join(root, 'compositions.json')
   const child = { id: 'child' }, parent = { id: 'parent' }
   const config = { kind: 'workflow', workflow: 'child', toolName: 'child', title: '子检查', description: '' }
-  publishCompositionVersion(child, config)
-  publishCompositionVersion(parent, { kind: 'composite', workflow: 'parent', toolName: 'parent', title: '父检查', description: '', steps: [{ id: 'child', compositionId: child.id, versionId: child.publishedVersionId, inputMap: {} }] })
-  await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [child, parent] }))
   const workflow = { inputSchema: { type: 'object', properties: {} }, sourceDigest: 'a'.repeat(64), connections: () => [], execute: async () => ({ status: 'completed' }), aggregate: async steps => steps }
+  publishCompositionVersion(child, config, undefined, legacyContract(workflow))
+  publishCompositionVersion(parent, { kind: 'composite', workflow: 'parent', toolName: 'parent', title: '父检查', description: '', steps: [{ id: 'child', compositionId: child.id, versionId: child.publishedVersionId, inputMap: {} }] }, undefined, legacyContract(workflow))
+  await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [child, parent] }))
   const handler = module.createMcpHandler(root, { compositionsFile: file, servers: () => [], extension: { id: 'probe', sourceDigest: 'a'.repeat(64), workflows: { child: workflow, parent: workflow } } })
   const rpc = (method, args) => module.managementDispatch(root, () => handler(method, args))
   let state = (await rpc('list', {})).value
@@ -1163,12 +1171,15 @@ test('管理调用返回已接受回执，发布父依赖阻止下架，删除�
   state = nested.value
   const beforeUpdate = await rpc('callPublishedComposition', { toolName: 'stable_tool', input: {}, execution: { execution_id: 'before-update' } })
   workflow.sourceDigest = 'b'.repeat(64)
-  const recovered = await rpc('callPublishedComposition', { toolName: 'stable_tool', input: {}, execution: { execution_id: 'before-update' } })
-  assert.equal(recovered.value.result.run_id, beforeUpdate.value.result.run_id)
+  const recovered = await rpc('compositionRun', { run_id: beforeUpdate.value.result.run_id })
+  assert.equal(recovered.value.run_id, beforeUpdate.value.result.run_id)
   const afterUpdate = await rpc('callPublishedComposition', { toolName: 'stable_tool', input: {}, execution: { execution_id: 'after-update' } })
-  assert.equal(afterUpdate.ok, true, JSON.stringify(afterUpdate))
-  assert.notEqual(afterUpdate.value.version.implementationDigest, beforeUpdate.value.version.implementationDigest)
-  assert.equal((await rpc('callPublishedComposition', { toolName: 'stable_tool', ...beforeBinding, input: {} })).error.code, 'conflict')
+  assert.equal(afterUpdate.ok, false)
+  assert.match(afterUpdate.error.message, /运行器摘要已变化/)
+  assert.match((await rpc('callPublishedComposition', { toolName: 'stable_tool', ...beforeBinding, input: {} })).error.message, /运行器摘要已变化/)
+  workflow.sourceDigest = 'a'.repeat(64)
+  const repeatedAfterRecovery = await rpc('callPublishedComposition', { toolName: 'stable_tool', input: {}, execution: { execution_id: 'before-update' } })
+  assert.equal(repeatedAfterRecovery.value.result.run_id, beforeUpdate.value.result.run_id)
   assert.equal((await rpc('dryRunComposition', { compositionId: 'stable-id', version: 'published', revision: state.revision, input: {} })).ok, true)
   assert.equal((await rpc('dryRunComposition', { compositionId: 'nested-live', version: 'published', revision: state.revision, input: {} })).ok, true)
   assert.equal((await rpc('callPublishedComposition', { toolName: 'nested_live', input: {} })).ok, true)
@@ -1301,13 +1312,13 @@ test('登记保存失败保留完整资产目录，且释放写锁', async t => 
 test('已接受运行阻止删除，下架后继续完成且删除后仍可查询历史', async t => {
   const module = await loadMcpModule(), root = await mkdtemp(join(tmpdir(), 'mcp-delete-running-'))
   const file = join(root, 'compositions.json'), entry = { id: 'probe' }
-  publishCompositionVersion(entry, { kind:'workflow',workflow:'probe',toolName:'probe',title:'检查',description:'' })
-  await writeFile(file, JSON.stringify({schema_version:'1.0',compositions:[entry]}))
   let release, entered
   const started = new Promise(resolve => { entered = resolve }), pending = new Promise(resolve => { release = resolve })
   t.after(() => release())
   const workflow = {inputSchema:{type:'object',properties:{}},sourceDigest:'a'.repeat(64),connections:()=>[],
     async execute() {entered();await pending;return {status:'completed'}}}
+  publishCompositionVersion(entry, { kind:'workflow',workflow:'probe',toolName:'probe',title:'检查',description:'' }, undefined, legacyContract(workflow))
+  await writeFile(file, JSON.stringify({schema_version:'1.0',compositions:[entry]}))
   const handler = module.createMcpHandler(root,{compositionsFile:file,servers:()=>[],extension:{id:'probe',workflows:{probe:workflow}}})
   const rpc = (method,args) => module.managementDispatch(root,()=>handler(method,args))
   const accepted = await rpc('callPublishedComposition',{toolName:'probe',input:{},execution:{execution_id:'running-delete'}})
