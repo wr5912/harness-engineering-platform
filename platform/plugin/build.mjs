@@ -1,6 +1,6 @@
 import { build as esbuild } from 'esbuild'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { resolve, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -15,10 +15,18 @@ export { managerSource, managerSources, writeStandaloneBundles } from './build-r
 
 async function main() {
 // 验收可显式指定产物目录，避免覆盖运行中平台正在观察的 lib。
-const { values: { 'out-dir': stageDirectory, 'client-only': clientOnly } } = parseArgs({
-  options: { 'out-dir': { type: 'string' }, 'client-only': { type: 'boolean' } },
+const { values: { 'out-dir': stageDirectory, 'client-only': clientOnly, 'management-only': managementOnly } } = parseArgs({
+  options: { 'out-dir': { type: 'string' }, 'client-only': { type: 'boolean' }, 'management-only': { type: 'boolean' } },
 })
-if (stageDirectory === '') throw new Error('用法：node build.mjs [--out-dir DIRECTORY] [--client-only]')
+if (stageDirectory === '' || managementOnly && (!stageDirectory || clientOnly)) {
+  throw new Error('用法：node build.mjs [--out-dir DIRECTORY] [--client-only]；--management-only 需要独立的 --out-dir，不能与 --client-only 组合')
+}
+if (managementOnly) {
+  const realDirectory = path => existsSync(path) ? realpathSync(path) : resolve(path)
+  if (realDirectory(stageDirectory) === realDirectory(fileURLToPath(new URL('./lib', import.meta.url)))) {
+    throw new Error('--management-only 的输出目录不能是当前平台的 lib')
+  }
+}
 const outputDirectory = stageDirectory ?? 'lib'
 const outputPath = path => path === 'lib' ? outputDirectory : path.startsWith('lib/') ? join(outputDirectory, path.slice(4))
   : stageDirectory && (path === 'business' || path.startsWith('business/')) ? join(outputDirectory, path) : path
@@ -41,7 +49,7 @@ const buildClient = () => build({
   footer: { js: 'return module.exports;}});' },
 })
 if (clientOnly) { await buildClient(); return }
-buildRuntimeWeb(stageDirectory)
+if (!managementOnly) buildRuntimeWeb(stageDirectory)
 // 固定已打包执行代码的身份，不能用运行时工作树替代实际装载制品。
 const implementationFiles = mcpImplementationFiles(fileURLToPath(new URL('../../', import.meta.url)))
 const implementationHash = createHash('sha256')
@@ -62,6 +70,7 @@ const platformBuild = await build({
     'hep-evaluation': 'src/modules/evaluation.ts',
     'hep-assistant-tools': 'src/modules/assistant.ts',
     'platform-mcp-manager': 'src/mcp/platform-manager.ts',
+    'platform-database-browser': 'src/database/config.ts',
   },
   outdir: 'lib',
   bundle: true,
@@ -81,6 +90,7 @@ await writeFile(outputPath('lib/composition-source-index.json'), JSON.stringify(
   artifacts: await Promise.all(Object.keys(platformBuild.metafile.outputs).sort().map(async path => ({
     path: relative(resolve('../..'), resolve(path)), sha256: createHash('sha256').update(await readFile(path)).digest('hex'),
   }))) }, null, 2) + '\n')
+if (managementOnly) { await buildClient(); return }
 await build({ entryPoints: ['src/branding-config.ts'], outfile: 'lib/branding-config.js', bundle: true,
   platform: 'node', target: 'node20', format: 'esm', packages: 'external', legalComments: 'none' })
 await buildRuntimeBundles(resolve(outputDirectory), 'standalone')

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
+import { basename, resolve, join } from 'node:path'
 import test from 'node:test'
 
 const plugin = resolve(import.meta.dirname, '..'), root = resolve(plugin, '../..')
@@ -18,7 +18,7 @@ test('隔离构建不覆盖平台、业务薄入口或原生 Web 的已装载制
   symlinkSync(root, linkedRoot, 'dir')
   execFileSync(process.execPath, [join(linkedRoot, 'platform/plugin/build.mjs'), '--out-dir', directory], { cwd: plugin, stdio: 'pipe' })
   assert.deepEqual(snapshot(), before)
-  for (const file of ['index.js', 'client.js', 'agent-access-connector.js', 'dsh-web/index.mjs']) assert.ok(existsSync(join(directory, file)), file)
+  for (const file of ['index.js', 'client.js', 'platform-database-browser.js', 'agent-access-connector.js', 'dsh-web/index.mjs']) assert.ok(existsSync(join(directory, file)), file)
   for (const file of ['business/runtime.js', 'business/mcp-manager.js']) {
     const content = readFileSync(join(directory, file), 'utf8')
     const reference = /from\s+["']([^"']+)["']/.exec(content)?.[1]
@@ -30,6 +30,9 @@ test('非法输出参数在任何构建副作用前拒绝', () => {
   const before = snapshot()
   assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--out-dir'], { cwd: plugin, stdio: 'pipe' }))
   assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--unsupported'], { cwd: plugin, stdio: 'pipe' }))
+  assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--management-only'], { cwd: plugin, stdio: 'pipe' }))
+  assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--out-dir', plugin, '--management-only', '--client-only'], { cwd: plugin, stdio: 'pipe' }))
+  assert.throws(() => execFileSync(process.execPath, ['build.mjs', '--out-dir', 'lib', '--management-only'], { cwd: plugin, stdio: 'pipe' }))
   assert.deepEqual(snapshot(), before)
 })
 
@@ -40,5 +43,23 @@ test('客户端更新的构建入口只暂存管理客户端', t => {
   execFileSync(process.execPath, ['build.mjs', '--out-dir', directory, '--client-only'], { cwd: plugin, stdio: 'pipe' })
   assert.deepEqual(readdirSync(directory), ['client.js'])
   assert.match(readFileSync(join(directory, 'client.js'), 'utf8'), /__ModuleLoader__\.load/)
+  assert.deepEqual(snapshot(), before)
+})
+
+test('管理平台更新保留完整的服务端共享构建图，仅暂存管理制品', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'hep-build-management-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const before = snapshot()
+  execFileSync(process.execPath, ['build.mjs', '--out-dir', directory, '--management-only'], { cwd: plugin, stdio: 'pipe' })
+  const index = JSON.parse(readFileSync(join(directory, 'composition-source-index.json'), 'utf8'))
+  const server = index.artifacts.map(artifact => basename(artifact.path))
+  for (const entry of ['index.js', 'hep-gateway.js', 'hep-business-control.js', 'hep-evaluation.js', 'hep-assistant-tools.js',
+    'platform-mcp-manager.js', 'platform-database-browser.js']) assert.ok(server.includes(entry), entry)
+  assert.ok(server.some(file => file.startsWith('chunk-')))
+  assert.deepEqual(readdirSync(directory).sort(), [...server, 'client.js', 'composition-source-index.json'].sort())
+  for (const { path, sha256 } of index.artifacts) {
+    const digest = createHash('sha256').update(readFileSync(join(directory, basename(path)))).digest('hex')
+    assert.equal(digest, sha256, path)
+  }
   assert.deepEqual(snapshot(), before)
 })

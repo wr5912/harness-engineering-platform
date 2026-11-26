@@ -35,6 +35,7 @@ test('智能体列表视图独立于右侧详情页签并随地址往返恢复',
   }
 })
 
+
 test('旧链接保留原样，非法列表视图在读取和写入时均忽略', () => {
   const target = { page: 'agents', agent_id: 'test01', tab: 'assets' }
   assert.equal(navigationHash(target), '#/agents?agent_id=test01&tab=assets')
@@ -77,6 +78,7 @@ const shellViews = {
   './evaluation/client.tsx': 'export const EvaluationPage = () => null',
   './instances/client.tsx': 'export const InstancesPage = () => null',
   './mcp/client.tsx': 'export const McpPage = () => null',
+  './database/client.tsx': 'export const DatabasePage = () => null',
   './business-control/ui.tsx': 'export const BusinessControlPage = () => null',
   './theme.ts': 'export const platformTheme = ""',
   './conversation.ts': 'export const prepareConversation = () => {}; export const bindNewConversation = () => {}',
@@ -94,7 +96,11 @@ async function clientModule(path, exports, stubs) {
 }
 
 function renderPage(source, component, props, initialHash = '#/mcp') {
-  props = { brandingForm: { subscribe() {}, getSnapshot: () => ({ value: { branding: { name: '测试平台', subtitle: '' } } }) }, ...props }
+  props = {
+    brandingForm: { subscribe() {}, getSnapshot: () => ({ value: { branding: { name: '测试平台', subtitle: '' } } }) },
+    databaseSettingsForm: { subscribe() {}, getSnapshot: () => ({ status: 'ready', value: { databaseBrowserEnabled: false } }) },
+    ...props,
+  }
   const states = [], dependencies = [], listeners = new Map()
   let cursor = 0, effects = [], changed = false, tree
   const react = { ...require('react'),
@@ -106,7 +112,7 @@ function renderPage(source, component, props, initialHash = '#/mcp') {
   const location = { hash: initialHash }, window = { location, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
     history: { pushState(_state, _unused, hash) { location.hash = hash }, replaceState(_state, _unused, hash) { location.hash = hash } } }
   const module = { exports: {} }
-  vm.runInNewContext(source, { module, exports: module.exports, require: name => name === 'react' ? react : name === 'react-dom' ? {} : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Tooltip: props => props.children } : require(name),
+  vm.runInNewContext(source, { module, exports: module.exports, require: name => name === 'react' ? react : name === 'react-dom' ? {} : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Tooltip: props => props.children, Switch: function Switch() { return null } } : require(name),
     window, URL, URLSearchParams, document: { baseURI: 'http://127.0.0.1:3090/', addEventListener() {}, removeEventListener() {} } })
   const render = () => { let count = 0; do { if (++count > 20) throw new Error('render loop'); cursor = 0; effects = []; changed = false; tree = module.exports[component](props); effects.forEach(effect => effect()) } while (changed); return tree }
   function nodes(value) { if (!arguments.length) value = tree; return Array.isArray(value) ? value.flatMap(item => nodes(item)) : value && typeof value === 'object' ? [value, ...nodes(value.props?.children)] : [] }
@@ -193,6 +199,73 @@ test('一级导航可直接进入统一网关，单一管理页面保持挂载�
   assert.equal(floatingAssistant.props['aria-expanded'], false)
   headerAssistant.props.onClick(); ui.render()
   assert.equal(ui.nodes().find(node => node.props?.className === 'harness-assistant-launch').props['aria-expanded'], true, '顶部与右下入口共用助手状态')
+})
+
+test('数据库开关控制两端末项和页面挂载，关闭时清理当前路由与历史入口', async () => {
+  const source = await clientModule('../src/client.tsx', 'export { PlatformPage }', shellViews)
+  const assistant = { subscribe() {}, getSnapshot: () => ({ busy: false }), restore() {}, updateContext() {}, reveal() {} }
+  let settings = { status: 'loading' }
+  const props = { assistant, theme: themeStore(), catalog: { subscribe() {}, getSnapshot: () => ({ inventory: { root: '/fixture-assets' } }) },
+    databaseSettingsForm: { subscribe() {}, getSnapshot: () => settings },
+    updates: {}, rpc: { call: async () => ({ ok: true, value: { username: 'operator' } }) },
+    enterConversation() {}, showNativeConversation() {}, useSessionStatus: select => select(new Map()), renderSlot() {} }
+  const ui = renderPage(source, 'PlatformPage', props, '#/database')
+  const databasePage = () => ui.nodes().find(node => node.type?.name === 'DatabasePage')
+  const navigation = className => ui.nodes().find(node => node.type === 'nav' && node.props.className === className)
+  assert.equal(databasePage(), undefined, '设置未就绪时不挂载数据库页面')
+  assert.equal(ui.button('数据库'), undefined)
+  assert.equal(ui.location.hash, '#/database', '等设置确认后再处理初始深链')
+  settings = { status: 'ready', value: { databaseBrowserEnabled: true } }; ui.render()
+  for (const list of ['harness-nav', 'harness-menu-navigation']) {
+    assert.equal(ui.text(navigation(list).props.children.at(-1)), '数据库')
+  }
+  assert.equal(ui.button('数据库').props['aria-current'], 'page')
+  assert.ok(databasePage())
+  ui.button('智能体管理').props.onClick(); ui.render()
+  assert.equal(databasePage(), undefined, '离开工作区时卸载数据库页面')
+  navigation('harness-menu-navigation').props.children.at(-1).props.onClick(); ui.render()
+  assert.ok(databasePage())
+  settings = { status: 'ready', value: { databaseBrowserEnabled: false } }; ui.render()
+  assert.equal(ui.button('数据库'), undefined)
+  assert.equal(databasePage(), undefined)
+  assert.equal(ui.location.hash, '#/home')
+  ui.location.hash = '#/database'; ui.listeners.get('popstate')(); ui.render()
+  assert.equal(ui.location.hash, '#/home')
+  ui.location.hash = '#/database'; ui.listeners.get('hashchange')(); ui.render()
+  assert.equal(ui.location.hash, '#/home')
+  settings = { status: 'ready', value: { databaseBrowserEnabled: true } }; ui.render()
+  ui.button('数据库').props.onClick(); ui.render()
+  ui.button('管理对话').props.onClick(); ui.render()
+  settings = { status: 'ready', value: { databaseBrowserEnabled: false } }; ui.render()
+  ui.nodes().find(node => node.props?.className === 'harness-assistant-toggle').props.onClick(); ui.render()
+  assert.equal(ui.location.hash, '#/home', '收起管理对话时不会恢复已关闭的页面')
+  assert.equal(navigationHash({ page: 'database', tab: 'data' }), '#/database')
+  assert.deepEqual(readNavigation('#/database?agent_id=other'), { page: 'database' })
+})
+
+test('数据库设置以服务端确认值显示，拒绝或失败允许重试', async () => {
+  const source = await clientModule('../src/database/settings.tsx', '', {})
+  let settings = { status: 'ready', writable: true, value: { databaseBrowserEnabled: false } }
+  const writes = []
+  let settle
+  const form = { subscribe() {}, getSnapshot: () => settings, set(...write) {
+    writes.push(write)
+    return new Promise(resolve => { settle = resolve })
+  } }
+  const ui = renderPage(source, 'DatabaseSettingsRow', { form })
+  const control = () => ui.nodes().find(node => node.type?.name === 'Switch')
+  assert.equal(control().props.checked, false)
+  control().props.onChange(true); ui.render()
+  assert.equal(control().props.disabled, true)
+  assert.equal(control().props.checked, false)
+  settle(false); await new Promise(setImmediate); ui.render()
+  assert.equal(control().props.disabled, false)
+  assert.match(ui.text(ui.render()), /保存结果未确认/)
+  control().props.onChange(true); ui.render()
+  settings = { ...settings, value: { databaseBrowserEnabled: true } }
+  settle(true); await new Promise(setImmediate); ui.render()
+  assert.equal(control().props.checked, true)
+  assert.deepEqual(writes, [['databaseBrowserEnabled', true], ['databaseBrowserEnabled', true]])
 })
 
 test('浮窗分别显示当前 A 与固定任务 B 的名称、重复版本和精确对象入口', async () => {

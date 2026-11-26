@@ -514,7 +514,7 @@ if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
     (root / ".local").mkdir()
 `)
   const outputs = ['lib/index.js', 'lib/client.js', 'lib/platform-mcp-manager.js', 'lib/hep-gateway.js', 'lib/hep-business-control.js',
-    'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
+    'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/platform-database-browser.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
     'business/runtime.js', 'business/mcp-manager.js', '../../runtime/adapters/dsh-web/lib/platform-webserver.mjs']
   const standalone = 'runtime/adapters/dsh-container/standalone-deps/'
   const lock = 'lockfileVersion: 9\n'

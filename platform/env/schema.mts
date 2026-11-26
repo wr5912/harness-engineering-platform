@@ -26,6 +26,7 @@ export const environmentSchema: Readonly<Record<string, Setting>> = {
   HEP_WORKSPACE_ID: { kind: 'text', scope: 'platform', reset: 'restart-platform', description: '资源所属工作区 ID' },
   HEP_LOG_LEVEL: { kind: 'log', scope: 'platform', reset: 'restart-platform', default: 'info', description: '平台日志级别' },
   HEP_DATABASE_URL_FILE: { kind: 'file', scope: 'platform', reset: 'restart-platform', secret: true, description: 'PostgreSQL 连接凭据文件' },
+  HEP_DATABASE_BROWSER_URL_FILE: { kind: 'file', scope: 'platform', reset: 'next-request', secret: true, description: '数据库浏览专用 PostgreSQL 连接凭据文件' },
   HEP_INSTANCE_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 实例登记' },
   HEP_EVALUATION_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 评测登记' },
   HEP_BUSINESS_CONTROL_PG_ENABLED: { kind: 'boolean', scope: 'platform', reset: 'restart-platform', default: false, description: '使用已激活的 PostgreSQL 业务会话索引与访问限制' },
@@ -59,7 +60,7 @@ export const environmentSchema: Readonly<Record<string, Setting>> = {
 
 const shellScalar = /^[\p{L}\p{N}_.,:@%/+=\[\]?-]*$/u
 export const forbiddenKey = /^(?:DSH_.+|XDG_.+|HOME|PATH|NODE_OPTIONS|BASH_ENV|ENV|LD_.+)$/i
-const inlineSecretKeys = new Set(['HEP_LLM_API_KEY', 'HEP_DATABASE_URL', 'HEP_GATEWAY_SHARED_TOKEN'])
+const inlineSecretKeys = new Set(['HEP_LLM_API_KEY', 'HEP_DATABASE_URL', 'HEP_DATABASE_BROWSER_URL', 'HEP_GATEWAY_SHARED_TOKEN'])
 const validPort = (value: string) => /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535
 const require = createRequire(process.env.HARNESS_PROGRAM_ROOT && isAbsolute(process.env.HARNESS_PROGRAM_ROOT)
   ? join(process.env.HARNESS_PROGRAM_ROOT, 'platform/plugin/package.json') : new URL('../plugin/package.json', import.meta.url))

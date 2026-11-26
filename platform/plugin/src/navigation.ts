@@ -1,6 +1,6 @@
 import type { PageId, PlatformNavigation } from './protocol.ts'
 
-const pages: PageId[] = ['home', 'conversations', 'agents', 'evaluation', 'instances', 'gateway', 'mcp', 'modules']
+const pages: PageId[] = ['home', 'conversations', 'agents', 'evaluation', 'instances', 'gateway', 'mcp', 'modules', 'database']
 const fields = ['agent_id', 'experiment_id', 'run_id', 'case_id', 'feedback_id', 'job_id', 'instance_name', 'source_id', 'server_id', 'group_id', 'composition_id', 'version_id', 'tab'] as const
 const runTabs = ['report', 'results', 'trace', 'files', 'datasets'] as const
 const assetPath = (value: string | null | undefined): value is string => Boolean(value && value.length <= 2048 && !/[\\\0\r\n]/.test(value) && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'))
@@ -9,6 +9,7 @@ export function readNavigation(hash: string): PlatformNavigation {
   const [path, query] = hash.replace(/^#\/?/, '').split('?')
   const page = pages.includes(path as PageId) ? path as PageId : 'home'
   const result: PlatformNavigation = { page }
+  if (page === 'database') return result
   const params = new URLSearchParams(query)
   for (const field of fields) {
     const value = params.get(field)
@@ -28,6 +29,7 @@ export function readNavigation(hash: string): PlatformNavigation {
 }
 
 export function navigationHash(target: PlatformNavigation) {
+  if (target.page === 'database') return '#/database'
   const params = new URLSearchParams()
   for (const field of fields) if (field !== 'job_id' && target[field]) params.set(field, field === 'tab' && target.page === 'evaluation' && target.tab === 'jobs' ? 'runs' : target[field])
   if (target.page === 'agents' && target.tab === 'assets' && assetPath(target.asset_path)) params.set('asset_path', target.asset_path)

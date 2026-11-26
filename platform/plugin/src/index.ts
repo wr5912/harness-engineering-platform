@@ -11,6 +11,8 @@ import logo from '../assets/harness-logo.svg'
 import { bindPlatformEntry, finishPlatformBootstrap, type PlatformStartup } from './platform-entry.ts'
 import { bindConversationWorkspace, relocateManagementSession } from './conversation-workspace.ts'
 import { createPlatformModules } from './modules/service.ts'
+import { databaseRpc } from './database/rpc.ts'
+import type {} from './database/config.ts'
 import type {} from './branding-config.ts'
 
 export { createInventoryHandler, createPlatformHandler, inventory } from './platform-rpc.ts'
@@ -24,7 +26,7 @@ export const inject = ['connection', 'webServer', 'platformBranding', 'credentia
 export const Config = WebApp.Config
 export type Config = NativeWebApp.Config
 
-export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup) {
+export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup, databaseEnabled = () => false) {
   bindPlatformEntry(assetRoot, startup.publicUrl ?? startup.fallback, startup.host)
   // 原生 Connection 提供方可没有 webServer 注入。仅给注册子上下文绑定载体。
   const registrationContext = ctx.extend({ webServer: ctx.webServer })
@@ -32,6 +34,7 @@ export function registerShell(ctx: Context, assetRoot: string, startup: Platform
   events.register(registrationContext)
   const modules = createPlatformModules(ctx, assetRoot, startup, events.notify)
   ctx.provide('hepModules', modules)
+  modules.register(ctx, 'database', databaseRpc(ctx, databaseEnabled))
   registrationContext.connection.rpc.handle(CHANNEL, modules.dispatch)
   for (const path of ['/healthz', '/readyz']) {
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler(req, res) {
@@ -66,7 +69,14 @@ export async function apply(ctx: Context, config: Config) {
   const fallback = new URL(ctx.webServer.publicPath('/'), ctx.webServer.getOrigin()).href
   const startup = { publicUrl: config.publicUrl, host: ctx.webServer.host, fallback }
   const publicUrl = config.publicUrl ?? fallback
-  registerShell(ctx, assetRoot, startup)
+  let databaseEnabled: (() => boolean) | undefined
+  ctx.inject(['platformDatabaseBrowserEnabled'], child => {
+    child.effect(() => {
+      databaseEnabled = child.platformDatabaseBrowserEnabled
+      return () => { databaseEnabled = undefined }
+    })
+  })
+  registerShell(ctx, assetRoot, startup, () => databaseEnabled?.() === true)
   await WebApp.apply(ctx, { ...config, publicUrl })
   finishPlatformBootstrap(assetRoot, publicUrl)
 }

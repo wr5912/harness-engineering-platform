@@ -37,11 +37,30 @@ async function createShell(t, extensions) {
     })
   } })
   root.loader.builtins.shell = {
-    inject: ['connection', 'webServer'], apply(ctx) { registerShell(ctx, assetRoot, { fallback: root.webServer.getOrigin() }) },
+    inject: ['connection', 'webServer'],
+    apply(ctx) { registerShell(ctx, assetRoot, { fallback: new URL('/hep/', root.webServer.getOrigin()).href }) },
   }
   await root.loader.create({ id: 'web-runtime', name: 'cordis:shell' })
   return { root, url: root.webServer.getOrigin(), assetRoot }
 }
+
+test('数据库接口在关闭时拒绝已登录浏览器请求，并要求平台浏览器 Peer', async t => {
+  const { root, url } = await createShell(t)
+  for (const [endpoint, payload] of [
+    ['database/catalog', {}],
+    ['database/execute', { sql: 'CREATE TABLE hep.fixture (id integer)' }],
+  ]) {
+    const response = await fetch(url + '/harness-platform/' + endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'database-disabled-' + endpoint, method: endpoint, payload }),
+    })
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).result.error.code, 'database_disabled')
+    const invocation = await root.hepModules.dispatch(endpoint, payload, new AbortController().signal)
+    assert.equal(invocation.error.code, 'forbidden')
+  }
+})
 
 for (const [id, entryId] of Object.entries(platformModuleEntries)) {
   test(`可选条目 ${entryId} 抛错时外壳、其他模块及管理连接仍可用`, async t => {

@@ -12,7 +12,7 @@ import type { SidebarBrandMarkOwnerProps } from '@deepseek-ai/dsh-client-ui-side
 import type { SettingsLauncherOwnerProps, SettingsOnboardingOwnerProps } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-models/client'
 import { createCatalog, type Catalog } from './catalog.ts'
-import { CHANNEL, type PageId, type PlatformNavigation, type PlatformPageProps } from './protocol.ts'
+import { CHANNEL, DATABASE_BROWSER_NAMESPACE, type DatabaseBrowserSettings, type PageId, type PlatformNavigation, type PlatformPageProps } from './protocol.ts'
 import { ModuleStatusPage } from './modules/client.tsx'
 import type { ModuleStatus, PlatformModuleId } from './modules/state.ts'
 import { HomePage, PlatformLogo } from './home.tsx'
@@ -31,6 +31,8 @@ import { ModelsSettingsFooter } from './models/client.tsx'
 import { LOGIN_THEME_DRAFT, ThemeIcon } from './theme-toggle.tsx'
 import { BrandingSettingsRow, useBranding, type BrandingForm } from './branding.tsx'
 import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from './branding-defaults.ts'
+import { DatabasePage } from './database/client.tsx'
+import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
 import { DeploymentNotifications } from './deployment/notifications.tsx'
 
@@ -95,11 +97,13 @@ export const nativeThemeOverrides = {
   '--dsw-specific-bubble': { light: 'var(--dsw-static-deepseek-50)', dark: 'color-mix(in srgb,var(--hep-violet) 13%,var(--hep-surface))' },
   '--dsw-specific-bubble-highlight': { light: 'var(--dsw-static-deepseek-200)', dark: 'color-mix(in srgb,var(--hep-violet) 24%,var(--hep-surface))' },
 }
-const pages: { id: PageId; label: string }[] = [
+const basePages: { id: PageId; label: string }[] = [
   { id: 'home', label: '首页' }, { id: 'conversations', label: '管理对话' }, { id: 'agents', label: '智能体管理' },
   { id: 'evaluation', label: '评测中心' },
   { id: 'instances', label: '实例管理' }, { id: 'gateway', label: '统一网关' }, { id: 'mcp', label: 'MCP 管理' }, { id: 'modules', label: '模块状态' },
 ]
+const pagesWithDatabase = [...basePages, { id: 'database' as const, label: '数据库' }]
+const homeTarget: PlatformNavigation = { page: 'home' }
 
 const pageModules: Partial<Record<PageId, PlatformModuleId>> = {
   agents: 'business', instances: 'business', gateway: 'gateway', evaluation: 'evaluation', mcp: 'mcp',
@@ -138,14 +142,20 @@ type PlatformProps = PlatformPageProps & PropsRuntime<'shell.overlay'> & PropsRe
   updates: PlatformUpdates
   theme: ThemeControls
   brandingForm: BrandingForm
+  databaseSettingsForm: DatabaseSettingsForm
   enterConversation: (sidebarCollapsed?: boolean) => void
   showNativeConversation: (visible: boolean, afterHidden?: () => void) => void
 }
 
-function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, enterConversation, showNativeConversation, SessionProvider, renderSlot, useSessionStatus, sessions }: PlatformProps) {
+function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, databaseSettingsForm, enterConversation, showNativeConversation, SessionProvider, renderSlot, useSessionStatus, sessions }: PlatformProps) {
   const branding = useBranding(brandingForm).value?.branding ?? DEFAULT_BRANDING
   useEffect(() => { document.title = branding.name }, [branding.name])
-  const [target, setTarget] = useState<PlatformNavigation>(() => readNavigation(window.location.hash))
+  const databaseSettings = useDatabaseSettings(databaseSettingsForm)
+  const databaseEnabled = databaseSettings.status === 'ready' && databaseSettings.value?.databaseBrowserEnabled === true
+  const pages = databaseEnabled ? pagesWithDatabase : basePages
+  const [requestedTarget, setTarget] = useState<PlatformNavigation>(() => readNavigation(window.location.hash))
+  const databaseDenied = requestedTarget.page === 'database' && !databaseEnabled
+  const target = databaseDenied ? homeTarget : requestedTarget
   const page = target.page
   const mountedPages = useRef(new Set<PageId>([page]))
   mountedPages.current.add(page)
@@ -184,6 +194,14 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
   const closeAssistant = useRef<HTMLButtonElement>(null)
   const toggleAssistant = useRef<HTMLButtonElement>(null)
   const previousPage = useRef<PageId>('agents')
+  useEffect(() => {
+    if (page === 'database') previousPage.current = page
+    if (databaseSettings.status === 'loading' || databaseEnabled) return
+    if (previousPage.current === 'database') previousPage.current = 'home'
+    if (!databaseDenied) return
+    setTarget(homeTarget)
+    window.history.replaceState(null, '', navigationHash(homeTarget))
+  }, [page, databaseSettings.status, databaseEnabled, databaseDenied])
   const previousRunning = useRef(false)
   const frame = useRef<HTMLDivElement>(null)
   const conversation = useRef<HTMLDivElement>(null)
@@ -219,12 +237,13 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
   useEffect(() => { assistant.restore() }, [assistant, assets?.root])
   const status = useSessionStatus(value => assistantState.sessionId ? value.get(assistantState.sessionId) : undefined)
   const navigate = useCallback((next: PageId | PlatformNavigation) => {
-    const { replace, ...destination } = typeof next === 'string' ? { page: next } : next
+    const { replace, ...requested } = typeof next === 'string' ? { page: next } : next
+    const destination = requested.page === 'database' && !databaseEnabled ? homeTarget : requested
     if (destination.page === 'conversations') { enterConversation(); assistant.reveal() }
     else if (destination.page !== 'home') previousPage.current = destination.page
     setTarget(destination)
     if (window.location.hash !== navigationHash(destination)) window.history[replace ? 'replaceState' : 'pushState'](null, '', navigationHash(destination))
-  }, [assistant, enterConversation])
+  }, [assistant, databaseEnabled, enterConversation])
   useEffect(() => {
     const restore = () => setTarget(readNavigation(window.location.hash))
     window.addEventListener('hashchange', restore)
@@ -393,6 +412,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, e
         {mountedPages.current.has('instances') && <div hidden={page !== 'instances' || Boolean(pageFailure)}><InstancesPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'instances'} /></div>}
         <div hidden={page !== 'gateway' || Boolean(pageFailure)}><BusinessControlPage rpc={rpc} updates={updates} active={page === 'gateway'} target={target} onNavigate={navigate} assistantVisible={floating} onAssistantVisibilityChange={setOpen} onAssistantReturnChange={onAssistantReturnChange} /></div>
         {mountedPages.current.has('mcp') && <div hidden={page !== 'mcp' || Boolean(pageFailure)}><McpPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'mcp'} /></div>}
+        {page === 'database' && <DatabasePage rpc={rpc}/>}
         <div ref={conversation} className="harness-conversation-viewport" hidden={!full}/>
         <section className="harness-assistant harness-assistant-floating" hidden={!floating} aria-label="平台 AI 助手" style={{ '--hep-assistant-width': `${assistantWidth}px` } as CSSProperties}>
           <div className="hep-assistant-resize" role="separator" tabIndex={0} aria-label="调整助手宽度" aria-orientation="vertical" aria-valuemin={360} aria-valuemax={560} aria-valuenow={assistantWidth}
@@ -485,6 +505,7 @@ export function apply(ctx: ClientContext) {
     return null
   })))
   const updates = createPlatformUpdates(ctx.connection)
+  const databaseSettingsForm = ctx.configForms.get<DatabaseBrowserSettings>(DATABASE_BROWSER_NAMESPACE)
   ctx.effect(() => updates.start())
   const catalog = createCatalog(ctx.connection.rpc, updates)
   // 首次读取不依赖事件流首帧；连接池或通知通道异常时页面仍会发起资产查询。
@@ -520,12 +541,14 @@ export function apply(ctx: ClientContext) {
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'harness-platform', order: -100,
     children: { 'harness.assistant.conversation': { kind: 'single', scope: 'session-maybe' } },
-    inject: () => ({ catalog, assistant, sessions: ctx.sessions, updates, theme, brandingForm: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), rpc: ctx.connection.rpc, enterConversation: (sidebarCollapsed?: boolean) => prepareConversation(ctx.layout, sidebarCollapsed), showNativeConversation }),
+    inject: () => ({ catalog, assistant, sessions: ctx.sessions, updates, theme, brandingForm: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), databaseSettingsForm, rpc: ctx.connection.rpc, enterConversation: (sidebarCollapsed?: boolean) => prepareConversation(ctx.layout, sidebarCollapsed), showNativeConversation }),
   }, PlatformPage))
   ctx.slots.inject('harness.assistant.conversation', () => ctx.slots.register({ name: 'harness.assistant.conversation' }, AssistantConversation))
   ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher', priority: -1 }, PlatformSettings))
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-branding', order: 20,
     inject: () => ({ form: ctx.configForms.get<BrandingSettings>(BRANDING_NAMESPACE), describe: ctx.configForms.describe() }) }, BrandingSettingsRow))
+  ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'platform-database-browser', order: 21,
+    inject: () => ({ form: databaseSettingsForm }) }, DatabaseSettingsRow))
   ctx.slots.inject('settings.models.footer', () => ctx.slots.register({ name: 'settings.models.footer', id: 'harness-model-sharing', order: 20,
     inject: () => ({ rpc: ctx.connection.rpc, changes: modelChanges }) }, ModelsSettingsFooter))
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', priority: -1 }, ({ size }: SidebarBrandMarkOwnerProps) => <PlatformLogo size={size}/>))

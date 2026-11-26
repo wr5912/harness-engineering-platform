@@ -53,6 +53,9 @@ importers:
       kysely:
         specifier: 0.29.8
         version: 0.29.8
+      libpg-query:
+        specifier: 17.8.3
+        version: 17.8.3
       mammoth:
         specifier: 1.13.0
         version: 1.13.0
@@ -2468,6 +2471,9 @@ packages:
     resolution: {integrity: sha512-eSYWTm620tTk45EKSedaUL8MFYI8hW164hIXsgIHyxu3VobUB3fFCu5t0hQby6OoWRPsG1KkKUG2M5UadiLiVg==}
     engines: {node: '>=14'}
 
+  '@pgsql/types@17.6.2':
+    resolution: {integrity: sha512-1UtbELdbqNdyOShhrVfSz3a1gDi0s9XXiQemx+6QqtsrXe62a6zOGU+vjb2GRfG5jeEokI1zBBcfD42enRv0Rw==}
+
   '@scarf/scarf@1.4.0':
     resolution: {integrity: sha512-xxeapPiUXdZAE3che6f3xogoJPeZgig6omHEy1rIY5WVsB3H2BHNnZH+gHG6x91SCWyQCzWGsuL2Hh3ClO5/qQ==}
 
@@ -3140,6 +3146,9 @@ packages:
         optional: true
       ws:
         optional: true
+
+  libpg-query@17.8.3:
+    resolution: {integrity: sha512-xTnGMsBFFUSarYUBGgechWdLV3OyI3B7uEZhrRQTh0KwUbMcJB6sn4y26BxsR5YTwrh9MzDDhB77xv0xRO9q+g==}
 
   lie@3.3.0:
     resolution: {integrity: sha512-UaiMJzeWRlEujzAuw5LokY1L5ecNQYZKfmyZ9L7wDHb/p5etKaxXhohBcrw0EYby+G/NA52vRSN4N39dxHAIwQ==}
@@ -6139,6 +6148,8 @@ snapshots:
 
   '@opentelemetry/semantic-conventions@1.43.0': {}
 
+  '@pgsql/types@17.6.2': {}
+
   '@scarf/scarf@1.4.0': {}
 
   '@sec-ant/readable-stream@0.4.1': {}
@@ -7166,6 +7177,10 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       ws: 8.22.0
+
+  libpg-query@17.8.3:
+    dependencies:
+      '@pgsql/types': 17.6.2
 
   lie@3.3.0:
     dependencies:

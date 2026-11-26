@@ -13,7 +13,7 @@ import { readInstanceRegistration } from '../store/registration.mts'
 import { resolveWorkspaceExtensionEntry } from '../extensions/entries.mts'
 
 export type UpdateOptions = {
-  programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean
+  programRoot: string; dataRoot: string; dryRun?: boolean; interruptSessions?: boolean; clientOnly?: boolean; managementOnly?: boolean
   preparedArtifact?: { scope: 'client' | 'mcp-manager'; path: string; baseSha256: string }
 }
 type ServiceState = NonNullable<ReturnType<typeof managedState>>
@@ -64,8 +64,12 @@ function sourceSnapshot(options: UpdateOptions) {
   selected.push(join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs'), join(options.programRoot, 'platform/plugin/build-runtime.mts'))
   for (const folder of ['platform/plugin', 'runtime/adapters/dsh-web']) for (const name of ['package.json', 'pnpm-lock.yaml', 'build.mjs']) selected.push(join(options.programRoot, folder, name))
   for (const name of ['platform/dsh-platform-internal.py', 'platform/dsh-platform', 'platform/lifecycle.mts', 'platform/deploy/update.mts']) selected.push(join(options.programRoot, name))
+  if (!options.clientOnly) selected.push(join(options.programRoot, 'platform/plugin/cordis.patch.yml'))
+  if (options.managementOnly) {
+    for (const directory of ['platform/store', 'platform/env']) selected.push(...files(join(options.programRoot, directory)))
+  }
   for (const name of ['workspace.json']) if (existsSync(join(options.dataRoot, name))) selected.push(join(options.dataRoot, name))
-  for (const extension of options.clientOnly ? [] : json(join(options.dataRoot, 'workspace.json')).extensions ?? []) {
+  for (const extension of options.clientOnly || options.managementOnly ? [] : json(join(options.dataRoot, 'workspace.json')).extensions ?? []) {
     const directory = resolve(options.dataRoot, extension.path)
     if (!directory.startsWith(options.dataRoot + '/') || !(extension.path === 'mcp' || extension.path.startsWith('extensions/'))) throw new Error('扩展路径不属于当前数据根')
     const entry = resolveWorkspaceExtensionEntry(options.programRoot, options.dataRoot, extension)
@@ -125,7 +129,7 @@ function preparedProfile(options: UpdateOptions, environment: NodeJS.ProcessEnv)
       console.error(`hep-deploy warning: ${directory} 已装依赖与锁文件不符；继续使用当前已安装依赖并记录 warning`)
     }
   }
-  if (options.clientOnly) return {}
+  if (options.clientOnly || options.managementOnly) return {}
   // 渲染当前配置并使用现场已安装依赖，不调用会修改运行目录的 prepare。
   const script = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('platform_update_source',sys.argv[1])\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nhome=m.platform_home();m.runtime_dsh(home);r=m.rendered_profile();p=home/'profiles'/m.PROFILE_NAME\nprint(json.dumps({'overlay':r[m.PLATFORM_PATCH],'userPatch':m.without_codex_patch((p/'cordis.patch.yml').read_text()),'extensions':[{'entry':str(m.extension_entry(e)),'output':str(m.extension_output(e,path_only=True))} for e in m.workspace_extensions()]}))\n`
   const value = JSON.parse(command(environment.HEP_PYTHON || environment.HARNESS_PYTHON || '/usr/bin/python3.10', ['-c', script, join(options.programRoot, 'platform/dsh-platform-internal.py')], { cwd: options.programRoot, env: environment }))
@@ -294,7 +298,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
     return [{ source, target: selected }]
   }
   const requirements = join(options.programRoot, 'platform/mcp/lfx/requirements.txt')
-  if (!options.clientOnly && existsSync(requirements)) {
+  if (!options.clientOnly && !options.managementOnly && existsSync(requirements)) {
     const directory = workspaceLocalPath(options.programRoot, 'lfx', sha(requirements)!)
     const python = join(directory, 'bin/python'), ready = join(directory, '.ready')
     if (!existsSync(ready)) {
@@ -304,7 +308,9 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
       writeFileSync(ready, sha(requirements)!)
     }
   }
-  const buildOptions = ['build.mjs', '--out-dir', output, ...(options.clientOnly ? ['--client-only'] : [])]
+  const buildOptions = ['build.mjs', '--out-dir', output]
+  if (options.clientOnly) buildOptions.push('--client-only')
+  if (options.managementOnly) buildOptions.push('--management-only')
   command(process.execPath, buildOptions, { cwd: join(options.programRoot, 'platform/plugin'), env: environment, log: join(stage, 'build.log'), timeout: 300_000 })
   if (options.clientOnly) {
     const source = join(output, 'client.js')
@@ -328,6 +334,7 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
     }
     entries.push({ source: file, target })
   }
+  if (options.managementOnly) return entries
   const browserDriver = join(options.programRoot, 'runtime/adapters/dsh-container/dsh-browser-inspect.mjs')
   if (existsSync(browserDriver)) {
     const stagedDriver = join(stage, 'dsh-browser-inspect.mjs')
@@ -350,11 +357,37 @@ async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOp
 }
 const defaults: UpdateServices = { inspect, build, lifecycle, verify: inspect, prepareMcpManagerReload }
 
+function validateManagementArtifacts(programRoot: string, entries: UpdateEntry[]) {
+  const lib = join(programRoot, 'platform/plugin/lib')
+  const manifest = entries.find(entry => entry.target === join(lib, 'composition-source-index.json'))
+  if (!manifest) throw new Error('管理平台更新缺少服务端构建清单')
+  const artifacts = json(manifest.source).artifacts as Array<{ path: string; sha256: string }>
+  if (!Array.isArray(artifacts)) throw new Error('管理平台服务端构建清单格式无效')
+  const byTarget = new Map(entries.map(entry => [entry.target, entry.source]))
+  const clientTarget = join(lib, 'client.js')
+  const expected = new Set([manifest.target, clientTarget])
+  for (const artifact of artifacts) {
+    const filename = basename(artifact.path)
+    const target = join(lib, filename)
+    const source = byTarget.get(target)
+    if (!/^[A-Za-z0-9_-]+\.js$/.test(filename) || artifact.path !== relative(programRoot, target)
+      || !source || expected.has(target) || !/^[a-f0-9]{64}$/.test(artifact.sha256)
+      || sha(source) !== artifact.sha256) throw new Error('管理平台服务端制品与构建清单不符')
+    expected.add(target)
+  }
+  const client = byTarget.get(clientTarget)
+  if (!expected.has(join(lib, 'index.js')) || !client || !sha(client)
+    || entries.length !== expected.size || entries.some(entry => !expected.has(entry.target))) {
+    throw new Error('管理平台更新包含其他目标或缺少平台入口，未应用')
+  }
+}
+
 /** 本机源码制品更新；历史数据和安装清单始终由原工作区维护。 */
 export async function updatePlatform(input: UpdateOptions, services: UpdateServices = defaults): Promise<UpdateReport> {
   const artifact = input.preparedArtifact
   const clientOnly = input.clientOnly || artifact?.scope === 'client'
   const mcpManagerUpdate = artifact?.scope === 'mcp-manager'
+  if (input.managementOnly && (clientOnly || artifact)) throw new Error('--management-only 须独立于客户端和指定制品更新使用')
   if (mcpManagerUpdate && (clientOnly || input.interruptSessions)) throw new Error('--mcp-manager-artifact 需要独立使用并保留在途会话')
   const options = { ...input, clientOnly, programRoot: realpathSync(input.programRoot), dataRoot: realpathSync(input.dataRoot) }
   const target = scopedTarget(options)
@@ -387,6 +420,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     const source = sourceSnapshot(options), live = liveSnapshot(options)
     if (target && expectedBase && live[target] !== expectedBase) throw new Error(`运行中的${artifactLabel}摘要与预期不符，未应用`)
     const entries = await services.build(options, stage, observed)
+    if (options.managementOnly) validateManagementArtifacts(options.programRoot, entries)
     if (target && entries.some(entry => entry.target !== target)) {
       const scope = options.clientOnly ? '客户端' : 'MCP 管理插件'
       throw new Error(`仅${scope}更新包含其他目标，未应用`)

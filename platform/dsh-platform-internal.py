@@ -405,7 +405,8 @@ def link_program_asset(target, source, relative):
 
 def check_artifacts(applied=False, extension_outputs=None):
     for name in ("index.js", "client.js", "mcp-manager.js", "platform-mcp-manager.js",
-                 "hep-gateway.js", "hep-business-control.js", "hep-evaluation.js", "hep-assistant-tools.js"):
+                 "hep-gateway.js", "hep-business-control.js", "hep-evaluation.js", "hep-assistant-tools.js",
+                 "platform-database-browser.js"):
         path = PLUGIN / "lib" / name
         if not path.is_file():
             print(f"警告：缺少插件构建产物：{path}。", file=sys.stderr)

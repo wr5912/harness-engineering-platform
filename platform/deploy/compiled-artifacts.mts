@@ -30,7 +30,7 @@ export function compileProgramArtifacts(programRoot: string, dataRoot?: string):
   }
   for (const file of ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js', 'platform/plugin/lib/platform-mcp-manager.js',
     'platform/plugin/lib/hep-gateway.js', 'platform/plugin/lib/hep-business-control.js',
-    'platform/plugin/lib/hep-evaluation.js', 'platform/plugin/lib/hep-assistant-tools.js',
+    'platform/plugin/lib/hep-evaluation.js', 'platform/plugin/lib/hep-assistant-tools.js', 'platform/plugin/lib/platform-database-browser.js',
     'platform/plugin/lib/native-mcp/index.mjs', 'platform/plugin/lib/native-mcp/client.js', 'platform/plugin/lib/native-mcp/package.json',
     'platform/plugin/business/runtime.js', 'platform/plugin/business/mcp-manager.js',
     'runtime/adapters/dsh-web/lib/platform-webserver.mjs']) {

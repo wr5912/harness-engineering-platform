@@ -15,6 +15,9 @@
     - id: platform-branding
       name: ./lib/branding-config.js
       disabled: false
+    - id: platform-database-browser
+      name: ./lib/platform-database-browser.js
+      disabled: false
     - id: platform-directory-picker
       name: '@deepseek-ai/dsh-host-directory-picker-browse'
       disabled: false

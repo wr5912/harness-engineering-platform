@@ -1,14 +1,15 @@
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
 
 export const CHANNEL = '/harness-platform'
+export const DATABASE_BROWSER_NAMESPACE = 'platform-database-browser'
 
 // 服务端模块处理去掉前缀后的 endpoint，页面使用同一个原生认证 RPC。
-export const DOMAIN_PREFIXES = ['agents/', 'instances/', 'mcp/', 'models/', 'assistant/'] as const
+export const DOMAIN_PREFIXES = ['agents/', 'instances/', 'mcp/', 'models/', 'assistant/', 'database/'] as const
 export function isEvaluationAction(action: string): boolean {
   return /^(?:cases|datasets|eval|runs|feedback)\//.test(action)
 }
 
-export type PageId = 'home' | 'conversations' | 'agents' | 'evaluation' | 'instances' | 'gateway' | 'mcp' | 'modules'
+export type PageId = 'home' | 'conversations' | 'agents' | 'evaluation' | 'instances' | 'gateway' | 'mcp' | 'modules' | 'database'
 export interface PlatformNavigation {
   page: PageId
   replace?: boolean
@@ -34,6 +35,55 @@ export interface PlatformNavigation {
 }
 export interface PlatformPageProps {
   rpc: ClientConnectionRpc
+}
+
+export interface DatabaseBrowserSettings {
+  databaseBrowserEnabled: boolean
+}
+
+export interface DatabaseRelationRef {
+  schema: string
+  name: string
+}
+
+export interface DatabaseRelation extends DatabaseRelationRef {
+  kind: 'table' | 'view'
+}
+
+export interface DatabaseCatalog {
+  relations: DatabaseRelation[]
+  writable: boolean
+}
+
+export interface DatabaseColumn {
+  name: string
+  type: string
+  nullable: boolean
+  primaryKey: boolean
+}
+
+export interface DatabaseRowsRequest extends DatabaseRelationRef {
+  offset?: number
+  limit?: number
+  sort?: { column: string; direction: 'asc' | 'desc' }
+  filter?: { column: string; value: string }
+}
+
+export interface DatabaseRowsResult {
+  fields: string[]
+  rows: (string | null)[][]
+  hasMore: boolean
+}
+
+export interface DatabaseQueryResult {
+  fields: string[]
+  rows: (string | null)[][]
+  truncated: boolean
+}
+
+export interface DatabaseExecuteResult {
+  command: string
+  affectedRows: number | null
 }
 
 export interface Asset {

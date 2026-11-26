@@ -9,7 +9,7 @@ import type { PlatformStartup } from '../platform-entry.ts'
 import type { PlatformDomain } from '../realtime/client.ts'
 import { platformModuleEntries, platformModuleLabels, type ModuleStatus, type PlatformModuleId, type PlatformModuleState } from './state.ts'
 
-export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'evaluation' | 'instances' | 'mcp' | 'models'
+export type PlatformRoute = 'agents' | 'assistant' | 'control' | 'database' | 'evaluation' | 'instances' | 'mcp' | 'models'
 
 // 与锁定 Cordis 的启动审计相同。FiberState 是 const enum，运行时不导出。
 const FIBER_FAILED = 3 as FiberState.FAILED

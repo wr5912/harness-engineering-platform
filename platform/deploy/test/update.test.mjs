@@ -46,6 +46,53 @@ test('更新预览只核对，不创建stage、构建、启停或改制品', asy
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
 })
 
+function stageManagementFixture(f) {
+  const build = f.services.build, lib = join(f.programRoot, 'platform/plugin/lib')
+  f.services.build = async (options, stage, inspection) => {
+    assert.equal(options.managementOnly, true)
+    const entries = await build(options, stage, inspection)
+    const client = join(stage, 'client.js'), manifest = join(stage, 'composition-source-index.json')
+    writeFileSync(client, 'new-client')
+    writeFileSync(manifest, JSON.stringify({ artifacts: [{ path: 'platform/plugin/lib/index.js', sha256: sha256File(entries[0].source) }] }))
+    return [...entries, { source: client, target: join(lib, 'client.js') }, { source: manifest, target: join(lib, 'composition-source-index.json') }]
+  }
+}
+
+test('仅管理平台更新在共享制品变化时受管重启，保留业务产物与 Profile', async t => {
+  const f = fixture(t)
+  stageManagementFixture(f)
+  const worker = join(f.programRoot, 'platform/plugin/lib/agent-deployment-worker.js')
+  writeFileSync(worker, 'old-worker')
+  const profile = join(f.options.dataRoot, '.local/platform-home/profiles/harness-platform')
+  mkdirSync(profile, { recursive: true })
+  const userPatch = join(profile, 'cordis.patch.yml')
+  writeFileSync(userPatch, 'old-profile')
+  const report = await updatePlatform({ ...f.options, managementOnly: true }, f.services)
+  assert.equal(report.status, 'applied')
+  assert.equal(report.activation, 'managed-restart')
+  assert.deepEqual(f.events, ['build', 'stop', 'start', 'verify'])
+  assert.deepEqual(report.changed, ['platform/plugin/lib/index.js', 'platform/plugin/lib/client.js', 'platform/plugin/lib/composition-source-index.json'])
+  assert.equal(readFileSync(worker, 'utf8'), 'old-worker')
+  assert.equal(readFileSync(userPatch, 'utf8'), 'old-profile')
+})
+
+test('仅管理平台更新拒绝清单外制品和不匹配的摘要，不启停平台', async t => {
+  for (const unexpected of [true, false]) {
+    const f = fixture(t)
+    stageManagementFixture(f)
+    const build = f.services.build
+    f.services.build = async (...args) => {
+      const entries = await build(...args)
+      if (unexpected) entries.push({ source: entries[0].source, target: join(f.programRoot, 'platform/plugin/lib/agent-deployment-worker.js') })
+      else writeFileSync(entries[0].source, 'changed')
+      return entries
+    }
+    await assert.rejects(updatePlatform({ ...f.options, managementOnly: true }, f.services), /管理平台.*制品|管理平台.*其他目标/)
+    assert.deepEqual(f.events, ['build'])
+    assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  }
+})
+
 test('已有在途对象时构建核对差异，需要重启则拒绝应用，不取消任务', async t => {
   const busy = [{ kind: 'session', id: 'session-running', state: 'running' }]
   const f = fixture(t, { initialBusy: busy, afterBuildBusy: busy })
