@@ -36,6 +36,21 @@ test('版本查询和编辑合同沿用业务 Harness 与 Git tag 的真实来�
   assert.match(edit.instructions, /Git tag 只读/)
 })
 
+test('固定业务版本与历史实验使用各自的真实读取入口', () => {
+  for (const action of ['business/detail', 'business/read']) {
+    const contract = assistantActionContract('agents', action)
+    assert.equal(contract.input_schema.properties.source.type, 'string')
+    assert.match(contract.instructions, /source=business:<agent-id>@<tag或commit>/)
+  }
+  const asset = assistantActionContract('agents', 'edit/read')
+  assert.equal(asset.input_schema.properties.source_id.type, 'string')
+  assert.match(asset.instructions, /source_id=business:<agent-id>@<tag或commit>/)
+  const historical = assistantActionContract('agents', 'assets/read-fixed')
+  assert.deepEqual(Object.keys(historical.input_schema.properties), ['agent_id', 'experiment_id', 'ref', 'path'])
+  assert.match(historical.instructions, /历史 Experiment 或 Variant/)
+  assert.match(historical.instructions, /business\/detail 与 business\/read/)
+})
+
 test('管理助手可以读取评测线索，正式收录使用评测中心既有确认入口', () => {
   assert.equal(assistantActionContract('agents', 'feedback/list').input_schema.properties.agent_id.type, 'string')
   assert.deepEqual(Object.keys(assistantActionContract('agents', 'feedback/candidate-preview').input_schema.properties), ['feedback_id'])
