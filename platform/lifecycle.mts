@@ -626,6 +626,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (!ownsPort(existing.pid, existing.host, existing.port)) throw new Error(`平台进程仍在启动但尚未监听；请检查日志 ${existing.log}`)
       const phase = await httpPhase(existing.url)
       if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
+      if (existing.phase === 'starting' || existing.phase === 'initializing' && phase === 'running') recordPlatformReadiness(existing, phase)
       console.log(`平台${phase === 'initializing' ? '等待初始化' : '已启动'}：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}\n日志：${existing.log}`)
       if (phase === 'running') {
         await reportBusinessRuntimeImages(programRoot, dataRoot)
