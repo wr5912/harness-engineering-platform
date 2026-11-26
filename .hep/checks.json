@@ -41,6 +41,7 @@
   "test_suites": {
     "test-unit": [
       "platform/store/test/migration-rule.test.mts",
+      "platform/test/task-files.test.mts",
       "platform/mcp/security-operations/src/diagnostic-atoms.test.mjs",
       "platform/mcp/security-operations/src/reports/conclusion.test.mjs",
       "platform/mcp/security-operations/src/controlled-diagnostic-proposal.test.mjs",

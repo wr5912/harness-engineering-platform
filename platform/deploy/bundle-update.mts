@@ -1,7 +1,7 @@
 import { workspaceLocalPath } from '../paths.mts'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { managedState, ownsPort } from '../lifecycle.mts'
 import { inspectBundle, install, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
@@ -12,6 +12,9 @@ import { readUpdateActivity } from './update.mts'
 import { deploymentFirewall, firewallRuleIdentity, prepareDeploymentFirewall, reconcileDeploymentFirewall } from './firewall.mts'
 import { workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
+import { managerTasksRelativePath } from '../manager-task-paths.mts'
+import { run } from './fsutil.mts'
+import { inspectManagerWorkspaceTasks } from './manager-workspace-state.mts'
 
 /** 完整快照替换业务资产；现场配置与原生运行状态从备份恢复。 */
 export async function updateBundle(options: InstallOptions): Promise<InstallReport> {
@@ -21,6 +24,11 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
   if (!manifest.data) throw new Error('全量更新需要同时包含程序和数据仓库')
   for (const path of [prefix, dataRoot]) {
     if (!existsSync(path) || !lstatSync(path).isDirectory() || realpathSync(path) !== resolve(path)) throw new Error(`更新目标必须是已有的独立真实目录：${path}`)
+  }
+  const managerWorkspace = targets && dirname(dataRoot)
+  if (managerWorkspace) {
+    const tasks = inspectManagerWorkspaceTasks(managerWorkspace)
+    if (tasks) report.managerTasks = tasks
   }
   if (!existsSync(workspaceLocalPath(prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
   const workspace = JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'))
@@ -63,12 +71,26 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
       if (busy.length) throw new Error('目标刚启动了新任务，未更新')
       command(['stop']); stopped = true
     }
+    if (managerWorkspace && inspectManagerWorkspaceTasks(managerWorkspace)?.sha256 !== report.managerTasks?.sha256) {
+      throw new Error('管理工作区任务已变化，请重新检查更新')
+    }
     for (const path of targets ? [targets.root] : [prefix, dataRoot]) {
       const mode = lstatSync(path).mode & 0o777, backup = path + suffix
       renameSync(path, backup); moved.push({ path, backup, mode }); chmodSync(backup, 0o700)
     }
     installing = true
     const installed = install({ ...options, start: false, deferLocator: true, preserveFrom: report.backups })
+    if (managerWorkspace && report.managerTasks) {
+      const local = dirname(managerTasksRelativePath)
+      const destination = join(managerWorkspace, local)
+      if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error('管理工作区任务恢复目标已存在')
+      // 预检已验证 .local 只包含 tasks。保留父目录属主与权限，任务仍可由原用户访问。
+      run('/bin/cp', ['-aT', '--preserve=ownership', '--', join(dirname(report.backups.dataRoot), local), destination], { timeout: 0 })
+      if (inspectManagerWorkspaceTasks(managerWorkspace)?.sha256 !== report.managerTasks.sha256) {
+        throw new Error('管理工作区任务恢复后摘要不符')
+      }
+      installed.managerTasks = report.managerTasks
+    }
     if (options.start) {
       if (options.host) {
         const accessPath = join(dataRoot, 'config/business-access.json')

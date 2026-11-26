@@ -7,6 +7,7 @@ import { managerHome } from '../manager-home.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { copyWorkspaceBusinessOutputs } from './business-build.mts'
+import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMarker, managerWorkspaceRoot } from './manager-workspace-state.mts'
 
 export const managerSubscriptionsState = 'plugins/subscriptions'
 
@@ -41,7 +42,13 @@ export function packWorkspace(program: string, data: string, staging: string, wo
   ] as const) {
     const target = join(staging, path)
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`), workingTree,
-      name === 'business' ? file => /^agents\/[^/]+\/dsh\/(?:managed|presets|workspace)\//.test(file) : undefined)
+      name === 'business' ? file => /^agents\/[^/]+\/dsh\/(?:managed|presets|workspace)\//.test(file) : undefined,
+      name === 'control' ? isControlWorkingFile : undefined)
+    if (name === 'control') {
+      assertManagerWorkspaceHistory(target)
+      const marker = lstatSync(join(target, managerWorkspaceRoot, managerWorkspaceMarker), { throwIfNoEntry: false })
+      if (marker && !marker.isFile()) throw new Error('manager-workspace/.manager-workspace 须为普通文件')
+    }
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') {
       copyManagerState(source, target, 'package')
@@ -51,10 +58,6 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     repositories.push({ name, source, path, ...repository })
   }
   packWorkspaceBusinessArtifacts(staging, data)
-  const managerWorkspace = join(staging, 'manager-workspace')
-  mkdirSync(managerWorkspace, { recursive: true })
-  const marker = join(dirname(data), '.manager-workspace')
-  if (existsSync(marker)) copyTree(marker, join(managerWorkspace, '.manager-workspace'))
   return { sourceRoot: root, repositories }
 }
 

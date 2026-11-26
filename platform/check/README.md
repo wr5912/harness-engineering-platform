@@ -11,6 +11,8 @@ platform/hep check --json
 
 打包机可预缓存已锁定的 pnpm 依赖并追加 `--offline`。gitleaks 按系统和架构验证完整制品 SHA-256 后写入 `.local/check-tools/`。现场预备的 gitleaks 可由 `HEP_GITLEAKS` 指定。
 
+质量工具安装到程序仓的 `.local/check-tools/quality/`。五仓环境同时从业务仓安装合同检查依赖，`C-CON-04` 使用该 Python 运行样例。
+
 `tools/hep-lab workspace init` 为包含检查配置的工作树启用 `.hep/hooks`。`pre-commit` 检查暂存文件，`commit-msg` 检查提交说明，`pre-push` 调用同一全量检查入口。业务仓使用离线发布包，各仓完整工作区检查仍使用同一规则实现。其他子仓单独检出时可通过 `HEP_CHECK_PROGRAM_ROOT` 指定匹配的程序仓。
 
 首批启用 H 和 L 执行点。L 检查在 2026-11-29 前报告告警，随后应用注册表规定的阻断或棘轮模式。命令或依赖错误立即返回失败。其他阶段接入时使用 `--point B|I|D|R` 选择对应规则。

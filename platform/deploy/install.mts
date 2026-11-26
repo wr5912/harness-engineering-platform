@@ -25,6 +25,7 @@ import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompo
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
+import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory, type ManagerTaskState } from './manager-workspace-state.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -60,6 +61,7 @@ export interface InstallReport {
   pendingInstances: string[]
   sensitive: boolean
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string }
+  managerTasks?: ManagerTaskState
   repositories?: Array<{ path: string; declared?: string; actual: string }>
 }
 
@@ -79,6 +81,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     throw new Error(`五仓安装目录已存在且非空：${workspace.root}`)
   }
   if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在五仓安装目录之外')
+  if (workspace) assertBundledManagerWorkspace(bundleRoot)
   if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
   if (options.publicUrl) {
     if (new URL(options.publicUrl).hash) throw new Error('--public-url 不能包含片段')
@@ -294,6 +297,7 @@ export function install(options: InstallOptions): InstallReport {
         const actual = run('git', ['bundle', 'list-heads', bundle, 'HEAD']).trim().split(/\s+/)[0]
         if (repository.commit !== actual) warnings.push(`${repository.path} 的清单提交 ${repository.commit ?? '缺失'} 与随包 HEAD ${actual} 不同；恢复实际随包仓库，保留工作树修改`)
         restoreRepository(repository.path, bundle, actual, repository.origin)
+        if (repository.name === 'control') assertManagerWorkspaceHistory(repository.path)
         report.repositories.push({ path: repository.path, declared: repository.commit, actual })
       }
       const business = workspace && report.repositories.find(repository => repository.path === workspace.business)

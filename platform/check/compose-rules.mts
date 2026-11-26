@@ -4,9 +4,14 @@ import type { Check, Context, Finding } from './types.mts'
 
 const python = 'runtime/adapters/dsh-container/dsh-dev'
 const typescript = new Set([
+  'runtime/adapters/dsh-container/dsh-dev.mts',
   'runtime/adapters/dsh-container/sdk-instance.mts',
   'runtime/adapters/dsh-container/sdk-instance-state.mts',
   'runtime/adapters/dsh-container/instance-compose.mts',
+  'runtime/adapters/dsh-container/instance-execution.mts',
+  'runtime/adapters/dsh-container/managed-compose.mts',
+  'runtime/adapters/dsh-container/standalone-compose.mts',
+  'runtime/adapters/dsh-container/standalone-instance.mts',
   'platform/deploy/agent/runtime/compact.mts',
   'platform/deploy/agent/runtime/index.mts',
 ])

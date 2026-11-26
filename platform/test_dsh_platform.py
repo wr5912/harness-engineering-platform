@@ -25,6 +25,45 @@ PLATFORM = Path(__file__).resolve().parent
 VERSION = "0.2.2-rc.2"
 
 
+def test_native_manager_presets_only_scope_filesystem_discovery(tmp_path):
+    import yaml
+
+    native = os.environ.get("HEP_DSH") or shutil.which("dsh")
+    launcher = runpy.run_path(str(PLATFORM / "dsh-platform-internal.py"))
+    if not native or launcher["packaged_dsh_version"](native) != VERSION:
+        pytest.skip(f"需要原生 DSH {VERSION} 及其内置 Preset")
+
+    profile = tmp_path / "profiles" / "harness-platform"
+    profile.mkdir(parents=True)
+    (profile / "package.json").write_text(json.dumps({"dsh": {"profile": {"bundles": [
+        "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
+    ]}}}))
+    (profile / "cordis.yml").write_text("[]\n")
+    user_patch = profile / "cordis.patch.yml"
+    user_patch.write_text("- id: ui-theme\n  config: {theme: dark}\n")
+    overlay = profile / "harness-platform.patch.yml"
+    overlay.write_text("- id: skill-filesystem\n  disabled: false\n  config: {includeDefaultRoots: false}\n")
+
+    def native_config():
+        result = subprocess.run([native, "--profile", "harness-platform", "--patch", str(overlay), "--dump-config"],
+                                env={**os.environ, "DSH_HOME": str(tmp_path)}, capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        return yaml.load(result.stdout, Loader=yaml.BaseLoader)
+
+    expected = native_config()
+    for row in expected:
+        if row["id"] in {"preset-standard", "preset-ptc", "preset-cordis"}:
+            filesystem = next(plugin for plugin in row["config"]["plugins"] if plugin["id"] == "skill-filesystem")
+            filesystem.setdefault("config", {})["includeDefaultRoots"] = "false"
+    launcher["apply_manager_preset_skill_scope"](tmp_path, native)
+    assert native_config() == expected
+    assert user_patch.read_text() == "- id: ui-theme\n  config: {theme: dark}\n"
+    assert overlay.stat().st_mode & 0o777 == 0o600
+    before = overlay.stat()
+    launcher["apply_manager_preset_skill_scope"](tmp_path, native)
+    assert overlay.stat().st_mtime_ns == before.st_mtime_ns
+
+
 class TestPlatformLauncher:
     @pytest.fixture(autouse=True)
     def setup(self, request):

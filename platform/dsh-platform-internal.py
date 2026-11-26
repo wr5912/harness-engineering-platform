@@ -23,6 +23,7 @@ PLUGIN = REPO / "platform" / "plugin"
 PROFILE_NAME = "harness-platform"
 PROFILE_FILES = ("package.json", "cordis.patch.yml", "pnpm-workspace.yaml")
 PLATFORM_PATCH = "harness-platform.patch.yml"
+MANAGER_PRESET_PATCH_SECTION = "\n# 平台管理 Preset 的 Skill 目录\n"
 WEB = REPO / "runtime" / "adapters" / "dsh-web"
 
 sys.path.insert(0, str(REPO / "runtime/adapters/dsh-container"))
@@ -264,6 +265,59 @@ def rendered_profile(extension_outputs=None, include_extensions=True):
             + "\n- id: web\n  config:\n    fetchProvider: harness-offline-knowledge\n"
         )
     return result
+
+
+def apply_manager_preset_skill_scope(home, executable):
+    """从实际 DSH Profile 生成作用于管理 Preset 的原生 Patch。"""
+    if not packaged_dsh_version(executable):
+        return
+    profile = home / "profiles" / PROFILE_NAME
+    overlay = profile / PLATFORM_PATCH
+    if not overlay.is_file():
+        return  # 缺少生成的 Profile 由原生启动入口报告。
+    script = """
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+const [entry, home, profileDir] = process.argv.slice(1);
+const anchor = join(dirname(dirname(entry)), 'package.json');
+const require = createRequire(anchor);
+const bootName = '@deepseek-ai/dsh-app-boot';
+const { composeEntries, loadOptionalPatches, loadProfileDirectory, renderConfigDump } = require(bootName);
+const { entryListSchema: schema } = require('@deepseek-ai/cordis-plugin-include');
+const { dump, load } = createRequire(require.resolve(bootName))('js-yaml');
+const profile = loadProfileDirectory('hep', profileDir, anchor);
+const layers = [...profile.layers, { label: 'profile', patches: profile.patches },
+  { label: 'home', patches: loadOptionalPatches('hep', join(home, 'cordis.patch.yml')) ?? [] }];
+const configPath = join(profileDir, 'cordis.yml');
+const rows = existsSync(configPath)
+  ? load(renderConfigDump('hep', configPath, layers.map(layer => ({ ...layer, label: layer.label ?? layer.packageName })), () => {}), { schema })
+  : composeEntries(layers.map(layer => layer.patches), () => {});
+const patches = [];
+for (const id of ['preset-standard', 'preset-ptc', 'preset-cordis']) {
+  const row = rows.find(row => row.id === id && row.name === '@deepseek-ai/dsh-agent-preset');
+  const filesystem = row?.config?.plugins?.find(plugin => plugin.name === '@deepseek-ai/dsh-skill-filesystem');
+  if (!filesystem) continue;
+  const config = filesystem.config;
+  if (config?.includeDefaultRoots === false) continue;
+  filesystem.config = config?.__jsExpr
+    ? { __jsExpr: `({ ...(${config.__jsExpr}), includeDefaultRoots: false })` }
+    : { ...config, includeDefaultRoots: false };
+  patches.push({ id, config: row.config });
+}
+if (patches.length) process.stdout.write(dump(patches, { schema, noRefs: true }));
+"""
+    try:
+        result = subprocess.run([node_executable(), "--input-type=module", "-e", script,
+                                 str(Path(executable).resolve()), str(home), str(profile)],
+                                capture_output=True, check=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        raise PlatformError("无法解析管理助手的原生 Preset；请检查已选择的 DSH 安装和 Profile。") from None
+    original = overlay.read_bytes()
+    base = original.partition(MANAGER_PRESET_PATCH_SECTION.encode())[0]
+    replacement = base + (MANAGER_PRESET_PATCH_SECTION.encode() + result.stdout if result.stdout else b"")
+    if replacement != original:
+        replace_configuration_file(overlay, original, replacement, 0o600)
 
 
 def workspace_extensions():
@@ -992,6 +1046,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
         rendered = {PLATFORM_PATCH: rendered[PLATFORM_PATCH]}
     for name, content in rendered.items():
         (profile / name).write_text(content, encoding="utf-8")
+    apply_manager_preset_skill_scope(home, executable)
     inputs = [REPO / "runtime/adapters/dsh-container/source.lock.json",
               REPO / "platform/plugin/pnpm-lock.yaml", REPO / "platform/profile/package.json"]
     sources = {"schemaVersion": 1, "dshVersion": version, "extensions": extension_outputs,
@@ -1121,6 +1176,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         return
     uninstall_codex_connect(home)
     migrate_native_model_key_references(profile)
+    apply_manager_preset_skill_scope(home, executable)
     print(f"平台地址：{public_url or f'http://{host}:{port}{base_path()}'}（打开页面登录）", flush=True)
     print("平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。", flush=True)
     os.chdir(manager_workspace_root())

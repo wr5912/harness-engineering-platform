@@ -1,6 +1,6 @@
 import { assetText } from '../agents/asset-text.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { assistantWorkspaceScope, workspaceIdentity, workspaceOwnsCwd } from '../workspace.ts'
+import { assistantWorkspaceScope, programRoot, workspaceIdentity, workspaceOwnsCwd } from '../workspace.ts'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -806,7 +806,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
         if (args.action === 'context') {
           const modelCatalog = domain === 'agents'
             ? await assistantModelCatalog(() => platform('models/list', {}, exec.signal, managementPeer), exec.signal) : undefined
-          return wireValue({ ok: true, value: { workspace: workspaceIdentity(root), business_workspace: assistantWorkspaceScope(root), ...(state.repository ? { repository: state.repository } : {}), current_repository_source: currentRepositorySource(root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, assistant: { session_id: id, model: state.model ?? null }, context: state.context, task_context: state.task_context,
+          return wireValue({ ok: true, value: { workspace: workspaceIdentity(root), business_workspace: assistantWorkspaceScope(root), program_root: programRoot(), ...(state.repository ? { repository: state.repository } : {}), current_repository_source: currentRepositorySource(root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, assistant: { session_id: id, model: state.model ?? null }, context: state.context, task_context: state.task_context,
             ...(modelCatalog ? { model_catalog: modelCatalog } : {}), available_actions: actions[domain], next: state.task_context.skill === 'decision-sample-extraction' ? 'datasets/source 读取固定 Run 的来源目录与 extraction_contract' : 'describe(input.action=操作名)可读取单个动作的参数合同' } })
         }
         if (!actions[domain].includes(args.action)) throw new Error('未知的领域操作')

@@ -68,6 +68,22 @@ test('C-SSOT-06 拒绝生成目录中的改动，并检查暂存忽略规则', t
   assert.ok(result.rule.findings.some(item => item.path === '.gitignore'))
 })
 
+test('C-SSOT-06 只允许控制仓跟踪工作区标记，拒绝强制暂存助手文件', t => {
+  const { write, git, check } = fixture(t)
+  write('.hep-lab/sources.json', '{}')
+  write('manager-workspace/.manager-workspace', '管理工作区')
+  write('manager-workspace/.local/tasks/sample/out/report.md', '临时交付')
+  write('manager-workspace/handoff/report.md', '根层交接稿')
+  write('tests/fixtures/input.pdf', '固定输入')
+  git('add', '-f', '.hep-lab/sources.json', 'manager-workspace', 'tests/fixtures/input.pdf')
+  const result = check('C-SSOT-06', '--point', 'H')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.map(item => item.path).sort(), [
+    'manager-workspace/.local/tasks/sample/out/report.md',
+    'manager-workspace/handoff/report.md',
+  ])
+})
+
 test('C-SSOT-01 只允许在工作区锁维护当前提交，保留 Run 事件的提交来源', t => {
   const { write, check } = fixture(t)
   const commit = 'a'.repeat(40)

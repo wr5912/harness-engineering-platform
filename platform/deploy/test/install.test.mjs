@@ -510,6 +510,8 @@ from pathlib import Path
 root = Path(os.environ["HARNESS_ASSET_ROOT"]).parent
 assets = root / "business-agents/agents/fixture/dsh/managed/voice/assets"
 assert len([path for path in assets.iterdir() if path.suffix in (".wasm", ".data")]) == 2
+if os.environ.get("HEP_TEST_MANAGER_TASK_COPY_CONFLICT"):
+    (root / ".local").mkdir()
 `)
   const outputs = ['lib/index.js', 'lib/client.js', 'lib/platform-mcp-manager.js', 'lib/hep-gateway.js', 'lib/hep-business-control.js',
     'lib/hep-evaluation.js', 'lib/hep-assistant-tools.js', 'lib/native-mcp/index.mjs', 'lib/native-mcp/client.js', 'lib/native-mcp/package.json',
@@ -550,7 +552,7 @@ const path = new URL(name,import.meta.url); mkdirSync(new URL('./',path),{recurs
   return { program, data, business, assetsDir, arch, git, repository }
 }
 
-test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢复原路径和持久副本', async t => {
+test('五仓 ZIP 交付固定业务制品，更新恢复现场任务、阻断未知文件并在恢复失败后回滚', async t => {
   const fixture = fiveRepoArtifactSource()
   const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh/managed/voice/assets'
@@ -595,6 +597,19 @@ test('五仓 ZIP 从固定业务锁交付离线制品，安装与全量更新恢
   assert.equal(existsSync(join(legacy.media, medium)), false)
   const onSite = deploy(legacy.media, 'artifact-update-target')
   assert.equal(install(onSite).status, 'installed')
+  const manager = join(onSite.dataRoot, '..')
+  const tasks = '.local/tasks/11111111-1111-4111-8111-111111111111'
+  const taskFile = join(manager, tasks, 'tmp/draft.txt')
+  write(taskFile, '原任务草稿')
+  chmodSync(taskFile, 0o600)
+  const taskStat = statSync(taskFile)
+  const managerLocal = join(manager, '.local')
+  chmodSync(managerLocal, 0o700)
+  const managerLocalStat = statSync(managerLocal)
+  mkdirSync(join(manager, tasks, 'out'))
+  const secondTask = join(manager, '.local/tasks/22222222-2222-4222-8222-222222222222')
+  mkdirSync(join(secondTask, 'tmp'), { recursive: true })
+  write(join(secondTask, 'out/deliverable.txt'), '现场任务交付')
   write(join(onSite.dataRoot, '.local/artifacts/research/site-state'), '保留现场')
   const oldWorkspaceId = JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id
 
@@ -661,10 +676,57 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(existsSync(bad.prefix), false)
 
   const fresh = deploy(current.media, 'artifact-fresh-target')
+  const unsafeMedia = join(current.media, 'manager-workspace', tasks, 'tmp', 'not-in-media.txt')
+  write(unsafeMedia, '夹具：错误打入介质的现场任务文件')
+  assert.throws(() => install({ ...fresh, dryRun: true }), /安装包管理工作区含有越界条目.*\.local/)
+  rmSync(join(current.media, 'manager-workspace/.local'), { recursive: true })
   assert.equal(install(fresh).prepare, 'ok')
+  assert.equal(existsSync(join(fresh.dataRoot, '../.local')), false)
+
+  const update = { ...onSite, bundleRoot: current.media }
+  const preview = await updateBundle({ ...update, dryRun: true })
+  assert.equal(preview.managerTasks.count, 2)
+  assert.match(preview.managerTasks.sha256, /^[a-f0-9]{64}$/)
+  assert.equal(existsSync(preview.backups.workspace), false)
+  for (const [path, pattern] of [
+    ['handoff-fixture/legacy.md', /无法自动保留的管理工作区条目.*handoff-fixture/],
+    ['.local/unrelated/legacy.md', /未知的本地状态.*\.local\/unrelated/],
+  ]) {
+    write(join(manager, path), '待现场确认的旧文件')
+    await assert.rejects(() => updateBundle({ ...update, dryRun: true }), pattern)
+    await assert.rejects(() => updateBundle(update), pattern)
+    assert.equal(readFileSync(join(manager, path), 'utf8'), '待现场确认的旧文件')
+    assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
+    rmSync(join(manager, path, '..'), { recursive: true })
+  }
+  const unsafeLink = join(manager, tasks, 'out/legacy-link')
+  symlinkSync(taskFile, unsafeLink)
+  await assert.rejects(() => updateBundle(update), /未知的本地状态.*legacy-link/)
+  rmSync(unsafeLink)
+  assert.equal(readdirSync(root).some(name => name.startsWith('artifact-update-target.backup-')), false)
+
+  const previousConflict = process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT
+  process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT = '1'
+  try { await assert.rejects(() => updateBundle(update), /更新失败，已恢复原安装.*任务恢复目标已存在/) }
+  finally {
+    if (previousConflict === undefined) delete process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT
+    else process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT = previousConflict
+  }
+  assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
+  assert.equal(readdirSync(root).some(name => name.startsWith('artifact-update-target.backup-')), false)
+  assert.deepEqual((await updateBundle({ ...update, dryRun: true })).managerTasks, preview.managerTasks)
   const updated = await updateBundle({ ...onSite, bundleRoot: current.media })
   assert.equal(updated.status, 'updated')
   assert.equal(updated.prepare, 'ok')
+  assert.deepEqual(updated.managerTasks, preview.managerTasks)
+  assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
+  for (const [path, before] of [[taskFile, taskStat], [managerLocal, managerLocalStat]]) {
+    const after = statSync(path)
+    assert.deepEqual([after.uid, after.gid, after.mode], [before.uid, before.gid, before.mode])
+  }
+  assert.deepEqual(readdirSync(join(manager, tasks, 'out')), [])
+  assert.equal(readFileSync(join(secondTask, 'out/deliverable.txt'), 'utf8'), '现场任务交付')
+  assert.equal(readFileSync(join(updated.backups.dataRoot, '..', tasks, 'tmp/draft.txt'), 'utf8'), '原任务草稿')
   for (const target of [fresh, onSite]) {
     const installedBusiness = join(target.dataRoot, '../business-agents')
     assert.equal(git(installedBusiness, 'rev-parse', 'HEAD'), lockedCommit)

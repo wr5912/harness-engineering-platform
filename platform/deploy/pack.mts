@@ -26,6 +26,7 @@ import { copyPostgresImage } from './postgres-image.mts'
 import { copyBrowserTools } from './browser-image.mts'
 import { assertOfflineProgramDependencies, programDependencyProjects } from './program-dependencies.mts'
 import { frozenCompositionSourceDirectory, materializeFrozenCompositionSources, publishFrozenCompositions } from './frozen-compositions.mts'
+import { assertBundledManagerWorkspace } from './manager-workspace-state.mts'
 
 export interface PackOptions {
   programRoot: string
@@ -288,6 +289,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const packageWarnings = releaseWarnings(programRoot, commit, dirty, dataRepository, workspace)
   const currentCommit = commitOf(programRoot).commit
   if (initial.commit !== commit || currentCommit !== commit) packageWarnings.push(`程序来源在打包期间从 ${initial.commit} 前移至 ${currentCommit}；本包使用实际冻结提交 ${commit}`)
+  if (workspace) assertBundledManagerWorkspace(staging)
   console.error('pack: 正在计算文件清单与摘要；大量依赖文件可能耗时较长')
   const files = collectEntries(staging)
   const manifest: Manifest = {

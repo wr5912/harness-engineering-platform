@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { applyMcpSchemaMigration, mcpSchemaMigrationPaths, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 import { McpConfigStore } from '../../plugin/src/mcp/store.ts'
-import { setEnvironment } from '../../env/config.mts'
+import { platformEnvPath, setEnvironment } from '../../env/config.mts'
+import { mcpAuthorityProjectionPath, writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
 
 const manager = 'mcp/manager.json'
 const legacyManager = 'config/mcp-manager.json'
@@ -36,7 +37,7 @@ test('显式迁移使用实际 v1 布局的凭据，旧副本和链接移至私�
   const plan = planMcpSchemaMigration(root)
   assert.deepEqual(mcpSchemaMigrationPaths(plan), [manager, current, old, alias])
   assert.ok(existsSync(join(root, current)), '只读计划不改变配置')
-  const recovery = applyMcpSchemaMigration(plan)
+  const recovery = applyMcpSchemaMigration(plan, join(root, 'fixture-program'))
   const canonical = JSON.parse(readFileSync(join(root, manager)))
   assert.deepEqual(canonical, { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'present-fixture-token' } })
   assert.equal(JSON.parse(readFileSync(join(recovery, old))).sharedToken, 'different-old-fixture-token')
@@ -81,7 +82,7 @@ test('旧路径已经使用 v2 时原字节迁入正式路径，重复准备不�
   const plan = planMcpSchemaMigration(root)
   assert.deepEqual(mcpSchemaMigrationPaths(plan), [manager, legacyManager, current, old, alias])
   assert.equal(existsSync(join(root, manager)), false)
-  const recovery = applyMcpSchemaMigration(plan)
+  const recovery = applyMcpSchemaMigration(plan, join(root, 'fixture-program'))
   assert.deepEqual(readFileSync(join(root, manager)), original)
   assert.deepEqual(readFileSync(join(recovery, legacyManager)), original)
   assert.equal(existsSync(join(root, legacyManager)), false)
@@ -174,6 +175,38 @@ test('PG 已接管时只换文件格式，原投影字节由登记流程保留',
   assert.deepEqual(readFileSync(join(root, projection)), previous)
 })
 
+test('MCP 权威诊断按当前程序配置读取现场文件或 PostgreSQL 投影', t => {
+  const { root, write } = fixture(t)
+  const program = join(root, 'installed-program')
+  const hep = fileURLToPath(new URL('../../hep.mts', import.meta.url))
+  const reconcile = (...flags) => spawnSync(process.execPath, [hep, 'data', 'reconcile', 'mcp', '--root', program,
+    '--data-root', root, '--json', ...flags], { encoding: 'utf8' })
+  const inspect = (expected) => {
+    const result = reconcile('--authority')
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), { status: 'inspected', authority: { groups: 'file', configuration_file: manager, ...expected } })
+  }
+  write('workspace.json', { schemaVersion: 1, id: 'workspace-mcp-authority-fixture' })
+  write(manager, { schemaVersion: 2, groups: [], servers: [], publicationAuth: { bearerToken: 'fixture-file-credential' } })
+  const originalFile = readFileSync(join(root, manager))
+  inspect({ registry_and_credentials: 'file', runtime_read_source: 'file', runtime_view: 'readable' })
+  const regularReconcile = reconcile()
+  assert.equal(regularReconcile.status, 1)
+  assert.match(regularReconcile.stderr, /缺少 MCP PostgreSQL 连接文件/)
+  setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
+  const projection = mcpAuthorityProjectionPath(root)
+  inspect({ registry_and_credentials: 'postgres', runtime_read_source: 'postgres_projection', runtime_view: 'unavailable' })
+  assert.equal(existsSync(projection), false)
+  writeMcpAuthorityProjection(root, { servers: [], sharedToken: 'fixture-postgres-credential', revision: 'a'.repeat(64) })
+  const originalProjection = readFileSync(projection)
+  inspect({ registry_and_credentials: 'postgres', runtime_read_source: 'postgres_projection', runtime_view: 'readable' })
+  writeFileSync(platformEnvPath(program), 'HEP_MCP_PG_ENABLED=fixture-invalid\n')
+  inspect({ registry_and_credentials: 'unknown', runtime_read_source: 'unknown', runtime_view: 'unavailable' })
+  assert.deepEqual(readFileSync(join(root, manager)), originalFile)
+  assert.deepEqual(readFileSync(projection), originalProjection)
+  assert.equal(existsSync(join(root, 'mcp/.local/runtime/manager.json')), false)
+})
+
 test('显式迁移仍可从现行 v2 旁保存已退役的凭据，现行配置按原字节保留', t => {
   const { root, write } = fixture(t)
   write(manager, { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'canonical-fixture' } })
@@ -195,7 +228,7 @@ for (const source of [manager, legacyManager]) {
     const plan = planMcpSchemaMigration(root)
     t.mock.method(McpConfigStore.prototype, 'prepareRuntimeCatalog', () => { throw new Error('固定投影失败') })
 
-    assert.throws(() => applyMcpSchemaMigration(plan), /^Error: 固定投影失败$/)
+    assert.throws(() => applyMcpSchemaMigration(plan, join(root, 'fixture-program')), /^Error: 固定投影失败$/)
     for (const [path, bytes] of snapshot) assert.deepEqual(readFileSync(join(root, path)), bytes)
     assert.equal(readlinkSync(join(root, alias)), 'mcp-manager/credentials.json')
     if (source !== manager) assert.equal(existsSync(join(root, manager)), false)

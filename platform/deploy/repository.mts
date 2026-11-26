@@ -12,7 +12,7 @@ export function repositoryOrigin(source: string): string {
 }
 
 export function snapshotRepository(source: string, target: string, bundle: string, workingTree = false,
-  runtimeFile?: (path: string) => boolean): { commit: string; dirty: boolean; origin: string } {
+  runtimeFile?: (path: string) => boolean, includeWorkingFile?: (path: string) => boolean): { commit: string; dirty: boolean; origin: string } {
   const commit = run('git', ['-C', source, 'rev-parse', 'HEAD']).trim()
   const dirty = Boolean(run('git', ['-C', source, 'status', '--porcelain']).trim())
   const origin = repositoryOrigin(source)
@@ -34,7 +34,9 @@ export function snapshotRepository(source: string, target: string, bundle: strin
     if (workingTree) {
       const files = new Set(run('git', ['-C', source, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))
       for (const file of files) {
-        const relative = safeRelative(file), from = join(source, relative), to = join(target, relative)
+        const relative = safeRelative(file)
+        if (includeWorkingFile && !includeWorkingFile(relative)) continue
+        const from = join(source, relative), to = join(target, relative)
         let stat
         try { stat = lstatSync(from) } catch (error: any) { if (error.code === 'ENOENT') continue; throw error }
         if (stat.isDirectory()) continue // 原文件在工作树中被目录替代，实际子文件由 ls-files 收集。

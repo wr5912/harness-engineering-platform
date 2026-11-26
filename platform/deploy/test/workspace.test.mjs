@@ -20,7 +20,11 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
   }
   try {
     const home = join(root, 'platform-manager-dsh-home'), business = join(root, 'manager-workspace/business-agents')
-    repository(root, { '.hep-lab/sources.json': '{}', '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\nmanager-workspace/\nstaging/\n' })
+    const manager = join(root, 'manager-workspace')
+    repository(root, {
+      '.hep-lab/sources.json': '{}', 'manager-workspace/.manager-workspace': 'committed marker',
+      '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\n/manager-workspace/business-agents/\n/manager-workspace/harness-engineering-platform-data/\n/manager-workspace/.local/\nstaging/\n',
+    })
     repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.credentials.yaml': 'fixture-secret', '.gitignore': 'sessions/\nnode_modules/\n/plugins/subscriptions/\n' })
     const managedPlugin = 'agents/example/dsh/managed/runtime.mjs'
     repository(business, { 'agents/example/harness.yaml': 'native', [managedPlugin]: 'export {}' }, 'gitlab')
@@ -32,6 +36,11 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     write(join(home, 'plugins/subscriptions/auth.json'), 'fixture-subscription')
     write(join(home, 'plugins/subscriptions/proxy.json'), 'fixture-proxy')
     write(join(home, 'node_modules/excluded'), 'cache')
+    const stray = 'handoff-fixture/draft.md'
+    const task = '.local/tasks/11111111-1111-4111-8111-111111111111/tmp/draft.md'
+    write(join(manager, stray), '现场历史产物')
+    write(join(manager, task), '现场任务状态')
+    write(join(manager, '.manager-workspace'), 'working marker')
     const staging = join(root, 'staging'), data = join(root, 'manager-workspace/harness-engineering-platform-data')
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
     process.env.HARNESS_MANAGER_DSH_HOME = home
@@ -40,6 +49,22 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     try {
       workspace = packWorkspace(join(root, 'harness-engineering-platform'), data, staging)
       packWorkspace(join(root, 'harness-engineering-platform'), data, workingStage, true)
+      assert.equal(readFileSync(join(staging, 'manager-workspace/.manager-workspace'), 'utf8'), 'committed marker')
+      assert.equal(readFileSync(join(workingStage, 'manager-workspace/.manager-workspace'), 'utf8'), 'working marker')
+      for (const stage of [staging, workingStage]) {
+        for (const path of [stray, task]) assert.equal(existsSync(join(stage, 'manager-workspace', path)), false)
+      }
+      assert.equal(readFileSync(join(manager, stray), 'utf8'), '现场历史产物')
+      assert.equal(readFileSync(join(manager, task), 'utf8'), '现场任务状态')
+      assert.match(git(root, 'status', '--porcelain'), /\?\? manager-workspace\/handoff-fixture/)
+      git(root, 'checkout', '-b', 'fixture-old-tag-source')
+      git(root, 'add', join('manager-workspace', stray))
+      git(root, 'commit', '-m', '越界产物进入临时分支')
+      git(root, 'tag', '-a', 'fixture-old-release', '-m', 'fixture')
+      git(root, 'checkout', 'main')
+      git(root, 'branch', '-D', 'fixture-old-tag-source')
+      assert.throws(() => packWorkspace(join(root, 'harness-engineering-platform'), data, join(staging, 'tagged')),
+        /随包控制仓 Git 包含 manager-workspace 越界文件.*handoff-fixture\/draft.md/)
     }
     finally { if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous }
     assert.equal(statSync(join(workingStage, 'manager-workspace/business-agents', managedPlugin)).mode & 0o777, 0o644)

@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { businessAgentsRoot } from '../plugin/src/workspace.ts'
+import { workspaceLocalPath } from '../paths.mts'
 import type { Check, Context, Finding } from './types.mts'
 
 const contractPath = 'contract/asset-contract.v1.schema.json'
@@ -55,9 +57,11 @@ export const assetContractRules: Check[] = [
   } },
   { id: 'C-CON-04', scope: 'files', points: ['L'], mode: 'block', run(context) {
     const { business } = roots()
+    const qualityPython = workspaceLocalPath(context.root, 'check-tools', 'quality', 'bin', 'python')
     return [
       ...suite(process.execPath, ['--test', platformSuite], context.root, platformSuite, business),
-      ...suite(process.env.HEP_PYTHON || 'python3', ['-m', 'pytest', '-q', businessSuite, '-k', 'asset_contract_fixtures'], business, businessSuite, business),
+      ...suite(existsSync(qualityPython) ? qualityPython : process.env.HEP_PYTHON || 'python3',
+        ['-m', 'pytest', '-q', businessSuite, '-k', 'asset_contract_fixtures'], business, businessSuite, business),
     ]
   } },
 ]

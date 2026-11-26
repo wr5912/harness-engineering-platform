@@ -245,8 +245,12 @@ function testReachability(context: Context): Finding[] {
 }
 
 function outputs(context: Context): Finding[] {
-  const findings = context.files.filter(path => generated.test(path))
+  const control = Boolean(context.read('.hep-lab/sources.json'))
+  const rootFiles = control ? context.files.filter(path => path.startsWith('manager-workspace/') && path !== 'manager-workspace/.manager-workspace') : []
+  const misplaced = new Set(rootFiles)
+  const findings = context.files.filter(path => !misplaced.has(path) && generated.test(path))
     .map(path => ({ path, message: '从暂存区移除生成产物、日志、截图或证据' }))
+  findings.push(...rootFiles.map(path => ({ path, message: '控制仓只跟踪管理工作区标记；任务文件和子仓资产保持各自归属' })))
   // 仅当忽略规则受改动时检查暂存版本，避免扫描工作树中的未暂存内容。
   if (!context.files.includes('.gitignore')) return findings
   const ignored = new Set((context.read('.gitignore')?.toString('utf8') ?? '').split(/\r?\n/))
