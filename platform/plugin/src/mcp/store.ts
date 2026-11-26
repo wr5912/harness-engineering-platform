@@ -199,16 +199,18 @@ export class McpConfigStore {
   }
   prepareRuntimeCatalog(): void {
     this.withLock(() => {
-      const { value, revision } = this.view()
-      this.writeRuntimeCatalog(value, revision)
+      this.writeRuntimeCatalog(this.view().value)
     })
   }
-  private writeRuntimeCatalog(value: McpConfiguration, revision: string, commit?: () => void): void {
+  private writeRuntimeCatalog(value: McpConfiguration, commit?: () => void): void {
     const path = mcpRuntimeCatalogPath(this.assetRoot)
     const servers = value.servers.map(({ id, enabled, tools, specUrl, url }) => ({ id, enabled, tools, specUrl, url }))
-    const content = JSON.stringify({ schemaVersion: 'runtime', revision, servers, groups: value.groups,
+    const projected = { schemaVersion: 'runtime', servers, groups: value.groups,
       ...(this.authority ? { authority: 'postgres' } : {}),
-      publicationAuth: { bearerToken: value.sharedToken } }) + '\n'
+      publicationAuth: { bearerToken: value.sharedToken } }
+    // 业务 Runtime 只消费投影。上游凭据或来源授权变化不重写这份目录。
+    const revision = createHash('sha256').update(JSON.stringify(projected)).digest('hex')
+    const content = JSON.stringify({ ...projected, revision }) + '\n'
     if (!existsSync(path) || readFileSync(path, 'utf8') !== content) atomicReplace(path, content, 0o600, true, commit)
     else commit?.()
   }
@@ -246,8 +248,7 @@ export class McpConfigStore {
           atomicReplace(this.configFile, JSON.stringify({ ...document.value, groups: next.groups }, null, 2) + '\n', 0o600, true)
         }
         writeMcpAuthorityProjection(this.assetRoot, result)
-        const { value, revision: runtimeRevision } = this.view()
-        this.writeRuntimeCatalog(value, runtimeRevision)
+        this.writeRuntimeCatalog(this.view().value)
       } catch {
         this.invalidateAuthorityProjection()
         throw new Error('PostgreSQL MCP 登记已保存，投影需要刷新，请核对分组定义后重试')
@@ -281,7 +282,7 @@ export class McpConfigStore {
     const raw = readFileSync(this.configFile, 'utf8')
     let committed = false
     try {
-      this.writeRuntimeCatalog(value, createHash('sha256').update(content).digest('hex'), () => {
+      this.writeRuntimeCatalog(value, () => {
         atomicReplace(this.configFile, content, 0o600, true)
         committed = true
       })

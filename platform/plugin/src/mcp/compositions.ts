@@ -3,6 +3,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import { dirname, join } from 'node:path'
 import type { ThreatBindings, ThreatStage } from './extension.ts'
 import { compositionQueries } from './definition.ts'
+import { COMPOSITION_SERVICE_ID } from './connections.ts'
+export { COMPOSITION_SERVICE_ID } from './connections.ts'
 export type { ThreatBindings, ThreatStage } from './extension.ts'
 
 export type CompositionStep = { id: string; compositionId: string; versionId: string; inputMap: Record<string, unknown>; when?: 'always' | 'five_source' | 'claimed' | 'completed' }
@@ -18,7 +20,6 @@ export type CompositionVersion = { versionId: string; publishedAt?: string; impl
 export type CompositionEntry = { id: string; draft?: CompositionConfig; published?: CompositionConfig & { publishedAt?: string }; versions?: CompositionVersion[]; publishedVersionId?: string }
 export type Catalog = { schema_version: '1.0'; compositions: CompositionEntry[] }
 
-export const COMPOSITION_SERVICE_ID = 'platform-compositions'
 export function publishedCompositionService(catalog: Catalog, available: Catalog = catalog) {
   // 已保存分组引用服务身份；扩展装载前可暂时没有可调用工具，不能让服务 ID 消失。
   const publishedTools = available.compositions.flatMap(entry => entry.published ? [entry.published] : [])

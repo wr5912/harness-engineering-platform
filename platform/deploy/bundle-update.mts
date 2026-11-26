@@ -4,12 +4,12 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { managedState, ownsPort } from '../lifecycle.mts'
-import { inspectBundle, install, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
+import { inspectBundle, install, prepareInstalledFirewall, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
 import { managerHome } from '../manager-home.mts'
 import { inspectMcpUpgradeSources } from './mcp-migrate.mts'
 import { activationSnapshot } from './remote-update.mts'
 import { readUpdateActivity } from './update.mts'
-import { deploymentFirewall, firewallRuleIdentity, prepareDeploymentFirewall, reconcileDeploymentFirewall } from './firewall.mts'
+import { deploymentFirewall, firewallRuleIdentity, reconcileDeploymentFirewall } from './firewall.mts'
 import { workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 import { managerTasksRelativePath } from '../manager-task-paths.mts'
@@ -61,8 +61,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
     })
     if (result.error || result.status !== 0) throw new Error(`平台 ${args[0]} 失败（退出码 ${result.status}）`)
   }
-  const address = options.host ? ['--host', options.host, '--port', String(options.port), ...(options.publicUrl ? ['--public-url', options.publicUrl] : [])]
-    : state ? platformAddressArgs(state) : []
+  const address = !options.host && state ? platformAddressArgs(state) : []
   let stopped = false
   let installing = false
   try {
@@ -92,12 +91,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
       installed.managerTasks = report.managerTasks
     }
     if (options.start) {
-      if (options.host) {
-        const accessPath = join(dataRoot, 'config/business-access.json')
-        const access = existsSync(accessPath) ? JSON.parse(readFileSync(accessPath, 'utf8')) : undefined
-        installed.warnings.push(prepareDeploymentFirewall(options.host, [options.port,
-          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])], dataRoot))
-      }
+      if (options.host) installed.warnings.push(...prepareInstalledFirewall(prefix, dataRoot))
       command(['start', ...address])
       const current = managedState(dataRoot, prefix)
       if (!current) throw new Error('更新后平台没有受管进程')

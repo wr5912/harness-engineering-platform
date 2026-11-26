@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { launchAddress, managedState, ownsPort, platformNodeOptions, platformRuntimeEnvironment, processBirth, processHeapMb, renderAutostartUnit, systemdUserEnvironment } from './lifecycle.mts'
+import { automaticPublicIPv4, launchAddress, managedState, ownsPort, platformNodeOptions, platformRuntimeEnvironment, processBirth, processHeapMb, renderAutostartUnit, systemdUserEnvironment } from './lifecycle.mts'
 import { handoffService } from './bootstrap/server.ts'
-import { platformGroupUrl } from './plugin/src/business-control/group-link.ts'
 
 test('启用下载代理后，实际平台子进程仍直连并保留业务环境', () => {
   const names = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'NODE_USE_ENV_PROXY', 'HEP_DOWNLOAD_PROXY']
@@ -92,7 +91,18 @@ test('自启动先启用用户驻留，再从无会话环境连接用户总线',
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('地址配置只读校验，允许已有多级站点基址', () => {
+test('多网卡选择出口源地址；无可判定路由时仅接受唯一的 IPv4', () => {
+  const interfaces = {
+    eth0: [{ family: 'IPv4', internal: false, address: '192.0.2.10' }],
+    lo: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+    eth1: [{ family: 'IPv4', internal: false, address: '198.51.100.20' }],
+  }
+  assert.equal(automaticPublicIPv4(interfaces, '198.51.100.20'), '198.51.100.20')
+  assert.equal(automaticPublicIPv4(interfaces, ''), undefined)
+  assert.equal(automaticPublicIPv4({ eth1: interfaces.eth1, lo: interfaces.lo }, ''), '198.51.100.20')
+})
+
+test('地址配置独立于业务接入文件，允许多级站点基址', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-address-'))
   try {
     mkdirSync(join(root, 'config'))
@@ -100,26 +110,27 @@ test('地址配置只读校验，允许已有多级站点基址', () => {
     const file = join(root, 'config/business-access.json')
     writeFileSync(file, '{"gateway":{"managementUrl":"http://127.0.0.1:18220/Tools/hep_1/"}}')
     const before = readFileSync(file, 'utf8')
-    assert.equal(launchAddress(root).port, 18220)
+    assert.equal(launchAddress(root, '127.0.0.1').port, 18120)
     assert.equal(launchAddress(root, '127.0.0.1', '18221').url, 'http://127.0.0.1:18221/Tools/hep_1/')
     assert.equal(readFileSync(file, 'utf8'), before)
     assert.throws(() => launchAddress(root, '192.0.2.10'), /不属于本机/)
-    assert.equal(launchAddress(root, '0.0.0.0').host, '0.0.0.0')
-    assert.equal(new URL(launchAddress(root, '0.0.0.0').url).hostname, '127.0.0.1')
-    assert.notEqual(new URL(launchAddress(root, '0.0.0.0').publicUrl).hostname, '0.0.0.0')
     const nat = launchAddress(root, '127.0.0.1', '18221', 'https://platform.example/Tools/hep_1/')
     assert.equal(nat.url, 'http://127.0.0.1:18221/Tools/hep_1/')
     assert.equal(nat.publicUrl, 'https://platform.example/Tools/hep_1/')
+    const wildcard = launchAddress(root, '0.0.0.0', '18221', nat.publicUrl)
+    assert.deepEqual(wildcard, { ...nat, host: '0.0.0.0' })
     for (const url of ['ftp://platform.example/Tools/hep_1/', 'https://user:pass@platform.example/Tools/hep_1/',
       'https://platform.example/Tools/hep_1/?key=example', 'https://platform.example/Tools/hep_1/#section',
       'https://platform.example/wrong/', 'http://0.0.0.0/Tools/hep_1/']) {
       assert.throws(() => launchAddress(root, '127.0.0.1', '18221', url))
     }
     assert.equal(readFileSync(file, 'utf8'), before)
+    writeFileSync(file, 'invalid JSON')
+    assert.equal(launchAddress(root, '0.0.0.0', undefined, nat.publicUrl).publicUrl, nat.publicUrl)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('换环境时旧 HTTP IP 和失效 state 不再作为显式入口，显式域名与 HTTPS 继续保留', () => {
+test('过往运行记录和业务配置无法覆盖启动参数及缺省端口', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-address-migration-'))
   try {
     mkdirSync(join(root, 'config'), { recursive: true })
@@ -141,8 +152,9 @@ test('换环境时旧 HTTP IP 和失效 state 不再作为显式入口，显式�
       managementUrl: 'https://proxy.example/hep/', managementUrlMode: 'explicit',
       publicOrigin: 'https://business.example', publicOriginMode: 'explicit', port: 53106,
     }}))
-    const explicit = launchAddress(root, '127.0.0.1', '18120')
+    const explicit = launchAddress(root, '127.0.0.1', undefined, 'https://proxy.example/hep/')
     assert.equal(explicit.publicUrl, 'https://proxy.example/hep/')
+    assert.equal(explicit.port, 18120)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -221,8 +233,14 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
   await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve))
   const port = socket.address().port
   await new Promise(resolve => socket.close(resolve))
+  assert.notEqual(port, 18120)
   const file = join(data, 'config/business-access.json')
-  writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: { managementUrl: `http://127.0.0.1:${port}/hep/` } }))
+  const authoredAccess = '{ invalid gateway config'
+  writeFileSync(file, authoredAccess)
+  const platformEnv = join(repo, 'config/hep-platform.env')
+  mkdirSync(dirname(platformEnv), { recursive: true })
+  writeFileSync(platformEnv, `HEP_PLATFORM_HOST=127.0.0.1\nHEP_PLATFORM_PORT=${port}\n`)
+  const projection = join(data, '.local/platform-service/public/entry.json')
   const manager = join(root, 'manager-home'), toolHome = join(root, 'tool-home')
   mkdirSync(manager); mkdirSync(toolHome)
   const env = { ...process.env, HOME: toolHome, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: repo, HARNESS_MANAGER_DSH_HOME: manager, HARNESS_ASSET_ROOT: data, HEP_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10', HARNESS_PYTHON: process.env.HEP_PYTHON ?? process.env.HARNESS_PYTHON ?? '/usr/bin/python3.10' }
@@ -240,6 +258,7 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     assert.equal(dry.status, 0, dry.stderr || dry.stdout)
     assert.equal(JSON.parse(dry.stdout).node_heap_mb, 8192)
     assert.equal(managedState(data, repo), undefined)
+    assert.equal(existsSync(projection), false)
     const restored = join(data, '.local/instances/restored/instance.json')
     mkdirSync(dirname(restored), { recursive: true })
     writeFileSync(restored, '{}')
@@ -256,7 +275,11 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     assert.equal(state().nodeHeapMb, 8192)
     assert.match(readFileSync(join(data, 'fixture-node-options.txt'), 'utf8'), /--max-old-space-size=8192$/)
     assert.equal(state().status, 'running')
-    assert.equal(JSON.parse(readFileSync(join(data, 'config/business-access.json'))).gateway.managementUrlMode, 'auto', '自动入口经过子进程启动仍为自动模式')
+    assert.equal(state().publicUrlExplicit, false)
+    assert.deepEqual(JSON.parse(readFileSync(projection, 'utf8')), {
+      schemaVersion: 1, workspaceId: 'workspace-lifecycle-probe', publicUrl: `http://127.0.0.1:${port}/hep/`,
+    })
+    assert.equal(readFileSync(file, 'utf8'), authoredAccess, '自动入口不回写版本化配置')
     assert.equal(cli('start').status, 0)
     assert.equal(readFileSync(auditMarker, 'utf8'), '2', '平台已经运行时也报告镜像诊断')
     assert.equal(state().pid, pid)
@@ -278,7 +301,6 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     assert.equal(unavailable.status, 0, unavailable.stderr)
     assert.match(unavailable.stderr, /Runtime 镜像诊断未完成，平台继续启动/)
     assert.equal(state().pid, pid)
-    assert.equal(state().pid, pid)
     rmSync(unit)
     for (const mode of ['failed', 'stall']) {
       writeFileSync(health, mode)
@@ -296,11 +318,13 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     writeFileSync(health, 'running')
     const invalid = join(data, 'fixture-invalid.txt')
     writeFileSync(invalid, 'stale')
+    const published = readFileSync(projection)
     const blocked = cli('restart')
     assert.notEqual(blocked.status, 0)
     assert.match(blocked.stderr, /扩展尚未按当前来源构建/)
     assert.equal(state().pid, pid, '启动检查失败必须保留正在运行的平台')
     assert.equal(state().status, 'running')
+    assert.deepEqual(readFileSync(projection), published)
     rmSync(invalid)
     for (const value of ['0', '-1', '1.5', 'no', 'Infinity', '9007199254740992']) {
       const rejected = cli('restart', '--max-old-space-size', value)
@@ -319,14 +343,21 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     assert.equal(cli('restart').status, 0)
     assert.notEqual(state().pid, pid)
     assert.equal(state().nodeHeapMb, 6144, '未指定堆上限时沿用上次设置')
-    assert.equal(JSON.parse(readFileSync(join(data, 'config/business-access.json'))).gateway.managementUrlMode, 'auto', '重启保留自动入口模式')
+    assert.equal(state().publicUrlExplicit, false)
+    assert.equal(readFileSync(file, 'utf8'), authoredAccess)
     const publicUrl = 'https://platform.example/hep/'
-    const nat = cli('restart', '--host', '127.0.0.1', '--port', String(port), '--public-url', publicUrl)
+    const nat = cli('restart', '--public-url', publicUrl, '--save')
     assert.equal(nat.status, 0, nat.stderr || nat.stdout)
     assert.equal(state().status, 'running', '健康检查访问本机监听，不请求不可达的公网示例地址')
     assert.equal(state().url, `http://127.0.0.1:${port}/hep/`)
     assert.equal(state().publicUrl, publicUrl)
-    assert.equal(platformGroupUrl(data, 'example'), publicUrl + 'mcp/groups/example/v2')
+    assert.equal(state().publicUrlExplicit, true)
+    assert.equal(JSON.parse(readFileSync(projection, 'utf8')).publicUrl, publicUrl)
+    const groupEntry = spawnSync(process.execPath, ['--input-type=module', '-e',
+      "import { platformGroupUrl } from './platform/plugin/src/business-control/group-link.ts'; console.log(platformGroupUrl(process.argv[1], 'example'))", data],
+    { cwd: repo, env: { ...env, HEP_ROOT: repo }, encoding: 'utf8' })
+    assert.equal(groupEntry.status, 0, groupEntry.stderr)
+    assert.equal(groupEntry.stdout.trim(), publicUrl + 'mcp/groups/example/v2')
     assert.equal(cli('restart').status, 0)
     assert.equal(state().publicUrl, publicUrl)
     assert.equal(state().port, port)
@@ -334,18 +365,16 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     for (const explicit of ['http://platform.example/hep/', 'http://192.0.2.1:18121/hep/']) {
       const changed = cli('restart', '--public-url', explicit)
       assert.equal(changed.status, 0, changed.stderr || changed.stdout)
-      // HTTP NAT 地址只有在本次启动明确提供 --public-url 时才保留；
-      // 无参数重启会按当前机器入口重新派生，避免复制旧 state 后继续指向旧环境。
-      const restarted = explicit.startsWith('http://192.0.2.1')
-        ? cli('restart', '--public-url', explicit)
-        : cli('restart')
+      assert.equal(state().publicUrl, explicit)
+      const restarted = cli('restart')
       assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout)
-      assert.equal(state().publicUrl, explicit, '显式 HTTP 域名和 NAT IP 在重启后保持')
+      assert.equal(state().publicUrl, publicUrl, '临时地址在下次重启时恢复为保存值')
       assert.equal(state().host, '127.0.0.1')
     }
     assert.equal(cli('restart', '--public-url', publicUrl).status, 0)
     assert.equal(cli('stop').status, 0)
     assert.equal(state().status, 'stopped')
+    assert.equal(existsSync(projection), false)
     assert.equal(cli('stop').status, 0)
     writeFileSync(invalid, 'stale')
     const blockedStart = cli('start')
@@ -361,6 +390,7 @@ http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
     assert.match(failedStart.stderr, /\[REDACTED\]/)
     assert.doesNotMatch(failedStart.stderr, /fixture-secret|fixture-query|old-secret/)
     assert.match(failedStart.stderr, /日志：/)
+    assert.equal(existsSync(projection), false)
     assert.equal(cli('start').status, 0)
     assert.equal(state().nodeHeapMb, 6144, '停止后再启动保留堆上限')
     assert.equal(state().publicUrl, publicUrl, '停止后启动仍保留公开入口')
@@ -415,9 +445,9 @@ if (process.argv[3] === 'start') {
     await new Promise(resolve => nextSocket.listen(0, '127.0.0.1', resolve))
     const configuredPort = nextSocket.address().port
     await new Promise(resolve => nextSocket.close(resolve))
-    const platformEnv = join(repo, 'config/hep-platform.env')
-    mkdirSync(dirname(platformEnv), { recursive: true })
-    writeFileSync(platformEnv, `HEP_PLATFORM_PORT=${configuredPort}\n`)
+    assert.notEqual(configuredPort, 18120)
+    const nextInstallation = `HEP_PLATFORM_HOST=127.0.0.1\nHEP_PLATFORM_PORT=${configuredPort}\n`
+    writeFileSync(platformEnv, nextInstallation)
     const restarted = cli('restart')
     assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout)
     assert.notEqual(state().pid, priorPid)
@@ -425,7 +455,7 @@ if (process.argv[3] === 'start') {
     assert.ok(ownsPort(state().pid, '127.0.0.1', configuredPort))
     assert.equal(cli('restart', '--set', `HEP_PLATFORM_PORT=${port}`).status, 0)
     assert.equal(state().port, port)
-    assert.equal(readFileSync(platformEnv, 'utf8'), `HEP_PLATFORM_PORT=${configuredPort}\n`)
+    assert.equal(readFileSync(platformEnv, 'utf8'), nextInstallation)
     assert.equal(cli('restart').status, 0)
     assert.equal(state().port, configuredPort)
     assert.ok(ownsPort(state().pid, '127.0.0.1', configuredPort))

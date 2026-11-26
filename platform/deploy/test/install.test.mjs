@@ -875,7 +875,8 @@ test('安装后启动放行平台和网关端口并启用自启动；防火墙�
   process.env.HEP_TEST_FIREWALL_LOG = calls
   try {
     install({ ...options(path, prefix), host: '127.0.0.1', port: 18121, start: true })
-    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), ['--host', '127.0.0.1', '--port', '18121'])
+    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), [])
+    assert.match(readFileSync(join(prefix, 'config/hep-platform.env'), 'utf8'), /HEP_PLATFORM_HOST=127\.0\.0\.1[\s\S]*HEP_PLATFORM_PORT=18121/)
     assert.deepEqual(JSON.parse(readFileSync(autostart, 'utf8')), ['enable'])
     const changes = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse).filter(row => row.some(value => value.startsWith('--add-port')))
     assert.deepEqual(changes, [
@@ -883,7 +884,8 @@ test('安装后启动放行平台和网关端口并启用自启动；防火墙�
       ['--zone=public', '--add-port=53105/tcp'], ['--zone=public', '--permanent', '--add-port=53105/tcp'],
     ])
     install({ ...options(path, prefix + '-wildcard'), host: '0.0.0.0', publicUrl: 'http://172.16.138.235:18121/hep/', port: 18121, start: true })
-    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), ['--host', '0.0.0.0', '--port', '18121', '--public-url', 'http://172.16.138.235:18121/hep/'])
+    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), [])
+    assert.match(readFileSync(join(prefix + '-wildcard', 'config/hep-platform.env'), 'utf8'), /HEP_PLATFORM_PUBLIC_URL=http:\/\/172\.16\.138\.235:18121\/hep\//)
     rmSync(output)
     process.env.HEP_TEST_FIREWALL_DENY = 'yes'
     assert.throws(() => install({ ...options(path, prefix + '-denied'), host: '127.0.0.1', start: true }), /安装目录已保留.*防火墙配置失败/)

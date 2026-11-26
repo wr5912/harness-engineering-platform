@@ -6,10 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 import { defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
-import { platformEntryUrl, validatePlatformEntryUrl } from './plugin/src/business-control/group-link.ts'
-import { initializeBusinessGateway } from './plugin/src/business-control/configuration.ts'
-import { addressRequiresMigration, automaticAddress, platformAddressArgs, processBirth } from './plugin/src/business-control/runtime-address.ts'
-import { prepareBusinessRuntimeFile } from './plugin/src/business-control/secret-file.ts'
+import { platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl } from './plugin/src/platform-entry.ts'
+import { ownsLocalAddress, platformAddressArgs } from './plugin/src/business-control/runtime-address.ts'
 import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business-readiness.mts'
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
@@ -22,28 +20,6 @@ const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
-function rewritePlatformOwnedUrls(path: string, previousEntry: string | undefined, currentEntry: string) {
-  if (!existsSync(path) || !previousEntry) return
-  const oldUrl = new URL(previousEntry), nextUrl = new URL(currentEntry)
-  const value = json(path)
-  const visit = (item: any): any => {
-    if (typeof item === 'string') {
-      try {
-        const url = new URL(item)
-        if (url.hostname === oldUrl.hostname && (url.port === oldUrl.port || [String(DEFAULT_PLATFORM_PORT), '18121'].includes(url.port)) && url.pathname.startsWith('/hep')) {
-          url.protocol = nextUrl.protocol; url.hostname = nextUrl.hostname; url.port = nextUrl.port
-          return url.href
-        }
-      } catch {}
-      return item
-    }
-    if (Array.isArray(item)) return item.map(visit)
-    if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, visit(child)]))
-    return item
-  }
-  const saved = `${JSON.stringify(visit(value), null, 2)}\n`, before = readFileSync(path, 'utf8')
-  if (saved !== before) writeFileSync(path, saved, { mode: 0o600 })
-}
 export function platformNodeOptions(options = '', heapMb = DEFAULT_HEAP_MB): string {
   const heap = `--max-old-space-size=${heapMb}`
   return options.trimEnd().endsWith(heap) ? options : `${options} ${heap}`.trim()
@@ -85,14 +61,19 @@ function previousState(dataRoot: string): State | undefined {
     if (stored.programRoot === programRoot && stored.dataRoot === resolve(dataRoot)) return stored
   } catch { /* 首次启动没有历史记录。 */ }
 }
-function atomic(path: string, value: unknown, business = false) {
+function atomic(path: string, value: unknown) {
   const temporary = `${path}.${process.pid}.tmp`
   writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
-  if (business) prepareBusinessRuntimeFile(temporary)
   renameSync(temporary, path)
 }
 
-export { processBirth } from './plugin/src/business-control/runtime-address.ts'
+export { processBirth } from './plugin/src/platform-entry.ts'
+
+function recordPlatformReadiness(state: State, phase: 'running' | 'initializing') {
+  if (phase === 'running') publishPlatformEntry(state.dataRoot, state.publicUrl ?? state.url)
+  state.phase = phase
+  atomic(workspaceLocalPath(state.dataRoot, 'platform-service', 'state.json'), state)
+}
 
 export function managedState(dataRoot: string, expectedProgram = programRoot): State | undefined {
   const path = workspaceLocalPath(dataRoot, 'platform-service', 'state.json')
@@ -135,40 +116,46 @@ async function httpPhase(url: string): Promise<'running' | 'initializing' | 'una
   } catch { return 'unavailable' }
 }
 
+function routeSourceIPv4(): string | undefined {
+  const route = spawnSync('ip', ['-j', '-4', 'route', 'get', '1.1.1.1'], { encoding: 'utf8', timeout: 5000 })
+  if (route.status !== 0) return undefined
+  try {
+    const source = JSON.parse(route.stdout)[0]?.prefsrc
+    if (typeof source === 'string' && isIP(source) === 4 && ownsLocalAddress(source)) return source
+  } catch { return undefined }
+}
+
+export function automaticPublicIPv4(
+  interfaces = networkInterfaces(),
+  routeSource = routeSourceIPv4(),
+): string | undefined {
+  const addresses = [...new Set(Object.values(interfaces).flatMap(items =>
+    (items ?? []).filter(item => item.family === 'IPv4' && !item.internal).map(item => item.address)))]
+  if (routeSource && !routeSource.startsWith('127.')) return routeSource
+  if (addresses.length === 1) return addresses[0]
+}
+
 export function launchAddress(dataRoot: string, host?: string, port?: string, publicUrl?: string): { host: string; port: number; url: string; publicUrl: string } {
-  let configured: URL | undefined
-  const access = join(dataRoot, 'config/business-access.json')
-  if (existsSync(access) && json(access).gateway?.managementUrl !== undefined) configured = new URL(platformEntryUrl(dataRoot))
-  const gateway = existsSync(access) ? json(access).gateway : undefined
-  const autoConfigured = automaticAddress(gateway?.managementUrl, gateway?.managementUrlMode)
-  const previous = previousState(dataRoot)
-  const local = (value: string) => Object.values(networkInterfaces()).flat().some(item => item?.address === value)
-  const separate = configured && (configured.protocol === 'https:' || !local(configured.hostname)
-    || previous?.publicUrl === configured.href && previous.publicUrl !== previous.url)
-  if (!host && separate && previous && (previous.host === '0.0.0.0' || local(previous.host))) host = previous.host
-  if (!host && (!configured || separate)) {
-    const route = spawnSync('ip', ['-j', '-4', 'route', 'get', '1.1.1.1'], { encoding: 'utf8', timeout: 5000 })
-    try { host = JSON.parse(route.stdout)[0].prefsrc } catch { throw new Error('无法确定本机 IPv4，请指定 --host') }
-  }
-  host ??= configured!.hostname
+  host ??= automaticPublicIPv4()
+  if (!host) throw new Error('无法确定本机 IPv4，请指定 --host')
   if (isIP(host) !== 4 || host === '255.255.255.255' || Number(host.split('.')[0]) >= 224) throw new Error('--host 必须是 IPv4 地址')
-  if (host !== '0.0.0.0' && !local(host)) throw new Error(`监听地址 ${host} 不属于本机；请用 --host 指定本机地址`)
-  const configuredPort = configured?.port || (configured ? 80 : DEFAULT_PLATFORM_PORT)
-  const number = port === undefined ? Number(separate ? previous?.port ?? (autoConfigured ? configuredPort : DEFAULT_PLATFORM_PORT) : configuredPort) : Number(port)
+  if (host !== '0.0.0.0' && !ownsLocalAddress(host)) throw new Error(`监听地址 ${host} 不属于本机；请用 --host 指定本机地址`)
+  const number = Number(port ?? DEFAULT_PLATFORM_PORT)
   if (!Number.isInteger(number) || number < 1 || number > 65535) throw new Error('--port 必须是 1 至 65535 的整数')
-  const sites = join(dataRoot, 'config/sites.json')
-  const base = existsSync(sites) ? json(sites).platform : '/hep/'
-  if (typeof base !== 'string' || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw new Error('config/sites.json 的平台基址无效')
+  const base = platformBasePath(dataRoot)
   const wildcard = host === '0.0.0.0'
-  const advertised = wildcard ? Object.values(networkInterfaces()).flat().find(item => item?.family === 'IPv4' && !item.internal)?.address : host
-  if (!advertised && !publicUrl) throw new Error('没有可用的本机 IPv4，请指定 --public-url')
   const url = `http://${wildcard ? '127.0.0.1' : host}:${number}${base}`
-  const advertisedUrl = `http://${advertised ?? '127.0.0.1'}:${number}${base}`
-  if (publicUrl && new URL(publicUrl).hash) throw new Error('--public-url 不能包含片段')
-  const migrateSaved = !publicUrl && configured && addressRequiresMigration(configured.href, gateway?.managementUrlMode, advertised)
-  const entry = validatePlatformEntryUrl(dataRoot, publicUrl ?? (configured && !autoConfigured && !migrateSaved ? configured.href : advertisedUrl))
-  if (new URL(entry).pathname !== base) throw new Error('平台管理入口与站点基址不一致')
-  return { host, port: number, url, publicUrl: entry }
+  if (!publicUrl) {
+    const advertised = wildcard ? automaticPublicIPv4() : host
+    if (!advertised) throw new Error('无法确定对外发布的本机 IPv4，请指定 --public-url')
+    publicUrl = `http://${advertised}:${number}${base}`
+  }
+  return { host, port: number, url, publicUrl: validatePlatformEntryUrl(dataRoot, publicUrl) }
+}
+
+export function platformAddressFromEnvironment(dataRoot: string, configuration: ReturnType<typeof loadEnvironment>) {
+  return launchAddress(dataRoot, configuration.HEP_PLATFORM_HOST?.value as string | undefined,
+    configuration.HEP_PLATFORM_PORT?.value?.toString(), configuration.HEP_PLATFORM_PUBLIC_URL?.value as string | undefined)
 }
 
 function privateArgs(args: string[]) { return [join(programRoot, 'platform/dsh-platform-internal.py'), ...args] }
@@ -382,7 +369,7 @@ async function waitForService(dataRoot: string): Promise<State> {
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     const state = managedState(dataRoot)
-    if (state && ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url) !== 'unavailable') return state
+    if (state && state.phase !== 'starting' && ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url) !== 'unavailable') return state
     if (probe('systemctl', ['--user', 'is-failed', autostartService]).status === 0) break
     await delay(200)
   }
@@ -391,12 +378,12 @@ async function waitForService(dataRoot: string): Promise<State> {
 
 async function stop(dataRoot: string) {
   const state = managedState(dataRoot)
-  if (!state) return
+  const projection = platformEntryProjectionPath(dataRoot)
+  if (!state) { rmSync(projection, { force: true }); return }
   try { process.kill(state.detached ? -state.pid : state.pid, 'SIGTERM') }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
   for (let n = 0; n < 300; n++) {
-    // 保留上次监听地址，公开入口使用 NAT/反代时下次启动仍可复用原端口。
-    if (processBirth(state.pid) !== state.birth) return
+    if (processBirth(state.pid) !== state.birth) { rmSync(projection, { force: true }); return }
     await delay(100)
   }
   throw new Error(`平台 PID ${state.pid} 未在 30 秒内退出；请检查日志 ${state.log}，未强制终止`)
@@ -430,7 +417,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
       while (Date.now() < deadline) {
         if (failure || processBirth(state.pid) !== state.birth) throw new Error(`原平台启动失败；日志：${state.log}`)
         if (ownsPort(state.pid, state.host, state.port) && await httpPhase(state.url) === 'running') {
-          state.phase = 'running'; atomic(join(service, 'state.json'), state)
+          recordPlatformReadiness(state, 'running')
           return state
         }
         await delay(100)
@@ -457,8 +444,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
 
 启动选项：
   --host IPv4                  本机监听地址，默认沿用当前配置或自动确定
-  --port 端口                  监听端口，默认 ${DEFAULT_PLATFORM_PORT}；已有配置时沿用
-  --public-url URL             对外访问地址，默认沿用当前配置
+  --port 端口                  监听端口，缺省为 ${DEFAULT_PLATFORM_PORT}
+  --public-url URL             对外访问地址，缺省按监听地址和站点基址确定
   --foreground                 前台运行，供 systemd 等进程管理器使用
   --max-old-space-size MiB      Node.js 老生代堆上限，首次默认 8192 MiB（8 GiB）
                                重启、再次启动和更新沿用上次设置；需改值时使用 restart
@@ -537,7 +524,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       const { preparedNativePnpm, prepareNativePnpm } = await import('./build-env.mts')
       const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
       if (!env.HEP_PNPM) env = { ...env, HEP_PNPM: nativePnpm }
-      if (!offline) args.push('--native-pnpm', nativePnpm)
+      args.push('--native-pnpm', nativePnpm)
     }
     const result = spawnSync(python(), privateArgs(args), { stdio: 'inherit', env })
     if (result.error) throw new Error('无法执行 Python 3.10+；请检查 HARNESS_PYTHON')
@@ -574,16 +561,16 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   }
   const defined = (key: string) => configuration[key]?.source?.layer !== 'schema' ? configuration[key]?.value : undefined
   const previous = previousState(dataRoot)
-  const requested = flags.has('--recover') && previous?.phase === 'stopped' ? previous : undefined
-  const host = requested?.host ?? defined('HEP_PLATFORM_HOST')
-  const port = requested?.port ?? defined('HEP_PLATFORM_PORT')
-  const publicUrl = requested?.publicUrl ?? defined('HEP_PLATFORM_PUBLIC_URL')
-  const address = command === 'stop' ? undefined : launchAddress(dataRoot, host === undefined ? undefined : String(host), port === undefined ? undefined : String(port), publicUrl === undefined ? undefined : String(publicUrl))
-  const nodeHeapMb = Number(requested?.nodeHeapMb ?? defined('HEP_PLATFORM_HEAP_MB') ?? previous?.nodeHeapMb ?? DEFAULT_HEAP_MB)
+  let address: ReturnType<typeof launchAddress> | undefined
+  if (command !== 'stop') {
+    try { address = platformAddressFromEnvironment(dataRoot, configuration) }
+    catch (error) { throw new ConfigurationError((error as Error).message) }
+  }
+  const nodeHeapMb = Number(defined('HEP_PLATFORM_HEAP_MB') ?? previous?.nodeHeapMb ?? DEFAULT_HEAP_MB)
   if (!Number.isSafeInteger(nodeHeapMb) || nodeHeapMb <= 0) throw new Error('--max-old-space-size 必须是正整数，单位 MiB（8 GiB = 8192 MiB）')
-  const explicitPublicUrl = requested ? (requested.publicUrlExplicit ?? requested.publicUrl !== requested.url) : publicUrl !== undefined
+  const explicitPublicUrl = defined('HEP_PLATFORM_PUBLIC_URL') !== undefined
   const explicitHeap = defined('HEP_PLATFORM_HEAP_MB') !== undefined
-  const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address, explicitPublicUrl)] : []
+  const startArgs = address ? ['start', ...(flags.has('--recover') ? ['--applied'] : []), ...platformAddressArgs(address)] : []
   if (flags.has('--dry-run')) {
     const { checked } = await checkStart(startArgs)
     console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: nodeHeapMb }, null, 2))
@@ -608,10 +595,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       return 0
     }
     if (command === 'restart') { systemctl(['stop', autostartService]); await stop(dataRoot) }
-    const previous = previousState(dataRoot)
     mkdirSync(service, { recursive: true })
-    atomic(join(service, 'state.json'), { detached: true, programRoot, dataRoot, log: join(service, 'platform.log'), ...previous, ...address!,
-      pid: 0, birth: '', phase: 'stopped', nodeHeapMb, publicUrlExplicit: explicitPublicUrl })
     if (overrides.length && !flags.has('--save')) atomic(requestPath, overrides)
     else rmSync(requestPath, { force: true })
     rmSync(join(service, 'explicit-stop'), { force: true })
@@ -653,23 +637,16 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     await reportBusinessRuntimeImages(programRoot, dataRoot)
     rmSync(join(service, 'explicit-stop'), { force: true })
     console.log(preflightSummary(checked, dataRoot))
-    const accessPath = join(dataRoot, 'config/business-access.json')
-    const before = existsSync(accessPath) ? readFileSync(accessPath, 'utf8') : undefined
-    let saved: string | undefined
-    // 数据尚未初始化时由浏览器引导建立配置，不能预先制造不完整数据根。
-    if (existsSync(join(dataRoot, 'workspace.json'))) {
-      const managementMode = explicitPublicUrl || address!.publicUrl !== address!.url ? 'explicit' : 'auto'
-      initializeBusinessGateway(dataRoot, address!.publicUrl, address!.host, undefined, managementMode)
-      rewritePlatformOwnedUrls(accessPath, before ? JSON.parse(before).gateway?.managementUrl : undefined, address!.publicUrl)
-      rewritePlatformOwnedUrls(join(dataRoot, 'mcp/manager.json'), before ? JSON.parse(before).gateway?.managementUrl : undefined, address!.publicUrl)
-      saved = readFileSync(accessPath, 'utf8')
-    }
+    rmSync(platformEntryProjectionPath(dataRoot), { force: true })
     const log = join(service, 'platform.log')
     const logOffset = existsSync(log) ? statSync(log).size : 0
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
     const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
-    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: { ...launchEnvironment, ...platformValues, ...nativeModelEnvironment(configuration, launchEnvironment), NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb) } })
+    const child = spawn(python(), privateArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: {
+      ...launchEnvironment, ...platformValues, ...nativeModelEnvironment(configuration, launchEnvironment),
+      NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb),
+    } })
     if (fd !== undefined) closeSync(fd)
     let failure: Error | undefined
     child.on('error', error => { failure = error })
@@ -679,12 +656,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       console.error(`平台子进程退出：${JSON.stringify(exit)}`)
       resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))
     }))
-    if (!child.pid) {
-      if (saved && readFileSync(accessPath, 'utf8') === saved) {
-        if (before === undefined) rmSync(accessPath); else writeFileSync(accessPath, before, { mode: 0o600 })
-      }
-      throw new Error('无法执行 Python 3.10+；平台未启动')
-    }
+    if (!child.pid) throw new Error('无法执行 Python 3.10+；平台未启动')
     const state: State = { pid: child.pid, birth: processBirth(child.pid)!, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log, phase: 'starting', detached: true, nodeHeapMb }
     atomic(join(service, 'state.json'), state)
     const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
@@ -708,8 +680,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         if (ownsPort(state.pid, state.host, state.port)) {
           const phase = await httpPhase(state.url)
           if (phase !== 'unavailable') {
-            state.phase = phase
-            atomic(join(service, 'state.json'), state)
+            recordPlatformReadiness(state, phase)
             console.log(`平台${state.phase === 'initializing' ? '等待初始化' : '已启动'}：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${log}`)
             if (state.phase === 'running') await reportBusinessReadiness(programRoot, dataRoot)
             unlock()
@@ -729,9 +700,6 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       throw new Error(`平台启动等待超过 ${foreground ? '10 分钟' : '60 秒'}${detail ? `；最近诊断：\n${detail}` : ''}\n日志：${log}`)
     } catch (error) {
       child.unref()
-      if (saved && readFileSync(accessPath, 'utf8') === saved && processBirth(state.pid) !== state.birth) {
-        if (before === undefined) rmSync(accessPath); else writeFileSync(accessPath, before, { mode: 0o600 })
-      }
       throw error
     } finally { process.off('SIGINT', sigint); process.off('SIGTERM', sigterm) }
   } finally { unlock() }

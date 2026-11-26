@@ -1,3 +1,4 @@
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -209,7 +210,7 @@ test('原生 Fetch 首页与业务 Connection 共用简化响应合同，版本�
 })
 
 test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组与直连保留凭据原子热更新', async t => {
-  const { ctx, control, context } = await setup(t, { sharedDevelopment: true, noSecret: true, runtimeInputsOnly: true })
+  const { ctx, control, context, headers } = await setup(t, { sharedDevelopment: true, noSecret: true, runtimeInputsOnly: true })
   const root = control.assetRoot, calls = [], sourceRoutes = []
   let origin
   const upstream = createServer(async (request, response) => {
@@ -241,9 +242,7 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
   t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   origin = `http://127.0.0.1:${upstream.address().port}`
-  const accessPath = join(root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
-  access.gateway.managementUrl = `${origin}/hep/`
-  writeFileSync(accessPath, JSON.stringify(access))
+  bindPlatformEntry(root, `${origin}/hep/`)
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
   writeMcpFixture(join(root, 'config/mcp-manager.json'), { sharedToken: 'a'.repeat(64), servers: [
@@ -259,11 +258,20 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
     connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     effect: create => create(), on() {}, provide(name, value) { this[name] = value } }
   platformManager.apply(platform, { servers: { get: () => [] }, groups: { get: () => [] }, sharedToken: { get: () => '' } })
-  await ctx.plugin({ name: 'projected-real-business-manager', inject: ['businessRuntime', 'webServer', 'connection', 'tools'], apply(inner) {
+  const loaded = ctx.plugin({ name: 'projected-real-business-manager', inject: ['businessRuntime', 'agents', 'tools'], apply(inner) {
     manager.apply(inner, { servers: { get: () => [{ id: 'source', serverName: 'candidate-source', enabled: true,
       specUrl: 'http://127.0.0.1:1/old', tools: { mode: 'all', names: [] } }] },
     groups: { get: () => [{ id: 'candidate', members: [{ serverId: 'source', names: ['echo'] }] }] }, sharedToken: { get: () => '' } })
   } })
+  await loaded
+  assert.equal(loaded.state, 2)
+  assert.equal(typeof ctx.get('mcpSessionManager')?.listGroupTools, 'function')
+  const managementPath = '/api/mcp-manager'
+  assert.ok(sourceRoutes.some(route => route.path === '/hep' + managementPath))
+  const localManagement = await fetch(`http://127.0.0.1:${ctx.webServer.port}${managementPath}`, {
+    headers: headers('A', managementPath, 'GET'),
+  })
+  assert.equal(localManagement.status, 404)
   const sessionId = 'projected-real-session'
   control.bindSession(context('A'), sessionId)
   const runtime = ctx.get('businessRuntime')
@@ -975,7 +983,8 @@ test('独立业务监听真实认证和代理，清除自报主体及凭据，�
   const provider = createServer(async (req, res) => { let text = ''; for await (const bytes of req) text += bytes; const input = JSON.parse(text), expiresAt = new Date(Date.now() + 60000).toISOString(); calls.push(req.url); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(req.url.startsWith('/auth') ? { authenticated: input.credential === (req.url === '/auth-instance' ? 'B' : 'A'), subjectId: 'A', credentialId: 'fixture-A', expiresAt } : { valid: true, subjectId: input.subjectId, expiresAt })) }); provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => new Promise(resolve => provider.close(resolve)))
   const config = { schemaVersion: 1, enabled: true, authentication: { endpoint: `http://127.0.0.1:${provider.address().port}/auth` }, identityTrust: { endpoint: `http://127.0.0.1:${provider.address().port}/trust` }, agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A'], actions: ['*'] }, { agentId: 'hidden-agent', enabled: true, subjects: ['B'], actions: ['*'] }] }; const save = () => writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify(config)); save()
   const secret = randomBytes(48), secretPath = join(assetRoot, 'business.secret'); writeFileSync(secretPath, secret); const seen = new Map()
-  config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, managementUrl: 'http://127.0.0.1:3090', instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'hidden-agent', instanceId: 'hidden-instance' }] }; save()
+  config.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'hidden-agent', instanceId: 'hidden-instance' }] }; save()
+  bindPlatformEntry(assetRoot, 'http://127.0.0.1:3090/hep/')
   const upstream = createServer((req, res) => { try { const assertion = verifyBusinessAssertion(secret, req.headers, req.method, req.url, binding, seen); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ subjectId: assertion.context.subject.id, rawCredential: !!req.headers.authorization, path: req.url })) } catch { res.writeHead(403); res.end() } }); upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening'); t.after(() => new Promise(resolve => upstream.close(resolve)))
   writeFileSync(join(assetRoot, '.local/instances/soc-business/instance.json'), JSON.stringify({ workspace_id: binding.workspaceId, source_id: 'business:soc', asset_root: assetRoot, agent_id: 'soc', web_base_path: '/agents/soc/instances/soc-business/', business_control: { runtime_generation: binding.runtimeGeneration, source_digest: binding.sourceDigest, origin: `http://127.0.0.1:${upstream.address().port}` } }))
   const gateway = await startBusinessGateway(assetRoot, { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: 'soc', instanceId: 'soc-business' }, { agentId: 'hidden-agent', instanceId: 'hidden-instance' }] }); t.after(() => gateway.close()); const frontFetch = (url, options) => new Promise((resolve, reject) => { const request = httpRequest(url, options, response => { const chunks = []; response.on('data', data => chunks.push(data)); response.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: response.statusCode, headers: response.headers }))) }); request.on('error', reject); request.end() }); const origin = `http://127.0.0.1:${gateway.server.address().port}`, path = '/agents/soc/instances/soc-business/api/session/list', headers = { host: 'business.localhost:0' }
@@ -986,7 +995,7 @@ test('独立业务监听真实认证和代理，清除自报主体及凭据，�
   const externalDirectory = await (await frontFetch(origin + '/', { method: 'GET', headers: { ...headers, authorization: 'Bearer A' } })).text()
   assert.match(externalDirectory, /第三方访问控制优先/); assert.match(externalDirectory, /手动兜底动作/); assert.match(externalDirectory, /正常工具许可由第三方按每次实际请求决定/)
   delete config.accessAuthorization; save()
-  config.gateway.managementUrl = 'http://127.0.0.1:18120'; save()
+  bindPlatformEntry(assetRoot, 'http://127.0.0.1:18120/hep/')
   const movedManagement = await (await frontFetch(origin + '/', { method: 'GET', headers: { ...headers, authorization: 'Bearer A' } })).text()
   assert.match(movedManagement, /127\.0\.0\.1:18120/)
   assert.doesNotMatch(movedManagement, /127\.0\.0\.1:3090/)

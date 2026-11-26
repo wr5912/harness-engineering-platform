@@ -7,16 +7,19 @@ import { join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { readManifest } from './manifest.mts'
-import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
+import { rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
 import { installRuntime } from './runtime.mts'
 import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
 import { inspectDataRoot } from './data.mts'
 import { restoreRepository } from './repository.mts'
 import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
-import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
+import { validatePlatformEntryUrl } from '../plugin/src/platform-entry.ts'
+import { initializeBusinessAccess } from '../plugin/src/business-control/configuration.ts'
+import { platformAddressFromEnvironment } from '../lifecycle.mts'
+import { DEFAULT_BUSINESS_GATEWAY_PORT } from '../plugin/src/business-control/runtime-address.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
-import { ensurePlatformEnvironment, platformEnvPath, readEnv, setEnvironment } from '../env/config.mts'
+import { ensurePlatformEnvironment, loadEnvironment, platformEnvPath, readEnv, setEnvironment } from '../env/config.mts'
 import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { initializeLocalAccount } from '../bootstrap/workspace.ts'
@@ -32,7 +35,7 @@ export interface InstallOptions {
   prefix: string
   dataRoot: string
   host?: string
-  port: number
+  port?: number
   gatewayPort?: number
   publicUrl?: string
   skipImage: boolean
@@ -69,6 +72,21 @@ function instanceNames(dataRoot: string): string[] {
   const root = workspaceLocalPath(dataRoot, 'instances')
   if (!existsSync(root)) return []
   return readdirSync(root).sort()
+}
+
+export function prepareInstalledFirewall(prefix: string, dataRoot: string): string[] {
+  const platform = platformAddressFromEnvironment(dataRoot, loadEnvironment({ root: prefix }))
+  const warnings = [prepareDeploymentFirewall(platform.host, [platform.port], dataRoot)]
+  const path = join(dataRoot, 'config/business-access.json')
+  if (!existsSync(path)) return warnings
+  try {
+    const access = JSON.parse(readFileSync(path, 'utf8'))
+    if (access.enabled !== true) return warnings
+    const { host = platform.host, port = DEFAULT_BUSINESS_GATEWAY_PORT } = access.gateway ?? {}
+    if (typeof host !== 'string' || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('业务网关监听配置无效')
+    warnings.push(prepareDeploymentFirewall(host, [port], dataRoot))
+  } catch { warnings.push('业务网关端口放行未完成，请核对网关配置和防火墙') }
+  return warnings
 }
 
 export function inspectBundle(options: InstallOptions, updating = false) {
@@ -200,7 +218,7 @@ export function install(options: InstallOptions): InstallReport {
       // 现场状态恢复会排除旧缓存，随后放回本包携带的扩展制品。
       copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
     }
-    if (options.host && rewriteDeploymentAddress(dataRoot, options.host, options.port, options.gatewayPort, options.publicUrl)) {
+    if ((manifest.data || options.gatewayPort !== undefined) && initializeBusinessAccess(dataRoot, options.gatewayPort)) {
       report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
     }
     // 包内不含打包机的本地凭据；在现场状态恢复后补齐首次登录账号。
@@ -231,11 +249,15 @@ export function install(options: InstallOptions): InstallReport {
     }
     const initialModel = existsSync(platformEnvPath(prefix)) ? undefined : readBusinessDefault(dataRoot, prefix).default
     ensurePlatformEnvironment(prefix, {
-      ...(options.host ? { HEP_PLATFORM_HOST: options.host, ...(options.port ? { HEP_PLATFORM_PORT: options.port } : {}) } : {}),
-      ...(options.publicUrl ? { HEP_PLATFORM_PUBLIC_URL: options.publicUrl } : {}),
       ...(initialModel ? { HEP_LLM_PROVIDER: initialModel.provider, HEP_LLM_MODEL: initialModel.model,
         ...(initialModel.reasoningEffort ? { HEP_LLM_REASONING_EFFORT: initialModel.reasoningEffort } : {}) } : {}),
     })
+    const addressSettings = [
+      ...(options.host ? [`HEP_PLATFORM_HOST=${options.host}`] : []),
+      ...(options.port !== undefined ? [`HEP_PLATFORM_PORT=${options.port}`] : []),
+      ...(options.publicUrl ? [`HEP_PLATFORM_PUBLIC_URL=${options.publicUrl}`] : []),
+    ]
+    if (addressSettings.length) setEnvironment({ root: prefix, entries: addressSettings })
 
     if (manifest.image && !options.skipImage) {
       console.error('install: 正在导入或复用随包标准 Runtime 镜像')
@@ -350,17 +372,13 @@ export function install(options: InstallOptions): InstallReport {
   if (options.start) {
     console.error('install: 正在启动平台并启用自启动')
     if (options.host) {
-      const gatewayPath = join(dataRoot, 'config/business-access.json')
-      const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined
       try {
-        warnings.push(prepareDeploymentFirewall(options.host, [options.port,
-          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])], dataRoot))
+        warnings.push(...prepareInstalledFirewall(prefix, dataRoot))
       } catch (error) {
         throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
       }
     }
-    const args = options.host ? ['--host', options.host, '--port', String(options.port), ...(options.publicUrl ? ['--public-url', options.publicUrl] : [])] : []
-    const started = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['start', ...args], { cwd: prefix, env, stdio: 'inherit' })
+    const started = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio: 'inherit' })
     if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform start`)
     const autostart = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
     if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform autostart enable`)

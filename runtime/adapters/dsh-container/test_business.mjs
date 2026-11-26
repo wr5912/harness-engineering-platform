@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, renderBusinessInstance, syncSourceMcp } from './business.ts'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
-import { bindPlatformEntry } from '../../../platform/plugin/src/business-control/runtime-address.ts'
+import { bindPlatformEntry, platformEntryProjectionPath } from '../../../platform/plugin/src/platform-entry.ts'
 import { overrideProgramRoot } from '../../../platform/testkit/index.mts'
 import { projectedRegistration } from '../../../platform/store/gateway-projection.mts'
 const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
@@ -249,7 +249,7 @@ test('业务访问配置中的相对密钥路径按当前数据根解析并用�
 test('运行中同步旧 IP 后，新实例装配使用当前协调器，不改写数据配置', t => {
   const f = fixture(t), file = join(f.config.assetRoot, 'config/business-access.json')
   const saved = JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
-    port: 53106, publicOrigin: 'http://10.0.160.32:53106', managementUrl: 'http://10.0.160.32:18120/hep/',
+    port: 53106, publicOriginMode: 'auto',
     instances: [],
   } })
   writeFileSync(file, saved)
@@ -389,8 +389,7 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
       { id: 'legacy', url: 'http://old.invalid/mcp/groups/legacy/v2', tools }],
     groups: [],
   } }]))
-  const accessFile = join(root, 'config/business-access.json')
-  writeFileSync(accessFile, JSON.stringify({ schemaVersion: 1, enabled: true, gateway: { managementUrl: 'http://host.docker.internal:53190/' } }))
+  bindPlatformEntry(root, 'http://host.docker.internal:53190/')
   const rendered = renderBusinessInstance(f.config, f.input)
   const compose = yaml.load(rendered.compose)
   const patch = yaml.load(rendered.patch).flatMap(item => item.insert ?? [])
@@ -401,6 +400,9 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
   assert.ok(!rendered.patch.includes('old-key') && !rendered.patch.includes('old.invalid') && !rendered.patch.includes('fixture-token'))
   const mounted = compose.services.dsh.volumes.map(item => item.source)
   assert.ok(mounted.includes(dirname(projection)))
+  assert.deepEqual(compose.services.dsh.volumes.find(item => item.source === dirname(platformEntryProjectionPath(root))),
+    { type: 'bind', source: dirname(platformEntryProjectionPath(root)),
+      target: '/opt/harness-business-assets/.local/platform-service/public', read_only: true, bind: { create_host_path: false } })
   assert.ok(!mounted.includes(main) && !mounted.includes(dirname(main)) && !mounted.includes(dirname(legacyFixtureCredential(root))))
   assert.ok(!readFileSync(projection, 'utf8').includes('fixture-key'))
 })
@@ -538,8 +540,7 @@ test('本地适配器声明保留绝对模型ID，provider与非法字符仍按�
 
 test('固定来源中的平台分组连接随部署入口装配，不改写资产或外部地址', t => {
   const f = fixture(t), file = join(f.managed, 'agent.patch.yml')
-  writeFileSync(join(f.config.assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true,
-    gateway: { managementUrl: 'http://current.example/hep/' } }))
+  bindPlatformEntry(f.config.assetRoot, 'http://current.example/hep/')
   const entries = [{ insert: [{ id: 'analysis', config: { connections: { runtimeGroup: {
     id: 'threat-analysis-runtime', url: 'http://old.example/hep/mcp/groups/threat-analysis-runtime/v2' } }, external: 'http://external.example/mcp' } }] }]
   writeFileSync(file, yaml.dump(entries).replace(/^(\s*)external: /m, (_, indent) => `${indent}watch: !!js process.env.DSH_HARNESS_MODE === 'authoring'\n${indent}external: `))

@@ -45,7 +45,7 @@ def node_executable():
 
 def base_path():
     value = json.loads((asset_root() / "config" / "sites.json").read_text(encoding="utf-8"))["platform"]
-    if not re.fullmatch(r"/[a-z][a-z0-9-]*/", value):
+    if not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*", value):
         raise PlatformError("工作区 config/sites.json 的 platform 基址无效。")
     return value
 
@@ -1131,7 +1131,9 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
         host = host or default_host()
         if dry_run:
             print(json.dumps({"mode": "initialization", "asset_root": str(asset_root()),
-                              "base_url": f"http://{host}:{port}/hep/", "checks": state["checks"]}, ensure_ascii=False, indent=2))
+                              "base_url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}/hep/",
+                              "public_url": public_url, "host": host, "port": port,
+                              "checks": state["checks"]}, ensure_ascii=False, indent=2))
             return
         initialize_from_browser(host, port)
         home = platform_home()

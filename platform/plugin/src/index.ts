@@ -8,7 +8,7 @@ import { CHANNEL } from './protocol.ts'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { createPlatformEvents } from './realtime/index.ts'
 import logo from '../assets/harness-logo.svg'
-import { selectPlatformEntry, type PlatformStartup } from './platform-entry.ts'
+import { bindPlatformEntry, finishPlatformBootstrap, type PlatformStartup } from './platform-entry.ts'
 import { bindConversationWorkspace, relocateManagementSession } from './conversation-workspace.ts'
 import { createPlatformModules } from './modules/service.ts'
 import type {} from './branding-config.ts'
@@ -25,6 +25,7 @@ export const Config = WebApp.Config
 export type Config = NativeWebApp.Config
 
 export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup) {
+  bindPlatformEntry(assetRoot, startup.publicUrl ?? startup.fallback, startup.host)
   // 原生 Connection 提供方可没有 webServer 注入。仅给注册子上下文绑定载体。
   const registrationContext = ctx.extend({ webServer: ctx.webServer })
   const events = createPlatformEvents(assetRoot)
@@ -64,9 +65,8 @@ export async function apply(ctx: Context, config: Config) {
     .replace('</head>', `${icon}</head>`)))
   const fallback = new URL(ctx.webServer.publicPath('/'), ctx.webServer.getOrigin()).href
   const startup = { publicUrl: config.publicUrl, host: ctx.webServer.host, fallback }
-  let publicUrl = config.publicUrl ?? fallback
-  try { publicUrl = selectPlatformEntry(assetRoot, startup).entry }
-  catch { /* 网关单独检查可选的业务配置。外壳始终保留原生可达地址。 */ }
+  const publicUrl = config.publicUrl ?? fallback
   registerShell(ctx, assetRoot, startup)
-  WebApp.apply(ctx, { ...config, publicUrl })
+  await WebApp.apply(ctx, { ...config, publicUrl })
+  finishPlatformBootstrap(assetRoot, publicUrl)
 }

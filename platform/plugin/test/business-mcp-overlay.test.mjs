@@ -1,3 +1,4 @@
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -8,7 +9,7 @@ import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { writeConvertedMcpFixture } from '../../testkit/mcp.mts'
+import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../testkit/mcp.mts'
 import { load } from 'js-yaml'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { harnessMcpConnections } from '../src/mcp/connections.ts'
@@ -71,6 +72,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
     else process.env.HARNESS_DSH_ENTRY = previousEntry
     rmSync(root, { recursive: true, force: true })
   })
+  useFileMcpRegistries(t)
   mkdirSync(join(root, 'config'))
   const stateRoot = mkdtempSync(join(tmpdir(), 'business-mcp-state-'))
   t.after(() => rmSync(stateRoot, { recursive: true, force: true }))
@@ -79,7 +81,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
     runtimeGeneration: 'generation-1', sourceDigest: `sha256:${'a'.repeat(64)}` }
   writeFileSync(join(root, 'config', 'sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false,
-    agents: [], gateway: { managementUrl: 'http://127.0.0.1:18120/hep/', instances: [
+    agents: [], gateway: { instances: [
       { agentId: binding.agentId, instanceId: binding.instanceId, sourceDigest: binding.sourceDigest,
         accessMode: 'anonymous', identityMode: 'published' },
     ] } }))
@@ -122,8 +124,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   const candidateGroups = [{ id: 'candidate-group', members: [{ serverId: 'source', names: ['echo'] }] }]
   const events = []
   const manager = await sourceManager(t), { apply } = manager, platformUrl = await platformProxy(t, manager.applyPlatform)
-  const accessPath = join(root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
-  access.gateway.managementUrl = platformUrl; writeFileSync(accessPath, JSON.stringify(access))
+  bindPlatformEntry(root, platformUrl)
   const connection = { businessConfig: { assetRoot: root, binding }, control }
   const businessRuntime = { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, platformUrl).href,
     groupFetch: (id, session) => manager.BusinessConnection.prototype.groupFetch.call(connection, id, session),
@@ -209,6 +210,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     else process.env.HARNESS_DSH_ENTRY = previousEntry
     rmSync(directory, { recursive: true, force: true })
   })
+  useFileMcpRegistries(t)
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
   const calls = []
@@ -251,7 +253,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     identityTrust: { endpoint: `${origin}/trust` },
     operations: [{ serverId: 'source', operationId: 'echo', kind: 'resource', target: `${origin}/b/echo`, method: 'GET' }],
     gateway: { instances: [{ agentId: 'soc', instanceId: 'soc-instance', sourceDigest }],
-      sharedSecretFile: join(directory, 'business.secret'), managementUrl: 'http://127.0.0.1:18120/hep/' },
+      sharedSecretFile: join(directory, 'business.secret') },
   }
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   writeFileSync(join(root, 'config', 'sites.json'), JSON.stringify({ platform: '/hep/' }))
@@ -271,13 +273,14 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   const candidate = [{ id: 'source', serverName: 'candidate-name', enabled: true,
     specUrl: 'http://127.0.0.1:1/old.json', tools: { mode: 'selected', names: ['echo'] } }]
   const businessManager = await sourceManager(t)
-  access.gateway.managementUrl = await platformProxy(t, businessManager.applyPlatform)
+  const platformUrl = await platformProxy(t, businessManager.applyPlatform)
+  bindPlatformEntry(root, platformUrl)
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
   const runtimeConnection = { businessConfig: { assetRoot: root, binding, sharedSecretFile: join(directory, 'business.secret') }, control }
   services = ctx.plugin({ name: 'business-mcp-overlay-services', apply(inner) {
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })
-    inner.provide('businessRuntime', { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, access.gateway.managementUrl).href,
+    inner.provide('businessRuntime', { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, platformUrl).href,
       groupFetch: (id, session) => businessManager.BusinessConnection.prototype.groupFetch.call(runtimeConnection, id, session),
       sourceUrl: id => businessManager.platformSourceUrl(root, id),
       sourceFetch: (id, session) => businessManager.BusinessConnection.prototype.sourceFetch.call(runtimeConnection, id, session) })
@@ -374,10 +377,11 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
     if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry
     rmSync(root, { recursive: true, force: true })
   })
+  useFileMcpRegistries(t)
   mkdirSync(join(root, 'config'))
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
-    gateway: { managementUrl: 'http://127.0.0.1:18120/hep/', instances: [{ agentId: 'soc', instanceId: 'fixture', sourceDigest: 'fixed', identityMode: 'development', accessMode: 'anonymous' }] } }))
+    gateway: { instances: [{ agentId: 'soc', instanceId: 'fixture', sourceDigest: 'fixed', identityMode: 'development', accessMode: 'anonymous' }] } }))
   const names = ['one', 'two', 'three', 'four', 'five', 'six'], fetches = []
   const upstreamHandler = (request, response) => {
     const currentOrigin = `http://${request.headers.host}`
@@ -408,14 +412,13 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   mkdirSync(join(root, '.local/instances/fixture'), { recursive: true })
   writeFileSync(join(root, '.local/instances/fixture/instance.json'), JSON.stringify({ asset_root: root, source_id: 'business:soc', agent_id: 'soc',
     web_base_path: '/agents/soc/instances/fixture/', business_control: { runtime_generation: 'one', source_digest: 'fixed', origin: 'http://127.0.0.1:44001' } }))
-  const accessPath = join(root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
-  access.gateway.managementUrl = await platformProxy(t, manager.applyPlatform)
-  writeFileSync(accessPath, JSON.stringify(access))
+  const platformUrl = await platformProxy(t, manager.applyPlatform)
+  bindPlatformEntry(root, platformUrl)
   const control = getBusinessControl(root), { binding } = await manager.resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'fixture' })
   control.registerInstance(binding)
   control.bindSession(control.createContext(sharedInstanceIdentity(binding), binding), 'fixture-session')
   const connection = { businessConfig: { assetRoot: root, binding }, control }
-  const handlers = {}, runtime = { groupUrl: id => new URL(`mcp/groups/${id}/v2`, access.gateway.managementUrl).href,
+  const handlers = {}, runtime = { groupUrl: id => new URL(`mcp/groups/${id}/v2`, platformUrl).href,
     groupFetch: (id, session) => manager.BusinessConnection.prototype.groupFetch.call(connection, id, session),
     sourceUrl: id => manager.platformSourceUrl(root, id),
     sourceFetch: (id, session) => manager.BusinessConnection.prototype.sourceFetch.call(connection, id, session) }
@@ -520,6 +523,7 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     if (previousEntry === undefined) delete process.env.HARNESS_DSH_ENTRY; else process.env.HARNESS_DSH_ENTRY = previousEntry
     rmSync(root, { recursive: true, force: true })
   })
+  useFileMcpRegistries(t)
   // 读取 Preset 实际声明的 mjs 产物，只导出已审阅的公开纯函数，不执行 apply 或整个业务入口。
   const output = join(root, 'asset-backend.mjs')
   await build({ stdin: { contents: [
@@ -570,7 +574,7 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
   writeConvertedMcpFixture(join(root, 'mcp/manager.json'), platformConfig, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} })
   const sourceDigest = `sha256:${'c'.repeat(64)}`, sessionId = 'asset-harness-session', instanceId = 'asset-harness-instance'
   const access = { schemaVersion: 1, enabled: false, agents: [], riskAssessment: { endpoint: origin, testRunId: 'asset-harness-fixture' },
-    gateway: { managementUrl: 'http://127.0.0.1:18120/hep/', instances: [{ agentId: harness.agent.id, instanceId, sourceDigest,
+    gateway: { instances: [{ agentId: harness.agent.id, instanceId, sourceDigest,
       accessMode: 'anonymous', identityMode: 'development' }] } }
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
   mkdirSync(join(root, '.local/instances', instanceId), { recursive: true })
@@ -579,18 +583,18 @@ test('真实资产 Harness 经业务 overlay 和远程 v2 保留六写四资源�
     business_control: { runtime_generation: 'one', source_digest: sourceDigest, origin: 'http://127.0.0.1:44001' } }))
   configureBusinessControlStateRoot(root, join(root, 'business-state'))
   const manager = await sourceManager(t)
-  access.gateway.managementUrl = await platformProxy(t, manager.applyPlatform, request => {
+  const platformUrl = await platformProxy(t, manager.applyPlatform, request => {
     const encoded = request.headers['x-harness-business-context']
     if (encoded) routing.push(JSON.parse(Buffer.from(encoded, 'base64url').toString()).routing)
   })
-  writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
+  bindPlatformEntry(root, platformUrl)
   const control = getBusinessControl(root), { binding } = await manager.resolveBusinessInstance(root, { agentId: harness.agent.id, instanceId })
   control.registerInstance(binding)
   const business = control.createContext(sharedInstanceIdentity(binding), binding)
   control.bindSession(business, sessionId)
   const connection = { businessConfig: { assetRoot: root, binding }, control }
   let rewriteContents
-  const runtime = { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, access.gateway.managementUrl).href,
+  const runtime = { binding, groupUrl: id => new URL(`mcp/groups/${id}/v2`, platformUrl).href,
     groupFetch: (id, session) => {
       const fetcher = manager.BusinessConnection.prototype.groupFetch.call(connection, id, session)
       return async (input, init) => {

@@ -9,7 +9,8 @@ import { spawnSync } from 'node:child_process'
 import { collectEntries, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
 import { copyTree, run, tarCreate, zipCreate, zipExtract } from '../fsutil.mts'
-import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from '../paths.mts'
+import { rewriteKnownPaths, scanKnownOldPaths } from '../paths.mts'
+import { initializeBusinessAccess } from '../../plugin/src/business-control/configuration.ts'
 import { ensureDshScopeLink } from '../runtime.mts'
 import { inspectDataRoot } from '../data.mts'
 import { copyProgram, pack } from '../pack.mts'
@@ -270,38 +271,18 @@ test('无过滤目录复制保留符号链接，已有目标仍复制目录内�
   } finally { close() }
 })
 
-test('安装时将业务网关和管理入口绑定到目标主机与空闲端口', () => {
+test('安装时只保存显式的业务网关端口，网关可独立指定监听和公开入口', () => {
   const { root, close } = workspace()
   try {
-    const file = join(root, 'config', 'business-access.json')
+    const file = join(root, 'config/business-access.json')
     mkdirSync(join(root, 'config'))
-    writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
-      host: '172.16.138.228', port: 53105, publicOrigin: 'http://172.16.138.228:53105',
-      managementUrl: 'http://172.16.138.228:18120/hep/', sharedSecretFile: join(root, 'secret'),
-    } }))
-    assert.equal(rewriteDeploymentAddress(root, '172.16.138.52', 18121, 53106), true)
-    const result = JSON.parse(readFileSync(file, 'utf8'))
-    assert.equal(result.gateway.host, '172.16.138.52')
-    assert.equal(result.gateway.port, 53106)
-    assert.equal(result.gateway.publicOrigin, 'http://172.16.138.52:53106')
-    assert.equal(result.gateway.managementUrl, 'http://172.16.138.52:18121/hep/')
-    assert.equal(result.gateway.sharedSecretFile, join(root, 'secret'))
-  } finally { close() }
-})
-
-test('NAT 安装分别保存本机监听与公开入口，管理与业务链接使用公网主机', () => {
-  const { root, close } = workspace()
-  try {
-    mkdirSync(join(root, 'config'))
-    writeFileSync(join(root, 'config/sites.json'), '{"platform":"/hep/"}')
-    rewriteDeploymentAddress(root, '127.0.0.1', 18121, 53106, 'https://platform.example/hep/')
-    const file = join(root, 'config/business-access.json'), before = readFileSync(file, 'utf8')
-    const result = JSON.parse(before)
-    assert.equal(result.gateway.host, '127.0.0.1')
-    assert.equal(result.gateway.port, 53106)
-    assert.equal(result.gateway.managementUrl, 'https://platform.example/hep/')
-    assert.equal(result.gateway.publicOrigin, 'http://platform.example:53106')
-    assert.throws(() => rewriteDeploymentAddress(root, '127.0.0.1', 18121, 53106, 'https://user:password@platform.example/hep/'))
+    const gateway = { host: '127.0.0.1', port: 53105, publicOrigin: 'https://business.example',
+      publicOriginMode: 'explicit', sharedSecretFile: join(root, 'secret'), instances: [] }
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway }))
+    assert.equal(initializeBusinessAccess(root, 53106), true)
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).gateway, { ...gateway, port: 53106 })
+    const before = readFileSync(file, 'utf8')
+    assert.equal(initializeBusinessAccess(root), false)
     assert.equal(readFileSync(file, 'utf8'), before)
   } finally { close() }
 })
@@ -770,27 +751,19 @@ else process.exit(91)
   } finally { close() }
 })
 
-test('安装到新数据根自动初始化启用的网关，重装保留主动关闭和登记', () => {
+test('安装到新数据根时初始化业务接入，已有配置保留主动关闭和登记', () => {
   const { root, close } = workspace()
   try {
-    rewriteDeploymentAddress(root, '172.16.138.170', 18120, 53107)
+    initializeBusinessAccess(root, 53107)
     const file = join(root, 'config/business-access.json')
     const access = JSON.parse(readFileSync(file))
     assert.equal(access.enabled, true)
-    assert.equal(access.gateway.host, '172.16.138.170')
-    assert.equal(access.gateway.port, 53107)
-    assert.equal(access.gateway.publicOrigin, 'http://172.16.138.170:53107')
-    assert.equal(access.gateway.managementUrl, 'http://172.16.138.170:18120/hep/')
-    const secret = readFileSync(join(root, access.gateway.sharedSecretFile))
-    assert.ok(secret.length >= 32)
+    assert.deepEqual(access.gateway, { port: 53107, publicOriginMode: 'auto' })
     access.enabled = false
-    access.gateway.instances.push({ agentId: 'test', instanceId: 'existing', accessMode: 'anonymous' })
+    access.gateway.instances = [{ agentId: 'test', instanceId: 'existing', accessMode: 'anonymous' }]
     writeFileSync(file, JSON.stringify(access))
-    rewriteDeploymentAddress(root, '172.16.138.171', 18120)
-    const next = JSON.parse(readFileSync(file))
-    assert.equal(next.enabled, false)
-    assert.deepEqual(next.gateway.instances, access.gateway.instances)
-    assert.deepEqual(readFileSync(join(root, next.gateway.sharedSecretFile)), secret)
+    assert.equal(initializeBusinessAccess(root), false)
+    assert.deepEqual(JSON.parse(readFileSync(file)), access)
   } finally { close() }
 })
 

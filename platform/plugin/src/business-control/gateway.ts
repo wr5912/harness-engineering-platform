@@ -10,6 +10,7 @@ import { limitedText } from '../../../../plugins/mcp-manager/limits.ts'
 import { receiveNativeFeedback } from '../evaluation/feedback.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, type FeedbackSelection, type NativeFeedbackItem } from './native-feedback.ts'
 import { businessFeedbackPath } from './contracts.ts'
+import { runningPlatformEntry } from '../platform-entry.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
 import type { BusinessContext, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule, GatewayProviderRegistration } from './contracts.ts'
@@ -21,7 +22,7 @@ const namedLogin = ({ providerBindings }: BusinessGatewayInstance) => Boolean(pr
 export interface BusinessGatewayConfig {
   host: string; port: number; publicOrigin: string; sharedSecretFile?: string
   proxyOrigin?: string
-  instances: BusinessGatewayInstance[]; managementUrl?: string; providerRegistrations?: GatewayProviderRegistration[]
+  instances: BusinessGatewayInstance[]; providerRegistrations?: GatewayProviderRegistration[]
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
@@ -112,12 +113,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
     }
     return current.instances
   }
-  const currentManagementUrl = (): string | undefined => {
-    const value = control.config().gateway?.managementUrl
-    if (value === undefined) return undefined
-    if (typeof value !== 'string') throw new Error('现有平台管理入口配置无效')
-    return value
-  }
+  const currentManagementUrl = () => runningPlatformEntry(assetRoot)
   const { createProxyServer } = await import('httpxy')
   const proxy = createProxyServer({ xfwd: false, ws: true })
   const sessions = new Map<string, { headers: Record<string, string | undefined>; expiresAt: number; base: string; revision: string }>()

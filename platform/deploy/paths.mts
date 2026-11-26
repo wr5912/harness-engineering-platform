@@ -3,9 +3,6 @@ import { createRequire } from 'node:module'
 import { isAbsolute, join } from 'node:path'
 import { managerHome } from '../manager-home.mts'
 import { workspaceLocalPath } from '../paths.mts'
-import { prepareBusinessRuntimeFile } from '../plugin/src/business-control/secret-file.ts'
-import { initializeBusinessGateway } from '../plugin/src/business-control/configuration.ts'
-import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('yaml') as typeof import('../plugin/node_modules/yaml')
 
@@ -150,31 +147,4 @@ export function scanKnownOldPaths(dataRoot: string, patterns: string[], allowedT
     for (const pattern of matches) found.push({ file, pattern })
   }
   return found
-}
-
-export function rewriteDeploymentAddress(dataRoot: string, host: string, port: number, gatewayPort?: number, publicUrl?: string): boolean {
-  const file = join(dataRoot, 'config', 'business-access.json')
-  const sites = join(dataRoot, 'config/sites.json')
-  const base = existsSync(sites) ? JSON.parse(readFileSync(sites, 'utf8')).platform : '/hep/'
-  const previous = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined
-  const management = new URL(publicUrl ? validatePlatformEntryUrl(dataRoot, publicUrl) : previous?.gateway?.managementUrl ?? `http://${host}:${port}${base}`)
-  if (publicUrl && new URL(publicUrl).hash) throw new Error('--public-url 不能包含片段')
-  if (!publicUrl) { management.hostname = host; management.port = String(port) }
-  initializeBusinessGateway(dataRoot, management.href, host, gatewayPort, publicUrl ? 'explicit' : undefined)
-  const access = JSON.parse(readFileSync(file, 'utf8'))
-  const gateway = access.gateway
-  gateway.host = host
-  if (gatewayPort !== undefined) gateway.port = gatewayPort
-  if (gateway.publicOrigin) {
-    const origin = new URL(gateway.publicOrigin)
-    origin.hostname = management.hostname
-    if (gatewayPort !== undefined) origin.port = String(gatewayPort)
-    gateway.publicOrigin = origin.origin
-  }
-  if (gateway.managementUrl) {
-    gateway.managementUrl = management.href
-  }
-  writeFileSync(file, `${JSON.stringify(access, null, 2)}\n`, { mode: 0o600 })
-  prepareBusinessRuntimeFile(file)
-  return true
 }

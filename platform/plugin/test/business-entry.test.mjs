@@ -1,3 +1,4 @@
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -10,7 +11,6 @@ import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../src/bu
 import { checkRunningBusinessEntries } from '../../business-readiness.mts'
 import { platformGroupUrl } from '../src/business-control/group-link.ts'
 import { businessAccess } from '../src/business-control/registration.ts'
-import { bindPlatformEntry } from '../src/business-control/runtime-address.ts'
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'business-entry-'))
@@ -57,7 +57,7 @@ test('运行中同步含旧 IP 的数据仓后，真实业务网关与实例入�
   loaded.status = 200
   loaded.type = 'text/html'
   config.gateway.publicOrigin = `http://10.0.160.32:${config.gateway.port}`
-  config.gateway.managementUrl = 'http://10.0.160.32:18120/hep/'
+  config.gateway.publicOriginMode = 'auto'
   save()
   const result = await check()
   assert.equal(result.ready, true, result.detail)

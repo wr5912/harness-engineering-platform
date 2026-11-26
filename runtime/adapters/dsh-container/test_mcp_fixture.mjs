@@ -1,3 +1,4 @@
+import { bindPlatformEntry } from '../../../platform/plugin/src/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -49,7 +50,7 @@ test('Mock 按固定分组引用匹配，未映射组保持宿主投影', t => {
       url: /mcp/groups/passthrough/v2
 `)
   write(f.data, 'config/sites.json', '{"platform":"/workspace/"}')
-  write(f.data, 'config/business-access.json', '{"gateway":{"managementUrl":"https://platform.example.invalid/workspace/"}}')
+  bindPlatformEntry(f.data, 'https://platform.example.invalid/workspace/')
   const changed = { ...mapping, connections: [{ ...mapping.connections[0], original_url: '/mcp/groups/readonly/v2' }] }
   const result = projectMcpFixture(f.candidate, Buffer.from(JSON.stringify(changed)), f.data)
   const servers = yaml.load(result.patch)[0].config.servers

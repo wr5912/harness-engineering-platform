@@ -1,3 +1,4 @@
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,7 +10,7 @@ import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { getBusinessControl, sharedInstanceIdentity, withBusinessContext } from '../lib/business-control.js'
 import { businessAssertionHeaders, businessRpcDigest, resolveBusinessInstance, signBusinessAssertion } from '../lib/business-gateway.js'
-import { writeMcpFixture } from '../../testkit/mcp.mts'
+import { useFileMcpRegistries, writeMcpFixture } from '../../testkit/mcp.mts'
 import { runtimeRequire } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 
 test('业务 RPC 摘要递归忽略对象键顺序，保留数组顺序与 JSON 序列化语义', () => {
@@ -25,6 +26,7 @@ test('业务 RPC 摘要递归忽略对象键顺序，保留数组顺序与 JSON 
 })
 
 test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', async t => {
+  useFileMcpRegistries(t)
   const root = mkdtempSync(join(tmpdir(), 'business-group-v2-'))
   const previousRoot = process.env.HARNESS_ASSET_ROOT
   const previousEntry = process.env.HARNESS_DSH_ENTRY
@@ -72,8 +74,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     agents: [{ agentId: 'soc', enabled: true, subjects: ['A'], actions: ['*'], sourceDigest }],
     authentication: { endpoint: `${sourceOrigin}/authenticate` }, identityTrust: { endpoint: `${sourceOrigin}/trust` },
     operations: [{ serverId: 'source', operationId: 'echo', kind: 'resource', target: `${sourceOrigin}/echo`, method: 'GET' }],
-    gateway: { instances: [{ agentId: 'soc', instanceId: 'soc-instance', sourceDigest }], sharedSecretFile: secretFile,
-      managementUrl: 'http://127.0.0.1:44002/hep/#/gateway' },
+    gateway: { instances: [{ agentId: 'soc', instanceId: 'soc-instance', sourceDigest }], sharedSecretFile: secretFile },
   }
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   const routes = []
@@ -97,8 +98,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
   const url = new URL(`http://127.0.0.1:${server.address().port}/hep/mcp/groups/soc-tools/v2`)
-  access.gateway.managementUrl = `${url.origin}/hep/#/gateway`
-  writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
+  bindPlatformEntry(root, `${url.origin}/hep/`)
   const { binding } = await resolveBusinessInstance(root, { agentId: 'soc', instanceId: 'soc-instance' })
   const control = getBusinessControl(root)
   control.setAvailable(true)

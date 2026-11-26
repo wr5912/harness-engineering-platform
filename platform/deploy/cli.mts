@@ -624,12 +624,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const prefix = resolve(text(options, 'prefix', installPrefix())!)
       const overwrite = text(options, 'overwrite')
       if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
+      const port = text(options, 'port')
       const report = await installDeployment({
         bundleRoot: resolve(bundleRoot),
         prefix,
         dataRoot: resolve(text(options, 'data-root', join(dirname(prefix), bundlePaths.data))!),
         host,
-        port: installPort(text(options, 'port'), 'port', DEFAULT_PLATFORM_PORT),
+        port: port === undefined ? undefined : installPort(port, 'port', DEFAULT_PLATFORM_PORT),
         gatewayPort: text(options, 'gateway-port') ? installPort(text(options, 'gateway-port'), 'gateway-port', 0) : undefined,
         publicUrl: text(options, 'public-url'),
         skipImage: flag(options, 'skip-image'),

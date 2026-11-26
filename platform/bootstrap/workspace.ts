@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { resolveWorkspaceExtensionEntry, type WorkspaceExtension } from '../extensions/entries.mts'
 import { defaultUserDataRoot, expandUserPath, workspaceLocalRelativePath, workspaceLocator } from '../paths.mts'
+import { defaultBusinessAccess } from '../plugin/src/business-control/configuration.ts'
 
 const execute = promisify(execFile)
 export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
@@ -188,6 +189,7 @@ export async function initializeWorkspace(input: SetupRequest) {
       if (plan.checks.find(c => c.id === 'repository')?.status !== 'ok') await git(['init', '--', root])
     }
     for (const [relative, spec] of Object.entries(configurations(working))) writeMissing(working, relative, spec.value())
+    writeMissing(working, 'config/business-access.json', defaultBusinessAccess())
     if (input.action === 'new') writeMissing(working, mcpManagerFile, {
       schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
     })

@@ -101,17 +101,22 @@ test('安装来源按五仓原路径核对程序字节，旧别名或缺失清�
 test('离线核验检查网关配置与本地密钥，关闭或配置不全不得通过', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-verify-gateway-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { initializeBusinessGateway } = await import('../../plugin/src/business-control/configuration.ts')
-  const { readFileSync, writeFileSync } = await import('node:fs')
+  const { ensureBusinessSecret } = await import('../../plugin/src/business-control/secret-file.ts')
+  const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs')
   const file = join(root, 'config/business-access.json')
   const check = async () => (await verifyDeployment({ prefix: join(root, 'program'), dataRoot: root })).checks.find(item => item.id === 'business-gateway')
   assert.equal((await check()).status, 'mismatch')
-  initializeBusinessGateway(root, 'http://127.0.0.1:18120/hep/')
+  const secret = '.local/credentials/business-shared.key'
+  mkdirSync(join(root, 'config'))
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
+    host: '127.0.0.1', port: 53105, publicOrigin: 'http://127.0.0.1:53105', instances: [], sharedSecretFile: secret,
+  } }))
+  ensureBusinessSecret(root, secret)
   assert.equal((await check()).status, 'ok')
   const access = JSON.parse(readFileSync(file))
   writeFileSync(file, JSON.stringify({ ...access, enabled: false }))
   assert.match((await check()).detail, /未启用/)
-  writeFileSync(file, JSON.stringify({ ...access, gateway: { instances: [] } }))
+  writeFileSync(file, JSON.stringify({ ...access, gateway: { port: 0, instances: [] } }))
   assert.match((await check()).detail, /配置不完整/)
   writeFileSync(file, JSON.stringify(access))
   writeFileSync(join(root, access.gateway.sharedSecretFile), 'short')

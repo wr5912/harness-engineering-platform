@@ -19,7 +19,6 @@ import { assistantActions, assistantActionContract } from '../src/assistant/tool
 import { DECISION_EXTRACTION_CONTRACT } from '../src/evaluation/decision-dataset-contract.ts'
 import { businessCasesSchema } from '../src/agents/business-cases.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
-import { initializeBusinessGateway } from '../src/business-control/configuration.ts'
 
 const instancesBuild = mkdtempSync(join(tmpdir(), 'assistant-instances-build-'))
 symlinkSync(new URL('../node_modules', import.meta.url), join(instancesBuild, 'node_modules'), 'dir')
@@ -584,7 +583,9 @@ test('真实实例 handler 接收助手一次确认的冻结参数，策略过�
   mkdirSync(join(f.root, 'config'), { recursive: true })
   writeFileSync(join(f.root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: './business-agents' }] }))
   const adapter = join(f.root, 'runtime/adapters/dsh-container')
-  initializeBusinessGateway(f.root, 'http://127.0.0.1:18120/hep/')
+  writeFileSync(join(f.root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], gateway: {
+    host: '127.0.0.1', port: 53105, publicOrigin: 'http://127.0.0.1:53105', instances: [],
+  } }))
   const callsPath = join(f.root, 'dsh-dev.calls')
   mkdirSync(adapter, { recursive: true })
   const versionRoot = join(f.root, 'business-agents/agents/real-agent')

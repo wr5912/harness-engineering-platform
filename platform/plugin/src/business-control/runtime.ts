@@ -15,6 +15,7 @@ import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionV
 import { replicaBatches } from './replica.ts'
 import { readMcpSharedToken } from '../mcp/store.ts'
 import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
+import { bindPlatformEntryProjection } from '../platform-entry.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, type NativeFeedbackServices } from './native-feedback.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
@@ -445,6 +446,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   if (config.localTools !== undefined && (!Array.isArray(config.localTools) || config.localTools.some(name => typeof name !== 'string' || !name)
     || new Set(config.localTools).size !== config.localTools.length)) throw new Error('业务本地工具声明无效')
   if (ctx.get('connection')) throw new Error('业务 Profile 必须停用默认 owner Connection')
+  bindPlatformEntryProjection(config.assetRoot, config.binding.workspaceId)
   const control = configureBusinessControlStateRoot(config.assetRoot, config.stateRoot)
   if (config.access) control.setRuntimeRegistration(config.binding, config.access)
   if ((!control.isAnonymousInstance(config.binding) || !control.isUnrestrictedInstance(config.binding)) && !control.enabled()) throw new Error('业务 Runtime 控制未启用')

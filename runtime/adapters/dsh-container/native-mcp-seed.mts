@@ -2,6 +2,7 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
+import { runningPlatformEntry } from '../../../platform/plugin/src/platform-entry.ts'
 import { bindPlatformGroupConnection, isPlatformGroupReference } from '../../../platform/plugin/src/mcp/connections.ts'
 import { managedMcpDeclarations } from './managed-mcp-seed.mts'
 
@@ -23,12 +24,8 @@ export function nativePatchSchema(yaml: Yaml) {
 
 export function projectNativeMcpServer(server: Server, assetRoot?: string): Server {
   if (!server || !isPlatformGroupReference(server)) return server
-  if (assetRoot) {
-    try {
-      return bindPlatformGroupConnection(server, id => platformGroupUrl(assetRoot, id))
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== '业务网关缺少平台管理入口') throw error
-    }
+  if (assetRoot && runningPlatformEntry(assetRoot)) {
+    return bindPlatformGroupConnection(server, id => platformGroupUrl(assetRoot, id))
   }
   const { url: _reference, ...settings } = server
   return { ...settings, enabled: false }

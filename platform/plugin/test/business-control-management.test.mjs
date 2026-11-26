@@ -79,15 +79,16 @@ test('管理读取与写入均要求实际 owner Peer，缺失及请求自报身
   assert.equal(f.control.status().restrictions.length, 0)
 })
 
-test('运行中覆盖旧配置后，管理页面和执行器使用相同的当前平台工具地址', async t => {
+test('管理入口保存分组引用，运行时按当前公开地址匹配', async t => {
   const f = await fixture(t)
   const entry = 'http://127.0.0.1:18121/hep/'
   bindPlatformEntry(f.root, entry)
-  f.config.gateway.managementUrl = 'http://10.0.160.32:18120/hep/'
-  f.config.operations[0].target = 'http://10.0.160.32:18120/hep/mcp/groups/soc/v2'
+  const target = '/mcp/groups/soc/v2'
+  f.config.operations[0].target = target
   writeFileSync(f.path, JSON.stringify(f.config))
-  assert.equal((await f.call('status')).value.configuration.operations[0].target, entry + 'mcp/groups/soc/v2')
+  assert.equal((await f.call('status')).value.configuration.operations[0].target, target)
   assert.equal(f.control.config().operations[0].target, entry + 'mcp/groups/soc/v2')
+  assert.equal(JSON.parse(readFileSync(f.path, 'utf8')).operations[0].target, target)
 })
 
 test('状态只返回可编辑公开投影、真实 ACK 和定时任务未覆盖边界', async t => {

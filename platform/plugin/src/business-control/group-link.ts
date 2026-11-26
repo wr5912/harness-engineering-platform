@@ -1,16 +1,9 @@
-import { initializeBusinessGateway } from './configuration.ts'
-import { bindPlatformEntry } from './runtime-address.ts'
-import { selectPlatformEntry, type PlatformStartup } from '../platform-entry.ts'
-
-export { validatePlatformEntryUrl } from '../platform-entry.ts'
+import { runningPlatformEntry } from '../platform-entry.ts'
 
 /** 浏览器、MCP 和业务 Runtime 共用当前平台入口。 */
-export function platformEntryUrl(assetRoot: string, startup?: PlatformStartup): string {
-  const { entry, automatic } = selectPlatformEntry(assetRoot, startup)
-  if (startup) {
-    initializeBusinessGateway(assetRoot, entry, startup.host, undefined, startup.publicUrl !== undefined ? 'explicit' : automatic ? 'auto' : undefined)
-    bindPlatformEntry(assetRoot, entry)
-  }
+export function platformEntryUrl(assetRoot: string): string {
+  const entry = runningPlatformEntry(assetRoot)
+  if (!entry) throw new Error('当前工作区的平台管理入口不可用')
   return entry
 }
 

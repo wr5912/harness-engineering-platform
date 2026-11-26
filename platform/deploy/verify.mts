@@ -4,10 +4,12 @@ import { execFile, spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { inspectDataRoot } from './data.mts'
-import { managedState, ownsPort } from '../lifecycle.mts'
+import { managedState, ownsPort, platformAddressFromEnvironment } from '../lifecycle.mts'
+import { loadEnvironment } from '../env/config.mts'
 import { managerWorkspaceRoot, workspaceIdentity } from '../plugin/src/workspace.ts'
 import { sha256File, type Manifest } from './manifest.mts'
 import { validateBusinessGateway } from '../plugin/src/business-control/configuration.ts'
+import { effectiveBusinessAccess } from '../plugin/src/business-control/runtime-address.ts'
 import { resolveBusinessSecretFile } from '../plugin/src/business-control/secret-file.ts'
 import { checkRunningBusinessEntries } from '../business-readiness.mts'
 import { managerHome } from '../manager-home.mts'
@@ -79,7 +81,9 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
     checks.push({ id: 'frozen-lfx-sources', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) })
   }
   try {
-    const access = JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8'))
+    const address = platformAddressFromEnvironment(dataRoot, loadEnvironment({ root: prefix }))
+    const access = effectiveBusinessAccess(dataRoot, JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8')),
+      { recoverInstances: false, platform: { host: address.host, entry: address.publicUrl } })
     if (access.schemaVersion !== 1 || access.enabled !== true) throw new Error('业务网关未启用；业务实例不能创建为直连实例')
     validateBusinessGateway(access.gateway)
     const published = access.gateway.instances.some((item: { identityMode?: string }) => item.identityMode !== 'development')
@@ -152,8 +156,10 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
     }
     try {
       const state = managedState(dataRoot, prefix)
-      const access = JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8'))
-      if (!state || checks.find(check => check.id === 'business-gateway')?.status !== 'ok'
+      if (!state) throw new Error('平台进程未运行')
+      const access = effectiveBusinessAccess(dataRoot, JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8')),
+        { platform: { host: state.host, entry: state.publicUrl ?? state.url } })
+      if (checks.find(check => check.id === 'business-gateway')?.status !== 'ok'
         || !ownsPort(state.pid, access.gateway.host, access.gateway.port)) throw new Error('业务网关未由当前平台进程监听，请核对网关配置和启动日志')
       checks.push({ id: 'online-business-gateway', status: 'ok', detail: `PID ${state.pid} 已监听业务网关 ${access.gateway.host}:${access.gateway.port}` })
     } catch (error) {

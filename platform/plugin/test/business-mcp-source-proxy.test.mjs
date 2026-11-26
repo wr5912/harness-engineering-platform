@@ -12,7 +12,8 @@ import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { setEnvironment } from '../../env/config.mts'
 import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
-import { writeConvertedMcpFixture } from '../../testkit/mcp.mts'
+import { useFileMcpRegistries, writeConvertedMcpFixture } from '../../testkit/mcp.mts'
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 
 const pluginRoot = fileURLToPath(new URL('../', import.meta.url))
 
@@ -50,6 +51,7 @@ async function serve(t, handler) {
 }
 
 async function fixture(t, options = {}) {
+  const program = useFileMcpRegistries(t)
   const root = mkdtempSync(join(tmpdir(), 'business-source-proxy-'))
   const previousRoot = process.env.HARNESS_ASSET_ROOT, previousEntry = process.env.HARNESS_DSH_ENTRY
   process.env.HARNESS_ASSET_ROOT = root
@@ -127,18 +129,14 @@ async function fixture(t, options = {}) {
     projectSourceGrants = sourceTokenDigests => writeMcpAuthorityProjection(root, { servers, sharedToken, sourceTokenDigests,
       revision: createHash('sha256').update(JSON.stringify(sourceTokenDigests ?? {})).digest('hex') })
     projectSourceGrants(options.sourcePublication)
-    const program = join(root, 'fixture-program')
-    mkdirSync(program)
     setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true'] })
-    const previousProgram = process.env.HEP_ROOT
-    process.env.HEP_ROOT = program
-    t.after(() => { if (previousProgram === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previousProgram })
     store = new manager.McpConfigStore(root, () => {})
     store.prepareRuntimeCatalog()
   }
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
+  bindPlatformEntry(root, `${platformOrigin}/hep/`)
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
-    gateway: { managementUrl: `${platformOrigin}/hep/`, instances: [{ agentId: 'soc', instanceId: 'source-instance',
+    gateway: { instances: [{ agentId: 'soc', instanceId: 'source-instance',
       sourceDigest, identityMode: 'development', accessMode: 'anonymous' }] } }))
   writeFileSync(join(root, '.local/instances/source-instance/instance.json'), JSON.stringify({ asset_root: root,
     source_id: 'business:soc',
@@ -179,6 +177,7 @@ async function fixture(t, options = {}) {
     for (const file of ['sites.json', 'business-access.json']) {
       copyFileSync(join(root, 'config', file), join(businessRoot, 'config', file))
     }
+    bindPlatformEntry(businessRoot, `${platformOrigin}/hep/`)
     symlinkSync(join(root, 'mcp/.local/runtime'), join(businessRoot, 'mcp/.local/runtime'), 'dir')
   }
   process.env.HARNESS_ASSET_ROOT = businessRoot
@@ -419,9 +418,8 @@ test('同一来源客户端跟随平台上游地址、凭据与管理入口变�
   assert.equal(f.business.platformMcp.servers.get()[0].id, 'source')
   assert.equal(f.business.platformMcp.servers.get()[0].url, oldUrl)
   assert.equal(f.business.platformMcp.servers.get()[0].platformSource.endpoint, `${nextOrigin}/openapi.json`)
-  const accessPath = join(f.root, 'config/business-access.json'), access = JSON.parse(readFileSync(accessPath, 'utf8'))
-  access.gateway.managementUrl = `${await f.nextPlatform()}/hep/`
-  writeFileSync(accessPath, JSON.stringify(access))
+  const accessPath = join(f.root, 'config/business-access.json'), access = readFileSync(accessPath, 'utf8')
+  bindPlatformEntry(f.root, `${await f.nextPlatform()}/hep/`)
   const nextUrl = f.runtime.sourceUrl('source')
   assert.notEqual(nextUrl, oldUrl)
   assert.equal(f.business.platformMcp.servers.get()[0].url, nextUrl)
@@ -431,6 +429,7 @@ test('同一来源客户端跟随平台上游地址、凭据与管理入口变�
   assert.deepEqual(f.calls.map(call => call.origin), [f.sourceOrigin, nextOrigin, nextOrigin])
   assert.equal(readFileSync(join(f.root, '.local/instances/source-instance/instance.json'), 'utf8'), beforeInstance,
     '地址与凭据更新不重建业务实例')
+  assert.equal(readFileSync(accessPath, 'utf8'), access)
   assert.ok(f.operations.every(item => !item.management && item.context.scope.sessionId === 'session-source'))
 })
 

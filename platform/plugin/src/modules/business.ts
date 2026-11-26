@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '../mcp/manager.ts'
 import { createBusinessControlHandler } from '../business-control/management.ts'
+import { platformGroupUrl } from '../business-control/group-link.ts'
 import { createAgentsHandler } from '../agents/index.ts'
 import { createInstancesHandler } from '../instances/index.ts'
 import { createModelsHandler } from '../models/index.ts'
@@ -22,7 +23,7 @@ export function apply(ctx: Context) {
   const registrationContext = ctx.extend({ webServer: ctx.webServer })
   const modelProjection = platformModelProjection(ctx, assetRoot)
   const deployments = createDeployments(assetRoot, { seed: createDeploymentSeed(assetRoot, modelProjection,
-    id => new URL(ctx.webServer.publicPath(`/mcp/groups/${id}/v2`), ctx.webServer.getOrigin()).href), notify: () => notify(['agents']) })
+    id => platformGroupUrl(assetRoot, id)), notify: () => notify(['agents']) })
   ctx.effect(() => () => deployments.dispose())
   registrationContext.connection.fetch.register({ path: '/api/harness-platform/agent-deployments/download', methods: ['GET'], requestBody: 'buffered', fetch: deployments.download })
   let manager: Context['platformMcp'] | undefined

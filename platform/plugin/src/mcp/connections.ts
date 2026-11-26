@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { DEFAULT_SCHEMA, Type, load } from 'js-yaml'
 
 const schema = DEFAULT_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: value => value }))
+export const COMPOSITION_SERVICE_ID = 'platform-compositions'
 
 /** MCP 连接及工具选择来自所选 Harness 的原生 Profile，不从平台执行配置复制。 */
 export function harnessMcpConnections(managed: string, profilePatch: string) {

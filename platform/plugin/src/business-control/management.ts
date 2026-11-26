@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { openWorkspaceConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { prepareBusinessRuntimeFile } from './secret-file.ts'
-import { effectiveBusinessAccess } from './runtime-address.ts'
+import { effectiveBusinessAccess, isPlatformGroupTarget } from './runtime-address.ts'
 import { dirname, join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { BusinessControlError, getBusinessControl } from './core.ts'
@@ -28,6 +28,7 @@ const operationKinds = ['read', 'write', 'resource', 'publish']
 
 function editableUrl(value: unknown, provider = false): string {
   const input = text(value, provider ? '提供方地址' : '执行目标')
+  if (!provider && isPlatformGroupTarget(input)) return input
   let url: URL
   try { url = new URL(input) } catch { return fail('invalid_request', '请填写有效的 HTTP(S) 地址') }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
@@ -156,6 +157,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
   }
   function view(): BusinessControlManagementStatus {
     const status = control.status(), { config: stored, revision } = readConfiguration()
+    const storedOperations = structuredClone(stored.operations ?? [])
     const config = effectiveBusinessAccess(assetRoot, stored, { recoverInstances: !control.usesIsolatedState() })
     const registered = (config.gateway as { instances?: Array<{ agentId?: string; instanceId?: string; sourceDigest?: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: Record<string, string | null> }> } | undefined)?.instances ?? []
     const instances = status.instances.map(value => {
@@ -183,7 +185,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
         riskAssessment: { ...providerView(config.riskAssessment, 'riskAssessment'), requiredKinds: config.riskAssessment?.requiredKinds ?? ['write', 'publish'] },
         accessAuthorization: providerView(config.accessAuthorization),
         detection: { inputMarkers: config.detection?.inputMarkers ?? [], operationMarkers: config.detection?.operationMarkers ?? [], reportMarkers: config.detection?.reportMarkers ?? [] },
-        operations: (config.operations ?? []).map(rule => ({ serverId: rule.serverId, operationId: rule.operationId, kind: rule.kind,
+        operations: storedOperations.map(rule => ({ serverId: rule.serverId, operationId: rule.operationId, kind: rule.kind,
           target: publicUrl(rule.target), ...(!publicUrl(rule.target) ? { targetHidden: true } : {}), method: rule.method,
           ...(rule.schemaDigest ? { schemaDigest: rule.schemaDigest } : {}), ...(rule.confirmation !== undefined ? { confirmation: rule.confirmation } : {}),
           ...(rule.queryParameters ? { queryParameters: [...rule.queryParameters] } : {}) })) },

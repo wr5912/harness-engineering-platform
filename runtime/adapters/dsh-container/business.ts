@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -9,6 +9,7 @@ import { businessProviderBindingDigest } from '../../../platform/plugin/src/busi
 import { platformGroupUrl } from '../../../platform/plugin/src/business-control/group-link.ts'
 import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platform/plugin/src/business-control/entry.ts'
 import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
+import { platformEntryProjectionPath } from '../../../platform/plugin/src/platform-entry.ts'
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
 import { deleteBusinessInstance, preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../platform/store/registration.mts'
@@ -87,9 +88,11 @@ export function initializeBusinessWebProfile(settings: string, profileManifest: 
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
 export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string, uid: number, gid: number, business: boolean) {
   const projection = mcpRuntimeCatalogPath(assetRoot)
+  const entry = platformEntryProjectionPath(assetRoot)
+  if (business) mkdirSync(dirname(entry), { recursive: true, mode: 0o700 })
   const projected = existsSync(projection)
-  const directories = business ? [join(assetRoot, 'config'), ...(projected ? [dirname(projection)] : [])].filter(existsSync) : []
-  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), ...(projected ? [projection] : [])].filter(existsSync) : [])]
+  const directories = business ? [join(assetRoot, 'config'), dirname(entry), ...(projected ? [dirname(projection)] : [])].filter(existsSync) : []
+  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), entry, ...(projected ? [projection] : [])].filter(existsSync) : [])]
   for (const path of [...directories, ...new Set(files)]) {
     try {
       if (process.geteuid?.() === 0) chownSync(path, uid, gid)
@@ -395,6 +398,8 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   service.volumes.push(
     { type: 'bind', source: pluginRoot, target: containerPlugin, read_only: true },
     ...configMounts,
+    { type: 'bind', source: dirname(platformEntryProjectionPath(config.assetRoot)),
+      target: dirname(platformEntryProjectionPath(containerAssets)), read_only: true, bind: { create_host_path: false } },
     ...(usesMcp && projected ? [{ type: 'bind', source: dirname(projection),
       target: dirname(mcpRuntimeCatalogPath(containerAssets)), read_only: true }] : []),
     ...(!unrestricted ? [{ type: 'bind', source: config.sharedSecretFile!, target: containerSecret, read_only: true }] : []),
