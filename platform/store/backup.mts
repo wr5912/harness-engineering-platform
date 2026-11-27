@@ -10,7 +10,7 @@ export const postgresImage = 'postgres:17-alpine'
 
 type DbArchive = { archive: string; sha256: string }
 
-function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_restore', args: string[], data: number) {
+function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_restore' | 'psql', args: string[], data: number) {
   const url = new URL(connection)
   const host = decodeURIComponent(url.searchParams.get('host') || url.hostname.replace(/^\[|\]$/g, ''))
   const pg = {
@@ -81,7 +81,7 @@ function dumpDatabase(connection: string, output: string, image: string): DbArch
   }
 }
 
-export function restoreDatabase(urlFile: string, input: string, image = postgresImage, beforeRestore?: () => void): DbArchive {
+export function restoreDatabase(urlFile: string, input: string, image = postgresImage, beforeRestore?: () => void, replaceSchema = false): DbArchive {
   const archive = resolve(input)
   const expected = readFileSync(archive + '.sha256', 'utf8').trim()
   const sha256 = sha256File(archive)
@@ -89,11 +89,31 @@ export function restoreDatabase(urlFile: string, input: string, image = postgres
   const descriptor = openSync(archive, 'r')
   try {
     beforeRestore?.()
-    runClient(readDatabaseUrl(urlFile), image, 'pg_restore', [
+    const connection = readDatabaseUrl(urlFile)
+    if (replaceSchema) restorePreviousSchema(connection, image, archive, descriptor)
+    else runClient(connection, image, 'pg_restore', [
       '--single-transaction', '--exit-on-error', '--clean', '--if-exists', '--no-owner', '--no-password', '--dbname', '',
     ], descriptor)
   } finally {
     closeSync(descriptor)
   }
   return { archive, sha256 }
+}
+
+/** 回退已迁移的本地数据库时，在同一事务内移除新版本新增的 schema 对象并恢复原归档。 */
+function restorePreviousSchema(connection: string, image: string, archive: string, dump: number): void {
+  const temporary = mkdtempSync(join(dirname(archive), '.hep-db-rollback-'))
+  try {
+    const script = join(temporary, 'restore.sql')
+    writeFileSync(script, 'DROP SCHEMA IF EXISTS hep CASCADE;\n', { mode: 0o600, flag: 'wx' })
+    const sql = openSync(script, 'a')
+    try {
+      const decoded = spawnSync('docker', ['run', '--rm', '--interactive', '--network', 'none', '--pull', 'never', image,
+        'pg_restore', '--no-owner', '--exit-on-error', '--file=-'], { cwd: temporary, stdio: [dump, sql, 'pipe'], timeout: 20 * 60 * 1000 })
+      if (decoded.error || decoded.status !== 0) throw new Error('无法将 PostgreSQL 原 schema 归档转为还原脚本')
+    } finally { closeSync(sql) }
+    const input = openSync(script, 'r')
+    try { runClient(connection, image, 'psql', ['--no-password', '--no-psqlrc', '--single-transaction', '--set=ON_ERROR_STOP=1', '--file=-'], input) }
+    finally { closeSync(input) }
+  } finally { rmSync(temporary, { recursive: true, force: true }) }
 }

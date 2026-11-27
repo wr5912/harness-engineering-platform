@@ -1,6 +1,6 @@
 # 独立智能体配置
 
-解压 ZIP 后在包目录运行 `./standalone_agent_launcher install`，或直接运行 `./standalone_agent_launcher start`；缺少 Docker Engine 或 Compose 时使用 `host-resources/` 自动离线安装，首次准备需 root 和 systemd。两者都会按需导入 `images/dsh-runtime.tar`。完整启停、维护及 SDK 用法见 `./standalone_agent_launcher help` 和 `./standalone_agent_launcher <命令> --help`。
+可使用随包安装器 `./install.sh --archive <独立包.zip>`，也可解压后在包目录运行 `./standalone_agent_launcher install`。两种入口使用当前系统账户的 `~/standalone/<agent_id>`，并核对包清单与部署环境中的智能体标识和 Profile。旧安装在原目录维护。目标机缺少 Docker Engine 或 Compose 时使用随包资源离线准备。
 
 `deployment.env` 保存端口、访问主机、运行用户和容器项目名。同一主机部署多个 Web 副本时，分别设置 `AGENT_PORT`；容器项目名默认按安装路径区分，也可用 `COMPOSE_PROJECT_NAME` 指定。`compose.yaml` 使用标准镜像，保持 HOME 可写；通常无需修改。
 

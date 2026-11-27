@@ -1,13 +1,13 @@
 import { closeSync, lstatSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { instanceStateRoot, workspaceLocalPath } from '../paths.mts'
 import { containedBy, verifiedArchive, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
 import { installationEnvironment } from './installation-host.mts'
 import { readManifest, sha256File, sha256Text } from './manifest.mts'
 import { run } from './fsutil.mts'
 import { listInstanceRegistrations } from '../store/registration.mts'
+import { workspaceIdentity } from '../plugin/src/workspace.ts'
 
 const owner = 'io.hep.workspace'
 const component = 'io.hep.component'
@@ -42,12 +42,13 @@ function inspect<T>(kind: string, names: string[], format: string): T[] {
 
 async function registrations(location: InstallationLocation) {
   const stateRoot = instanceStateRoot(location.dataRoot)
+  const roots = [location.dataRoot, ...workspaceIdentity(location.dataRoot).legacyRoots]
   const installations = new Map<string, Registration>()
   for (const manifest of await listInstanceRegistrations(location.prefix, location.dataRoot)) {
     const name = manifest.name
     if (typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error('安装资源的实例登记名称无效')
     const path = join(stateRoot, name)
-    if (manifest.asset_root !== location.dataRoot || (manifest.workspace_id && manifest.workspace_id !== location.workspaceId)) continue
+    if (!roots.includes(manifest.asset_root) || (manifest.workspace_id && manifest.workspace_id !== location.workspaceId)) continue
     installations.set(manifest.project ?? `dsh-dev-${name}`, { name, profile: manifest.profile ?? 'web', path })
   }
   return installations
@@ -198,10 +199,45 @@ export function restoreDocker(location: InstallationLocation, state: DockerState
       if (extracted.status !== 0) throw new Error(`恢复卷 ${volume.name} 失败：${extracted.error?.message ?? extracted.stderr.trim()}`)
     } finally { closeSync(fd) }
   }
+  recreateRegisteredDocker(location, state)
+}
+
+/** Compose 根据新绑定重建容器，现有项目、网络和命名卷仍属同一工作区。 */
+export function recreateRegisteredDocker(location: InstallationLocation, state: DockerState) {
   for (const instance of state.instances) {
     if (instance.profile === 'sdk') continue
     const compose = instance.running ? ['up', '-d', '--no-build', '--wait', '--wait-timeout', '90'] : ['create', '--no-build']
-    run(fileURLToPath(new URL('../hep', import.meta.url)), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
+    run(join(location.prefix, 'platform/hep'), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
       { cwd: location.prefix, env: installationEnvironment(location), timeout: 180_000 })
+  }
+}
+
+export function assertRelocationMountOwnership(location: InstallationLocation, state: DockerState) {
+  const root = location.roots[0].path
+  const ids = new Set(state.containers.map(item => item.id))
+  const containers = inspect<Container>('container', lines(docker(['ps', '-aq', '--no-trunc'])),
+    '{"id":{{json .Id}},"name":{{json .Name}},"labels":{{json .Config.Labels}},"binds":{{json .Mounts}}}')
+  for (const container of containers) {
+    const mounts = container.binds?.filter(mount => mount.Type === 'bind' && containedBy(root, mount.Source)) ?? []
+    if (!mounts.length) continue
+    const postgres = container.labels?.[owner] === location.workspaceId && container.labels?.[component] === 'postgres'
+      && mounts.every(mount => mount.Source === workspaceLocalPath(location.dataRoot, 'postgres/admin.secret'))
+    if (!ids.has(container.id) && !postgres) throw new Error(`容器 ${container.name} 使用旧安装目录，但未登记为本安装资源`)
+    const instance = state.instances.find(item => item.name === container.labels?.[instanceLabel]
+      || `dsh-dev-${item.name}` === container.labels?.[projectLabel])
+    if (instance?.profile === 'sdk') throw new Error(`SDK 实例 ${instance.name} 仍绑定旧安装目录；请先移除该实例的临时运行资源`)
+  }
+}
+
+export async function verifyRelocatedDocker(source: InstallationLocation, target: InstallationLocation, before: DockerState) {
+  const after = await discoverDocker(target)
+  for (const instance of before.instances) {
+    if (!after.instances.some(item => item.name === instance.name && item.profile === instance.profile && item.running === instance.running)) {
+      throw new Error(`已迁移实例 ${instance.name} 的运行状态未恢复`)
+    }
+  }
+  if (before.volumes.some(item => !after.volumes.some(volume => volume.name === item.name))) throw new Error('迁移后缺少安装所属的命名卷')
+  if (after.containers.some(container => container.binds?.some(mount => mount.Type === 'bind' && containedBy(source.roots[0].path, mount.Source)))) {
+    throw new Error('迁移后仍有业务容器绑定旧安装目录')
   }
 }

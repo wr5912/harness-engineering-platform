@@ -135,6 +135,9 @@ export async function relocate(options: RelocateOptions) {
   if (process.platform !== 'linux') throw new Error('数据根在线迁移当前支持 Linux')
   const plan = planRelocation(options)
   const { prefix, fromDataRoot, dataRoot, mode } = plan
+  if (existsSync(workspaceLocalPath(prefix, 'applied-platform.json'))) {
+    throw new Error('规范五仓安装的数据目录随整包管理；旧安装请使用整包 --update --from-prefix --from-data-root 迁移')
+  }
   const envFile = join(prefix, 'bin/hep-env.sh'), locator = workspaceLocator()
   const originalEnv = readFileSync(envFile, 'utf8')
   if (!dataRootLine.test(originalEnv)) throw new Error('安装器环境文件缺少数据根设置；未修改')

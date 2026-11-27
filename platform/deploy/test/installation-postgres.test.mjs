@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -12,6 +12,7 @@ import { createStore, readDatabaseUrl } from '../../store/store.mts'
 import { activateInstanceDatabase, importInstances, planInstanceImport, saveInstance } from '../../store/instances.mts'
 import { setEnvironment } from '../../env/config.mts'
 import { runtimeImageUsage } from '../runtime-image.mts'
+import { prepareInstallationRelocation } from '../installation-relocation.mts'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
@@ -57,7 +58,7 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   const usage = () => runtimeImageUsage(data, imageId, prefix)
   assert.deepEqual((await usage()).instances, [{ name: 'registered-fixture', image_id: imageId, image_tag: undefined }])
   stopCorePostgres(local, image)
-  await assert.rejects(usage(), { code: 'ECONNREFUSED' })
+  await assert.rejects(usage(), error => ['ECONNREFUSED', '57P01'].includes(error.code))
   startCorePostgres(local, image)
   const dbCall = async query => {
     const handle = createStore(readDatabaseUrl(local.appUrlFile))
@@ -77,4 +78,63 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.deepEqual((await usage()).instances.map(instance => instance.name), ['registered-fixture'])
+})
+
+test('五仓迁移使用同一 PostgreSQL 卷并回滚新 schema 对象及工作区归属', { skip: !image, timeout: 180_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-relocate-pg-'))
+  const workspaceId = `workspace-relocate-pg-${randomUUID()}`
+  const placement = name => {
+    const path = join(root, name)
+    return { prefix: join(path, 'program'), dataRoot: join(path, 'data'), home: join(path, 'home'), workspaceId,
+      roots: [{ id: 'workspace', path }] }
+  }
+  const source = placement('old'), target = placement('new')
+  const originalConfig = process.env.XDG_CONFIG_HOME
+  process.env.XDG_CONFIG_HOME = join(root, 'xdg')
+  mkdirSync(join(source.prefix, '.local'), { recursive: true })
+  mkdirSync(source.dataRoot)
+  const descriptor = join(source.dataRoot, 'workspace.json')
+  writeFileSync(descriptor, JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  writeFileSync(join(source.prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1,
+    package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
+  const database = corePostgresPaths(source.dataRoot), relocatedDatabase = corePostgresPaths(target.dataRoot, workspaceId)
+  t.after(() => {
+    try { purgeCorePostgres(database, image) }
+    finally {
+      if (originalConfig === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = originalConfig
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+  assert.equal((await initializeCorePostgres(source.prefix, source.dataRoot, image)).status.state, 'ready')
+  mkdirSync(join(source.prefix, 'platform'))
+  symlinkSync(fileURLToPath(new URL('../../store', import.meta.url)), join(source.prefix, 'platform/store'), 'dir')
+  const { source_digest: digest } = planInstanceImport(source.dataRoot)
+  await importInstances(source.dataRoot, database.appUrlFile, digest)
+  await activateInstanceDatabase(source.dataRoot, database.appUrlFile, digest)
+  setEnvironment({ root: source.prefix, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_DATA_ROOT=' + source.dataRoot] })
+  await saveInstance(source.dataRoot, database.appUrlFile, { name: 'pg-retained', agent_id: 'fixture', asset_root: source.dataRoot,
+    workspace_id: workspaceId, source_id: 'business:fixture', status: 'stopped', port: 18292 })
+  const volumes = corePostgresResources(database).volumes
+  const operation = await prepareInstallationRelocation(source, target)
+  await operation.detach()
+  cpSync(source.roots[0].path, target.roots[0].path, { recursive: true, verbatimSymlinks: true })
+  writeFileSync(join(target.dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId, legacyRoots: [source.dataRoot] }))
+  setEnvironment({ root: target.prefix, entries: ['HEP_DATA_ROOT=' + target.dataRoot, 'HEP_DATABASE_URL_FILE=' + relocatedDatabase.appUrlFile] })
+  await operation.attach()
+  assert.deepEqual(corePostgresResources(relocatedDatabase).volumes, volumes)
+  const query = async (path, statement) => {
+    const db = createStore(readDatabaseUrl(path))
+    try { return (await statement.execute(db)).rows }
+    finally { await db.destroy() }
+  }
+  const registered = sql`select root from hep.workspaces where id=${workspaceId}`
+  assert.deepEqual(await query(relocatedDatabase.appUrlFile, registered), [{ root: target.dataRoot }])
+  await query(relocatedDatabase.adminUrlFile, sql`create table hep.new_version_fixture (id integer)`)
+  await operation.rollbackTarget()
+  await operation.restoreSource(true)
+  assert.deepEqual(await query(database.appUrlFile, registered), [{ root: source.dataRoot }])
+  assert.deepEqual(await query(database.appUrlFile, sql`select to_regclass('hep.new_version_fixture') as name`), [{ name: null }])
+  assert.deepEqual(await query(database.appUrlFile, sql`select name from hep.instances where workspace_id=${workspaceId}`), [{ name: 'pg-retained' }])
+  operation.clearDatabaseBackup()
 })

@@ -108,7 +108,7 @@ function visitConfigPaths(file: string, source: string, roots: string[], replace
   return updated + source.slice(offset)
 }
 
-export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[]): RewriteReport {
+export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[], include: (path: string) => boolean = () => true): RewriteReport {
   const normalized = mappings.map(normalizeMapping).sort((a, b) => b.from.length - a.from.length)
   const replacements = new Map<string, string>()
   for (const mapping of normalized) {
@@ -119,7 +119,7 @@ export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[]): Re
   if (!replacements.size) return report
   const entries = new Map<string, string>()
   const roots = [...replacements.keys()]
-  for (const file of knownPathFiles(dataRoot)) {
+  for (const file of knownPathFiles(dataRoot).filter(include)) {
     const original = readFileSync(file, 'utf8')
     const updated = visitConfigPaths(file, original, roots, root => replacements.get(root)!)
     if (updated !== original) entries.set(file, updated)
@@ -128,16 +128,16 @@ export function rewriteKnownPaths(dataRoot: string, mappings: PathMapping[]): Re
     writeFileSync(file, updated, { encoding: 'utf8', mode: 0o600 })
     report.changed.push(file)
   }
-  report.oldReferences = scanKnownOldPaths(dataRoot, normalized.filter(mapping => mapping.from !== mapping.to).map(mapping => mapping.from), normalized.map(mapping => mapping.to))
+  report.oldReferences = scanKnownOldPaths(dataRoot, normalized.filter(mapping => mapping.from !== mapping.to).map(mapping => mapping.from), normalized.map(mapping => mapping.to), include)
   return report
 }
 
-export function scanKnownOldPaths(dataRoot: string, patterns: string[], allowedTargets: string[] = []): Array<{ file: string; pattern: string }> {
+export function scanKnownOldPaths(dataRoot: string, patterns: string[], allowedTargets: string[] = [], include: (path: string) => boolean = () => true): Array<{ file: string; pattern: string }> {
   const found: Array<{ file: string; pattern: string }> = []
   const allowed = new Set(allowedTargets.filter(Boolean)), old = new Set(patterns.filter(Boolean))
   const values = [...new Set([...allowed, ...old])].sort((a, b) => b.length - a.length)
   if (!values.length) return found
-  for (const file of knownPathFiles(dataRoot)) {
+  for (const file of knownPathFiles(dataRoot).filter(include)) {
     const text = readFileSync(file, 'utf8')
     const matches = new Set<string>()
     visitConfigPaths(file, text, values, root => {

@@ -18,6 +18,7 @@ test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来�
   const module = { exports: {} }
   vm.runInNewContext(source, { module, exports: module.exports, URL, crypto: webcrypto,
     require: name => name === 'react' ? react : require(name),
+    window: { location: { href: 'http://localhost:18120/hep/' } },
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
   })
   let resourcesReady = false
@@ -48,4 +49,6 @@ test('缺少兼容运行资源时阻断导出，资源就绪后提交当前来�
   assert.equal(submitted.input.experiment_id, 'business:alpha')
   assert.equal(submitted.input.arch, 'arm64')
   assert.equal(submitted.input.expected_candidate_sha256, 'a'.repeat(64))
+  render()
+  assert.ok(nodes(tree).some(node => node.type === 'code' && text(node) === '~/standalone/alpha'))
 })

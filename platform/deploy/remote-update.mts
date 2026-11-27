@@ -178,6 +178,9 @@ export function cancelPreparation(target: Target, pid: number) {
 
 export function inspectUpdate(target: Target) {
   if (![target.prefix, target.dataRoot].every(path => path.startsWith('/') && !/[\r\n\0]/.test(path))) throw new Error('安装路径必须为绝对路径')
+  if (existsSync(workspaceLocalPath(target.prefix, 'applied-platform.json'))) {
+    throw new Error('该五仓安装使用整包升级与 update --component')
+  }
   const manifest = JSON.parse(readFileSync(workspaceLocalPath(target.prefix, 'installation.json'), 'utf8'))
   if (manifest.schemaVersion !== 1) throw new Error('安装清单无效')
   const artifacts: Record<string, { sha256: string; mode: number }> = {}

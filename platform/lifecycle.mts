@@ -5,10 +5,8 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
-import { platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl } from './plugin/src/platform-entry.ts'
-import { ownsLocalAddress, platformAddressArgs } from './plugin/src/business-control/runtime-address.ts'
-import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business-readiness.mts'
+import { appliedPlatform, businessAgentsRoot, defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
+import { ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl } from './plugin/src/platform-entry.ts'
 import { managerHome } from './manager-home.mts'
 import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from './env/config.mts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from './env/schema.mts'
@@ -19,7 +17,21 @@ const programRoot = defaultProgramRoot()
 const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
+
+function launchedDataExtensionGeneration(pid: number): string | undefined {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, 'utf8').match(/(?:^|\0)HARNESS_DATA_EXTENSION_GENERATION=([a-f0-9]{64})(?:\0|$)/)?.[1]
+  } catch { return undefined }
+}
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
+
+async function reportBusinessDiagnostics(dataRoot: string, mode: 'images' | 'entries' | 'all') {
+  try {
+    const diagnostics = await import('./business-readiness.mts')
+    if (mode !== 'entries') await diagnostics.reportBusinessRuntimeImages(programRoot, dataRoot)
+    if (mode !== 'images') await diagnostics.reportBusinessReadiness(programRoot, dataRoot)
+  } catch { console.error('平台已启动，业务诊断模块暂不可用') }
+}
 export function platformNodeOptions(options = '', heapMb = DEFAULT_HEAP_MB): string {
   const heap = `--max-old-space-size=${heapMb}`
   return options.trimEnd().endsWith(heap) ? options : `${options} ${heap}`.trim()
@@ -516,10 +528,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const args = ['prepare', ...(offline ? ['--offline'] : []), ...['--build-only', '--use-prebuilt'].filter(flag => flags.has(flag))]
     let env = process.env
     if (!flags.has('--build-only')) {
-      const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
-      await preparePlatformBusinessBuilds(dataRoot, {
-        onProgress: ({ message }) => console.error(message),
-      }, { offline, verifyOnly: flags.has('--use-prebuilt'), workingTree: true })
+      const usingInstalledExtensions = flags.has('--use-prebuilt') && Boolean(appliedPlatform(dataRoot))
+      if ((businessOnly || !usingInstalledExtensions) && existsSync(join(businessAgentsRoot(dataRoot), 'agents'))) {
+        const { preparePlatformBusinessBuilds } = await import('./deploy/business-build.mts')
+        await preparePlatformBusinessBuilds(dataRoot, {
+          onProgress: ({ message }) => console.error(message),
+        }, { offline, verifyOnly: flags.has('--use-prebuilt'), workingTree: true })
+      }
       if (businessOnly) return 0
       const { preparedNativePnpm, prepareNativePnpm } = await import('./build-env.mts')
       const nativePnpm = preparedNativePnpm(programRoot) ?? await prepareNativePnpm(programRoot, { ...process.env, ...(offline ? { HEP_OFFLINE: '1' } : {}) })
@@ -537,6 +552,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const owner = serviceOwner(dataRoot) ? 'systemd' : 'direct'
     const logSource = owner === 'systemd' ? `journalctl --user -u ${autostartService}` : state?.log
     const runtimeNodeHeapMb = state ? processHeapMb(state.pid) : undefined
+    const dataExtensionGeneration = state ? launchedDataExtensionGeneration(state.pid) : undefined
     const databaseUrlFile = configuration.HEP_DATABASE_URL_FILE?.value
     let database
     if (typeof databaseUrlFile === 'string') {
@@ -546,7 +562,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const lastExitFile = join(service, 'last-exit.json')
     const lastExit = existsSync(lastExitFile) ? json(lastExitFile) : undefined
     if (flags.has('--json')) {
-      console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, owner, logSource, lastExit, database }, null, 2))
+      console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, dataExtensionGeneration, owner, logSource, lastExit, database }, null, 2))
     } else {
       const lines = [status + (state ? ' ' + (state.publicUrl ?? state.url) : '')]
       if (state) {
@@ -590,7 +606,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       || explicitHeap && existing.nodeHeapMb !== nodeHeapMb)) throw new Error('平台运行设置已变化；请用 restart 应用，原进程已保留')
     if (command === 'start' && existing) {
       if (!ownsPort(existing.pid, existing.host, existing.port) || await httpPhase(existing.url) === 'unavailable') throw new Error(`平台进程仍在运行但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
-      await reportBusinessRuntimeImages(programRoot, dataRoot)
+      await reportBusinessDiagnostics(dataRoot, 'images')
       console.log(`平台已启动：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}`)
       return 0
     }
@@ -628,14 +644,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       if (existing.phase === 'starting' || existing.phase === 'initializing' && phase === 'running') recordPlatformReadiness(existing, phase)
       console.log(`平台${phase === 'initializing' ? '等待初始化' : '已启动'}：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}\n日志：${existing.log}`)
-      if (phase === 'running') {
-        await reportBusinessRuntimeImages(programRoot, dataRoot)
-        await reportBusinessReadiness(programRoot, dataRoot)
-      }
+      if (phase === 'running') await reportBusinessDiagnostics(dataRoot, 'all')
       return 0
     }
     const { checked, environment: launchEnvironment } = startup ?? await checkStart(startArgs)
-    await reportBusinessRuntimeImages(programRoot, dataRoot)
     rmSync(join(service, 'explicit-stop'), { force: true })
     console.log(preflightSummary(checked, dataRoot))
     rmSync(platformEntryProjectionPath(dataRoot), { force: true })
@@ -683,8 +695,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
           if (phase !== 'unavailable') {
             recordPlatformReadiness(state, phase)
             console.log(`平台${state.phase === 'initializing' ? '等待初始化' : '已启动'}：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${log}`)
-            if (state.phase === 'running') await reportBusinessReadiness(programRoot, dataRoot)
             unlock()
+            if (state.phase === 'running') await reportBusinessDiagnostics(dataRoot, 'entries')
             if (foreground) return await exited
             child.unref()
             return 0

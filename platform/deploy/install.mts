@@ -2,8 +2,8 @@ import { managerHome } from '../manager-home.mts'
 import { atomicWrite } from '../plugin/src/tasks/files.ts'
 import { randomUUID } from 'node:crypto'
 import { userHome, workspaceLocalPath, workspaceLocator } from '../paths.mts'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { readManifest } from './manifest.mts'
@@ -18,7 +18,7 @@ import { initializeBusinessAccess } from '../plugin/src/business-control/configu
 import { platformAddressFromEnvironment } from '../lifecycle.mts'
 import { DEFAULT_BUSINESS_GATEWAY_PORT } from '../plugin/src/business-control/runtime-address.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
-import { alignBusinessRepository, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
+import { alignBusinessRepository, assertRealInstallationDirectory, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
 import { ensurePlatformEnvironment, loadEnvironment, platformEnvPath, readEnv, setEnvironment } from '../env/config.mts'
 import { readBusinessDefault } from '../plugin/src/models/business-default.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -45,12 +45,17 @@ export interface InstallOptions {
   json: boolean
   deferLocator?: boolean
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
+  previousPaths?: { prefix: string; dataRoot: string; home: string; workspace: string }
 }
 
 export interface InstallReport {
   status: 'planned' | 'installed' | 'updated'
   prefix: string
   dataRoot: string
+  installationRoot?: string
+  managerHome?: string
+  businessRoot?: string
+  migratedFrom?: { root: string; prefix: string; dataRoot: string }
   arch: string
   runtime: Record<string, string>
   warnings: string[]
@@ -63,7 +68,7 @@ export interface InstallReport {
   autostart: 'skipped' | 'enabled'
   pendingInstances: string[]
   sensitive: boolean
-  backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string }
+  backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string; database?: string }
   managerTasks?: ManagerTaskState
   repositories?: Array<{ path: string; declared?: string; actual: string }>
 }
@@ -95,9 +100,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const dataRoot = resolve(options.dataRoot)
   const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
-  if (workspace && !updating && existsSync(workspace.root) && readdirSync(workspace.root).length) {
-    throw new Error(`五仓安装目录已存在且非空：${workspace.root}`)
-  }
+  if (workspace) assertRealInstallationDirectory(workspace.root, !updating)
   if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在五仓安装目录之外')
   if (workspace) assertBundledManagerWorkspace(bundleRoot)
   if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
@@ -116,6 +119,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
     status: options.dryRun ? 'planned' : 'installed',
     prefix,
     dataRoot,
+    ...(workspace && { installationRoot: workspace.root, managerHome: workspace.managerHome, businessRoot: workspace.business }),
     arch: manifest.package.arch,
     runtime: {},
     warnings,
@@ -150,6 +154,17 @@ export function install(options: InstallOptions): InstallReport {
 
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
+  const previousMappings = options.preserveFrom ? [
+    { from: options.preserveFrom.prefix, to: prefix },
+    { from: options.preserveFrom.dataRoot, to: dataRoot },
+    { from: options.preserveFrom.managerHome ?? managerHome(options.preserveFrom.dataRoot), to: workspace?.managerHome ?? managerHome(dataRoot) },
+    ...(options.previousPaths && workspace ? [
+      { from: options.previousPaths.prefix, to: prefix },
+      { from: options.previousPaths.dataRoot, to: dataRoot },
+      { from: options.previousPaths.home, to: workspace.managerHome },
+      { from: options.previousPaths.workspace, to: workspace.root },
+    ] : []),
+  ] : []
   let env: NodeJS.ProcessEnv
   let postgresImage: string | undefined
   try {
@@ -157,6 +172,10 @@ export function install(options: InstallOptions): InstallReport {
     if (workspace) {
       // 五仓保持介质原有的相对目录；离线材料只参与安装，不重复复制到运行目录。
       copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install))
+      for (const path of [prefix, dataRoot, workspace.managerHome, workspace.business]) {
+        if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`完整工作区缺少真实仓目录：${path}`)
+        assertRealInstallationDirectory(path)
+      }
     } else {
       copyTree(join(bundleRoot, bundlePaths.program), prefix)
       if (manifest.data) copyTree(join(bundleRoot, bundlePaths.data), dataRoot)
@@ -196,19 +215,17 @@ export function install(options: InstallOptions): InstallReport {
         const source = options.preserveFrom.prefix, target = prefix
         if (!existsSync(join(source, relative))) continue
         rmSync(join(target, relative), { recursive: true, force: true })
-        copyTree(join(source, relative), join(target, relative))
+        const generated = new Set(['applied-platform.json', 'applied-components.json', 'component-updates'].map(name => join(source, relative, name)))
+        copyTree(join(source, relative), join(target, relative), path => !generated.has(path))
       }
       copyDataState(options.preserveFrom.dataRoot, dataRoot, !workspace)
-      report.rewritten.push(...rewriteKnownPaths(dataRoot, [
-        { from: options.preserveFrom.prefix, to: prefix },
-        { from: options.preserveFrom.dataRoot, to: dataRoot },
-        { from: managerHome(options.preserveFrom.dataRoot), to: managerHome(dataRoot) },
-      ]).changed)
+      report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings).changed)
       const workspacePath = join(dataRoot, 'workspace.json')
       const workspaceIdentity = JSON.parse(readFileSync(workspacePath, 'utf8'))
       const previous = JSON.parse(readFileSync(join(options.preserveFrom.dataRoot, 'workspace.json'), 'utf8'))
       workspaceIdentity.id = previous.id
-      workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? [])])]
+      workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? []),
+        ...(options.previousPaths ? [options.previousPaths.dataRoot] : [])])].filter(path => path !== dataRoot)
       writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
     }
     retainFrozenCompositionSources(dataRoot, frozenCompositions)
@@ -228,7 +245,7 @@ export function install(options: InstallOptions): InstallReport {
     console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
     const runtime = installRuntime(bundleRoot, prefix, dataRoot)
     mkdirSync(workspaceLocalPath(prefix), { recursive: true })
-    writeFileSync(workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest), { mode: 0o600 })
+    atomicWrite(workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest) + '\n', 0o600)
     report.runtime = runtime.versions
     warnings.push(...runtime.warnings)
 
@@ -236,16 +253,21 @@ export function install(options: InstallOptions): InstallReport {
     if (workspace) env.HARNESS_BUSINESS_AGENTS_ROOT = workspace.business
     if (options.preserveFrom) {
       const previousEnvironment = platformEnvPath(options.preserveFrom.prefix)
-      if (existsSync(previousEnvironment) && !existsSync(platformEnvPath(prefix))) copyTree(previousEnvironment, platformEnvPath(prefix))
-      const previousPostgres = workspaceLocalPath(options.preserveFrom.dataRoot, 'postgres')
-      if (existsSync(previousPostgres)) {
-        const postgres = workspaceLocalPath(dataRoot, 'postgres')
-        copyTree(previousPostgres, postgres)
-        const configured = readEnv(platformEnvPath(prefix), 'platform').HEP_DATABASE_URL_FILE
-        if (configured === join(previousPostgres, 'app.url')) {
-          setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + join(postgres, 'app.url')] })
+      if (existsSync(previousEnvironment)) copyTree(previousEnvironment, platformEnvPath(prefix))
+      const state = readEnv(platformEnvPath(prefix), 'platform')
+      const formerData = options.previousPaths?.dataRoot ?? dataRoot
+      const entries = Object.entries(state).flatMap(([key, value]) => {
+        if (typeof value !== 'string') return []
+        for (const [previous, replacement] of [[options.preserveFrom.dataRoot, dataRoot], [formerData, dataRoot],
+          ...(options.previousPaths ? [[options.previousPaths.prefix, prefix], [options.previousPaths.home, workspace?.managerHome ?? managerHome(dataRoot)],
+            [options.previousPaths.workspace, dirname(prefix)]] : [])]) {
+          if (previous !== replacement && (value === previous || value.startsWith(previous + sep))) {
+            return [`${key}=${replacement + value.slice(previous.length)}`]
+          }
         }
-      }
+        return []
+      })
+      if (entries.length) setEnvironment({ root: prefix, entries })
     }
     const initialModel = existsSync(platformEnvPath(prefix)) ? undefined : readBusinessDefault(dataRoot, prefix).default
     ensurePlatformEnvironment(prefix, {
@@ -307,7 +329,10 @@ export function install(options: InstallOptions): InstallReport {
     process.env.PATH = env.PATH
     try {
       // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
-      if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
+      if (workspace && options.preserveFrom?.managerHome) {
+        copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
+        report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)
+      }
       const repositories = [
         ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, origin: manifest.source.programOrigin }] : []),
         ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, origin: manifest.source.dataOrigin }] : []),

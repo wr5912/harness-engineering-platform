@@ -80,7 +80,7 @@ function imageContract(path, code) {
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
 
-test('已有安装非交互默认退出 2 并保持现场字节及锁状态', () => {
+test('安装引擎遇到已有安装要求明确覆盖方式，保持现场字节及锁状态', async () => {
   const path = bundle('require-overwrite-choice'), prefix = join(root, 'require-choice-program'), dataRoot = prefix + '-data'
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-source"}')
   manifest(path)
@@ -89,11 +89,7 @@ test('已有安装非交互默认退出 2 并保持现场字节及锁状态', ()
   install(options(path, prefix))
   const session = join(dataRoot, '.local/platform-home/sessions/saved')
   write(session, '旧会话夹具')
-  const cmd = new URL('../cli.mts', import.meta.url)
-  const result = spawnSync(process.execPath, [cmd.pathname, 'install', '--bundle-root', path, '--prefix', prefix, '--data-root', dataRoot],
-    { encoding: 'utf8', env: process.env })
-  assert.equal(result.status, 2, result.stderr)
-  assert.match(result.stderr, /--overwrite backup\|purge --yes/)
+  await assert.rejects(() => installDeployment(options(path, prefix)), error => error.exitCode === 2 && /--overwrite backup\|purge --yes/.test(error.message))
   assert.equal(readFileSync(session, 'utf8'), '旧会话夹具')
   for (const suffix of ['.update-lock', '.installation-guard', '.installation-operation.json']) assert.equal(existsSync(prefix + suffix), false)
 })
@@ -450,7 +446,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
   // 只保留安装器需要的基础命令；PATH 中确实没有系统 Git。
   const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH
   mkdirSync(baseBin)
-  for (const command of ['dirname', 'sh']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
+  for (const command of ['dirname', 'flock', 'sh']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
   process.env.PATH = baseBin
   try {
     assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
@@ -761,6 +757,48 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(readFileSync(join(onSite.dataRoot, '.local/artifacts/research/site-state'), 'utf8'), '保留现场')
   assert.equal(JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id, oldWorkspaceId)
   assert.ok(hashes(older).every(sha => existsSync(join(onSite.dataRoot, store, sha))))
+
+  const canonical = deploy(current.media, 'isolated-account/hep-lab')
+  mkdirSync(join(canonical.prefix, '..'), { recursive: true })
+  const migration = { ...canonical, port: undefined, fromPrefix: onSite.prefix, fromDataRoot: onSite.dataRoot }
+  const unrelated = join(canonical.prefix, '../other-workspace')
+  write(unrelated, '已有其他项目')
+  await assert.rejects(() => updateBundle(migration), /已存在且非空/)
+  assert.equal(readFileSync(unrelated, 'utf8'), '已有其他项目')
+  rmSync(unrelated)
+  const fakeDocker = join(root, 'offline-relocation-docker')
+  write(join(fakeDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
+  const previousPath = process.env.PATH
+  process.env.PATH = fakeDocker + ':' + previousPath
+  try {
+    const preview = await updateBundle({ ...migration, dryRun: true })
+    assert.equal(preview.installationRoot, join(canonical.prefix, '..'))
+    assert.deepEqual(preview.managerTasks, updated.managerTasks)
+    assert.deepEqual(preview.migratedFrom, { root: join(onSite.prefix, '..'), prefix: onSite.prefix, dataRoot: onSite.dataRoot })
+    write(join(onSite.prefix, '.local/applied-components.json'), '旧代际证据')
+    write(join(onSite.prefix, '.local/applied-platform.json'), '旧平台快照')
+    write(join(onSite.prefix, '.local/component-updates/receipt.json'), '旧回执')
+    write(join(onSite.prefix, 'config/hep-platform.env'), `HEP_DATA_ROOT=${onSite.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
+    process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT = '1'
+    try { await assert.rejects(() => updateBundle(migration), /已恢复原安装.*任务恢复目标已存在/) }
+    finally { delete process.env.HEP_TEST_MANAGER_TASK_COPY_CONFLICT }
+    assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
+    assert.deepEqual(readdirSync(join(canonical.prefix, '..')), [])
+    const migrated = await updateBundle(migration)
+    assert.equal(migrated.status, 'updated')
+    assert.equal(existsSync(onSite.prefix), false)
+    assert.equal(readFileSync(join(migrated.backups.prefix, '.local/applied-platform.json'), 'utf8'), '旧平台快照')
+    assert.equal(readFileSync(join(migrated.backups.prefix, '.local/component-updates/receipt.json'), 'utf8'), '旧回执')
+    assert.equal(existsSync(join(canonical.prefix, '.local/applied-components.json')), false)
+    assert.equal(readFileSync(join(canonical.prefix, 'config/hep-platform.env'), 'utf8'), `HEP_DATA_ROOT=${canonical.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
+    assert.equal(readFileSync(join(canonical.dataRoot, '..', tasks, 'tmp/draft.txt'), 'utf8'), '原任务草稿')
+    const relocatedIdentity = JSON.parse(readFileSync(join(canonical.dataRoot, 'workspace.json')))
+    assert.equal(relocatedIdentity.id, oldWorkspaceId)
+    assert.ok(relocatedIdentity.legacyRoots.includes(onSite.dataRoot))
+    for (const path of [migrated.installationRoot, migrated.prefix, migrated.dataRoot, migrated.managerHome, migrated.businessRoot]) {
+      assert.equal(git(path, 'rev-parse', '--show-toplevel'), path)
+    }
+  } finally { process.env.PATH = previousPath }
 })
 
 test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Git 失败时明确拒绝', () => {

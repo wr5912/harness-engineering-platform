@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -13,9 +13,10 @@ import { safeRelative } from './fsutil.mts'
 import { archiveDirectory, backupCapacity, containedBy, installedLocation, repositoryState, restoreDirectories, verifiedArchive, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
 import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
-import { managedState, processBirth } from '../lifecycle.mts'
+import { managedState } from '../lifecycle.mts'
 import { atomicWrite } from '../plugin/src/tasks/files.ts'
-import { workspaceTargets } from './workspace.mts'
+import { assertFullOfflineManifest, resolveFullInstallationTargets, workspaceTargets } from './workspace.mts'
+import { acquireInstallationGuard } from './installation-lock.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { workspaceLocalPath } from '../paths.mts'
@@ -35,6 +36,9 @@ interface MaintenanceOptions {
 }
 export interface EngineOptions extends InstallOptions, Omit<MaintenanceOptions, 'prefix' | 'dataRoot' | 'dryRun'> {
   update?: boolean
+  fromPrefix?: string
+  fromDataRoot?: string
+  canonical?: boolean
   overwrite?: 'ask' | 'backup' | 'purge'
   noRollback?: boolean
 }
@@ -130,25 +134,9 @@ async function chooseMode(input: MaintenanceOptions, selected: 'ask' | 'backup' 
 }
 
 async function lock<T>(root: string, resume: boolean, operation: () => Promise<T>) {
-  const directory = root + '.update-lock'
-  const owner = join(directory, 'installation-process.json')
-  const guard = openSync(root + '.installation-guard', 'a', 0o600)
-  try {
-    const locked = spawnSync(existsSync('/usr/bin/flock') ? '/usr/bin/flock' : 'flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'pipe', guard] })
-    if (locked.status !== 0) throw new Error(`无法锁定安装 ${root}：${locked.error?.message ?? '另一个操作正在运行'}`)
-    try { mkdirSync(directory, { mode: 0o700 }) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (!resume || !existsSync(owner)) throw new Error(`另有安装或升级操作：${directory}`)
-      const recorded = readJson(owner)
-      if (recorded.birth && processBirth(recorded.pid) === recorded.birth) throw new Error('原安装操作仍在执行')
-      rmSync(directory, { recursive: true }); mkdirSync(directory, { mode: 0o700 })
-    }
-    try {
-      writeJson(owner, { pid: process.pid, birth: processBirth(process.pid) })
-      return await operation()
-    } finally { rmSync(directory, { recursive: true, force: true }) }
-  } finally { closeSync(guard) }
+  const release = acquireInstallationGuard(root, 'installation', resume)
+  try { return await operation() }
+  finally { release() }
 }
 
 function verifyMedia(options: InstallOptions) {
@@ -480,18 +468,24 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
 function freshInstallation(options: EngineOptions, root: string) {
   const path = operationPath(root)
   if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
+  inspectBundle(options)
   if (options.dryRun) return install(options)
   mkdirSync(dirname(root), { recursive: true })
   return lock(root, false, async () => install(options))
 }
 
 export async function installDeployment(options: EngineOptions) {
+  const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
+  const incoming = readManifest(manifestPath)
+  if (options.canonical) {
+    resolveFullInstallationTargets(options)
+    assertFullOfflineManifest(incoming)
+  }
   if (options.update) {
     if (options.overwrite || options.resume) throw new InstallUsageError('--update 与 --overwrite 或 --resume 分开使用')
     return updateBundle(options)
   }
-  const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
-  const incoming = readManifest(manifestPath)
+  if (options.fromPrefix !== undefined || options.fromDataRoot !== undefined) throw new InstallUsageError('迁移源参数只能用于 --update')
   const root = workspaceTargets(incoming, options.prefix, options.dataRoot)?.root ?? options.prefix
   if (!options.resume && !existsSync(installationRecord(options.prefix))) return freshInstallation(options, root)
   const prompt = process.stdin.isTTY && process.stdout.isTTY

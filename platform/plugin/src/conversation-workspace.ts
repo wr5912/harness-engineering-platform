@@ -1,11 +1,11 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/types'
 import type { WorkspaceDeleteRequest, WorkspaceDeleteValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
 import type { SessionCreateRequest, SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { assistantWorkspaceScope, businessAgentsRoot, workspaceIdentity } from './workspace.ts'
+import { appliedPlatform, assistantWorkspaceScope, businessAgentsRoot, workspaceIdentity } from './workspace.ts'
 
 /** 通过原生有效目录变更恢复移动前的会话，保留不可变的历史 header。 */
 export async function relocateManagementSession(assetRoot: string, workingDirectory: {
@@ -14,11 +14,15 @@ export async function relocateManagementSession(assetRoot: string, workingDirect
 }, agent: any, signal?: AbortSignal): Promise<void> {
   const workspace = workspaceIdentity(assetRoot)
   const current = workingDirectory.get(agent.session)
-  if (existsSync(current)) return
+  const applied = appliedPlatform(assetRoot)
+  if (!applied && existsSync(current)) return
   const migrations = workspace.legacyRoots.flatMap(previous => [
     { previous, target: workspace.root },
     { previous: join(dirname(previous), 'business-agents'), target: businessAgentsRoot(assetRoot) },
   ])
+  if (applied) for (const previous of workspace.legacyRoots.map(dirname)) {
+    if (basename(previous) === 'manager-workspace') migrations.push({ previous, target: applied.managerRoot })
+  }
   for (const { previous, target } of migrations) {
     const suffix = relative(previous, current)
     if (suffix === '..' || suffix.startsWith('../') || isAbsolute(suffix)) continue
@@ -29,8 +33,9 @@ export async function relocateManagementSession(assetRoot: string, workingDirect
 
 export async function bindConversationWorkspace(ctx: Context, assetRoot: string) {
   const root = realpathSync(assetRoot)
-  const scope = assistantWorkspaceScope(root)
-  const defaultRoot = scope.default_repository_id === 'manager-workspace' ? scope.manager_workspace_root : root
+  const applied = appliedPlatform(root)
+  const scope = applied ? undefined : assistantWorkspaceScope(root)
+  const defaultRoot = applied?.managerRoot ?? (scope?.default_repository_id === 'manager-workspace' ? scope.manager_workspace_root : root)
   const registry = ctx.get('workspaceRegistry') as {
     create(path: string, title?: string): Promise<{ id: WorkspaceId; sessionIds: readonly string[] }>
     list(): readonly { id: WorkspaceId }[]

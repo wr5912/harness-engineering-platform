@@ -43,8 +43,9 @@ def node_executable():
     return value
 
 
-def base_path():
-    value = json.loads((asset_root() / "config" / "sites.json").read_text(encoding="utf-8"))["platform"]
+def base_path(applied=None):
+    value = (applied if applied is not None else json.loads(
+        (asset_root() / "config" / "sites.json").read_text(encoding="utf-8")))["platform"]
     if not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*", value):
         raise PlatformError("工作区 config/sites.json 的 platform 基址无效。")
     return value
@@ -138,7 +139,59 @@ def check_workspace():
     return value
 
 
-def runtime_environment(home):
+def applied_platform_path():
+    return workspace_local_path(REPO, "applied-platform.json")
+
+
+def applied_platform():
+    path = applied_platform_path()
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if value["dataRoot"] != str(asset_root()):
+            return None
+        if value["schemaVersion"] != 1 or not re.fullmatch(r"workspace-[a-zA-Z0-9-]+", value["workspace"]["id"]):
+            raise ValueError()
+        return value
+    except (OSError, KeyError, ValueError, TypeError):
+        raise PlatformError(f"无法读取已准备的平台启动记录：{path}") from None
+
+
+def write_applied_platform(extension_outputs, data_generation=None):
+    root = asset_root()
+    workspace = check_workspace()
+    sites = json.loads((root / "config/sites.json").read_text(encoding="utf-8"))
+    scope = json.loads((root / "config/assistant-workspace.json").read_text(encoding="utf-8"))
+    manager_root = manager_workspace_root()
+    business_root = business_agents_root()
+    if (root.parent != manager_root or manager_root.name != "manager-workspace"
+            or business_root != manager_root / "business-agents"
+            or scope.get("workspaceRoot") != ".." or scope.get("defaultRepositoryId") != "manager-workspace"):
+        raise PlatformError("已安装平台的管理工作区和业务仓路径不符合五仓布局。")
+    base_path(sites)
+    if not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", sites.get("assistant", "")):
+        raise PlatformError("工作区 config/sites.json 的 assistant 基址无效。")
+    value = {"schemaVersion": 1, "dataRoot": str(root), "managerWorkspaceRoot": str(manager_root),
+             "businessRoot": str(business_root), "platform": sites["platform"], "assistant": sites["assistant"],
+             "workspace": {"schemaVersion": workspace.get("schemaVersion"), "id": workspace["id"],
+                           "legacyRoots": workspace.get("legacyRoots", [])}, "assistantWorkspace": scope,
+             "extensions": [{"id": item["id"], "name": str(extension_output(item, path_only=True, outputs=extension_outputs) / "plugin.js"),
+                             "disabled": False} for item in workspace_extensions()]}
+    if data_generation is not None:
+        value["dataExtensionGeneration"] = data_generation
+    path = applied_platform_path()
+    original = path.read_bytes() if path.is_file() else None
+    replacement = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
+    replace_configuration_file(path, original, replacement, 0o600)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def runtime_environment(home, applied=None):
     environment = dict(os.environ)
     credentials = workspace_local_path(asset_root(), "credentials", "models.llm-api-key")
     if credentials.exists():
@@ -156,19 +209,22 @@ def runtime_environment(home):
             environment[name] = values[name]
     return {**environment, "DSH_HOME": str(home), "HARNESS_ASSET_ROOT": str(asset_root()),
             "HARNESS_PROGRAM_ROOT": str(REPO),
-            "HARNESS_BUSINESS_AGENTS_ROOT": str(business_agents_root()),
-            "HARNESS_MANAGER_WORKSPACE_ROOT": str(manager_workspace_root()),
+            "HARNESS_BUSINESS_AGENTS_ROOT": applied["businessRoot"] if applied else str(business_agents_root()),
+            "HARNESS_MANAGER_WORKSPACE_ROOT": applied["managerWorkspaceRoot"] if applied else str(manager_workspace_root()),
             "HARNESS_PYTHON": sys.executable,
-            "HARNESS_SITES_CONFIG": str(asset_root() / "config" / "sites.json")}
+            "HARNESS_SITES_CONFIG": str(applied_platform_path() if applied else asset_root() / "config/sites.json")}
 
 
-def native_home_environment(home):
-    environment = runtime_environment(home)
+def native_home_environment(home, applied=None):
+    environment = runtime_environment(home, applied)
     skill_dirs = [platform_home() / ".agents/skills"]
     extensions = [{"id": item["id"], "name": str(extension_output(item, path_only=True) / "plugin.js"),
-                   "disabled": False} for item in workspace_extensions()]
+                   "disabled": False} for item in workspace_extensions()] if applied is None else applied["extensions"]
     environment["HARNESS_MANAGER_SKILL_DIRS"] = json.dumps([str(path) for path in skill_dirs])
     environment["HARNESS_MANAGER_EXTENSIONS"] = json.dumps(extensions)
+    environment.pop("HARNESS_DATA_EXTENSION_GENERATION", None)
+    if applied and applied.get("dataExtensionGeneration"):
+        environment["HARNESS_DATA_EXTENSION_GENERATION"] = applied["dataExtensionGeneration"]
     return environment
 
 
@@ -1020,12 +1076,22 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
             lock_mode = "--frozen-lockfile" if (profile / "pnpm-lock.yaml").is_file() else "--no-frozen-lockfile"
             build_command("管理助手 Profile 依赖安装", [pnpm, "install", lock_mode],
                           cwd=profile, env=environment)
+    installation = workspace_local_path(REPO, "installation.json")
+    manifest = json.loads(installation.read_text(encoding="utf-8")) if installation.is_file() else {}
+    data_generation = None
     if use_prebuilt:
-        installation = workspace_local_path(REPO, "installation.json")
-        try:
-            extension_outputs = json.loads(installation.read_text(encoding="utf-8")).get("extensions", [])
-        except (OSError, ValueError):
-            extension_outputs = []
+        extension_outputs = manifest.get("extensions", [])
+        components = workspace_local_path(REPO, "applied-components.json")
+        if manifest.get("workspace") and components.is_file():
+            result = subprocess.run([node_executable(), str(REPO / "platform/deploy/cli.mts"),
+                                     "validate-component-extensions", "--program-root", str(REPO),
+                                     "--data-root", str(asset_root())], text=True, stdout=subprocess.PIPE)
+            if result.returncode != 0:
+                raise PlatformError("已应用的数据扩展制品校验失败。")
+            data = json.loads(result.stdout)
+            if data is not None:
+                extension_outputs = data["extensions"]
+                data_generation = data["generation"]
         check_artifacts(extension_outputs=extension_outputs)
         print("使用随包编译产物，配置平台 Profile 与链接。", flush=True)
     else:
@@ -1056,6 +1122,8 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
                "overlaySha256": hashlib.sha256((profile / PLATFORM_PATCH).read_bytes()).hexdigest()}
     (profile / "harness-platform.sources.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
     synchronize_runtime_image_references(home)
+    if manifest.get("workspace") and manifest.get("data"):
+        write_applied_platform(extension_outputs, data_generation)
     print(f"平台准备完成：DSH {version} ({executable})")
     print(f"Profile：{profile}")
     print("启动：./platform/dsh-platform start")
@@ -1127,7 +1195,8 @@ catch (error) { console.error(error.message); process.exitCode = 1; }
 
 
 def start(home, host, port, dry_run, public_url=None, applied=False):
-    state = {"ready": True} if applied or (asset_root() / "workspace.json").is_file() else bootstrap_state()
+    boot = applied_platform()
+    state = {"ready": True} if boot or applied or (asset_root() / "workspace.json").is_file() else bootstrap_state()
     if not state["ready"]:
         host = host or default_host()
         if dry_run:
@@ -1138,7 +1207,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
             return
         initialize_from_browser(host, port)
         home = platform_home()
-    workspace = check_workspace()
+    workspace = boot["workspace"] if boot else check_workspace()
     # systemd 先通过预检再启动子进程。正式启动仍执行原生 CLI 版本探测。
     executable, version = runtime_dsh(home, applied_preflight=applied and dry_run)
     if not state["ready"]:
@@ -1148,7 +1217,7 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
     check_artifacts(applied=True)
     host = host or default_host()
     if host == "0.0.0.0" and not public_url:
-        public_url = f"http://{default_host()}:{port}{base_path()}"
+        public_url = f"http://{default_host()}:{port}{base_path(boot)}"
     if not dry_run:
         check_port(host, port)
     # Launcher 选项必须先于 Web app 选项，否则 DSH 会将其透传给 Web。
@@ -1172,18 +1241,18 @@ def start(home, host, port, dry_run, public_url=None, applied=False):
             "plugin": str(PLUGIN / "lib" / "index.js"),
             "client": str(PLUGIN / "lib" / "client.js"),
             "webserver": str(WEB / "lib" / "platform-webserver.mjs"),
-            "base_url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}{base_path()}",
-            "public_url": public_url or f"http://{host}:{port}{base_path()}",
+            "base_url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}{base_path(boot)}",
+            "public_url": public_url or f"http://{host}:{port}{base_path(boot)}",
             "host": host, "port": port, "command": command,
         }, ensure_ascii=False, indent=2))
         return
     uninstall_codex_connect(home)
     migrate_native_model_key_references(profile)
     apply_manager_preset_skill_scope(home, executable)
-    print(f"平台地址：{public_url or f'http://{host}:{port}{base_path()}'}（打开页面登录）", flush=True)
+    print(f"平台地址：{public_url or f'http://{host}:{port}{base_path(boot)}'}（打开页面登录）", flush=True)
     print("平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。", flush=True)
-    os.chdir(manager_workspace_root())
-    os.execvpe(executable, command, {**native_home_environment(home),
+    os.chdir(boot["managerWorkspaceRoot"] if boot else manager_workspace_root())
+    os.execvpe(executable, command, {**native_home_environment(home, boot),
                                   "HARNESS_DSH_ENTRY": str(Path(executable).resolve())})
 
 

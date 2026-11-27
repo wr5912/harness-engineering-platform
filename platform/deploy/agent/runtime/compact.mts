@@ -1,5 +1,6 @@
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { parseEnv } from 'node:util'
 import { runtimeComposeHealthcheck, runtimeComposeService } from '../../../../runtime/adapters/dsh-container/instance-compose.mts'
 import type { RuntimeBundleOptions } from './index.mts'
 import { DEFAULT_INSTANCE_START } from '../../../env/schema.mts'
@@ -62,6 +63,10 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
       content = pattern.test(content) ? content.replace(pattern, () => line) : content.trimEnd() + `\n${line}\n`
     }
     writeFileSync(file, content, { mode: 0o600 })
+  }
+  const deployment = parseEnv(readFileSync(join(staging, 'config/deployment.env'), 'utf8'))
+  if (deployment.AGENT_ID !== options.agentId || deployment.AGENT_PROFILE !== (options.profile ?? 'web')) {
+    throw new Error('公开部署环境不能改变独立包的 AGENT_ID 或 AGENT_PROFILE')
   }
 }
 

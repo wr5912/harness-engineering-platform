@@ -27,7 +27,7 @@ export function refreshPostgresProjections(program: string, data: string, urlFil
 }
 
 /** 恢复后的状态可能早于本地投影。校验包通过后才使投影失效，按恢复结果重建。 */
-export async function restoreAuthoritativePostgres(program: string, data: string, urlFile: string, archive: string, image?: string) {
+export async function restoreAuthoritativePostgres(program: string, data: string, urlFile: string, archive: string, image?: string, replaceSchema = false) {
   const domains = projectionDomains(program)
   const result = restoreDatabase(urlFile, archive, image, () => {
     if (domains.instances) invalidateGatewayProjection(data)
@@ -36,7 +36,7 @@ export async function restoreAuthoritativePostgres(program: string, data: string
       rmSync(mcpAuthorityProjectionPath(data), { force: true })
       rmSync(mcpRuntimeCatalogPath(data), { force: true })
     }
-  })
+  }, replaceSchema)
   try {
     await rebuildProjections(program, domains, data, urlFile)
   } catch (error) {

@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { snapshotRepository } from './repository.mts'
 import type { Manifest } from './manifest.mts'
@@ -8,6 +8,28 @@ import { bundlePaths } from './bundle-layout.mts'
 import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { copyWorkspaceBusinessOutputs } from './business-build.mts'
 import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMarker, managerWorkspaceRoot } from './manager-workspace-state.mts'
+import { installationHome } from '../../runtime/adapters/dsh-container/install-location.mts'
+
+export function resolveFullInstallationTargets(options: { prefix?: string; dataRoot?: string } = {}, accountHome = installationHome()) {
+  const root = join(accountHome, 'hep-lab')
+  const prefix = join(root, bundlePaths.program), dataRoot = join(root, bundlePaths.data)
+  for (const [option, actual, expected] of [['--prefix', options.prefix, prefix], ['--data-root', options.dataRoot, dataRoot]] as const) {
+    if (actual !== undefined && (!isAbsolute(actual) || resolve(actual) !== expected)) throw new Error(`${option} 须为当前账户的规范安装路径：${expected}`)
+  }
+  return { root, prefix, dataRoot, managerHome: join(root, bundlePaths.managerHome), business: join(root, bundlePaths.business) }
+}
+
+export function assertRealInstallationDirectory(path: string, empty = false): void {
+  let existing = path
+  let info = lstatSync(existing, { throwIfNoEntry: false })
+  while (!info) {
+    existing = dirname(existing)
+    info = lstatSync(existing, { throwIfNoEntry: false })
+  }
+  if (!info.isDirectory() || realpathSync(existing) !== existing) throw new Error(`安装路径须为真实目录：${existing}`)
+  if (existing === path && process.geteuid && info.uid !== process.geteuid()) throw new Error(`安装目录不属于当前账户：${path}`)
+  if (empty && existing === path && readdirSync(path).length) throw new Error(`五仓安装目录已存在且非空：${path}`)
+}
 
 export const managerSubscriptionsState = 'plugins/subscriptions'
 
@@ -69,6 +91,15 @@ export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: s
     throw new Error('五仓包的数据目录须为程序同级的 manager-workspace/harness-engineering-platform-data')
   }
   return { root, managerHome: join(root, bundlePaths.managerHome), business: join(root, bundlePaths.business) }
+}
+
+export function assertFullOfflineManifest(manifest: Manifest) {
+  const declared = manifest.workspace?.repositories
+  const names = [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]] as const
+  if (!manifest.data || !manifest.source?.programOrigin || !manifest.source?.dataOrigin || !Array.isArray(declared)
+    || declared.length !== names.length || !names.every(([name, path]) => declared.some(item => item.name === name && item.path === path && typeof item.origin === 'string' && item.origin))) {
+    throw new Error('完整离线安装介质必须按工作区路径声明五个独立仓及完整数据快照')
+  }
 }
 
 /** 保留现场配置，并对齐随包恢复的业务仓路径与本地分支。 */

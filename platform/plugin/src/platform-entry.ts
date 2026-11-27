@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process'
+import { isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -12,6 +15,24 @@ const key = Symbol.for('harness.platform.entry-address.v3')
 const globals = globalThis as typeof globalThis & { [key]?: Map<string, Binding> }
 const entries = globals[key] ??= new Map<string, Binding>()
 const sitePath = /^\/(?:[A-Za-z0-9_-]+\/)*$/
+
+export function ownsLocalAddress(host: string): boolean {
+  if (Object.values(networkInterfaces()).flat().some(item => item?.address === host)) return true
+  if (process.platform !== 'linux' || isIP(host) !== 4) return false
+  // Docker bridge 无载波时，Node 可能省略接口，但 Linux 仍允许监听已分配的地址。
+  const probe = spawnSync('ip', ['-j', '-4', 'address', 'show', 'to', host], { encoding: 'utf8', timeout: 2000 })
+  if (probe.status !== 0) return false
+  try {
+    return JSON.parse(probe.stdout).some((device: { addr_info?: { local?: string }[] }) =>
+      device.addr_info?.some(address => address.local === host))
+  } catch { return false }
+}
+
+/** 传递已确定的地址，供原生启动和明确指定的恢复操作使用。 */
+export function platformAddressArgs(address: { host: string; port: number; publicUrl?: string }): string[] {
+  return ['--host', address.host, '--port', String(address.port),
+    ...(address.publicUrl ? ['--public-url', address.publicUrl] : [])]
+}
 
 export function platformBasePath(assetRoot: string): string {
   const path = workspaceConfigPath(assetRoot, 'sites.json')

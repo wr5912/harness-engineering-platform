@@ -47,26 +47,46 @@ test('ZIP外层安装直接解压并执行，摘要侧文件过期不阻止平�
   assert.equal(readFileSync(receipt, 'utf8'), '--port\n18125\n', '缺失平台入口时不运行独立包launcher')
   writeZipInstaller(root, 'agent')
   run(join(root, 'install.sh'), ['--archive', agent, '--port', '18552'], { cwd: root })
-  assert.equal(readFileSync(receipt, 'utf8'), `install\n--prefix\n${root}/agent\n--port\n18552\n`)
+  assert.equal(readFileSync(receipt, 'utf8'), `install\n--port\n18552\n`)
 })
 
-test('非默认带空格的程序安装路径自动采用同级五仓数据目录', t => {
+test('完整包安装采用账户规范五仓路径，拒绝覆盖普通目录和符号链接', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep zip target '))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const bundle = join(root, 'media'), prefix = join(root, '自选安装目录 with spaces', bundlePaths.program)
+  const home = join(root, '实际账户 with spaces'), workspace = join(home, 'hep-lab')
+  const bundle = join(root, 'media'), prefix = join(workspace, bundlePaths.program)
+  mkdirSync(home)
   mkdirSync(join(bundle, bundlePaths.install), { recursive: true })
   mkdirSync(join(bundle, bundlePaths.program), { recursive: true })
+  mkdirSync(join(bundle, bundlePaths.data), { recursive: true })
+  mkdirSync(join(bundle, bundlePaths.business), { recursive: true })
   writeFileSync(join(bundle, bundlePaths.program, 'asset'), 'current source')
   const manifest = { schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64', commit: 'fixture' },
-    source: { home: root, programRoot: prefix }, runtime: {}, files: collectEntries(bundle) }
+    source: { home: root, programRoot: prefix, programOrigin: '/fixture/program.git', dataOrigin: '/fixture/data.git' }, data: { sensitive: false },
+    workspace: { sourceRoot: root, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
+      .map(([name, path]) => ({ name, path, origin: `/fixture/${name}.git` })) }, runtime: {}, files: collectEntries(bundle) }
   writeFileSync(join(bundle, bundlePaths.manifest), JSON.stringify(manifest))
-  const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname, 'install', '--bundle-root', bundle,
-    '--prefix', prefix, '--dry-run', '--json'], { encoding: 'utf8' })
+  const preload = join(root, 'account.cjs')
+  writeFileSync(preload, `const os = require('node:os'); const original = os.userInfo; os.userInfo = (...args) => ({ ...original(...args), homedir: ${JSON.stringify(home)} }); require('node:module').syncBuiltinESMExports();\n`)
+  const install = (...args) => spawnSync(process.execPath, ['--require', preload, new URL('../cli.mts', import.meta.url).pathname,
+    'install', '--bundle-root', bundle, '--dry-run', '--json', ...args], { encoding: 'utf8', env: { ...process.env, HOME: join(root, 'other-home') } })
+  const result = install()
   assert.equal(result.status, 0, result.stderr)
   const report = JSON.parse(result.stdout)
   assert.equal(report.status, 'planned')
+  assert.equal(report.installationRoot, workspace)
   assert.equal(report.prefix, prefix)
-  assert.equal(report.dataRoot, join(root, '自选安装目录 with spaces', bundlePaths.data))
+  assert.equal(report.dataRoot, join(workspace, bundlePaths.data))
+  assert.equal(install('--prefix', prefix, '--data-root', report.dataRoot).status, 0)
+  assert.match(install('--prefix', join(root, '其他安装', bundlePaths.program)).stderr, /规范安装路径/)
+  assert.match(install('--data-root', join(root, 'other-data')).stderr, /规范安装路径/)
+  symlinkSync(bundle, workspace)
+  assert.match(install().stderr, /真实目录/)
+  rmSync(workspace)
+  mkdirSync(workspace)
+  writeFileSync(join(workspace, 'unrelated'), 'untouched')
+  assert.match(install().stderr, /已存在且非空/)
+  assert.equal(readFileSync(join(workspace, 'unrelated'), 'utf8'), 'untouched')
   assert.equal(lstatSync(bundle).isDirectory(), true)
 })
 

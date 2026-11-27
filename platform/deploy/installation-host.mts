@@ -10,6 +10,10 @@ import { containedBy, type InstallationLocation } from './installation-files.mts
 import { run } from './fsutil.mts'
 import { deploymentFirewall, reconcileDeploymentFirewall, type FirewallRule } from './firewall.mts'
 
+const systemdQuoted = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('\n', '\\n')
+const systemdPath = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('%', '%%')
+  .replace(/\s/g, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`)
+
 type PlatformState = ReturnType<typeof managedState>
 interface UnitState { path: string; service: string; content: string; enabled: boolean; active: boolean }
 interface GlobalLink { path: string; target: string }
@@ -93,11 +97,15 @@ function purgeUnit(location: InstallationLocation, unit?: UnitState) {
 }
 
 export function purgeHost(location: InstallationLocation, host: HostState) {
-  purgeUnit(location, host.unit)
+  detachInstallationHostPaths(location, host)
   if (host.locator && existsSync(host.locator.path) && readFileSync(host.locator.path, 'utf8') === host.locator.content) {
     rmSync(host.locator.path)
   }
   reconcileDeploymentFirewall(host.firewall, false)
+}
+
+export function detachInstallationHostPaths(location: InstallationLocation, host: HostState) {
+  purgeUnit(location, host.unit)
   for (const link of host.links) {
     try { if (lstatSync(link.path).isSymbolicLink() && readlinkSync(link.path) === link.target) rmSync(link.path) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -110,8 +118,8 @@ function restoreUnit(location: InstallationLocation, unit: UnitState) {
     throw new Error('备份 systemd 单元不属于当前用户及工作区')
   }
   if (existsSync(unit.path) && readFileSync(unit.path, 'utf8') !== unit.content) throw new Error('存在另一个 systemd 单元，恢复未覆盖')
-  const asset = `HARNESS_ASSET_ROOT=${location.dataRoot}`
-  const program = `HARNESS_PROGRAM_ROOT=${location.prefix}`
+  const asset = `HARNESS_ASSET_ROOT=${systemdQuoted(location.dataRoot)}`
+  const program = `HARNESS_PROGRAM_ROOT=${systemdQuoted(location.prefix)}`
   if (!unit.content.includes(asset) || !unit.content.includes(program)) throw new Error('备份 systemd 单元的目录与恢复目标不一致')
   atomicWrite(unit.path, unit.content, 0o600)
   const env = systemdUserEnvironment()
@@ -138,4 +146,21 @@ export function restoreHost(location: InstallationLocation, host: HostState) {
     atomicWrite(host.locator.path, host.locator.content, 0o600)
   }
   for (const link of host.links) restoreLink(location, link)
+}
+
+/** 迁移只切换已核对归属的入口。定位及防火墙由安装事务统一处理。 */
+export function relocatedInstallationHostPaths(source: InstallationLocation, target: InstallationLocation, state: HostState): HostState {
+  const from = source.roots[0].path, to = target.roots[0].path
+  const linkTarget = (link: GlobalLink) => to + resolve(dirname(link.path), link.target).slice(from.length)
+  let unit: UnitState | undefined
+  if (state.unit) {
+    const replacements = new Map([[systemdQuoted(from), systemdQuoted(to)], [systemdPath(from), systemdPath(to)]])
+    let content = state.unit.content
+    for (const [oldPath, newPath] of replacements) {
+      const pattern = new RegExp(oldPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=/|["\\s:]|$)', 'g')
+      content = content.replace(pattern, () => newPath)
+    }
+    unit = { ...state.unit, content }
+  }
+  return { unit, links: state.links.map(link => ({ ...link, target: linkTarget(link) })), firewall: [] }
 }

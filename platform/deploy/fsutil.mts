@@ -198,10 +198,7 @@ export function zipExtract(archive: string, directory: string): void {
 /** ZIP 外层安装入口复用同一解压代码；目标机只用已有的归档能力。 */
 export function writeZipInstaller(directory: string, kind: 'platform' | 'agent'): void {
   const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
-  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : `supplied=false
-for argument in "$@"; do [ "$argument" != --prefix ] || supplied=true; done
-if [ "$supplied" = false ]; then set -- --prefix "$PWD/$(basename -- "$archive" .zip)" "$@"; fi
-"$media/standalone_agent_launcher" install "$@"`
+  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/standalone_agent_launcher" install "$@"'
   writeFileSync(join(directory, 'install.sh'), `#!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then

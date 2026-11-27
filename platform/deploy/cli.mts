@@ -3,12 +3,13 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
-import { bundlePaths } from './bundle-layout.mts'
-import { defaultAssetRoot, defaultUserDataRoot, userHome, workspaceLocalPath } from '../paths.mts'
+
+import { defaultAssetRoot, defaultUserDataRoot, workspaceLocalPath } from '../paths.mts'
 import { DEFAULT_PLATFORM_PORT } from '../env/schema.mts'
+import { resolveFullInstallationTargets } from './workspace.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
-const installPrefix = () => join(userHome(), 'hep-lab', bundlePaths.program)
+
 
 type Options = Record<string, string | boolean | undefined>
 
@@ -38,6 +39,13 @@ function flag(options: Options, name: string): boolean {
   return options[name] === true || options[name] === 'true'
 }
 
+function componentOf(value: string | undefined) {
+  if (value !== 'business-agents' && value !== 'harness-engineering-platform-data') {
+    throw new Error('--component 必须是 business-agents 或 harness-engineering-platform-data')
+  }
+  return value
+}
+
 function validateOptions(command: string, options: Options): void {
   const values: Record<string, string[]> = {
     'agent-refresh-linked': ['prefix', 'program-root', 'dependency-projection'],
@@ -53,13 +61,15 @@ function validateOptions(command: string, options: Options): void {
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id'],
     'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory', 'base-image-out', 'base-image-source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
-    install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete'],
+    install: ['bundle-root', 'prefix', 'data-root', 'from-prefix', 'from-data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete'],
     backup: ['prefix', 'data-root', 'backup-dir', 'keep-backups'],
     restore: ['from'],
     uninstall: ['prefix', 'data-root', 'backup-dir', 'keep-backups', 'confirm-delete'],
     verify: ['prefix', 'data-root', 'url'],
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
-    update: ['prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256'],
+    'pack-component': ['component', 'commit', 'environment', 'out', 'program-root', 'data-root'],
+    'validate-component-extensions': ['program-root', 'data-root'],
+    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256'],
     'mcp-migrate': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
     'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
@@ -87,7 +97,7 @@ function validateOptions(command: string, options: Options): void {
     uninstall: ['dry-run', 'backup', 'yes', 'resume'],
     verify: [],
     relocate: ['dry-run', 'resume'],
-    update: ['dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only', 'management-only'],
+    update: ['rollback', 'dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only', 'management-only'],
     'mcp-migrate': ['dry-run'],
     'runtime-image-prune': ['dry-run'],
     'runtime-image-update-instance': ['dry-run'],
@@ -167,6 +177,11 @@ function usage(): string {
     仅传两仓已提交增量和变化制品；保留现场配置、会话和无关改动，冲突停止，失败回滚。
     不传镜像；默认不安装依赖、不重启，按实际变化显式启用。
 
+  dsh-deploy pack-component --component <仓库> --commit <提交> --environment <环境> --out <ZIP>
+  dsh-deploy update --component <仓库> --bundle <ZIP> [--dry-run] [--json]
+  dsh-deploy update --component <仓库> --rollback [--dry-run] [--json]
+    适用于完整离线安装中的 business-agents 或 harness-engineering-platform-data。
+
   dsh-deploy agent-preview|agent-pack|agent-prepare [选项]
     --agent-id <智能体>          明确的业务智能体
     --source business:<ID>[@<tag>]  业务仓当前 Harness 或固定 Git tag
@@ -243,8 +258,8 @@ function usage(): string {
     --resume                     从未完成的覆盖安装事务继续
     --no-rollback                备份覆盖失败后保留事务，供人工恢复
     --bundle-root <目录>         解包后的安装包根目录（install.sh 会传入）
-    --prefix <目录>              程序安装目录，默认 ${installPrefix()}
-    --data-root <目录>           数据根，默认程序同级 manager-workspace/harness-engineering-platform-data
+    --from-prefix <目录>         使用 --update 时指定旧程序根，迁入 ~/hep-lab
+    --from-data-root <目录>      与 --from-prefix 一同指定旧数据根
     --host <IPv4>                平台与业务网关监听地址；跨主机恢复数据根时指定
     --public-url <URL>           NAT 或反代后的平台公开入口；默认与监听地址相同
     --port <端口>                平台端口，默认 ${DEFAULT_PLATFORM_PORT}
@@ -362,6 +377,35 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       } else if (command === 'runtime-image-rollback') { const instance = text(options, 'instance'); if (!instance) throw new Error('runtime-image-rollback 需要 --instance'); result = await rollbackRuntimeInstance(program, dataRoot, instance, environment) }
       else result = await pruneRuntimeImages(dataRoot, environment, flag(options, 'dry-run'), text(options, 'image-ids-json') === undefined ? undefined : JSON.parse(text(options, 'image-ids-json')!), program)
       console.log(JSON.stringify(result, null, 2))
+      return 0
+    }
+    if (command === 'validate-component-extensions') {
+      const { validateAppliedDataExtensions } = await import('./component-update.mts')
+      const result = validateAppliedDataExtensions(resolve(text(options, 'program-root', REPO)!), resolve(text(options, 'data-root', defaultAssetRoot())!))
+      console.log(JSON.stringify(result ?? null))
+      return 0
+    }
+    if (command === 'pack-component') {
+      const component = componentOf(text(options, 'component'))
+      const commit = text(options, 'commit'), environment = text(options, 'environment'), out = text(options, 'out')
+      if (!commit || !environment || !out) throw new Error('pack-component 需要 --commit、--environment 和 --out')
+      const { packComponent } = await import('./component-update.mts')
+      const report = await packComponent({ component, commit, environment, out: resolve(out),
+        programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!) })
+      console.log(JSON.stringify(report, null, 2))
+      return 0
+    }
+    if (command === 'update' && (options.component !== undefined || options.bundle !== undefined || options.rollback !== undefined)) {
+      const component = componentOf(text(options, 'component'))
+      const bundle = text(options, 'bundle'), rollback = flag(options, 'rollback')
+      for (const key of Object.keys(options)) {
+        if (!['component', 'bundle', 'rollback', 'prefix', 'dry-run', 'json'].includes(key)) throw new Error(`组件更新不适用 --${key}`)
+      }
+      if (Boolean(bundle) === rollback) throw new Error('组件更新需指定 --bundle 或 --rollback 之一')
+      const { prefix } = resolveFullInstallationTargets({ prefix: text(options, 'prefix') })
+      const { updateComponent } = await import('./component-update.mts')
+      const report = await updateComponent({ component, prefix, bundle: bundle && resolve(bundle), dryRun: flag(options, 'dry-run'), rollback })
+      console.log(JSON.stringify(report, null, 2))
       return 0
     }
     if (command === 'update') {
@@ -623,14 +667,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       if (text(options, 'port') && !host) throw new Error('--port 需要同时指定 --host')
       if (text(options, 'gateway-port') && !host) throw new Error('--gateway-port 需要同时指定 --host')
       if (text(options, 'public-url') && !host) throw new Error('--public-url 需要同时指定 --host')
-      const prefix = resolve(text(options, 'prefix', installPrefix())!)
+      const { prefix, dataRoot } = resolveFullInstallationTargets({ prefix: text(options, 'prefix'), dataRoot: text(options, 'data-root') })
+      const fromPrefix = text(options, 'from-prefix'), fromDataRoot = text(options, 'from-data-root')
+      if (Boolean(fromPrefix) !== Boolean(fromDataRoot) || fromPrefix && !flag(options, 'update')) {
+        throw new Error('--from-prefix 和 --from-data-root 须与 --update 一同指定')
+      }
       const overwrite = text(options, 'overwrite')
       if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
       const port = text(options, 'port')
       const report = await installDeployment({
         bundleRoot: resolve(bundleRoot),
         prefix,
-        dataRoot: resolve(text(options, 'data-root', join(dirname(prefix), bundlePaths.data))!),
+        dataRoot,
+        canonical: true,
+        fromPrefix, fromDataRoot,
         host,
         port: port === undefined ? undefined : installPort(port, 'port', DEFAULT_PLATFORM_PORT),
         gatewayPort: text(options, 'gateway-port') ? installPort(text(options, 'gateway-port'), 'gateway-port', 0) : undefined,

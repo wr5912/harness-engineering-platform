@@ -103,7 +103,7 @@ class TestPlatformLauncher:
         (self.plugin / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for command in ("git", "dirname"):
+        for command in ("git", "dirname", "uname"):
             (self.bin / command).symlink_to(shutil.which(command))
         selected_node = os.environ.get("HEP_NODE") or os.environ.get("HARNESS_NODE") or shutil.which("node")
         real_node = Path(selected_node).resolve()
@@ -134,6 +134,8 @@ else:
     with open(os.environ["FAKE_DSH_TRACE"], "a") as handle:
         handle.write(json.dumps({"args": sys.argv[1:], "home": os.environ["DSH_HOME"],
                                  "repository": os.environ["HARNESS_ASSET_ROOT"], "cwd": os.getcwd(),
+                                 "sites_config": os.environ["HARNESS_SITES_CONFIG"],
+                                 "extensions": json.loads(os.environ["HARNESS_MANAGER_EXTENSIONS"]),
                                  "runtime_entry": os.environ["HARNESS_DSH_ENTRY"],
                                  "pnpm": os.environ.get("HEP_PNPM")}) + "\n")
     if os.environ.get("FAKE_DSH_WELCOME"):
@@ -1246,6 +1248,39 @@ entry.chmod(0o755)
         assert ("--from-default-profile") not in (preview["command"])
         assert (self.snapshot()) == (before)
         assert not (self.trace.exists())
+
+    def test_installed_start_reuses_prepared_binding_when_candidate_inputs_are_invalid(self):
+        manager = self.root / "manager-workspace"
+        manager.mkdir()
+        data = manager / "harness-engineering-platform-data"
+        self.assets.rename(data)
+        business = manager / "business-agents"
+        business.mkdir()
+        self.env["HARNESS_ASSET_ROOT"] = str(data)
+        (data / "config/assistant-workspace.json").write_text(json.dumps({
+            "workspaceRoot": "..", "defaultRepositoryId": "manager-workspace",
+        }))
+        marker = self.repo / ".local/installation.json"
+        marker.parent.mkdir()
+        marker.write_text(json.dumps({"workspace": {"repositories": []}, "data": {"commit": "fixture"}}))
+        self.prepare()
+        applied = self.repo / ".local/applied-platform.json"
+        snapshot = json.loads(applied.read_text())
+        assert snapshot["managerWorkspaceRoot"] == str(manager)
+        assert snapshot["platform"] == "/hep/"
+        for path in ["workspace.json", "config/sites.json", "config/assistant-workspace.json"]:
+            (data / path).write_text("invalid candidate\n")
+        business.rmdir()
+        port = str(self.free_port())
+        preview = self.run_cli("start", "--port", port, "--dry-run")
+        assert preview.returncode == 0, preview.stderr
+        assert json.loads(preview.stdout)["workspace_id"] == "workspace-test"
+        result = self.run_cli("start", "--port", port)
+        assert result.returncode == 0, result.stderr
+        launch = json.loads(self.trace.read_text().splitlines()[-1])
+        assert launch["cwd"] == str(manager)
+        assert launch["sites_config"] == str(applied)
+        assert launch["extensions"] == snapshot["extensions"]
 
     def test_missing_workspace_dry_run_reports_browser_initialization_without_writes(self):
         missing = self.root / "missing data"

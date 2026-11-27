@@ -10,14 +10,27 @@ export function programRoot(): string {
   return defaultProgramRoot()
 }
 
+/** 已安装平台的启动绑定由 prepare 物化，与可更新工作树分开。 */
+export function appliedPlatform(assetRoot: string) {
+  const path = workspaceLocalPath(programRoot(), 'applied-platform.json')
+  if (!existsSync(path)) return
+  const value = JSON.parse(readFileSync(path, 'utf8'))
+  const root = resolve(assetRoot), parent = dirname(root)
+  if (value?.dataRoot !== root) return
+  if (value.schemaVersion !== 1 || value.managerWorkspaceRoot !== parent || basename(parent) !== 'manager-workspace'
+    || value.businessRoot !== join(parent, 'business-agents')) throw new Error(`平台启动绑定记录无效：${path}`)
+  return { path, workspace: value.workspace, managerRoot: parent, businessRoot: value.businessRoot as string, assistantWorkspace: value.assistantWorkspace }
+}
+
 export function workspaceIdentity(assetRoot: string): { id: string; root: string; legacyRoots: string[] } {
   const root = resolve(assetRoot)
+  const applied = appliedPlatform(root)
   const descriptor = join(root, 'workspace.json')
-  if (!existsSync(descriptor)) {
+  if (!applied && !existsSync(descriptor)) {
     // 保留既有工作区和隔离测试的身份；不回退到另一份用户数据。
     return { id: `workspace-${createHash('sha256').update(root).digest('hex').slice(0, 24)}`, root, legacyRoots: [] }
   }
-  const value = JSON.parse(readFileSync(descriptor, 'utf8'))
+  const value = applied ? applied.workspace : JSON.parse(readFileSync(descriptor, 'utf8'))
   if (value.schemaVersion !== 1) console.warn(`hep-workspace warning: 工作区记录版本为 ${value.schemaVersion}，继续读取 ${descriptor}`)
   if (typeof value.id !== 'string' || !/^workspace-[a-zA-Z0-9-]+$/.test(value.id)
     || !Array.isArray(value.legacyRoots ?? []) || (value.legacyRoots ?? []).some((entry: unknown) => typeof entry !== 'string' || !isAbsolute(entry))) {
@@ -35,9 +48,15 @@ export function workspaceOwnsCwd(assetRoot: string, cwd?: string | null): boolea
 /** 管理会话可位于父工作区或两个业务仓，评测/实例的数据归属仍使用 workspaceOwnsCwd。 */
 export function managementSessionRoots(assetRoot: string): string[] {
   const workspace = workspaceIdentity(assetRoot)
-  const scope = assistantWorkspaceScope(assetRoot)
   const previousBusinessRoots = workspace.legacyRoots.map(previous => join(dirname(previous), 'business-agents'))
-  return [...new Set([workspace.root, ...workspace.legacyRoots, ...previousBusinessRoots, scope.manager_workspace_root, scope.roots.business_agents])]
+  const previousManagerRoots = workspace.legacyRoots.map(dirname).filter(previous => basename(previous) === 'manager-workspace')
+  const applied = appliedPlatform(assetRoot)
+  if (applied) {
+    const business = lstatSync(applied.businessRoot, { throwIfNoEntry: false })?.isDirectory() ? [applied.businessRoot] : []
+    return [...new Set([workspace.root, ...workspace.legacyRoots, ...previousBusinessRoots, ...previousManagerRoots, applied.managerRoot, ...business])]
+  }
+  const scope = assistantWorkspaceScope(assetRoot)
+  return [...new Set([workspace.root, ...workspace.legacyRoots, ...previousBusinessRoots, ...previousManagerRoots, scope.manager_workspace_root, scope.roots.business_agents])]
 }
 
 export function workspaceOwnsManagementCwd(assetRoot: string, cwd?: string | null): boolean {
@@ -47,7 +66,7 @@ export function workspaceOwnsManagementCwd(assetRoot: string, cwd?: string | nul
 /** 与 CLI 共用登记归属规则；同名来源不是跨工作区接管实例的依据。 */
 export function workspaceOwnsInstance(assetRoot: string, manifest: Record<string, unknown>): boolean {
   const workspace = workspaceIdentity(assetRoot)
-  const initialized = existsSync(join(workspace.root, 'workspace.json'))
+  const initialized = Boolean(appliedPlatform(assetRoot)) || existsSync(join(workspace.root, 'workspace.json'))
   const roots = [workspace.root, ...workspace.legacyRoots]
   // 实例必须声明当前 business source 和真实数据根；旧 Experiment/Candidate 挂载不再认领。
   if (typeof manifest.source_id !== 'string' || !/^business:[a-z0-9]+(?:-[a-z0-9]+)*(?:@[^\s/\\]+)?$/.test(manifest.source_id)) return false
@@ -59,6 +78,10 @@ export function workspaceOwnsInstance(assetRoot: string, manifest: Record<string
 
 export function workspaceConfigPath(assetRoot: string, name: string): string {
   if (!/^[a-z][a-z0-9-]*\.json$/.test(name)) throw new Error('配置文件名无效')
+  if (name === 'sites.json') {
+    const applied = appliedPlatform(assetRoot)
+    if (applied) return applied.path
+  }
   const mcp = { 'mcp-manager.json': 'manager.json', 'mcp-compositions.json': 'compositions.json' }[name]
   if (mcp && existsSync(join(assetRoot, 'mcp', 'manager.json'))) return join(resolve(assetRoot), 'mcp', mcp)
   const current = join(resolve(assetRoot), 'config', name)
@@ -75,6 +98,8 @@ export function workspaceConfigPath(assetRoot: string, name: string): string {
 export function businessAgentsRoot(assetRoot: string): string {
   const explicit = process.env.HARNESS_BUSINESS_AGENTS_ROOT
   if (explicit) return resolve(explicit)
+  const applied = appliedPlatform(assetRoot)
+  if (applied) return applied.businessRoot
   const repositories = join(resolve(assetRoot), 'config/repositories.json')
   try {
     const value = JSON.parse(readFileSync(repositories, 'utf8'))
@@ -109,6 +134,8 @@ export interface AssistantWorkspaceScope {
 /** 管理会话的真实父目录；后台资产寻址仍以 data Git 根为准。 */
 export function managerWorkspaceRoot(assetRoot: string): string {
   const root = resolve(assetRoot)
+  const applied = appliedPlatform(root)
+  if (applied) return applied.managerRoot
   const explicit = process.env.HARNESS_MANAGER_WORKSPACE_ROOT
   if (explicit) return resolve(explicit)
   const config = join(root, 'config/assistant-workspace.json')
@@ -139,8 +166,9 @@ export function assistantWorkspaceScope(assetRoot: string): AssistantWorkspaceSc
     },
     workspaceRoot: basename(dirname(root)) === 'manager-workspace' ? '..' : '.',
   }
-  let value: any = fallback
-  if (existsSync(path)) {
+  const applied = appliedPlatform(root)
+  let value: any = applied ? applied.assistantWorkspace : fallback
+  if (!applied && existsSync(path)) {
     try { value = JSON.parse(readFileSync(path, 'utf8')) }
     catch { throw new Error(`管理助手业务工作区契约不是有效 JSON：${path}`) }
   }

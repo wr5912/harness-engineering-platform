@@ -3,7 +3,7 @@ set -euo pipefail
 usage() {
   cat <<'HELP'
 用法：./standalone_agent_launcher <命令> [参数]
-  install [--prefix <空目录>]  导入随包标准镜像，启动 Web 或准备 SDK
+  install                    安装到当前系统账户的 ~/standalone/<agent_id>，导入镜像并启动 Web 或准备 SDK
   start       启动智能体（首次使用自动导入镜像）
   stop        停止智能体，保留 HOME 和会话
   cleanup     移除本实例的容器、网络和安装介质，保留镜像、Harness、HOME 和会话
@@ -51,6 +51,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 # 旧安装仍沿用原配置，新包所有可编辑配置集中在 config/。
 unset AGENT_ID AGENT_ARCH AGENT_PROFILE AGENT_PORT AGENT_HOST AGENT_UID AGENT_GID AGENT_HARNESS_ROOT COMPOSE_PROJECT_NAME IMAGE_TAG IMAGE_ID IMAGE_FINGERPRINT
 if [ -f "$ROOT/config/deployment.env" ]; then
+  [ ! -L "$ROOT/config/deployment.env" ] || argument_error '部署配置必须为普通文件'
   . "$ROOT/config/deployment.env"
   compose_file="$ROOT/config/compose.yaml"
 else
@@ -79,7 +80,64 @@ set -- "$action" "${remaining[@]}"
 if [ "$harness_changed" = true ]; then
   [ -f "$AGENT_HARNESS_ROOT/harness.yaml" ] && [ -d "$AGENT_HARNESS_ROOT/dsh/workspace" ] && [ -d "$AGENT_HARNESS_ROOT/dsh/managed" ] && [ -d "$AGENT_HARNESS_ROOT/dsh/presets" ] || argument_error '外部 Harness 缺少 harness.yaml 或原生 dsh 目录'
 fi
-if [ -n "$prefix" ]; then
+# 新介质的清单由程序以固定缩进写出。只读取顶层 source 内的部署身份。
+if [ "$action" = install ] && [ -f "$ROOT/config/deployment.env" ]; then
+  manifest="$ROOT/manifest.json"
+  [ -f "$manifest" ] && [ ! -L "$manifest" ] || argument_error '安装需要普通 manifest.json'
+  identity=$(awk '
+    /^  "schemaVersion": 2,$/ { version++ }
+    /^  "kind": "standalone-agent",$/ { kind++ }
+    /^  "source": \{$/ { source=1; sources++; next }
+    source && /^  \}/ { source=0; next }
+    source && /^    "agentId": "[a-z0-9]+(-[a-z0-9]+)*",?$/ {
+      agent=$0; sub(/^    "agentId": "/, "", agent); sub(/",?$/, "", agent); agents++
+    }
+    source && /^    "profile": "(web|sdk)",?$/ {
+      profile=$0; sub(/^    "profile": "/, "", profile); sub(/",?$/, "", profile); profiles++
+    }
+    END {
+      if (version!=1 || kind!=1 || sources!=1 || agents!=1 || profiles!=1 || source) exit 2
+      print agent, profile
+    }
+  ' "$manifest") || argument_error '独立安装清单的 Agent ID 或 Profile 无效'
+  read -r id profile <<< "$identity"
+  [ "${AGENT_ID:-}" = "$id" ] && [ "${AGENT_PROFILE:-web}" = "$profile" ] || argument_error '部署身份与 manifest.json 不一致'
+  if [ "$profile" = web ]; then
+    if [ -n "${AGENT_PORT:-}" ]; then
+      [[ "$AGENT_PORT" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$AGENT_PORT))" -ge 1 ] && [ "$((10#$AGENT_PORT))" -le 65535 ] ||
+        argument_error 'AGENT_PORT 须为 1–65535 的端口'
+    fi
+    [ -z "${AGENT_HOST:-}" ] || [[ "$AGENT_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || argument_error 'AGENT_HOST 地址无效'
+  fi
+  account=$(getent passwd "$(id -u)") || argument_error '无法确定安装账户主目录'
+  IFS=: read -r _ _ _ _ _ account_home _ <<< "$account"
+  [[ "$account_home" = /* ]] && [ -d "$account_home" ] && [ "$(realpath -e -- "$account_home")" = "$account_home" ] ||
+    argument_error '安装账户主目录必须为实体绝对路径'
+  parent="$account_home/standalone"
+  destination="$parent/$id"
+  [ -z "$prefix" ] || [ "$prefix" = "$destination" ] || argument_error "本包固定安装到 $destination"
+  if [ "$ROOT" != "$destination" ]; then
+    case "$destination/" in "$ROOT/"*) argument_error '安装目标不能位于当前包目录内' ;; esac
+    [ ! -e "$ROOT/state/deployment.env" ] || argument_error '此目录已有实例登记，请继续在原目录维护'
+    mkdir -p -- "$parent"
+    [ ! -L "$parent" ] && [ "$(realpath -e -- "$parent")" = "$parent" ] || argument_error '安装父目录必须为实体目录'
+    (
+      [ ! -e "$destination" ] && [ ! -L "$destination" ] || argument_error "独立安装目标已存在：$destination"
+      staged=$(mktemp -d -- "$parent/.hep-agent-install-XXXXXX")
+      trap 'rm -rf -- "$staged"' EXIT
+      cp -a -- "$ROOT/." "$staged/"
+      mv -nT -- "$staged" "$destination"
+      [ ! -e "$staged" ] || argument_error "独立安装目标已存在：$destination"
+    )
+    next=(install)
+    [ "$harness_changed" = false ] || next+=(--harness-root "$AGENT_HARNESS_ROOT")
+    [ -z "${AGENT_PORT:-}" ] || next+=(--port "$AGENT_PORT")
+    [ -z "${AGENT_HOST:-}" ] || next+=(--host "$AGENT_HOST")
+    exec "$destination/standalone_agent_launcher" "${next[@]}" "${remaining[@]}"
+  fi
+  [ ! -e "$ROOT/state/deployment.env" ] || argument_error '此目录已有实例登记，请使用 start 或 restart'
+  printf '独立智能体安装目录：%s\n' "$ROOT" >&2
+elif [ -n "$prefix" ]; then
   prefix=$(realpath -m -- "$prefix")
   case "$prefix/" in "$ROOT/"*) argument_error '安装目标不能位于当前包目录内' ;; esac
   if [ -e "$prefix" ]; then
@@ -92,6 +150,11 @@ if [ -n "$prefix" ]; then
   [ -z "${AGENT_PORT:-}" ] || next+=(--port "$AGENT_PORT")
   [ -z "${AGENT_HOST:-}" ] || next+=(--host "$AGENT_HOST")
   exec "$prefix/standalone_agent_launcher" "${next[@]}"
+fi
+if [ "$action" != install ] && [ -f "$ROOT/config/deployment.env" ] && [ ! -f "$ROOT/state/deployment.env" ]; then
+  case "$action" in
+    start|restart|configure|prepare-sdk|run|example) argument_error '当前目录尚未安装，请执行 ./standalone_agent_launcher install' ;;
+  esac
 fi
 mcp_server='' mcp_url='' mcp_token='' token_supplied=false
 case "$action" in
@@ -150,7 +213,7 @@ if [ "$deployment_changed" = true ] && [ -f "$ROOT/config/deployment.env" ]; the
   mv "$ROOT/config/.deployment.next" "$ROOT/config/deployment.env"
   rm "$ROOT/config/.deployment.overrides"
 fi
-if [ "$deployment_changed" = true ] || [ ! -f "$ROOT/state/deployment.env" ]; then
+if [ "$deployment_changed" = true ] || { [ ! -f "$ROOT/state/deployment.env" ] && { [ "$action" = install ] || [ ! -f "$ROOT/config/deployment.env" ]; }; }; then
   mkdir -p "$ROOT/state"
   {
     for key in AGENT_PORT AGENT_HOST AGENT_UID AGENT_GID AGENT_HARNESS_ROOT COMPOSE_PROJECT_NAME; do
