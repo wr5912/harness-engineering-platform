@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { access, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { createRequire, isBuiltin } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { managerHome } from '../../manager-home.mts'
@@ -47,8 +47,7 @@ const workflowDigests = Object.fromEntries(await Promise.all(ids.map(async id =>
 })))
 const sourceDigest = await digest([join(directory, 'src'), join(directory, 'algorithm'), ...ids.map(id => join(data, `compositions/${id}/src`)), fileURLToPath(import.meta.url), join(directory, 'package.json'), ...['pnpm-lock.yaml', 'src/mcp/source-digest.ts', 'src/mcp/workflow-graph.ts', 'src/mcp/lfx-assets.ts', 'src/mcp/lfx-runtime.ts', 'src/evaluation/model-attempts.ts'].map(path => join(programRoot, 'platform/plugin', path))])
 const output = join(data, '.local/build-cache', sourceDigest)
-await mkdir(output, { recursive: true })
-await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(output, 'plugin.js'), bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent',
+const compiled = await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(output, 'plugin.js'), bundle: true, platform: 'node', target: 'node24', format: 'esm', packages: 'external', logLevel: 'silent', write: false, metafile: true,
   define: { __MCP_BUILD_DIGEST__: JSON.stringify(sourceDigest), __WORKFLOW_DIGESTS__: JSON.stringify(workflowDigests) },
   plugins: [{ name: 'mcp-contract', setup(builder) {
     builder.onResolve({ filter: /^@harness-platform\/mcp\// }, args => ({ path: join(programRoot, 'platform/plugin/src/mcp', args.path.split('/').at(-1) + '.ts') }))
@@ -60,7 +59,18 @@ await build({ entryPoints: [join(directory, 'src/index.ts')], outfile: join(outp
       + `\nexport default {${ids.map((id, index) => `${JSON.stringify(id)}:workflow${index}`).join(',')}}`, resolveDir: directory }))
   } }],
 })
+// 外部模块只能来自平台已声明的依赖；组合内部模块必须随制品打包。
+const manifest = programRequire('./package.json')
+const allowed = new Set(['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']
+  .flatMap(field => Object.keys(manifest[field] ?? {})))
+for (const { path, external } of Object.values(compiled.metafile.outputs).flatMap(file => file.imports)) {
+  if (!external || isBuiltin(path)) continue
+  const packageName = path.split('/').slice(0, path.startsWith('@') ? 2 : 1).join('/')
+  if (!allowed.has(packageName)) throw new Error(`安全运营扩展引用了未声明的外部依赖：${path}；组合内部模块应随制品打包`)
+}
 const { name, version } = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+await mkdir(output, { recursive: true })
+await writeFile(join(output, 'plugin.js'), compiled.outputFiles[0].contents)
 await writeFile(join(output, 'package.json'), JSON.stringify({ type: 'module', name, version }))
 try { await symlink(join(programRoot, 'platform/plugin/node_modules'), join(output, 'node_modules'), 'dir') } catch (error) { if (error.code !== 'EEXIST') throw error }
 process.stdout.write(output + '\n')

@@ -64,7 +64,15 @@ test('删除旧包及当前编排后仍可构建，剩余工作流正常登记',
   state.catalog.compositions = state.catalog.compositions.filter(entry => entry.id !== 'inspection-deep')
   writeCompositions(file,state.catalog,state.revision,'inspection-deep')
   await rm(join(fixture,'mcp/compositions/security-asset-related-alerts-readonly'),{recursive:true,force:true})
-  const output = execFileSync(process.execPath,[join(framework,'build.mjs')],{encoding:'utf8',env:{...process.env,HARNESS_ASSET_ROOT:fixture}}).trim()
+  const buildExtension = () => execFileSync(process.execPath, [join(framework, 'build.mjs')], {
+    encoding: 'utf8', env: { ...process.env, HARNESS_ASSET_ROOT: fixture }, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+  const reportEntry = join(fixture, 'mcp/compositions/troubleshooting-business-access/src/index.ts')
+  const reportSource = await readFile(reportEntry, 'utf8')
+  await writeFile(reportEntry, `import '@mcp-shared/fault-report-v3/report-artifacts.ts'\n${reportSource}`)
+  assert.throws(buildExtension, error => error.status !== 0 && error.stderr.includes('安全运营扩展引用了未声明的外部依赖：@mcp-shared/fault-report-v3/report-artifacts.ts'))
+  await writeFile(reportEntry, reportSource)
+  const output = buildExtension()
   const plugin = await import(pathToFileURL(join(output,'plugin.js')).href)
   const extension = {}, cleanup = []
   const previous = process.env.HARNESS_ASSET_ROOT
