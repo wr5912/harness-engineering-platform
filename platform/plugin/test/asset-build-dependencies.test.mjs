@@ -48,6 +48,37 @@ function fixture(t) {
   git('add', '.'); git('commit', '-m', 'business fixture')
   return { root, data, git, candidate: join(root, base), change: () => load(readFileSync(join(root, `${base}/harness.yaml`), 'utf8')) }
 }
+test('受控构建绑定业务合同，旧合同阻止写入，兼容合同的制品可重新装载', async t => {
+  const f = fixture(t), handler = createAssetBuildHandler(f.data)
+  const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    ?? new URL('../../../../manager-workspace/business-agents/', import.meta.url).pathname
+  const contractPath = 'contract/asset-contract.v1.schema.json'
+  const schema = readFileSync(join(provider, contractPath), 'utf8')
+  const harness = { ...f.change(), schema_version: '1.0' }
+  delete harness.marker
+  write(f.root, `${base}/harness.yaml`, dump(harness))
+  write(f.root, contractPath, schema)
+  const request = { experiment_id: id, entry_path: entry }
+  const preview = await handler('preview', request)
+  assert.equal(preview.ok, true, JSON.stringify(preview))
+  assert.equal(preview.value.asset_contract_sha256, createHash('sha256').update(schema).digest('hex'))
+  const confirmed = { ...request, expected_candidate_sha256: preview.value.candidate_sha256,
+    expected_preview_sha256: preview.value.preview_sha256 }
+  const older = JSON.parse(schema)
+  older.$id = older.$id.replace('/1.2.0/', '/1.1.0/')
+  delete older.$defs.harness.properties.asset_builds
+  write(f.root, contractPath, JSON.stringify(older))
+  const rejected = await handler('build', confirmed)
+  assert.equal(rejected.ok, false, JSON.stringify(rejected))
+  assert.match(rejected.error.message, /1\.1\.0.*asset_builds/)
+  assert.equal(f.change().asset_builds, undefined)
+  assert.equal(existsSync(join(f.candidate, entry.replace('.ts', '.mjs'))), false)
+  write(f.root, contractPath, schema)
+  const built = await handler('build', confirmed)
+  assert.equal(built.ok, true, JSON.stringify(built))
+  assert.equal(f.change().asset_builds[entry].esm_sha256, built.value.esm_sha256)
+  assert.equal(businessSource(f.data, id).source_id, id)
+})
 test('业务Harness构建不执行模块或package scripts，保留DSH原生共享模块引用', async t => {
   const f = fixture(t), marker = join(f.root, 'executed'), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/${entry}`, `import {writeFileSync} from 'node:fs'; import {Context} from '@deepseek-ai/cordis'; writeFileSync(${JSON.stringify(marker)},'bad'); export const name='alpha'; export const inject=[]; export function apply(ctx:Context){return {ctx,Context}}\n`)
@@ -73,6 +104,7 @@ test('业务Harness构建不执行模块或package scripts，保留DSH原生共�
 })
 test('审读分类复用实际构建核验，陈旧制品、依赖与回执回退全文', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
+  write(f.root, `${base}/${entry}`, readFileSync(join(f.candidate, entry), 'utf8') + `/*${'x'.repeat(16_384)}*/\n`)
   write(f.root, `${base}/dsh/managed/handwritten.mjs`, 'export const handwritten=true\n')
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, true, JSON.stringify(preview))
@@ -84,7 +116,25 @@ test('审读分类复用实际构建核验，陈旧制品、依赖与回执回�
   assert.equal(evidence.candidate_sha256, before)
   assert.deepEqual(evidence.generated.map(item => item.path), [result.value.output_path])
   assert.equal(candidateDigest(f.candidate), before)
-  const bridge = spawnSync(process.execPath, ['--experimental-transform-types', join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/harness-runtime.mts'), '--build-evidence', f.data, id], { encoding: 'utf8', env: process.env })
+  assert.ok(Buffer.byteLength(JSON.stringify(evidence)) > 4096)
+  const delayedReader = `
+import select, subprocess, sys
+with subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.PIPE, pipesize=4096) as child:
+    if not select.select([child.stdout], [], [], 15)[0]:
+        child.kill()
+    else:
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+    output, errors = child.communicate(timeout=10)
+sys.stdout.buffer.write(output)
+sys.stderr.buffer.write(errors)
+sys.exit(child.returncode)
+`
+  const bridge = spawnSync(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || 'python3', ['-c', delayedReader,
+    process.execPath, '--experimental-transform-types', join(process.env.HARNESS_PROGRAM_ROOT, 'runtime/adapters/dsh-container/harness-runtime.mts'),
+    '--build-evidence', f.data, id], { encoding: 'utf8', env: process.env, timeout: 30_000 })
   assert.equal(bridge.status, 0, bridge.stderr)
   assert.deepEqual(JSON.parse(bridge.stdout), evidence)
   for (const mutation of ['esm', 'compiler', 'platform', 'build-digest', 'entry', 'runtime-imports']) {

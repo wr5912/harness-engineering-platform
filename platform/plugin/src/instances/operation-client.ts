@@ -42,7 +42,7 @@ export async function instanceOperation<T extends OperationReceipt>(call: Call, 
         else if (progress === 'queued') deadline = Date.now() + executionTimeout
         progress = current.state
       }
-      const message = progress === 'queued' ? '后台已受理，正在等待前面的实例删除完成。' : '后台正在执行，正在查询本次操作回执。'
+      const message = progress === 'queued' ? '已排队，前面的实例操作完成后会自动开始。' : '后台正在执行，正在查询本次操作回执。'
       options.onProgress?.(message, progress)
     }
     if (Date.now() >= deadline) return unknown(progress === 'queued'

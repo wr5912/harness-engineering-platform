@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fixture, write, command, catalog, exportRecord, writeLockedDshPeers } from './agent-fixture.mjs'
+import { fixture, write, command, catalog, exportRecord, writeLockedDshPeers, exportedCompose } from './agent-fixture.mjs'
 import { agentCandidateDigest, inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { sha256File } from '../manifest.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
@@ -26,22 +26,22 @@ test('SDK 独立包保留官方运行入口、示例与文档，无业务 Web �
   const result = await packAgent(f.input), root = join(f.root, 'sdk-package')
   zipExtract(result.archive, root)
   assert.equal(result.manifest.source.profile, 'sdk')
-  const compose = JSON.parse(readFileSync(join(root, 'config/compose.yaml'), 'utf8'))
+  const compose = exportedCompose(root)
   for (const service of Object.values(compose.services)) { assert.equal(service.environment.HOME, '/var/lib/dsh'); assert.equal(service.environment.DSH_HOME, '/var/lib/dsh') }
   assert.equal(compose.services.dsh.ports, undefined)
   assert.equal(compose.services.dsh.healthcheck, undefined)
   assert.equal(compose.services.dsh.restart, undefined)
-  assert.equal(compose.services.init.restart, undefined)
+  assert.equal(compose.services['home-init'].restart, undefined)
   assert.equal(compose.services.dsh.environment.STANDALONE_PORT, undefined)
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/node_modules' && volume.read_only === true))
-  assert.deepEqual(compose.services.dsh.command, ['sdk-run', '/var/lib/dsh/standalone/input.json'])
+  assert.deepEqual(compose.services.dsh.command, ['/var/lib/dsh/standalone/sdk-options.json', '/var/lib/dsh/standalone/input.json'])
   assert.equal(existsSync(join(root, 'runtime/web')), false)
-  assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
+  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node'])
   const example = 'sdk/example.ts'
   assert.equal(sha256File(join(root, 'harness', example)), sha256File(join(f.candidate, example)))
   assert.match(readFileSync(join(root, 'config/README.md'), 'utf8'), /SDK/)
   assert.equal(JSON.parse(readFileSync(join(root, 'config/seed/standalone.json'), 'utf8')).profile, 'sdk')
-  command('bash', ['-n', join(root, 'standalone_agent_launcher')])
+  command('bash', ['-n', join(root, 'dsh-dev')])
 })
 
 test('SDK 版本修改后的示例与指南原字节进入包及来源摘要，装配运行器不覆盖内容', async t => {
@@ -79,12 +79,12 @@ test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项�
   zipExtract(result.archive, root)
   assert.equal(readFileSync(join(root, 'harness/dsh/presets/alpha-main/agent.cordis.yml'), 'utf8'), sourcePreset)
   assert.equal(readFileSync(join(root, 'harness/roles/main.md'), 'utf8'), '# 主角色\n')
-  const compose = JSON.parse(readFileSync(join(root, 'config/compose.yaml'), 'utf8'))
-  assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/dsh-presets' && volume.source === './state/home/standalone/presets'))
-  assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/harness-candidate' && volume.source === '${AGENT_HARNESS_ROOT:-./harness}'))
+  const compose = exportedCompose(root)
+  assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/dsh-presets' && volume.source === join(root, 'state/home/standalone/presets')))
+  assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/harness-candidate' && volume.source === join(root, 'harness')))
   assert.ok(compose.services.dsh.volumes.filter(volume => volume.target.startsWith('/opt/harness-candidate')).every(volume => volume.read_only))
   assert.equal(agentCandidateDigest(f.candidate), snapshot.candidateSha256)
-  assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
+  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node'])
 })
 
 test('SDK运行资产缺失和未知Profile保留错误，来源变化导出实际复制字节', async t => {
@@ -93,7 +93,7 @@ test('SDK运行资产缺失和未知Profile保留错误，来源变化导出实�
   write(harness, original.replace('profile: sdk', 'profile: other'))
   assert.throws(() => previewAgentPackage(f.input), /profile/)
   write(harness, original + '\nrole_instructions:\n  alpha-main: roles/missing.md\n')
-  assert.throws(() => previewAgentPackage(f.input), /SDK 运行资产/)
+  assert.throws(() => previewAgentPackage(f.input), /Harness 运行资产未包含在快照中：roles\/missing\.md/)
   write(harness, original)
   write(harness, original.replace('profile: sdk', 'profile: sdk\n  profile_manifest: dsh/managed/sdk-profile.package.json'))
   write(join(f.candidate, 'dsh/managed/sdk-profile.package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app', 'unhandled-bundle'] } } }))
@@ -168,5 +168,5 @@ test('SDK 外层依赖缺口提示后可导出，宿主依赖不进入包', asyn
   const result = await packAgent(f.input), root = join(f.root, 'sdk-project-dependencies')
   zipExtract(result.archive, root)
   assert.equal(existsSync(join(root, 'harness/project/node_modules')), false)
-  assert.deepEqual(readdirSync(join(root, 'runtime')), ['bootstrap-docker.sh'])
+  assert.deepEqual(readdirSync(join(root, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node'])
 })

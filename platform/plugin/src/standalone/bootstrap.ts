@@ -1,4 +1,3 @@
-import { DEFAULT_INSTANCE_START } from '../../../env/schema.mts'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -6,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
-import { networkInterfaces } from 'node:os'
 import { dump, load, DEFAULT_SCHEMA, Type } from 'js-yaml'
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.ts'
 import { migrateStandaloneConnections, missingStandaloneMcpServers } from './connections.ts'
@@ -87,10 +85,11 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
   const managed = join(nativeDsh(root, 'managed'), config.profilePatch)
   const business = projectManagedPatch(readFileSync(managed, 'utf8'))
   const sdk = config.profile === 'sdk'
+  const profileDir = join(home, 'profiles', config.profile ?? 'web')
   const connection = join(home, 'standalone/connection')
   if (!sdk) {
     // 只替换 Host 认证适配；浏览器继续装载同镜像原生连接及其完整依赖声明。
-    const require = createRequire(join(home, 'profiles/standalone/package.json'))
+    const require = createRequire(join(profileDir, 'package.json'))
     const manifest = require.resolve('@deepseek-ai/dsh-client-connection/package.json')
     const native = JSON.parse(readFileSync(manifest, 'utf8'))
     const client = native.exports['./client']
@@ -113,7 +112,7 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
         { id: 'harness-sdk-preset', name: join(runtimeDirectory(root), 'sdk-preset.mts'), config: { presetId: config.presetId } },
       ] : [
         { id: 'connection', name: join(connection, 'index.mjs'), disabled: false, inject: ['webStartup'], config: { trustedHosts: { __dshExpression: 'ctx.webStartup.trustedHosts' } } },
-        { id: 'webserver', name: join(runtimeDirectory(root), 'web/container-webserver.mjs'), disabled: false, inject: ['webStartup'], config: { host: { __dshExpression: "ctx.webStartup.host ?? '127.0.0.1'" }, port: { __dshExpression: 'ctx.webStartup.port ?? 3080' } } },
+        { id: 'webserver', name: join(runtimeDirectory(root), 'web/container-webserver.mjs'), disabled: false, inject: ['webStartup'], config: { host: process.env.STANDALONE_WEB_BIND_HOST ?? { __dshExpression: "ctx.webStartup.host ?? '127.0.0.1'" }, port: { __dshExpression: 'ctx.webStartup.port ?? 3080' } } },
         { id: 'web-runtime', name: join(runtimeDirectory(root), 'web/container-web-app.mjs'), disabled: false, inject: ['webStartup'], config: {
           openBrowser: false, printUrl: false, surfaceContext: true,
           publicUrl: { __dshExpression: 'ctx.webStartup.publicUrl' },
@@ -126,7 +125,6 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     { id: 'web', config: { fetchProvider: 'harness-offline-knowledge' } } as any,
   )
   write(join(home, 'standalone/runtime.patch.yml'), dump([...sdkBase, ...business, ...runtimePatch], { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  const profileDir = join(home, 'profiles/standalone')
   const bundles = ['@deepseek-ai/dsh-base', sdk ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app']
   let dependencies: Record<string, string> | undefined
   const sourceManifest = join(nativeDsh(root, 'managed'), 'web-profile.package.json')
@@ -142,7 +140,7 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     dsh: { profile: { bundles, patchReload: 'startup' } },
   }, null, 2) + '\n')
   // 此处是当前原生模型设置；只在 seed 初始化或 configure 时生成，普通重启不重写。
-  if (updateModel) write(join(home, 'profiles/standalone/cordis.patch.yml'), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
+  if (updateModel) write(join(home, 'profiles', readStandaloneConfig(home).profile ?? 'web', 'cordis.patch.yml'), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
 }
 export function initializeStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh', installAnchor = '/opt/dsh/apps/cli/package.json' } = {}) {
   mkdirSync(home, { recursive: true, mode: 0o700 })
@@ -161,7 +159,7 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
   const packaged = JSON.parse(readFileSync(seedFile, 'utf8'))
   const initial = validateStandaloneConfig(migrateStandaloneConnections(packaged, nativeDsh(root, 'managed'), () => packaged.mcp?.servers ?? []))
   const seed = existsSync(configPath(home)) ? readStandaloneConfig(home) : initial
-  const modelFile = join(home, 'profiles/standalone/cordis.patch.yml')
+  const modelFile = join(home, 'profiles', seed.profile ?? 'web', 'cordis.patch.yml')
   seed.modelPatch = existsSync(modelFile) ? load(readFileSync(modelFile, 'utf8'), { schema: patchSchema }) as unknown[] : initial.modelPatch
   const native = harnessMcpConnections(nativeDsh(root, 'managed'), seed.profilePatch)
   seed.mcp.servers.push(...missingStandaloneMcpServers(native.servers, seed.mcp.servers, () => initial.mcp.servers))
@@ -170,23 +168,13 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
   const secret = join(seedDirectory(root), 'environment.llm-api-key')
   if (!existsSync(join(home, 'standalone/environment.llm-api-key'))) write(join(home, 'standalone/environment.llm-api-key'), existsSync(secret) ? readFileSync(secret, 'utf8') : '{}\n')
   generateProfile(saved, home, root)
-  if (seed.profile === 'sdk') {
-    prepareSdkExample(root, home)
-    const harness = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
-    if (harness?.project_workspace) {
-      const project = join(home, 'standalone/project')
-      cpSync(join('/opt/harness-candidate', harness.project_workspace.path), project, { recursive: true })
-      const shared = join(project, 'node_modules/@deepseek-ai/dsh-sdk-client')
-      mkdirSync(dirname(shared), { recursive: true })
-      if (!existsSync(shared)) symlinkSync(join(home, 'profiles/node_modules/@deepseek-ai/dsh-sdk-client'), shared, 'dir')
-    }
-  }
+  if (seed.profile === 'sdk') prepareSdkExample(root, home)
   write(join(home, 'standalone/initialized.json'), JSON.stringify({ agentId: seed.agentId, experimentId: seed.experimentId, sourceDigest: seed.sourceDigest, initializedAt: new Date().toISOString() }) + '\n')
   return { initialized: true }
 }
 export async function configureStandalone(file: string | Record<string, unknown>, { root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh' } = {}) {
   const previous = readStandaloneConfig(home)
-  const nativeModelPatch = load(readFileSync(join(home, 'profiles/standalone/cordis.patch.yml'), 'utf8'), { schema: patchSchema })
+  const nativeModelPatch = load(readFileSync(join(home, 'profiles', readStandaloneConfig(home).profile ?? 'web', 'cordis.patch.yml'), 'utf8'), { schema: patchSchema })
   if (Array.isArray(nativeModelPatch)) previous.modelPatch = nativeModelPatch
   const supplied = typeof file === 'string' ? JSON.parse(readFileSync(file, 'utf8')) : file
   // 身份和资产入口来自冻结包；重配只接受模型、MCP与其凭据。
@@ -235,9 +223,9 @@ export async function configureMcpConnection(input: { id: string; url?: string; 
 }
 /** 交互入口只询问业务连接，不要求用户理解 Profile 插件 ID 或内部控制参数。 */
 export async function configureInteractive({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh' } = {}) {
-  if (!process.stdin.isTTY) throw new Error('交互配置需要终端；自动化可使用 ./standalone_agent_launcher configure --config-file <JSON>')
+  if (!process.stdin.isTTY) throw new Error('交互配置需要终端；自动化可使用 ./dsh-dev configure --config-file <JSON>')
   const current = readStandaloneConfig(home)
-  const nativePatch = load(readFileSync(join(home, 'profiles/standalone/cordis.patch.yml'), 'utf8'), { schema: patchSchema }) as any[]
+  const nativePatch = load(readFileSync(join(home, 'profiles', readStandaloneConfig(home).profile ?? 'web', 'cordis.patch.yml'), 'utf8'), { schema: patchSchema }) as any[]
   const environment = readEnvironment(join(home, 'standalone/environment.llm-api-key'))
   let muted = false
   const output = new Writable({ write(chunk, _encoding, callback) { if (!muted) process.stdout.write(chunk); callback() } })
@@ -264,7 +252,7 @@ export async function configureInteractive({ root = runtimeRoot(), home = proces
       }
       if (nextKey) { const key = provider.apiKeyEnv || 'STANDALONE_LLM_API_KEY'; provider.apiKeyEnv = key; environment[key] = nextKey }
       if (defaultRow) defaultRow.config = selected
-    } else console.log(current.profile === 'sdk' ? '当前未配置 API 模型，请使用 ./standalone_agent_launcher configure --config-file <JSON> 提供模型配置。' : '当前智能体未使用可配置的 API 模型；原生 DSH 设置页面仍可新增模型。')
+    } else console.log(current.profile === 'sdk' ? '当前未配置 API 模型，请使用 ./dsh-dev configure --config-file <JSON> 提供模型配置。' : '当前智能体未使用可配置的 API 模型；原生 DSH 设置页面仍可新增模型。')
     const mcp = structuredClone(current.mcp)
     for (const server of mcp.servers) {
       const field = server.specUrl ? 'specUrl' : server.url ? 'url' : undefined
@@ -281,44 +269,27 @@ export async function configureInteractive({ root = runtimeRoot(), home = proces
   } finally { reader.close(); output.end() }
 }
 
-export async function startStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh' } = {}) {
-  initializeStandalone({ root, home })
-  const config = readStandaloneConfig(home)
-  if (config.profile === 'sdk') throw new Error('SDK 智能体由应用持有运行进程，请使用 ./standalone_agent_launcher run --input-file <JSON> 或 ./standalone_agent_launcher example')
-  const environment = readEnvironment(join(home, 'standalone/environment.llm-api-key'))
-  const host = Object.values(networkInterfaces()).flat().find(address => address && address.family === 'IPv4' && !address.internal)?.address
-  if (!host) throw new Error('容器未取得可用于原生 DSH 的 IPv4 地址')
-  const port = process.env.STANDALONE_PORT || String(DEFAULT_INSTANCE_START)
-  const publicHost = process.env.STANDALONE_HOST || '127.0.0.1'
-  const publicUrl = `http://${publicHost}:${port}/assistant/`
-  const child = spawn(process.execPath, ['--expose-internals', '/opt/dsh/apps/cli/lib/bin.js', '--profile', 'standalone', '--patch', join(home, 'standalone/runtime.patch.yml'), '--host', host, '--port', '3080', '--public-url', publicUrl, '--trusted-host', `${publicHost}:${port}`, `127.0.0.1:${port}`, `localhost:${port}`, '--no-open'], { cwd: '/work/harness/workspace', env: { ...process.env, ...environment, HOME: home, DSH_HOME: home, ...(config.offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) }, stdio: 'inherit' })
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal))
-  const code = await new Promise<number>((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code ?? 1)) })
-  return code
-}
-
 /** 生成调用选项；模型仍以原生 Profile 为当前事实源，凭据不写入此文件。 */
 export function prepareStandaloneSdk({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh' } = {}) {
   const config = readStandaloneConfig(home)
   if (config.profile !== 'sdk') throw new Error('当前运行包不是 SDK 型智能体')
   const harness = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
-  const modelPatch = load(readFileSync(join(home, 'profiles/standalone/cordis.patch.yml'), 'utf8'), { schema: patchSchema }) as any[]
+  const modelPatch = load(readFileSync(join(home, 'profiles', readStandaloneConfig(home).profile ?? 'web', 'cordis.patch.yml'), 'utf8'), { schema: patchSchema }) as any[]
   const selected = harness?.model_bindings?.main ?? modelPatch.find(row => row?.id === 'agent-default-model')?.config
-  if (!selected || typeof selected.provider !== 'string' || typeof selected.model !== 'string') throw new Error('尚未配置 SDK 调用模型，请运行 ./standalone_agent_launcher configure --config-file <JSON>')
-  const options = { profile: 'standalone', dshHome: home, dshBin: '/opt/dsh/apps/cli/lib/bin.js',
-    cwd: harness?.project_workspace ? join(home, 'standalone/project') : '/work/harness/workspace',
+  if (!selected || typeof selected.provider !== 'string' || typeof selected.model !== 'string') throw new Error('尚未配置 SDK 调用模型，请运行 ./dsh-dev configure --config-file <JSON>')
+  const options = { profile: 'sdk', dshHome: home, dshBin: '/opt/dsh/apps/cli/lib/bin.js',
+    cwd: process.env.DSH_WORKSPACE_PATH ?? (harness?.project_workspace ? '/work/project' : '/work/harness/workspace'),
     patches: [join(home, 'standalone/runtime.patch.yml')], provider: selected.provider, model: selected.model,
     ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}) }
   write(join(home, 'standalone/sdk-options.json'), JSON.stringify(options, null, 2) + '\n')
   return options
 }
 
-export async function runStandaloneSdk(inputFile: string, exampleInput?: string, options: { root?: string; home?: string } = {}) {
+async function runStandaloneSdkExample(exampleInput: string, options: { root?: string; home?: string } = {}) {
   const root = options.root ?? runtimeRoot(), home = options.home ?? process.env.DSH_HOME ?? '/var/lib/dsh'
   prepareStandaloneSdk({ root, home })
   const environment = readEnvironment(join(home, 'standalone/environment.llm-api-key'))
-  const args = exampleInput === undefined ? [join(runtimeDirectory(root), 'sdk-runner.mts'), join(home, 'standalone/sdk-options.json'), inputFile]
-    : [join(home, 'standalone/sdk-app/example.ts'), exampleInput]
+  const args = [join(home, 'standalone/sdk-app/example.ts'), exampleInput]
   const child = spawn(process.execPath, args, { env: { ...process.env, ...environment, HOME: home, DSH_HOME: home, HARNESS_SDK_OPTIONS: join(home, 'standalone/sdk-options.json'), ...(readStandaloneConfig(home).offlineKnowledge ? { DSH_WEB_FETCH_PROVIDER: 'harness-offline-knowledge' } : {}) }, stdio: ['inherit', 'pipe', 'pipe'] })
   const secrets = Object.entries(environment).filter(([key, value]) => /key|token|password|secret|cookie/i.test(key) && value).map(([, value]) => value)
   const forward = async (input: NodeJS.ReadableStream, output: NodeJS.WritableStream) => {
@@ -343,7 +314,7 @@ export async function runStandaloneSdk(inputFile: string, exampleInput?: string,
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
-    const action = process.argv[2] || 'start'
+    const action = process.argv[2]
     if (action === 'init') console.log(JSON.stringify(initializeStandalone()))
     else if (action === 'configure') console.log(JSON.stringify(process.argv[3] ? await configureStandalone(process.argv[3]) : await configureInteractive()))
     else if (action === 'configure-mcp') {
@@ -352,10 +323,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       if (![3, 4].includes(fields.length) || fields.at(-1) !== '') throw new Error('MCP 参数格式无效')
       console.log(JSON.stringify(await configureMcpConnection({ id: fields[0], ...(fields[1] ? { url: fields[1] } : {}), ...(fields.length === 4 ? { token: fields[2] } : {}) })))
     }
-    else if (action === 'start') process.exitCode = await startStandalone()
     else if (action === 'sdk-prepare') { prepareStandaloneSdk(); console.log(JSON.stringify({ prepared: true })) }
-    else if (action === 'sdk-run') process.exitCode = await runStandaloneSdk(process.argv[3] || join(process.env.DSH_HOME || '/var/lib/dsh', 'standalone/input.json'))
-    else if (action === 'sdk-example') process.exitCode = await runStandaloneSdk('', process.argv[3] || '请介绍你的职责。')
+    else if (action === 'sdk-example') process.exitCode = await runStandaloneSdkExample(process.argv[3] || '请介绍你的职责。')
     else throw new Error('未知独立运行命令')
   } catch (error) { console.error(error instanceof Error ? error.message : '独立智能体启动失败'); process.exitCode = 1 }
 }

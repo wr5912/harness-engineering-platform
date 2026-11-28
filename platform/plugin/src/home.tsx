@@ -7,25 +7,25 @@ import type { PageId, PlatformNavigation, PlatformPageProps } from './protocol.t
 import type { RecentRun } from './dashboard.ts'
 import { CHANNEL } from './protocol.ts'
 import { useQueuedRefresh } from './realtime/refresh.ts'
+import { withUiRequestTimeout } from './ui-request.ts'
 import type { PlatformUpdates } from './realtime/client.ts'
 import type { Assistant } from './assistant/client.tsx'
 import type { AssistantView } from './assistant/index.ts'
 import type { RiskFact } from './business-control/contracts.ts'
 import { PlatformLogo } from './logo.tsx'
+import { HelpTooltip } from './components/help-tooltip.tsx'
 import { LoadingIndicator } from './components/loading-indicator.tsx'
 import { DistributionChart } from './components/overview-charts.tsx'
-import { runOutcomeSegments } from './components/run-overview.ts'
-import { evaluationAgentName, evaluationObjectType, evaluationVersionLabel, type EvaluationExperiment } from './evaluation/object-identity.ts'
-import { GENERAL_PLACEHOLDER, HOME_MODES, HOME_SUBTITLE, homeTaskRequest, type HomeMode } from './home-entry.ts'
+import { runExecutionLabel, runOutcomeSegments, runVerdict, runVerdictLabel } from './components/run-overview.ts'
+import { evaluationAgentName, evaluationObjectType, evaluationVersionLabel } from './evaluation/object-identity.ts'
+import { GENERAL_PLACEHOLDER, HOME_MODES, homeTaskRequest, type HomeMode } from './home-entry.ts'
 export { PlatformLogo } from './logo.tsx'
 
 export type { PageId } from './protocol.ts'
-type Observation<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
-interface Dashboard {
-  recent_runs: RecentRun[]
-  recent_runs_error?: string
-  instances: Observation<{ instances: { state: string }[] }>
-  mcp: Observation<{ connections: unknown[] }>
+type Observation<T> = {
+  phase: 'pending' | 'ready' | 'error'
+  value?: T
+  error?: string
 }
 interface EvaluationExecution {
   run_id: string
@@ -80,7 +80,7 @@ function ContinueIcon({ kind, tone }: { kind: 'session' | 'job' | 'run'; tone: '
     {kind === 'session' ? <><path d="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9Z"/><path d="M12 7v5m0 4h.01"/></> : kind === 'job' ? <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></> : <><path d="M4 19V5m0 14h16M8 16v-4m4 4V8m4 8v-6"/></>}
   </svg></span>
 }
-export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate, startConversation, active = true }: PlatformPageProps & { catalog: Catalog; active?: boolean; updates: PlatformUpdates; sessions: Context['sessions']; assistant: Assistant; navigate: (page: PageId | PlatformNavigation) => void; startConversation: (root: string, prompt: string, context?: Record<string, unknown>) => Promise<void> }) {
+export function HomePage({ catalog, account, rpc, updates, sessions, assistant, navigate, startConversation, active = true }: PlatformPageProps & { catalog: Catalog; account: { username: string; error?: string }; active?: boolean; updates: PlatformUpdates; sessions: Context['sessions']; assistant: Assistant; navigate: (page: PageId | PlatformNavigation) => void; startConversation: (root: string, prompt: string, context?: Record<string, unknown>) => Promise<void> }) {
   const state = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot)
   const assets = state.inventory
   const example = assets?.home_example
@@ -89,13 +89,16 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   const sessionList = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
   const observedSessions = useRef(new Set<string>())
   const [sessionError, setSessionError] = useState('')
+  const [sessionListError, setSessionListError] = useState('')
+  const [projectionPending, setProjectionPending] = useState(false)
+  const [projectionError, setProjectionError] = useState('')
   const [continueError, setContinueError] = useState('')
   const [jobs, setJobs] = useState<EvaluationExecution[]>([])
   const [jobsLoaded, setJobsLoaded] = useState(false)
   const [jobsObserved, setJobsObserved] = useState(false)
-  const [objects, setObjects] = useState<{ scope: string; agents: { id: string; name?: string; manifest?: Record<string, any> }[]; experiments: EvaluationExperiment[] }>()
+  const [objects, setObjects] = useState<{ scope: string; agents: { id: string; name: string }[] }>()
   const [objectsError, setObjectsError] = useState('')
-  const changedDomains = useRef(new Set(['agents']))
+  const changedDomains = useRef(new Set<string>())
   const homeRequest = useRef(0), currentScope = useRef(workspaceScope)
   currentScope.current = workspaceScope
   const currentPage = useRef({ active, workspaceScope })
@@ -109,7 +112,8 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   useEffect(() => { setContinueMenuOpen(false) }, [active, workspaceScope])
   const [runs, setRuns] = useState<RecentRun[]>()
   const [runPhase, setRunPhase] = useState<'pending' | 'ready' | 'error'>('pending')
-  const [dashboard, setDashboard] = useState<Dashboard>()
+  const [instances, setInstances] = useState<Observation<{ state: string }[]>>({ phase: 'pending' })
+  const [mcp, setMcp] = useState<Observation<number>>({ phase: 'pending' })
   const [riskState, setRiskState] = useState<{ phase: 'pending' | 'ready' | 'error'; facts: RiskFact[]; enabled?: boolean; observed?: boolean }>({ phase: 'pending', facts: [] })
   const [riskExpiryRevision, setRiskExpiryRevision] = useState(0)
   const [runError, setRunError] = useState('')
@@ -124,19 +128,13 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   const modeInfo = HOME_MODES.find(item => item.id === mode)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    if (!assets) return
-    let active = true
-    setDraftStatus('pending'); setDraftScope(''); setRestoredWorkspace(''); setMode('general'); setDrafts(emptyDrafts())
-    void rpc.call(CHANNEL, 'auth/current', {}).then(result => {
-      if (!active) return
-      const username = result.ok ? (result.value as { username?: unknown }).username : undefined
-      if (typeof username !== 'string' || !username) { setRestoredWorkspace(workspaceScope); setDraftStatus('unavailable'); return }
-      const key = `harness-platform:home-drafts:v1:${JSON.stringify([username, assets.workspace?.id ?? '', assets.root])}`
-      try { const restored = readComposer(key); setMode(restored.mode); setDrafts(restored.drafts); setDraftScope(key); setRestoredWorkspace(workspaceScope); setDraftStatus('ready') }
-      catch { setRestoredWorkspace(workspaceScope); setDraftStatus('unavailable') }
-    }).catch(() => { if (active) { setRestoredWorkspace(workspaceScope); setDraftStatus('unavailable') } })
-    return () => { active = false }
-  }, [rpc, workspaceScope])
+    if (!assets || !account.username && !account.error) return
+    setDraftScope(''); setMode('general'); setDrafts(emptyDrafts()); setRestoredWorkspace(workspaceScope)
+    if (!account.username) { setDraftStatus('unavailable'); return }
+    const key = `harness-platform:home-drafts:v1:${JSON.stringify([account.username, assets.workspace?.id ?? '', assets.root])}`
+    try { const restored = readComposer(key); setMode(restored.mode); setDrafts(restored.drafts); setDraftScope(key); setDraftStatus('ready') }
+    catch { setDraftStatus('unavailable') }
+  }, [account.username, account.error, workspaceScope])
   function persistComposer(selectedMode: HomeMode, next: Record<HomeMode, string>) {
     if (draftScope) {
       try { saveComposer(draftScope, selectedMode, next) }
@@ -175,73 +173,116 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   const [exampleSource, setExampleSource] = useState('')
   const [sending, setSending] = useState(false)
   const [entryError, setEntryError] = useState('')
-  useEffect(() => { if (active) background('读取首页资产', () => catalog.refresh()) }, [catalog, refresh, active])
   useEffect(() => {
     if (!active) return
+    if (!refresh && sessions.list.getSnapshot().phase === 'ready') return
     let current = true
-    setSessionError('')
-    void sessions.refresh().catch(() => { if (current) setSessionError('会话列表暂不可读，请重试。') })
-    return () => { current = false }
+    setSessionListError('')
+    const failed = '会话列表暂不可读，请重试。'
+    const timer = window.setTimeout(() => {
+      if (sessions.list.getSnapshot().phase !== 'ready') setSessionListError(failed)
+    }, 10_000)
+    void sessions.refresh().catch(() => { if (current) setSessionListError(failed) })
+    return () => { current = false; window.clearTimeout(timer) }
   }, [sessions, refresh, active])
+  useEffect(() => { if (sessionList.phase === 'ready') setSessionListError('') }, [sessionList.phase])
   useEffect(() => {
-    if (!active) return
-    const roots = state.inventory ? (state.inventory.workspace?.managementRoots ?? [state.inventory.root, ...(state.inventory.workspace?.legacyRoots ?? [])]) : []
-    const pending = sessionList.ids.filter(id => roots.includes(sessionList.byId[id]?.cwd ?? '') && !observedSessions.current.has(id))
+    observedSessions.current = new Set()
+    setProjectionError(''); setProjectionPending(false)
+  }, [workspaceScope, refresh, active])
+  useEffect(() => {
+    if (!active || !assets || projectionPending) return
+    const roots = assets.workspace?.managementRoots ?? [assets.root, ...(assets.workspace?.legacyRoots ?? [])]
+    const pending = sessionList.ids.filter(id => {
+      const row = sessionList.byId[id], projection = sessionList.projectionsBySession?.[id]
+      return roots.includes(row?.cwd ?? '') && !row?.blank && !row?.projectionValues?.harnessPlatformAssistant
+        && !projection?.values.harnessPlatformAssistant && !observedSessions.current.has(id)
+    })
+    if (!pending.length) return
+    const observed = observedSessions.current
+    const scope = workspaceScope
     pending.forEach(id => observedSessions.current.add(id))
-    background('读取最近会话', () => Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
-      while (pending.length) {
-        const id = pending.shift()!
-        await sessions.refreshProjections(id).catch(() => setSessionError('部分会话任务状态暂不可读，请刷新重试。'))
+    background('读取未缓存的会话任务状态', async () => {
+      setProjectionPending(true)
+      let failed = false
+      const deadline = Date.now() + 10_000
+      for (const id of pending) {
+        if (observed !== observedSessions.current || currentScope.current !== scope || !currentPage.current.active) return
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) { failed = true; break }
+        try {
+          await withUiRequestTimeout(sessions.refreshProjections(id), '会话任务状态读取', remaining)
+          if (sessions.list.getSnapshot().projectionsBySession?.[id]?.state === 'error') failed = true
+        } catch { failed = true }
       }
-    })))
-  }, [sessions, sessionList, state.inventory?.root, active])
-  const refreshHome = useQueuedRefresh(active, async () => {
+      if (observed === observedSessions.current && currentScope.current === scope && currentPage.current.active) {
+        setProjectionPending(false)
+        if (failed) setProjectionError('部分会话任务状态暂不可读，请刷新重试。')
+      }
+    })
+  }, [sessions, sessionList, workspaceScope, refresh, active, projectionPending])
+  const refreshHome = useQueuedRefresh(active && Boolean(workspaceScope), async () => {
     const request = ++homeRequest.current, scope = workspaceScope
-    const readJobs = changedDomains.current.has('agents')
-    const readObjects = readJobs || changedDomains.current.has('catalog')
-    changedDomains.current.clear()
+    const domains = changedDomains.current
+    changedDomains.current = new Set()
+    const readEvaluation = domains.has('agents') || domains.has('catalog')
     const current = () => request === homeRequest.current && currentScope.current === scope
-    if (readJobs) { setContinueError(''); setJobsLoaded(false) }
-    setRunError(''); setRunPhase('pending')
-    setRiskState(previous => ({ ...previous, phase: 'pending' }))
-    await Promise.allSettled([
-      ...(readObjects ? [rpc.call(CHANNEL, 'agents/list', {}).then(result => {
+    const read = async <T,>(endpoint: string, unavailable: string, accept: (value: T) => void, reject: (message: string) => void) => {
+      const signal = AbortSignal.timeout(10_000)
+      try {
+        const result = await rpc.call(CHANNEL, endpoint, {}, signal)
         if (!current()) return
-        if (result.ok) {
-          const value = result.value as { agents?: NonNullable<typeof objects>['agents']; experiments?: EvaluationExperiment[]; historical_experiments?: EvaluationExperiment[] }
-          setObjects({ scope, agents: value.agents ?? [], experiments: [...(value.experiments ?? []), ...(value.historical_experiments ?? [])] }); setObjectsError('')
-        } else { setObjects(undefined); setObjectsError(result.error.message) }
-      }).catch(() => { if (current()) { setObjects(undefined); setObjectsError('无法读取评测对象信息，请刷新重试。') } })] : []),
-      ...(readJobs ? [rpc.call(CHANNEL, 'agents/eval/list', {}).then(result => {
-        if (!current()) return
-        if (result.ok) {
-          const value = result.value as { runs?: EvaluationExecution[]; errors?: { message?: string; path?: string }[] }
-          setJobs((value.runs ?? []).filter(run => run.run_created && run.run_id)); setJobsObserved(true)
+        if (result.ok) accept(result.value as T)
+        else reject(signal.aborted ? unavailable : result.error.message)
+      } catch { if (current()) reject(unavailable) }
+    }
+    const reads: Promise<void>[] = []
+    if (readEvaluation) {
+      setObjectsError(''); setContinueError(''); setJobsLoaded(false); setRunError(''); setRunPhase('pending')
+      reads.push(
+        read<{ agents: NonNullable<typeof objects>['agents']; source_catalog?: { errors: Record<string, string> } }>('agents/identity', '无法读取评测对象信息，请刷新重试。', value => {
+          setObjects({ scope, agents: value.agents })
+          if (Object.keys(value.source_catalog?.errors ?? {}).length) setObjectsError('部分智能体的来源声明无法读取。')
+        }, setObjectsError),
+        read<{ runs?: EvaluationExecution[]; errors?: { message?: string; path?: string }[] }>('agents/eval/list', '评测任务暂不可读，请重试。', value => {
+          setJobs((value.runs ?? []).filter(run => run.run_created && run.run_id)); setJobsObserved(true); setJobsLoaded(true)
           if (value.errors?.length) setContinueError(value.errors.map(item => item.message || `${item.path || '运行状态'}暂不可读`).join('；'))
-        }
-        else setContinueError(result.error.message)
-        setJobsLoaded(true)
-      }).catch(() => { if (current()) { setContinueError('评测任务暂不可读，请重试。'); setJobsLoaded(true) } })] : []),
-      rpc.call(CHANNEL, 'home', {}).then(result => {
-        if (!current()) return
-        if (result.ok) {
-          const data = result.value as Dashboard
-          setRuns(data.recent_runs); setDashboard(data)
-          setRunError(data.recent_runs_error ?? '')
-          setRunPhase(data.recent_runs_error ? 'error' : 'ready')
-        } else { setRunError(result.error.message); setRunPhase('error') }
-      }).catch(() => { if (current()) { setRunError('无法连接 Run 查询，请刷新重试。'); setRunPhase('error') } }),
-      rpc.call(CHANNEL, 'mcp/control/status', {}).then(result => {
-        if (!current()) return
-        const value = result.ok ? result.value as { riskFacts?: RiskFact[]; configuration?: { riskAssessment?: { configured?: unknown } } } : null
-        const enabled = value?.configuration?.riskAssessment?.configured
-        setRiskState(previous => value && Array.isArray(value.riskFacts)
-          ? { phase: 'ready', facts: value.riskFacts, enabled: typeof enabled === 'boolean' ? enabled : undefined, observed: true }
-          : { ...previous, phase: 'error' })
-      }).catch(() => { if (current()) setRiskState(previous => ({ ...previous, phase: 'error' })) }),
-    ])
+        }, message => { setContinueError(message); setJobsLoaded(true) }),
+        read<RecentRun[]>('home/runs', '无法连接 Run 查询，请刷新重试。', value => { setRuns(value); setRunPhase('ready') },
+          message => { setRunError(message); setRunPhase('error') }),
+      )
+    }
+    if (domains.has('instances')) {
+      setInstances(previous => ({ phase: 'pending', value: previous.value }))
+      reads.push(read<{ instances: { state: string }[] }>('instances/overview', '实例观察超时，请刷新重试。',
+        value => setInstances({ phase: 'ready', value: value.instances }),
+        error => setInstances(previous => ({ phase: 'error', value: previous.value, error }))))
+    }
+    if (domains.has('mcp')) {
+      setMcp(previous => ({ phase: 'pending', value: previous.value }))
+      setRiskState(previous => ({ ...previous, phase: 'pending' }))
+      reads.push(
+        read<{ connections: unknown[] }>('mcp/list', '无法连接 MCP 查询，请刷新重试。',
+          value => setMcp({ phase: 'ready', value: value.connections.length }),
+          error => setMcp(previous => ({ phase: 'error', value: previous.value, error }))),
+        read<{ riskFacts: RiskFact[]; configuration?: { riskAssessment?: { configured?: unknown } } }>('mcp/control/status', '网关风险摘要暂不可读。', value => {
+          const enabled = value.configuration?.riskAssessment?.configured
+          setRiskState({ phase: 'ready', facts: value.riskFacts, enabled: typeof enabled === 'boolean' ? enabled : undefined, observed: true })
+        }, () => setRiskState(previous => ({ ...previous, phase: 'error' }))),
+      )
+    }
+    await Promise.all(reads)
   }, workspaceScope)
-  useEffect(() => { changedDomains.current.add('agents'); background('刷新首页', refreshHome); return () => { homeRequest.current++ } }, [workspaceScope, refresh])
+  useEffect(() => {
+    setRuns(undefined); setRunError(''); setRunPhase('pending'); setJobs([]); setJobsObserved(false); setJobsLoaded(false)
+    setObjects(undefined); setObjectsError(''); setInstances({ phase: 'pending' }); setMcp({ phase: 'pending' }); setRiskState({ phase: 'pending', facts: [] })
+    return () => { homeRequest.current++ }
+  }, [workspaceScope])
+  useEffect(() => {
+    if (!workspaceScope) return
+    for (const domain of ['agents', 'instances', 'mcp']) changedDomains.current.add(domain)
+    background('刷新首页', refreshHome)
+  }, [workspaceScope, refresh])
   useEffect(() => updates.subscribe(() => {
     const domains = updates.getSnapshot().domains.filter(domain => ['catalog', 'agents', 'instances', 'mcp'].includes(domain))
     if (!domains.length) return
@@ -262,18 +303,15 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
   const sessionTasks = assets ? sessionList.ids.flatMap(id => {
     const row = sessionList.byId[id]
     if (!row || !(assets.workspace?.managementRoots ?? [assets.root, ...(assets.workspace?.legacyRoots ?? [])]).includes(row.cwd ?? '')) return []
-    const projection = row.projectionValues?.harnessPlatformAssistant as AssistantView | undefined
+    const projection = (row.projectionValues?.harnessPlatformAssistant ?? sessionList.projectionsBySession?.[id]?.values.harnessPlatformAssistant) as AssistantView | undefined
     if (!projection || projection.session_id !== id || projection.workspace_id !== assets.workspace?.id) return []
     if (!row.running && !projection.pending_proposals && !projection.unknown_proposals) return []
     const priority = projection.pending_proposals ? 0 : projection.unknown_proposals ? 1 : row.running ? 2 : 3
     return [{ id, row, projection, priority }]
   }).sort((a, b) => a.priority - b.priority || b.row.updatedAt - a.row.updatedAt) : []
-  const runStatusLabel = (run: RecentRun) => ({ completed: '执行结束', failed: '执行失败', cancelled: '已取消', running: '运行中', planned: '计划中' } as Record<string, string>)[run.status ?? ''] ?? '执行状态未知'
-  const verdictLabel = (run: RecentRun) => run.status !== 'completed' ? '尚无业务结论' : ({ passed: '业务通过', failed: '业务未通过', inconclusive: '结论待核实' } as Record<string, string>)[run.effective_verdict ?? ''] ?? '业务结论未知'
   const objectAgents = objects?.scope === workspaceScope ? objects.agents : []
-  const objectExperiments = objects?.scope === workspaceScope ? objects.experiments : []
   const agentName = (id: string) => evaluationAgentName(objectAgents, id)
-  const objectType = (id: string) => evaluationObjectType(id, objectExperiments)
+  const objectType = (id: string) => evaluationObjectType(id, [])
   const versionName = evaluationVersionLabel
   const uniqueRuns = (runs ?? []).filter((run, index, rows) => rows.findIndex(item => item.id === run.id) === index)
   const attentionRuns = runPhase !== 'error' ? uniqueRuns.filter(run => run.status === 'failed' || run.status === 'completed' && run.effective_verdict !== 'passed') : []
@@ -357,12 +395,14 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
     } catch (error) { setExampleSources([]); setExampleSource(''); setExampleError(error instanceof Error ? error.message : '无法开始示例。') }
     finally { setSending(false) }
   }
-  const running = dashboard?.instances.ok ? dashboard.instances.value.instances.filter(item => item.state === 'running').length : undefined
+  const running = instances.value?.filter(item => item.state === 'running').length
   const runningJobs = jobsObserved && !continueError ? jobs.filter(job => ['queued', 'running', 'recovering', 'cancelling'].includes(job.status)).length : undefined
-  const totalInstances = dashboard?.instances.ok ? dashboard.instances.value.instances.length : undefined
-  const mcpConnections = dashboard?.mcp.ok ? dashboard.mcp.value.connections.length : undefined
+  const totalInstances = instances.value?.length
   const risk = riskOverview(riskState.phase === 'pending' && riskState.observed ? 'ready' : riskState.phase, riskState.facts, riskState.enabled)
-  const continueLoading = sessionList.phase === 'pending' || !jobsLoaded || runPhase === 'pending'
+  const continueLoading = (sessionList.phase === 'pending' && !sessionListError) || projectionPending || !jobsLoaded || runPhase === 'pending'
+  const summaryPending = [instances.phase, mcp.phase, riskState.phase].includes('pending') || !jobsLoaded
+  const observationNote = (observation: Observation<unknown>) =>
+    observation.phase !== 'ready' && observation.value !== undefined ? '上次读取' : ''
   const fillExampleTask = () => {
     setMode('build')
     replaceDraft('build', example?.build_prompt ?? homeTaskRequest('build', '').prompt, 'build')
@@ -374,14 +414,15 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
     onKeyDown={event => { if (mixedContinuations && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); setContinueMenuOpen(true) } }}>查看全部 →</button>
   return <main className="harness-home">
     <section className="harness-hero">
-      <span className="harness-hero-kicker">工程工作台 · WORKSPACE</span>
       <h1>用 AI 构建和管理智能体</h1>
-      <p>{HOME_SUBTITLE}</p>
       <div className="harness-task-composer">
-        <form className="harness-entry" aria-busy={draftPending} onSubmit={event => { event.preventDefault(); background('提交首页任务', submitTask) }}>
+        <form className="harness-entry" aria-busy={draftPending && state.status !== 'error'} onSubmit={event => { event.preventDefault(); background('提交首页任务', submitTask) }}>
           <textarea ref={promptRef} rows={1} aria-label="业务任务" placeholder={mode === 'general' ? GENERAL_PLACEHOLDER : mode === 'build' ? '描述要构建的智能体用途和目标，例如整理模拟资产台账并生成报告。' : mode === 'evaluate' ? '描述要评测的智能体和业务能力，例如评测巡检助手能否完整统计全部设备。' : mode === 'improve' ? '描述希望改进的能力，例如让巡检报告覆盖全部设备。' : '描述要管理的实例或工具，例如核对实例来源或接入 MCP 工具。'} value={prompt} disabled={sending || draftPending}
             onChange={event => replaceDraft(mode, event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); background('提交首页任务', submitTask) } }}/>
-          <div className="harness-entry-footer"><span>{mode === 'general' ? '涉及变更时，先展示方案与影响。' : mode === 'build' ? '先了解目标与可复用资产，确认后再构建与验证。' : mode === 'evaluate' ? '先查询智能体和已有测试，确认范围后运行评测。' : mode === 'improve' ? '先核对已有资产和运行记录，按评测结果决定下一步。' : '先核对实例与工具，再确认操作范围。'}</span><button className="harness-primary" type="submit" disabled={sending || draftPending || mode === 'general' && !prompt.trim()}>{draftPending && <LoadingIndicator label="恢复任务输入" />}{sending ? '正在进入…' : modeInfo?.action ?? '开始任务'}</button></div>
+          <div className="harness-entry-footer">
+            <HelpTooltip label="任务处理说明" text={mode === 'general' ? '涉及变更时，先展示方案与影响。' : mode === 'build' ? '先了解目标与可复用资产，确认后再构建与验证。' : mode === 'evaluate' ? '先查询智能体和已有测试，确认范围后运行评测。' : mode === 'improve' ? '先核对已有资产和运行记录，按评测结果决定下一步。' : '先核对实例与工具，再确认操作范围。'} portal active={active}/>
+            <button className="harness-primary" type="submit" disabled={sending || draftPending || mode === 'general' && !prompt.trim()}>{draftPending && (assets || state.status !== 'error') && <LoadingIndicator label="恢复任务输入" />}{sending ? '正在进入…' : modeInfo?.action ?? '开始任务'}</button>
+          </div>
         </form>
         {!draftPending && draftStatus === 'unavailable' && <p role="alert">当前输入无法自动保存；离开或刷新前请复制内容。</p>}
         {mode === 'evaluate' && assets && !assets.agents.length && <p>还没有业务智能体。<button type="button" disabled={draftPending} onClick={() => selectMode('build')}>先构建一个</button></p>}
@@ -389,15 +430,17 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
       </div>
       <div className="harness-home-shortcuts"><div className="harness-entry-modes" role="group" aria-label="快捷任务">{HOME_MODES.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id && !draftPending} disabled={sending || draftPending} onClick={() => { selectMode(item.id); setEntryError(''); promptRef.current?.focus() }}><ShortcutIcon mode={item.id}/>{item.label}</button>)}</div>{mode !== 'general' && <button className="harness-free-mode" type="button" title="返回自由咨询" disabled={sending || draftPending} onClick={() => { selectMode('general'); setEntryError(''); promptRef.current?.focus() }}>自由咨询</button>}</div>
     </section>
-    {state.status === 'error' && <p role="alert">{state.error}{assets && ' 保留上次查询结果。'}</p>}
+    {state.status === 'error' && <p role="alert">{state.error}{assets ? ' 保留上次查询结果。' : <button type="button" onClick={() => { background('重试读取工作区', catalog.refresh) }}>重试</button>}</p>}
     {!assets && state.status !== 'error' && <LoadingIndicator label="读取仓库" block />}
-    <div className="harness-home-workspace"><div className="harness-home-primary"><section className="harness-card harness-continue" aria-label="继续处理" aria-busy={continueLoading}>
-      <div className="harness-section-heading"><div><h2>继续处理{continueLoading && continuations.length > 0 && <LoadingIndicator label="更新继续处理事项" />}</h2><p>先处理需要你参与的事项，再追踪运行进展</p></div>{mixedContinuations ? <Menu open={continueMenuOpen && active} anchor={continueAllButton} compact autoFocus align="end" listClassName="harness-home-more-menu" items={[{ id: 'sessions', label: '管理对话' }, { id: 'evaluation', label: '评测记录' }]} onClose={() => setContinueMenuOpen(false)} onSelect={id => { setContinueMenuOpen(false); navigate(id === 'sessions' ? 'conversations' : { page: 'evaluation', tab: 'runs' }) }} /> : continueAllButton}</div>
+    {assets && <div className="harness-home-workspace"><div className="harness-home-primary"><section className="harness-card harness-continue" aria-label="继续处理" aria-busy={continueLoading}>
+      <div className="harness-section-heading"><h2>继续处理{continueLoading && continuations.length > 0 && <LoadingIndicator label="更新继续处理事项" />}</h2>{mixedContinuations ? <Menu open={continueMenuOpen && active} anchor={continueAllButton} compact autoFocus align="end" listClassName="harness-home-more-menu" items={[{ id: 'sessions', label: '管理对话' }, { id: 'evaluation', label: '评测记录' }]} onClose={() => setContinueMenuOpen(false)} onSelect={id => { setContinueMenuOpen(false); navigate(id === 'sessions' ? 'conversations' : { page: 'evaluation', tab: 'runs' }) }} /> : continueAllButton}</div>
       {sessionError && <p role="alert">{sessionError}</p>}
+      {sessionListError && <p role="alert">{sessionListError}</p>}
+      {projectionError && <p role="alert">{projectionError}</p>}
       {continueError && <p role="alert">评测任务：{continueError}</p>}
       {runPhase === 'error' && <p role="alert">最近 Run：{runError}，继续处理暂无法核对全部结果。</p>}
       {continueLoading && !continuations.length && <LoadingIndicator label="读取继续处理事项" block />}
-      {sessionList.phase === 'ready' && jobsLoaded && runPhase === 'ready' && !continuations.length && !sessionError && !continueError && <p>暂无需要继续的任务。可在上方描述新任务，或查看下方最近工作。</p>}
+      {!continueLoading && runPhase === 'ready' && !continuations.length && !sessionError && !sessionListError && !projectionError && !continueError && <p>暂无需要继续的任务。</p>}
       <div className="harness-continue-list">
         {visibleContinuations.map(entry => {
           if (entry.kind === 'session') {
@@ -415,7 +458,7 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
             const running = !['completed', 'failed', 'cancelled'].includes(run.status ?? '')
             return <article className="harness-continue-item" key={`run/${run.id}`}>
               <ContinueIcon kind="run" tone={failed ? 'danger' : running ? 'blue' : 'warning'}/>
-              <div className="harness-continue-content"><div className="harness-continue-title"><strong>{agentName(run.agent_id)} · {versionName(run.experiment_id)} · {objectType(run.experiment_id)}评测</strong><span className="harness-run-state" data-status={running ? run.status ?? 'unknown' : failed ? 'failed' : 'unknown'}>{running ? runStatusLabel(run) : run.status === 'failed' ? '执行失败' : run.effective_verdict === 'failed' ? '结果待处理' : run.effective_verdict === 'inconclusive' ? '结论待核实' : '结论待核对'}</span></div><small>最近 Run · {runStatusLabel(run)} · {verdictLabel(run)} · {run.finished_at || run.created_at ? new Date(run.finished_at || run.created_at || '').toLocaleString() : '时间未记录'}</small></div>
+              <div className="harness-continue-content"><div className="harness-continue-title"><strong>{agentName(run.agent_id)} · {versionName(run.experiment_id)} · {objectType(run.experiment_id)}评测</strong><span className="harness-run-state" data-status={running ? run.status ?? 'unknown' : failed ? 'failed' : 'unknown'}>{running ? runExecutionLabel(run.status) : run.status === 'failed' ? '执行失败' : run.effective_verdict === 'failed' ? '结果待处理' : run.effective_verdict === 'inconclusive' ? '结论待核实' : '结论待核对'}</span></div><small>最近 Run · {runExecutionLabel(run.status)} · {runVerdictLabel(run.status, run.effective_verdict)} · {run.finished_at || run.created_at ? new Date(run.finished_at || run.created_at || '').toLocaleString() : '时间未记录'}</small></div>
               <button type="button" onClick={() => navigate({ page: 'evaluation', tab: 'runs', agent_id: run.agent_id, experiment_id: run.experiment_id, run_id: run.id })}>{running ? '查看进度' : '查看结果'}</button>
             </article>
           }
@@ -431,21 +474,21 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
           <DistributionChart title="近期评测分布" description={`${runPhase === 'ready' ? '本次读取' : runPhase === 'pending' ? '保留上次读取，更新中' : '上次读取，当前更新失败'} · 当前工作区最近 ${uniqueRuns.length} 条记录，最多 8 条；不代表累计通过率。`} segments={runOutcomeSegments(uniqueRuns)} totalLabel="条记录" />
         </div>}
         {runPhase === 'ready' && uniqueRuns.length > 0 && recentWorkRuns.length === 0 && <p>需处理的最近 Run 已列在上方；暂无其他 Run 记录。</p>}
-        {recentWorkRuns.length > 0 && <div className="harness-table-scroll harness-home-run-scroll" role="region" aria-label="最近评测记录" tabIndex={0}><table className="harness-home-run-table"><thead><tr><th>所属智能体</th><th>被测版本</th><th>对象类型</th><th>执行状态</th><th>评测结论</th><th>时间</th><th>操作</th></tr></thead><tbody>{recentWorkRuns.map(run => <tr className="harness-run-row" key={`${run.experiment_id}/${run.id}`}><td data-label="所属智能体"><strong>{agentName(run.agent_id)}</strong></td><td data-label="被测版本" title={run.experiment_id}>{versionName(run.experiment_id)}</td><td data-label="对象类型">{objectType(run.experiment_id)}</td><td data-label="执行状态"><span className="harness-run-state" data-status={run.status ?? 'unknown'}>{runStatusLabel(run)}</span></td><td data-label="评测结论"><span className="harness-run-state" data-status={run.effective_verdict ?? 'unknown'}>{verdictLabel(run)}</span></td><td data-label="时间">{run.finished_at || run.created_at ? new Date(run.finished_at || run.created_at || '').toLocaleString() : '时间未记录'}</td><td data-label="操作"><button className="harness-run-action" type="button" onClick={() => navigate({ page: 'evaluation', tab: 'runs', agent_id: run.agent_id, experiment_id: run.experiment_id, run_id: run.id })}>查看结果</button></td></tr>)}</tbody></table></div>}
+        {recentWorkRuns.length > 0 && <div className="harness-table-scroll harness-home-run-scroll" role="region" aria-label="最近评测记录" tabIndex={0}><table className="harness-home-run-table"><thead><tr><th>所属智能体</th><th>被测版本</th><th>对象类型</th><th>执行状态</th><th>评测结论</th><th>时间</th><th>操作</th></tr></thead><tbody>{recentWorkRuns.map(run => <tr className="harness-run-row" key={`${run.experiment_id}/${run.id}`}><td data-label="所属智能体"><strong>{agentName(run.agent_id)}</strong></td><td data-label="被测版本" title={run.experiment_id}>{versionName(run.experiment_id)}</td><td data-label="对象类型">{objectType(run.experiment_id)}</td><td data-label="执行状态"><span className="harness-run-state" data-status={run.status ?? 'unknown'}>{runExecutionLabel(run.status)}</span></td><td data-label="评测结论"><span className="harness-run-state" data-status={runVerdict(run.status, run.effective_verdict) ?? 'unknown'}>{runVerdictLabel(run.status, run.effective_verdict)}</span></td><td data-label="时间">{run.finished_at || run.created_at ? new Date(run.finished_at || run.created_at || '').toLocaleString() : '时间未记录'}</td><td data-label="操作"><button className="harness-run-action" type="button" onClick={() => navigate({ page: 'evaluation', tab: 'runs', agent_id: run.agent_id, experiment_id: run.experiment_id, run_id: run.id })}>查看结果</button></td></tr>)}</tbody></table></div>}
     </section></div>
-    <aside className="harness-home-secondary"><section className="harness-card harness-workspace-summary" aria-label="工作区概况"><div className="harness-section-heading"><div><h2>工作区概况</h2><p>{dashboard && runPhase !== 'ready' ? runPhase === 'pending' ? '上次观察' : '读取失败，显示上次观察' : '来自当前工作区的实际观察'}</p></div><button type="button" aria-busy={runPhase === 'pending'} onClick={() => setRefresh(value => value + 1)}>{runPhase === 'pending' && <LoadingIndicator label="更新工作区概况" />}刷新</button></div><div className="harness-stats">
-      {([{ kind: 'number', label: '正在运行的评测', pending: !jobsLoaded && runningJobs === undefined, value: runningJobs, page: { page: 'evaluation', tab: 'runs' }, note: runningJobs === undefined ? continueError ? '评测任务读取失败' : '' : '查看运行任务' },
-        { kind: 'number', label: '平台托管实例运行中', pending: !dashboard && runPhase === 'pending', value: running === undefined ? undefined : `${running} / ${totalInstances}`, page: { page: 'instances' }, note: running === undefined ? '实例状态暂不可读' : '按最近一次实例观察' },
-        { kind: 'number', label: 'MCP 已登记连接', pending: !dashboard && runPhase === 'pending', value: mcpConnections, page: { page: 'mcp' }, note: mcpConnections === undefined ? '连接清单暂不可读' : '调用结果需在 MCP 页核对' },
+    <aside className="harness-home-secondary"><section className="harness-card harness-workspace-summary" aria-label="工作区概况"><div className="harness-section-heading"><h2>工作区概况</h2><button type="button" aria-busy={summaryPending} onClick={() => { background('刷新工作区', catalog.refresh); setRefresh(value => value + 1) }}>{summaryPending && <LoadingIndicator label="更新工作区概况" />}刷新</button></div><div className="harness-stats">
+      {([{ kind: 'number', label: '正在运行的评测', pending: !jobsLoaded && runningJobs === undefined, value: runningJobs, page: { page: 'evaluation', tab: 'runs' }, note: runningJobs === undefined && continueError ? '评测任务读取失败' : '' },
+        { kind: 'number', label: '平台托管实例运行中', pending: instances.phase === 'pending' && instances.value === undefined, value: running === undefined ? undefined : `${running} / ${totalInstances}`, page: { page: 'instances' }, note: observationNote(instances) },
+        { kind: 'number', label: 'MCP 已登记连接', pending: mcp.phase === 'pending' && mcp.value === undefined, value: mcp.value, page: { page: 'mcp' }, note: observationNote(mcp) },
         { kind: 'status', label: '网关风险评估', pending: riskState.phase === 'pending' && !riskState.observed, value: risk.value, page: { page: 'gateway', tab: 'risk' }, note: riskState.phase === 'pending' && riskState.observed ? `${risk.note} · 上次读取` : risk.note }] as const)
-        .map(item => <button type="button" className="harness-stat" data-value-kind={item.value === undefined || item.value === '—' ? 'unknown' : item.kind} key={item.label} onClick={() => navigate(item.page)}><span>{item.label}{item.label === '网关风险评估' && riskState.phase === 'pending' && riskState.observed ? <LoadingIndicator label="更新风险评估" /> : null}</span><strong>{item.pending ? <LoadingIndicator label={`读取${item.label}`} /> : item.value ?? '—'}</strong><small>{item.pending ? '' : item.note}</small></button>)}
-    </div>{dashboard && !dashboard.instances.ok && <p role="alert">实例观察失败：{dashboard.instances.error.message}</p>}{dashboard && !dashboard.mcp.ok && <p role="alert">MCP 查询失败：{dashboard.mcp.error.message}</p>}</section>
-    <section className="harness-card harness-start-guide" aria-label="开始可验证的任务"><span className="harness-guide-icon" aria-hidden="true">✧</span><h2>从一个可验证的目标开始</h2><p>把想法整理成清晰的任务，再用实际结果验证。</p>
-      <ol className="harness-guide-steps" aria-label="任务准备要点">
-        <li><span aria-hidden="true">01</span><div><strong>明确任务</strong><p>说清要完成什么、交付什么。</p></div></li>
-        <li><span aria-hidden="true">02</span><div><strong>说明输入</strong><p>列出已有资料、数据与所需工具。</p></div></li>
-        <li><span aria-hidden="true">03</span><div><strong>定义验收</strong><p>给出可核对的结果或验收样例。</p></div></li>
-      </ol>
+        .map(item => <button type="button" className="harness-stat" data-value-kind={item.value === undefined || item.value === '—' ? 'unknown' : item.kind} key={item.label} onClick={() => navigate(item.page)}><span>{item.label}{item.label === '网关风险评估' && riskState.phase === 'pending' && riskState.observed ? <LoadingIndicator label="更新风险评估" /> : null}</span><strong>{item.pending ? <LoadingIndicator label={`读取${item.label}`} /> : item.value ?? '—'}</strong>{!item.pending && item.note && <small>{item.note}</small>}</button>)}
+    </div>{instances.error && <p role="alert">实例观察失败：{instances.error}</p>}{mcp.error && <p role="alert">MCP 查询失败：{mcp.error}</p>}</section>
+    <section className="harness-card harness-start-guide" aria-label="开始可验证的任务"><h2>从一个可验证的目标开始</h2>
+      <ul className="harness-guide-steps" aria-label="任务准备要点">
+        <li>明确任务与交付物</li>
+        <li>列出已有资料、数据和所需工具</li>
+        <li>给出可核对的验收标准</li>
+      </ul>
       <div className="harness-guide-actions"><button type="button" className="harness-guide-action" disabled={draftPending} onClick={fillExampleTask}>填写示例任务 →</button>
       <button className="harness-example-toggle" type="button" aria-expanded={exampleOpen} disabled={!assets || exampleLoading} onClick={() => { background('读取示例', showExample) }}>体验示例 <span aria-hidden="true">→</span></button>
       </div>
@@ -467,7 +510,6 @@ export function HomePage({ catalog, rpc, updates, sessions, assistant, navigate,
         {exampleError && <p role="alert">{exampleError}</p>}
       </div>}
     </section></aside>
-    </div>
-    {assets && <p className="harness-source">状态来自当前工作区；点击条目核对具体结果。</p>}
+    </div>}
   </main>
 }

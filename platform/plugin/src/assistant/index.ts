@@ -267,6 +267,12 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
     || input.operation === 'create' && !input.source || input.source && input.source !== source) {
     throw new Error('实例预览必须使用当前 business:<agent-id>[@<40位commit>] 来源；旧 experiment: 来源已停用')
   }
+  const launch = value.plan?.launch_digest
+  const launchConfirmation = typeof launch === 'string' && /^sha256:[a-f0-9]{64}$/.test(launch)
+    ? { expected_launch_digest: launch } : {}
+  if (Array.isArray(value.plan?.missing_env_names) && value.plan.missing_env_names.length && input.allow_missing_env !== true) {
+    throw new Error('缺少实例必需环境变量，请补齐配置后重新预览')
+  }
   if (['create', 'start', 'restart'].includes(input.operation)) {
     const port = value.plan?.port
     const selected = value.model_selection
@@ -287,7 +293,7 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
           throw new Error('实例预览缺少匹配的工作区能力，请重新预览并创建符合权限声明的实例')
         }
       }
-      const frozen: MapValue = { ...input, business_control: true, expected_source_id: source, port, model_selection: selected,
+      const frozen: MapValue = { ...input, ...launchConfirmation, business_control: true, expected_source_id: source, port, model_selection: selected,
         expected_model_policy_hash: hash, expected_source_digest: digest }
       if (input.operation === 'create') {
         if (!['authenticated', 'anonymous'].includes(value.access_mode)) throw new Error('业务实例预览缺少访问方式，请重新核对')
@@ -303,7 +309,7 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
       }
       return frozen
     }
-    return { ...input, business_control: false, expected_source_id: source, port, model_selection: selected, expected_model_policy_hash: hash }
+    return { ...input, ...launchConfirmation, business_control: false, expected_source_id: source, port, model_selection: selected, expected_model_policy_hash: hash }
   }
   if (input.operation === 'stop') {
     if (!['running', 'stopped', 'absent', 'failed'].includes(value.observed_state) || !value.observed_at) throw new Error('实例预览缺少当前状态，请重新提交操作')
@@ -314,7 +320,7 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
     if (typeof asset !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(asset)
       || typeof generation !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(generation)
       || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('重载预览缺少来源、运行代次或模型摘要，请重新核对')
-    return { ...input, expected_source_id: source, expected_asset_digest: asset, expected_generation_digest: generation, expected_model_policy_hash: hash }
+    return { ...input, ...launchConfirmation, expected_source_id: source, expected_asset_digest: asset, expected_generation_digest: generation, expected_model_policy_hash: hash }
   }
   if (input.operation === 'delete') {
     const identity = value.instance_id

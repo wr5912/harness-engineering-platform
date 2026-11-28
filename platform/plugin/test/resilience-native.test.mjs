@@ -9,10 +9,10 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { prepareResilienceProgram } from '../../test/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../', import.meta.url))
-const launcher = join(program, 'platform/dsh-platform')
 const model = 'local-fixture', provider = 'hep-fixture'
 const prompt = '请给出固定模拟答复。'
 const answer = '验收用固定答复'
@@ -71,9 +71,10 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   await once(upstream, 'listening')
 
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-native-'))
-  const dataRoot = join(root, 'data'), home = join(root, 'home')
+  const dataRoot = join(root, 'data'), home = join(root, 'home'), privateProgram = join(root, 'program')
+  const launcher = join(privateProgram, 'platform/dsh-platform')
   const profile = join(home, 'profiles/harness-platform')
-  const env = { ...process.env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: dataRoot,
+  const env = { ...process.env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: dataRoot, HARNESS_MANAGER_WORKSPACE_ROOT: dataRoot,
     HARNESS_MANAGER_DSH_HOME: home, HEP_RESILIENCE_MODEL_KEY: 'fixture-local-only' }
   let started = false
@@ -84,6 +85,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     await new Promise(resolve => upstream.close(resolve))
     rmSync(root, { force: true, recursive: true })
   })
+  prepareResilienceProgram(privateProgram)
 
   for (const directory of [profile, join(home, '.agents/skills'), join(dataRoot, 'config'), join(dataRoot, '.local/credentials'), join(dataRoot, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -96,7 +98,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   const platformPort = await port(), gatewayPort = await port()
   const origin = `http://127.0.0.1:${platformPort}`, base = origin + '/hep/'
   writeFileSync(join(dataRoot, 'config/business-access.json'), JSON.stringify({
-    schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: gatewayPort, managementUrl: base },
+    schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: gatewayPort },
   }))
   writeFileSync(join(profile, 'cordis.patch.yml'), `- id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
@@ -119,13 +121,13 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     provider: ${provider}
     model: ${model}
 `)
-  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: program, env, encoding: 'utf8', timeout: 30_000 })
+  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: 30_000 })
   assert.equal(prepare.status, 0, prepare.error?.name ?? prepare.stderr)
   const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
-    { env, stdio: ['ignore', 'ignore', 'pipe'] })
+    { env, stdio: ['ignore', 'pipe', 'pipe'] })
   started = true
   let errorLog = ''
-  child.stderr.on('data', chunk => { errorLog = (errorLog + chunk).slice(-4000) })
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { errorLog = (errorLog + chunk).slice(-4000) })
   await observe(async () => {
     assert.equal(child.exitCode, null, errorLog)
     try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(350) })).ok }

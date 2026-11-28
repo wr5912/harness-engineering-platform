@@ -48,6 +48,10 @@ export function workspaceLocalRelativePath(...parts: string[]): string {
   return join('.local', ...parts)
 }
 
+export function isSitePath(value: unknown): value is string {
+  return typeof value === 'string' && /^\/(?:[A-Za-z0-9_-]+\/)+$/.test(value)
+}
+
 export function workspaceLocalPath(dataRoot: string, ...parts: string[]): string {
   return join(resolve(dataRoot), workspaceLocalRelativePath(...parts))
 }

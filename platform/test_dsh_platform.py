@@ -365,6 +365,9 @@ entry.chmod(0o755)
         assert (json.dumps(str(self.web / "lib/platform-webserver.mjs"))) in (patch)
         assert ("{{HARNESS_PLATFORM_WEBSERVER}}") not in (patch)
         assert ("inject: [webStartup]") in (patch)
+        web_runtime = patch.split("- id: web-runtime", 1)[1].split("- id:", 1)[0]
+        assert "inject: [webStartup]" in web_runtime
+        assert "publicUrl: !!js ctx.webStartup.publicUrl" in web_runtime
         assert ("- id: skill-filesystem\n  disabled: false\n  config:\n    includeDefaultRoots: false\n") in (patch)
         assert ((self.profile / "cordis.patch.yml").read_text()) == ("[]\n")
         assert self.mcp_store() == {"schemaVersion": 2, "servers": [], "groups": [], "publicationAuth": {"bearerToken": ""}}
@@ -1249,39 +1252,6 @@ entry.chmod(0o755)
         assert (self.snapshot()) == (before)
         assert not (self.trace.exists())
 
-    def test_installed_start_reuses_prepared_binding_when_candidate_inputs_are_invalid(self):
-        manager = self.root / "manager-workspace"
-        manager.mkdir()
-        data = manager / "harness-engineering-platform-data"
-        self.assets.rename(data)
-        business = manager / "business-agents"
-        business.mkdir()
-        self.env["HARNESS_ASSET_ROOT"] = str(data)
-        (data / "config/assistant-workspace.json").write_text(json.dumps({
-            "workspaceRoot": "..", "defaultRepositoryId": "manager-workspace",
-        }))
-        marker = self.repo / ".local/installation.json"
-        marker.parent.mkdir()
-        marker.write_text(json.dumps({"workspace": {"repositories": []}, "data": {"commit": "fixture"}}))
-        self.prepare()
-        applied = self.repo / ".local/applied-platform.json"
-        snapshot = json.loads(applied.read_text())
-        assert snapshot["managerWorkspaceRoot"] == str(manager)
-        assert snapshot["platform"] == "/hep/"
-        for path in ["workspace.json", "config/sites.json", "config/assistant-workspace.json"]:
-            (data / path).write_text("invalid candidate\n")
-        business.rmdir()
-        port = str(self.free_port())
-        preview = self.run_cli("start", "--port", port, "--dry-run")
-        assert preview.returncode == 0, preview.stderr
-        assert json.loads(preview.stdout)["workspace_id"] == "workspace-test"
-        result = self.run_cli("start", "--port", port)
-        assert result.returncode == 0, result.stderr
-        launch = json.loads(self.trace.read_text().splitlines()[-1])
-        assert launch["cwd"] == str(manager)
-        assert launch["sites_config"] == str(applied)
-        assert launch["extensions"] == snapshot["extensions"]
-
     def test_missing_workspace_dry_run_reports_browser_initialization_without_writes(self):
         missing = self.root / "missing data"
         result = self.run_cli("start", "--dry-run", env={**self.env, "HARNESS_ASSET_ROOT": str(missing)})
@@ -1453,6 +1423,39 @@ entry.chmod(0o755)
         assert (result.returncode) != (0)
         assert (f"127.0.0.1:{port}") in (result.stderr)
         assert not (self.trace.exists())
+
+    def test_installed_start_reuses_prepared_binding_when_candidate_inputs_are_invalid(self):
+        manager = self.root / "manager-workspace"
+        manager.mkdir()
+        data = manager / "harness-engineering-platform-data"
+        self.assets.rename(data)
+        business = manager / "business-agents"
+        business.mkdir()
+        self.env["HARNESS_ASSET_ROOT"] = str(data)
+        (data / "config/assistant-workspace.json").write_text(json.dumps({
+            "workspaceRoot": "..", "defaultRepositoryId": "manager-workspace",
+        }))
+        marker = self.repo / ".local/installation.json"
+        marker.parent.mkdir()
+        marker.write_text(json.dumps({"workspace": {"repositories": []}, "data": {"commit": "fixture"}}))
+        self.prepare()
+        applied = self.repo / ".local/applied-platform.json"
+        snapshot = json.loads(applied.read_text())
+        assert snapshot["managerWorkspaceRoot"] == str(manager)
+        assert snapshot["platform"] == "/hep/"
+        for path in ["workspace.json", "config/sites.json", "config/assistant-workspace.json"]:
+            (data / path).write_text("invalid candidate\n")
+        business.rmdir()
+        port = str(self.free_port())
+        preview = self.run_cli("start", "--port", port, "--dry-run")
+        assert preview.returncode == 0, preview.stderr
+        assert json.loads(preview.stdout)["workspace_id"] == "workspace-test"
+        result = self.run_cli("start", "--port", port)
+        assert result.returncode == 0, result.stderr
+        launch = json.loads(self.trace.read_text().splitlines()[-1])
+        assert launch["cwd"] == str(manager)
+        assert launch["sites_config"] == str(applied)
+        assert launch["extensions"] == snapshot["extensions"]
 
     def test_foreground_interrupt_and_restart_reuse_home(self):
         self.prepare()

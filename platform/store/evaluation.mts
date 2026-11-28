@@ -11,7 +11,7 @@ import { appendAuditEvent } from './audit.mts'
 import { backupDigest, readCutoverTarget, reject } from './cutover-evidence.mts'
 import { evaluationPath, evaluationSource, parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles, regularDigest, runIdPattern, shaPattern,
   type EvaluationDecision, type EvaluationJson, type EvaluationRun, type RunArtifact } from './evaluation-source.mts'
-import { createStore, readDatabaseUrl } from './store.mts'
+import { createStore, readDatabaseUrl, sharedReadStore } from './store.mts'
 
 const { sql } = createRequire(new URL('../plugin/package.json', import.meta.url))('kysely') as typeof import('../plugin/node_modules/kysely/dist/index.js')
 type Store = ReturnType<typeof createStore>
@@ -385,6 +385,22 @@ export async function evaluationInventory(dataRoot: string, file: string) {
     return (await selectedRuns(db, workspace)).map(run => ({ id: run.run_key, experiment_id: String(run.manifest.source_id),
       path: 'evolution/runs/' + run.run_key }))
   })
+}
+
+export type RecentEvaluationRun = { id: string; agent_id: string; experiment_id: string; status: string | null;
+  created_at: string | null; finished_at: string | null; effective_verdict: string | null }
+
+export async function recentEvaluationRuns(dataRoot: string, file: string, agents: string[], limit: number) {
+  const workspace = workspaceIdentity(dataRoot)
+  const db = sharedReadStore(file)
+  await assertActive(db, workspace)
+  return (await sql<RecentEvaluationRun>`select run_key as id, agent_id, manifest->>'source_id' as experiment_id, status,
+    manifest->>'created_at' as created_at, manifest->>'finished_at' as finished_at,
+    case when status = 'completed' then coalesce(summary->>'effective_verdict',
+      summary->>'machine_overall_verdict', summary->>'overall_verdict') end as effective_verdict
+    from hep.runs where workspace_id = ${workspace.id} and agent_id = any(${agents}::text[])
+    order by coalesce(manifest->>'created_at', '') collate "C" desc, array_position(${agents}::text[], agent_id),
+      (manifest->>'source_id') collate "C", run_key collate "C" limit ${limit}`.execute(db)).rows
 }
 
 export async function readEvaluationArtifact(dataRoot: string, row: EvaluationArtifactRow, maxBytes?: number, signal?: AbortSignal) {

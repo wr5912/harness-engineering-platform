@@ -1,86 +1,91 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { parseEnv } from 'node:util'
-import { spawnSync } from 'node:child_process'
-import { createRequire } from 'node:module'
+import { isDeepStrictEqual, parseEnv } from 'node:util'
+import { openConfigLock, tryConfigLock } from '../../../env/file-lock.mts'
 import { collectEntries, writeChecksums } from '../../manifest.mts'
-import { harnessDigest } from '../layout.mts'
-import { agentCandidateDigest } from '../snapshot.mts'
-import { writeCompactRuntime } from './compact.mts'
-import { migrateStandaloneConnections } from '../../../plugin/src/standalone/connections.ts'
+import type { AgentPackageManifest } from '../types.mts'
+import { writeRuntimeEntrypoint } from './compact.mts'
 
-const { load } = createRequire(new URL('../../../plugin/package.json', import.meta.url))('js-yaml')
+interface RuntimeImageUpdate { tag: string; id: string; fingerprint: string }
 
-/** 已安装实例复用标准运行器；HOME 留在原处，旧执行制品备份在安装目录外。 */
-export async function updateAgentRuntime(root: string, programRoot: string, image: { tag: string; id: string; fingerprint: string }) {
-  const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
-  if (manifest.source?.profile === 'sdk')
-    throw new Error('运行时升级需要已安装的原生 Web 智能体包')
-  if (manifest.kind !== 'standalone-agent' || ![1, 2].includes(manifest.schemaVersion)) console.warn('agent-runtime warning: 安装清单的类型或版本记录不同；按实际安装目录更新')
-  const native = existsSync(join(root, 'config/seed/standalone.json'))
-  const deploymentFile = join(root, native ? 'config/deployment.env' : 'state/deployment.env')
-  const deployment = existsSync(deploymentFile) ? readFileSync(deploymentFile, 'utf8') : ''
-  const external = parseEnv(deployment).AGENT_HARNESS_ROOT
-  const harnessRoot = native ? realpathSync(external ? resolve(root, external) : join(root, 'harness')) : dirname(realpathSync(join(root, 'assets/harness.yaml')))
-  const harness = load(readFileSync(join(harnessRoot, 'harness.yaml'), 'utf8')) as any
-  const assets = harness?.loadable_assets
-  if (harness?.agent?.id !== manifest.source.agentId || !assets?.profile_patch?.startsWith('dsh/managed/'))
-    throw new Error('安装的 Harness 缺少匹配的原生装载声明')
-  for (const name of ['workspace', 'presets', 'managed']) {
-    const path = join(harnessRoot, 'dsh', name)
-    if (!existsSync(path) || !lstatSync(path).isDirectory()) throw new Error(`Harness 缺少 dsh/${name}`)
-  }
-  const sourceId = manifest.source.experimentId?.startsWith('business:') ? manifest.source.experimentId : `business:${manifest.source.agentId}`
-  const seedRoot = join(root, native ? 'config/seed' : 'config-seed')
-  const prepared = mkdtempSync(join(dirname(root), '.agent-runtime-'))
-  const backup = mkdtempSync(join(dirname(root), `.${manifest.source.agentId}-runtime-backup-`))
-  const moved: string[] = [], installed: string[] = []
+export function withAgentPackageUpdate<T>(root: string, action: (current: AgentPackageManifest) => T): T {
+  readCurrentAgentPackage(root)
+  const state = join(root, 'state')
+  mkdirSync(state, { recursive: true, mode: 0o700 })
+  const lock = openConfigLock(join(state, 'package-update.lock'))
   try {
-    await writeCompactRuntime(prepared, { programRoot, imageTag: image.tag, imageId: image.id, imageFingerprint: image.fingerprint,
-      arch: manifest.package.arch, agentId: manifest.source.agentId, experimentId: sourceId,
-      presetId: assets.preset_id, profilePatch: assets.profile_patch.slice('dsh/managed/'.length), profile: 'web', harnessRoot })
-    cpSync(seedRoot, join(prepared, 'config/seed'), { recursive: true })
-    const migrate = (value: any) => ({ ...migrateStandaloneConnections(value, join(harnessRoot, 'dsh/managed')),
-      experimentId: sourceId, presetId: assets.preset_id, profilePatch: assets.profile_patch.slice('dsh/managed/'.length) })
-    const seedFile = join(prepared, 'config/seed/standalone.json')
-    writeFileSync(seedFile, JSON.stringify(migrate(JSON.parse(readFileSync(seedFile, 'utf8'))), null, 2) + '\n', { mode: 0o600 })
-    if (deployment) {
-      const overrides = deployment.split('\n').filter(line => !/^(?:IMAGE_TAG|IMAGE_ID|IMAGE_FINGERPRINT|AGENT_ID|AGENT_ARCH|AGENT_PROFILE)=/.test(line)).join('\n')
-      const generated = join(prepared, 'config/deployment.env')
-      writeFileSync(generated, readFileSync(generated, 'utf8') + overrides + '\n', { mode: 0o600 })
+    if (!tryConfigLock(lock)) throw new Error('当前独立包正在更新')
+    return action(readCurrentAgentPackage(root))
+  } finally { closeSync(lock) }
+}
+
+export function readCurrentAgentPackage(root: string): AgentPackageManifest {
+  const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')) as AgentPackageManifest
+  if (manifest.kind !== 'standalone-agent' || manifest.schemaVersion !== 3) {
+    throw new Error('此目录使用旧版独立运行包，请重新导出安装')
+  }
+  return manifest
+}
+
+/** 同一安装仅替换执行制品及选定镜像，部署覆盖、资产、HOME 和会话留在原处。 */
+export function refreshInstalledRuntime(root: string, programRoot: string, manifest: AgentPackageManifest, image?: RuntimeImageUpdate) {
+  return withAgentPackageUpdate(root, current => {
+    if (!isDeepStrictEqual(current, manifest)) throw new Error('安装清单已变化，请重新核对后更新运行器')
+    return replaceInstalledRuntime(root, programRoot, manifest, image)
+  })
+}
+
+function replaceInstalledRuntime(root: string, programRoot: string, manifest: AgentPackageManifest, image?: RuntimeImageUpdate) {
+  const prepared = mkdtempSync(join(dirname(root), '.agent-runtime-'))
+  const backup = mkdtempSync(join(dirname(root), '.agent-runtime-backup-'))
+  const replaced: string[] = []
+  const installed: string[] = []
+  const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/node', 'config/README.md']
+  try {
+    writeRuntimeEntrypoint(prepared, programRoot, manifest.package.arch)
+    mkdirSync(join(prepared, 'config'))
+    copyFileSync(join(programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(prepared, 'config/README.md'))
+    const obsoleteImage = image && image.id !== manifest.image.id ? manifest.image.archive : undefined
+    if (image) {
+      const fields = { IMAGE_TAG: image.tag, IMAGE_ID: image.id, IMAGE_FINGERPRINT: image.fingerprint }
+      const config = 'config/deployment.env'
+      const rows = readFileSync(join(root, config), 'utf8').trimEnd().split('\n')
+        .filter(line => !/^(IMAGE_TAG|IMAGE_ID|IMAGE_FINGERPRINT)\s*=/.test(line))
+      for (const [key, value] of Object.entries(fields)) {
+        if (/[\r\n']/.test(value)) throw new Error('镜像身份包含无效字符：' + key)
+        rows.push(key + "='" + value + "'")
+      }
+      writeFileSync(join(prepared, config), rows.join('\n') + '\n', { mode: 0o600 })
+      paths.push(config)
+      manifest.image = { ...image, arch: manifest.package.arch, archive: manifest.image.archive }
     }
-    if (!native) symlinkSync(harnessRoot, join(prepared, 'harness'), 'dir')
-    const currentFile = join(root, 'state/home/standalone/config.json')
-    if (existsSync(currentFile)) cpSync(currentFile, join(backup, 'standalone-config.json'))
-    // 移动旧文件而非复制大型运行环境；回滚时可以原位恢复。
-    for (const path of ['agent', 'standalone_agent_launcher', 'manifest.json', 'SHA256SUMS', 'config', 'images', ...(!native ? ['assets', 'runtime', 'mcp', 'config-seed', 'install.sh', 'README.md'] : [])]) {
-      if (!existsSync(join(root, path))) continue
-      renameSync(join(root, path), join(backup, path)); moved.push(path)
+    for (const name of [...paths, 'manifest.json', 'SHA256SUMS', ...(obsoleteImage === 'images/dsh-runtime.tar' ? [obsoleteImage] : [])]) {
+      if (!existsSync(join(root, name))) continue
+      mkdirSync(dirname(join(backup, name)), { recursive: true })
+      renameSync(join(root, name), join(backup, name))
+      replaced.push(name)
     }
-    for (const path of ['standalone_agent_launcher', 'config', ...(!native ? ['harness'] : [])]) {
-      renameSync(join(prepared, path), join(root, path)); installed.push(path)
+    for (const name of paths) {
+      mkdirSync(dirname(join(root, name)), { recursive: true })
+      renameSync(join(prepared, name), join(root, name))
+      installed.push(name)
     }
-    if (existsSync(currentFile)) writeFileSync(currentFile, JSON.stringify(migrate(JSON.parse(readFileSync(currentFile, 'utf8'))), null, 2) + '\n', { mode: 0o600 })
-    delete manifest.extensions
-    manifest.schemaVersion = 2
-    const git = (args: string[]) => { const result = spawnSync('git', args, { cwd: harnessRoot, encoding: 'utf8' }); return result.status === 0 ? result.stdout.trim() : undefined }
-    manifest.source = { ...manifest.source, experimentId: sourceId, candidateSha256: agentCandidateDigest(harnessRoot),
-      commit: git(['rev-parse', 'HEAD']) ?? manifest.source.commit, dirty: Boolean(git(['status', '--porcelain']) ?? 'unknown'),
-      harnessSha256: harnessDigest(harnessRoot), files: [], omitted: [],
-      paths: { workspace: 'harness/dsh/workspace', presets: 'harness/dsh/presets', managed: 'harness/dsh/managed',
-        profilePatch: `harness/${assets.profile_patch}`, preset: `harness/dsh/presets/${assets.preset_file ?? `${assets.preset_id}/agent.cordis.yml`}` } }
-    manifest.image = { tag: image.tag, id: image.id, fingerprint: image.fingerprint, arch: manifest.package.arch }
     manifest.files = collectEntries(root, ['state', '.env', 'manifest.json', 'SHA256SUMS'])
+    installed.push('manifest.json', 'SHA256SUMS')
     writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
     writeChecksums(root, manifest.files)
-    return { runtimeUpdated: root, harnessRoot, image: image.tag, backup, restartRequired: true }
+    return { backup, restartRequired: true }
   } catch (error) {
-    for (const path of installed) rmSync(join(root, path), { recursive: true, force: true })
-    for (const path of [...moved].reverse()) {
-      rmSync(join(root, path), { recursive: true, force: true })
-      renameSync(join(backup, path), join(root, path))
-    }
-    if (existsSync(join(backup, 'standalone-config.json'))) cpSync(join(backup, 'standalone-config.json'), join(root, 'state/home/standalone/config.json'))
+    for (const name of installed.reverse()) rmSync(join(root, name), { recursive: true, force: true })
+    for (const name of replaced.reverse()) renameSync(join(backup, name), join(root, name))
     throw error
   } finally { rmSync(prepared, { recursive: true, force: true }) }
+}
+
+export function updateAgentRuntime(root: string, programRoot: string, image: RuntimeImageUpdate) {
+  const manifest = readCurrentAgentPackage(root)
+  const environment = parseEnv(readFileSync(join(root, 'config/deployment.env'), 'utf8'))
+  const harnessRoot = realpathSync(resolve(root, environment.AGENT_HARNESS_ROOT || 'harness'))
+  const updated = refreshInstalledRuntime(root, programRoot, manifest, image)
+  return { runtimeUpdated: root, harnessRoot, image: image.tag, ...updated }
 }

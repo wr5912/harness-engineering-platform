@@ -7,6 +7,8 @@ import test from 'node:test'
 import { createPlatformUpdates, PLATFORM_DOMAINS } from '../src/realtime/client.ts'
 import { createPlatformEvents } from '../src/realtime/index.ts'
 import { isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
+import { setEnvironment } from '../../env/config.mts'
+import { evaluationStaging } from '../../store/evaluation-registration.mts'
 
 isolateBusinessEnvironment(test)
 
@@ -178,7 +180,8 @@ test('实例状态派生缓存不触发重读循环，实际登记变更仍通�
   const root = mkdtempSync(join(tmpdir(), 'platform instance cache events '))
   const stateRoot = join(root, '.local/instances')
   const instance = join(stateRoot, 'fixture')
-  mkdirSync(instance, { recursive: true })
+  const workspace = join(instance, 'project-workspace')
+  mkdirSync(workspace, { recursive: true })
   const manifest = join(instance, 'instance.json')
   const cache = join(instance, 'asset-file-cache.json')
   writeFileSync(manifest, '{}')
@@ -192,6 +195,7 @@ test('实例状态派生缓存不触发重读循环，实际登记变更仍通�
     const temporary = `${cache}.${index}.tmp`
     writeFileSync(temporary, JSON.stringify({ checked: index }))
     renameSync(temporary, cache)
+    writeFileSync(join(workspace, 'workspace-result.json'), JSON.stringify({ status: index }))
   }
   await delay(1300)
   assert.equal(seen.length, 0, '状态读取生成的缓存不能使实例和目录失效')
@@ -200,9 +204,12 @@ test('实例状态派生缓存不触发重读循环，实际登记变更仍通�
   assert.ok(seen.some(event => event.domains.includes('instances') && event.domains.includes('agents')))
 })
 
-test('Run 延迟清单和完成摘要通知列表，高频轨迹不触发刷新', async t => {
+for (const postgres of [false, true]) test(`Run 在${postgres ? '数据库暂存' : '文件'}模式下通知列表，高频轨迹不触发刷新`, async t => {
   const root = mkdtempSync(join(tmpdir(), 'platform run events '))
-  const runs = join(root, 'evolution/runs')
+  const program = join(root, 'program')
+  process.env.HARNESS_PROGRAM_ROOT = program
+  setEnvironment({ root: program, entries: [`HEP_EVALUATION_PG_ENABLED=${postgres}`] })
+  const runs = postgres ? evaluationStaging(root) : join(root, 'evolution/runs')
   mkdirSync(runs, { recursive: true })
   const events = createPlatformEvents(root, { docker: false, minIntervalMs: 100 })
   let count = 0

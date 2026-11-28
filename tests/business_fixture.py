@@ -15,11 +15,18 @@ def isolated_environment():
     previous = dict(os.environ)
     selected = {key: previous[key] for key in ("HEP_NODE", "HARNESS_NODE", "HEP_PYTHON", "HARNESS_PYTHON", "HEP_PNPM", "HARNESS_DSH_ENTRY", "HEP_DSH", "HEP_LFX_PYTHON") if key in previous}
     with tempfile.TemporaryDirectory(prefix="evaluation-test-home-") as home:
+        home_path = Path(home)
+        service_root = home_path / "platform-service"
+        service_root.mkdir()
+        # 使用真实 CLI，并在没有现场配置的临时服务根中解析模型与存储。
+        (service_root / "platform").symlink_to(ROOT / "platform", target_is_directory=True)
         for key in tuple(os.environ):
             if key.startswith(("HEP_", "HARNESS_", "DSH_", "XDG_")) or re.search(r"(?:_API_KEY|_TOKEN)$", key):
                 os.environ.pop(key)
         os.environ.update(selected)
-        os.environ.update(HOME=home, HARNESS_PROGRAM_ROOT=str(ROOT), HARNESS_MANAGER_DSH_HOME=str(Path(home) / "manager"))
+        os.environ.update(HOME=home, HARNESS_PROGRAM_ROOT=str(ROOT),
+                          HARNESS_MANAGER_DSH_HOME=str(home_path / "manager"),
+                          HARNESS_PLATFORM_SERVICE_ROOT=str(service_root))
         try:
             yield
         finally:

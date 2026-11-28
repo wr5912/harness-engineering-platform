@@ -2,11 +2,14 @@ import { spawnSync } from 'node:child_process'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { VERSION_ID } from '../version-id.ts'
-import { parseHarnessRuntime } from '../models/harness-runtime.ts'
+import { parseHarnessRuntime, type HarnessRuntime } from '../models/harness-runtime.ts'
 
-/** 独立运行器尚未承接这些投影时，预览与打包明确保留能力边界。 */
-export function assertStandaloneVersionSupported(source: { profile?: unknown; harness_runtime?: unknown }): void {
-  if (source.profile !== 'sdk' && source.harness_runtime !== undefined) throw new Error('此版本包含角色模型绑定、角色指令或业务项目运行声明，当前 Web 独立运行包尚未适配这些投影；请使用平台实例运行。')
+/** Web 任务目录由独立运行器装配，角色投影仍按能力拒绝未实现的组合。 */
+export function assertStandaloneVersionSupported(source: { profile?: unknown; harness_runtime?: HarnessRuntime }): void {
+  const runtime = source.harness_runtime
+  if (source.profile !== 'sdk' && (runtime?.model_bindings || Object.keys(runtime?.role_instructions ?? {}).length)) {
+    throw new Error('此版本包含角色模型绑定或角色指令，当前 Web 独立运行包尚未适配这些投影；请使用平台实例运行。')
+  }
 }
 
 type MapValue = Record<string, any>

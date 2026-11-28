@@ -137,11 +137,29 @@ test('评测、备注、Session、缓存及未装载工作副本不进入摘要'
   assert.equal(source().digest, before)
 })
 
+test('平台站点变化保持托管业务装载摘要，普通助手仍核对实际站点配置', t => {
+  const { root, put, contract, manifest, source } = fixture(t)
+  const sitePath = '/opt/harness-config/sites.json'
+  manifest.sites_config_file = put('sites.json', '{"platform":"/hep/","assistant":"/assistant/"}')
+  assert.ok(source().files.some(file => file.path === sitePath))
+  assert.ok(appliedFiles(contract, manifest, root).some(file => file.path === sitePath))
+  const plain = source().digest
+  put('sites.json', '{"platform":"/hep/","assistant":"/other/"}')
+  assert.notEqual(source().digest, plain)
+
+  manifest.business_control = {}
+  const managed = source()
+  assert.ok(!managed.files.some(file => file.path === sitePath))
+  assert.ok(!appliedFiles(contract, manifest, root).some(file => file.path === sitePath))
+  put('sites.json', '{"platform":"/tools/hep/","assistant":"/other/"}')
+  assert.equal(source().digest, managed.digest)
+})
+
 test('适配层实际装载的固定模型配置与引导配置变化进入摘要', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   delete contract.harness_runtime; delete manifest.model_policy
   manifest.adapter_root = join(root, 'adapter')
-  const files = ['runtime-compat/index.js', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'instance-assets.ts', 'instance-load.patch.yml',
+  const files = ['runtime-compat/index.js', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'profile-bundles.mjs', 'profile-bundle-load.mjs', 'instance-assets.ts', 'instance-load.patch.yml',
     'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
     'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env', 'verification-home-controls/module-deny/package.json']
   for (const file of files) put(`adapter/${file}`)

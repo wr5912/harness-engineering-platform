@@ -1,7 +1,7 @@
 import { runningPlatformAddress } from '../platform-entry.ts'
 import { effectiveGatewayInstances, type BusinessGatewayInstance } from './instance.ts'
 
-export { bindPlatformEntry, ownsLocalAddress, platformAddressArgs, runningPlatformEntry } from '../platform-entry.ts'
+export { bindPlatformEntry, ownsLocalAddress, ownsLocalAddressAsync, platformAddressArgs, runningPlatformEntry } from '../platform-entry.ts'
 
 export const DEFAULT_BUSINESS_GATEWAY_PORT = 53105
 

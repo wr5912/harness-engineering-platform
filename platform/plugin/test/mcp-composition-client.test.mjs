@@ -11,7 +11,7 @@ const oldId = 'a'.repeat(64), currentId = 'b'.repeat(64)
 const oldConfig = { toolName: 'find_asset', title: '旧发布标题', description: '旧版说明', connectionId: 'source-one' }
 const currentConfig = { ...oldConfig, title: '当前发布标题', description: '当前说明' }
 
-function workbench(initialTarget = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }, { execute, action, readCatalog, source, queryExecution, readRun, confirm = () => true, storage = new Map(), extraCompositions = [], publishedService } = {}) {
+function workbench(initialTarget = { page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: oldId }, { execute, action, readCatalog, source, queryExecution, readRun, confirm = () => true, storage = new Map(), extraCompositions = [], publishedService, narrow = false } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], navigations = [], copied = []
   let cursor, effects, changed, tree, listener
   let catalog = { revision: 'r1', connections: [{ kind: 'openapi', id: 'source-one' }], extension: null, publishedService,
@@ -27,10 +27,10 @@ function workbench(initialTarget = { page: 'mcp', tab: 'composition', compositio
   }
   const module = { exports: {} }
   vm.runInNewContext(`${compiled}\nmodule.exports.CompositionPage = CompositionPage;`, {
-    module, exports: module.exports, URL, structuredClone, requestAnimationFrame: callback => callback(),
+    module, exports: module.exports, URL, URLSearchParams, structuredClone, requestAnimationFrame: callback => callback(),
     require: name => name === 'react' ? react : name === 'react-dom' ? { createPortal: element => element }
       : name === '@deepseek-ai/dsh-client-ui-primitives' ? { useModalLayer() {}, Menu: props => props.children, MenuItemButton: props => props.children } : name === 'harness-mcp-manager-client' ? { Manager: () => null } : require(name),
-    window: { confirm, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {}, scrollX: 0, scrollY: 0, scrollTo() {} },
+    window: { confirm, matchMedia: () => ({ matches: narrow, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {}, scrollX: 0, scrollY: 0, scrollTo() {} },
     navigator: { clipboard: { async writeText(value) { copied.push(value) } } },
     document: { baseURI: 'http://localhost:3090/hep/', body: { style: {} } },
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
@@ -122,7 +122,7 @@ test('草稿深链显示当前发布状态和版本 ID，并可切换到发布�
   const ui = workbench(draftRoute('with-release'), {
     extraCompositions: [
       { id: 'with-release', draft, published: currentConfig, publishedVersionId: currentId, versions: [{ versionId: currentId, config: currentConfig }] },
-      { id: 'draft-only', draft },
+      { id: 'draft-only', draft: { ...draft, connectionId: 'not-registered' } },
     ],
   })
   await ui.settle()
@@ -132,6 +132,7 @@ test('草稿深链显示当前发布状态和版本 ID，并可切换到发布�
   assert.match(ui.text(drawer), new RegExp(`当前发布版本 ID${currentId}`))
   const versions = ui.nodes().find(node => node.props?.label === '编排版本')
   assert.equal(versions.props.value, 'draft')
+  assert.equal(versions.props.options.find(option => option.value === 'draft').label, '草稿')
   versions.props.onChange(currentId)
   await ui.settle()
   assert.equal(ui.navigations.at(-1).version_id, currentId)
@@ -142,6 +143,60 @@ test('草稿深链显示当前发布状态和版本 ID，并可切换到发布�
   assert.match(ui.text(), /草稿尚未发布/)
   assert.match(ui.text(), /发布后可加入分组/)
   assert.doesNotMatch(ui.text(), /当前发布版本 ID/)
+  const notices = ui.nodes().find(node => node.props?.className === 'harness-composition-notices')
+  assert.equal(ui.text(notices), '依赖连接未接入')
+  assert.equal(ui.button('实际执行组合工具').props.disabled, true)
+})
+
+test('工作流测试填入当前版本的完整参数模板，dry 只提交已填写的内容', async () => {
+  const target = { page: 'mcp', tab: 'composition', composition_id: 'workflow-test', version: 'published', version_id: currentId }
+  const published = { ...currentConfig, kind: 'workflow', workflow: 'fixture', flowDigest: currentId }
+  const draft = { ...published, flowDigest: oldId }
+  const inputSchema = { type: 'object', required: ['scope', 'verbose', 'label'], additionalProperties: false, properties: {
+    scope: { type: 'object', properties: {
+      all: { type: 'boolean', const: true },
+      assetIds: { type: 'array', minItems: 1, items: { type: 'integer' } },
+      names: { type: 'array', minItems: 1, items: { type: 'string' }, example: ['办公资产'] },
+    } },
+    limit: { type: 'integer', default: 0 },
+    verbose: { type: 'boolean', const: false },
+    label: { type: 'string', examples: ['示例标签'] },
+    comment: { type: ['string', 'null'], default: null },
+    checks: { type: 'array', items: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, limit: { type: 'integer' } } } },
+  } }
+  const entry = { id: target.composition_id, published, publishedVersionId: currentId, versions: [{ versionId: currentId, config: published }],
+    draft, inputSchema, draftInputSchema: { type: 'object', properties: { draftOnly: { type: 'integer', default: 20 } } } }
+  const ui = workbench(target, { extraCompositions: [entry], action: () => ({ ok: true, value: { mode: 'dry', upstreamRequests: 0, checks: [], unverified: [] } }) })
+  await ui.settle()
+  const toggle = () => ui.nodes().find(node => node.props?.className === 'harness-composition-test-toggle')
+  const panel = () => ui.nodes().find(node => node.props?.title === '测试与运行' && node.props.onClose)
+  const input = () => ui.nodes().find(node => node.type === 'textarea' && node.props['aria-label'] === '组合执行输入 JSON')
+  toggle().props.onClick(); ui.render()
+  assert.equal(input().props.placeholder, undefined)
+  const initial = JSON.parse(input().props.value)
+  assert.deepEqual(initial, {
+    scope: { all: null, assetIds: [123], names: null }, limit: 0, verbose: false, label: '示例标签', comment: null,
+    checks: [{ name: null, limit: null }],
+  })
+  const dry = () => ui.button('测试（dry）')
+  const lastDryInput = () => JSON.parse(JSON.stringify(ui.calls.findLast(call => call.endpoint === 'mcp/dryRunComposition').payload.input))
+  assert.equal(dry().props.disabled, false)
+  dry().props.onClick(); await ui.settle()
+  assert.deepEqual(lastDryInput(), { scope: { assetIds: [123] }, limit: 0, verbose: false, label: '示例标签', comment: null })
+
+  const edited = JSON.stringify({ ...initial, scope: { ...initial.scope, assetIds: [234] }, checks: [{ name: '库存核对', limit: null }] })
+  input().props.onChange({ target: { value: edited } }); ui.render()
+  panel().props.onClose(); ui.render()
+  toggle().props.onClick(); ui.render()
+  assert.equal(input().props.value, edited)
+  dry().props.onClick(); await ui.settle()
+  assert.deepEqual(lastDryInput(), { scope: { assetIds: [234] }, limit: 0, verbose: false, label: '示例标签', comment: null, checks: [{ name: '库存核对' }] })
+
+  input().props.onChange({ target: { value: '' } }); ui.render()
+  assert.equal(input().props.value, '')
+  assert.equal(dry().props.disabled, true)
+  ui.setTarget({ ...target, version: 'draft', version_id: undefined }); await ui.settle()
+  assert.deepEqual(JSON.parse(input().props.value), { draftOnly: 20 })
 })
 
 test('编排资料用当前发布工具和已保存分组展示运行查询绑定', async () => {
@@ -158,14 +213,15 @@ test('编排资料用当前发布工具和已保存分组展示运行查询绑�
     { serverId: 'another-source', names: [published.toolName, ...runQueries] },
   ] })
   const saved = groups => ({ status: 'ready', value: { groups } })
+  const notices = () => ui.nodes().find(node => node.props?.className === 'harness-composition-notices')
   ui.setConfiguration(saved([group([draft.toolName])]))
   await ui.settle()
-  assert.match(ui.text(), /当前发布工具未加入分组/)
+  assert.equal(ui.text(notices()), '当前发布工具未加入分组')
   assert.equal(ui.button('group-one'), undefined)
 
   ui.setConfiguration(saved([group([published.toolName, runQueries[0]])]))
   await ui.settle()
-  assert.match(ui.text(), /已加入分组，部分分组缺少查询工具/)
+  assert.equal(ui.text(notices()), '部分分组缺少查询工具')
   assert.match(ui.text(), /缺少\s+get_composition_artifact/)
   assert.doesNotMatch(ui.text(), /缺少\s+get_composition_run/)
 
@@ -173,12 +229,13 @@ test('编排资料用当前发布工具和已保存分组展示运行查询绑�
   await ui.settle()
   assert.match(ui.text(), /group-one · 已配置运行查询和报告读取/)
   assert.doesNotMatch(ui.text(), /缺少查询工具/)
+  assert.equal(notices(), undefined)
   ui.button('group-one').props.onClick()
   assert.equal(ui.navigations.at(-1).tab, 'groups')
   assert.equal(ui.navigations.at(-1).group_id, 'group-one')
   ui.setConfiguration({ ...saved([group([published.toolName, ...runQueries])]), error: '读取失败' })
   await ui.settle()
-  assert.match(ui.text(), /分组配置暂不可用/)
+  assert.equal(ui.text(notices()), '分组配置暂不可用')
   assert.equal(ui.button('group-one'), undefined)
 })
 
@@ -347,6 +404,145 @@ test('组合隐藏通知不读取，恢复补一批，在途多次更新只顺�
   block = false; release(); await ui.settle()
   assert.equal(reads, initial + 2)
   assert.equal(maxConcurrent, 1)
+})
+
+test('目录首次读取失败时提供重试，成功读到空目录才显示零', async () => {
+  let failed = true
+  const ui = workbench({ page: 'mcp', tab: 'composition' }, { readCatalog: catalog => failed
+    ? { ok: false, error: { message: '暂时无法打开目录' } }
+    : { ok: true, value: { ...catalog, compositions: [] } } })
+  await ui.settle()
+  assert.match(ui.text(), /读取编排目录失败：暂时无法打开目录/)
+  assert.doesNotMatch(ui.text(), /全部编排（0）|暂无编排/)
+  failed = false
+  ui.button('重新读取目录').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /全部编排（0）.*暂无编排/)
+  assert.doesNotMatch(ui.text(), /读取编排目录失败/)
+})
+
+for (const narrow of [false, true]) {
+  test(`新建编排由用户选择 OpenAPI 连接（${narrow ? '窄屏' : '桌面'}）`, async () => {
+    const ui = workbench(undefined, { narrow, readCatalog: catalog => ({ ok: true,
+      value: { ...catalog, extension: { flow: true }, connections: [...catalog.connections, { kind: 'openapi', id: 'source-two' }] } }) })
+    await ui.settle()
+    const button = ui.nodes().filter(node => node.type === 'button' && ui.text(node) === '新建编排').at(-1)
+    button.props.onClick(); ui.render()
+    const select = label => ui.nodes().find(node => node.type === 'label' && ui.text(node).startsWith(label)).props.children.at(-1)
+    assert.equal(select('OpenAPI 服务器').props.value, '')
+    assert.equal(ui.button('保存草稿').props.disabled, true)
+    select('接口流程').props.onChange({ target: { value: 'soc-asset-alerts' } }); ui.render()
+    select('资产 OpenAPI 服务器').props.onChange({ target: { value: 'source-two' } }); ui.render()
+    assert.equal(select('告警 OpenAPI 服务器').props.value, '')
+    assert.equal(ui.button('保存草稿').props.disabled, true)
+    select('告警 OpenAPI 服务器').props.onChange({ target: { value: 'source-one' } }); ui.render()
+    assert.equal(ui.button('保存草稿').props.disabled, false)
+  })
+}
+
+const candidateId = 'd'.repeat(64)
+const publicationDry = { mode: 'dry', checks: [], unverified: [], upstreamRequests: 0, candidateVersionId: candidateId, candidateDigest: 'e'.repeat(64), version: { implementationDigest: 'f'.repeat(64) } }
+const publicationDraft = { id: 'publication-draft', draft: currentConfig, graphs: { draft: { nodes: [], edges: [] } } }
+const publicationTarget = { page: 'mcp', tab: 'composition', composition_id: publicationDraft.id, version: 'draft' }
+const publishedFixture = { id: publicationDraft.id, published: currentConfig, publishedVersionId: candidateId, versions: [{ config: currentConfig, versionId: candidateId }] }
+
+async function publishFixture(ui) {
+  await ui.settle()
+  ui.nodes().find(node => node.props?.['aria-label'] === '组合查询资产').props.onChange({ target: { value: 'mock-asset' } }); ui.render()
+  ui.button('发布工具').props.onClick(); await ui.settle()
+}
+
+test('发布回执丢失后刷新只查询原编排与候选版本，回执可打开精确版本', async () => {
+  const storage = new Map()
+  let dispatched = 0
+  const action = (endpoint, payload) => {
+    if (endpoint === 'mcp/dryRunComposition') return { ok: true, value: publicationDry }
+    dispatched++
+    assert.equal(endpoint, 'mcp/publishComposition')
+    assert.equal(payload.expectedVersionId, candidateId)
+    assert.equal(payload.expectedCandidateDigest, publicationDry.candidateDigest)
+    assert.equal(payload.expectedImplementationDigest, publicationDry.version.implementationDigest)
+    assert.equal(payload.revision, 'r1')
+    throw new Error('服务端已写入，浏览器未收到发布回执')
+  }
+  const ui = workbench(publicationTarget, { storage, action, extraCompositions: [publicationDraft] })
+  await publishFixture(ui)
+  assert.equal(dispatched, 1)
+  assert.match(ui.text(), /发布结果待核对/)
+  assert.doesNotMatch(ui.text(), /组合操作未完成|编排已发布/)
+  assert.equal(ui.button('发布工具').props.disabled, true)
+  const restored = workbench(publicationTarget, { storage, action, extraCompositions: [publishedFixture] })
+  await restored.settle()
+  const receipt = restored.nodes().find(node => node.props?.['aria-label'] === '编排发布回执')
+  assert.match(restored.text(receipt), /已核对到发布版本/)
+  assert.ok(restored.nodes(receipt).some(node => node.type === 'a' && node.props.href.includes(`version_id=${candidateId}`)))
+  assert.equal(dispatched, 1)
+  assert.equal(restored.navigations.length, 0)
+})
+
+test('发布已确认但目录未回读时，后续列表请求不会清除发布回执', async () => {
+  let catalogUnavailable = false
+  const ui = workbench(publicationTarget, { extraCompositions: [publicationDraft], action(endpoint) {
+    if (endpoint === 'mcp/dryRunComposition') return { ok: true, value: publicationDry }
+    catalogUnavailable = true
+    return { ok: true, value: { publication: { compositionId: publicationDraft.id, versionId: candidateId }, catalogRefreshError: '读取中断', dry: publicationDry } }
+  }, readCatalog: catalog => catalogUnavailable ? { ok: false, error: { message: '暂时不可读' } } : { ok: true, value: catalog } })
+  await publishFixture(ui)
+  assert.match(ui.text(), /读取编排目录失败：读取中断/)
+  assert.match(ui.text(), /编排已发布/)
+  assert.ok(ui.nodes().some(node => node.type === 'a' && node.props.href.includes(`version_id=${candidateId}`)))
+  ui.button('重新读取目录').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /读取编排目录失败：暂时不可读/)
+  assert.match(ui.text(), /编排已发布/)
+  catalogUnavailable = false
+  ui.externalUpdate({ revision: 'r2', connections: [], compositions: [publishedFixture] }); await ui.settle()
+  assert.doesNotMatch(ui.text(), /读取编排目录失败/)
+  assert.match(ui.text(), /编排已发布/)
+})
+
+test('回执不明时旧历史版本不能证明本次发布，换到其他编排也不渲染原回执', async () => {
+  let settle
+  const draft = { ...publicationDraft, published: currentConfig, publishedVersionId: currentId,
+    versions: [{ config: currentConfig, versionId: currentId }, { config: oldConfig, versionId: candidateId }] }
+  const ui = workbench(publicationTarget, { extraCompositions: [draft], action(endpoint) {
+    if (endpoint === 'mcp/dryRunComposition') return { ok: true, value: publicationDry }
+    return new Promise(resolve => { settle = resolve })
+  } })
+  await publishFixture(ui)
+  ui.setTarget({ page: 'mcp', tab: 'composition', composition_id: 'composition-one', version: 'published', version_id: currentId })
+  settle({ ok: false, error: { code: 'module_request_failed', message: '未取得响应' } }); await ui.settle()
+  assert.doesNotMatch(ui.text(), /发布结果待核对|未取得响应/)
+  assert.equal(ui.navigations.length, 0)
+
+  ui.setTarget(publicationTarget); await ui.settle()
+  assert.match(ui.text(), /发布结果待核对/)
+  assert.doesNotMatch(ui.text(), /已核对到发布版本/)
+})
+
+for (const readRevision of ['r1', 'r2']) test(`未到达服务端的发布按已读取草稿重新准备（${readRevision === 'r1' ? '原修订' : '新修订'}）`, async () => {
+  let requests = 0, previews = 0
+  const storage = new Map()
+  const action = (endpoint, payload) => {
+    if (endpoint === 'mcp/dryRunComposition') { previews++; return { ok: true, value: publicationDry } }
+    assert.equal(payload.revision, requests === 0 ? 'r1' : readRevision)
+    assert.equal(payload.expectedVersionId, candidateId)
+    if (++requests === 1) throw new Error('请求未到达服务端')
+    return { ok: true, value: { publication: { compositionId: publicationDraft.id, versionId: candidateId }, catalogRefreshError: '暂不可读', dry: publicationDry } }
+  }
+  const original = workbench(publicationTarget, { storage, action, extraCompositions: [publicationDraft] })
+  await publishFixture(original)
+  const restored = workbench(publicationTarget, { storage, action, extraCompositions: [publicationDraft],
+    readCatalog: catalog => ({ ok: true, value: { ...catalog, revision: readRevision } }) })
+  await restored.settle()
+  assert.match(restored.text(), /发布结果待核对/)
+  assert.equal(requests, 1)
+  restored.button('按当前草稿重新准备').props.onClick(); await restored.settle()
+  assert.match(restored.text(), /原发布结果仍待核对/)
+  assert.match(restored.text(), readRevision === 'r1' ? /目录仍为原修订/ : /目录修订已变化/)
+  assert.equal(requests, 1)
+  await publishFixture(restored)
+  assert.equal(previews, 2)
+  assert.equal(requests, 2)
+  assert.match(restored.text(), /编排已发布/)
 })
 
 test('阶段组合按已有运行恢复时，在途运行ID同样不可更换', async () => {

@@ -8,6 +8,11 @@ export async function cleanupAgentInstallation(prefix: string) {
   const root = realpathSync(prefix)
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   if (manifest.kind !== 'standalone-agent') throw new Error('清理目标不是独立智能体安装目录')
+  if (manifest.schemaVersion === 3) {
+    const instance = JSON.parse(readFileSync(join(root, 'state/instance.json'), 'utf8'))
+    await agentCommand(join(root, 'dsh-dev'), ['cleanup'])
+    return { prefix: root, projects: [instance.project], cleaned: ['containers', 'network', 'installation-media'], retained: ['image', 'harness', 'config', 'state'] }
+  }
   const compose = packageCompose(root)
   if (!lstatSync(compose).isFile()) throw new Error('清理目标缺少 Compose 配置')
   const deployment = join(root, 'state/deployment.env')

@@ -4,6 +4,7 @@ import pytest
 
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import io
@@ -22,6 +23,7 @@ import uuid
 ADAPTER = Path(__file__).resolve().parent
 sys.path.insert(0, str(ADAPTER))
 import run_record
+from scenario_analysis import _locked_harness
 
 SPEC = importlib.util.spec_from_loader("evaluation_run_identity", SourceFileLoader("evaluation_run_identity", str(ADAPTER / "dsh-eval")))
 evaluation = importlib.util.module_from_spec(SPEC)
@@ -61,12 +63,24 @@ class TestRunInitialization:
         self.business_git("init", "-q")
         self.business_git("add", ".")
         self.business_git("-c", "user.name=测试", "-c", "user.email=test@example.invalid", "commit", "-qm", "固定业务来源")
-        environment = {key: value for key, value in os.environ.items() if key not in ("HARNESS_EVAL_RUN_ID", "HARNESS_EVAL_REQUEST_SHA256", "HARNESS_EVAL_JOB_ID")}
+        environment = {key: value for key, value in os.environ.items() if key not in (
+            "HARNESS_EVAL_RUN_ID", "HARNESS_EVAL_REQUEST_SHA256", "HARNESS_EVAL_JOB_ID",
+            "HEP_DATABASE_URL_FILE",
+        )}
         environment["HARNESS_BUSINESS_AGENTS_ROOT"] = str(self.business)
         environment["HARNESS_ASSET_ROOT"] = str(self.root)
+        # 子进程复用同一测试程序，但不读取宿主已安装平台的 PostgreSQL 开关。
+        program = self.root / ".local/program"
+        program.mkdir(parents=True)
+        for directory in ("platform", "runtime"):
+            (program / directory).symlink_to(run_record.PROGRAM_ROOT / directory, target_is_directory=True)
+        environment["HEP_ROOT"] = str(program)
+        environment["HARNESS_PLATFORM_SERVICE_ROOT"] = str(program)
         patcher = mock.patch.dict(os.environ, environment, clear=True)
         patcher.start()
         self.pytest_request.addfinalizer(patcher.stop)
+        run_record.evaluation_pg_enabled.cache_clear()
+        self.pytest_request.addfinalizer(run_record.evaluation_pg_enabled.cache_clear)
 
     def write(self, path, content):
         file = self.root / path
@@ -128,6 +142,30 @@ run_record.main()
             assert (run_record.read_run_manifest(run / "run.yaml")["run_id"]) == (identity)
             assert not ((run / ".initialization.json").exists())
 
+    def test_index_projects_frozen_commit_and_the_reused_instances_asset_digest(self):
+        commit = subprocess.check_output(["git", "-C", str(self.business), "rev-parse", "HEAD"], text=True).strip()
+        args = self.args()
+        args.source = f"business:{AGENT}@{commit}"
+        args.source_ref = f"git:{commit}"
+        args.instance_name = "fixed-instance"
+        loaded = "sha256:" + "1" * 64
+        args.instance_runtime = json.dumps({
+            "name": args.instance_name, "container_id": "2" * 64, "started_at": "2026-11-27T00:00:00Z",
+            "asset_digest": loaded, "runtime_generation": "generation-one",
+            "image": {"local_image_tag": "dsh:test", "image_id": "sha256:" + "3" * 64,
+                      "build_fingerprint": "sha256:" + "4" * 64, "platform": "linux/amd64"},
+        })
+        with redirect_stdout(io.StringIO()) as initialized:
+            run_record.command_init(self.root, args)
+        run_id = initialized.getvalue().strip()
+        with redirect_stdout(io.StringIO()) as indexed:
+            run_record.command_index(self.root, argparse.Namespace(agent=AGENT))
+        [row] = json.loads(indexed.getvalue())["experiments"][0]["runs"]
+        assert row["run_id"] == run_id
+        assert row["source_ref"] == args.source_ref
+        assert row["evaluated_instance_asset_digest"] == loaded
+        assert "evaluation_instance" not in row
+
     def test_initialization_rejects_diagnosis_drift_and_freezes_the_preview_policy(self):
         args = self.args("run-" + str(uuid.uuid4()))
         args.executor, args.review_mode = "api", "ai"
@@ -149,6 +187,101 @@ run_record.main()
         frozen = json.loads((run / "inputs.lock.json").read_text())
         assert frozen["source_diagnosis_mode"] == "on-failure"
         assert run_record.run_view(self.root, args.run_id)["source"]["source_diagnosis_mode"] == "on-failure"
+
+    def test_initialization_freezes_required_mcp_tools_without_overriding_the_runtime(self):
+        args = self.args("run-" + str(uuid.uuid4()))
+        args.executor, args.review_mode = "api", "ai"
+        contract = run_record.resolve(args.source, repo=self.root)
+        source = run_record.candidate_digest(Path(contract["candidate_root"]).parent)
+        cases = run_record.execution_from(run_record.load_evaluation(Path(contract["evaluation_path"])), args.case)
+        tools = ["mcp__fixture__read_asset"]
+        ordinary = run_record.run_input_fingerprint(contract, source, cases, None)
+        assert ordinary == run_record.run_input_fingerprint(contract, source, cases, None, required_mcp_tools=[])
+        args.expected_inputs_sha256 = run_record.run_input_fingerprint(
+            contract, source, cases, None, required_mcp_tools=tools,
+        )
+        assert args.expected_inputs_sha256 != ordinary
+        with pytest.raises(ValueError, match="仅支持 API"):
+            run_record.validate_required_mcp_tools(tools, "browser")
+        with pytest.raises(ValueError, match="唯一的原生公开工具名"):
+            run_record.validate_required_mcp_tools(tools + tools, "api")
+        run = self.root / "evolution/runs" / args.run_id
+        with mock.patch.object(run_record, "selected_workspace_image", return_value={}), \
+                mock.patch.object(run_record, "freeze_review_contract", return_value={}), \
+                redirect_stdout(io.StringIO()):
+            with pytest.raises(ValueError, match="必需 MCP 工具.*预览后已变化"):
+                run_record.command_init(self.root, args)
+            assert not run.exists()
+            args.required_mcp_tools = tools
+            run_record.command_init(self.root, args)
+        frozen = json.loads((run / "inputs.lock.json").read_text())
+        assert frozen["required_mcp_tools"] == tools
+        assert "mcp_fixture" not in frozen
+        assert run_record.run_view(self.root, args.run_id)["source"]["required_mcp_tools"] == tools
+
+    def test_ai_init_freezes_verified_build_sources_and_omits_generated_bundle_from_review(self):
+        agent = self.business / "agents" / AGENT
+        manifest = agent / "harness.yaml"
+        manifest.write_text(manifest.read_text() + "asset_builds: {dsh/managed/example.ts: {}}\n")
+        source_path, artifact_path = "dsh/managed/example.ts", "dsh/managed/example.mjs"
+        source = "export const name = 'example'\n"
+        bundle = "compiled-workflow-implementation;" * 4096
+        (agent / source_path).write_text(source)
+        (agent / artifact_path).write_text(bundle)
+        self.business_git("add", ".")
+        self.business_git("-c", "user.name=测试", "-c", "user.email=test@example.invalid", "commit", "-qm", "固定构建审读样例")
+        revision = subprocess.check_output(["git", "-C", str(self.business), "rev-parse", "HEAD"], text=True).strip()
+        selector = f"business:{AGENT}@{revision}"
+        args = self.args()
+        args.source = selector
+        args.review_mode = "ai"
+        def material(origin, path, text):
+            return {"origin": origin, "path": path, "content": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+        inputs = [material("candidate", source_path, source), material("platform", "workflows/runtime.ts", "export const sdk = true\n")]
+        digest = hashlib.sha256(bundle.encode()).hexdigest()
+        build = {"schema_version": 1, "candidate_sha256": run_record.candidate_digest(agent), "sources": inputs,
+                 "generated": [{"path": artifact_path, "sha256": digest, "build": {"esm_sha256": digest, "source_inputs_version": 1,
+                      "source_files": [{"path": inputs[0]["path"], "sha256": inputs[0]["sha256"]}],
+                      "platform_sources": [{"path": inputs[1]["path"], "sha256": inputs[1]["sha256"]}]}}]}
+        original = subprocess.run
+        def subprocess_with_receipt(command, **kwargs):
+            if "--build-evidence" not in command:
+                return original(command, **kwargs)
+            assert command[-2:] == [str(self.root), selector]
+            return subprocess.CompletedProcess(command, 0, json.dumps(build), "")
+        with mock.patch.object(run_record, "freeze_review_contract", return_value={}), \
+                mock.patch.object(run_record.subprocess, "run", side_effect=subprocess_with_receipt), \
+                redirect_stdout(io.StringIO()) as output:
+            run_record.command_init(self.root, args)
+        run = self.root / "evolution/runs" / output.getvalue().strip()
+        frozen = json.loads((run / "inputs.lock.json").read_text())
+        assert frozen["harness_review"] == build
+        files = _locked_harness(frozen, repo=self.root)
+        actual = next(item for item in files if item["path"] == "example.mjs")
+        assert actual["classification"] == "generated"
+        assert actual["content"] is None and actual["sha256"] == digest
+        assert {item["content"] for item in files if item.get("classification") == "source"} >= {source, inputs[1]["content"]}
+
+    @pytest.mark.parametrize("bridge_failed", [False, True])
+    def test_ai_init_does_not_dispatch_when_declared_build_cannot_be_verified(self, bridge_failed):
+        manifest = self.business / "agents" / AGENT / "harness.yaml"
+        manifest.write_text(manifest.read_text() + "asset_builds: {dsh/managed/example.ts: {}}\n")
+        expected = 'run-' + str(uuid.uuid4())
+        args = self.args(expected)
+        args.review_mode = "ai"
+        original = subprocess.run
+        def unverified_receipt(command, **kwargs):
+            if "--build-evidence" not in command:
+                return original(command, **kwargs)
+            if bridge_failed:
+                raise subprocess.CalledProcessError(1, command)
+            return subprocess.CompletedProcess(command, 0, '{"schema_version":1,"generated":[],"sources":[]}', "")
+
+        with mock.patch.object(run_record, "freeze_review_contract", return_value={}), \
+                mock.patch.object(run_record.subprocess, "run", side_effect=unverified_receipt), \
+                pytest.raises(ValueError, match="评审尚未开始"):
+            run_record.command_init(self.root, args)
+        assert not (self.root / "evolution/runs" / expected).exists()
 
     @pytest.mark.parametrize('case_index_1', range(3))
     def test_occupied_directory_and_invalid_id_never_change_existing_data(self, case_index_1):
@@ -225,8 +358,12 @@ run_record.main()
     def test_initialization_failure_cleans_only_owned_directory(self):
         identity = "run-" + str(uuid.uuid4())
         directory = self.root / "evolution/runs" / identity
-        def fail(_candidate):
-            marker = json.loads((directory / ".initialization.json").read_text())
+        original = run_record.candidate_digest
+        def fail(candidate):
+            marker_path = directory / ".initialization.json"
+            if not marker_path.exists():
+                return original(candidate)
+            marker = json.loads(marker_path.read_text())
             assert (marker["run_id"]) == (identity)
             assert (marker["workspace_id"]) == ("workspace-run-identity")
             assert (marker["asset_root"]) == (str(self.root))
@@ -327,7 +464,11 @@ run_record.main()
         directory = self.root / "evolution/runs" / identity
         script = """import run_record,sys,time
 from pathlib import Path
-def pause(*args): time.sleep(60)
+marker=Path(sys.argv[1])/'evolution'/'runs'/sys.argv[4]/'.initialization.json'
+original=run_record.candidate_digest
+def pause(candidate):
+    if marker.exists(): time.sleep(60)
+    return original(candidate)
 run_record.candidate_digest=pause
 sys.argv=['run_record.py','--repo',sys.argv[1],'init','--source',sys.argv[2],'--executor','browser','--review-mode','none','--case',sys.argv[3],'--run-id',sys.argv[4]]
 run_record.main()

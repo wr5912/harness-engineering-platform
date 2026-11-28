@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -85,10 +84,8 @@ GRADING_ROLES = ("scoring",)
 CONTAINER_WORKSPACE = "/work/harness/workspace"
 CONTAINER_REFERENCE = "/work/reference"
 CONTAINER_EVAL_INPUT = "/work/eval-input"
-IMAGE_FINGERPRINT_VERSION = "3"
 IMAGE_LABEL_KEY = "org.harness-engineering-platform.dsh.image-build-fingerprint"
 # source_contract.py 只在宿主读取来源，不进入镜像；路径/目录调整不能改变 Runtime 镜像身份。
-IMAGE_BUILD_FILES = ("Dockerfile", "apt-mirror.sh", "build-image.sh", "dsh-cli.sh", "runtime-role.mts", "omit-dsh-mcp-test-deps.mjs", "stage-standalone.mts")
 IMAGE_ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
 
@@ -102,82 +99,36 @@ def image_platform() -> str:
     return f"linux/{architecture}"
 
 
+def _node_image_identity(platform_name=None, *, lock_path=LOCK, adapter=ADAPTER, runtime_role="standalone",
+                         lock=None, digests=False):
+    """旧评测工具复用 Node 镜像事实源。"""
+    arguments = [effective_node(), str(ADAPTER / "image-identity.mts"), "--adapter", str(adapter),
+                 "--lock-path", str(lock_path), "--runtime-role", runtime_role]
+    if digests:
+        arguments.append("--image-input-digests")
+    else:
+        arguments.extend(("--image-metadata", "--image-identity-for", platform_name or image_platform(), "--lock-stdin"))
+    checked = subprocess.run(arguments, input=json.dumps(lock), text=True, capture_output=True, timeout=20)
+    if checked.stderr:
+        print(checked.stderr.rstrip(), file=sys.stderr)
+    if checked.returncode:
+        raise ValueError(checked.stderr.strip() or "Node 镜像信息不可读取")
+    return json.loads(checked.stdout)
+
+
 def image_build_input_digests(*, lock_path: Path = LOCK, adapter: Path = ADAPTER, runtime_role: str = "standalone") -> dict[str, str]:
-    """返回会改变本地镜像内容或构建方式的输入摘要。"""
-    paths = {lock_path.name: lock_path}
-    paths.update({name: adapter / name for name in IMAGE_BUILD_FILES})
-    # 通用运行制品和依赖锁改变共享镜像身份；业务 Harness 不参与。
-    for directory in (adapter / "standalone-deps", adapter / "runtime-compat"):
-        for path in sorted(directory.rglob("*")):
-            if path.is_file() and "node_modules" not in path.parts and path.name != ".gitignore":
-                paths[str(path.relative_to(adapter))] = path
-    for name in ("sdk-runner.mts", "sdk-preset.mts", "sdk-profile.patch.yml", "sdk-module-links.mts",
-                 "prepare-verification-home.mjs", "runtime-packages.mjs", "profile-bundles.mjs"):
-        paths[name] = adapter / name
-    program = adapter.parent.parent.parent
-    if runtime_role == "managed":
-        paths["managed-dsh-projection.mts"] = adapter / "managed-dsh-projection.mts"
-        paths["platform/build-env.mts"] = program / "platform/build-env.mts"
-    runtime_files = ["model-binding-runtime.js"]
-    if runtime_role == "standalone":
-        runtime_files.extend(("standalone-bootstrap.js", "standalone-plugin.js", "standalone-bridge.js", "standalone-connection.js", "standalone-knowledge.js"))
-    for name in runtime_files:
-        paths[f"standalone/{name}"] = program / "platform/plugin/lib" / name
-    web = program / "runtime/adapters/dsh-web/lib"
-    manifest_path = web / "build.outputs.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        outputs = manifest["files"]
-        if (manifest.get("schemaVersion") != 1 or not isinstance(outputs, list) or not outputs
-                or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+\.mjs", name) for name in outputs)
-                or len(outputs) != len(set(outputs))):
-            raise ValueError("期望 schemaVersion=1 和不重复的 .mjs 文件名列表")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"DSH source warning: Web 构建输出清单不可用：{manifest_path}；{error}；使用目录中的实际文件。", file=sys.stderr)
-        outputs = [path.name for path in sorted(web.glob("*.mjs")) if path.is_file()]
-    paths["web/build.outputs.json"] = manifest_path
-    for name in outputs:
-        paths[f"web/{name}"] = web / name
-    digests = {}
-    for name, path in paths.items():
-        if not path.is_file() or path.is_symlink():
-            print(f"DSH source warning: 构建输入缺失或为链接：{path}；按实际可读文件记录。", file=sys.stderr)
-            if not path.is_file():
-                continue
-        digests[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-    return dict(sorted(digests.items()))
+    return _node_image_identity(lock_path=lock_path, adapter=adapter, runtime_role=runtime_role, digests=True)
 
 
 def image_build_fingerprint(lock: dict, *, image_platform_name: str | None = None,
-                            lock_path: Path = LOCK, adapter: Path = ADAPTER,
-                            runtime_role: str = "standalone") -> str:
-    """由锁定来源和镜像构建输入生成稳定的本地镜像身份。"""
-    selected_platform = image_platform() if image_platform_name is None else image_platform_name
-    if selected_platform not in ("linux/amd64", "linux/arm64"):
-        raise ValueError(f"unsupported DSH image platform: {selected_platform}")
-    if runtime_role not in ("managed", "standalone"):
-        raise ValueError(f"unsupported DSH Runtime role: {runtime_role}")
-    payload = {
-        "version": IMAGE_FINGERPRINT_VERSION,
-        "platform": selected_platform,
-        "source_lock": lock,
-        "input_digests": image_build_input_digests(lock_path=lock_path, adapter=adapter, runtime_role=runtime_role),
-    }
-    if runtime_role == "managed":
-        payload["runtime_role"] = runtime_role
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+                            lock_path: Path = LOCK, adapter: Path = ADAPTER, runtime_role: str = "standalone") -> str:
+    return _node_image_identity(image_platform_name, lock_path=lock_path, adapter=adapter,
+                                runtime_role=runtime_role, lock=lock)["build_fingerprint"]
 
 
 def standard_runtime_image(lock: dict, *, lock_path: Path = LOCK, image_platform_name: str | None = None,
                            runtime_role: str = "standalone") -> dict:
-    """从平台锁和构建输入解析标准 Runtime 镜像身份。"""
-    selected_platform = image_platform() if image_platform_name is None else image_platform_name
-    fingerprint = image_build_fingerprint(lock, image_platform_name=selected_platform, lock_path=lock_path,
-                                          runtime_role=runtime_role)
-    role_suffix = "-managed" if runtime_role == "managed" else ""
-    tag = f"{lock.get('local_image_tag') or 'hep_runtime:local'}{role_suffix}-{selected_platform.split('/')[1]}-{fingerprint[7:19]}"
-    return {**lock, "platform": selected_platform, "build_fingerprint": fingerprint, "local_image_tag": tag}
+    return _node_image_identity(image_platform_name, lock_path=lock_path, runtime_role=runtime_role, lock=lock)
 
 
 def strict_json(path: Path, max_bytes: int = 1024 * 1024) -> dict:

@@ -188,17 +188,16 @@ class TestHarnessRuntime:
         assert json.loads(origin_file.read_text()) == origin
         assert project_total(self.target / "project-workspace/source.ts") == 1
 
-    def test_interrupted_project_copy_does_not_publish_partial_workspace(self):
-        def interrupted(source, destination):
-            destination.mkdir()
-            (destination / "partial.ts").write_text("partial\n")
-            raise OSError("interrupted copy")
-        with mock.patch.object(dev.shutil, "copytree", side_effect=interrupted):
-            with pytest.raises(OSError):
-                dev.prepare_harness_projection(self.contract, self.target)
-        assert not ((self.target / "project-workspace").exists())
-        assert not ((self.target / "project-workspace.pending").exists())
-        assert ((self.target / "project-workspace-source.json").is_file())
+    def test_rejected_project_copy_does_not_publish_partial_workspace(self, capsys):
+        link = self.candidate / "dsh/workspace/project/invalid-link"
+        link.symlink_to("source.ts")
+        with pytest.raises(SystemExit):
+            dev.prepare_harness_projection(self.contract, self.target)
+        assert "种子不能包含符号链接" in capsys.readouterr().err
+        assert not (self.target / "project-workspace").exists()
+        assert not list(self.target.glob(".project-workspace-*"))
+        assert (self.target / "project-workspace-source.json").is_file()
+        link.unlink()
         dev.prepare_harness_projection(self.contract, self.target)
         assert project_total(self.target / "project-workspace/source.ts") == 1
 
@@ -276,13 +275,25 @@ class TestHarnessRuntime:
         assert projected["project_workspace_origin"]["project_path"] is None
         assert (self.target / "project-workspace-source.json").is_file()
 
-    def test_published_and_evaluation_web_sources_with_seed_are_read_only(self):
-        for business_control in ({"identity_mode": "published"}, None):
-            contract = {**self.contract, "profile": "web", "business_control": business_control}
-            projected = dev.prepare_harness_projection(contract, self.target)
-            assert "project_workspace_host" not in projected
-            assert dev.workspace_to_register("verification", contract=projected) == "/work/harness/workspace"
-            assert not (self.target / "project-workspace").exists()
+    def test_managed_published_workspace_uses_seed_and_preserves_task_files(self):
+        contract = {**self.contract, "source_kind": "business", "profile": "web",
+                    "business_control": {"identity_mode": "published"}}
+        projected = dev.prepare_harness_projection(contract, self.target)
+        project = Path(projected["project_workspace_host"])
+        assert (project / "source.ts").is_file()
+        assert dev.workspace_to_register("verification", contract=projected) == "/work/project"
+        (project / "draft.md").write_text("persistent", encoding="utf-8")
+        updated = dev.prepare_harness_projection(contract, self.target)
+        assert Path(updated["project_workspace_host"]) == project
+        assert (project / "draft.md").read_text(encoding="utf-8") == "persistent"
+        assert dev.workspace_to_register("verification", "/isolated/run", updated) == "/work/evaluation-run"
+
+    def test_non_managed_web_source_with_seed_is_read_only(self):
+        contract = {**self.contract, "profile": "web"}
+        projected = dev.prepare_harness_projection(contract, self.target)
+        assert "project_workspace_host" not in projected
+        assert dev.workspace_to_register("verification", contract=projected) == "/work/harness/workspace"
+        assert not (self.target / "project-workspace").exists()
         sdk = {**self.contract, "profile": "sdk"}
         assert dev.uses_project_workspace(sdk)
         assert dev.workspace_to_register("verification", "/isolated/run", sdk) == "/work/evaluation-run"

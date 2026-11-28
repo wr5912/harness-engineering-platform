@@ -69,7 +69,7 @@ async function fixture(t) {
 test('管理读取与写入均要求实际 owner Peer，缺失及请求自报身份拒绝', async t => {
   const f = await fixture(t)
   for (const peer of [undefined, { principal: { kind: 'harness-business' } }, { principal: { kind: 'service' } }]) {
-    for (const endpoint of ['status', 'saveConfiguration', 'restrict', 'reassess', 'release']) {
+    for (const endpoint of ['status', 'saveConfiguration', 'saveProviderRegistration', 'restrict', 'reassess', 'release']) {
       const response = await f.handler(endpoint, { principal: { kind: 'owner' } }, new AbortController().signal, peer)
       assert.equal(response.ok, false)
       assert.equal(response.error.code, 'forbidden')
@@ -77,6 +77,29 @@ test('管理读取与写入均要求实际 owner Peer，缺失及请求自报身
   }
   assert.equal(f.remote.riskCalls.length, 0)
   assert.equal(f.control.status().restrictions.length, 0)
+})
+
+test('提供方登记使用版本写入；已绑定服务的地址保持到实例显式改绑', async t => {
+  const f = await fixture(t)
+  const before = await f.call('status')
+  const registration = { id: 'inspection-risk', kind: 'riskAssessment', name: '现场评估', endpoint: `${f.origin}/risk`, timeoutMs: 500 }
+  const added = await f.call('saveProviderRegistration', { revision: before.value.revision, registration })
+  assert.equal(added.ok, true, JSON.stringify(added.error))
+  assert.deepEqual(added.value.configuration.providerRegistrations[0], { ...registration, endpointHidden: false })
+  assert.equal((await f.call('saveProviderRegistration', { revision: before.value.revision, registration })).error?.code, 'conflict')
+
+  const config = JSON.parse(readFileSync(f.path, 'utf8'))
+  config.gateway.instances[0].providerBindings = { riskAssessment: registration.id }
+  writeFileSync(f.path, JSON.stringify(config))
+  const current = await f.call('status')
+  const rename = await f.call('saveProviderRegistration', { revision: current.value.revision,
+    registration: { id: registration.id, name: '新名称' } })
+  assert.equal(rename.ok, true, JSON.stringify(rename.error))
+  const change = await f.call('saveProviderRegistration', { revision: rename.value.revision,
+    registration: { id: registration.id, endpoint: `${f.origin}/changed` } })
+  assert.equal(change.error?.code, 'conflict')
+  assert.equal(JSON.parse(readFileSync(f.path, 'utf8')).gateway.providerRegistrations[0].endpoint, registration.endpoint)
+  assert.equal(f.remote.businessCalls, 0)
 })
 
 test('管理入口保存分组引用，运行时按当前公开地址匹配', async t => {
@@ -392,6 +415,19 @@ function uiStatus(revision = 'revision-1') {
     coverage: { immediate: true, schedules: false, leaseMs: 2000, acknowledgementDeadlineMs: 2000 } }
 }
 
+test('实例改绑发布的新代次立刻可读，旧 Runtime 回执失效', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.call('status')).value.instances[0].applied, true)
+  const nextGeneration = 'generation-2'
+  f.config.gateway.instances[0].runtimeGeneration = nextGeneration
+  writeFileSync(f.path, JSON.stringify(f.config))
+  const pending = (await f.call('status')).value
+  assert.equal(pending.instances[0].runtimeGeneration, nextGeneration)
+  assert.equal(pending.instances[0].applied, false)
+  assert.equal(pending.instances[0].acknowledgement, undefined)
+  assert.equal(pending.agentStatuses.some(value => value.instanceId === binding.instanceId), false)
+})
+
 function page({ active = true, statusHandler, saveHandler, catalogHandler, probeHandler, instanceHandler, mcpConfigurationHandler, mcpListHandler, protocolHandler } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], navigations = [], downloads = [], intervals = new Map()
   let cursor = 0, scope = '', effects = [], changed = false, tree, current = uiStatus(), saveConflict = false
@@ -404,13 +440,14 @@ function page({ active = true, statusHandler, saveHandler, catalogHandler, probe
   }
   const module = { exports: {} }
   const documentState = { activeElement: null, body: {}, querySelector: () => null, createElement: () => ({ href: '', download: '', click() { downloads.push({ href: this.href, filename: this.download }) } }) }
-  vm.runInNewContext(clientSource, { module, exports: module.exports, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText: ({ text }) => react.createElement('div', null, text) } : require(name), URL,
+  vm.runInNewContext(clientSource, { module, exports: module.exports, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives'
+    ? { MarkdownText: ({ text }) => react.createElement('div', null, text), Tooltip: ({ children }) => children } : require(name), URL,
     window: { confirm: () => true, addEventListener() {}, removeEventListener() {}, requestAnimationFrame: fn => fn() }, document: documentState,
     setInterval: fn => { const id = intervals.size + 1; intervals.set(id, fn); return id }, clearInterval: id => intervals.delete(id) })
   const props = { active, onNavigate: value => navigations.push(value), rpc: { async call(channel, endpoint, payload) {
     calls.push({ channel, endpoint, payload })
     if (endpoint === 'mcp/control/providerProtocol') return protocolHandler ? protocolHandler(payload) : { ok: false, error: { message: '规范暂不可读' } }
-    if (endpoint === 'instances/list') return instanceHandler ? instanceHandler() : { ok: true, value: { observed_at: new Date().toISOString(), instances: current.instances.map(value => ({ name: value.instanceId, agent_id: value.agentId, state: 'running' })) } }
+    if (endpoint === 'instances/registrations') return instanceHandler ? instanceHandler() : { ok: true, value: { observed_at: new Date().toISOString(), instances: current.instances.map(value => ({ name: value.instanceId, agent_id: value.agentId, state: 'running' })) } }
     if (endpoint === 'agents/list') return catalogHandler ? catalogHandler() : { ok: true, value: {
       agents: [{ id: 'soc', name: '安全运营专家', active_experiment: 'EXP-soc-001', version_count: 1 }, { id: 'helper', name: '业务助手', version_count: 0 }],
       experiments: [{ id: 'EXP-soc-001', agent_id: 'soc' }] } }
@@ -516,10 +553,16 @@ test('保存中离开统一网关，后台回执完成后返回清除忙状态�
   const ui = page({ saveHandler: payload => { savedPayload = payload; return new Promise(resolve => { resolveSave = resolve }) },
     statusHandler: () => holdStatus ? new Promise(resolve => { resolveOldStatus = resolve }) : Promise.resolve({ ok: true, value: savedPayload ? saved : uiStatus() }) })
   await ui.settle()
-  const open = () => ui.nodes(ui.nodes().find(value => value.type === 'label' && ui.text(value) === '开放业务入口')).find(value => value.type === 'input')
+  const entry = () => ui.nodes().find(node => node.props?.['aria-label'] === '业务入口')
+  const open = () => ui.nodes(entry()).find(value => value.props?.role === 'switch')
+  assert.match(ui.text(entry()), /开放需登录实例入口/)
+  assert.doesNotMatch(ui.text(entry()), /已保存：/)
   open().props.onChange({ target: { checked: false } }); ui.render()
+  assert.match(ui.text(entry()), /已保存：开放/)
   holdStatus = true; ui.button('刷新状态').props.onClick()
-  ui.button('预览配置').props.onClick(); confirmPreview(ui)
+  ui.button('预览配置').props.onClick(); ui.render()
+  assert.match(ui.text(ui.render()), /需登录实例入口.*关闭/)
+  confirmPreview(ui)
   assert.equal(ui.button('刷新状态').props.disabled, true)
   ui.props.active = false; ui.render()
   assert.equal(ui.intervals.size, 0)
@@ -903,9 +946,9 @@ test('网关只用当前实例登记生成关注项与分布，历史绑定仍�
   assert.equal(ui.button('查看实例'), undefined)
   const table = ui.nodes().find(node => node.props?.className === 'harness-table-scroll harness-gateway-overview-table')
   assert.doesNotMatch(ui.text(table), /deleted-instance/)
-  const reads = ui.calls.filter(call => call.endpoint === 'instances/list').length
+  const reads = ui.calls.filter(call => call.endpoint === 'instances/registrations').length
   Array.from(ui.intervals.values())[0](); await ui.settle()
-  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/list').length, reads, '一秒回执轮询不能反复运行实例登记CLI')
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/registrations').length, reads, '一秒回执轮询不重复读取实例登记')
 })
 
 test('关注项跳转前重新核对登记，已移除实例说明原因并提供列表恢复入口', async () => {
@@ -932,6 +975,26 @@ test('登记读取失败保留上次快照并说明范围未知，不用旧绑�
   assert.equal(ui.nodes().some(node => node.props?.className === 'harness-gateway-attention'), false)
   assert.equal(ui.nodes().some(node => node.props?.className === 'harness-gateway-charts'), false)
   assert.equal(ui.button('查看实例'), undefined)
+})
+
+test('网关登记合并并发失效通知，后台查询不隐藏现有实例', async () => {
+  const value = { ok: true, value: { instances: [{ name: binding.instanceId, agent_id: binding.agentId, state: 'running' }] } }
+  let slow = false, finish
+  const ui = page({ instanceHandler: () => slow ? new Promise(resolve => { finish = resolve }) : value })
+  await ui.settle()
+  const listeners = new Set()
+  ui.props.updates = { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }, getSnapshot: () => ({ domains: ['instances'] }) }
+  slow = true
+  ui.render()
+  const reads = () => ui.calls.filter(call => call.endpoint === 'instances/registrations').length
+  const initial = reads()
+  for (let index = 0; index < 5; index++) for (const listener of listeners) listener()
+  assert.equal(reads(), initial)
+  assert.match(ui.text(ui.render()), new RegExp(binding.instanceId))
+  slow = false
+  finish(value)
+  await ui.settle()
+  assert.equal(reads(), initial + 1)
 })
 
 
@@ -1251,7 +1314,9 @@ test('risk仅显示连接与结果，不提供内部要求或fixture输入，旧
 test('业务入口只在概览编辑，Agent高级设置无服务或无Agent时仍唯一可达', async () => {
   const ui = page(); await ui.settle()
   const entry = ui.nodes().find(node => node.props?.['aria-label'] === '业务入口')
-  assert.match(ui.text(entry), /需要登录的业务实例入口.*无需登录的实例始终放行.*不停止容器/)
+  assert.match(ui.text(entry), /开放需登录实例入口/)
+  assert.ok(ui.nodes(entry).some(node => node.props?.['aria-label'] === '业务入口范围说明'))
+  assert.doesNotMatch(ui.text(entry), /无需登录的实例仍可访问/)
   const toggle = ui.nodes(entry).find(node => node.props?.role === 'switch')
   toggle.props.onChange({ target: { checked: false } }); ui.render()
   assert.equal(ui.nodes(ui.tab('overview')).some(node => node.props?.['aria-label'] === '有未保存更改'), true)

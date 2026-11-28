@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-const secret = '/run/secrets/hep_runtime_environment'
+const secret = process.env.HEP_RUNTIME_ENVIRONMENT_FILE ?? '/run/secrets/hep_runtime_environment'
 let environment
 try {
   environment = JSON.parse(readFileSync(secret, 'utf8'))

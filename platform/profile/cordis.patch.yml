@@ -14,9 +14,11 @@
         compressionThresholdBytes: 1024
     - id: web-runtime
       name: {{HARNESS_PLATFORM_ARTIFACT:index.js}}
+      inject: [webStartup]
       disabled: false
       config:
         openBrowser: false
+        publicUrl: !!js ctx.webStartup.publicUrl
     - id: hep-gateway
       name: {{HARNESS_PLATFORM_ARTIFACT:hep-gateway.js}}
     - id: mcp-session-manager

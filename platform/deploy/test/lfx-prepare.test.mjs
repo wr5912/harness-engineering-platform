@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
@@ -45,13 +45,17 @@ if(args[0]==='-m'&&args[1]==='pip') {
 }
 
 const code=args[1]||''; append({action:'probe',executable:process.argv[1],code,userSite:process.env.PYTHONNOUSERSITE});
+if(code.includes('cached LFX Python does not match')) {
+ const cacheSettings=settings.cacheRuntime||{}, machine=cacheSettings.machine||'x86_64', version=cacheSettings.version||'3.12.11';
+ if(!code.includes(JSON.stringify(machine))||!code.includes(JSON.stringify(version))||cacheSettings.relocationFailure&&process.argv[1].includes('/.lfx-runtime-')) process.exit(1);
+}
 if(code.includes('if sys.version_info[:2] <')) {
  const minimum=JSON.parse('['+code.match(/if sys.version_info\\[:2\\] < \\((\\d+, \\d+)\\)/)[1]+']'),actual=settings.pythonVersion||[3,12];
  if(actual[0]<minimum[0]||actual[0]===minimum[0]&&actual[1]<minimum[1]) {console.error('Python '+actual.join('.')+' is below required '+minimum.join('.'));process.exit(1)}
 }
 if(code.includes('sysconfig.get_path("purelib")')) console.log(JSON.stringify(settings.purelib||require('node:path').join(require('node:path').dirname(require('node:path').dirname(process.argv[1])),'lib/python3.12/site-packages')));
 else if(code.includes('sysconfig.get_path')) console.log(JSON.stringify({executable:process.argv[1],stdlib:${JSON.stringify(stdlib)},version:'3.12'}));
-else if(code.includes('sys.version_info')&&code.includes('json.dumps')) console.log(JSON.stringify({executable:process.argv[1],version:settings.pythonVersion||[3,12]}));
+else if(code.includes('sys.version_info')&&code.includes('json.dumps')) console.log(JSON.stringify({executable:fs.realpathSync(process.argv[1]),version:settings.pythonVersion||[3,12]}));
 else if(code.includes('problems=[]')) {
  const pins=JSON.parse(JSON.parse(code.match(/json.loads\\((.*)\\):/)[1]));
  const problems=pins.filter(([name,wanted])=>settings.installed[name]!==wanted).map(([name,wanted])=>name+'=='+wanted+' (actual '+(settings.installed[name]||'missing')+')');
@@ -63,6 +67,7 @@ else if(code.includes('problems=[]')) {
   const managed = join(program, '.local/lfx-runtime/amd64/python')
   const source = python(join(root, 'source-python'))
   return { root, program, managed, source, python, write, config, requirements,
+    defaultPython: executable => symlinkSync(executable, join(binary, 'python3.12')),
     marker: directory => join(directory, '.hep-requirements-sha256'),
     calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
     prepare: options => prepareLfxRuntime({ programRoot: program, arch: 'amd64', python: source, ...options }) }
@@ -238,6 +243,61 @@ test('重新收集资源复用完整已管理LFX，不要求运行环境携带pi
   assert.deepEqual(readFileSync(source), before)
   assert.equal(f.calls().some(call => ['installer', 'pip'].includes(call.action)), false)
   assert.ok(f.calls().some(call => call.code?.includes('problems=[]')))
+})
+
+function platformCache(f, overrides = {}) {
+  const assets = join(f.program, '.local/deploy-platform-assets/amd64'), directory = join(assets, 'python')
+  const python = f.python(directory), target = join(f.root, 'export/python'), proof = 'share/cache-origin'
+  f.write(join(directory, proof), 'existing offline runtime')
+  f.write(f.marker(directory), overrides.marker ?? sha256File(f.requirements))
+  f.write(join(assets, 'prepared.json'), JSON.stringify({ format: 3, arch: overrides.arch ?? 'amd64',
+    image: 'old-runtime-image', contracts: [sha256File(f.requirements), overrides.runtime ?? sha256File(join(f.program, 'platform/mcp/lfx/python-runtime.json'))] }))
+  return { assets, directory, python, target, proof }
+}
+
+test('空打包目录先复用与 Python 和依赖声明匹配的上批 LFX，免于探测基础解释器和运行 pip', async t => {
+  const f = fixture(t), cache = platformCache(f)
+  f.defaultPython(f.source)
+  const messages = []
+  const result = await prepareLfxRuntime({ programRoot: f.program, arch: 'amd64', target: cache.target, cachedAssetsDir: cache.assets },
+    { onProgress: event => messages.push(event.message) })
+  assert.equal(result.python, join(cache.target, 'bin/python3'))
+  assert.equal(readFileSync(join(cache.target, cache.proof), 'utf8'), 'existing offline runtime')
+  assert.equal(readFileSync(f.marker(cache.target), 'utf8'), sha256File(f.requirements))
+  assert.equal(readFileSync(join(cache.directory, cache.proof), 'utf8'), 'existing offline runtime')
+  assert.ok(messages.some(message => message.includes('复用已校验的 LFX')))
+  assert.equal(f.calls().filter(call => call.code?.includes('cached LFX Python does not match')).length, 2)
+  assert.equal(f.calls().length, 2)
+})
+
+test('同时提供显式解释器与打包缓存时优先显式解释器', async t => {
+  const f = fixture(t), cache = platformCache(f)
+  const result = await f.prepare({ target: cache.target, cachedAssetsDir: cache.assets })
+  assert.equal(result.python, join(cache.target, 'bin/python3'))
+  assert.equal(existsSync(join(cache.target, cache.proof)), false)
+  assert.equal(f.calls().find(call => call.action === 'pip').executable, f.source)
+})
+
+test('打包缓存的合同、实际运行环境或迁移校验失败时重新装配', async t => {
+  for (const [name, overrides, settings] of [
+    ['依赖摘要', { marker: 'old-requirements-digest' }, {}],
+    ['回执架构', { arch: 'arm64' }, {}],
+    ['Python 声明摘要', { runtime: 'old-python-digest' }, {}],
+    ['实际架构', {}, { cacheRuntime: { machine: 'aarch64' } }],
+    ['实际 Python 版本', {}, { cacheRuntime: { version: '3.12.1' } }],
+    ['实际依赖版本', {}, { installed: { lfx: '1.13.1', httpx: '0.27.0' } }],
+    ['迁移后导入失败', {}, { cacheRuntime: { relocationFailure: true } }],
+  ]) await t.test(name, async subtest => {
+    const f = fixture(subtest), cache = platformCache(f, overrides)
+    f.defaultPython(cache.python)
+    f.write(f.config, JSON.stringify({ installed: { lfx: '1.13.1', httpx: '0.28.1' }, ...settings }))
+    // 基础解释器选中刚被拒绝的托管目录时，依然重新装配依赖。
+    const result = await f.prepare({ python: undefined, target: cache.target, cachedAssetsDir: cache.assets })
+    assert.equal(result.python, join(cache.target, 'bin/python3'))
+    assert.equal(f.calls().filter(call => call.action === 'pip').length, 1)
+    assert.equal(existsSync(join(cache.target, cache.proof)), false)
+    assert.equal(readFileSync(join(cache.directory, cache.proof), 'utf8'), 'existing offline runtime')
+  })
 })
 
 test('兼容Python缺pip时使用私有venv安装，完成后不携带安装环境或改写基础解释器', async t => {

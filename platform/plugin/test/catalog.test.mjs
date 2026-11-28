@@ -14,7 +14,8 @@ test('首次查询与刷新经过 RPC；失败保留之前成功清单并可恢�
   let notifications = 0
   const dispose = catalog.subscribe(() => notifications++)
   await catalog.refresh()
-  assert.deepEqual(calls[0], ['/harness-platform', 'inventory', {}])
+  assert.deepEqual(calls[0].slice(0, 3), ['/harness-platform', 'workspace', {}])
+  assert.ok(calls[0][3] instanceof AbortSignal)
   assert.equal(catalog.getSnapshot().status, 'ready')
   response = { ok: false, error: { code: 'asset_read_failed', message: '无法读取仓库资产', details: {} } }
   await catalog.refresh()
@@ -43,14 +44,23 @@ test('空清单保持成功状态；连接失败显示错误', async () => {
   assert.match(disconnected.getSnapshot().error, /刷新重试/)
 })
 
-test('后发刷新先返回时，早期响应不能覆盖最新结果', async () => {
+test('同一目录的并发刷新共用读取，期间的变更通知合并回读', async () => {
   const pending = []
-  const catalog = createCatalog({ call: () => new Promise(resolve => pending.push(resolve)) })
+  let invalidate
+  const catalog = createCatalog({ call: () => new Promise(resolve => pending.push(resolve)) }, {
+    subscribe(listener) { invalidate = listener; return () => {} },
+    getSnapshot: () => ({ domains: ['catalog'] }),
+  })
   const first = catalog.refresh()
   const second = catalog.refresh()
+  invalidate(); invalidate()
+  await Promise.resolve()
+  assert.equal(pending.length, 1)
+  pending[0]({ ok: true, value: assets('initial-agent') })
+  await Promise.all([first, second])
+  assert.equal(pending.length, 2)
+  assert.equal(catalog.getSnapshot().inventory.agents[0].id, 'initial-agent')
   pending[1]({ ok: true, value: assets('latest-agent') })
-  await second
-  pending[0]({ ok: true, value: assets('stale-agent') })
-  await first
+  await catalog.refresh()
   assert.equal(catalog.getSnapshot().inventory.agents[0].id, 'latest-agent')
 })

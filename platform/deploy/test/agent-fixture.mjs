@@ -22,6 +22,11 @@ export function writePlatformPnpmFixture(assets, version) {
   write(join(assets, 'pnpm/bin/pnpm'), '#!/bin/sh\nexec node "$(dirname -- "$0")/../lib/node_modules/pnpm/bin/pnpm.cjs" "$@"\n', 0o755)
 }
 export function command(name, args, cwd) { const result = spawnSync(name, args, { cwd, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
+export function exportedCompose(root) {
+  // 跨架构单测只展开同一份 JavaScript 的 Compose，目标二进制另行真机验证。
+  return JSON.parse(command(process.execPath, [join(root, 'runtime/dsh-dev.mjs'),
+    '--standalone-root', root, 'up', '--dry-run'])).compose
+}
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
 export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
@@ -43,16 +48,18 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '原始测试资产'], business)
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
   write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
-  write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps({"tag":${JSON.stringify(tag)},"fingerprint":${JSON.stringify(fingerprint)}}))\n`)
+  write(join(program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
+  symlinkSync(new URL('../../../runtime/adapters/dsh-container/dsh-dev.mts', import.meta.url), join(program, 'runtime/adapters/dsh-container/dsh-dev.mts'))
   for (const name of ['mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
   writeRuntimeProjection(program)
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
   write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
   write(join(program, 'runtime/adapters/dsh-container/runtime-compat/index.mjs'), 'export {}\n')
   mkdirSync(join(program, 'platform/deploy'), { recursive: true })
+  symlinkSync(new URL('../zip.mts', import.meta.url), join(program, 'platform/deploy/zip.mts'))
   copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(program, 'platform/deploy/bootstrap-docker.sh'))
   mkdirSync(join(program, 'platform/deploy/agent/runtime'), { recursive: true })
-  for (const name of ['standalone_agent_launcher', 'install.sh', 'README.md', 'config.README.md']) copyFileSync(new URL(`../agent/runtime/${name}`, import.meta.url), join(program, 'platform/deploy/agent/runtime', name))
+  for (const name of ['config.README.md']) copyFileSync(new URL(`../agent/runtime/${name}`, import.meta.url), join(program, 'platform/deploy/agent/runtime', name))
   const labels = { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint, ...(role ? { 'io.hep.runtime-role': role } : {}) }
   const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: labels } })
   const imageId = hash(config)
@@ -66,6 +73,7 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role } = {})
   mkdirSync(join(resources, 'docker'), { recursive: true })
   command('tar', ['-C', dockerFiles, '-czf', join(resources, 'docker/docker-fixture.tgz'), 'docker'])
   write(join(resources, 'docker/docker-compose'), elf(arch), 0o755)
+  write(join(program, '.local/deploy-platform-assets', arch, 'node/bin/node'), elf(arch), 0o755)
   const hostResources = join(program, '.local/docker-resources', arch)
   mkdirSync(hostResources, { recursive: true })
   copyFileSync(join(resources, 'docker/docker-fixture.tgz'), join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`))

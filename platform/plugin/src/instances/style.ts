@@ -1,13 +1,13 @@
 export const instanceTheme = `
 .harness-instances-page{container:hep-instances / inline-size;width:100%;min-width:0;padding:20px var(--hep-page-padding) 28px;color:var(--hep-text);font-size:14px;line-height:1.6}
-.instance-page-heading{padding:4px 0 8px}
-.instance-page-heading-actions{display:flex;align-items:center;gap:8px;flex:none}
+.instance-page-heading{flex-wrap:wrap}
+.instance-heading-with-help{display:flex;align-items:center;gap:6px;min-width:0}
 .runtime-image-dialog{width:min(1280px,calc(100vw - 32px));max-width:none;max-height:84vh}
 .runtime-image-dialog .instance-dialog-content{overflow:auto}
 .runtime-image-current-card{display:grid;gap:5px;width:100%;padding:16px;border:1px solid var(--hep-border);border-radius:12px;background:var(--hep-surface);box-sizing:border-box}
 .runtime-image-current-card strong{overflow-wrap:anywhere;font-size:15px}
 .runtime-image-current-card small,.runtime-image-current-card code{overflow-wrap:anywhere;color:var(--hep-muted);font-size:12px}
-.runtime-image-list-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px}
+.runtime-image-list-heading{margin-top:22px}
 .runtime-image-table-toolbar{display:flex;align-items:flex-end;gap:12px;margin:18px 0 12px}
 .runtime-image-table-toolbar .instance-search-field{flex:1;min-width:220px}
 .runtime-image-table-wrap{width:100%;overflow-x:hidden;border:1px solid var(--hep-border);border-radius:10px}
@@ -19,10 +19,7 @@ export const instanceTheme = `
 .runtime-image-table td code{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .runtime-image-table td:nth-child(2) code{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
 .runtime-image-table td:last-child{white-space:normal}.runtime-image-table td:last-child .instance-button{margin:2px 6px 2px 0}
-.harness-instances-page .instance-page-heading h1{font-size:26px;line-height:1.35;margin:7px 0 7px;letter-spacing:-.025em}
-.instance-page-heading p{font-size:13px}
-.instance-eyebrow{display:flex;align-items:center;gap:7px;color:var(--hep-link);font-size:11px;letter-spacing:.08em;font-weight:600}
-.instance-eyebrow svg{width:16px;height:16px;flex:none}
+.harness-instances-page .instance-page-heading h1{font-size:26px;line-height:1.35;margin:0;letter-spacing:-.025em}
 .instance-summary-stats{margin-top:8px;color:var(--hep-muted);font-size:13px;font-variant-numeric:tabular-nums}
 .instance-filter-panel,.instance-list-panel,.instance-panel{min-width:0;border:1px solid var(--hep-border);border-radius:var(--hep-radius);background:var(--hep-surface);box-shadow:var(--hep-shadow)}
 .instance-create-heading,.instance-filter-row,.instance-list-heading,.instance-detail-header,.instance-embed-heading,.instance-code-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
@@ -84,8 +81,7 @@ export const instanceTheme = `
 .harness-instance-detail,.instance-detail-route-notice{scroll-margin-top:120px}
 .instance-panel{margin-top:0}
 .instance-detail-header{padding:24px;background:var(--hep-surface);border-radius:var(--hep-radius) var(--hep-radius) 0 0}
-.instance-heading-content{min-width:0}
-.instance-detail-title{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:4px}
+.instance-detail-title{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
 .instance-detail-title h2{margin:0;font-size:22px;letter-spacing:-.02em;overflow-wrap:anywhere}
 .instance-state-badge{display:inline-flex;align-items:center;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:600;white-space:nowrap;color:var(--hep-muted);background:color-mix(in srgb,currentColor 8%,transparent)}
 .instance-state-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px}
@@ -127,7 +123,6 @@ export const instanceTheme = `
 .instance-dialog-heading,.instance-dialog-actions{flex:none;padding:20px 24px}
 .instance-dialog-heading{border-bottom:1px solid var(--hep-border);background:var(--hep-surface)}
 .instance-dialog-heading h2{margin:0;font-size:18px}
-.instance-dialog-heading p{margin:4px 0 0;color:var(--hep-muted);font-size:13px}
 .instance-create-dialog{width:min(660px,calc(100vw - 32px))}
 .instance-create-heading,.instance-action-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px}
 .instance-dialog-close{flex:none;min-width:36px;min-height:36px;border:0;background:transparent;color:var(--hep-text);font-size:27px;line-height:1;cursor:pointer}
@@ -143,7 +138,6 @@ export const instanceTheme = `
 .instance-create-advanced{border-radius:var(--hep-control-radius);background:var(--hep-surface-muted)}
 .instance-create-advanced summary{padding:12px 14px;cursor:pointer;color:var(--hep-muted)}
 .instance-create-advanced-body{display:grid;gap:12px;padding:0 14px 14px}
-.instance-create-impact{margin:0;color:var(--hep-muted);font-size:13px}
 .instance-dialog-actions{display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--hep-border);background:var(--hep-surface-muted)}
 .instance-danger-button{min-height:max(40px,var(--hep-hit-target));padding:8px 16px;border:1px solid #a92830;border-radius:var(--hep-control-radius);background:#a92830;color:#fff;cursor:pointer}
 .instance-danger-button:hover{filter:brightness(.95)}
@@ -186,7 +180,6 @@ export const instanceTheme = `
 .harness-instances-page .instance-state-overview .hep-overview-chart-legend>li>button{padding:10px}
 .instance-state-overview .hep-overview-chart-legend strong{font-size:20px}
 .harness-instances-page .instance-page-heading h1{font-size:23px}
-  .instance-page-heading-actions{width:100%;justify-content:flex-start}
   .instance-filter-panel,.instance-detail-header,.instance-detail-body{padding:16px}
   .instance-list-heading{padding:16px}
   .instance-detail-tabs{padding:0 16px;gap:20px}

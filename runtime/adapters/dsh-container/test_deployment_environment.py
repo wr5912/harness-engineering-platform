@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,3 +86,45 @@ def test_broken_public_configuration_does_not_block_stopping_or_reading_existing
     monkeypatch.setattr(dev, "command_delete", lambda args: observed.append(args.name))
     run_cli(dev, tmp_path, monkeypatch, ["delete", "fixture"])
     assert observed == ["fixture"]
+
+
+def test_existing_secret_does_not_hide_deployment_updates_from_execution(dev, tmp_path, monkeypatch):
+    configure(tmp_path, "runtimeEnvironment: {OLD_SETTING: current, NEW_REQUIRED: present}\n")
+    monkeypatch.setattr(dev, "REPO", tmp_path)
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    dev.write_runtime_environment(instance, {"OLD_SETTING": "previous", "LEGACY_TOKEN": "fixture"}, os.getuid(), os.getgid())
+    contract = {"source_id": "business:fixture", "required_env_names": ["NEW_REQUIRED"],
+                "optional_env_names": ["OLD_SETTING", "LEGACY_TOKEN"]}
+    args = SimpleNamespace(name="fixture", mode="verification", analysis_workspace=None)
+    current = (instance, {"asset_root": str(tmp_path), "source_id": contract["source_id"], "mode": args.mode,
+                          "runtime_environment_secret": dev.RUNTIME_ENV_SECRET_FILE})
+
+    values, sources, changed = dev.resolve_launch_environment(args, contract, current)
+    assert values == {"OLD_SETTING": "current", "NEW_REQUIRED": "present", "LEGACY_TOKEN": "fixture"}
+    assert sources == {"OLD_SETTING": "deployment", "NEW_REQUIRED": "deployment", "LEGACY_TOKEN": "instance-legacy"}
+    assert changed == ["NEW_REQUIRED", "OLD_SETTING"]
+    dev.check_environment(contract, None, values)
+
+    args.retain_runtime_env = ["OLD_SETTING"]
+    values, sources, _ = dev.resolve_launch_environment(args, contract, current)
+    assert values["OLD_SETTING"] == "previous"
+    assert sources["OLD_SETTING"] == "instance-override"
+    assert values["NEW_REQUIRED"] == "present"
+
+
+def test_launch_confirmation_rejects_changed_runtime_inputs(dev, monkeypatch, capsys):
+    monkeypatch.setenv("HEP_INSTANCE_PREVIEW_KEY", "1" * 64)
+    args = SimpleNamespace(name="fixture", mode="verification", port=18500)
+    contract = {"source_id": "business:fixture", "image": {"image_id": "sha256:" + "2" * 64},
+                "runtime_environment_values": {"LOCAL_TOKEN": "fixture-secret"}}
+    dev.confirm_launch_plan(args, contract, None)
+    args.expected_launch_digest = contract["launch_digest"]
+    dev.confirm_launch_plan(args, contract, None)
+
+    contract["runtime_environment_values"]["LOCAL_TOKEN"] = "updated-secret"
+    with pytest.raises(SystemExit):
+        dev.confirm_launch_plan(args, contract, None)
+    error = capsys.readouterr().err
+    assert "请重新预览" in error
+    assert "fixture-secret" not in error and "updated-secret" not in error

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
-import { chmod, copyFile, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,8 +9,9 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isolatedWorkspace } from '../../testkit/index.mts'
 import { createStore, readDatabaseUrl } from '../../store/store.mts'
-import { evaluationInventory, evaluationRunArtifacts, readEvaluationArtifact, saveSealedEvaluation } from '../../store/evaluation.mts'
+import { evaluationInventory, evaluationRunArtifacts, readEvaluationArtifact, recentEvaluationRuns, saveSealedEvaluation } from '../../store/evaluation.mts'
 import { setEnvironment } from '../../env/config.mts'
+import { recentRuns } from '../src/dashboard.ts'
 import { workspaceIdentity } from '../src/workspace.ts'
 import { activateInstanceDatabase, importInstances, planInstanceImport } from '../../store/instances.mts'
 import { activateBusinessControl, importBusinessControl, planBusinessControlImport, refreshBusinessProjection } from '../../store/business-control.mts'
@@ -66,6 +67,21 @@ test('评测域公共预览核对冻结摘要和 Run 身份，失败时不写入
   assert.equal(invalid.status, 1, invalid.stderr)
   assert.match(JSON.parse(invalid.stdout).issues[0].reason, /report\.md.*SHA256/)
   await assert.rejects(readFile(join(data, '.local', 'artifacts')), { code: 'ENOENT' })
+})
+
+test('最近 Run 在 PostgreSQL 权威启用且连接文件缺失时不回退旧记录', async t => {
+  const { data, program: installed } = isolatedWorkspace(t, 'hep-recent-runs-pg-required-')
+  await writeRun(join(data, 'evolution/runs', run), run)
+  await mkdir(join(installed, 'platform'))
+  await symlink(join(program, 'platform/store'), join(installed, 'platform/store'))
+  await symlink(join(program, 'runtime'), join(installed, 'runtime'))
+  const previous = process.env.HEP_ROOT
+  process.env.HEP_ROOT = installed
+  t.after(() => { if (previous === undefined) delete process.env.HEP_ROOT; else process.env.HEP_ROOT = previous })
+  const read = () => recentRuns(data, ['weather-fixture'], new AbortController().signal)
+  assert.deepEqual((await read()).map(item => item.id), [run])
+  setEnvironment({ root: installed, entries: ['HEP_DATABASE_URL_FILE=' + join(installed, 'missing-url'), 'HEP_EVALUATION_PG_ENABLED=true'] })
+  await assert.rejects(read, /数据库凭据须为权限 0600 的 PostgreSQL 连接文件/)
 })
 
 const dbFile = process.env.HEP_TEST_EVALUATION_POSTGRES_FILE
@@ -243,6 +259,19 @@ test('隔离 PG 评测域导入幂等、对账拒绝篡改并读取 Decision 和
   const overview = python('overview')
   assert.equal(overview.status, 0, overview.stderr)
   assert.ok(JSON.parse(overview.stdout).agents[0].experiments[0].runs.some(item => item.run_id === run))
+  const pending = 'run-20000000-0000-4000-8000-000000000004'
+  const unrecorded = 'run-20000000-0000-4000-8000-000000000005'
+  for (const [id, status] of [[pending, 'running'], [unrecorded, 'cancelled']]) {
+    const directory = join(data, '.local/evaluation-staging', id)
+    const manifest = { ...await writeRun(directory, id), status, created_at: '2026-11-23T00:00:00Z' }
+    await writeFile(join(directory, 'run.yaml'), Object.entries(manifest).map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n') + '\n')
+  }
+  const recent = await recentRuns(data, ['weather-fixture'], new AbortController().signal)
+  assert.deepEqual(recent.map(item => [item.id, item.experiment_id, item.status, item.effective_verdict]),
+    [[pending, source, 'running', null], [run, source, 'completed', 'passed'], [next, source, 'completed', 'passed']])
+  assert.deepEqual((await recentEvaluationRuns(data, appFile, ['weather-fixture'], 1)).map(item => item.id), [run])
+  assert.deepEqual(await recentEvaluationRuns(data, appFile, ['unrelated-agent'], 8), [])
+  for (const id of [pending, unrecorded]) await rm(join(data, '.local/evaluation-staging', id), { recursive: true })
   const third = 'run-10000000-0000-4000-8000-000000000003'
   await writeRun(join(data, '.local', 'evaluation-staging', third), third)
   const saved = python('finalize', '--run', third, '--status', 'completed')

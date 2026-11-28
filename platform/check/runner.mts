@@ -118,6 +118,7 @@ function verifyRatchet({ id, metrics }: Check, findings: Finding[], current?: Co
 
 export async function checkRepository(root: string, options: {
   point?: Point, changed?: boolean, strict?: boolean, initialize?: boolean, id?: string, messagePath?: string
+  onProgress?: (message: string) => void
 } = {}) {
   const now = new Date()
   const point = options.point ?? 'L'
@@ -150,8 +151,19 @@ export async function checkRepository(root: string, options: {
     const findings = verifyStagedBaseline(context)
     if (findings.length) results.push({ id: 'C-REV-01', mode: 'ratchet', status: 'fail', findings, accepted: [], durationMs: 0 })
   }
-  for (const check of checks) {
+  let nextProgress = 0
+  for (const [index, check] of checks.entries()) {
     const started = Date.now()
+    const phase = `[${index + 1}/${checks.length}] ${check.id}`
+    if (options.onProgress && started >= nextProgress) {
+      options.onProgress(`正在检查 ${phase}`)
+      nextProgress = started + 15_000
+    }
+    const heartbeat = options.onProgress && setInterval(() => {
+      options.onProgress?.(`正在检查 ${phase}，已用时 ${Math.floor((Date.now() - started) / 1000)} 秒`)
+      nextProgress = Date.now() + 15_000
+    }, 20_000)
+    heartbeat?.unref()
     let findings: Finding[] = []
     let accepted: Finding[] = []
     let counts: Counts | undefined
@@ -173,7 +185,7 @@ export async function checkRepository(root: string, options: {
       findings = [{ path: '.hep/checks.json', message: missing
         ? '缺少离线开发依赖。运行 pnpm --dir platform/check install --frozen-lockfile'
         : (failure as Error).message }]
-    }
+    } finally { if (heartbeat) clearInterval(heartbeat) }
     const status = error ? 'error' : !findings.length ? 'pass' : check.mode === 'warn' || grace ? 'warn' : 'fail'
     results.push({ id: check.id, mode: check.mode, status, findings, accepted, counts, durationMs: Date.now() - started })
   }
@@ -210,10 +222,13 @@ if (args.version) {
   if (args['init-ratchet'] && (args.changed || (args.point && args.point !== 'L'))) throw Error('--init-ratchet 需要 L 全量检查')
   const reports = []
   const start = Date.now()
-  for (const root of args.root ?? [process.cwd()]) {
+  const roots = args.root ?? [process.cwd()]
+  const onProgress = !args.point || args.point === 'L' ? (message: string) => console.error(`hep check ${message}`) : undefined
+  for (const [index, root] of roots.entries()) {
     try {
+      onProgress?.(`检查仓库 [${index + 1}/${roots.length}] ${resolve(root)}`)
       reports.push(await checkRepository(resolve(root), { point: args.point as Point | undefined, changed: args.changed,
-        strict: args.strict, initialize: args['init-ratchet'], id: args.id, messagePath: args['commit-msg'] }))
+        strict: args.strict, initialize: args['init-ratchet'], id: args.id, messagePath: args['commit-msg'], onProgress }))
     } catch (error) {
       reports.push({ root, ok: false, error: (error as Error).message })
     }

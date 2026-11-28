@@ -1,6 +1,5 @@
 export type HomeMode = 'general' | 'build' | 'evaluate' | 'improve' | 'manage'
 export const PLATFORM_SLOGAN = '让智能体真正可用，持续变好。'
-export const HOME_SUBTITLE = '描述目标，协同构建、评测与改进，也能处理实例和工具管理。'
 export const GENERAL_PLACEHOLDER = '例如：检查巡检助手的评测结果，定位遗漏并提出改进方案。'
 export const HOME_MODES = [
   { id: 'build', label: '构建智能体', action: '开始构建' },

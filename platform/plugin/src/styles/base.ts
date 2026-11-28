@@ -11,6 +11,8 @@ export const baseTheme = `${visualTokens}
 .harness-platform :where(button):not(:where(.harness-assistant-chat *)):active:enabled{transform:translateY(1px)}
 .harness-platform :where(button):not(:where(.harness-assistant-chat *)):disabled{opacity:.45;cursor:default}
 .harness-platform :where(button,a,input,select,textarea,summary):not(:where(.harness-assistant-chat *)):focus-visible{outline:2px solid var(--hep-focus);outline-offset:3px}
+.harness-platform button.hep-help-tooltip-trigger{display:inline-grid;place-items:center;flex:none;vertical-align:middle;width:max(28px,var(--hep-hit-target));min-height:max(28px,var(--hep-hit-target));padding:0;border:0;border-radius:50%;background:transparent;color:var(--hep-muted)}
+.harness-platform button.hep-help-tooltip-trigger:hover:enabled{background:var(--hep-primary-soft);color:var(--hep-link)}
 .harness-platform :where(input:not([type=checkbox]):not([type=radio]),select,textarea):not(:where(.harness-assistant-chat *)){border:1px solid var(--hep-border);border-radius:var(--hep-control-radius);background:var(--hep-surface);color:var(--hep-text);padding:8px 10px;min-width:0;max-width:100%;transition:border-color var(--hep-motion-fast),box-shadow var(--hep-motion-fast)}
 .harness-platform :where(input,textarea):not(:where(.harness-assistant-chat *))::placeholder{color:var(--hep-muted);opacity:.8}
 .harness-platform :where(input[type=checkbox],input[type=radio]){accent-color:var(--hep-primary)}
@@ -80,7 +82,6 @@ export const baseTheme = `${visualTokens}
 .harness-run-state[data-status=waiting],.harness-run-state[data-status=unknown],.harness-run-state[data-status=inconclusive],.harness-run-state[data-status=paused]{color:var(--hep-warning)}
 .harness-run-state[data-status=running],.harness-run-state[data-status=queued],.harness-run-state[data-status=recovering]{color:var(--hep-link)}
 .harness-guide{color:var(--hep-muted);background:var(--hep-surface-muted);padding:16px;border-radius:8px;margin-top:16px;line-height:1.8;font-size:12px}
-.harness-source{font-size:12px;color:var(--hep-muted);margin-top:18px;overflow-wrap:anywhere}
 .harness-fields{margin:8px 0;overflow-wrap:anywhere}.harness-fields>div{margin:10px 0}.harness-fields dt{font-size:12px;color:var(--hep-muted)}.harness-fields dd{margin:4px 0 0}
 .harness-password-field{display:flex;align-items:center;position:relative;min-width:0}.harness-platform .harness-password-field input{width:100%;padding-right:calc(max(36px,var(--hep-hit-target)) + 8px)}.harness-platform .harness-password-field button{position:absolute;right:4px;display:grid;place-items:center;width:max(36px,var(--hep-hit-target));min-height:max(36px,var(--hep-hit-target));padding:4px;border:0;background:transparent;color:var(--hep-muted)}
 .harness-platform[data-page=conversations]{background:transparent;pointer-events:none}.harness-platform[data-page=conversations] .harness-topbar{pointer-events:auto}.harness-platform[data-page=conversations] .harness-content{display:flex;flex-direction:column;overflow:hidden}

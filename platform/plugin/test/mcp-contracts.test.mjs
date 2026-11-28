@@ -644,8 +644,7 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
     bundle: true, platform: 'node', format: 'esm', packages: 'external', plugins: [managerSources] })
 
   await mkdir(join(data, 'config'))
-  await writeFile(join(data, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [],
-    gateway: { managementUrl: new URL('/hep/', openapi.specUrl).href } }))
+  await writeFile(join(data, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: false, agents: [] }))
   await mkdir(join(data, 'mcp'))
   const configPath = join(data, 'mcp/manager.json')
   const seededConfig = JSON.stringify({ schemaVersion: 2,

@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { activateFreshDatabase } from '../fresh-database.mts'
+import { loadEnvironment, setEnvironment } from '../../env/config.mts'
+import { reconcileBusinessAuthority } from '../../store/business-control.mts'
+import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '../../store/core.mts'
+import { evaluationDatabase } from '../../store/evaluation-registration.mts'
+import { createFeedbackStore } from '../../store/feedback.mts'
+import { createStore, readDatabaseUrl } from '../../store/store.mts'
+
+const { sql } = createRequire(new URL('../../plugin/package.json', import.meta.url))('kysely')
+const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+const imageAvailable = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0
+
+test('离线首次安装按权威顺序激活空数据库，评测反馈可以读写', { skip: !imageAvailable, timeout: 90_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-fresh-pg-'))
+  const prefix = join(root, 'program'), data = join(root, 'data')
+  const workspaceId = 'workspace-' + crypto.randomUUID()
+  mkdirSync(data)
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  const local = corePostgresPaths(data)
+  const selectedImage = corePostgresImage(local, image)
+  t.after(() => {
+    try {
+      purgeCorePostgres(local, selectedImage)
+      assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+  assert.equal((await initializeCorePostgres(prefix, data, selectedImage)).status.state, 'ready')
+
+  // 包中已有 Run 文件时，保留旧源和平台权威配置，由正式迁移命令显式处理。
+  const legacy = join(data, 'evolution/runs/legacy-run')
+  mkdirSync(legacy, { recursive: true })
+  writeFileSync(join(legacy, 'run.json'), '{}')
+  assert.deepEqual(await activateFreshDatabase(prefix, data, selectedImage), { status: 'requires-migration', reason: 'legacy-files' })
+  assert.equal(evaluationDatabase(prefix), undefined)
+  rmSync(legacy, { recursive: true })
+
+  const cli = fileURLToPath(new URL('../fresh-database.mts', import.meta.url))
+  const result = spawnSync(process.execPath, [cli, prefix, data, selectedImage], { encoding: 'utf8', timeout: 80_000 })
+  assert.equal(result.status, 0, result.stderr)
+  const domains = ['instances', 'business-control', 'evaluation']
+  assert.deepEqual(JSON.parse(result.stdout), { status: 'activated', domains })
+  const config = loadEnvironment({ root: prefix })
+  assert.equal(config.HEP_INSTANCE_PG_ENABLED.value, true)
+  assert.equal(config.HEP_BUSINESS_CONTROL_PG_ENABLED.value, true)
+  assert.equal(config.HEP_EVALUATION_PG_ENABLED.value, true)
+  assert.deepEqual(await activateFreshDatabase(prefix, data, selectedImage), { status: 'requires-migration', reason: 'registered-workspace' })
+  const database = evaluationDatabase(prefix)
+  assert.equal(database, local.appUrlFile)
+  assert.deepEqual((await reconcileBusinessAuthority(data, database)).issues, [])
+  const feedback = createFeedbackStore(data, database)
+  assert.deepEqual(await feedback.list(), [])
+  const receipt = await feedback.receive({
+    idempotency_key: 'local-fixture', agent_id: 'zz-test-example', source_id: 'business:zz-test-example', source_digest: 'sha256:' + 'b'.repeat(64),
+    instance_id: 'zz-test-fixture', runtime_generation: 'generation-fixture', session_id: 'session-fixture', message_id: 'reply-fixture',
+    selected_turn_ids: ['reply-fixture'], rating: 'positive', native_version: '1',
+  })
+  assert.equal(receipt.status, 'received')
+  assert.deepEqual((await feedback.list()).map(entry => entry.id), [receipt.feedback.id])
+
+  const db = createStore(readDatabaseUrl(database))
+  try {
+    const { rows } = await sql`select domain, row_count from hep.domain_imports
+      where workspace_id = ${workspaceId} and activated_at is not null order by activated_at`.execute(db)
+    assert.deepEqual(rows.map(row => row.domain), domains)
+    assert.ok(rows.every(row => Number(row.row_count) === 0))
+  } finally { await db.destroy() }
+  const archives = join(data, '.local/backups/postgres')
+  const [backup] = readdirSync(archives)
+  assert.deepEqual(readdirSync(join(archives, backup)).sort(), domains.flatMap(domain => [domain + '.dump', domain + '.dump.sha256']).sort())
+  setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + join(root, 'external.url')] })
+  assert.deepEqual(await activateFreshDatabase(prefix, data, selectedImage), { status: 'requires-migration', reason: 'external-database' })
+})

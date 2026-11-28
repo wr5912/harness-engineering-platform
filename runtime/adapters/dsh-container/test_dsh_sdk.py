@@ -34,7 +34,7 @@ class TestSdkMode:
                     "environment_defaults": {"SERVICE_URL": "http://default.test", "OPTIONAL_MODEL": ""}}
         identity = {"image_id": "image", "image_build_fingerprint": "fingerprint"}
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(dev.os.environ, {"SERVICE_URL": ""}, clear=True))
+            stack.enter_context(mock.patch.dict(dev.os.environ, {"SERVICE_URL": "", "HEP_TEST_INSTANCE_REGISTRY": "file"}, clear=True))
             stack.enter_context(mock.patch.object(dev, "REPO", tmp_path))
             returns = {"resolve": contract, "instance_dir": tmp_path, "existing_instance": None,
                        "running_dsh_image_id": (None, False), "read_model_policy": {
@@ -47,7 +47,7 @@ class TestSdkMode:
             for name in ["require_unused_docker_name", "assert_direct_model_available", "check_environment",
                          "assert_asset_dependencies", "check_managed_plugin_dependencies"]:
                 stack.enter_context(mock.patch.object(dev, name))
-            launch = stack.enter_context(mock.patch.object(dev.subprocess, "Popen"))
+            launch = stack.enter_context(mock.patch.object(dev, "start_sdk_worker"))
             launch.return_value.wait.return_value = 0
             dev.command_sdk_run(types.SimpleNamespace(source="business:sdk-example", instance="sdk-example", input_file=str(path)))
             environment = launch.call_args.kwargs["env"]
@@ -103,7 +103,7 @@ class TestSdkMode:
                  mock.patch.object(dev, "existing_instance", return_value=(target, manifest)), \
                  mock.patch.object(dev, "validate_existing_identity"), \
                  mock.patch.object(dev, "require_docker_registration") as inspect, \
-                 mock.patch.object(dev.subprocess, "Popen") as launch:
+                 mock.patch.object(dev, "start_sdk_worker") as launch:
                 with pytest.raises(SystemExit):
                     dev.command_sdk_run(types.SimpleNamespace(source="experiment:example", instance="sdk-example", input_file=str(input_file)))
                 inspect.assert_not_called()
@@ -163,7 +163,7 @@ class TestSdkMode:
                  mock.patch.object(dev, "assert_direct_model_available"), \
                  mock.patch.object(dev, "check_environment"), \
                  mock.patch.object(dev, "validate_image_identity", side_effect=preparing), \
-                 mock.patch.object(dev.subprocess, "Popen") as launch, contextlib.redirect_stdout(io.StringIO()):
+                 mock.patch.object(dev, "start_sdk_worker") as launch, contextlib.redirect_stdout(io.StringIO()):
                 with pytest.raises(SystemExit):
                     dev.command_sdk_run(types.SimpleNamespace(source="experiment:example", instance="sdk-example", input_file=str(path)))
                 launch.assert_not_called()

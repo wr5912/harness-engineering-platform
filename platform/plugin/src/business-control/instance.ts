@@ -5,7 +5,7 @@ import { postgresInstanceRegistry, readInstanceRegistration } from '../../../sto
 import { readGatewayProjection } from './route-projection.ts'
 import type { InstanceBinding, InstanceProviderBindings } from './contracts.ts'
 
-export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
+export interface BusinessGatewayInstance { agentId: string; instanceId: string; sourceId?: string; sourceDigest?: string; runtimeGeneration?: string; accessMode?: 'authenticated' | 'anonymous'; identityMode?: 'development' | 'published'; providerBindings?: InstanceProviderBindings }
 export interface RegisteredBusinessInstance { binding: InstanceBinding; origin: string; basePath: string; feedbackSourceId?: string }
 
 export function pendingInstanceDelete(assetRoot: string, name: string): string {
@@ -37,7 +37,7 @@ export function registeredGatewayRoute(assetRoot: string, manifest: Record<strin
   if (!['anonymous', 'authenticated'].includes(control?.access_mode)
     || !['development', 'published'].includes(control?.identity_mode)) return
   const registration: BusinessGatewayInstance = { agentId: manifest.agent_id, instanceId: manifest.name,
-    sourceId: manifest.source_id, sourceDigest: control.source_digest,
+    sourceId: manifest.source_id, sourceDigest: control.source_digest, runtimeGeneration: control.runtime_generation,
     accessMode: control.access_mode, identityMode: control.identity_mode,
     ...(control.provider_bindings && typeof control.provider_bindings === 'object' && !Array.isArray(control.provider_bindings) ? { providerBindings: control.provider_bindings } : {}) }
   validateBusinessInstance(assetRoot, registration, manifest)

@@ -1,12 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Worker } from 'node:worker_threads'
+import { isSitePath } from '../../../../platform/paths.mts'
 export { transformClientUrls } from './client-urls.ts'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => any
 
 /** 在原生注册边界挂载站点；协议、路由所有者与流式响应继续由 DSH 执行。 */
 export function createMountedWebServer(NativeWebServer: any, basePath: string, productTitle?: string, configSchema = NativeWebServer.Config): any {
-  if (!/^\/(?:[a-z][a-z0-9-]*\/)+$/.test(basePath)) throw new Error(`无效 Web 基址：${basePath}`)
+  if (!isSitePath(basePath)) throw new Error(`无效 Web 基址：${basePath}`)
   const prefix = basePath.slice(0, -1)
   return class MountedWebServer extends NativeWebServer {
     static Config = configSchema

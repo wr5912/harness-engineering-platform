@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { run } from './fsutil.mts'
 import { sha256Text } from './manifest.mts'
 import type { Arch } from './manifest.mts'
-import type { RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
+import { assertStandaloneRuntimeRole, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 export interface ImageInfo {
   id: string
@@ -49,12 +49,11 @@ export function inspectImage(target: string): ImageInfo {
 }
 
 export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env, role: RuntimeRole = 'standalone'): { tag: string; fingerprint: string } {
-  const script = join(programRoot, 'runtime', 'adapters', 'dsh-container', 'source_contract.py')
-  const python = env.HEP_PYTHON || env.HARNESS_PYTHON
-  if (!python) throw new Error('请通过统一环境入口选择 Python 后读取镜像来源')
+  const script = join(programRoot, 'runtime', 'adapters', 'dsh-container', 'image-identity.mts')
+  const node = env.HEP_NODE || env.HARNESS_NODE || process.execPath
   const args = [script, '--image-identity-for', `linux/${arch}`]
   if (role !== 'standalone') args.push('--runtime-role', role)
-  return JSON.parse(run(python, args, { env }))
+  return JSON.parse(run(node, args, { env }))
 }
 
 export function imageSourceWarnings(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string; role?: RuntimeRole }, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -217,6 +216,12 @@ export function verifyImageInfo(info: ImageInfo, expected: { id?: string; arch?:
     }
   }
   return problems
+}
+
+export function verifyStandaloneImageInfo(info: ImageInfo, expected: { id?: string; arch: Arch; fingerprint: string }): string[] {
+  try { assertStandaloneRuntimeRole(info.labels) }
+  catch (error) { return [(error as Error).message] }
+  return verifyImageInfo(info, expected)
 }
 
 export function imageArchiveName(tag: string | undefined, archive: string): string {

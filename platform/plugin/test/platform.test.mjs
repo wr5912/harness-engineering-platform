@@ -62,6 +62,10 @@ test('智能体详情一次观察返回当前版本实例和同 Agent 全部实�
   assert.deepEqual(actual.value.loaded_instance.instances, [observed[0]])
   assert.deepEqual(actual.value.loaded_instance.agent_instances, observed.slice(0, 2))
   unavailable = true
+  const evaluation = await handler('agents/detail', { agent_id: 'alpha', include_instances: false }, signal)
+  assert.equal(evaluation.ok, true)
+  assert.deepEqual(evaluation.value.loaded_instance, { status: 'not_queried' })
+  assert.equal(reads, 1)
   const unknown = await handler('agents/detail', { agent_id: 'alpha' }, signal)
   assert.deepEqual(unknown.value.loaded_instance, { status: 'unknown', reason: '实例观察不可用' })
   assert.equal(reads, 2)

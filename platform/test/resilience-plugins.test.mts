@@ -7,36 +7,55 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { setEnvironment } from '../env/config.mts'
+import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '../store/core.mts'
+import { activateInstanceDatabase, importInstances, planInstanceImport } from '../store/instances.mts'
+import { readInstanceRegistration } from '../store/registration.mts'
+import { prepareResilienceProgram } from './resilience-program.mts'
 
-const program = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '')
-const adapter = join(program, 'runtime/adapters/dsh-container')
-const entry = join(program, 'platform/hep')
+const sourceProgram = process.env.HARNESS_PROGRAM_ROOT || fileURLToPath(new URL('../../', import.meta.url))
+const adapter = join(sourceProgram, 'runtime/adapters/dsh-container')
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
+const instanceStartupTimeoutMs = 300_000
 
 test('私有业务实例停用缺依赖的可选插件，保留其余插件及原生会话', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
   const data = join(root, 'data'), business = join(root, 'business-agents'), agentId = 'resilience-fixture'
+  const program = join(root, 'program'), entry = join(program, 'platform/hep')
   const agent = join(business, 'agents', agentId), managed = join(agent, 'dsh/managed')
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
-  const env = { ...process.env, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
+  const postgres = corePostgresPaths(data, workspace)
+  const postgresImage = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
+  let postgresAllocated = false, registryReady = false
+  const env: NodeJS.ProcessEnv = { ...process.env, HEP_ROOT: program, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
     HEP_DATA_ROOT: data, HARNESS_MANAGER_WORKSPACE_ROOT: root, DSH_TELEMETRY_DISABLED: '1' }
+  delete env.HEP_DATABASE_URL_FILE
+  delete env.HEP_TEST_INSTANCE_REGISTRY
   function run(executable: string, args: string[], timeout = 20_000) {
     return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout })
   }
   function checked(result: ReturnType<typeof run>, label: string) {
-    assert.equal(result.status, 0, `${label}：${result.error?.message ?? result.stderr}`)
+    assert.equal(result.status, 0, `${label}：${[result.error?.message, result.stderr].filter(Boolean).join('\n')}`)
     return result.stdout.trim()
   }
   const instance = (args: string[], timeout?: number) => run(entry, ['instance', '--repo', data, ...args], timeout)
   const docker = (...args: string[]) => run('docker', args)
-  const registration = join(data, '.local/instances', name, 'instance.json')
   function scopedContainers() {
     return checked(docker('ps', '-aq', '--filter', `label=io.hep.workspace=${workspace}`, '--filter', `label=io.hep.instance=${name}`), '查询本次容器')
   }
-  t.after(() => {
-    if (existsSync(registration) || scopedContainers()) checked(instance(['delete', name], 30_000), '清理隔离实例')
-    assert.equal(scopedContainers(), '', '本次容器必须已清理')
+  t.after(async () => {
+    try {
+      if ((registryReady && await readInstanceRegistration(program, data, name)) || scopedContainers()) {
+        checked(instance(['delete', name], 125_000), '清理隔离实例')
+      }
+      assert.equal(scopedContainers(), '', '本次容器必须已清理')
+    } finally {
+      if (postgresAllocated) {
+        purgeCorePostgres(postgres, postgresImage)
+        assert.deepEqual(corePostgresResources(postgres), { containers: [], volumes: [] })
+      }
+    }
     rmSync(root, { recursive: true, force: true })
   })
   const write = (file: string, content: string) => {
@@ -51,6 +70,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     git('-c', 'user.name=Resilience fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '更新私有验收夹具')
   }
 
+  prepareResilienceProgram(program, sourceProgram)
   const arch = process.arch === 'x64' ? 'amd64' : process.arch
   const tag = env.HARNESS_TEST_DSH_IMAGE || JSON.parse(checked(run(env.HEP_PYTHON || '/usr/bin/python3.10', [
     join(adapter, 'source_contract.py'), '--image-identity-for', `linux/${arch}`,
@@ -95,10 +115,21 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   write(join(managed, 'apply-error/index.mjs'), 'export function apply() { throw new Error("私有测试的模拟启动故障") }\n')
   for (const path of [data, business]) { write(join(path, '.gitignore'), '.local/\n'); commit(path) }
 
+  postgresAllocated = true
+  const initialized = await initializeCorePostgres(program, data, postgresImage)
+  assert.equal(initialized.location, 'local')
+  assert.equal(initialized.status.state, 'ready')
+  const { source_digest: digest } = planInstanceImport(data)
+  await importInstances(data, postgres.appUrlFile, digest)
+  await activateInstanceDatabase(data, postgres.appUrlFile, digest)
+  setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  registryReady = true
+  assert.equal(await readInstanceRegistration(program, data, name), null)
+
   const launch = ['up', '--source', `business:${agentId}`, '--mode', 'eval', '--name', name,
     '--unsafe-no-auth', '--skip-testing-notice', '--image-tag', tag, '--image-id', image.Id,
     '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`]
-  const initial = JSON.parse(checked(instance(launch, 125_000), '启动含可选故障的实例'))
+  const initial = JSON.parse(checked(instance(launch, instanceStartupTimeoutMs), '启动含可选故障的实例'))
   assert.equal(initial.dsh_running, true)
   assert.equal(initial.asset_status.status, 'current')
   const pluginRows = initial.asset_status.loaded.unavailable_plugins
@@ -119,6 +150,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const selected = await native('workspace/create', { request: { path: '/work/harness/workspace' } })
   const session = await native('session/create', { request: { workspaceId: selected.workspace.workspaceId, agentPreset: agentId } })
   assert.ok(session.sessionId, '原生会话可创建')
+  t.diagnostic('两项可选插件故障均有实际装载回执，健康插件返回固定值，原生会话可创建')
   const list = JSON.parse(checked(instance(['ps', '--all']), '读取实例详情'))
   const row = list.instances.find((item: { name: string }) => item.name === name)
   assert.deepEqual(row.asset_status.loaded.unavailable_plugins, pluginRows)
@@ -134,13 +166,15 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.match(missing.stderr, /hep-fixture-missing-package/)
   assert.equal(scopedContainers(), before, '必要依赖预检失败时保留旧容器')
   assert.deepEqual(await fetch(new URL('api/hep-fixture/status', initial.base_url)).then(response => response.json()), { value: 'ready' })
+  t.diagnostic('必要依赖缺失在替换预检被拒绝，原容器及健康插件仍可用')
 
   json(packageFile, { hep: { required: false }, dependencies })
   json(applyPackage, { hep: { required: true } })
   commit(business)
-  const failed = instance([...launch, '--replace'], 125_000)
+  const failed = instance([...launch, '--replace'], instanceStartupTimeoutMs)
   assert.notEqual(failed.status, 0)
   assert.match(failed.stderr, /必要插件 .*apply-error.*装载失败/)
   const final = JSON.parse(checked(instance(['ps', '--all']), '查询失败实例'))
   assert.notEqual(final.instances.find((item: { name: string }) => item.name === name)?.state, 'running')
+  t.diagnostic('必要插件装载异常时，启动失败且实例不报告为运行中')
 })

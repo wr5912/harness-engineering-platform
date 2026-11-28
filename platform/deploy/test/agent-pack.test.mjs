@@ -18,8 +18,9 @@ import { validateStandaloneConfig } from '../../plugin/src/standalone/config.ts'
 import { agentCommand } from '../agent/process.mts'
 import { preparedBuildNpm } from '../../build-env.mts'
 import { candidateDigest, candidateFiles } from '../../plugin/src/tasks/files.ts'
+import { processBirth } from '../../plugin/src/platform-entry.ts'
 
-import { fixture, write, elf, command, catalog, exportRecord } from './agent-fixture.mjs'
+import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
 test('所选版本的独立媒体从已准备的业务构建取客户端，缺件与损坏缓存拒绝出包', async t => {
   const f = fixture(t), directory = 'dsh/managed/voice'
@@ -99,10 +100,16 @@ test('业务制品组按相同内容锁发布、恢复工作区和装入独立 Z
     write(path, bytes)
     return { name, path, bytes, sha256: sha256File(path) }
   })
-  const checksums = `${assets}/SHA256SUMS`
+  const checksums = 'dsh/managed/voice/SHA256SUMS'
   const lockedChecksums = files.map(file => `${file.sha256}  ${file.name}\n`).join('')
   write(join(f.candidate, checksums), lockedChecksums)
-  write(join(f.candidate, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: files.map(file => file.name) }] }))
+  const declaration = join(f.candidate, 'dsh/managed/artifacts.json')
+  const declare = directory => write(declaration, JSON.stringify({ schemaVersion: 1, groups: [{ checksums, directory, files: files.map(file => file.name) }] }))
+  for (const directory of ['dsh/workspace', 'dsh/managed/../workspace', '/dsh/managed/voice', null]) {
+    declare(directory)
+    assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /业务制品必须位于 dsh\/managed|路径必须是工作区内的 POSIX 相对路径|业务制品组目录/)
+  }
+  declare(assets)
   const digest = agentCandidateDigest(f.candidate)
   rmSync(files[1].path)
   assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /制品缺失/)
@@ -203,7 +210,10 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
   const source = '- id: mcp-session-manager\n  config:\n    servers:\n      - { id: local, url: /mcp/groups/local/v2 }\n      - { id: inherited, url: /mcp/groups/inherited/v2 }\n      - { id: history, url: "https://legacy.invalid/hep/mcp/groups/history/v2" }\n'
   write(managed, source)
   write(join(f.data, 'config/sites.json'), '{"platform":"/current/"}')
-  write(join(f.data, 'config/business-access.json'), '{"gateway":{"managementUrl":"https://publish.invalid:18400/current/"}}')
+  write(join(f.data, '.local/platform-service/state.json'), JSON.stringify({
+    phase: 'running', pid: process.pid, birth: processBirth(process.pid), dataRoot: f.data, programRoot: f.program,
+    publicUrl: 'https://publish.invalid:18400/current/',
+  }))
   const userUrl = 'https://configured.invalid/mcp/groups/local/v2'
   const declaredUrl = id => `https://publish.invalid:18400/current/mcp/groups/${id}/v2`
   const seedFile = join(f.root, 'explicit-seed.json'), pnpm = join(f.root, 'tools/pnpm')
@@ -247,7 +257,8 @@ test('独立包 CLI 离线缺少 Runtime 时不构建、不联网且不留下半
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /离线准备缺少兼容的 standalone Runtime.*linux\/amd64.*sha256:.*--image-archive/)
   assert.doesNotMatch(result.stderr, /unexpected-pnpm|unexpected-platform-build/)
-  assert.ok(readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse).every(args => args[0] === 'image' && args[1] === 'inspect'))
+  const dockerCalls = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.ok(dockerCalls.every(args => args[0] === 'image' && (args[1] === 'inspect' || args[1] === 'ls' && args.includes('--filter'))))
   assert.equal(existsSync(join(f.resources, 'resources.json')), true)
   assert.equal(existsSync(join(f.out, 'manifest.json')), false)
   assert.equal(existsSync(f.out) && readdirSync(f.out).some(name => name.endsWith('.partial')), false)
@@ -346,6 +357,9 @@ test('资源清单缺少镜像 ID 时使用已核验归档中的实际身份', a
 
 test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 manifest 或普通预览', async t => {
   const f = fixture(t), messages = []
+  const harness = join(f.candidate, 'harness.yaml')
+  write(harness, readFileSync(harness, 'utf8') + '\nproject_workspace: {path: project}\n')
+  write(join(f.candidate, 'project/任务模板.md'), '冻结的任务工作区种子')
   write(join(f.business, 'manifest.yaml'), `agents:
 - {agent_id: alpha, path: agents/alpha, status: active}
 - {agent_id: retired, path: agents/retired, status: inactive}
@@ -375,9 +389,12 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   zipExtract(result.archive, extracted)
   assert.equal(readFileSync(join(extracted, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
   assert.equal(existsSync(join(extracted, 'install.sh')), false)
-  assert.ok(existsSync(join(extracted, 'standalone_agent_launcher')))
-  assert.equal(statSync(join(extracted, 'standalone_agent_launcher')).mode & 0o777, 0o755)
-  const compose = JSON.parse(readFileSync(join(extracted, 'config/compose.yaml'), 'utf8'))
+  assert.equal(existsSync(join(extracted, 'standalone_agent_launcher')), false)
+  assert.equal(statSync(join(extracted, 'dsh-dev')).mode & 0o777, 0o755)
+  const compose = exportedCompose(extracted)
+  assert.equal(readFileSync(join(extracted, 'harness/project/任务模板.md'), 'utf8'), '冻结的任务工作区种子')
+  assert.equal(compose.services.dsh.working_dir, '/work/project')
+  assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/work/project' && !volume.read_only))
   for (const service of Object.values(compose.services)) {
     assert.equal(service.environment.HOME, '/var/lib/dsh'); assert.equal(service.environment.DSH_HOME, '/var/lib/dsh')
     assert.equal(service.image, result.manifest.image.id)
@@ -386,19 +403,19 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   }
   const healthcheck = compose.services.dsh.healthcheck
   assert.equal(compose.services.dsh.restart, 'unless-stopped')
-  assert.equal(compose.services.init.restart, undefined)
+  assert.equal(compose.services['home-init'].restart, undefined)
   assert.deepEqual(compose.services.dsh.logging, { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } })
-  assert.deepEqual(compose.services.init.secrets.map(secret => secret.source), ['standalone_seed', 'standalone_environment'])
+  assert.deepEqual(compose.services['home-init'].secrets.map(secret => secret.source), ['standalone_seed', 'standalone_environment'])
   assert.equal(compose.services.dsh.secrets, undefined)
   assert.ok(!compose.services.dsh.volumes.some(volume => volume.source === './config/seed'))
   assert.equal(healthcheck.start_period, '180s')
   assert.equal(healthcheck.retries, 30)
-  assert.deepEqual(healthcheck.test.slice(-3), ['3080', '/assistant/', 'bridge-ipv4'])
-  assert.deepEqual(readdirSync(extracted).sort(), ['config', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'runtime-dependencies.validation.json', 'standalone_agent_launcher'])
+  assert.deepEqual(healthcheck.test.slice(-3), ['18500', '/assistant/', 'bridge-ipv4'])
+  assert.deepEqual(readdirSync(extracted).sort(), ['config', 'dsh-dev', 'harness', 'host-resources', 'images', 'manifest.json', 'runtime', 'runtime-dependencies.validation.json'])
   const audit = JSON.parse(readFileSync(join(extracted, 'runtime-dependencies.validation.json'), 'utf8'))
   assert.equal(audit.status, 'passed')
   assert.deepEqual(audit.agentReports.map(({ agent, problems }) => [agent, problems]), [['alpha', []]])
-  assert.deepEqual(readdirSync(join(extracted, 'runtime')), ['bootstrap-docker.sh'])
+  assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node'])
   assert.equal(JSON.parse(readFileSync(join(extracted, 'host-resources/manifest.json'), 'utf8')).arch, f.input.arch)
   assert.ok(statSync(join(extracted, 'host-resources/docker-compose')).mode & 0o111)
   assert.ok(result.manifest.source.harnessSha256)
@@ -527,7 +544,7 @@ test('Python 依赖由标准镜像提供，不复制宿主 venv 或 vendor', asy
   const result = await packAgent(f.input)
   const extracted = join(f.root, 'python-package')
   zipExtract(result.archive, extracted)
-  assert.deepEqual(readdirSync(join(extracted, 'runtime')), ['bootstrap-docker.sh'])
+  assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['bootstrap-docker.sh', 'dsh-dev.mjs', 'node'])
   assert.equal(existsSync(join(extracted, 'harness/dsh/workspace/.venv')), false)
   const environment = JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8'))
   assert.equal(environment.PYTHONPATH, undefined)

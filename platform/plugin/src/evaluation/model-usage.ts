@@ -1,4 +1,4 @@
-import { isLocalModelRoute, modelInvocationEvidence, normalizeTokenUsage, type ModelAttempt, type ModelRole } from './model-attempts.ts'
+import { isLocalModelRoute, MODEL_DELIVERY_RECEIPT, modelInvocationEvidence, normalizeTokenUsage, type ModelAttempt, type ModelRole } from './model-attempts.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../business-control/local-capabilities.ts'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
@@ -10,6 +10,40 @@ type Role = ModelRole
 export type UsageTrace = { path: string; rows: { session_log?: string; event?: Event }[] }
 type Session = { id: string; seeded: boolean; role: Role; events: Map<number, Event> }
 type ReadModelEvidence = (path: 'evidence/managed/role-tool-matrix.yaml' | 'evidence/analysis/harness.json') => Buffer | undefined
+
+export const MODEL_LOCAL_OUTPUT_RECEIPT = 'plugin:hep-model-meter/local-output'
+export type ModelLocalOutputReceipt = { turn: number; step: number; provider: string; model: string; reply_sha256: string }
+
+function hasValidLocalOutputFacts(data: Record<string, any>) {
+  if (('model_invocation' in data && typeof data.model_invocation !== 'boolean')
+    || ('usage' in data && normalizeTokenUsage(data.usage) === null)) return false
+  if (!('stream' in data)) return true
+  return Array.isArray(data.stream) && data.stream.every((record: any) => {
+    if (record?.type !== 'chunk') {
+      return ['text-chunks', 'reasoning-chunks', 'tool-call-chunks'].includes(record?.type) && !('chunk' in record)
+    }
+    const chunk = record.chunk
+    return typeof chunk?.type === 'string' && (chunk.type !== 'usage' || normalizeTokenUsage(chunk.usage) !== null)
+  })
+}
+
+/** 只有本机运行插件留下的正文凭据与原生追加记录一致，才可能确认该尝试在本机完成。 */
+function matchesLocalOutput(event: Event, receipts: Event[]) {
+  const settled = event.data
+  if (event.type !== 'assistant/message' || event.surfaceOp !== 'append' || !settled || typeof settled !== 'object'
+    || (settled.interrupted !== undefined && settled.interrupted !== false) || receipts.length !== 1
+    || !hasValidLocalOutputFacts(settled)) return false
+  const [receipt] = receipts
+  const data = receipt.data, message = settled.message, source = message?.source
+  if (receipt.ignorable !== true || !data || data.turn !== settled.turn || data.step !== settled.step
+    || !Number.isSafeInteger(data.turn) || data.turn < 1 || !Number.isSafeInteger(data.step) || data.step < 1
+    || message?.role !== 'assistant' || typeof message.id !== 'string' || !message.id
+    || source?.kind !== 'model' || typeof source.provider !== 'string' || !source.provider
+    || typeof source.model !== 'string' || !source.model || data.provider !== source.provider || data.model !== source.model
+    || !Array.isArray(message.content) || !message.content.every((part: any) => part?.type === 'text' && typeof part.text === 'string')) return false
+  const text = message.content.map((part: { text: string }) => part.text).join('\n')
+  return !!text.trim() && data.reply_sha256 === createHash('sha256').update(text).digest('hex')
+}
 
 /** 只读本次 Run 的原文字节；历史记录不从当前 Candidate 补写声明。 */
 function lockedLocalModelRoutes(inputs: Record<string, any>, read: ReadModelEvidence): LocalModelRoute[] {
@@ -192,8 +226,9 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
     if (event.type === 'assistant/attempt' || event.data?.interrupted === true) { failed++; tokensKnown = false }
     addUsage(sampleOf(event.data))
   }
-  function settle(session: Session, event: Event, route: any, reason: string) {
+  function settle(session: Session, event: Event, route: any, reason: string, localOutput = false) {
     const evidence = modelInvocationEvidence(route, factsOf(event.data))
+    if (localOutput && evidence === 'unknown') return 'none'
     if (evidence === 'invoked') count(session, event)
     else if (evidence !== 'none') {
       unknown.add(evidence === 'conflict' ? 'model-invocation-evidence-conflict' : reason)
@@ -209,7 +244,8 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
     const events = marker ? all.filter(event => event.seq! > marker.seq!) : all
     let previousSeq = marker?.seq ?? -1
     let turn: number | undefined, nativeRoute: any
-    let step: { turn: number; step: number; state: 'open' | 'message' | 'attempt' | 'retry'; headers: any[] } | undefined
+    let step: { turn: number; step: number; startSeq: number; state: 'open' | 'message' | 'attempt' | 'retry'; headers: any[]; receipts: Record<string, any>[]; localOutputs: Event[] } | undefined
+    const deliveries = new Map<number, number>()
     const compacting = new Map<string, boolean>()
     const titleRequests = new Map<string, { count: number; controlled: boolean }>()
     let automaticTitlePending = false
@@ -253,16 +289,35 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
         turn = data.turn
       } else if (event.type === 'step/start') {
         if (step || turn !== data.turn) unknown.add('step-boundary-invalid')
-        step = { turn: data.turn, step: data.step, state: 'open', headers: [] }
+        step = { turn: data.turn, step: data.step, startSeq: event.seq!, state: 'open', headers: [], receipts: [], localOutputs: [] }
       } else if (event.type === 'session-log-deepseek/delivery-accepted') {
-        // 只有 Session/水位的 HTTP 接受不能唯一归属某个原生、标题或图尝试。
         if (data.sessionId === session.id && data.sessionFormatVersion === 4 && Number.isSafeInteger(data.throughSeq))
-          unknown.add('delivery-request-association-unproven')
+          deliveries.set(event.seq!, data.throughSeq)
+      } else if (event.type === MODEL_DELIVERY_RECEIPT) {
+        if (step?.state === 'open' && event.ignorable === true) step.receipts.push(data)
+      } else if (event.type === MODEL_LOCAL_OUTPUT_RECEIPT) {
+        if (step?.state === 'open') step.localOutputs.push(event)
+        else unknown.add('local-output-receipt-boundary-invalid')
       } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
         if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'open') unknown.add('attempt-boundary-invalid')
         else {
           const route = settledRoute(data)
-          settle(session, event, route, 'attempt-invocation-unproven')
+          const local = matchesLocalOutput(event, step.localOutputs)
+          const { startSeq } = step
+          const deliveryInStep = local && (step.receipts.length > 0 || [...deliveries.keys()].some(seq => seq >= startSeq))
+          const evidence = settle(session, event, route, 'attempt-invocation-unproven', local && !deliveryInStep)
+          if (step.localOutputs.length && !local) unknown.add('local-output-receipt-unproven')
+          if (local && (deliveryInStep || evidence === 'invoked')) unknown.add('model-invocation-evidence-conflict')
+          // 只有执行进程的原生 Loop 凭据与同一尝试的供应商结算一致时，才消解该条水位。
+          if (event.type === 'assistant/message' && evidence === 'invoked' && step.receipts.length === 1) {
+            const receipt = step.receipts[0]!, source = data.message?.source, usage = normalizeTokenUsage(sampleOf(data))
+            const throughSeq = deliveries.get(receipt.delivery_seq)
+            if (throughSeq !== undefined && throughSeq >= 0 && throughSeq < receipt.delivery_seq && receipt.delivery_seq >= step.startSeq
+              && source?.kind === 'model' && source.provider && source.model
+              && receipt.provider === source.provider && receipt.model === source.model
+              && usage?.input != null && usage.total != null && usage.input === receipt.usage?.input
+              && usage.output === receipt.usage?.output && usage.total === receipt.usage?.total) deliveries.delete(receipt.delivery_seq)
+          }
           nativeRoute = route
           step.state = event.type === 'assistant/message' ? 'message' : 'attempt'
         }
@@ -271,7 +326,7 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
         else step.state = 'retry' // 本地 adapter 错误也可重试；重试事件不补造模型调用。
       } else if (event.type === 'llm/retry-started') {
         if (!step || step.turn !== data.turn || step.step !== data.step || step.state !== 'retry') unknown.add('retry-boundary-invalid')
-        else { step.state = 'open'; step.headers = [] }
+        else { step.state = 'open'; step.startSeq = event.seq!; step.headers = []; step.receipts = []; step.localOutputs = [] }
       } else if (event.type === 'step/end') {
         if (!step || step.turn !== data.turn || step.step !== data.step || step.state === 'open') unknown.add('attempt-settlement-missing')
         step = undefined
@@ -288,6 +343,7 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
         compacting.delete(data.compactionId)
       }
     }
+    if (deliveries.size) unknown.add('delivery-request-association-unproven')
     if (step || turn !== undefined || compacting.size) unknown.add('request-lifecycle-in-progress')
     if ([...titleRequests.values()].some(item => item.count > 0 && !item.controlled)) unknown.add('auxiliary-title-request-outcome-missing')
     if (automaticTitlePending) unknown.add('auxiliary-title-generation-unsettled')
@@ -344,7 +400,7 @@ export function measureModelUsage(files: UsageTrace[], options: { attempts?: Mod
     failed_model_calls: unknown.size ? null : failed, observed_failed_model_calls: failed,
     auxiliary_model_calls: auxiliary, auxiliary_requests_observed: auxiliaryRequests,
     model_calls_by_role: byRole, model_calls_by_model_role: byModelRole, model_calls_complete: unknown.size === 0,
-    model_calls_basis: '按实际调用标记与正向供应商用量核对根/子请求、压缩、标题和图尝试；Session/seq与attempt去重，注册位置不证明零推理，重试、HTTP错误或未归属HTTP记录不补调用。',
+    model_calls_basis: '按实际调用标记与正向供应商用量核对根/子请求、压缩、标题和图尝试。用同一步的原生正文凭据确认本机输出。按 Session/seq 和 attempt 去重，注册位置不证明零推理，重试、HTTP错误或未归属HTTP记录不补调用。',
     model_calls_unknown_reasons: [...unknown], token_usage: tokensKnown && !unknown.size ? tokens : null,
     observed_token_usage: tokenSamples ? tokens : null,
     token_usage_complete: tokensKnown && !unknown.size,

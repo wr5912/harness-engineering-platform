@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { runtimeModule, runtimeRequire } from '../adapters/dsh-web/src/resolve-runtime.ts'
 import { workspaceIdentity } from '../../platform/plugin/src/workspace.ts'
+import { runningPlatformEntry } from '../../platform/plugin/src/platform-entry.ts'
 import { redactRunText } from '../../platform/plugin/src/agents/run-files.ts'
 import { assetText } from '../../platform/plugin/src/agents/asset-text.ts'
 
@@ -37,14 +38,9 @@ function safePublicText(raw: string, secrets = new Set<string>()) {
 function platformReadBinding(assetRoot: string, value: string) {
   requireValue(isAbsolute(assetRoot), 'ABSOLUTE_WORKSPACE_AND_OUTPUT_REQUIRED')
   const root = realpathSync(assetRoot), url = baseUrl(value), identity = workspaceIdentity(root)
-  const registered = json(join(root, 'config/business-access.json'))?.gateway?.managementUrl
-  requireValue(typeof registered === 'string' && baseUrl(registered).href === url.href, 'PLATFORM_MANAGEMENT_URL_MISMATCH')
-  const stateFile = workspaceLocalPath(root, 'platform-service/state.json')
-  if (existsSync(stateFile)) {
-    const state = json(stateFile)
-    const entry = state.publicUrl ?? state.url
-    requireValue(typeof entry === 'string' && baseUrl(entry).href === url.href && resolve(state.dataRoot) === root, 'PLATFORM_SERVICE_WORKSPACE_MISMATCH')
-  }
+  const running = runningPlatformEntry(root)
+  requireValue(running, 'PLATFORM_SERVICE_WORKSPACE_MISMATCH')
+  requireValue(baseUrl(running).href === url.href, 'PLATFORM_MANAGEMENT_URL_MISMATCH')
   return { root, url, identity }
 }
 type ObservedRequest = { url: string; endpoint: string; rpc_id: string; body: string }

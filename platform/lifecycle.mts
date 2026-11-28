@@ -1,10 +1,11 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isIP } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
 import { appliedPlatform, businessAgentsRoot, defaultAssetRoot, workspaceIdentity } from './plugin/src/workspace.ts'
 import { ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl } from './plugin/src/platform-entry.ts'
 import { managerHome } from './manager-home.mts'
@@ -14,15 +15,10 @@ import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '
 import { defaultProgramRoot, userHome, workspaceLocalPath } from './paths.mts'
 
 const programRoot = defaultProgramRoot()
+const execute = promisify(execFile)
 const legacyAutostartService = 'harness-engineering-platform.service'
 const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 type State = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
-
-function launchedDataExtensionGeneration(pid: number): string | undefined {
-  try {
-    return readFileSync(`/proc/${pid}/environ`, 'utf8').match(/(?:^|\0)HARNESS_DATA_EXTENSION_GENERATION=([a-f0-9]{64})(?:\0|$)/)?.[1]
-  } catch { return undefined }
-}
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
 async function reportBusinessDiagnostics(dataRoot: string, mode: 'images' | 'entries' | 'all') {
@@ -45,12 +41,13 @@ export function platformRuntimeEnvironment(source: NodeJS.ProcessEnv = process.e
 }
 
 /** 只有启动原生管理进程时才加载包管理器发现逻辑。 */
-export async function nativePlatformRuntimeEnvironment(root: string, source: NodeJS.ProcessEnv = process.env, initializing = false): Promise<NodeJS.ProcessEnv> {
+export async function nativePlatformRuntimeEnvironment(root: string, source: NodeJS.ProcessEnv = process.env,
+  initializing: boolean | (() => Promise<boolean>) = false): Promise<NodeJS.ProcessEnv> {
   const environment = platformRuntimeEnvironment(source)
   const { lockedPnpmVersion, preparedNativePnpm } = await import('./build-env.mts')
   const nativePnpm = preparedNativePnpm(root, environment)
   if (!nativePnpm) {
-    if (initializing) return environment
+    if (typeof initializing === 'function' ? await initializing() : initializing) return environment
     throw new ConfigurationError(`原生 DSH 缺少锁定的 pnpm@${lockedPnpmVersion(root)}；请运行 ./platform/dsh-platform prepare 准备工具`)
   }
   // 原生 PluginManager 按字面命令 pnpm 从 PATH 启动，缓存的发行入口可能叫 pnpm.mjs。
@@ -65,6 +62,12 @@ export function processHeapMb(pid: number): number | undefined {
     const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ')
     const match = [...`${options.slice('NODE_OPTIONS='.length)} ${args}`.matchAll(/--max[-_]old[-_]space[-_]size[= ](\d+)/g)].at(-1)
     return match ? Number(match[1]) : undefined
+  } catch { return undefined }
+}
+
+function launchedDataExtensionGeneration(pid: number): string | undefined {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, 'utf8').match(/(?:^|\0)HARNESS_DATA_EXTENSION_GENERATION=([a-f0-9]{64})(?:\0|$)/)?.[1]
   } catch { return undefined }
 }
 function previousState(dataRoot: string): State | undefined {
@@ -207,18 +210,25 @@ function stripLauncherPrefix(value: string): string {
   return value.replace(/^dsh-platform:\s*/gm, '')
 }
 class ConfigurationError extends Error { exitCode = 78 }
-function runStartPreflight(args: string[]): string {
-  const result = spawnSync(python(), privateArgs([...args, '--dry-run']), { encoding: 'utf8' })
-  if (result.error) throw new Error(`无法执行启动预检：${result.error.message}`)
-  const output = stripLauncherPrefix(`${result.stderr ?? ''}${result.stdout ?? ''}`).trim()
-  if (result.status !== 0) throw new ConfigurationError(output || '启动预检未通过')
-  return `${result.stdout ?? ''}`.trim()
+async function runStartPreflight(args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execute(python(), privateArgs([...args, '--dry-run']), { encoding: 'utf8' })
+    return stdout.trim()
+  } catch (error) {
+    const failure = error as ExecFileException & { stdout?: string; stderr?: string }
+    if (typeof failure.code !== 'number' && !failure.signal) throw new Error(`无法执行启动预检：${failure.message}`)
+    const output = stripLauncherPrefix(`${failure.stderr ?? ''}${failure.stdout ?? ''}`).trim()
+    throw new ConfigurationError(output || '启动预检未通过')
+  }
 }
 async function checkStart(args: string[]) {
-  const checked = runStartPreflight(args)
-  const initializing = JSON.parse(checked).mode === 'initialization'
-  const environment = await nativePlatformRuntimeEnvironment(programRoot, process.env, initializing)
-  return { checked, environment }
+  const preflight = runStartPreflight(args).then(checked => ({ checked, initializing: JSON.parse(checked).mode === 'initialization' }))
+  const runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, async () => (await preflight).initializing)
+  // 两项都只读，启动和停止旧进程须等两项完成。Python 预检错误优先返回。
+  const [application, environment] = await Promise.allSettled([preflight, runtime])
+  if (application.status === 'rejected') throw application.reason
+  if (environment.status === 'rejected') throw environment.reason
+  return { checked: application.value.checked, environment: environment.value }
 }
 function preflightSummary(output: string, dataRoot: string): string {
   try {

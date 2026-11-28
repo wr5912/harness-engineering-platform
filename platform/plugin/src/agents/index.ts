@@ -25,6 +25,7 @@ import { evaluationEnabled, evaluationStaging } from '../../../store/evaluation-
 import { readRunTrace } from '../evaluation/trace.ts'
 import { createDecisionDatasetHandler } from '../evaluation/datasets.ts'
 import { createEvaluationJobs, EvaluationJobError, redactKnownValues } from '../evaluation/jobs.ts'
+import { isPrivateEvaluationWorkspace, privateEvaluationMessage } from '../evaluation/evaluation-asset.ts'
 import { archivedEvaluationArtifacts } from '../evaluation/run-owner.ts'
 import { caseBlockRange, caseMetadata, createCaseManagementHandler, type RunCaseSource } from '../evaluation/cases.ts'
 import { createFeedbackStore } from '../../../store/feedback.mts'
@@ -41,7 +42,7 @@ import { discoverTaskCapabilities, type CapabilityOptions } from '../tasks/capab
 import { candidateFiles, dataPath } from '../tasks/files.ts'
 import { previewTaskAssembly, applyTaskAssembly, type TaskAssemblyInput } from '../tasks/assembly.ts'
 import { validateMcpFixture } from '../../../../runtime/adapters/dsh-container/mcp-fixture.mts'
-import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource } from './business-source.ts'
+import { businessListAsync, businessSource, businessDetailAsync, businessRead, businessAsset, businessEdit, businessIdentity, runtimeSource, businessAgentIdentities } from './business-source.ts'
 import { inspectLegacy, readResearchReference } from './research.ts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 
@@ -134,7 +135,9 @@ function programEnvironment(root: string) {
 async function parseJsonCommandAsync(root: string, args: string[], message = '命令执行失败', signal?: AbortSignal, input?: string,
   extraEnvironment: NodeJS.ProcessEnv = {}) {
   let stdout: string
-  const secrets = Object.entries(extraEnvironment).filter(([key]) => key !== 'HARNESS_PROGRAM_ROOT').map(([, value]) => value).filter((value): value is string => typeof value === 'string' && !!value)
+  const secrets = Object.entries(extraEnvironment)
+    .filter(([key]) => !['HEP_ROOT', 'HARNESS_PROGRAM_ROOT', 'HARNESS_PLATFORM_SERVICE_ROOT'].includes(key))
+    .map(([, value]) => value).filter((value): value is string => typeof value === 'string' && !!value)
   const redactEnvironment = (value: string) => redact(redactKnownValues(value, secrets))
   try {
     const pending = promisify(execFile)(process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || '/usr/bin/python3.10', programArgs(args), {
@@ -409,6 +412,15 @@ function evalArgs(payload: JsonMap, dryRun: boolean, modelPolicyPath?: string, m
     }
     args.push('--source-diagnosis', sourceDiagnosis)
   }
+  const requiredTools = payload.required_mcp_tools
+  if (requiredTools !== undefined) {
+    if (executor !== 'api' || !Array.isArray(requiredTools) || !requiredTools.length
+      || new Set(requiredTools).size !== requiredTools.length
+      || requiredTools.some(name => typeof name !== 'string' || !/^mcp__[A-Za-z0-9_-]{1,59}$/.test(name))) {
+      throw new RpcError('invalid_request', 'required_mcp_tools 须为 API 评测中唯一的原生 MCP 工具名')
+    }
+    for (const name of [...requiredTools].sort()) args.push('--required-mcp-tool', name)
+  }
   const cases = payload.cases
   if (Array.isArray(cases)) for (const item of cases) if (typeof item === 'string' && item) args.push('--case', item)
   if (payload.concurrency !== undefined) {
@@ -463,11 +475,17 @@ function cleanupEvalPolicies(root: string, runId: string) {
 
 async function evalCommand(root: string, payload: JsonMap, dryRun: boolean, modelPolicy?: EvalModelPolicyProvider,
   runId = 'preview', inputsSha256?: string): Promise<{ executable: string; args: string[]; environment?: NodeJS.ProcessEnv; dispose?: () => void }> {
-  const executionRoot = optionalString(payload, 'program_root') ?? programRoot()
+  if (Object.hasOwn(payload, 'evaluation_asset') || Object.hasOwn(payload, 'independent_evaluation')) {
+    throw new RpcError('forbidden', '独立评测资产仅用于专用私有工作区的本地评测入口')
+  }
+  const platformRoot = programRoot()
+  const executionRoot = optionalString(payload, 'program_root') ?? platformRoot
   if (!isAbsolute(executionRoot) || !existsSync(join(executionRoot, DSH_EVAL))) throw new RpcError('invalid_request', 'program_root 必须是包含 dsh-eval 的程序根绝对路径')
   const args = (policy?: string, fixture?: string) => [join(executionRoot, DSH_EVAL), ...evalArgs(payload, dryRun, policy, fixture).slice(1),
     ...(inputsSha256 ? ['--expected-inputs-sha256', inputsSha256] : [])]
-  const environment = { HARNESS_PROGRAM_ROOT: executionRoot }
+  // 子进程按统一环境合同优先读取 HEP_ROOT，须让入口、依赖和封存版本指向同一程序。
+  const environment = { HEP_ROOT: executionRoot, HARNESS_PROGRAM_ROOT: executionRoot,
+    ...(executionRoot !== platformRoot ? { HARNESS_PLATFORM_SERVICE_ROOT: platformRoot } : {}) }
   const selector = stringField(payload, 'source')
   const selected = runtimeSource(root, selector, optionalString(payload, 'source_ref'))
   const source = { agent_id: selected.agent_id as string, candidate: join(selected.repository_root, 'agents', selected.agent_id) }
@@ -604,6 +622,9 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
     }
     if (endpoint.startsWith('deployment/') && deployment) return deployment(endpoint.slice('deployment/'.length), payload, signal, peer)
     try {
+      if (isEvaluationAction(endpoint) && isPrivateEvaluationWorkspace(root)) {
+        throw new RpcError('forbidden', privateEvaluationMessage)
+      }
       const body = payload === undefined ? {} : requireObject(payload)
       if (retiredResearchAction(endpoint)) {
         throw new RpcError('retired', '研究版本已停用；请在 business-agents 维护 Harness，通过 Git tag 管理版本')
@@ -649,6 +670,10 @@ export function createAgentsHandler(assetRoot: string, onChange?: () => void, ca
           return ok(await applyTaskAssembly(root, body as unknown as TaskAssemblyInput))
         }
         case 'list': return await list(root, signal)
+        case 'identity': {
+          if (Object.keys(body).length) throw new RpcError('invalid_request', '智能体身份目录不接受查询参数')
+          return ok(businessAgentIdentities(root, signal))
+        }
         case 'description': return await agentDescription(root, body, signal)
         case 'detail': return await businessManagementDetail(root, body, signal)
         case 'assets/read-fixed': return await readFixedAsset(root, body, signal)

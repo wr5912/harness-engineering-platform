@@ -107,7 +107,7 @@ Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 
 
 旧 Persona 的 `{{cwd}}` 由公共适配插件映射到原生 `workingDirectory.get(agent.session)`，反映当前已提交工作目录，不修改 Candidate 模板。
 
-启动 `web` Profile 并叠加来源声明的 Managed Patch。锁定官方 Loader 在本 Node 镜像的无 internal-loader 路径会从 `/opt/dsh/vendor/loader` 相对查找 bare package，因此仅主 `dsh` 服务使用精确向量 `node --expose-internals /opt/dsh/apps/cli/lib/bin.js`；`home-init` 与装载探针保持普通 `node`。隔离、无 Candidate Managed Patch 的官方 base+web 技术预检可运行至少 15 秒；这不表示 Candidate 业务启动、MCP 或模型连接通过。
+托管和独立 Web 实例使用同一个 Node.js 命令生成器启动原生 `web` Profile，并叠加各自声明的 Patch。锁定官方 Loader 在本 Node 镜像的无 internal-loader 路径会从 `/opt/dsh/vendor/loader` 相对查找 bare package，因此仅主 `dsh` 服务使用精确向量 `node --expose-internals /opt/dsh/apps/cli/lib/bin.js`；`home-init` 与装载探针保持普通 `node`。隔离、无 Candidate Managed Patch 的官方 base+web 技术预检可运行至少 15 秒；这不表示 Candidate 业务启动、MCP 或模型连接通过。
 
 `--expose-internals` 让同一主进程中已加载的 JavaScript Plugin 可访问 Node `internal/*`，不是安全控制。改变 DSH 官方提交、Node 镜像/版本、Bundle 或候选 JS Plugin 时，必须重新审查该旗标与模块解析；若官方 Loader 修复，应移除旗标并重做容器验收。
 
@@ -117,7 +117,7 @@ Web Profile manifest 与本地 module 路径由受控文件和空的 deny-layer 
 docker compose -f runtime/adapters/dsh-container/verification.compose.yaml config --quiet
 ```
 
-直接运行 Compose 只用于模板级检查；启动业务实例应使用 `dsh-dev up --source`，由它从选定版本的 `candidate/harness.yaml` 解析 Patch、三棵卷及可透传环境变量，并从 `source.lock.json` 解析标准镜像，为每个实例使用独立 HOME。MCP 缺失凭据不阻塞实例启动。Compose 的变量覆盖不是独立的来源授权接口，不能仅靠替换路径后宣称完成另一 Agent 的装载验收。
+直接运行 Compose 用于模板和装载检查。启动托管业务实例应使用 `dsh-dev up --source`，由它从选定版本的 `candidate/harness.yaml` 解析 Patch、三棵卷及可透传环境变量，并从 `source.lock.json` 解析标准镜像，为每个实例使用独立 HOME。MCP 缺失凭据不阻塞实例启动。Compose 的变量覆盖不是独立的来源授权接口，不能仅靠替换路径后宣称完成另一 Agent 的装载验收。
 
 实际 Agent 需要模型与 MCP 端点时，由调用环境提供相应配置。环境变量按名称传入，本适配器不读取或展开凭据值到 Compose。平台和实例凭据可以来自版本化配置或运行环境。不得把 `docker compose config` 的完整展开结果、启动 Token URL 或原始日志作为公开研究证据。MCP 连接或凭据缺失仅影响对应工具，实例仍可启动和处理其他交互；工具调用时报告实际依赖缺口。
 
@@ -176,7 +176,7 @@ docker exec -w /opt/dsh-managed/dsh-voice-hub <instance-name> \
 
 ## 评测实例与本地装载核验
 
-`dsh-dev` 是宿主侧实例启动器（只依赖 Python 3.10+ 标准库、Docker CLI 和 Compose），把受控 Compose 渲染成仓库外实例。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵 Candidate 资产全部只读，且不挂载判分材料。
+`hep instance` 的托管入口使用 Python 3.10+ 处理来源、平台登记与实例状态。受控 Compose 渲染、Web 启动与镜像切换重建、SDK 进程、任务工作区初始化和 Compose 调用使用与独立包 `dsh-dev` 共用的 Node.js 实现。新实例只支持 `--mode eval`（内部模式 `verification`）：`session_preset` 与 `target_preset` 都来自所选来源，注册工作区固定为 `/work/harness/workspace`，三棵 Candidate 资产全部只读，且不挂载判分材料。
 
 目标 Preset 由业务仓 `agents/<id>/harness.yaml` 的 `loadable_assets.preset_id` 与可选 `preset_file` 指定，适配层不内联业务 Agent 名。Harness 在业务仓创建或修改，以当前工作树或 Git tag 选择来源，再启动评测实例观察结果。
 
@@ -298,7 +298,9 @@ API 通道退出码 `0` 表示锁定 Case 均得到 `passed`；`1` 表示运行�
 
 `dsh-dev url` 核验实例可访问后返回不带 Token 的本机 `/assistant/` 地址。平台表格的“访问 DSH Web”入口在新标签页打开它，并把局域网实例的主机名替换为当前平台主机名，保留站点路径；停止、无容器或未记录端口的实例需先启动。锁定版 DSH 的 `--host 0.0.0.0` 会被命令行拒绝，监听通过适配层 Patch 生效。免认证意味着能访问该端口的用户可操作整个共享 DSH 实例；平台登录不会隔离容器内的访问。
 
-两套站点的基址只在数据工作区 `config/sites.json` 维护。平台和容器加载同一 TypeScript 适配器，业务容器只读挂载其 ESM 制品到 `/opt/dsh-web`。启动预检会构建适配器；首次需要 Node.js、pnpm 和依赖下载，之后复用锁定依赖。平台通过 `HARNESS_SITES_CONFIG` 读取该文件；业务容器将该文件单独只读挂载到 `/opt/harness-config/sites.json`，不会挂载整个数据根。修改基址后重启平台并对容器执行 `up --replace`；HOME 保留。基址变化通过原生 HTTP、WebSocket 和静态资源注册边界生效，不使用反向代理，不重建标准 Runtime 镜像。原生 Vite 相对资源保持不变；独立插件的浏览器请求、Worker 和 Worklet 目标在客户端资源出口统一转换，外部服务地址不变。转换资源不使用 immutable 缓存，修改后的代码不保留旧 sourcemap 引用。
+两套站点的基址在数据工作区 `config/sites.json` 维护，支持 `/tools/hep/` 这类多级前缀。平台和容器加载同一 TypeScript 适配器，业务容器只读挂载其 ESM 制品到 `/opt/dsh-web`。启动预检会构建适配器。首次需要 Node.js、pnpm 和依赖下载，之后复用锁定依赖。平台通过 `HARNESS_SITES_CONFIG` 读取该文件，业务容器将该文件单独只读挂载到 `/opt/harness-config/sites.json`。
+
+修改 `platform` 后重启平台，运行中的托管业务从只读入口记录获取新的平台 MCP 地址。修改 `assistant` 后用 `up --replace` 重新装载对应实例的原生 Web 路由，原 HOME 继续使用。基址通过原生 HTTP、WebSocket 和静态资源注册生效。原生 Vite 使用相对资源。独立插件的浏览器请求、Worker 和 Worklet 目标在客户端资源出口统一转换，外部服务地址保留其配置。转换后的资源禁用 immutable 缓存并移除旧 sourcemap 引用。
 
 根页面 `/` 与缺少尾斜杠的基址返回 `302` 并保留查询参数；旧根路径的 API、MCP、插件资源和连接入口返回失败，不重定向协议请求。容器中的 MCP 管理及 MCP 端点随站点基址迁移，现有摸底插件暂时保留；以后由平台统一配置的功能不在本次实现范围。
 

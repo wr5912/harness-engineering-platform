@@ -29,6 +29,7 @@ import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } 
 import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory, type ManagerTaskState } from './manager-workspace-state.mts'
+import type { FreshDatabaseReport } from './fresh-database.mts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -63,7 +64,7 @@ export interface InstallReport {
   oldReferences: Array<{ file: string; pattern: string }>
   image?: { tag?: string; id?: string; loaded: boolean; reused?: boolean; selected?: boolean }
   browserTools?: { tag: string; id: string; loaded: boolean }
-  database?: { location: 'local' | 'external'; status: { state: string }; address?: string }
+  database?: { location: 'local' | 'external'; status: { state: string }; address?: string; authorities?: FreshDatabaseReport }
   prepare: 'skipped' | 'ok'
   autostart: 'skipped' | 'enabled'
   pendingInstances: string[]
@@ -385,10 +386,21 @@ export function install(options: InstallOptions): InstallReport {
   if (postgresImage) {
     console.error('install: 正在启动和迁移工作区 PostgreSQL')
     try {
-      report.database = JSON.parse(run(env.HEP_NODE ?? env.HARNESS_NODE ?? process.execPath,
+      const node = env.HEP_NODE ?? env.HARNESS_NODE ?? process.execPath
+      const database: NonNullable<InstallReport['database']> = JSON.parse(run(node,
         [join(prefix, 'platform/store/cli.mts'), 'init', '--root', prefix, '--data-root', dataRoot,
           '--postgres-image', postgresImage, '--json'], { env }))
-      if (report.database!.status.state !== 'ready') warnings.push('外部 PostgreSQL 尚未就绪；主平台可独立启动')
+      report.database = database
+      if (database.status.state !== 'ready') warnings.push('外部 PostgreSQL 尚未就绪；主平台可独立启动')
+      if (manifest.data && !options.preserveFrom && database.location === 'local' && database.status.state === 'ready') {
+        console.error('install: 正在核对并启用新工作区的实例、业务控制和评测数据库')
+        const authorities: FreshDatabaseReport = JSON.parse(run(node,
+          [join(prefix, 'platform/deploy/fresh-database.mts'), prefix, dataRoot, postgresImage], { env }))
+        database.authorities = authorities
+        if (authorities.status === 'requires-migration') {
+          warnings.push('检测到需要保留的工作区数据；请通过 hep data migrate-domain 核对并完成数据库切换')
+        }
+      }
     } catch (error) {
       throw new Error('数据库初始化失败，已保留安装和数据库资源供重试：' + (error instanceof Error ? error.message : String(error)))
     }

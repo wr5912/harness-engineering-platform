@@ -6,7 +6,7 @@ Harness 工程平台（Harness Engineering Platform，简称 HEP）面向个人�
 
 项目面向个人开发者，以平台建设和实际使用需求为主线。平台通过系统全局 DSH 装载 Cordis 插件，复用已有 CLI；程序保存在本仓库，用户资产和运行状态保存在独立数据工作区（默认 `~/harness-engineering-platform-data`）；业务智能体由独立的 DSH 容器实例执行。项目定位、开发边界和协作原则以 [`AGENTS.md`](./AGENTS.md) 为准。
 
-所有平台入口先加载 `platform/tool-env.sh`，统一生效 `HEP_NODE`、`HEP_PYTHON`、`HEP_PNPM` 及对应 `HARNESS_*` 变量，并校验 Node.js 24.9+、Python 3.10+；构建、实例、评测和部署子进程沿用这些已解析路径。直接调用脚本前先 `source platform/tool-env.sh`，或使用平台入口，不要依赖当前 Shell 的裸 `node`、`python3`。
+平台入口加载 `platform/tool-env.sh`，通过 `HEP_NODE`、`HEP_PYTHON`、`HEP_PNPM` 及对应 `HARNESS_*` 变量定位工具。独立包准备与导出校验 Node.js 24.9+，托管实例登记、平台评测和 LFX 等操作还使用 Python 3.10+。构建、实例、评测和部署子进程沿用已解析的工具路径。直接调用脚本前先 `source platform/tool-env.sh`，或使用平台入口，不要依赖当前 Shell 的裸 `node`、`python3`。
 
 统一命令入口为 `platform/hep`：`platform/hep platform|deploy|agent|eval|instance|mcp <参数>` 分发到现有子命令，`platform/hep test env-check|check|test-fast|test` 先加载同一环境再执行验证。工作区初始化和五仓状态使用控制仓的 `tools/hep-lab workspace ...`；平台仓只维护平台、部署和实例实现。原有 `platform/dsh-deploy`、`runtime/adapters/dsh-container/dsh-dev` 等脚本仍可直接调用，不增加新的运行时依赖。
 

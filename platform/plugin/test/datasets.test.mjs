@@ -36,6 +36,8 @@ function traceEvents(user = `查询测试资产的巡检状态。 Authorization:
 }
 function fixture(experimentId = 'business:alpha') {
   const root = mkdtempSync(join(tmpdir(), 'decision-datasets-'))
+  // 文件评测夹具不继承真实程序根的 PostgreSQL 登记。
+  process.env.HARNESS_PROGRAM_ROOT = root
   const tag = experimentId.includes('@') ? decodeURIComponent(experimentId.split('@')[1]) : undefined
   const workspace = createBusinessRepository(root, {tag})
   write(join(root, '.local/platform-home', '.agents/skills/decision-sample-extraction/SKILL.md'), '---\nname: decision-sample-extraction\n---\n\n从当前轨迹提取候选，保留人工复核。\n')

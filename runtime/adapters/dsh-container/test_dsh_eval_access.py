@@ -5,6 +5,7 @@ import importlib.util
 import io
 import hashlib
 import os
+import re
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import shlex
@@ -24,11 +25,12 @@ spec.loader.exec_module(evaluation)
 
 
 CHILD = '''
-import json,sys
+import json,os,sys
 from pathlib import Path
 root=Path(__file__).parent
 with (root/"calls.jsonl").open("a") as output:
-    output.write(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:],"python":sys.executable})+"\\n")
+    output.write(json.dumps({"script":Path(__file__).name,"args":sys.argv[1:],"python":sys.executable,
+                            "workspace":[os.environ.get("HEP_DATA_ROOT"),os.environ.get("HARNESS_ASSET_ROOT")]})+"\\n")
 name=Path(__file__).name
 if name.startswith("validate"):
     print(json.dumps({"valid":True,"errors":[]}))
@@ -39,10 +41,93 @@ elif sys.argv[1]=="up":
     image="sha256:"+"1"*64
     print(json.dumps({"image_tag":"fixture","image_id":image,"image_ref":image,"image_build_fingerprint":image,"platform":"fixture","workspace_path":"/work/project"}))
 elif sys.argv[1]=="url": print("http://127.0.0.1:3081/?token=fixture-only")
+elif sys.argv[1]=="delete":
+    print(json.dumps({"name":sys.argv[3],"deleted":True,"registration_deleted":True}))
 '''
 
 
 class TestEvaluationAccess:
+    def test_existing_evaluation_uses_registered_image_by_observed_container(self):
+        image_id = "sha256:" + "a" * 64
+        fingerprint = "sha256:" + "b" * 64
+        registered = {"image_id": image_id, "local_image_tag": "registered-image", "build_fingerprint": fingerprint,
+                      "platform": "linux/amd64"}
+        measured = {"image_id": image_id, "image_build_fingerprint": fingerprint, "platform": "linux/amd64"}
+        container_id = "d" * 64
+        target = self.root / "existing"
+        manifest = {"name": "existing"}
+        contract = {"image": {"local_image_tag": "deleted-worktree-default"}}
+        dev = types.SimpleNamespace(IMAGE_ID_RE=re.compile(r"sha256:[0-9a-f]{64}"),
+                                    selected_runtime_image=mock.Mock(return_value=registered),
+                                    validate_image_identity=mock.Mock(return_value=measured))
+        generation = {"id": container_id, "running": True}
+        with mock.patch.object(evaluation, "checked_process", return_value=types.SimpleNamespace(stdout=image_id)) as observe:
+            assert evaluation.verify_instance_runtime_image(dev, contract, target, manifest, generation) == measured
+        observe.assert_called_once_with(["docker", "inspect", "--format", "{{.Image}}", container_id],
+                                       label="核对现有实例实际 Runtime 镜像", timeout=20)
+        dev.validate_image_identity.assert_called_once_with(contract, (target, manifest), override=registered)
+        with mock.patch.object(evaluation, "checked_process", return_value=types.SimpleNamespace(stdout="sha256:" + "c" * 64)), \
+                pytest.raises(evaluation.EvaluationError, match="镜像 ID 与登记不一致"):
+            evaluation.verify_instance_runtime_image(dev, contract, target, manifest, generation)
+        dev.validate_image_identity.return_value = {**measured, "image_build_fingerprint": "sha256:" + "c" * 64}
+        with mock.patch.object(evaluation, "checked_process", return_value=types.SimpleNamespace(stdout=image_id)), \
+                pytest.raises(evaluation.EvaluationError, match="指纹或平台与登记不一致"):
+            evaluation.verify_instance_runtime_image(dev, contract, target, manifest, generation)
+
+    def test_existing_evaluation_reads_instance_state_in_selected_workspace(self, monkeypatch):
+        stale_workspace = self.root / "elsewhere"
+        instance_root = self.root / ".local/instances"
+        dev = types.SimpleNamespace(REPO=stale_workspace, STATE_ROOT=stale_workspace / ".local/instances")
+
+        def load(name):
+            assert dev.REPO == self.root
+            assert dev.STATE_ROOT == instance_root
+            return dev.STATE_ROOT / name, {"business_control": {"runtime_generation": "fixture"}}
+
+        dev.load_instance = load
+        dev.observe_generation = mock.Mock(return_value={"running": True})
+        dev.read_model_policy = mock.Mock(return_value={"default": {}})
+        dev.registered_workspace_path = mock.Mock(return_value="/work/project")
+        monkeypatch.setattr(evaluation.importlib.util, "module_from_spec", lambda _spec: dev)
+        monkeypatch.setattr(evaluation.SourceFileLoader, "exec_module", lambda *_args: None)
+        monkeypatch.setattr(evaluation, "instances_root", lambda repo: repo / ".local/instances")
+        monkeypatch.setattr(evaluation, "checked_process", lambda *a, **k: types.SimpleNamespace(stdout="{}"))
+        monkeypatch.setattr(evaluation, "verify_instance_runtime_image", lambda *_args: {})
+        result = evaluation.existing_instance_identity(types.SimpleNamespace(instance_name="existing"), {"agent_id": "fixture"})
+        assert result["business_control"]["runtime_generation"] == "fixture"
+
+    def test_existing_evaluation_preview_digest_binds_runtime_generation(self):
+        source = {"source_id": "business:fixture", "image": {"local_image_tag": "deleted-worktree-default"}}
+        binding = {
+            "name": "existing", "container_id": "c" * 64, "started_at": "2026-11-26T00:00:00Z",
+            "asset_digest": "sha256:" + "d" * 64, "runtime_generation": "runtime-1",
+            "image": {"image_id": "sha256:" + "a" * 64, "build_fingerprint": "sha256:" + "b" * 64,
+                      "local_image_tag": "registered-image", "platform": "linux/amd64"},
+        }
+        frozen = evaluation.evaluation_instance_contract(source, "existing", binding)
+        restarted = evaluation.evaluation_instance_contract(source, "existing", {**binding, "started_at": "2026-11-26T00:01:00Z"})
+        assert frozen["image"] == binding["image"]
+        with mock.patch("run_record.cases_digest", return_value="case-digest"):
+            assert evaluation.run_input_fingerprint(frozen, "source-digest", [], None) != evaluation.run_input_fingerprint(restarted, "source-digest", [], None)
+        with pytest.raises(ValueError, match="缺少实际运行身份"):
+            evaluation.evaluation_instance_contract(source, "another", binding)
+
+    def test_frozen_evaluation_tree_ignores_same_generated_state_as_preview(self):
+        from run_record import external_tree_digest
+
+        managed = self.root / "managed"
+        managed.mkdir()
+        (managed / "source.py").write_text("pass\n", encoding="utf-8")
+        before = (evaluation.candidate_digest(managed), external_tree_digest(managed))
+        cached = managed / "__pycache__"
+        cached.mkdir()
+        assert (evaluation.candidate_digest(managed), external_tree_digest(managed)) == before
+        (cached / "source.pyc").write_bytes(b"generated")
+        assert (evaluation.candidate_digest(managed), external_tree_digest(managed)) == before
+        (managed / "source.py").write_text("# actual asset change\n", encoding="utf-8")
+        assert evaluation.candidate_digest(managed) != before[0]
+        assert external_tree_digest(managed) != before[1]
+
     def test_failed_tool_cannot_support_a_successful_effect_review(self):
         import scenario_analysis
 
@@ -199,6 +284,33 @@ class TestEvaluationAccess:
                 assert command[command.index('--business-identity-mode') + 1] == 'development'
                 assert command[command.index('--business-access-mode') + 1] == 'anonymous'
 
+    @pytest.mark.parametrize(('stderr', 'stage'), [
+        (b'dsh-dev startup stage: prepare\ndsh-dev startup stage: host-startup-lock\nAUTH_HEADER=synthetic-secret',
+         '等待宿主机启动锁'),
+        ('dsh-dev startup stage: compose-up\ncredentials=synthetic-secret', '启动 Docker 服务'),
+        (b'API_CLIENT_CREDENTIAL=synthetic-secret\ndsh-dev startup stage: synthetic-secret\n', None),
+        (None, None),
+    ])
+    def test_start_timeout_retains_only_the_latest_known_stage(self, stderr, stage, monkeypatch):
+        monkeypatch.delenv('DSH_EVAL_DSH_DEV', raising=False)
+        run = mock.Mock(side_effect=subprocess.TimeoutExpired(['dsh-dev'], 240, stderr=stderr))
+        monkeypatch.setattr(evaluation, 'run_process', run)
+        with pytest.raises(evaluation.EvaluationError) as failed:
+            evaluation.start_instance('business:fixture', 'probe')
+        message = '启动 DSH 评测实例 未完成：TimeoutExpired'
+        assert str(failed.value) == (f'{message}（阶段：{stage}）' if stage else message)
+        assert '--startup-progress' in run.call_args.args[0]
+        assert run.call_args.kwargs['timeout'] == 240
+
+    def test_startup_progress_flag_stays_off_for_an_overridden_driver(self, monkeypatch):
+        monkeypatch.setenv('DSH_EVAL_DSH_DEV', '/fixture/dsh-dev')
+        run = mock.Mock(side_effect=subprocess.TimeoutExpired(['dsh-dev'], 240))
+        monkeypatch.setattr(evaluation, 'run_process', run)
+        with pytest.raises(evaluation.EvaluationError, match='TimeoutExpired'):
+            evaluation.start_instance('business:fixture', 'probe')
+        assert run.call_args.args[0][0] == '/fixture/dsh-dev'
+        assert '--startup-progress' not in run.call_args.args[0]
+
     def test_start_receipt_consumes_actual_dsh_dev_immutable_image_reference(self, monkeypatch):
         producer_spec = importlib.util.spec_from_loader('eval_dsh_dev_contract', SourceFileLoader(
             'eval_dsh_dev_contract', str(Path(__file__).with_name('dsh-dev'))))
@@ -256,10 +368,30 @@ class TestEvaluationAccess:
         (managed, stop_code, delete_code) = tuple(((True, 0, 0), (True, 1, 0), (True, 0, 1), (False, 0, 0)))[case_index_1]
         manifest.write_text(json.dumps({'business_control': {'source_digest': 'fixture'}} if managed else {}))
         replies = [subprocess.CompletedProcess([], stop_code, '', ''), subprocess.CompletedProcess([], delete_code, '', '')]
-        with mock.patch.dict(os.environ, {'HARNESS_INSTANCE_STATE_ROOT': str(directory.parent)}), mock.patch.object(evaluation, 'run_process', side_effect=replies) as run:
+        with mock.patch.dict(os.environ, {'HARNESS_INSTANCE_STATE_ROOT': str(directory.parent),
+                                          'HEP_DATA_ROOT': str(self.root / 'unrelated')}), \
+                mock.patch.object(evaluation, 'run_process', side_effect=replies) as run:
             assert evaluation.stop_instance('probe') == (stop_code == 0 and (not managed or delete_code == 0))
             operations = [call.args[0][-2:] for call in run.call_args_list]
             assert operations == ([['stop', 'probe'], ['delete', 'probe']] if managed and stop_code == 0 else [['stop', 'probe']])
+            assert all(call.kwargs['env']['HEP_DATA_ROOT'] == call.kwargs['env']['HARNESS_ASSET_ROOT'] == str(self.root)
+                       for call in run.call_args_list)
+
+    @pytest.mark.parametrize("managed", [True, False])
+    def test_owned_evaluation_start_deletes_the_exact_registration(self, monkeypatch, managed):
+        target = self.root / 'custom-state/probe'
+        target.mkdir(parents=True)
+        identity = 'a' * 32
+        manifest = {'mode': 'verification', 'instance_id': identity, 'status': 'creating'}
+        if managed:
+            manifest['business_control'] = {'source_digest': 'fixture'}
+        (target / 'instance.json').write_text(json.dumps(manifest))
+        monkeypatch.setenv('HARNESS_INSTANCE_STATE_ROOT', str(target.parent))
+        monkeypatch.delenv('DSH_EVAL_DSH_DEV', raising=False)
+        with mock.patch.object(evaluation, 'run_process', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+            assert evaluation.stop_instance('probe')
+        run.assert_called_once()
+        assert run.call_args.args[0][-5:] == ['delete', '--evaluation-cleanup', 'probe', '--expected-instance-id', identity]
 
 
 class TestReviewTargetRoute:
@@ -673,7 +805,13 @@ class TestEvaluationModelPolicy:
             "candidate_root": str(agent / "dsh"),
             "image": {"local_image_tag": "fixture", "build_fingerprint": "sha256:" + "1" * 64},
         }
-        self.cases = [{"case_id": "U-INS-001"}]
+        evaluation_file = agent / "evaluation.md"
+        evaluation_file.write_text(
+            "## 测试场景\n\n#### U-INS-001 测试用例\n\n"
+            "**用户输入**\n\n> 查询示例资产。\n\n**预期**\n\n读取示例资产。\n",
+            encoding="utf-8",
+        )
+        self.cases = evaluation.execution_from(evaluation.load_evaluation(evaluation_file), ["U-INS-001"])
 
     def patch(self, patcher):
         self.pytest_request.addfinalizer(patcher.stop)
@@ -730,9 +868,6 @@ class TestEvaluationModelPolicy:
                                      executor="api", review="none", model=None, model_policy=None,
                                      compare_to=None, dry_run=True, source_check=True)
         self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
-        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
-        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
-        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
         with mock.patch.object(evaluation, "DSH_DEV", self.root / "missing-dsh-dev"), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             assert (evaluation.execute(args)) == (0)
@@ -757,9 +892,6 @@ class TestEvaluationModelPolicy:
                                      executor=executor, review=review, model=None, model_policy=str(self.policy),
                                      compare_to=None, dry_run=True)
         self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
-        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
-        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
-        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
         run = self.patch(mock.patch.object(evaluation, "execute_owned_run"))
         before = sorted(self.root.rglob("*"))
         if executor == "api" and not default_available:
@@ -785,9 +917,6 @@ class TestEvaluationModelPolicy:
         args.model = None
         args.source_check = False
         self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
-        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
-        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
-        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
         with redirect_stderr(io.StringIO()), pytest.raises(evaluation.EvaluationError, match="--model-policy"):
             evaluation.execute(args)
 
@@ -796,9 +925,6 @@ class TestEvaluationModelPolicy:
                                      executor="api", review="ai", model=None, model_policy=str(self.policy),
                                      compare_to=None, dry_run=True)
         self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
-        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
-        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
-        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
         plans = []
         for mode in (None, "always", "on-failure"):
             if mode:
@@ -822,9 +948,6 @@ class TestEvaluationModelPolicy:
                                      executor="api", review="none", model="MiMo-V2.6-Flash",
                                      model_policy=str(self.policy), compare_to=None, dry_run=False)
         self.patch(mock.patch.object(evaluation, "resolve", return_value=self.contract))
-        self.patch(mock.patch.object(evaluation, "load_evaluation", return_value={}))
-        self.patch(mock.patch.object(evaluation, "select_case_ids", return_value=["U-INS-001"]))
-        self.patch(mock.patch.object(evaluation, "execution_for", return_value=self.cases))
         run = self.patch(mock.patch.object(evaluation, "execute_owned_run", return_value=0))
         self.patch(mock.patch.object(evaluation, "emit_result"))
         with mock.patch.dict(os.environ, {**self.runtime_env, "XIAOMI_TOKEN_PLAN_CN_API_KEY": "fixture-key"}, clear=True), \
@@ -866,7 +989,8 @@ class TestEvaluationInterpreter:
         fallback.write_text("#!/bin/sh\necho unavailable-python3 >&2\nexit 77\n")
         fallback.chmod(0o755)
         environment = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
-                           HEP_PYTHON=sys.executable, HARNESS_PYTHON=sys.executable, HEP_TEST_INSTANCE_REGISTRY="file")
+                           HEP_PYTHON=sys.executable, HARNESS_PYTHON=sys.executable, HEP_TEST_INSTANCE_REGISTRY="file",
+                           HEP_DATA_ROOT=str(self.root / "stale-hep"), HARNESS_ASSET_ROOT=str(self.root / "stale-harness"))
         environment.pop("DSH_EVAL_DSH_DEV", None)
         self.patch(mock.patch.dict(os.environ, environment, clear=True))
         self.patch(mock.patch.object(evaluation, "REPO", self.root))
@@ -902,11 +1026,13 @@ class TestEvaluationInterpreter:
         assert calls[0]["args"][:3] == ["--repo", str(self.root), "init"]
         assert ({row["python"] for row in calls}) == ({sys.executable})
         assert ([row["args"][0] for row in calls[-3:]]) == (["up", "url", "stop"])
+        assert all(row["workspace"] == [str(self.root), str(self.root)] for row in calls[-3:])
 
     def test_review_and_custom_non_python_instance_entry_preserve_execution_semantics(self):
         self.children()
         import scenario_analysis
         self.patch(mock.patch.object(scenario_analysis, "ADAPTER", self.root))
+        self.patch(mock.patch.object(scenario_analysis, "_analysis_instance_id", return_value="a" * 32))
         self.patch(mock.patch.object(scenario_analysis, "_locked_harness", return_value=[]))
         self.patch(mock.patch.object(scenario_analysis, "_target_route", return_value={}))
         self.patch(mock.patch.object(scenario_analysis, "_review_driver", side_effect=RuntimeError("fixture-driver-stop")))
@@ -921,9 +1047,12 @@ class TestEvaluationInterpreter:
                 assert (evaluation.stop_instance("fixture"))
             run = self.root / "evolution/runs" / str(custom)
             scenario_analysis.review_full(run, [], {"run_id": "run-fixture", "source_id": "fixture", "evaluation_cases": [], "case_catalog": []},
-                                          model_policy_path=str(self.root / "model-policy.json") if custom else None)
+                                          model_policy_path=str(self.root / "model-policy.json") if custom else None,
+                                          repo=self.root)
         calls = self.calls()
-        assert ([row["args"][0] for row in calls]) == (["up", "url", "stop"] * 3)
+        assert [row["args"][0] for row in calls] == ["up", "url", "delete", "up", "url", "stop", "up", "url", "stop"]
+        assert calls[2]["args"][-2:] == ["--expected-instance-id", "a" * 32]
+        assert all(row["workspace"] == [str(self.root), str(self.root)] for row in calls)
         assert ({row["python"] for row in calls}) == ({sys.executable})
         assert (calls[6]["args"][-2:]) == (["--model-policy", str(self.root / "model-policy.json")])
 
@@ -1033,7 +1162,8 @@ class TestSeparateReview:
                 assert (str((self.run / "evidence/analysis/model-policy.json").resolve())) in (command)
                 return json.dumps({"image_ref": "sha256:" + "1" * 64})
             return "http://127.0.0.1:3081/?token=fixture-only" if "url" in command else ""
-        with mock.patch.object(self.analysis, "_run", side_effect=run), \
+        with mock.patch.dict(os.environ, {"DSH_EVAL_DSH_DEV": "/fixture/dsh-dev"}), \
+                mock.patch.object(self.analysis, "_run", side_effect=run), \
                 mock.patch.object(self.analysis, "_locked_harness", side_effect=source_error, return_value=self.source_files), \
                 mock.patch.object(self.analysis, "_target_route", side_effect=AssertionError("新方法不能从业务模型猜评审路由")), \
                 mock.patch.object(self.analysis, "_review_driver", side_effect=self.driver):
@@ -1041,6 +1171,232 @@ class TestSeparateReview:
             self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
         assert ((self.run / "inputs.lock.json").read_bytes()) == (self.lock_before)
         return result
+
+    @pytest.mark.parametrize(("mode", "retry", "machine", "effect", "skip"), [
+        ("always", "corrected", "inconclusive", "passed", False),
+        ("on-failure", "unchanged", "passed", "passed", True),
+        ("always", "unchanged", "passed", "passed", False),
+        ("on-failure", "unchanged", "failed", "passed", False),
+        ("on-failure", "unchanged", "inconclusive", "passed", False),
+        ("on-failure", "unchanged", "passed", "failed", False),
+        ("on-failure", "unread-evidence", "passed", "passed", False),
+    ])
+    def test_effect_review_uses_the_same_contract_and_preserves_real_diagnosis(
+        self, mode, retry, machine, effect, skip, monkeypatch,
+    ):
+        self.set_source_diagnosis(mode)
+        self.rows[0]["verdict"] = machine
+        self.effect_verdict = effect
+        (self.run / "results.jsonl").write_text(json.dumps(self.rows[0]) + "\n")
+        original = self.driver
+        valid_response = None
+        invalid_response = None
+
+        def driver(prompts, *args, **kwargs):
+            nonlocal valid_response, invalid_response
+            scene = prompts[0]
+            prompt = json.loads(scene["prompt"])
+            if "session_id" in scene:
+                initial = json.loads(scene["prior_prompts"][0])
+                assert scene["session_id"] == valid_response["session_id"]
+                assert prompt["validation_error"] == "analysis-case-review-fields-invalid"
+                assert prompt["case_order"] == initial["case_order"] == ["U-ONE-001"]
+                assert prompt["output_contract"] == initial["output_contract"]
+                assert list(prompt["output_contract"]["case_reviews"][0]) == ["case_id", "reviewed_verdict", "reason"]
+                assert prompt["output_contract"]["findings"] == []
+                reply = valid_response if retry == "corrected" else invalid_response
+                if retry == "unread-evidence":
+                    reply = {**reply, "tool_accesses": []}
+                return {"operation": "review", "results": [reply]}
+
+            result = original(prompts, *args, **kwargs)
+            if prompt["review_task"] == "effect":
+                assert all("machine_verdict" not in case for case in prompt["cases"])
+                valid_response = result["results"][0]
+                invalid = json.loads(valid_response["text"])
+                invalid["case_reviews"][0]["machine_verdict"] = machine
+                invalid_response = {**valid_response, "text": json.dumps(invalid)}
+                result["results"][0] = invalid_response
+            return result
+
+        monkeypatch.setattr(self, "driver", driver)
+        result = self.review()
+        target = self.run / "evidence/analysis/scene-01"
+        assert self.analysis._safe_json(target / "attempt-01-response.json") == invalid_response
+        if retry == "corrected":
+            assert result["review_status"] == "completed"
+            assert result["scenes"][0]["case_reviews"][0]["machine_verdict"] == machine
+            assert self.analysis._safe_json(target / "response.json") == valid_response
+        else:
+            assert result["review_status"] == "failed"
+            assert result["scenes"][0]["case_reviews"] == []
+            assert self.analysis.summarize_review(result)["overall_verdict"] is None
+        if skip:
+            assert self.tasks == ["effect"]
+            assert result["source_diagnosis"] == self.analysis._empty_source_diagnosis(
+                "not_requested", self.analysis.SOURCE_DIAGNOSIS_SKIPPED_FORMAT,
+            )
+            assert not (self.run / "evidence/analysis/source-diagnosis").exists()
+            raw_path = target / "attempt-01-response.json"
+            raw_path.write_text(json.dumps({**invalid_response, "tool_accesses": []}))
+            with pytest.raises(ValueError, match="source-diagnosis-skip-evidence-invalid"):
+                self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
+            raw_path.write_text(json.dumps(invalid_response))
+            projection_path = self.run / "evidence/analysis/effect-inputs.json"
+            projection = self.analysis._safe_json(projection_path)
+            projection["scope"] = "wrong-review-scope"
+            tampered = json.dumps(projection).encode()
+            projection_path.write_bytes(tampered)
+            manifest_path = self.run / "evidence/analysis/readable/manifest.json"
+            manifest = self.analysis._safe_json(manifest_path)
+            group = next(group for group in manifest["groups"] if group["bundle"] == "scene-01")
+            source = next(source for source in group["sources"] if source["source"] == "evidence/analysis/effect-inputs.json")
+            source.update(bytes=len(tampered), sha256=hashlib.sha256(tampered).hexdigest())
+            manifest_path.write_text(json.dumps(manifest))
+            self.analysis._readable_group(self.run, "scene-01", self.analysis._effect_sources(self.run, ["U-ONE-001"]))
+            with pytest.raises(ValueError, match="source-diagnosis-skip-evidence-invalid"):
+                self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
+        else:
+            assert "source" in self.tasks
+            assert result["source_diagnosis"]["status"] == "completed"
+
+    @pytest.mark.parametrize("state", ["file-absent", "postgres-absent", "registered", "docker-unknown",
+                                       "unregistered-network", "unregistered-volume", "different-workspace",
+                                       "different-run", "unidentified"])
+    @pytest.mark.parametrize("timed_out", [False, True])
+    def test_failed_review_start_reclaims_only_its_registered_instance(self, state, timed_out, monkeypatch):
+        monkeypatch.delenv("DSH_EVAL_DSH_DEV", raising=False)
+        other_workspace = self.root / "unrelated"
+        monkeypatch.setenv("HEP_DATA_ROOT", str(other_workspace))
+        name = "analysis-1234abcd"
+        identity = "a" * 32
+        target = self.root / "instances" / name
+        target.mkdir(parents=True)
+        registrations = {"registered", "different-workspace", "different-run", "unidentified"}
+        if state in registrations:
+            manifest = {"name": name, "source_id": self.inputs["source_id"], "mode": "verification",
+                        "mounts": {"analysis_workspace": str(self.run)}, "mount_modes": {"analysis_workspace": "ro"},
+                        "asset_root": str(self.root), "instance_id": identity}
+            if state == "different-workspace":
+                manifest["asset_root"] = str(other_workspace)
+            elif state == "different-run":
+                manifest["mounts"]["analysis_workspace"] = str(self.run.with_name("run-other"))
+            elif state == "unidentified":
+                del manifest["instance_id"]
+            (target / "instance.json").write_text(json.dumps(manifest), encoding="utf-8")
+        registry = types.SimpleNamespace(postgres=state == "postgres-absent")
+
+        def read(directory):
+            if registry.postgres:
+                raise FileNotFoundError(directory.name)
+            return json.loads((directory / "instance.json").read_text(encoding="utf-8"))
+
+        project = "hep-workspace-fixture-" + name
+        native = mock.Mock()
+        native.REPO = other_workspace if state == "different-workspace" else self.root
+        native.instance_dir.return_value = target
+        native.instance_registry.return_value = registry
+        registry.read = read
+        native.project_containers.return_value = None if state == "docker-unknown" else []
+        native.scoped_project_name.return_value = project
+        native.container_name.return_value = project + "-dsh"
+
+        def docker(command, **_options):
+            stdout = "fixture-resource\n" if state == "unregistered-" + command[1] else ""
+            return subprocess.CompletedProcess(command, 0, stdout, "")
+
+        def child(command, **options):
+            assert options["env"]["HEP_DATA_ROOT"] == options["env"]["HARNESS_ASSET_ROOT"] == str(self.root)
+            if "up" in command:
+                assert "--startup-progress" in command
+                assert options["timeout"] == 240
+                if timed_out:
+                    raise subprocess.TimeoutExpired(command, 240, stderr=(
+                        b"dsh-dev startup stage: compose-up\nOPERATOR_CREDENTIAL=synthetic-secret\n"))
+                return subprocess.CompletedProcess(command, 1, "", "dsh-dev failed: fixture startup lock wait\n")
+            assert state == "registered"
+            assert command[-5:] == ["delete", "--evaluation-cleanup", name, "--expected-instance-id", identity]
+            return subprocess.CompletedProcess(command, 0, json.dumps({"name": name, "deleted": True, "registration_deleted": True}), "")
+
+        native.run.side_effect = docker
+        monkeypatch.setattr(self.analysis.uuid, "uuid4", lambda: types.SimpleNamespace(hex="1234abcd"))
+        monkeypatch.setattr(self.analysis, "_load_dsh_dev", lambda: native)
+        monkeypatch.setattr(self.analysis, "InstanceRegistry", lambda *_: registry)
+        monkeypatch.setattr(self.analysis, "instances_root", lambda root: root / "instances")
+        monkeypatch.setattr(self.analysis, "_review_route", lambda *_: self.ROUTE)
+        cleanup_unknown = state not in {"registered", "file-absent", "postgres-absent"}
+        reason = ("instance-start-timeoutexpired（阶段：启动 Docker 服务）" if timed_out
+                  else "instance-start-exit-1: dsh-dev failed: fixture startup lock wait")
+        with mock.patch.object(self.analysis, "run_cancellable_process", side_effect=child) as process:
+            if cleanup_unknown:
+                with pytest.raises(self.analysis.ProcessCleanupError, match="analysis-instance-delete-unconfirmed"):
+                    self.analysis.review_full(self.run, self.rows, self.inputs, repo=self.root)
+            else:
+                result = self.analysis.review_full(self.run, self.rows, self.inputs, repo=self.root)
+                assert result["review_status"] == "failed"
+                assert reason in result["review_reason"]
+
+        assert process.call_count == (2 if state == "registered" else 1)
+        if state == "different-workspace":
+            native.instance_dir.assert_not_called()
+            native.instance_registry.assert_not_called()
+            native.project_containers.assert_not_called()
+        evidence = self.run / "evidence/analysis"
+        assert json.loads((evidence / "diagnostic.json").read_text()) == {"stage": "instance-start", "reason": reason}
+        assert (evidence / "delete-diagnostic.json").exists() == cleanup_unknown
+
+    @pytest.mark.parametrize("delete_confirmed", [True, False])
+    def test_native_review_reclaims_only_the_instance_id_pinned_at_start(self, delete_confirmed, monkeypatch):
+        monkeypatch.delenv("DSH_EVAL_DSH_DEV", raising=False)
+        identity = "b" * 32
+        monkeypatch.setattr(self.analysis, "_review_route", lambda *_: self.ROUTE)
+        self.set_source_diagnosis("on-failure")
+
+        def child(command, *, stage, **_options):
+            if stage == "instance-start":
+                return '{"image_ref":"fixture"}'
+            if stage == "authentication":
+                return "http://127.0.0.1:3081/?token=fixture-only"
+            assert stage == "instance-delete"
+            name = command[-3]
+            assert command[-5:] == ["delete", "--evaluation-cleanup", name, "--expected-instance-id", identity]
+            return json.dumps({"name": name, "deleted": delete_confirmed, "registration_deleted": delete_confirmed})
+
+        with mock.patch.object(self.analysis, "_run", side_effect=child), \
+                mock.patch.object(self.analysis, "_analysis_instance_id", return_value=identity) as lookup, \
+                mock.patch.object(self.analysis, "_review_driver", side_effect=self.driver):
+            if delete_confirmed:
+                result = self.analysis.review_full(self.run, self.rows, self.inputs, repo=self.root)
+                self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
+                assert result["review_status"] == "completed"
+            else:
+                with pytest.raises(self.analysis.ProcessCleanupError, match="analysis-instance-delete-unconfirmed"):
+                    self.analysis.review_full(self.run, self.rows, self.inputs, repo=self.root)
+                diagnostic = self.run / "evidence/analysis/delete-diagnostic.json"
+                assert json.loads(diagnostic.read_text())["reason"] == "analysis-instance-delete-receipt-invalid"
+            lookup.assert_called_once()
+
+    def test_review_reports_authentication_timeout_and_preserves_known_started_instance(self, monkeypatch):
+        monkeypatch.setenv("DSH_EVAL_DSH_DEV", "/fixture/dsh-dev")
+        monkeypatch.setattr(self.analysis, "_review_route", lambda *_: self.ROUTE)
+
+        def child(command, **options):
+            if "up" in command:
+                assert command[0] == "/fixture/dsh-dev"
+                assert "--startup-progress" not in command
+                return subprocess.CompletedProcess(command, 0, '{"image_ref":"fixture"}', '')
+            if "url" in command:
+                assert options["timeout"] == 90
+                raise subprocess.TimeoutExpired(command, 90, stderr=b"API_CLIENT_CREDENTIAL=synthetic-secret")
+            assert command[1] == "stop"
+            return subprocess.CompletedProcess(command, 0, '', '')
+
+        with mock.patch.object(self.analysis, "run_cancellable_process", side_effect=child) as process:
+            result = self.analysis.review_full(self.run, self.rows, self.inputs)
+        assert result["review_status"] == "failed"
+        assert process.call_count == 3
+        diagnostic = self.run / "evidence/analysis/diagnostic.json"
+        assert json.loads(diagnostic.read_text()) == {"stage": "authentication", "reason": "authentication-timeoutexpired"}
 
     def test_source_incomplete_does_not_erase_complete_effect_and_true_read_scope(self):
         self.partial = {"source"}
@@ -1067,6 +1423,61 @@ class TestSeparateReview:
         self.inputs.update(executor="api", source_diagnosis_mode=mode)
         self.write_inputs()
         self.lock_before = (self.run / "inputs.lock.json").read_bytes()
+
+    def record_pre_input_failure(self, stage, last_step, session_id):
+        case = self.inputs["evaluation_cases"][0]
+        reason = f"api-{stage}-failed"
+        self.rows[0].update(execution_status="error", failure_reason=reason,
+                            evidence_ref=f"evidence/{case['case_id']}")
+        files = {
+            "checks.json": {"schema_version": "1.0", "case_id": case["case_id"], "transport": "api",
+                            "completed": False, "trace_available": False, "failure_stage": stage,
+                            "last_successful_step": last_step, "request_id": None, "input_index": None,
+                            "failure_reason": reason, "session_id": session_id, "error_code": "runtime-rpc-failed"},
+            "response.json": {"inputs": case["inputs"], "assistant_texts": [], "turns": [], "session_id": session_id},
+            "case-result.json": {**self.rows[0], "case_id": case["case_id"]},
+        }
+        for name, data in files.items():
+            (self.evidence / name).write_text(json.dumps(data))
+        for name in ("trace.jsonl", "tools.jsonl"):
+            (self.evidence / name).write_text("")
+        (self.run / "results.jsonl").write_text(json.dumps(self.rows[0]) + "\n")
+
+    @pytest.mark.parametrize("stage,last_step,session_id", [
+        ("target-session-create", None, None),
+        ("target-session-verify", "target-session-created", "session-fixture"),
+        ("target-tools-readiness", "target-session-verified", "session-fixture"),
+    ])
+    def test_on_failure_keeps_pre_input_failure_without_model_or_source_review(self, stage, last_step, session_id):
+        self.set_source_diagnosis("on-failure")
+        self.record_pre_input_failure(stage, last_step, session_id)
+        paths = [self.run / "results.jsonl", *self.evidence.iterdir()]
+        original = {path: path.read_bytes() for path in paths}
+        with mock.patch.object(self.analysis, "_run", side_effect=AssertionError("首条输入前阻断不应启动复核实例")):
+            result = self.analysis.review_full(self.run, self.rows, self.inputs)
+        assert result["review_status"] == "failed"
+        assert result["scenes"][0]["machine_counts"]["inconclusive"] == 1
+        assert result["scenes"][0]["case_reviews"] == []
+        assert result["source_diagnosis"] == self.analysis._empty_source_diagnosis(
+            "not_requested", self.analysis.SOURCE_DIAGNOSIS_SKIPPED_BEFORE_INPUT)
+        assert {path: path.read_bytes() for path in paths} == original
+        archived = json.loads(json.dumps(result))
+        self.analysis.validate_analysis(archived, self.run, self.rows, self.inputs)
+        (self.evidence / "trace.jsonl").write_text(json.dumps({"event": {"type": "turn/start"}}) + "\n")
+        with pytest.raises(ValueError, match="source-diagnosis-skip-evidence-invalid"):
+            self.analysis.validate_analysis(archived, self.run, self.rows, self.inputs)
+
+    @pytest.mark.parametrize("mode,change", [("always", {}), ("on-failure", {"input_index": 0}),
+                                             ("on-failure", {"failure_stage": "target-trace-export"})])
+    def test_source_diagnosis_retains_explicit_scan_and_cases_with_prompt_attempt(self, mode, change):
+        self.set_source_diagnosis(mode)
+        self.record_pre_input_failure("target-session-verify", "target-session-created", "session-fixture")
+        path = self.evidence / "checks.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+        self.effect_verdict = "inconclusive"
+        result = self.review()
+        assert self.tasks[0] == "effect" and "source" in self.tasks
+        assert result["source_diagnosis"]["status"] == "completed"
 
     def test_on_failure_uses_complete_independent_verdict_without_scanning_sources(self):
         self.set_source_diagnosis("on-failure")
@@ -1104,6 +1515,42 @@ class TestSeparateReview:
         result = self.review()
         assert self.tasks == ["effect", "source"]
         assert result["source_diagnosis"]["status"] == "completed"
+
+    def test_source_batches_cover_every_part_and_keep_independent_effect_review(self, monkeypatch):
+        monkeypatch.setattr(self.analysis, "SOURCE_DIAGNOSIS_PARTS_PER_SESSION", 2)
+        result = self.review()
+        source = result["source_diagnosis"]
+        assert self.tasks[0] == "effect" and self.tasks[1:].count("source") > 1
+        assert result["review_status"] == source["status"] == "completed"
+        bundle = self.analysis._safe_json(self.run / source["analysis_session"]["evidence_ref"])
+        assert bundle["schema_version"] == "2.0"
+        assert len({row["session_id"] for row in bundle["results"]}) == len(bundle["results"])
+        paths = []
+        for row in bundle["results"]:
+            assert 1 <= len(row["tool_accesses"]) <= 2
+            paths.extend(access["arguments"]["file_path"] for access in row["tool_accesses"])
+        assert paths == [part["path"] for part in source["scope"] if part["complete"]]
+
+    @pytest.mark.parametrize("tamper,reason", [
+        ("missing", "source-diagnosis-batch-coverage-invalid"),
+        ("reuse", "source-diagnosis-incomplete"),
+        ("out-of-batch", "source-diagnosis-incomplete"),
+    ])
+    def test_source_batch_receipts_reject_incomplete_or_misassociated_scope(self, monkeypatch, tamper, reason):
+        monkeypatch.setattr(self.analysis, "SOURCE_DIAGNOSIS_PARTS_PER_SESSION", 2)
+        result = self.review()
+        source = result["source_diagnosis"]
+        path = self.run / source["analysis_session"]["evidence_ref"]
+        bundle = self.analysis._safe_json(path)
+        if tamper == "missing":
+            bundle["results"].pop()
+        elif tamper == "reuse":
+            bundle["results"][1]["session_id"] = bundle["results"][0]["session_id"]
+        else:
+            bundle["results"][1]["tool_accesses"].append(bundle["results"][0]["tool_accesses"][0])
+        path.write_text(json.dumps(bundle))
+        with pytest.raises(ValueError, match=reason):
+            self.analysis.validate_analysis(result, self.run, self.rows, self.inputs)
 
     def test_source_completion_cannot_upgrade_unread_effect(self):
         self.partial = {"effect"}

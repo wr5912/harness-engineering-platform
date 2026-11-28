@@ -123,7 +123,7 @@ test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导
   write(join(runtimeFiles, digest + '.json'), config)
   write(join(runtimeFiles, 'manifest.json'), JSON.stringify([{ Config: digest + '.json', RepoTags: [tag], Layers: [] }]))
   execFileSync('tar', ['-cf', runtimeArchive, '-C', runtimeFiles, 'manifest.json', digest + '.json'])
-  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps(${JSON.stringify({ tag, fingerprint })}))\n`)
+  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
   write(join(f.program, 'platform/deploy/bootstrap-docker.sh'), '#!/bin/sh\nexit 0\n', 0o755)
   write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ntouch '${built}'\n`, 0o755)
   const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }

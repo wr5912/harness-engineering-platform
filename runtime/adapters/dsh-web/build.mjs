@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { dirname, relative, resolve } from 'node:path'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const arguments_ = process.argv.slice(2)
@@ -30,8 +30,27 @@ const result = await build({
   target: 'node24',
   legalComments: 'none',
   metafile: true,
+  write: false,
   banner: { js: "import { createRequire as __webCreateRequire } from 'node:module'; import { fileURLToPath as __webFilePath } from 'node:url'; import { dirname as __webDirname } from 'node:path'; const require = __webCreateRequire(import.meta.url); const __filename = __webFilePath(import.meta.url); const __dirname = __webDirname(__filename);" },
 })
-// 旧进程可能仍引用先前的 chunk；保留文件，只发布本次实际生成的输出清单。
-const files = Object.keys(result.metafile.outputs).map(path => relative(outputDirectory, resolve(root, path))).sort()
-writeFileSync(resolve(outputDirectory, 'build.outputs.json'), JSON.stringify({ schemaVersion: 1, files }, null, 2) + '\n')
+const entries = new Set(Object.entries(result.metafile.outputs).filter(([, info]) => info.entryPoint).map(([path]) => resolve(root, path)))
+const outputs = result.outputFiles.map(({ path, contents }) => ({ path, contents, name: relative(outputDirectory, path) }))
+const files = outputs.map(file => file.name).sort()
+const manifest = 'build.outputs.json'
+mkdirSync(outputDirectory, { recursive: true })
+const stage = mkdtempSync(resolve(outputDirectory, '.build-'))
+try {
+  // 原子替换文件，避免改写其他目录硬链接所引用的 inode。旧分块继续供运行中的入口使用。
+  for (const file of outputs) {
+    const staged = resolve(stage, file.name)
+    mkdirSync(dirname(staged), { recursive: true })
+    mkdirSync(dirname(file.path), { recursive: true })
+    writeFileSync(staged, file.contents)
+  }
+  writeFileSync(resolve(stage, manifest), JSON.stringify({ schemaVersion: 1, files }, null, 2) + '\n')
+  const ordered = outputs.sort((left, right) => Number(entries.has(left.path)) - Number(entries.has(right.path)))
+  for (const file of ordered) renameSync(resolve(stage, file.name), file.path)
+  renameSync(resolve(stage, manifest), resolve(outputDirectory, manifest))
+} finally {
+  rmSync(stage, { recursive: true, force: true })
+}

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { UriTemplate } from '@modelcontextprotocol/client'
 import { runtimeModule, runtimePackageManifest } from '../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { assertConnectionReady, connectionIssue } from './connection.ts'
 import { DiscoveryBudget } from './limits.ts'
-import { listCatalog, validateUrl, withClient } from '../../platform/plugin/src/mcp/client-http.ts'
+import { listCatalog, traceMcpCatalog, validateUrl, withClient } from '../../platform/plugin/src/mcp/client-http.ts'
 import { discover } from './discovery.ts'
 import { inspectOpenApiTemplate, isOpenApiResourceSource, resolveGroupResourceAddress, resourceAddressIdentity, type OpenApiResourceOptions } from './resource-address.ts'
 export { assertConnectionReady } from './connection.ts'
@@ -169,6 +170,7 @@ export function snapshot(config: any) {
     }
     return { ...server, ...(server.specUrl ? { platformOpenApi: config.openapi } : {}), ...(platformFetch ? { platformFetch } : {}), ...(groupTransport ? { platformGroup: true } : {}),
       platformToolResources: true, platformAssertCurrent: assertCurrent,
+      platformMcpObserver: config.platformMcpObserver, platformMcpLocalTransport: config.platformMcpLocalTransport,
       platformRetainedTools: config.platformRetainedTools, platformAssertToolContract: config.platformAssertToolContract,
       platformRequestHeaders: config.platformExecute?.requestHeaders,
       platformExecute: config.platformExecute ? (operation: any, dispatch: (signal: AbortSignal) => Promise<any>, signal?: AbortSignal) =>
@@ -223,7 +225,8 @@ async function liveServerTools(server: any): Promise<any[]> {
     const source = await server.platformOpenApi.loadOpenApi(server)
     return server.platformToolResources ? source.businessTools : source.tools
   }
-  const items = await discover(server, 'native:tools', active => withClient(active, client => listCatalog(client, 'tools', active.platformSignal)))
+  const items = await traceMcpCatalog(server, selected => discover(selected, 'native:tools',
+    active => withClient(active, client => listCatalog(client, 'tools', active.platformSignal))))
   return sourceCatalog(server, items)
 }
 
@@ -554,26 +557,27 @@ function openApiTemplateBindings(server: any, selected: string[], source: any, u
   for (const saved of selected) {
     const exact = resolveGroupResourceAddress(server, saved, candidates)
     const drift = exact ? null : inspectOpenApiTemplate(saved, catalog)
-    if (drift && drift.state !== 'compatible') {
+    const compatible = drift?.state === 'compatible' ? drift : null
+    if (!exact && !compatible) {
       unavailable.push(`${server.id}: ${saved}（已选资源当前不可用）`)
       continue
     }
-    const current = drift ? drift.item.uriTemplate : exact!
+    const current = compatible ? compatible.item.uriTemplate : exact!
     const matches = catalog.filter(item => item.uriTemplate === current)
     if (matches.length !== 1) {
       unavailable.push(`${server.id}: ${saved}（来源资源模板重复）`)
       continue
     }
     const item = matches[0]
-    const sourceUri = drift ? drift.publishedUri : current
+    const sourceUri = compatible ? compatible.publishedUri : current
     const entries = bindings.get(current) ?? []
     if (!entries.some(entry => entry.sourceUri === sourceUri)) {
-      const required = drift && item.inputSchema.required?.filter(name => drift.names.includes(name))
-      entries.push({ sourceUri, exact: Boolean(exact), omittedQueryNames: drift?.added.map(parameter => parameter.name), item: !drift ? item : {
+      const required = compatible && item.inputSchema.required?.filter(name => compatible.names.includes(name))
+      entries.push({ sourceUri, exact: Boolean(exact), omittedQueryNames: compatible?.added.map(parameter => parameter.name), item: !compatible ? item : {
         ...item, uriTemplate: sourceUri,
         inputSchema: {
           ...item.inputSchema,
-          properties: Object.fromEntries(drift.names.map(name => [name, item.inputSchema.properties[name]])),
+          properties: Object.fromEntries(compatible.names.map(name => [name, item.inputSchema.properties[name]])),
           required: required?.length ? required : undefined,
         },
       } })
@@ -830,6 +834,39 @@ export type GroupTransportRegistration = (ctx: any, config: any,
 
 type MountedServers = Map<string, { scope: any; signature: string }>
 
+function transientDiscoveryFailure(error: unknown): boolean {
+  const visited = new Set<unknown>()
+  for (let cause: any = error; cause && !visited.has(cause); cause = cause.cause) {
+    visited.add(cause)
+    if (cause.name === 'TimeoutError' || [408, 502, 503, 504].includes(cause.status)
+      || /^(?:TIMEOUT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/.test(cause.code)) return true
+  }
+  return false
+}
+
+async function discoverMountedTools(server: any, lifetime: AbortSignal) {
+  const signal = server.platformSignal ? AbortSignal.any([lifetime, server.platformSignal]) : lifetime
+  const timeoutMs = Number.isSafeInteger(server.platformTimeoutMs) && server.platformTimeoutMs > 0
+    ? Math.min(server.platformTimeoutMs, 10_000) : 10_000
+  const discover = async (timeout: AbortSignal) => {
+    signal.throwIfAborted()
+    server.platformAssertCurrent?.()
+    const tools = await serverTools({ ...server, platformSignal: AbortSignal.any([signal, timeout]) })
+    signal.throwIfAborted()
+    server.platformAssertCurrent?.()
+    return tools
+  }
+  const timeout = AbortSignal.timeout(timeoutMs)
+  try { return await discover(timeout) }
+  catch (error) {
+    signal.throwIfAborted()
+    if (!timeout.aborted && !transientDiscoveryFailure(error)) throw error
+    // 同一角色范围内仅重试失败的目录，保留原来的已授权来源和工具选择。
+    await delay(250, undefined, { signal })
+    return discover(AbortSignal.timeout(Math.min(timeoutMs, 4000)))
+  }
+}
+
 async function disposeMountedServers(servers: MountedServers) {
   const mounted = [...servers.values()]
   servers.clear()
@@ -841,7 +878,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
   const publicPath = (path: string) => ctx.webServer.publicPath?.(path) ?? path
   const withToolContext = (execution: any, task: () => Promise<any>) => config.withToolContext ? config.withToolContext(execution, task) : task()
   const mounted = new Map<object, { version: string; ready: Promise<MountedServers>; users: number;
-    unavailable: Set<string>; retry?: Promise<void> }>()
+    controller: AbortController; unavailable: Set<string>; retry?: Promise<void> }>()
   const registeredTools = new Map<string, number>()
   const registeredResourceServers = new Map<string, number>()
   const warn = (message: string, error: unknown) => {
@@ -943,7 +980,8 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
 
   registerTransport?.(ctx, config, currentGroup)
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
+  // 业务只消费 MCP 会话服务，管理 HTTP 路由由显式装配传输的入口提供。
+  if (registerTransport) ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager', handler: async (req: any, res: any) => {
     const rejected = ctx.connection.requestRejection(req)
     if (rejected) return send(res, rejected, { error: 'unauthorized' })
     if (config.withManagement) {
@@ -1009,10 +1047,10 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     finally { req.removeListener('aborted', abort); res.removeListener('close', abort) }
   } }), 'mcp-manager.admin')
 
-  const loadServers = async (selected: any[], preset: object, scopes: MountedServers, unavailable: Set<string>) => {
+  const loadServers = async (selected: any[], preset: object, scopes: MountedServers, unavailable: Set<string>, signal: AbortSignal) => {
     if (selected.length > 1) {
       // 每个连接独立完成发现与注册；慢或失效来源不延迟健康工具的可见性。
-      const results = await Promise.allSettled(selected.map(server => loadServers([server], preset, scopes, unavailable)))
+      const results = await Promise.allSettled(selected.map(server => loadServers([server], preset, scopes, unavailable, signal)))
       const failed = results.find(result => result.status === 'rejected') as PromiseRejectedResult | undefined
       if (failed) throw failed.reason
       return
@@ -1020,13 +1058,8 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     const enabled = selected.filter(server => server.enabled && (server.platformLocalGroup
       || !connectionIssue(server) && (server.platformComposition || server.specUrl || resolvedUrl(server))))
     // 并发发现有界执行；单个上游失败时，其余工具仍可装载。
-    const discoveries = await Promise.allSettled(enabled.map(server => {
-      const timeoutMs = Number.isSafeInteger(server.platformTimeoutMs) && server.platformTimeoutMs > 0
-        ? Math.min(server.platformTimeoutMs, 10_000) : 10_000
-      const timeout = AbortSignal.timeout(timeoutMs)
-      return serverTools({ ...server, platformSignal: server.platformSignal
-        ? AbortSignal.any([server.platformSignal, timeout]) : timeout })
-    }))
+    const discoveries = await Promise.allSettled(enabled.map(server => discoverMountedTools(server, signal)))
+    signal.throwIfAborted()
     for (const [index, server] of enabled.entries()) {
       const result = discoveries[index]
       if (result.status === 'rejected') {
@@ -1046,9 +1079,11 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
         scopes.delete(server.id)
         await existing.scope.dispose()
       }
+      signal.throwIfAborted()
       const scope = createScope(ctx, preset)
       scopes.set(server.id, { scope, signature })
       try {
+        server.platformAssertCurrent?.()
         {
           const currentServer = () => {
             const current = snapshot(config)
@@ -1130,21 +1165,23 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
     if (!reused) {
       const previous = entry
       const unavailable = new Set<string>()
+      const controller = new AbortController()
       const ready = (async () => {
         if (previous) {
+          previous.controller.abort()
           await previous.retry?.catch(() => {})
           await previous.ready.then(disposeMountedServers, () => {})
         }
         const scopes: MountedServers = new Map()
         try {
-          await loadServers(current.servers, preset, scopes, unavailable)
+          await loadServers(current.servers, preset, scopes, unavailable, controller.signal)
           return scopes
         } catch (error) {
           await disposeMountedServers(scopes)
           throw error
         }
       })()
-      entry = { version, users: 0, ready, unavailable }
+      entry = { version, users: 0, ready, unavailable, controller }
       mounted.set(preset, entry)
     }
     const active = entry!
@@ -1152,6 +1189,7 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
       active.users--
       if (active.users === 0) {
         if (mounted.get(preset) === active) mounted.delete(preset)
+        active.controller.abort()
         await active.retry?.catch(() => {})
         await active.ready.then(disposeMountedServers, () => {})
       }
@@ -1170,13 +1208,13 @@ export function apply(ctx: any, config: any, registerTransport?: GroupTransportR
           if (active.users === 0 || mounted.get(preset) !== active) return
           active.retry ??= (async () => {
             const scopes = await active.ready
-            await loadServers(refresh, preset, scopes, active.unavailable)
+            await loadServers(refresh, preset, scopes, active.unavailable, active.controller.signal)
           })().finally(() => { active.retry = undefined })
           await active.retry
         }
       }
       catch (error) {
-        warn('MCP 工具装载未完成', error)
+        if (!active.controller.signal.aborted) warn('MCP 工具装载未完成', error)
       }
     })()
   }, { prepend: true })

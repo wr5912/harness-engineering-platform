@@ -23,7 +23,6 @@ const HARNESS_PATHS = ['AGENTS.md', '.agents/skills/decision-sample-extraction/S
 const MODES = ['candidates', 'training', 'development', 'calibration', 'test']
 // 给原生工具的外层回执及专项合同投影留出空间。
 const SOURCE_PAGE_CHARACTERS = 12000
-const DECISION_STATE_BYTES = 96 * 1024
 const DATASET_MAX_BYTES = 4 * 1024 * 1024
 const digest = (value: unknown) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
 function canonical(value: any): any {
@@ -97,10 +96,9 @@ function requireIdentityDigest(body: MapValue, cursor: number, expected: string)
 }
 const fileIdentityDigest = (origin: Awaited<ReturnType<typeof sourceIdentity>>, bundle: TraceSourceBundle) => digest([origin.source_identity_sha256, bundle.sha256])
 function decisionSource(slice: DecisionSlice, identity: SourceIdentity, issues: string[]) {
-  const withinLimit = Buffer.byteLength(JSON.stringify(slice.state)) <= DECISION_STATE_BYTES
-  return { ...identity, decision_id: slice.id, kind: slice.kind, anchor: slice.anchor, eligible: slice.eligible && !issues.length && withinLimit,
+  return { ...identity, decision_id: slice.id, kind: slice.kind, anchor: slice.anchor, eligible: slice.eligible && !issues.length,
     state: stateOf(slice), observed_action: slice.observed_action, outcome_refs: slice.outcome_refs, context_mode: slice.context_mode,
-    limitations: [...slice.limitations, ...issues, ...(!withinLimit ? ['决策输入超过本轮 96 KiB 提取上限，不能截断成训练样本；可分片读取完整来源。'] : [])],
+    limitations: [...slice.limitations, ...issues],
     ...(slice.lineage ? { lineage: slice.lineage } : {}) }
 }
 
@@ -245,7 +243,7 @@ async function verifySource(root: string, dataset: Dataset, signal?: AbortSignal
 function verifyRecord(dataset: Dataset, record: Sample, decisions: DecisionSlice[], identity: SourceIdentity) {
   if (!record || !record._meta || !RECORD_ID.test(record._meta.id) || !HASH.test(record._meta.content_sha256)) fail('样本 ID 或内容摘要无效')
   const slice = decisions.find(value => value.id === record._meta?.decision_id)
-  if (!slice?.eligible || Buffer.byteLength(JSON.stringify(slice.state)) > DECISION_STATE_BYTES) fail('所选决策不存在或材料不足，请重新抽取')
+  if (!slice?.eligible) fail('所选决策不存在或材料不足，请重新抽取')
   assertSourceIdentity(record._meta, identity)
   if (!equal(record._meta.lineage, slice.lineage)) fail('样本主体或委派来源与固定决策不一致')
   if (dataset.agent_id !== undefined && (record._meta.agent_id !== identity.agent_id || record._meta.experiment_id !== identity.experiment_id)) fail('样本缺少与批次一致的来源 Agent 和版本身份')
@@ -421,7 +419,7 @@ export function createDecisionDatasetHandler(root: string) {
         const extractor = { session_id: owner, model: clean(modelIdentity(body.assistant_model)), skill: 'decision-sample-extraction', skill_path: harness.skill_path, skill_sha256: harness.skill_sha256, harness_sources: harness, format: 'decision-dataset-v2' }
         for (const raw of body.samples) {
           const draft = object(raw), slice = decisions.find(value => value.id === draft.decision_id)
-          if (!slice?.eligible || Buffer.byteLength(JSON.stringify(slice.state)) > DECISION_STATE_BYTES) fail('决策不存在或材料不足，不能保存训练候选')
+          if (!slice?.eligible) fail('决策不存在或材料不足，不能保存训练候选')
           assertSourceIdentity(draft, origin.identity)
           if (draft._meta !== undefined) fail('样本来源 _meta 由服务器生成，不能从客户端提供')
           if (draft.action_name !== slice.observed_action.name) fail('action_name 与所选决策的实际动作不一致，请重新核对 decision_id；工具查询前不能冒称已取得查询结果')

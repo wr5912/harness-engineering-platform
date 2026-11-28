@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { Menu, MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Manager } from 'harness-mcp-manager-client'
 import { copyText } from '../../../../plugins/mcp-manager/clipboard.ts'
+import { completeArgumentTemplate, omitUnfilledArguments } from '../../../../plugins/mcp-manager/parameter-schema.ts'
 import { SearchSelect } from '../components/search-select.tsx'
 import { DetailDrawer } from '../components/detail-drawer.tsx'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
@@ -12,6 +13,7 @@ import { CompositionCanvas } from './graph-canvas.tsx'
 import { CompositionPanel, useCompositionFullscreen, useCompositionNarrow } from './composition-workbench.tsx'
 import { PasswordInput } from './components.tsx'
 import { CHANNEL, type PlatformNavigation, type PlatformPageProps } from '../protocol.ts'
+import { navigationHash } from '../navigation.ts'
 import type { CompositionConfig, CompositionEntry } from './compositions.ts'
 import type { ContractStatus } from '../../../mcp/contracts.mts'
 import { compositionQueries } from './definition.ts'
@@ -25,8 +27,59 @@ import { withUiRequestTimeout } from '../ui-request.ts'
 type LivePageProps = { updates?: PlatformUpdates; onContext?(context: Record<string, unknown>): void }
 type NavigationProps = { target?: PlatformNavigation; onNavigate?(target: PlatformNavigation): void; active?: boolean }
 type CompositionAttempt = { execution_id: string; selection_key: string; asset: string; payload: any; state: 'running' | 'unknown' | 'responded'; run_ids?: string[]; message?: string }
+type PublicationReceipt = { versionId: string; revision: string; wasRecorded: boolean; state: 'pending' | 'confirmed' | 'observed'; reviewable?: boolean }
+type PublicationReceipts = Record<string, PublicationReceipt>
+type PublicationPreview = { candidateVersionId: string; candidateDigest: string; version: { implementationDigest: string } }
 type ConfigurationState = { status: 'loading' | 'unavailable' | 'ready'; value?: McpConfigurationView['value']; error?: string }
 const runQueryTools = compositionQueries.filter(tool => tool.toolName === 'get_composition_run' || tool.toolName === 'get_composition_artifact')
+const compositionTestExample = { scope: { assetIds: [123] } }
+const versionDigest = /^[0-9a-f]{64}$/
+
+function publicationStorageKey(value: { workspace_id?: string }) {
+  return `hep:mcp-publications:${document.baseURI}:${value.workspace_id ?? 'legacy'}`
+}
+
+function savedPublications(key: string): PublicationReceipts {
+  try {
+    const values = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    return Object.fromEntries(Object.entries(values as PublicationReceipts).filter(([id, item]) =>
+      /^[a-z0-9-]{1,80}$/.test(id) && item && versionDigest.test(item.versionId) && typeof item.wasRecorded === 'boolean' && typeof item.revision === 'string'
+      && ['pending', 'confirmed', 'observed'].includes(item.state)))
+  } catch { return {} }
+}
+
+function recoverPublications(receipts: PublicationReceipts, entries: CompositionEntry[], checked: boolean) {
+  const recovered: PublicationReceipts = {}
+  for (const [id, receipt] of Object.entries(receipts)) {
+    if (receipt.state !== 'pending') continue
+    const entry = entries.find(item => item.id === id)
+    if (entry?.publishedVersionId === receipt.versionId || !receipt.wasRecorded && entry?.versions?.some(version => version.versionId === receipt.versionId)) {
+      recovered[id] = { ...receipt, state: 'observed' }
+      continue
+    }
+    const reviewable = Boolean(entry?.draft && checked)
+    if (reviewable !== Boolean(receipt.reviewable)) recovered[id] = { ...receipt, reviewable }
+  }
+  return Object.keys(recovered).length ? { ...receipts, ...recovered } : receipts
+}
+
+async function readPublicationPreview(rpc: PlatformPageProps['rpc'], payload: Record<string, unknown>, current: any): Promise<PublicationPreview> {
+  let dry = current
+  if (dry?.mode !== 'dry' || dry.previewRevision !== payload.revision || !dry.candidateVersionId) {
+    const preview = await withUiRequestTimeout(rpc.call(CHANNEL, 'mcp/dryRunComposition', payload), '候选发布版本读取')
+    if (!preview.ok) throw new Error(preview.error.message)
+    dry = preview.value
+  }
+  if (!versionDigest.test(dry?.candidateVersionId) || !versionDigest.test(dry?.candidateDigest)
+    || !versionDigest.test(dry?.version?.implementationDigest)) throw new Error('未取得完整的候选发布版本，请刷新后重新预览。')
+  return dry
+}
+
+async function requestPublication(rpc: PlatformPageProps['rpc'], payload: Record<string, unknown>) {
+  const response = await rpc.call(CHANNEL, 'mcp/publishComposition', payload)
+  if (!response.ok && ['aborted', 'module_request_failed'].includes(response.error.code)) throw new Error(response.error.message)
+  return response
+}
 
 function transportDetail(error: unknown) {
   if (error instanceof Error && error.message) return error.message
@@ -123,7 +176,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
   }
   return <main className="harness-mcp-page" aria-label="MCP 管理">
     <header className="harness-page-heading harness-mcp-page-heading">
-      <div><span className="harness-mcp-kicker">工具与连接</span><h1>MCP 管理</h1><p>接入服务、组织工具与资源，在同一工作区完成调试和组合编排。</p></div>
+      <h1>MCP 管理</h1>
       <div className="harness-mcp-heading-actions" ref={setConnectionTestTarget}>
         <button type="button" className="harness-primary" disabled={state.status !== 'ready'} onClick={() => { selectTab('servers'); requestAnimationFrame(() => managerRoot.current?.querySelector<HTMLButtonElement>('.mcp-service-layout .mcp-add')?.click()) }}>＋ 接入服务</button>
       </div>
@@ -186,10 +239,15 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const [conflictDetected, setConflictDetected] = useState(false)
   const [mappingValid, setMappingValid] = useState(true)
   useEffect(() => { setMappingValid(true) }, [editor?.id, editor?.value.kind])
-  const [asset, setAsset] = useState('')
+  const [testInputDraft, setTestInputDraft] = useState<{ selectionKey: string; value: string } | null>(null)
   const [continuedRun, setContinuedRun] = useState<{ selectionKey: string; runId: string } | null>(null)
   const [rawResult, setResult] = useState<any>(null)
   const [error, setError] = useState('')
+  const [catalogError, setCatalogError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [publications, setPublications] = useState<PublicationReceipts>({})
+  const publicationBook = useRef<{ key: string; receipts: PublicationReceipts }>({ key: '', receipts: {} })
+  const publicationRequests = useRef(new Set<string>())
   const [busy, setBusy] = useState(false)
   const [catalogLoading, setCatalogLoading] = useState(true)
   const [pendingAction, setPendingAction] = useState('')
@@ -220,7 +278,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   useEffect(() => {
     if (routeMatchesSelection) return
     actionId.current++
-    setResult(null); setError(''); setBusy(false)
+    setResult(null); setError(''); setNotice(''); setBusy(false)
   }, [target?.composition_id, target?.version, target?.version_id])
   useEffect(() => updates?.subscribe(() => {
     if (updates.getSnapshot().domains.includes('mcp')) background('mcp/client/refreshCatalog', refreshCatalog)
@@ -270,6 +328,8 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   }, [active, target?.page, target?.tab, target?.composition_id, target?.version, target?.version_id, data, selection, entry])
   const historical = selection?.version === 'published' && Boolean(selection.versionId) && selection.versionId !== entry?.publishedVersionId
   const selectionKey = selection ? `${selection.id}:${selection.version}:${selection.versionId ?? ''}` : ''
+  const publication = selection && publications[selection.id]
+  const checkingPublication = publication?.state === 'pending'
   useEffect(() => { setSubflows([]); setSelectedNode(''); setNodeOpen(false); setMoreOpen(false) }, [selectionKey])
   useEffect(() => { if (!active || editor) { setNodeOpen(false); setTestOpen(false); setMoreOpen(false) } }, [active, Boolean(editor)])
   useEffect(() => {
@@ -317,19 +377,28 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   useEffect(() => {
     if (!selectionKey || !data) return
     const saved = remembered()[selectionKey]
-    setAttempt(saved ?? null); setRecoveredRuns([]); setAsset(continuedRun?.selectionKey === selectionKey ? continuedRun.runId : saved?.asset ?? '')
+    setAttempt(saved ?? null); setRecoveredRuns([])
+    setTestInputDraft(saved && continuedRun?.selectionKey !== selectionKey ? { selectionKey, value: saved.asset } : null)
     if (saved) { setResult(null); background('mcp/client/recover', () => recover(saved, true)) }
   }, [selectionKey, data?.workspace_id, Boolean(data)])
   const threat = isThreatComposition(config)
   const workflow = Boolean(config?.workflow)
-  let testInput: Record<string, unknown> = {}, inputError = ''
-  try { testInput = workflow ? JSON.parse(asset || '{}') : compositionTestInput(config || undefined, asset); if (!testInput || typeof testInput !== 'object' || Array.isArray(testInput)) throw new Error() } catch { inputError = '请输入有效的 JSON 对象' }
-  const registeredConnections = data?.connections ?? []
-  const connections = data?.connections?.filter((item: any) => item.kind === 'openapi') ?? []
   const currentSchema = data?.extension?.workflows?.find((item: any) => item.id === config?.workflow)?.inputSchema
   const inputSchema: Record<string, unknown> | undefined = selection?.version === 'draft'
     ? entry?.draftInputSchema ?? (entry?.draftBindingError ? undefined : currentSchema)
     : frozenVersion?.inputSchema ?? (historical || entry?.bindingError ? undefined : entry?.inputSchema ?? (config?.flowDigest ? undefined : currentSchema))
+  const continuedRunId = continuedRun?.selectionKey === selectionKey ? continuedRun.runId : undefined
+  const asset = testInputDraft?.selectionKey === selectionKey ? testInputDraft.value
+    : continuedRunId ?? (workflow && inputSchema ? completeArgumentTemplate(inputSchema, compositionTestExample) : '')
+  function setAsset(value: string) { setTestInputDraft({ selectionKey, value }) }
+  let testInput: Record<string, unknown> = {}, inputError = ''
+  try {
+    const input = workflow ? JSON.parse(asset || '{}') : compositionTestInput(config || undefined, asset)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error()
+    testInput = workflow && inputSchema ? omitUnfilledArguments(inputSchema, input) : input
+  } catch { inputError = '请输入有效的 JSON 对象' }
+  const registeredConnections = data?.connections ?? []
+  const connections = data?.connections?.filter((item: any) => item.kind === 'openapi') ?? []
   const extensionReady = config?.flow ? Boolean(data?.extension?.flow) : workflow ? Boolean(inputSchema) : config?.kind ? Boolean(data?.extension?.stages) : true
   const upstream = extensionReady && config && (config.kind === 'threat-stage'
     ? [config.bindings?.socConnectionId, config.bindings?.reportConnectionId].every(id => registeredConnections.some((item: any) => item.id === id))
@@ -352,10 +421,22 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     return next?.kind === 'threat-stage' && next.stage === nextStage && next.bindings?.socConnectionId === config?.bindings?.socConnectionId && next.bindings?.reportConnectionId === config?.bindings?.reportConnectionId
       ? [{ entry: item, version, config: next }] : []
   }) : []
-  const carriedRun = continuedRun?.selectionKey === selectionKey && continuedRun.runId === asset ? continuedRun.runId : null
+  const carriedRun = continuedRunId === asset ? continuedRunId : null
 
-  function accept(value: any) {
+  function storePublications(key: string, receipts: PublicationReceipts) {
+    publicationBook.current = { key, receipts }
+    setPublications(receipts)
+    try { sessionStorage.setItem(key, JSON.stringify(receipts)) }
+    catch { /* 会话存储不可用时继续在本页保留回执。 */ }
+  }
+
+  function accept(value: any, checked = false) {
+    const key = publicationStorageKey(value)
+    const receipts = publicationBook.current.key === key ? publicationBook.current.receipts : savedPublications(key)
+    const recovered = recoverPublications(receipts, value.compositions, checked)
+    if (publicationBook.current.key !== key || recovered !== receipts) storePublications(key, recovered)
     setCatalogLoading(false)
+    setCatalogError('')
     setData(value)
     onCatalogChange(value)
     setSelection(current => {
@@ -370,9 +451,9 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     try {
       const response = await withUiRequestTimeout(rpc.call(CHANNEL, 'mcp/list', {}), 'MCP 编排目录读取')
       if (id !== requestId.current) return
-      if (response.ok) { accept(response.value); setError(''); setConflictDetected(false) }
-      else setError(response.error.message)
-    } catch (error) { if (id === requestId.current) setError(`读取编排目录失败：${transportDetail(error)}`) }
+      if (response.ok) { accept(response.value, true); setConflictDetected(false) }
+      else setCatalogError(response.error.message)
+    } catch (error) { if (id === requestId.current) setCatalogError(transportDetail(error)) }
     finally { if (id === requestId.current) setCatalogLoading(false) }
   })
   useEffect(() => { background('mcp/client/refreshCatalog', refreshCatalog); return () => { requestId.current++ } }, [configuration])
@@ -385,14 +466,14 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       return
     }
     actionId.current++
-    setSelection(next); setResult(null); setError(''); setAsset(''); setContinuedRun(null); setBusy(false)
+    setSelection(next); setResult(null); setError(''); setNotice(''); setTestInputDraft(null); setContinuedRun(null); setBusy(false)
     if (active) onNavigate?.({ page: 'mcp', tab: 'composition', composition_id: item.id, version, ...(versionId ? { version_id: versionId } : {}) })
     if (focus) requestAnimationFrame(() => { detailRef.current?.scrollIntoView({ block: 'start' }); detailRef.current?.focus() })
   }
   function exportDraft(value: CompositionConfig, download: boolean, label = '草稿') {
     const content = JSON.stringify(value, null, 2)
     if (!download) {
-      void copyText(content).then(() => setError(`${label}已复制。`)).catch(() => setError(`无法自动复制，请下载${label}。`))
+      void copyText(content).then(() => setNotice(`${label}已复制。`)).catch(() => setError(`无法自动复制，请下载${label}。`))
       return
     }
     const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }))
@@ -403,7 +484,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   async function action(endpoint: string, payload: any) {
     if (busy) return
     const id = ++actionId.current
-    setBusy(true); setPendingAction(endpoint); setResult(null); setError('')
+    setBusy(true); setPendingAction(endpoint); setResult(null); setError(''); setNotice('')
     try {
       const response = await rpc.call(CHANNEL, `mcp/${endpoint}`, payload)
       if (id !== actionId.current) return
@@ -419,28 +500,94 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         return
       }
       const value = response.value as any
-      if (endpoint === 'list') { accept(value); setConflictDetected(false) }
-      else if (endpoint === 'saveCompositionDraft') {
+      if (endpoint === 'saveCompositionDraft') {
         requestId.current++
         const saved = editor?.id ? value.compositions.find((item: CompositionEntry) => item.id === editor.id) : value.compositions.at(-1)
         accept(value); setEditor(null); setRecoveryDraft(null); setConflictDetected(false); select(saved, 'draft', undefined, false)
-      } else if (endpoint === 'publishComposition') {
-        requestId.current++
-        if (value.catalogRefreshError) {
-          setError(`编排已发布（${value.publication.versionId}）。目录暂未刷新：${value.catalogRefreshError}`)
-          setResult(value.dry)
-          updates?.invalidate(['mcp'])
-          return
-        }
-        accept(value)
-        const saved = value.compositions.find((item: CompositionEntry) => item.id === payload.compositionId)
-        select(saved, 'published', saved.publishedVersionId, false); setResult(value.dry)
-      } else if (['withdrawComposition', 'deleteComposition'].includes(endpoint)) { accept(value); setSelection(null); setError(endpoint === 'withdrawComposition' ? '已下架，新调用已停止；已有记录保留。' : '已删除编排及其源码、文档和发布包；历史运行记录保留。') } else setResult(value)
-      if (['saveCompositionDraft', 'publishComposition', 'withdrawComposition', 'deleteComposition'].includes(endpoint)) updates?.invalidate(['mcp'])
+      } else if (['withdrawComposition', 'deleteComposition'].includes(endpoint)) {
+        accept(value); setSelection(null)
+        setNotice(endpoint === 'withdrawComposition' ? '已下架，新调用已停止；已有记录保留。' : '已删除编排及其源码、文档和发布包；历史运行记录保留。')
+      } else setResult(endpoint === 'dryRunComposition' ? { ...value, previewRevision: payload.revision } : value)
+      if (['saveCompositionDraft', 'withdrawComposition', 'deleteComposition'].includes(endpoint)) updates?.invalidate(['mcp'])
     } catch (error) { if (id === actionId.current) setError(`组合操作未完成：${transportDetail(error)}`) }
     finally { if (id === actionId.current) { setBusy(false); setPendingAction('') } }
   }
   const selectedPayload = { compositionId: entry?.id, version: selection?.version, ...(selection?.versionId ? { versionId: selection.versionId } : {}), revision: data?.revision, input: testInput }
+  function restorePublication(key: string, compositionId: string, pending: PublicationReceipt, previous?: PublicationReceipt) {
+    const receipts = { ...publicationBook.current.receipts }
+    const latest = receipts[compositionId]
+    if (latest?.state !== 'pending' || latest.versionId !== pending.versionId || latest.revision !== pending.revision) return
+    if (previous) receipts[compositionId] = previous
+    else delete receipts[compositionId]
+    storePublications(key, receipts)
+  }
+
+  function readPublishedCatalog(value: any, request: number) {
+    if (request !== requestId.current) {
+      background('mcp/client/refreshCatalog', refreshCatalog)
+      return
+    }
+    if (value.catalogRefreshError) {
+      setCatalogLoading(false)
+      setCatalogError(value.catalogRefreshError)
+    } else accept(value)
+  }
+
+  async function publish() {
+    const key = publicationBook.current.key
+    const requestKey = `${key}:${entry?.id}`
+    if (!entry || !data || busy || publicationBook.current.receipts[entry.id]?.state === 'pending' || publicationRequests.current.has(requestKey)) return
+    const compositionId = entry.id
+    publicationRequests.current.add(requestKey)
+    const id = ++actionId.current
+    const payload = selectedPayload
+    setBusy(true); setPendingAction('publishComposition'); setError(''); setNotice('')
+    let dispatched = false
+    try {
+      const dry = await readPublicationPreview(rpc, payload, result)
+      if (id !== actionId.current || currentSelection.current !== selectionKey || publicationBook.current.key !== key) return
+
+      const receipt: PublicationReceipt = {
+        versionId: dry.candidateVersionId, revision: data.revision, state: 'pending',
+        wasRecorded: entry.publishedVersionId === dry.candidateVersionId || Boolean(entry.versions?.some(version => version.versionId === dry.candidateVersionId)),
+      }
+      const previous = publicationBook.current.receipts[compositionId]
+      storePublications(key, { ...publicationBook.current.receipts, [compositionId]: receipt })
+      const catalogRequest = ++requestId.current
+      setCatalogLoading(false)
+      dispatched = true
+      const response = await requestPublication(rpc, {
+        ...payload, expectedVersionId: receipt.versionId, expectedCandidateDigest: dry.candidateDigest, expectedImplementationDigest: dry.version.implementationDigest,
+      })
+      if (publicationBook.current.key !== key) return
+      if (!response.ok) {
+        restorePublication(key, compositionId, receipt, previous)
+        if (id === actionId.current) setError(response.error.message)
+        return
+      }
+      const value = response.value as any
+      if (value.publication?.compositionId !== compositionId || value.publication?.versionId !== receipt.versionId) {
+        background('mcp/client/refreshCatalog', refreshCatalog)
+        return
+      }
+      storePublications(key, { ...publicationBook.current.receipts, [compositionId]: { ...receipt, state: 'confirmed' } })
+      readPublishedCatalog(value, catalogRequest)
+      if (id === actionId.current) setResult(value.dry)
+      updates?.invalidate(['mcp'])
+    } catch (error) {
+      if (!dispatched && id === actionId.current) setError(`发布前预检失败：${transportDetail(error)}`)
+      else if (dispatched && publicationBook.current.key === key) background('mcp/client/refreshCatalog', refreshCatalog)
+    } finally {
+      publicationRequests.current.delete(requestKey)
+      if (id === actionId.current) { setBusy(false); setPendingAction('') }
+    }
+  }
+
+  function createDraft() {
+    if (!data) return
+    setError(''); setNotice('')
+    setEditor({ revision: data.revision, value: { toolName: '', title: '', description: '', connectionId: '' } })
+  }
   async function execute() {
     if (busy || unresolved) return
     const executionId = `graph-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`}`
@@ -469,8 +616,27 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
     finally { if (id === actionId.current) setBusy(false) }
   }
   const conflict = Boolean(editor && data && (conflictDetected || editor.revision !== data.revision))
+  const missingConnection = Boolean(editor && !editor.value.kind && (!editor.value.connectionId || editor.value.flow && !editor.value.alertsConnectionId))
+  const publicationTarget: PlatformNavigation | undefined = publication && selection
+    ? { page: 'mcp', tab: 'composition', composition_id: selection.id, version: 'published', version_id: publication.versionId }
+    : undefined
+  const canPreparePublication = Boolean(checkingPublication && publication?.reviewable && selection?.version === 'draft' && entry?.draft
+    && !publicationRequests.current.has(`${publicationBook.current.key}:${entry.id}`) && !catalogError && !catalogLoading && !busy)
+
+  function repreparePublication() {
+    if (!canPreparePublication || !selection) return
+    const { key, receipts } = publicationBook.current
+    if (receipts[selection.id]?.state !== 'pending' || !receipts[selection.id].reviewable) return
+    const next = { ...receipts }
+    delete next[selection.id]
+    storePublications(key, next)
+    setResult(null); setError(''); setTestOpen(true)
+    setNotice(publication?.revision === data.revision
+      ? '原发布结果仍待核对。目录仍为原修订，请核对输入后重新预览。'
+      : '原发布结果仍待核对。目录修订已变化，请核对当前草稿和输入后重新预览。')
+  }
   const versionOptions = entry ? [
-    ...(entry.draft ? [{ value: 'draft', label: '编辑草稿', group: '草稿' }] : []),
+    ...(entry.draft ? [{ value: 'draft', label: '草稿', group: '草稿' }] : []),
     ...(entry.published ? [{ value: entry.publishedVersionId ?? 'published', label: '当前发布版本', description: entry.publishedVersionId, group: '已发布' }] : []),
     ...(entry.versions ?? []).filter(version => version.versionId !== entry.publishedVersionId).map(version => ({ value: version.versionId, label: `历史版本 ${version.versionId.slice(0, 12)}`, description: `${version.versionId} · ${version.publishedAt ?? '发布时间未记录'}`, group: '历史版本' })),
   ] : []
@@ -487,12 +653,17 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       return member ? [{ id: group.id, missing: published.engine === 'lfx' ? runQueryTools.filter(tool => !member.names.includes(tool.toolName)) : [] }] : []
     })
     : undefined
+  const groupNotice = !published || configuration.status === 'loading' ? ''
+    : configuration.error || !bindings ? '分组配置暂不可用'
+      : !serviceHasTool ? '当前发布工具暂不可用'
+        : bindings.length === 0 ? '当前发布工具未加入分组'
+          : bindings.some(binding => binding.missing.length > 0) ? '部分分组缺少查询工具' : ''
   const groupStatus = !published ? '发布后可加入分组'
     : configuration.status === 'loading' ? '正在读取分组配置'
-      : configuration.error || !bindings ? '分组配置暂不可用'
-        : !serviceHasTool ? '当前发布工具暂不可用'
-          : bindings.length === 0 ? '当前发布工具未加入分组'
-            : bindings.some(binding => binding.missing.length > 0) ? '已加入分组，部分分组缺少查询工具' : '已加入分组'
+      : groupNotice || '已加入分组'
+  const dependencyNotice = !extensionReady || upstream ? ''
+    : config?.kind === 'composite' ? '固定子版本未就绪'
+      : '依赖连接未接入'
   const testStatus = busy && pendingAction !== 'list' ? '正在处理…'
     : unresolved ? attempt?.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'
       : result?.mode === 'dry' ? 'dry 校验通过，未请求上游'
@@ -500,21 +671,21 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   return <div className="harness-composition-workspace" data-list-open={listOpen} data-fullscreen={fullscreen}>
     <style>{threatEditorStyle}</style>
     <nav className="harness-card harness-composition-sidebar" aria-label="工具编排列表">
-      <h2>工具组合编排{data && (catalogLoading || busy && pendingAction === 'list') && <LoadingIndicator label="刷新编排目录" />}</h2><div className="harness-mcp-actions"><button className="harness-primary" type="button" disabled={busy || !!editor || !data} onClick={() => setEditor({ revision: data.revision, value: { toolName: '', title: '资产相关告警查询', description: '查询资产后查询相关告警的两步只读组合', connectionId: connections[0]?.id ?? '' } })}>新建编排</button>
+      <h2>工具组合编排{data && (catalogLoading || busy && pendingAction === 'list') && <LoadingIndicator label="刷新编排目录" />}</h2><div className="harness-mcp-actions"><button className="harness-primary" type="button" disabled={busy || !!editor || !data} onClick={createDraft}>新建编排</button>
         <button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>
-      <section aria-label="全部编排"><h3>全部编排（{entries.length}）</h3>
+      <section aria-label="全部编排"><h3>{data ? `全部编排（${entries.length}）` : '全部编排'}</h3>
         {!data ? null : entries.length ? <ul>{entries.map(item => {
           const version = item.draft ? 'draft' : 'published'
           const value = item[version]!
           return <li key={item.id}><button type="button" disabled={busy || !!editor} aria-current={selection?.id === item.id ? 'true' : undefined} onClick={() => select(item, version, version === 'published' ? item.publishedVersionId : undefined)}>
             <span>{value.title}</span><small>{value.toolName}</small>
-            <span className="harness-composition-status">{item.published && <span data-state="published">已发布</span>}{item.draft && <span data-state="draft">正在编辑</span>}</span>
+            <span className="harness-composition-status">{item.published && <span data-state="published">已发布</span>}{item.draft && <span data-state="draft">有草稿</span>}</span>
           </button></li>
         })}</ul> : <p>暂无编排</p>}
       </section>
     </nav>
     <section ref={detailRef} tabIndex={-1} className="harness-card harness-composition-detail" aria-label="组合编排详情" role={fullscreen ? 'dialog' : undefined} aria-modal={fullscreen ? true : undefined}>
-      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editor} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editor || !data} onClick={() => setEditor({ revision: data.revision, value: { toolName: '', title: '资产相关告警查询', description: '查询资产后查询相关告警的两步只读组合', connectionId: connections[0]?.id ?? '' } })}>新建编排</button><button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
+      {narrow && <div className="harness-composition-mobile-picker"><SearchSelect label="选择编排" value={selection?.id ?? ''} disabled={busy || !!editor} options={entries.map(item => ({ value: item.id, label: (item.draft ?? item.published)!.title, description: (item.draft ?? item.published)!.toolName }))} onChange={id => { const item = entries.find(item => item.id === id); if (item) select(item, item.draft ? 'draft' : 'published', item.draft ? undefined : item.publishedVersionId, false) }}/><button type="button" disabled={busy || !!editor || !data} onClick={createDraft}>新建编排</button><button type="button" disabled={busy || !!editor} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>刷新</button></div>}
       <div className="harness-composition-topbar">
         <button type="button" className="harness-composition-list-toggle" aria-expanded={listOpen && !fullscreen} disabled={fullscreen} onClick={() => setListOpen(!listOpen)}>{listOpen ? '收起列表' : '展开列表'}</button>
         <h2>{editor ? (editor.id ? '编辑草稿' : '新建编排') : config?.title ?? '工具组合编排'}</h2>
@@ -531,23 +702,32 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         <button type="button" className="harness-composition-fullscreen-toggle" aria-pressed={fullscreen} onClick={() => setFullscreen(!fullscreen)}>{fullscreen ? '退出全屏' : '全屏'}</button>
       </div>
       {error && <p role="alert">{error}</p>}
+      {catalogError && <p role="alert">读取编排目录失败：{catalogError}。{data && '当前显示上次读取的目录。'} <button type="button" disabled={catalogLoading} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>重新读取目录</button></p>}
+      {notice && <p role="status">{notice}</p>}
+      {publication && publicationTarget && <section className="harness-composition-recovery" aria-label="编排发布回执">
+        <p role="status">{checkingPublication ? busy && pendingAction === 'publishComposition' ? '正在发布…' : '发布结果待核对' : publication.state === 'confirmed' ? '编排已发布' : '已核对到发布版本'} · <code>{publicationTarget.composition_id}</code></p>
+        <p>版本 ID：<code>{publication.versionId}</code></p>
+        {checkingPublication
+          ? <div className="harness-mcp-actions"><button type="button" disabled={busy || catalogLoading} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>核对发布版本</button>
+            {canPreparePublication && <button type="button" onClick={repreparePublication}>按当前草稿重新准备</button>}</div>
+          : <a href={navigationHash(publicationTarget)}>查看发布版本</a>}
+      </section>}
       {busy && pendingAction !== 'list' && <p role="status">正在处理…</p>}
       {config && !extensionReady && <p role="alert">此编排依赖的业务扩展尚未装载。已有目录保持可读，请先启用工作区的 DSH 扩展。</p>}
       {conflict && <section className="harness-composition-conflict" role="alert"><h3>编排目录版本冲突</h3><p>当前编辑基于版本 <code>{editor?.revision.slice(0, 12)}</code>，页面已读取的目录版本为 <code>{data?.revision?.slice(0, 12)}</code>。本地草稿仍在编辑器中；请先取回草稿，再读取最新内容并手工重应用修改。</p>
         <div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(editor!.value, false)}>复制本地草稿</button><button type="button" onClick={() => exportDraft(editor!.value, true)}>下载本地草稿</button><button type="button" disabled={busy} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>读取最新目录</button>{data && editor?.revision !== data.revision && <button type="button" onClick={() => {
           const latest = entries.find(item => item.id === editor!.id)
           setRecoveryDraft(editor); setEditor(latest ? { id: latest.id, revision: data.revision, value: structuredClone(latest.draft ?? latest.published!) } : null)
-          setConflictDetected(false); setError(latest ? '已装载最新内容。保留的本地草稿可复制或下载，请手工重应用修改后保存。' : '原编排已不存在；本地草稿仍可复制或下载。')
+          setConflictDetected(false); setNotice(latest ? '已装载最新内容。保留的本地草稿可复制或下载，请手工重应用修改后保存。' : '原编排已不存在；本地草稿仍可复制或下载。')
         }}>以最新版本继续编辑</button>}</div>
       </section>}
       {recoveryDraft && <section className="harness-composition-conflict" role="status"><h3>保留的本地草稿</h3><p>原草稿基于版本 <code>{recoveryDraft.revision.slice(0, 12)}</code>；重新读取目录后请逐项核对并手工重应用。刷新页面前请复制或下载。</p><div className="harness-mcp-actions"><button type="button" onClick={() => exportDraft(recoveryDraft.value, false)}>复制保留草稿</button><button type="button" onClick={() => exportDraft(recoveryDraft.value, true)}>下载保留草稿</button><button type="button" onClick={() => setRecoveryDraft(null)}>放弃保留草稿</button></div></section>}
-      {!config && !editor ? !data ? !error && <LoadingIndicator label="读取编排目录" block /> : <div className="harness-composition-empty"><svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="12" width="8" height="8" rx="2"/><rect x="21" y="3" width="8" height="8" rx="2"/><rect x="21" y="21" width="8" height="8" rx="2"/><path d="M11 16h5V7h5m-5 9v9h5"/></svg><h3>{selection ? '重新选择工具组合' : '从一组工具开始编排'}</h3><p>{selection ? `所选编排 ${selection.id} 的${selection.version === 'draft' ? '草稿' : selection.versionId ? `发布版本 ${selection.versionId}` : '当前发布版本'}已不存在，请重新选择。` : '在左侧选择一个工具组合，或点击“新建编排”开始。'}</p></div> : <>
-        {editor ? <form onSubmit={event => { event.preventDefault(); if (!mappingValid) return; background('mcp/client/action', () => action('saveCompositionDraft', { compositionId: editor.id, revision: editor.revision, draft: editor.value })) }} className="harness-composition-editor">
-          <p>{editor.value.kind === 'workflow' ? '编辑代码工作流的连接，保存后进行 dry 校验和发布。' : isThreatComposition(editor.value) ? '编辑阶段连接或固定子版本，保存草稿后进行 dry 校验和发布。' : '复用当前 LangGraph 两步只读流程：查询资产 → 查询相关告警。保存草稿后进行 dry 测试和发布。'}</p>
+      {!config && !editor ? !data ? catalogLoading && !catalogError && <LoadingIndicator label="读取编排目录" block /> : publication ? null : <div className="harness-composition-empty"><svg width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="12" width="8" height="8" rx="2"/><rect x="21" y="3" width="8" height="8" rx="2"/><rect x="21" y="21" width="8" height="8" rx="2"/><path d="M11 16h5V7h5m-5 9v9h5"/></svg><h3>{selection ? '重新选择工具组合' : '从一组工具开始编排'}</h3><p>{selection ? `所选编排 ${selection.id} 的${selection.version === 'draft' ? '草稿' : selection.versionId ? `发布版本 ${selection.versionId}` : '当前发布版本'}已不存在，请重新选择。` : '在左侧选择一个工具组合，或点击“新建编排”开始。'}</p></div> : <>
+        {editor ? <form onSubmit={event => { event.preventDefault(); if (!mappingValid || missingConnection || conflict) return; background('mcp/client/action', () => action('saveCompositionDraft', { compositionId: editor.id, revision: editor.revision, draft: editor.value })) }} className="harness-composition-editor">
           <label>编排标题<input required maxLength={80} value={editor.value.title} onChange={event => setEditor({ ...editor, value: { ...editor.value, title: event.target.value } })} /></label>
           <label>工具名称<input required maxLength={64} pattern="[A-Za-z0-9_.\-]+" value={editor.value.toolName} onChange={event => setEditor({ ...editor, value: { ...editor.value, toolName: event.target.value } })} /></label>
           <label className="harness-mcp-wide">工具说明<textarea maxLength={500} value={editor.value.description} onChange={event => setEditor({ ...editor, value: { ...editor.value, description: event.target.value } })} /></label>
-          {editor.value.kind === 'workflow' ? <fieldset><legend>代码工作流连接</legend><p>工作流：<code>{editor.value.workflow}</code>。输入及输出以实际 Schema 为准。</p>{Object.entries(editor.value.connections ?? {}).map(([key, connection]) => <label key={key}>{key}<select required value={connection} onChange={event => setEditor({ ...editor, value: { ...editor.value, connections: { ...editor.value.connections, [key]: event.target.value } } })}><option value="">请选择连接</option>{registeredConnections.map((item: any) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label>)}</fieldset> : isThreatComposition(editor.value) ? <ThreatConfigurationFields rpc={rpc} active={active} identity={`${editor.id ?? 'new'}:${editor.revision}`} onValidityChange={setMappingValid} value={editor.value} change={value => setEditor({ ...editor, value })} compositionId={editor.id} connections={registeredConnections} entries={entries}/> : <><label>接口流程<select value={editor.value.flow ?? ''} onChange={event => setEditor({ ...editor, value: { ...editor.value, flow: event.target.value === 'soc-asset-alerts' ? 'soc-asset-alerts' : undefined, alertsConnectionId: event.target.value ? editor.value.alertsConnectionId ?? connections[0]?.id ?? '' : undefined } })}>
+          {editor.value.kind === 'workflow' ? <fieldset><legend>代码工作流连接</legend><p>工作流：<code>{editor.value.workflow}</code>。输入及输出以实际 Schema 为准。</p>{Object.entries(editor.value.connections ?? {}).map(([key, connection]) => <label key={key}>{key}<select required value={connection} onChange={event => setEditor({ ...editor, value: { ...editor.value, connections: { ...editor.value.connections, [key]: event.target.value } } })}><option value="">请选择连接</option>{registeredConnections.map((item: any) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label>)}</fieldset> : isThreatComposition(editor.value) ? <ThreatConfigurationFields rpc={rpc} active={active} identity={`${editor.id ?? 'new'}:${editor.revision}`} onValidityChange={setMappingValid} value={editor.value} change={value => setEditor({ ...editor, value })} compositionId={editor.id} connections={registeredConnections} entries={entries}/> : <><label>接口流程<select value={editor.value.flow ?? ''} onChange={event => setEditor({ ...editor, value: { ...editor.value, flow: event.target.value === 'soc-asset-alerts' ? 'soc-asset-alerts' : undefined, alertsConnectionId: event.target.value ? editor.value.alertsConnectionId ?? '' : undefined } })}>
             <option value="">get_asset → list_alerts</option>{(data?.extension?.flow || editor.value.flow) && <option value="soc-asset-alerts">SOC 资产详情 → 近 30 天告警分组</option>}
           </select></label>
           <label>{editor.value.flow ? '资产 OpenAPI 服务器' : 'OpenAPI 服务器'}<select required value={editor.value.connectionId} onChange={event => setEditor({ ...editor, value: { ...editor.value, connectionId: event.target.value } })}>
@@ -558,17 +738,22 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
             <option value="">请选择服务器</option>{editor.value.alertsConnectionId && !connections.some((item: any) => item.id === editor.value.alertsConnectionId) && <option value={editor.value.alertsConnectionId}>{editor.value.alertsConnectionId}（尚未接入）</option>}
             {connections.map((item: any) => <option key={item.id} value={item.id}>{item.name || item.id}（{item.id}）</option>)}
           </select></label>}</>}
-          <div className="harness-mcp-actions"><button className="harness-primary" disabled={busy || conflict || !mappingValid} type="submit">保存草稿</button><button disabled={busy || !mappingValid} type="button" onClick={() => { setRecoveryDraft(editor); setEditor(null); setError('草稿已暂存于当前页面。刷新或关闭前请复制或下载，继续编辑时请手工核对最新目录。') }}>暂存并返回详情</button></div>
+          {missingConnection && <p role="status">请选择所需的 OpenAPI 服务器后保存草稿。</p>}
+          <div className="harness-mcp-actions"><button className="harness-primary" disabled={busy || conflict || !mappingValid || missingConnection} type="submit">保存草稿</button><button disabled={busy || !mappingValid} type="button" onClick={() => { setRecoveryDraft(editor); setEditor(null); setNotice('草稿已暂存于当前页面。刷新或关闭前请复制或下载，继续编辑时请手工核对最新目录。') }}>暂存并返回详情</button></div>
           <p>草稿保存到仓库编排目录；已发布版本继续供 MCP 调用。</p>
         </form> : <div className="harness-composition-summary">
-          <span>{versionStatus} · {published && <>{groupStatus} · </>}{upstream ? '依赖已登记，等待实际调用验证' : threat ? '请编辑连接或选择已发布的固定子版本' : '请先接入所需的服务器'}</span>
+          {(dependencyNotice || groupNotice) && <div className="harness-composition-notices">
+            {dependencyNotice && <span>{dependencyNotice}</span>}
+            {groupNotice && <span>{groupNotice}</span>}
+          </div>}
           <DetailDrawer title="编排资料" trigger="资料" active={active} identity={selectionKey}>
             <h3>{config?.title}</h3><p>{config?.description}</p>
             <dl className="harness-fields"><div><dt>版本状态</dt><dd>{versionStatus}</dd></div>
               {viewingDraft && entry?.published && <div><dt>当前发布版本 ID</dt><dd><code>{entry.publishedVersionId ?? '未提供'}</code></dd></div>}
-              {selection?.version === 'published' && <div><dt>版本 ID</dt><dd><code>{selection.versionId ?? entry?.publishedVersionId ?? '未提供'}</code><button type="button" onClick={() => void copyText(selection.versionId ?? entry?.publishedVersionId ?? '').then(() => setError('版本 ID 已复制。')).catch(() => setError('无法自动复制，请从资料中手动复制版本 ID。'))}>复制版本 ID</button></dd></div>}
+              {selection?.version === 'published' && <div><dt>版本 ID</dt><dd><code>{selection.versionId ?? entry?.publishedVersionId ?? '未提供'}</code><button type="button" onClick={() => void copyText(selection.versionId ?? entry?.publishedVersionId ?? '').then(() => setNotice('版本 ID 已复制。')).catch(() => setError('无法自动复制，请从资料中手动复制版本 ID。'))}>复制版本 ID</button></dd></div>}
               <div><dt>{viewingDraft && entry?.published ? '当前版本发布时间' : '发布时间'}</dt><dd>{historical ? frozenVersion?.publishedAt ?? '未记录' : entry?.published ? entry.published.publishedAt ?? '未记录' : '未发布'}</dd></div>
               <div><dt>工具</dt><dd><code>{config?.toolName}</code></dd></div>
+              <div><dt>依赖登记</dt><dd>{!extensionReady ? '业务扩展尚未装载' : dependencyNotice || '已登记'}</dd></div>
               <div><dt>当前发布工具的分组</dt><dd>{groupStatus}{!configuration.error && bindings && bindings.length > 0 && <ul>{bindings.map(binding => <li key={binding.id}>
                 {onNavigate ? <button type="button" onClick={() => onNavigate({ page: 'mcp', tab: 'groups', group_id: binding.id })}>{binding.id}</button> : <code>{binding.id}</code>}
                 {binding.missing.length > 0 ? <> · 缺少 {binding.missing.map(tool => <code key={tool.toolName}> {tool.toolName}</code>)}</>
@@ -594,20 +779,20 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         {!editor && !historical && <div className="harness-composition-test-dock">
           <button type="button" className="harness-composition-test-toggle" aria-expanded={testOpen} onClick={() => setTestOpen(!testOpen)}><strong>测试与运行</strong><span role="status">{testStatus}</span><span>{testOpen ? '收起' : '展开'}</span></button>
           <CompositionPanel drawer title="测试与运行" open={testOpen && active} onClose={() => setTestOpen(false)} className="harness-composition-test-panel"><section className="harness-composition-test"><p>{workflow ? '按明确范围读取事实并生成报告；缺失或失败不代表正常。' : threat ? '实际执行将按已编译流程调用取证、模型或模拟存储；请使用基本运维测试事件。' : '第一步失败或缺少资产 ID 时，第二步停止执行。'}</p>
-          {workflow ? <label>执行输入 JSON<textarea aria-label="组合执行输入 JSON" disabled={busy} value={asset} onChange={event => { actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={'{"scope":{"assetIds":[123]}}'} />{inputError && <small role="alert">{inputError}</small>}<details><summary>输入 Schema</summary><pre>{JSON.stringify(inputSchema, null, 2)}</pre></details></label> : config?.kind === 'threat-stage' && config.stage !== 'collect' ? <>
+          {workflow ? <label>执行输入 JSON<textarea aria-label="组合执行输入 JSON" rows={10} disabled={busy} value={asset} onChange={event => { actionId.current++; setAsset(event.target.value); setResult(null) }} />
+            <small>未填写的项显示为 null。提交时省略留空的可选项，必填项需补齐。</small>{inputError && <small role="alert">{inputError}</small>}<details><summary>输入 Schema</summary><pre>{JSON.stringify(inputSchema, null, 2)}</pre></details></label> : config?.kind === 'threat-stage' && config.stage !== 'collect' ? <>
             {carriedRun && <p role="status">已带入上一阶段返回的运行：<code>{carriedRun}</code>。核对本阶段后再执行。</p>}
             <DetailDrawer title="按已知运行恢复" trigger={carriedRun ? '更换运行（高级恢复）' : '按已知运行恢复（高级）'} active={active} identity={`${selectionKey}:${subflows.map(item => item.title).join('/')}`}><div className="harness-threat-editor"><p>填写已有阶段返回的运行 ID。关闭窗口后输入仍保留，实际执行仍需在本阶段点击“实际执行组合工具”。</p><label>运行 ID<input aria-label="组合运行 ID" disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setContinuedRun(null); setResult(null) }} placeholder="填写已有阶段返回的 run_id" /></label></div></DetailDrawer>
             {!asset && <p>从上一阶段的实际结果选择“继续”，即可自动带入同一运行；也可按已知运行恢复。</p>}
           </> : <label>{threat ? '事件 ID' : '查询资产'}<input aria-label={threat ? '组合事件 ID' : '组合查询资产'} disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={threat ? 'INC-20261015-000001' : config?.flow ? '资产 ID，如 9106' : '资产 ID、主机名或 IP'} /></label>}
           <div className="harness-mcp-actions"><button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('dryRunComposition', selectedPayload)) }}>测试（dry）</button>
-            {selection?.version === 'draft' && <button type="button" disabled={busy || !asset.trim() || Boolean(inputError) || reviewTools.length > 0} onClick={() => { background('mcp/client/action', () => action('publishComposition', { ...selectedPayload,
-              ...(result?.mode === 'dry' ? { expectedCandidateDigest: result.candidateDigest, expectedImplementationDigest: result.version?.implementationDigest } : {}) })) }}>发布工具</button>}
+            {selection?.version === 'draft' && <button type="button" disabled={busy || checkingPublication || Boolean(catalogError) || !asset.trim() || Boolean(inputError) || reviewTools.length > 0} onClick={() => { background('mcp/client/publish', publish) }}>发布工具</button>}
             <button type="button" disabled={busy || Boolean(unresolved) || !asset.trim() || Boolean(inputError) || !upstream || !entry?.published && selection?.version === 'published'} onClick={() => { background('mcp/client/execute', execute) }}>实际执行组合工具</button></div>
           {reviewTools.length > 0 && <p role="status">上游工具合同需复核 · {reviewTools.map(item => item.service + '/' + item.tool).join('、')}</p>}
           {attempt?.selection_key === selectionKey && <section className="harness-composition-recovery" aria-label="组合执行回执"><p role="status">{attempt.state === 'responded' ? '已收到原执行回执' : attempt.state === 'running' ? '原请求正在执行，等待回执' : '结果待核对'}</p>{attempt.message && <p>{attempt.message}</p>}<p>执行标识：<code>{attempt.execution_id}</code></p>{attempt.asset !== asset && <p>当前输入已变化，下面核对的仍是原请求：<code>{attempt.asset}</code>。</p>}<button type="button" disabled={busy} onClick={() => { background('mcp/client/recover', recover) }}>核对原请求</button>{attempt.run_ids?.map(runId => <button key={runId} type="button" disabled={busy} onClick={() => { background('mcp/client/readOriginalRun', () => readOriginalRun(runId)) }}>读取原运行 {runId}</button>)}{recoveredRuns.map(run => <ThreatRunResult key={run.run_id} rpc={rpc} execution={{ result: run }} />)}</section>}
           <p>测试及发布前校验均使用 dry，不请求上游。{workflow ? '运行接受后可刷新进度、读取明细和下载报告。' : threat ? '阶段测试不自动补跑其他阶段；完整流程请执行总组合。' : '实际执行会调用两个只读工具。'}</p>
-          {result?.mode === 'dry' && <div role="status"><p>dry 校验通过 · 上游请求 {result.upstreamRequests} 次</p><p>{result.checks.join('、')}。未验证：{result.unverified.join('、')}。</p></div>}
-          {result && result.mode !== 'dry' && (workflow ? <ThreatRunResult rpc={rpc} execution={result}/> : threat ? <><ThreatRunResult rpc={rpc} execution={result}/>{continuations.length > 0 && <div className="harness-mcp-actions" aria-label="继续当前运行">{continuations.map(next => <button type="button" key={next.entry.id} disabled={busy} onClick={() => { const runId = run.run_id; const versionId = next.version === 'published' ? next.entry.publishedVersionId : undefined; select(next.entry, next.version, versionId); setAsset(runId); setContinuedRun({ selectionKey: `${next.entry.id}:${next.version}:${versionId ?? ''}`, runId }) }}>继续{nextStage === 'infer' ? '模型研判' : nextStage === 'writeback' ? '结果回写' : '报告保存'} · {next.config.title}（{next.version === 'draft' ? '草稿' : '已发布'}）</button>)}</div>}</> : <div><p role="status">{result.ok ? '组合执行成功' : '组合执行失败'}</p>{result.error && <p role="alert">{result.error.message}</p>}
+          {result?.mode === 'dry' && <div role="status"><p>dry 校验通过 · 上游请求 {result.upstreamRequests} 次</p>{result.candidateVersionId && <p>候选发布版本：<code>{result.candidateVersionId}</code></p>}<p>{result.checks.join('、')}。未验证：{result.unverified.join('、')}。</p></div>}
+          {result && result.mode !== 'dry' && (workflow ? <ThreatRunResult rpc={rpc} execution={result}/> : threat ? <><ThreatRunResult rpc={rpc} execution={result}/>{continuations.length > 0 && <div className="harness-mcp-actions" aria-label="继续当前运行">{continuations.map(next => <button type="button" key={next.entry.id} disabled={busy} onClick={() => { const runId = run.run_id; const versionId = next.version === 'published' ? next.entry.publishedVersionId : undefined; select(next.entry, next.version, versionId); setContinuedRun({ selectionKey: `${next.entry.id}:${next.version}:${versionId ?? ''}`, runId }) }}>继续{nextStage === 'infer' ? '模型研判' : nextStage === 'writeback' ? '结果回写' : '报告保存'} · {next.config.title}（{next.version === 'draft' ? '草稿' : '已发布'}）</button>)}</div>}</> : <div><p role="status">{result.ok ? '组合执行成功' : '组合执行失败'}</p>{result.error && <p role="alert">{result.error.message}</p>}
             {result.result?.alertSummary && <p>近 30 天：{result.result.alertSummary.totalGroups} 个告警分组 · {result.result.alertSummary.totalAlerts} 条告警 · 当前展示 {result.result.alerts.length} 个分组。{result.result.alertSummary.truncated && '上游结果已截断。'}<br/>查询范围：{result.result.alertSummary.from} ～ {result.result.alertSummary.to}</p>}
             <div className="harness-table-scroll"><table className="harness-composition-trace"><thead><tr><th>步骤</th><th>状态</th><th>HTTP</th><th>耗时</th></tr></thead><tbody>{(result.result?.trace ?? []).map((step: any) => <tr key={step.step}><td data-label="步骤">{step.operationId}</td><td data-label="状态">{step.status}</td><td data-label="HTTP">{step.httpStatus ?? '未调用'}</td><td data-label="耗时">{step.durationMs === undefined ? '—' : `${step.durationMs} ms`}</td></tr>)}</tbody></table></div>
             <details><summary>业务结果</summary><pre>{JSON.stringify({ asset: result.result?.asset, alerts: result.result?.alerts, alertSummary: result.result?.alertSummary }, null, 2)}</pre></details><details><summary>执行回执与来源版本</summary><pre>{JSON.stringify({ receipts: result.receipts, version: result.version }, null, 2)}</pre></details></div>)}

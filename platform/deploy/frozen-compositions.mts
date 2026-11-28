@@ -9,6 +9,7 @@ import { assertFrozenAsset, compositionCatalogPath as catalogPath, frozenBundleP
   type FrozenVersionRef, type SourceLock } from '../plugin/src/mcp/lfx-source-lock.ts'
 import { dataPath } from '../plugin/src/tasks/files.ts'
 import { bundlePaths } from './bundle-layout.mts'
+import { run } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry, type FrozenCompositionAsset, type Manifest } from './manifest.mts'
 
 const artifactRoot = `${bundlePaths.offline}/lfx-artifacts`
@@ -122,28 +123,37 @@ function verifyPublishedDependencies(catalog: Catalog, collected: FrozenDependen
   }
 }
 
-/** 使用冻结快照中的锁，在编译扩展前物化源制品，清洁检出保留原样。 */
-export function materializeFrozenCompositionSources(data: string, originalDataRoot: string, artifacts?: string): void {
+function* frozenCompositionInputs(data: string, originalDataRoot: string, artifacts?: string, includedFiles?: ReadonlySet<string>) {
   const { catalog } = readCompositions(dataPath(data, catalogPath))
   const locks = sourceLocks(data, catalog)
-  if (!locks.size) return
   const store = objectStore(originalDataRoot, artifacts)
-  const stagedStore = objectStore(data)
   for (const [path, { asset, mode }] of locks) {
     const target = dataPath(data, path)
-    const present = lstatSync(target, { throwIfNoEntry: false })
-    if (present) {
-      verifyObject(target, asset)
-      if ((present.mode & 0o777) !== mode) throw new Error(`冻结组合源文件权限与锁不符：${asset.id}`)
-      saveSourceObject(stagedStore, target, asset)
-    } else {
-      const object = storedObject(store, asset)
-      verifyObject(object, asset)
+    const inline = !includedFiles || includedFiles.has(path) ? lstatSync(target, { throwIfNoEntry: false }) : undefined
+    const source = inline ? target : storedObject(store, asset)
+    verifyObject(source, asset)
+    if (inline && (inline.mode & 0o777) !== mode) throw new Error(`冻结组合源文件权限与锁不符：${asset.id}`)
+    yield { target, source, asset, mode }
+  }
+}
+
+export function verifyFrozenCompositionSources(data: string): void {
+  const included = new Set(run('git', ['-C', data, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean))
+  for (const _source of frozenCompositionInputs(data, data, undefined, included)) {
+    // 早于准备阶段核对源制品，不改写工作树。
+  }
+}
+
+/** 使用冻结快照中的锁，在编译扩展前物化源制品，清洁检出保留原样。 */
+export function materializeFrozenCompositionSources(data: string, originalDataRoot: string, artifacts?: string): void {
+  const stagedStore = objectStore(data)
+  for (const { target, source, asset, mode } of frozenCompositionInputs(data, originalDataRoot, artifacts)) {
+    if (source !== target) {
       mkdirSync(dirname(target), { recursive: true })
-      copyFileSync(object, target, constants.COPYFILE_EXCL)
+      copyFileSync(source, target, constants.COPYFILE_EXCL)
       chmodSync(target, mode)
-      saveSourceObject(stagedStore, target, asset)
     }
+    saveSourceObject(stagedStore, target, asset)
   }
 }
 

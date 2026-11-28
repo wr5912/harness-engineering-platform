@@ -37,6 +37,8 @@ function traceEvents(user) {
 function fixture(t, { count = 3, largeUser } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dataset-source-pagination-'))
   t.after(() => rm(root, { recursive: true, force: true }))
+  // 文件评测夹具不继承真实程序根的 PostgreSQL 登记。
+  process.env.HARNESS_PROGRAM_ROOT = root
   const workspace = createBusinessRepository(root, {dirty: true}), sourceVersion = workspace.sourceVersion
   const base = `evolution/runs/${identity.run_id}`
   const caseId = index => `U-BASIC-${String(index).padStart(3, '0')}`
@@ -142,7 +144,7 @@ test('约50k前缀经descriptor分片完整可读，保留状态工具来源且�
   const descriptor = page.decisions[0]
   assert.equal(descriptor.detail_required, true)
   assert.equal(descriptor.state, null)
-  assert.equal(descriptor.eligible, true, '完整材料低于96KiB，分页不应改变提取资格')
+  assert.equal(descriptor.eligible, true, '分页不应改变提取资格')
   assertIdentity(descriptor)
   assert.equal(descriptor.read_input.run_id, identity.run_id)
   assert.equal(descriptor.read_input.path, f.path(0))
@@ -166,18 +168,36 @@ test('约50k前缀经descriptor分片完整可读，保留状态工具来源且�
   await assert.rejects(source(f, { ...descriptor.read_input, cursor: first.next_cursor }), /来源身份摘要|正文摘要/)
 })
 
-test('超过96KiB的材料可完整读取，但不能通过分页截断取得训练资格', async t => {
-  const user = '原始超预算事实：' + 'x'.repeat(105000) + '；不得丢失的最后事实。'
+test('超过96KiB的决策输入可完整分片读取、保存、复核与导出', async t => {
+  const user = '原始台账事实。' + 'x'.repeat(105000) + '完整保留的最后一条事实。'
+  assert.ok(Buffer.byteLength(user) > 96 * 1024)
   const f = fixture(t, { count: 1, largeUser: user })
   const page = await source(f, { path: f.path(0) })
   const descriptor = page.decisions[0]
   assertBounded(page)
   assert.equal(descriptor.detail_required, true)
-  assert.equal(descriptor.eligible, false)
+  assert.equal(descriptor.eligible, true)
   const full = await readAllFragments(f, descriptor.read_input)
   assert.equal(full.decision.state.messages.find(message => message.role === 'user').content, user)
-  assert.match(full.decision.limitations.join('\n'), /96 KiB/)
-  await assert.rejects(preview(f, page), /材料不足|96 KiB|完整输入/)
+  assert.equal(full.decision.eligible, true)
+  const proposed = await preview(f, page, { source_identity_sha256: page.source_identity_sha256 })
+  assert.deepEqual(proposed.records[0].state, full.decision.state)
+  const saved = await f.handle('datasets/apply', { preview_id: proposed.preview_id, assistant_session_id: owner })
+  const dataset_id = saved.dataset.id
+  const read = await f.handle('datasets/read', { dataset_id })
+  const record = read.dataset.records[0]
+  assert.equal(read.sha256, saved.sha256)
+  assert.deepEqual(record.state, full.decision.state)
+  assert.equal(read.eligibility.counts.training, 0)
+  const reviewed = await f.handle('datasets/update', {
+    dataset_id, expected_sha256: read.sha256, record_id: record._meta.id, workflow: record.workflow, task: record.task,
+    questions: record.questions, targets: { route: { ...record.targets.route, status: 'reviewed', decision_time_reviewed: true } },
+    group_id: record._meta.group_id, split: 'train',
+  })
+  assert.equal(reviewed.eligibility.counts.training, 1)
+  const exported = await f.handle('datasets/export', { dataset_id, mode: 'training' })
+  assert.equal(exported.count, 1)
+  assert.deepEqual(JSON.parse(exported.content).state, full.decision.state)
 })
 
 test('目录、文件及预览拒绝伪造身份，Run清单必须与真实目录一致', async t => {

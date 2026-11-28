@@ -439,7 +439,7 @@ export function ExternalInstancesPage({ rpc, active = true, updates, target, onN
     {listing && !visible.length && <div className="external-empty">{listing.instances.length ? '当前筛选没有匹配实例。可以调整搜索、框架或入口条件。' : '尚无接入登记。可以登记已有智能体，无需创建 Harness 版本或 Experiment。'}</div>}
     <div className="external-list">{visible.map(item => { const agent = listing?.agents.find(agent => agent.id === item.agentId); return <article key={item.id} className="external-row" data-current={selected?.id === item.id}>
       <div><h3>{item.name}</h3><p>{agent?.name ?? '逻辑智能体待核对'}</p><p className="external-row-meta">{agent?.system ?? '所属系统未知'} · {agent?.owner ?? '责任主体未知'}</p></div>
-      <div><p>{frameworks[item.framework] ?? item.framework} · {'原生 API'}</p><p className="external-row-meta">原系统负责生命周期</p></div>
+      <div><p>{frameworks[item.framework] ?? item.framework} · {'原生 API'}</p></div>
       <div><Badge state={entryState(item)} /><p className="external-row-meta">最近接入验证：{item.verification ? item.verification.ok ? '通过' : '未通过' : '未知'} · {stamp(item.verification?.observedAt)}</p></div>
       <div className="external-row-actions"><button type="button" onClick={() => { setTab('overview'); background('instances/external-client/readDetail', () => readDetail(item.id, true)) }}>查看接入详情</button><button type="button" disabled={Boolean(busy)} onClick={() => { setTab('overview'); background('instances/external-client/readDetail', () => readDetail(item.id, true)); openAccess(item.id) }}>访问</button></div>
     </article> })}</div>

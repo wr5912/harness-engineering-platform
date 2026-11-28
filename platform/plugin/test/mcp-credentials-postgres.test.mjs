@@ -282,7 +282,8 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   assert.equal(cleared.value.sourceTokenDigests, undefined)
   assert.equal(cleared.revision, rotated.revision)
   await assert.rejects(config.save(operations, initial.revision, commit), /配置已变化/)
-  await assert.rejects(config.save([{ op: 'set', path: ['groups'], value: [] }], rotated.revision, async () => {
+  const deleteGroup = [{ op: 'deleteGroup', path: ['groups', 'weather-group'] }]
+  await assert.rejects(config.save(deleteGroup, rotated.revision, async () => {
     throw new Error('fixture database offline')
   }), /database offline/)
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), gitAfterSave)
@@ -314,8 +315,9 @@ test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒
   assert.equal(doctor.status, 0, doctor.stderr || doctor.stdout)
   assert.equal(JSON.parse(doctor.stdout).value.mcp.services, 2)
   assert.equal(doctor.stdout.includes(rotatedKey) || doctor.stdout.includes(rotatedToken), false)
-  const unregistered = await config.save([{ op: 'unset', path: ['servers', '0'] },
-    { op: 'set', path: ['groups'], value: [] }], rotated.revision, commit)
+  const deleted = await config.save(deleteGroup, rotated.revision, commit)
+  assert.deepEqual(deleted.value.groups, [])
+  const unregistered = await config.save([{ op: 'unset', path: ['servers', '0'] }], deleted.revision, commit)
   assert.deepEqual(unregistered.value.servers.map(item => item.id), ['calendar'])
   assert.equal((await observation.status([service.id])).get(service.id).lkgDigest, observed.lkgDigest)
   const other = isolatedWorkspace(t, 'hep-mcp-registry-other-')

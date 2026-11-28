@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
+import { mcpRequestIdHeader, traceMcpPublication } from '../../platform/plugin/src/mcp/client-http.ts'
 import {
   assertGroupTarget, callSelectedTool, validatedConfiguration, GROUP_DISCOVERY_META_KEY, GROUP_TARGET_META_KEY, groupTargetDigest,
   readGroupResource, readManagedResource, resourceCatalog, resourcesFor, send, serverName, snapshot,
@@ -101,10 +102,12 @@ export const registerGroupServer: GroupTransportRegistration = (ctx, config, cur
     } else if (!bearerAccepted(req, config.sharedToken.get()) && !(sourceId && config.acceptSourceTransport?.(req, sourceId))) {
       return send(res, 401, { error: 'Bearer token required' })
     }
-    try {
-      if (config.withGroupTransport) await config.withGroupTransport(req, run)
-      else await run()
-    } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
+    return traceMcpPublication(config.platformMcpObserver, req.headers[mcpRequestIdHeader], req.method, res, async () => {
+      try {
+        if (config.withGroupTransport) await config.withGroupTransport(req, run)
+        else await run()
+      } catch (error) { if (!res.headersSent) send(res, 502, { error: String(error) }); else res.destroy() }
+    })
   }
 
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/mcp/groups', handler: async (req: any, res: any) => {

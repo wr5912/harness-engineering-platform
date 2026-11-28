@@ -26,15 +26,16 @@ from urllib.parse import unquote
 
 ADAPTER = Path(__file__).resolve().parent
 sys.path.insert(0, str(ADAPTER))
-from workspace_paths import PROGRAM_ROOT, asset_root, workspace_id, workspace_local_path
+from workspace_paths import PROGRAM_ROOT, asset_root, platform_service_root, workspace_id, workspace_local_path
 REPO = asset_root()
 EVALUATION_SCRIPTS = PROGRAM_ROOT / "runtime/research"
 for import_root in (ADAPTER, EVALUATION_SCRIPTS):
     if str(import_root) not in sys.path:
         sys.path.insert(0, str(import_root))
 
+from evaluation_asset import read_independent_evaluation
 from evaluation_contract import cases_digest, execution_from, load_evaluation
-from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, analyze, missing_tool_receipt, source_diagnosis_mode,
+from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, analyze, missing_tool_receipt, process_error_detail, source_diagnosis_mode,
                                summarize_review, summarize_source_diagnosis, validate_analysis)
 from source_contract import effective_node, resolve, selected_workspace_image
 
@@ -69,10 +70,12 @@ _evaluation_source = ContextVar("evaluation_source", default=None)
 
 
 def evaluation_store(repo: Path, command: str, *args: str):
+    service_root = platform_service_root(PROGRAM_ROOT)
+    environment = {**os.environ, "HEP_ROOT": str(service_root), "HARNESS_PROGRAM_ROOT": str(service_root)}
     completed = subprocess.run(
-        [NODE_EXECUTABLE, str(PROGRAM_ROOT / "platform/store/evaluation-io-cli.mts"),
+        [NODE_EXECUTABLE, str(service_root / "platform/store/evaluation-io-cli.mts"),
          command, "--data-root", str(repo), *args],
-        capture_output=True, text=True, timeout=60, check=False,
+        capture_output=True, text=True, timeout=60, check=False, env=environment,
     )
     if completed.returncode:
         raise ValueError(completed.stderr.strip() or "评测数据服务不可用")
@@ -81,6 +84,8 @@ def evaluation_store(repo: Path, command: str, *args: str):
 
 @lru_cache(maxsize=1)
 def evaluation_pg_enabled() -> bool:
+    if os.environ.get("HARNESS_PLATFORM_SERVICE_ROOT"):
+        return evaluation_store(REPO, "mode") is True
     cli = PROGRAM_ROOT / "platform/store/evaluation-io-cli.mts"
     return cli.is_file() and evaluation_store(REPO, "mode") is True
 
@@ -148,14 +153,20 @@ def utc_now() -> str:
 
 def evaluation_implementation() -> dict:
     """冻结实际执行及评审资产身份；缺失文件保留 null，不用当前版本回填旧 Run。"""
-    names = ["dsh-eval", "dsh-dev", "source_contract.py", "version-source.mts", "mcp-fixture.mts", "dsh-eval-api.mjs", "dsh-eval-browser.mjs", "dsh-eval-common.mjs", "harness-runtime.mts",
+    names = ["dsh-eval", "dsh-dev", "workspace_paths.py", "source_contract.py", "evaluation_asset.py", "version-source.mts", "mcp-fixture.mts", "dsh-eval-api.mjs", "dsh-eval-browser.mjs", "dsh-eval-common.mjs", "harness-runtime.mts",
              "run_record.py", "scenario_analysis.py", "business.ts", "evaluation-registry.patch.yml", "evaluation-wait.mts", "evaluation-judge-guard.mjs",
              "scenario-analysis-guard.mjs", "evaluation-case-scheduler.mts"]
+    if (ADAPTER / "dsh-dev.mts").is_file():
+        names += ["dsh-dev.mts", "instance-execution.mts", "instance-compose.mts", "instance.compose.json",
+                  "instance-workspace.mts", "verification.compose.yaml", "managed-compose.mts",
+                  "standalone-instance.mts", "standalone-compose.mts", "sdk-input.mts", "install-location.mts"]
+    if (ADAPTER / "instance_startup.py").is_file():
+        names.append("instance_startup.py")
     names += [path.relative_to(ADAPTER).as_posix()
               for path in sorted((ADAPTER / "evaluation-presets").rglob("*")) if path.is_file()]
     result = {name: hashlib.sha256((ADAPTER / name).read_bytes()).hexdigest()
               if (ADAPTER / name).is_file() else None for name in names}
-    for name in ("platform/plugin/src/agents/asset-build.ts", "platform/plugin/src/agents/asset-build-core.ts",
+    for name in ("runtime/research/evaluation_contract.py", "platform/plugin/src/agents/asset-build.ts", "platform/plugin/src/agents/asset-build-core.ts",
                  "platform/plugin/src/agents/asset-dependencies.ts",
                  "platform/plugin/src/agents/version-source.ts", "platform/plugin/src/models/harness-runtime.ts",
                  "platform/plugin/src/evaluation/jobs.ts", "platform/plugin/src/evaluation/model-usage.ts",
@@ -222,6 +233,42 @@ def freeze_review_contract(repo: Path, agent_id: str, run_dir: Path, policy_path
             "model_policy_snapshot": {"path": relative, "sha256": hashlib.sha256(content).hexdigest()}}
 
 
+def freeze_harness_review(repo: Path, source_id: str, candidate: Path, source_digest: str) -> dict | None:
+    """复用受控编译核验，将已验证制品和实际源码绑定到本次 Candidate。"""
+    manifest = candidate / "harness.yaml"
+    if not manifest.is_file():
+        return None
+    declared = (yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}).get("asset_builds")
+    if not declared:
+        return None
+    if not isinstance(declared, dict) or any(not isinstance(entry, str) or not entry.endswith(".ts") for entry in declared):
+        raise ValueError("受控构建审读声明格式无效")
+    command = [NODE_EXECUTABLE, "--experimental-transform-types", str(ADAPTER / "harness-runtime.mts"),
+               "--build-evidence", str(repo), source_id]
+    try:
+        process = subprocess.run(command, capture_output=True, text=True, timeout=30, check=True)
+        evidence = json.loads(process.stdout)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("受控制品核验超时，评审尚未开始") from error
+    except subprocess.CalledProcessError as error:
+        detail = process_error_detail(error.stderr, "核验命令未提供错误说明")
+        raise ValueError(f"无法核验已声明的受控制品（退出码 {error.returncode}），评审尚未开始。{detail}") from error
+    except OSError as error:
+        raise ValueError(f"无法启动受控制品核验命令：{type(error).__name__}") from error
+    except ValueError as error:
+        raise ValueError("受控制品核验未返回有效 JSON，评审尚未开始") from error
+    if not isinstance(evidence, dict) or evidence.get("schema_version") != 1 \
+            or not isinstance(evidence.get("generated"), list) or not isinstance(evidence.get("sources"), list):
+        raise ValueError("受控构建审读证据格式无效")
+    expected = {entry.removesuffix(".ts") + ".mjs" for entry in declared}
+    if any(not isinstance(item, dict) or not isinstance(item.get("path"), str) for item in evidence["generated"]) \
+            or len(evidence["generated"]) != len(expected) or {item["path"] for item in evidence["generated"]} != expected:
+        raise ValueError("未能核验全部已声明的受控制品，评审尚未开始，请重新构建后再预览")
+    if evidence.get("candidate_sha256") != source_digest:
+        raise ValueError("受控构建审读证据与本次 Candidate 不一致，请重新预览")
+    return evidence
+
+
 def runs_root(repo: Path) -> Path:
     """文件模式使用旧目录，数据库模式使用运行期间的暂存目录。"""
     if _evaluation_projection.get() != repo and evaluation_pg_enabled():
@@ -248,22 +295,28 @@ def tree_digest(repo: Path, root: Path) -> dict:
     return snapshot(root, allowed_roots={root})
 
 
+CANDIDATE_STATE = frozenset({"runs", "history", "RuntimeHOME", "sessions", "cache", ".git", "node_modules", "__pycache__"})
+
+
+def excluded_candidate_entry(name: str) -> bool:
+    return name in CANDIDATE_STATE or name.endswith(".llm-api-key")
+
+
 def external_tree_digest(root: Path) -> dict:
-    """读取业务仓库的评测定义；该仓库与数据根是两个独立 Git 根。"""
+    """冻结业务仓中的资产目录，沿用 Candidate 评测前已排除的运行状态。"""
     root = root.absolute()
-    return snapshot(root, allowed_roots={root})
+    return snapshot(root, allowed_roots={root}, exclude_entry=excluded_candidate_entry)
 
 
 def candidate_digest(root: Path) -> str:
     """与平台版本验证相同：记录 Candidate 文件路径、权限与内容，排除运行状态和依赖。"""
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Candidate must be a real directory")
-    excluded = {"runs", "history", "RuntimeHOME", "sessions", "cache", ".git", "node_modules", "__pycache__"}
     digest = hashlib.sha256()
 
     def walk(folder: Path) -> None:
         for entry in sorted(folder.iterdir(), key=lambda path: path.name):
-            if entry.name in excluded or entry.name.endswith(".llm-api-key"):
+            if excluded_candidate_entry(entry.name):
                 continue
             if entry.is_symlink():
                 raise ValueError("Candidate must not contain symlinks")
@@ -278,15 +331,48 @@ def candidate_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_required_mcp_tools(value: list[str], executor: str | None) -> list[str]:
+    if not isinstance(value, list) or any(not isinstance(name, str) or not re.fullmatch(r"mcp__[A-Za-z0-9_-]{1,59}", name)
+                                         for name in value) or len(set(value)) != len(value):
+        raise ValueError("必需 MCP 工具须使用唯一的原生公开工具名")
+    if value and executor != "api":
+        raise ValueError("必需 MCP 工具的会话就绪检查仅支持 API 评测")
+    return sorted(value)
+
+
 def run_input_fingerprint(contract: dict, source_digest: str, cases: list[dict], model_policy: str | None, *,
-                          source_diagnosis: str = "always") -> str:
-    """绑定预览与实际封存的来源、用例、模型策略、源码诊断策略及镜像身份。"""
+                          source_diagnosis: str = "always", required_mcp_tools: list[str] | None = None) -> str:
+    """绑定预览与实际封存的来源、用例、运行策略及镜像身份。"""
     inputs = [contract["source_id"], contract.get("source_ref"), source_digest, cases_digest(cases),
               hashlib.sha256(Path(model_policy).read_bytes()).hexdigest() if model_policy else None,
               contract.get("image", {})]
+    if "evaluation_instance" in contract:
+        inputs.append(contract["evaluation_instance"])
+    if "independent_evaluation" in contract:
+        inputs.append(["independent_evaluation", contract["independent_evaluation"]])
     if source_diagnosis != "always":
         inputs.append(["source_diagnosis_mode", source_diagnosis])
+    if required_mcp_tools:
+        inputs.append(["required_mcp_tools", required_mcp_tools])
     return hashlib.sha256(json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def evaluation_instance_contract(contract: dict, name: str, binding: dict) -> dict:
+    """只接收评测入口已核对的实际镜像与运行代次，冻结后不再使用来源默认镜像。"""
+    instance_fields = ("name", "container_id", "started_at", "asset_digest", "runtime_generation", "image")
+    image_fields = ("local_image_tag", "image_id", "build_fingerprint", "platform")
+    if not isinstance(binding, dict) or set(binding) != set(instance_fields) or binding.get("name") != name:
+        raise ValueError("既有实例评测缺少实际运行身份")
+    image = binding["image"]
+    if not isinstance(image, dict) or set(image) != set(image_fields) or any(
+        not isinstance(value, str) or not value for value in [*image.values(), *(binding[key] for key in instance_fields[:-1])]
+    ) or not re.fullmatch(r"[0-9a-f]{64}", binding["container_id"]) or any(
+        not re.fullmatch(r"sha256:[0-9a-f]{64}", value)
+        for value in (binding["asset_digest"], image["image_id"], image["build_fingerprint"])
+    ):
+        raise ValueError("既有实例评测的镜像或运行身份无效")
+    return {**contract, "image": {key: image[key] for key in image_fields},
+            "evaluation_instance": {key: binding[key] for key in instance_fields[:-1]}}
 
 
 def verify_run_source(repo: Path, manifest: dict, inputs: dict) -> dict:
@@ -319,6 +405,15 @@ def verify_run_source(repo: Path, manifest: dict, inputs: dict) -> dict:
             raise ValueError("Run source can no longer be resolved")
         return candidate_digest(Path(contract["candidate_root"]).parent)
     check("candidate", inputs.get("candidate_sha256"), source_candidate_digest)
+    independent = inputs.get("independent_evaluation")
+    if independent is not None:
+        def independent_digest():
+            _path, _evaluation, receipt = read_independent_evaluation(
+                repo, independent["manifest_sha256"], inputs.get("source_id"), shared_evaluation_store=evaluation_pg_enabled(),
+            )
+            return receipt["evaluation_sha256"]
+        expected = independent.get("evaluation_sha256") if isinstance(independent, dict) else None
+        check("independent_evaluation", expected, independent_digest)
     if inputs.get("mcp_fixture"):
         fixture = runs_root(repo) / manifest["run_id"] / "evidence/mcp-fixture.json"
         check("mcp_fixture", inputs["mcp_fixture"].get("sha256"), lambda: hashlib.sha256(fixture.read_bytes()).hexdigest())
@@ -759,7 +854,16 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
         raise ValueError(f"Run 未选择 Case：{case_id}")
     evaluation_path = Path(inputs.get("evaluation_path", (_evaluation_source.get() or repo) / manifest["evaluation_ref"]))
     try:
-        current = load_evaluation(evaluation_path)["cases"]
+        independent = inputs.get("independent_evaluation")
+        if independent is not None:
+            if not isinstance(independent, dict) or not isinstance(independent.get("manifest_sha256"), str):
+                raise ValueError("独立评测资产的冻结身份无效")
+            _path, evaluation, _receipt = read_independent_evaluation(
+                repo, independent["manifest_sha256"], inputs.get("source_id"), shared_evaluation_store=evaluation_pg_enabled(),
+            )
+        else:
+            evaluation = load_evaluation(evaluation_path)
+        current = evaluation["cases"]
     except (OSError, ValueError) as error:
         current = None
         missing.append(f"当前评测无法解析，合同比较未知：{error}")
@@ -871,6 +975,8 @@ def run_view(repo: Path, run_id: str, case_id: str | None = None) -> dict:
             "review_mode", "configured_capabilities", "dependency_env",
             "program_origin", "asset_origin", "business_origin", "evaluation_implementation", "declared_guard", "source_ref", "source_snapshot_root", "evaluation_source", "mcp_fixture",
         )}, **({"review_contract": inputs["review_contract"]} if "review_contract" in inputs else {}),
+            **({"independent_evaluation": inputs["independent_evaluation"]} if "independent_evaluation" in inputs else {}),
+            **({"required_mcp_tools": inputs["required_mcp_tools"]} if "required_mcp_tools" in inputs else {}),
             "source_diagnosis_mode": inputs.get("source_diagnosis_mode", "always"),
             "candidate_trees": {key: {"tree_sha256": value.get("tree_sha256"),
                                         "file_count": value.get("file_count")}
@@ -951,6 +1057,13 @@ def run_index_facts(run_dir: Path, manifest: dict) -> dict:
     if not isinstance(inputs, dict):
         return facts
     assert_frozen_run_identity(manifest, inputs)
+    if isinstance(inputs.get("source_ref"), str) and re.fullmatch(r"git:[a-f0-9]{40}", inputs["source_ref"]):
+        facts["source_ref"] = inputs["source_ref"]
+    evaluated_instance = inputs.get("evaluation_instance")
+    if isinstance(evaluated_instance, dict):
+        digest = evaluated_instance.get("asset_digest")
+        if isinstance(digest, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            facts["evaluated_instance_asset_digest"] = digest
     if "review_contract" in inputs:
         valid_summary = isinstance(summary, dict) and summary.get("schema_version") == "4.0" \
             and summary.get("run_id") == manifest.get("run_id")
@@ -1093,6 +1206,16 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
     review_mode = args.review_mode or ("ai" if args.selection_mode == "full" else "none")
     diagnosis_mode = source_diagnosis_mode(getattr(args, "source_diagnosis", "always"),
                                           executor=args.executor, review_mode=review_mode)
+    required_mcp_tools = validate_required_mcp_tools(getattr(args, "required_mcp_tools", []), args.executor)
+    independent = getattr(args, "independent_evaluation", None)
+    if independent is not None:
+        if not getattr(args, "source_ref", None) or getattr(args, "evaluation_source", None) or getattr(args, "instance_name", None):
+            raise ValueError("独立评测必须固定 Git 提交、使用新实例并单独指定评测资产")
+        if not getattr(args, "expected_inputs_sha256", None):
+            raise ValueError("独立评测须使用原预览的冻结输入摘要")
+        evaluation_path, evaluation, receipt = read_independent_evaluation(
+            repo, independent, args.source, shared_evaluation_store=evaluation_pg_enabled(),
+        )
     if evaluation_pg_enabled():
         evaluation_store(repo, "verify")
     allocated_id = os.environ.get("HARNESS_EVAL_RUN_ID")
@@ -1104,7 +1227,15 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         raise ValueError("run_id 必须是小写 run-UUIDv4")
     contract = resolve(args.source, repo=repo, source_ref=getattr(args, "source_ref", None),
                        **({"evaluation_source": args.evaluation_source} if getattr(args, "evaluation_source", None) else {}))
-    if not (getattr(args, "mcp_fixture", None) or getattr(args, "instance_name", None)):
+    instance_name = getattr(args, "instance_name", None)
+    instance_runtime = getattr(args, "instance_runtime", None)
+    if instance_name:
+        if not instance_runtime:
+            raise ValueError("复用既有实例需从评测入口取得实际运行身份")
+        contract = evaluation_instance_contract(contract, instance_name, json.loads(instance_runtime))
+    elif instance_runtime:
+        raise ValueError("实际运行身份必须绑定既有评测实例")
+    elif not getattr(args, "mcp_fixture", None):
         contract["image"] = {**contract.get("image", {}), **selected_workspace_image(repo)}
     source_id = contract.get("source_id")
     agent_id = contract.get("agent_id")
@@ -1116,8 +1247,12 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
     if not valid_baseline_ref(baseline_ref):
         raise ValueError("baseline_ref must be git:<commit>, release:<id> or none:first-business-run")
     evaluation_relative = Path("agents") / agent_id / "evaluation.md"
-    evaluation_path = Path(contract.get("evaluation_path", Path(contract.get("reference_root", repo)) / "evaluation.md"))
-    evaluation = load_evaluation(evaluation_path)
+    if independent is not None:
+        evaluation_relative = evaluation_path.relative_to(repo)
+        contract["independent_evaluation"] = receipt
+    else:
+        evaluation_path = Path(contract.get("evaluation_path", Path(contract.get("reference_root", repo)) / "evaluation.md"))
+        evaluation = load_evaluation(evaluation_path)
     cases = execution_from(evaluation, args.case)
     catalog = evaluation["catalog"]
     selected = [case["case_id"] for case in cases]
@@ -1136,16 +1271,21 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
     expected_inputs = getattr(args, "expected_inputs_sha256", None)
     if expected_inputs and expected_inputs != run_input_fingerprint(
         contract, source_digest, cases, getattr(args, "model_policy", None), source_diagnosis=diagnosis_mode,
+        required_mcp_tools=required_mcp_tools,
     ):
-        raise ValueError("评测来源、用例、模型策略、源码诊断策略或 Runtime 在预览后已变化，请重新预览")
+        raise ValueError("评测来源、用例、模型策略、源码诊断策略、必需 MCP 工具或 Runtime 在预览后已变化，请重新预览")
     run_dir = runs_root(repo) / run_id
     runs = runs_root(repo)
-    runs.mkdir(parents=True, exist_ok=True)
+    if independent is not None:
+        runs.parent.mkdir(mode=0o700, exist_ok=True)
+        runs.mkdir(mode=0o700, exist_ok=True)
+    else:
+        runs.mkdir(parents=True, exist_ok=True)
     # Run 查询在数据根内按编号唯一定位。
     descriptor = os.open(runs, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        run_dir.mkdir(parents=True, exist_ok=False)
+        run_dir.mkdir(mode=0o700 if independent is not None else 0o777, exist_ok=False)
     finally:
         os.close(descriptor)
     committed = False
@@ -1169,6 +1309,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "baseline_ref": baseline_ref,
             "candidate_sha256": source_digest,
             "runtime_image": contract.get("image", {}),
+            **({"evaluation_instance": contract["evaluation_instance"]} if instance_name else {}),
             "created_at": utc_now(),
             "harness_trees": {
                 "workspace": external_tree_digest(Path(contract["workspace"])),
@@ -1182,6 +1323,7 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
             "selection_mode": args.selection_mode,
             "review_mode": review_mode,
             **({"source_diagnosis_mode": diagnosis_mode} if diagnosis_mode != "always" else {}),
+            **({"required_mcp_tools": required_mcp_tools} if required_mcp_tools else {}),
             "configured_capabilities": contract["config_markers"],
             "declared_guard": contract.get("guard"),
             "evaluation_implementation": evaluation_implementation(),
@@ -1199,8 +1341,14 @@ def command_init(repo: Path, args: argparse.Namespace) -> None:
         if model_contract:
             inputs[model_contract] = freeze_review_contract(repo, agent_id, run_dir,
                                                              getattr(args, "model_policy", None), contract=contract)
+        if model_contract == "review_contract":
+            harness_review = freeze_harness_review(repo, contract["source_id"], candidate, source_digest)
+            if harness_review is not None:
+                inputs["harness_review"] = harness_review
         if getattr(args, "evaluation_source", None):
             inputs["evaluation_source"] = args.evaluation_source
+        if independent is not None:
+            inputs["independent_evaluation"] = contract["independent_evaluation"]
         # 运行记录保存声明原字节，供复核与计量共用；摘要只引用已锁 Harness 条目。
         role_path = Path(contract["managed"]) / "role-tool-matrix.yaml"
         role_locks = [item for item in inputs["harness_trees"]["managed"].get("files", [])
@@ -1504,7 +1652,10 @@ def main() -> None:
     init_parser.add_argument("--source", required=True, help="固定 business:<agent-id>@<commit> 来源")
     init_parser.add_argument("--source-ref", help="固定来源 git:<40位提交>")
     init_parser.add_argument("--evaluation-source", choices=("source", "current"), help="明确选择来源用例或当前用例，所选合同封存到 Run")
+    init_parser.add_argument("--independent-evaluation", metavar="MANIFEST_SHA256",
+                             help="使用专用私有评测工作区中按摘要授权的评测资产")
     init_parser.add_argument("--mcp-fixture", help="本次 Runtime 的明确 Mock 连接映射 JSON，按原字节封存")
+    init_parser.add_argument("--required-mcp-tool", dest="required_mcp_tools", action="append", default=[])
     init_parser.add_argument("--case", action="append", default=[], help="必须显式选择的 Case；可重复")
     init_parser.add_argument("--kind", default="research", choices=RUN_KINDS)
     init_parser.add_argument("--baseline-ref", help="业务 Run 基线引用")
@@ -1512,6 +1663,7 @@ def main() -> None:
     init_parser.add_argument("--model-policy", help="本次明确评测模型策略；省略时读取已配置业务默认模型，AI 复核时冻结独立评审配置")
     init_parser.add_argument("--expected-inputs-sha256", help="预览已解析评测输入的 SHA-256")
     init_parser.add_argument("--instance-name", help="复用既有实例，保留它的镜像绑定")
+    init_parser.add_argument("--instance-runtime", help=argparse.SUPPRESS)
     init_parser.add_argument("--case-concurrency", type=int, default=1)
     init_parser.add_argument("--parallel-case", action="append", default=[])
     init_parser.add_argument("--executor", help="可选的执行通道标识")

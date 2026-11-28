@@ -14,27 +14,40 @@ import time
 
 ADAPTER = Path(__file__).resolve().parent
 PROBE = r'''
-import importlib.util,json,signal,sys,time,types
+import importlib.util,json,os,signal,sys,time,types
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 spec=importlib.util.spec_from_loader("evaluation",SourceFileLoader("evaluation",sys.argv[1]))
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 base=Path(sys.argv[2]); mode=sys.argv[3]
+os.environ.pop("DSH_EVAL_DSH_DEV",None)
 signal.signal(signal.SIGTERM,m.request_cancellation)
 agent=base/"business-agents/agents/basic"; run_id="run-11111111-1111-4111-8111-111111111111"; run=base/"evolution/runs"/run_id
 cases=[{"case_id":"U-BASIC-001","inputs":["查询基础状态"],"expected_behavior":"展示基础状态"}]
 contract={"source_kind":"business","source_id":"business:basic","agent_id":"basic","experiment_id":"basic","experiment_root":str(agent),"image":{"build_fingerprint":"fixture"}}
 def initialize(*args, **kwargs):
     run.mkdir(parents=True)
-    (run/"inputs.lock.json").write_text(json.dumps({"evaluation_cases":cases,"judge_contract":{"model_route":{"provider":"fixture","model":"fixture"}}}))
+    locked={"evaluation_cases":cases,"judge_contract":{"model_route":{"provider":"fixture","model":"fixture"}}}
+    if binding:=kwargs.get("instance_runtime"):
+        locked["runtime_image"]=binding["image"]
+        locked["evaluation_instance"]={key:value for key,value in binding.items() if key!="image"}
+    (run/"inputs.lock.json").write_text(json.dumps(locked))
     (run/"run.yaml").write_text("status: running\n")
     if mode=="initialize":
         (base/"ready").write_text("initializing")
         time.sleep(.3)
     return run_id
 def start(*args):
+    if mode.startswith("starting-"):
+        (base/"ready").write_text("starting")
+        program="import os,time;from pathlib import Path;Path("+repr(str(base/"startup.pid"))+").write_text(str(os.getpid()));time.sleep(60)"
+        return m.run_process([sys.executable,"-c",program],timeout=70)
     (base/"instance-started").write_text("yes")
     return {"image_build_fingerprint":"fixture","image_tag":"fixture","image_id":"fixture","image_ref":"fixture","platform":"fixture","workspace_path":"/work/project"}
+def instance_absent(name,*,repo):
+    assert repo==base
+    (base/"absence-checked").write_text(name)
+    return mode=="starting-absent"
 def driver(*args):
     assert args[3]["workspace_path"]=="/work/project"
     program="import os,time,sys,subprocess;from pathlib import Path;child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);Path("+repr(str(base/"descendant.pid"))+").write_text(str(child.pid));Path("+repr(str(base/"driver.pid"))+").write_text(str(os.getpid()));time.sleep(60)"
@@ -48,8 +61,39 @@ def stop(*args):
 def record(run_id,case_id,result): (run/"recorded.json").write_text(json.dumps(result))
 def finalize(run_id,status): (run/"run.yaml").write_text("status: "+status+"\n")
 g=m.execute.__globals__
-g.update(REPO=base,runs_root=lambda repo:repo/"evolution/runs",selected_workspace_image=lambda *_:{},resolve=lambda *a,**kw:contract,load_evaluation=lambda p:{},select_case_ids=lambda *a:["U-BASIC-001"],execution_for=lambda *a:cases,dry_run_payload=lambda *a,**kw:{"missing_env_names":[]},initialize_run=initialize,authentication_url=lambda *a:"http://127.0.0.1:1/",start_instance=start,run_driver=driver,stop_instance=stop,record_trial=record,finalize_run=finalize,
-existing_instance_identity=lambda *a:{"instance_name":"existing","instance_owned":False,"asset_status":{"current_digest":"fixture"},"generation":{"id":"fixed"},"image_build_fingerprint":"fixture","image_tag":"fixture","image_id":"fixture","image_ref":"fixture","platform":"fixture","workspace_path":"/work/project"})
+catalog = {
+    "case_ids": [cases[0]["case_id"]],
+    "catalog": [{"case_id": cases[0]["case_id"], "fast": True}],
+    "cases": {cases[0]["case_id"]: cases[0]},
+}
+def existing_identity(*_args):
+    return {
+        "instance_name": "existing",
+        "instance_owned": False,
+        "asset_status": {"current_digest": "sha256:" + "a" * 64},
+        "generation": {"id": "b" * 64, "started_at": "2026-11-27T00:00:00Z"},
+        "business_control": {
+            "source_digest": "sha256:" + "a" * 64,
+            "runtime_generation": "fixture-1",
+            "identity_mode": "development",
+            "access_mode": "anonymous",
+        },
+        "image_build_fingerprint": "sha256:" + "c" * 64,
+        "image_tag": "fixture",
+        "image_id": "sha256:" + "d" * 64,
+        "image_ref": "sha256:" + "d" * 64,
+        "platform": "linux/amd64",
+        "workspace_path": "/work/project",
+    }
+g.update(
+    REPO=base, runs_root=lambda repo: repo / "evolution/runs",
+    selected_workspace_image=lambda *_: {}, resolve=lambda *a, **kw: contract,
+    load_evaluation=lambda _path: catalog, dry_run_payload=lambda *a, **kw: {"missing_env_names": []},
+    initialize_run=initialize, authentication_url=lambda *a: "http://127.0.0.1:1/",
+    start_instance=start, run_driver=driver, stop_instance=stop, record_trial=record,
+    instance_proven_absent=instance_absent,
+    finalize_run=finalize, existing_instance_identity=existing_identity,
+)
 raise SystemExit(m.execute(types.SimpleNamespace(source="business:basic",case=[],mode="fast",executor="api",review="none",compare_to=None,dry_run=False,model=None,timeout_seconds=30,instance_name="existing" if mode=="existing" else None)))
 '''
 
@@ -104,11 +148,12 @@ class TestEvaluationCancellation:
             assert (time.monotonic()) < (deadline)
             time.sleep(.01)
         if mode != "initialize":
-            while not (base / "driver.pid").exists():
+            pid_file = base / ("startup.pid" if mode.startswith("starting-") else "driver.pid")
+            while not pid_file.exists() or not pid_file.read_text():
                 assert (time.monotonic()) < (deadline)
                 time.sleep(.01)
         process.send_signal(signal.SIGTERM)
-        if mode not in ("initialize", "existing"):
+        if mode not in ("initialize", "existing", "starting-absent"):
             while not (base / "cleanup-started").exists():
                 assert (time.monotonic()) < (deadline)
                 time.sleep(.01)
@@ -147,6 +192,19 @@ class TestEvaluationCancellation:
         assert (result["run_id"]) == ("run-11111111-1111-4111-8111-111111111111")
         assert (result["cancelled"])
         assert ((base / "evolution/runs/run-11111111-1111-4111-8111-111111111111/run.yaml").read_text()) == ("status: cancelled\n")
+
+    @pytest.mark.parametrize("state", ["absent", "registered"])
+    def test_cancel_during_unconfirmed_start_stops_only_when_absence_not_proven(self, state):
+        base, result = self.probe(f"starting-{state}")
+        assert not (base / "instance-started").exists()
+        assert not alive(int((base / "startup.pid").read_text()))
+        assert (base / "absence-checked").read_text().startswith("basic-eval-")
+        assert (base / "stopped").exists() == (state == "registered")
+        assert result["instance_owned"] and result["instance_stopped"] and result["cleanup_complete"]
+        assert result["cancelled"]
+        execution = json.loads((base / "evolution/runs/run-11111111-1111-4111-8111-111111111111/execution.json").read_text())
+        assert execution["status"] == "cancelled"
+        assert execution["failure_reason"] == "evaluation-interrupted"
 
     def test_unconfirmed_instance_stop_is_failed_not_successful_cancel(self):
         base, result = self.probe("stop-failed")

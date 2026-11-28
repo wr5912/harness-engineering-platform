@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { extractGraphExecutions, measureModelUsage, normalizeTokenUsage } from '../src/evaluation/model-usage.ts'
-import { hasPositiveTokenUsage, modelInvocationEvidence, observeLlm } from '../src/evaluation/model-attempts.ts'
+import { extractGraphExecutions, measureModelUsage, normalizeTokenUsage, MODEL_LOCAL_OUTPUT_RECEIPT } from '../src/evaluation/model-usage.ts'
+import { hasPositiveTokenUsage, modelInvocationEvidence, observeLlm, MODEL_DELIVERY_RECEIPT } from '../src/evaluation/model-attempts.ts'
 
 const usage = { inputTokens: 5, outputTokens: 2, totalTokens: 7 }
 const event = (type, data = {}) => ({ type, data })
@@ -29,6 +30,74 @@ function turn(turn = 1, steps = 1) {
       event('assistant/message', { turn, step, usage }), event('step/end', { turn, step })]
   }).flat(), event('turn/end', { turn })]
 }
+
+const localRoute = { provider: 'deepseek-official', model: 'deepseek-flash-1017' }
+const localText = ['资产编号：9106', '主机名：mock-app', '模拟数据：是']
+const localOutput = (overrides = {}) => ({ ...event(MODEL_LOCAL_OUTPUT_RECEIPT, { turn: 1, step: 1, ...localRoute,
+  reply_sha256: createHash('sha256').update(localText.join('\n')).digest('hex'), ...overrides }), ignorable: true })
+const localReply = (overrides = {}) => ({ ...event('assistant/message', { turn: 1, step: 1, message: {
+  id: 'native-reply-1', role: 'assistant', source: { kind: 'model', ...localRoute },
+  content: localText.map(text => ({ type: 'text', text })),
+}, ...overrides }), surfaceOp: 'append' })
+const localTurn = body => trace('local-output', [event('turn/start', { turn: 1 }), event('step/start', { turn: 1, step: 1 }),
+  ...body, event('step/end', { turn: 1, step: 1 }), event('turn/end', { turn: 1 })])
+
+test('同一原生 Step 的唯一正文凭据确认可核对的零次推理', () => {
+  const stream = [
+    { type: 'text-chunks', time0: 1, index: 0, dt: [], texts: [localText[0]] },
+    { type: 'chunk', time: 2, chunk: { type: 'finish', reason: { kind: 'stop' } } },
+  ]
+  const input = localTurn([localOutput(), localReply({ stream })])
+  const measured = measureModelUsage([input, input])
+  assert.equal(measured.actual_model_calls, 0)
+  assert.equal(measured.model_calls_complete, true)
+  assert.deepEqual(measured.token_usage, { input_tokens: 0, output_tokens: 0, total_tokens: 0 })
+})
+
+test('无凭据及范围、路由、正文、已提交状态或唯一性不符时保留未知', () => {
+  for (const body of [
+    [localReply()],
+    [localOutput({ step: 2 }), localReply()],
+    [localOutput({ provider: 'other-provider' }), localReply()],
+    [localOutput({ reply_sha256: '0'.repeat(64) }), localReply()],
+    [{ ...localOutput(), ignorable: false }, localReply()],
+    [localOutput(), localReply({ interrupted: true })],
+    [localOutput(), localReply({ interrupted: 'true' })],
+    [localOutput(), localReply({ usage: { inputTokens: '5' } })],
+    [localOutput(), localReply({ model_invocation: 'true' })],
+    [localOutput(), localReply({ stream: {} })],
+    [localOutput(), localReply({ stream: [{ type: 'usage', usage }] })],
+    [localOutput(), localReply({ stream: [{ type: 'chunk', chunk: { type: 'usage' } }] })],
+    [localOutput(), { ...localReply(), surfaceOp: 'replace' }],
+    [localOutput(), localOutput(), localReply()],
+    [localOutput(), localReply(), localOutput()],
+  ]) {
+    const result = measureModelUsage([localTurn(body)])
+    assert.equal(result.actual_model_calls, null, JSON.stringify(body))
+    assert.equal(result.observed_model_calls, 0)
+    assert.equal(result.token_usage, null)
+  }
+})
+
+test('本地声明不能抵消正向用量、原生接受水位或既有供应商凭据', () => {
+  const watermark = event('session-log-deepseek/delivery-accepted', { sessionId: 'local-output', sessionFormatVersion: 4, throughSeq: 1 })
+  const remoteProof = { ...event(MODEL_DELIVERY_RECEIPT, { delivery_seq: 2, ...localRoute, usage: { input: 5, output: 2, total: 7 } }), ignorable: true }
+  const accepted = measureModelUsage([localTurn([watermark, localOutput(), localReply()])])
+  assert.equal(accepted.actual_model_calls, null)
+  assert.ok(accepted.model_calls_unknown_reasons.includes('delivery-request-association-unproven'))
+  const lateAccepted = measureModelUsage([localTurn([localOutput(), localReply(), watermark])])
+  assert.equal(lateAccepted.actual_model_calls, null)
+  const positive = measureModelUsage([localTurn([localOutput(), localReply({ usage })])])
+  assert.equal(positive.actual_model_calls, null)
+  assert.equal(positive.observed_model_calls, 1)
+  assert.deepEqual(positive.observed_token_usage, { input_tokens: 5, output_tokens: 2, total_tokens: 7 })
+  assert.ok(positive.model_calls_unknown_reasons.includes('model-invocation-evidence-conflict'))
+  const remote = measureModelUsage([localTurn([watermark, remoteProof, localReply({ usage })])])
+  assert.equal(remote.actual_model_calls, 1)
+  const remoteConflicting = measureModelUsage([localTurn([watermark, remoteProof, localOutput(), localReply({ usage })])])
+  assert.equal(remoteConflicting.actual_model_calls, null)
+  assert.equal(remoteConflicting.observed_model_calls, 1)
+})
 
 test('原生尝试结算覆盖多Step；相同配置头只有一次也能计数，重复导出不重复收费', () => {
   const input = trace('target', turn(1, 2))

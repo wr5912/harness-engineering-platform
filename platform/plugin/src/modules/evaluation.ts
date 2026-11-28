@@ -6,6 +6,7 @@ import { failure } from '../rpc-failure.ts'
 import { managedRpc } from './rpc.ts'
 import { platformModelProjection } from './model-projection.ts'
 import { createFeedbackHandler } from '../evaluation/feedback.ts'
+import { isPrivateEvaluationWorkspace, privateEvaluationMessage } from '../evaluation/evaluation-asset.ts'
 
 export { recentRuns } from '../dashboard.ts'
 export const name = 'hep-evaluation'
@@ -20,6 +21,7 @@ export function apply(ctx: Context) {
     (endpoint, payload, signal, peer) => evaluate(endpoint, payload, signal, peer, 'feedback-review'),
     (payload, source, signal) => updateCaseFromFeedback(assetRoot, payload, source, signal)))
   modules.register(ctx, 'evaluation', async (endpoint, payload, signal, peer) => {
+    if (isPrivateEvaluationWorkspace(assetRoot)) return failure('forbidden', privateEvaluationMessage)
     if (endpoint.startsWith('feedback/')) return feedback(endpoint, payload, signal, peer)
     if (endpoint !== 'recent') return manageEvaluation(endpoint, payload, signal, peer)
     const agentIds = (payload as { agentIds?: unknown })?.agentIds
@@ -27,10 +29,20 @@ export function apply(ctx: Context) {
       return failure('invalid_request', '最近 Run 查询要求合法的智能体标识')
     }
     try { return { ok: true, value: await recentRuns(assetRoot, agentIds, signal) } }
-    catch { return failure('run_read_failed', '无法读取 Run 索引，请核对记录和 Python 环境。') }
+    catch (error) {
+      if (signal.aborted) return failure('aborted', '最近 Run 查询已取消')
+      const problem = error as NodeJS.ErrnoException
+      const reason = problem.message === 'Connection terminated due to connection timeout' ? 'connection_timeout' : problem.code ?? problem.name
+      ctx.logger('harness-platform').warn('最近 Run 查询失败（%s）', reason)
+      return failure('run_read_failed', '无法读取最近 Run，请重试或查看评测数据状态。')
+    }
   })
   const registrationContext = ctx.extend({ webServer: ctx.webServer })
+  const download = createRunDownloadHandler(assetRoot)
   registrationContext.connection.fetch.register({
-    path: '/api/harness-platform/runs/download', methods: ['GET'], requestBody: 'buffered', fetch: createRunDownloadHandler(assetRoot),
+    path: '/api/harness-platform/runs/download', methods: ['GET'], requestBody: 'buffered',
+    fetch: async request => isPrivateEvaluationWorkspace(assetRoot)
+      ? Response.json({ error: { code: 'forbidden', message: privateEvaluationMessage } }, { status: 403, headers: { 'cache-control': 'no-store' } })
+      : download(request),
   })
 }

@@ -5,14 +5,17 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { getBusinessControl } from '../lib/business-control.js'
 import { startBusinessGateway } from '../lib/business-gateway.js'
 import { checkBusinessGatewayEntry } from '../src/business-control/entry.ts'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../src/business-control/contracts.ts'
 import { checkRunningBusinessEntries } from '../../business-readiness.mts'
 import { platformGroupUrl } from '../src/business-control/group-link.ts'
-import { businessAccess } from '../src/business-control/registration.ts'
+import { businessAccess, updateGatewayRegistration } from '../src/business-control/registration.ts'
+import { useFileMcpRegistries } from '../../testkit/mcp.mts'
 
 async function fixture(t) {
+  useFileMcpRegistries(t)
   const root = mkdtempSync(join(tmpdir(), 'business-entry-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const loaded = { version: undefined, status: 403, type: 'text/plain', requests: [] }
@@ -44,7 +47,8 @@ async function fixture(t) {
   }))
   const save = () => writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(config))
   save()
-  const gateway = await startBusinessGateway(root, structuredClone(config.gateway))
+  bindPlatformEntry(root, 'http://127.0.0.1:18121/hep/')
+  const gateway = await startBusinessGateway(root, getBusinessControl(root).config().gateway)
   t.after(() => gateway.close())
   const check = () => checkBusinessGatewayEntry(root, 'soc', 'soc-business')
   return { root, loaded, config, save, check, runtime }
@@ -52,7 +56,6 @@ async function fixture(t) {
 
 test('运行中同步含旧 IP 的数据仓后，真实业务网关与实例入口仍可用', async t => {
   const { root, loaded, config, save, check } = await fixture(t)
-  bindPlatformEntry(root, 'http://127.0.0.1:18121/hep/')
   loaded.version = BUSINESS_TRANSPORT_VERSION
   loaded.status = 200
   loaded.type = 'text/html'
@@ -64,6 +67,24 @@ test('运行中同步含旧 IP 的数据仓后，真实业务网关与实例入�
   assert.equal(result.url, `http://127.0.0.1:${config.gateway.port}/agents/soc/instances/soc-business/`)
   assert.equal(platformGroupUrl(root, 'soc'), 'http://127.0.0.1:18121/hep/mcp/groups/soc/v2')
   assert.equal((await businessAccess(root)).gateway.publicOrigin, `http://127.0.0.1:${config.gateway.port}`)
+})
+
+test('文件登记的创建和删除只保存实例清单，托管分组按当前入口解析', async t => {
+  const { root, config, save } = await fixture(t)
+  delete config.gateway.host
+  delete config.gateway.publicOrigin
+  config.operations = [{ target: '/mcp/groups/soc/v2' }, { target: 'https://external.example/mcp/groups/soc/v2' }]
+  save()
+  const file = join(root, 'config/business-access.json')
+  const existing = config.gateway.instances[0]
+  const added = { ...existing, instanceId: 'soc-second' }
+  await updateGatewayRegistration(root, added)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...config, gateway: { ...config.gateway, instances: [existing, added] } })
+  assert.deepEqual((await businessAccess(root)).operations, [
+    { target: 'http://127.0.0.1:18121/hep/mcp/groups/soc/v2' }, config.operations[1],
+  ])
+  await updateGatewayRegistration(root, added, true)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), config)
 })
 
 test('同步配置丢失实例清单时，从本机创建记录恢复真实网关入口且不回写共享配置', async t => {

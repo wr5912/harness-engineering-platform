@@ -25,13 +25,14 @@ test('受理先落盘且立即返回，丢失受理响应后按原操作查询�
   const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID(), work = deferred()
   let calls = 0
   const accepted = store.start(id, f.request, () => { calls++; return work.promise })
-  assert.equal(accepted.state, 'running')
+  assert.equal(accepted.state, 'queued')
   assert.equal(calls, 0, 'HTTP 受理不等待或提前执行生命周期命令')
-  assert.equal(JSON.parse(readFileSync(f.file(id))).state, 'running')
+  assert.equal(JSON.parse(readFileSync(f.file(id))).state, 'queued')
   assert.equal(accepted.request_sha256, undefined)
-  assert.equal(store.read(id, f.target).state, 'running')
+  assert.equal(store.read(id, f.target).state, 'queued')
   await settle()
   assert.equal(calls, 1)
+  assert.equal(store.read(id, f.target).state, 'running')
   const result = { ...f.target, ok: true, requested_source_id: 'business:example', value: { value: { port: 18500 } } }
   work.resolve(result)
   await settle()
@@ -47,8 +48,8 @@ test('并发重复受理与不同 handler 共用活动状态，同一 ID 参数�
   let calls = 0
   const run = () => { calls++; return work.promise }
   store.start(id, f.request, run)
-  assert.equal(other.start(id, { port: 18500, source: 'business:example', operation: 'create', name: 'example-one' }, run).state, 'running')
-  assert.equal(other.read(id, f.target).state, 'running')
+  assert.equal(other.start(id, { port: 18500, source: 'business:example', operation: 'create', name: 'example-one' }, run).state, 'queued')
+  assert.equal(other.read(id, f.target).state, 'queued')
   assert.throws(() => other.start(id, { ...f.request, port: 18501 }, run), error => error.code === 'operation_conflict')
   await settle()
   assert.equal(calls, 1)
@@ -70,15 +71,21 @@ test('命令失败和结果未知均保留真实终态回执，不把 responded 
   }
 })
 
-test('删除先排队，逐项回执落盘后才派发下一项', async t => {
+test('创建、直接调用与重载共用宿主锁的排队顺序，失败后继续派发', async t => {
   const f = fixture(t), store = createInstanceOperationStore(f.root)
-  const first = { name: 'example-one', operation: 'delete' }
-  const second = { name: 'example-two', operation: 'delete' }
+  const other = createInstanceOperationStore(fixture(t).root)
+  const first = { name: 'example-one', operation: 'create' }
+  const second = { name: 'example-two', operation: 'reload' }
   const firstId = randomUUID(), secondId = randomUUID(), work = deferred()
   const calls = []
   assert.equal(store.start(firstId, first, () => { calls.push(first.name); return work.promise }).state, 'queued')
-  assert.equal(store.start(secondId, second, async () => {
+  const direct = other.enqueue(async () => {
     assert.equal(store.read(firstId, first).result.status, 'unknown')
+    calls.push('direct')
+    throw new Error('direct operation failed')
+  })
+  const finished = assert.rejects(direct, /direct operation failed/)
+  assert.equal(store.start(secondId, second, async () => {
     calls.push(second.name)
     return { ...second, ok: true }
   }).state, 'queued')
@@ -87,14 +94,15 @@ test('删除先排队，逐项回执落盘后才派发下一项', async t => {
   assert.equal(store.read(firstId, first).state, 'running')
   assert.equal(JSON.parse(readFileSync(f.file(secondId))).state, 'queued')
   work.resolve({ ...first, ok: false, status: 'unknown' })
+  await finished
   await settle()
-  assert.deepEqual(calls, [first.name, second.name])
+  assert.deepEqual(calls, [first.name, 'direct', second.name])
   assert.equal(store.read(secondId, second).result.ok, true)
 })
 
 test('重启遗留的排队回执表示未派发，原 ID 不会补派发', async t => {
   const f = fixture(t), store = createInstanceOperationStore(f.root), id = randomUUID()
-  const request = { name: 'example-one', operation: 'delete' }
+  const request = { name: 'example-one', operation: 'start' }
   store.start(id, request, async () => ({ ...request, ok: true }))
   await settle()
   const { result, ...saved } = JSON.parse(readFileSync(f.file(id), 'utf8'))

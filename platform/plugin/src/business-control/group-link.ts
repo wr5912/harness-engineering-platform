@@ -1,15 +1,15 @@
 import { runningPlatformEntry } from '../platform-entry.ts'
 
 /** 浏览器、MCP 和业务 Runtime 共用当前平台入口。 */
-export function platformEntryUrl(assetRoot: string): string {
-  const entry = runningPlatformEntry(assetRoot)
+export function platformEntryUrl(assetRoot: string, programRoot?: string): string {
+  const entry = runningPlatformEntry(assetRoot, programRoot)
   if (!entry) throw new Error('当前工作区的平台管理入口不可用')
   return entry
 }
 
-export function platformGroupUrl(assetRoot: string, groupId: string): string {
+export function platformGroupUrl(assetRoot: string, groupId: string, programRoot?: string): string {
   if (!/^[A-Za-z0-9_-]{1,32}$/.test(groupId)) throw new Error('平台 MCP 分组 ID 无效')
-  return new URL(`mcp/groups/${groupId}/v2`, platformEntryUrl(assetRoot)).href
+  return new URL(`mcp/groups/${groupId}/v2`, platformEntryUrl(assetRoot, programRoot)).href
 }
 
 /** 单来源出口复用平台已有连接，容器无需直连宿主回环地址。 */

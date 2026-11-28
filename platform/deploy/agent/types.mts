@@ -69,7 +69,7 @@ export interface AgentResourceManifest {
   dependencies: Array<{ path: string; lockSha256?: string; files: FileEntry[]; preparedTarget?: DependencyPackage['preparedTarget'] }>
 }
 export interface AgentPackageManifest {
-  schemaVersion: 1 | 2
+  schemaVersion: 1 | 2 | 3
   kind: 'standalone-agent'
   package: { name: string; arch: Arch; mode: DeploymentMode; createdAt: string; sensitive: true }
   source: {

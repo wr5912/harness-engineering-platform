@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'nod
 import { join } from 'node:path'
 import test from 'node:test'
 import { command, fixture, write } from './agent-fixture.mjs'
-import { defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources } from '../agent/prepare.mts'
+import { defaultAgentResourcesDir, inspectAgentResources, prepareAgentResources, selectAgentRuntime } from '../agent/prepare.mts'
 import { packAgent, previewAgentPackage } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 
@@ -102,6 +102,24 @@ test('离线缺少兼容 Runtime 时在构建和写入前硬失败', async t => 
   assert.equal(readdirSync(f.root).some(name => name.startsWith('.prepare-')), false)
 })
 
+test('离线可按构建指纹找到其他 tag 的兼容本地镜像', t => {
+  const f = fixture(t), docker = join(f.root, 'audit-bin/docker'), target = join(f.root, 'new-resources')
+  const { image } = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
+  const tag = 'local/runtime:retagged'
+  const script = readFileSync(docker, 'utf8')
+    .replace("if (args[0] === 'image' && args[1] === 'inspect')", `if (args[0] === 'image' && args[1] === 'ls') {
+  if (!args.includes(${JSON.stringify('label=org.harness-engineering-platform.dsh.image-build-fingerprint=' + image.fingerprint)})) process.exit(91)
+  console.log(${JSON.stringify(image.id)})
+} else if (args[0] === 'image' && args[1] === 'inspect' && args[2] === ${JSON.stringify(image.id)})`)
+    .replace(JSON.stringify(image.tag), JSON.stringify(tag))
+  write(docker, script, 0o755)
+  const result = selectAgentRuntime({ ...f.input, resourcesDir: target, mode: 'offline' })
+  assert.equal(result.image.id, image.id)
+  assert.deepEqual(result.image.repoTags, [tag])
+  assert.equal(result.archive, undefined)
+  assert.equal(existsSync(target), false)
+})
+
 test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前版本依赖', t => {
   const f = fixture(t)
   write(join(f.candidate, 'dsh/managed/local-provider/package.json'), JSON.stringify({ name: 'local-provider', dependencies: { fixture: '1.0.0' } }))
@@ -116,7 +134,7 @@ test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前�
 
 test('来源指纹变化时拒绝导出旧标准镜像', async t => {
   const f = fixture(t), previous = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
-  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"source-edited:new","fingerprint":"sha256:' + '0'.repeat(64) + '"}))\n')
+  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag: 'source-edited:new', fingerprint: 'sha256:' + '0'.repeat(64) })}))\n`)
   const bin = join(f.root, 'selected-docker'), trace = join(f.root, 'docker-calls.jsonl'), saved = join(f.root, 'source-image.tar')
   copyFileSync(join(f.resources, previous.image.archive), saved)
   rmSync(join(f.resources, previous.image.archive))

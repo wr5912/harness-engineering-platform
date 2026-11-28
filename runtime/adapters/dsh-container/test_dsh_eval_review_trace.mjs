@@ -36,9 +36,10 @@ function toolPair(callId, name, sessionId, options = {}) {
 }
 
 function archive(session, options, snapshot) {
+  const observedRoute = { ...(session.route ?? route), ...options.routeMetadata, ...(options.routeMismatch ? { model: 'unexpected-model' } : {}) }
   const events = session.prompts.flatMap((prompt, index) => [
     { type: 'user/message', data: { id: `user-${index}`, source: { kind: 'user' }, content: [{ type: 'text', text: prompt }] } },
-    { type: 'request/header', data: { header: { config: options.routeMismatch ? { ...(session.route ?? route), model: 'unexpected-model' } : session.route ?? route, tools: (options.judge ? [] : ['glob', 'grep', 'read']).map(name => ({ name })) } } },
+    { type: 'request/header', data: { header: { config: observedRoute, tools: (options.judge ? [] : ['glob', 'grep', 'read']).map(name => ({ name })) } } },
     ...(options.judge ? [] : toolPair(`${session.id}-read-${index}`, options.invalidTools ? 'shell' : 'read', session.id, options)),
     ...(options.nativeTools ? toolPair(`${session.id}-grep-${index}`, 'grep', session.id, options) : []),
     { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: options.judge
@@ -111,6 +112,17 @@ async function fixture(t, scenario = () => ({}), selectedRoute = route) {
       for await (const chunk of request) chunks.push(chunk)
       const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       const method = url.pathname.slice('/assistant/api/'.length)
+      if (method === 'evaluation.tools-ready') {
+        const session = sessions.get(envelope.session_id)
+        assert.equal(request.method, 'POST')
+        assert.equal(session?.preset, 'target')
+        assert.equal(session.prompts.length, 0, '工具就绪检查必须先于同一会话的提示')
+        requests.push({ method, args: envelope })
+        const status = scenario(undefined, session).toolReadinessStatus ?? 200
+        response.writeHead(status, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ session_id: session.id, ready: status === 200 }))
+        return
+      }
       assert.equal(envelope.method, method)
       assert.equal(envelope.type, 'client-request')
       const args = envelope.payload.args
@@ -138,6 +150,15 @@ async function fixture(t, scenario = () => ({}), selectedRoute = route) {
         assert.equal(session.prompts.length, 0, '新评测 Session 必须在首条模型请求前固定标题')
         assert.equal(typeof args.request.title, 'string')
         assert.ok(args.request.title.trim())
+        const denial = scenario(undefined, session).renameDenial
+        if (denial) {
+          requests.at(-1).rpcId = envelope.rpcId
+          response.writeHead(denial.status ?? 403, { ...(denial.media ? { 'content-type': denial.media } : {}),
+            ...(denial.requestId ? { 'x-harness-business-request-id': denial.requestId } : {}) })
+          if (denial.open) response.write(denial.body)
+          else response.end(denial.body)
+          return
+        }
         session.title = args.request.title
         value = { sessionId: session.id, title: session.title, seq: 1 }
       } else if (method === 'session/list') value = { items: [...sessions.values()].map(session => ({ sessionId: session.id, cwd: workspace, projections: { values: { agentPreset: session.preset } } })) }
@@ -204,6 +225,7 @@ test('真实HTTP驱动并发Case分别保存Session及评审证据，结果保�
   const response = await runtime.runTarget(cases, 3000, { concurrency: 2, parallel_cases: cases.slice(0, 2).map(item => item.case_id) })
   assert.deepEqual(response.rows.map(row => row.case_id), cases.map(item => item.case_id))
   const prompts = runtime.requests.filter(item => item.method === 'session/prompt').map(item => item.args.request)
+  assert.equal(runtime.requests.some(item => item.method === 'evaluation.tools-ready'), false)
   assert.deepEqual(prompts.slice(0, 2).map(item => item.content[0].text).sort(), ['fast', 'slow'])
   assert.equal(new Set(prompts.map(item => item.sessionId)).size, 6)
   assert.equal(prompts.findIndex(item => item.content[0].text === 'exclusive'), 4, '独占用例须等待两例及其评审结束')
@@ -212,6 +234,30 @@ test('真实HTTP驱动并发Case分别保存Session及评审证据，结果保�
     assert.ok((await runtime.evidence(item.case_id, null)).checks.trace_available)
     assert.ok((await runtime.judgeEvidence(item.case_id)).trace.length)
   }
+})
+
+test('固定工具准备后才发目标首条提示，工具超时不发业务和复核模型请求', async t => {
+  const cases = [{ case_id: 'U-TOOLS-001', inputs: [firstPrompt], expected_behavior: '展示真实执行证据。' }]
+  const required_tools = ['mcp__fixture__read_asset']
+  const ready = await fixture(t, (_prompt, session) => ({ judge: session.preset === 'reviewer' }))
+  const result = await ready.runTarget(cases, 3000, { required_mcp_tools: required_tools })
+  assert.equal(result.rows[0].verdict, 'passed')
+  const at = ready.requests.findIndex(item => item.method === 'evaluation.tools-ready')
+  assert.ok(at > ready.requests.findIndex(item => item.method === 'session/list'))
+  assert.ok(at < ready.requests.findIndex(item => item.method === 'session/prompt'))
+  assert.equal(ready.requests.filter(item => item.method === 'evaluation.tools-ready').length, 1)
+  assert.deepEqual(ready.requests[at].args, { session_id: 'review-1', required_tools })
+  assert.deepEqual((await ready.evidence(cases[0].case_id, null)).checks.tool_readiness,
+    { source: 'evaluation.tools-ready', required_tools, status: 'ready' })
+
+  const unavailable = await fixture(t, () => ({ toolReadinessStatus: 408 }))
+  const failed = await unavailable.runTarget(cases, 3000, { required_mcp_tools: required_tools })
+  assert.equal(failed.rows[0].execution_status, 'error')
+  const { checks } = await unavailable.evidence(cases[0].case_id, null)
+  assert.equal(checks.failure_stage, 'target-tools-readiness')
+  assert.equal(checks.error_code, 'evaluation-tools-timeout')
+  assert.deepEqual(checks.tool_readiness, { source: 'evaluation.tools-ready', required_tools, status: 'not-ready' })
+  assert.equal(unavailable.requests.some(item => item.method === 'session/prompt'), false)
 })
 
 test('真实 session/create 失败保留原生错误码与插件定位，不把配置正文写入证据', async t => {
@@ -227,6 +273,40 @@ test('真实 session/create 失败保留原生错误码与插件定位，不把�
   assert.equal(saved.checks.trace_available, false)
   assert.equal(JSON.stringify(saved).includes('不得复制此配置正文'), false)
   assert.equal(runtime.requests.some(request => request.method === 'session/prompt'), false)
+})
+
+test('真实 session/rename 的拒绝或网关故障只记录已知层和有效请求编号', async t => {
+  const privateText = '私人响应内容不得进入评测回执'
+  const gatewayRequestId = '2a25e74d-e083-4ba2-8f0c-d9228f1c2220'
+  const invalidRequestId = 'sensitive-header-not-a-request-id'
+  const denials = [
+    { layer: 'business-gateway', media: 'application/json; charset=utf-8', requestId: gatewayRequestId, body: JSON.stringify({ error: '业务访问被拒绝', rpcId: privateText }) },
+    { layer: 'business-runtime-admission', requestId: invalidRequestId, body: '业务访问被拒绝' },
+    { layer: 'business-runtime-bridge', media: 'application/json', body: JSON.stringify({ error: '业务请求被拒绝' }) },
+    { layer: 'native-exact-route', media: 'text/plain; charset=utf-8', body: 'forbidden' },
+    { layer: 'unknown', media: 'text/plain', body: ' '.repeat(4096) + 'forbidden' },
+    { layer: 'unknown', media: 'text/plain', body: 'forbidden', open: true },
+    { status: 502, layer: 'business-gateway-upstream', requestId: gatewayRequestId, media: 'application/json', body: JSON.stringify({ code: 'business_upstream_unavailable', error: privateText }) },
+    { status: 504, layer: 'business-gateway-upstream', requestId: gatewayRequestId, media: 'application/json', body: JSON.stringify({ code: 'business_upstream_timeout', error: privateText }) },
+  ]
+  const runtime = await fixture(t, (_prompt, session) => ({ renameDenial: denials[Number(session.id?.slice(7)) - 1] }))
+  const cases = denials.map((_denial, index) => ({ case_id: `U-RENAME-00${index + 1}`, inputs: [firstPrompt], expected_behavior: '展示真实执行证据。' }))
+  const result = await runtime.runTarget(cases)
+  const renames = runtime.requests.filter(request => request.method === 'session/rename')
+  assert.equal(renames.length, cases.length)
+  assert.equal(runtime.requests.some(request => request.method === 'session/prompt'), false)
+  for (const [index, item] of cases.entries()) {
+    const evidence = await runtime.evidence(item.case_id, null)
+    assert.equal(result.rows[index].execution_status, 'error')
+    assert.equal(evidence.checks.failure_stage, 'target-session-verify')
+    assert.equal(evidence.checks.rpc_method, 'session/rename')
+    assert.equal(evidence.checks.http_status, denials[index].status ?? 403)
+    assert.equal(evidence.checks.error_code, 'runtime-rpc-failed')
+    assert.deepEqual(evidence.checks.runtime_diagnostic, { rejection_layer: denials[index].layer, rpc_id: renames[index].rpcId,
+      ...(denials[index].requestId === gatewayRequestId ? { gateway_request_id: gatewayRequestId } : {}) })
+    assert.equal(JSON.stringify(evidence).includes(privateText), false)
+    assert.equal(JSON.stringify(evidence).includes(invalidRequestId), false)
+  }
 })
 
 test('原生Preset roster保留多插件missing service诊断，Session失败仍保存真实阶段与error_code', async t => {
@@ -291,6 +371,47 @@ test('证据复核沿用实际非DeepSeek路由与推理档位，仍核对原生
     { sessionId: result.results[0].session_id, ...selected })
   const saved = await runtime.evidence('scene-1')
   assert.deepEqual(saved.trace.find(row => row.event.type === 'request/header').event.data.header.config, selected)
+})
+
+test('证据复核接受原生默认 maxTokens，拒绝无效上限和其他未声明字段', async t => {
+  const selected = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' }
+  const metadata = new Map([
+    ['正常默认上限', { maxTokens: 256000 }],
+    ['无效的默认上限', { maxTokens: 0 }],
+    ['不同的推理档位', { maxTokens: 256000, reasoningEffort: 'high' }],
+    ['未声明路由字段', { maxTokens: 256000, routeAlias: 'fixture-other-route' }],
+  ])
+  const runtime = await fixture(t, prompt => ({ routeMetadata: metadata.get(prompt) }), selected)
+  const scenes = [...metadata.keys()].map((prompt, index) => ({ scene_id: `scene-${index}`, prompt }))
+  const { results } = await runtime.run(scenes)
+  assert.deepEqual(results[0].route, selected)
+  assert.deepEqual(results[0].observed_route, { ...selected, maxTokens: 256000 })
+  assert.deepEqual(results.map(row => row.error), [undefined, 'analysis-route-mismatch', 'analysis-route-mismatch', 'analysis-route-mismatch'])
+})
+
+test('未指定推理档位时保留原生默认观察值，同时保持冻结路由不变', async t => {
+  const selected = { provider: 'deepseek-official', model: 'deepseek-flash' }
+  const defaults = { reasoningEffort: 'max', maxTokens: 256000 }
+  const runtime = await fixture(t, prompt => ({
+    routeMetadata: prompt === '正常默认档位' ? defaults : { reasoningEffort: ' ' },
+  }), selected)
+  const { results } = await runtime.run([
+    { scene_id: 'scene-1', prompt: '正常默认档位' },
+    { scene_id: 'scene-2', prompt: '无效默认档位' },
+  ])
+  assert.equal(results[0].error, undefined)
+  assert.deepEqual(results[0].route, selected)
+  assert.deepEqual(results[0].observed_route, { ...selected, ...defaults })
+  assert.equal(results[1].error, 'analysis-route-mismatch')
+  const saved = await runtime.evidence('scene-1')
+  assert.deepEqual(saved.trace.find(row => row.event.type === 'request/header').event.data.header.config,
+    { ...selected, ...defaults })
+})
+
+test('证据复核保持显式 maxTokens 的原生轨迹约束', async t => {
+  const runtime = await fixture(t, () => ({ routeMetadata: { maxTokens: route.maxTokens + 1 } }))
+  const { results } = await runtime.run([{ scene_id: 'scene-1', prompt: firstPrompt }])
+  assert.equal(results[0].error, 'analysis-route-mismatch')
 })
 
 test('归因 route 或工具校验失败仍保存已经取得的原始轨迹及工具事件', async t => {

@@ -14,6 +14,8 @@ import {
   saveSessionTrace,
   toolEvents,
   turnsFromTrace,
+  validEvaluationToolNames,
+  waitForSessionTools,
   waitForSessionTree,
   withCaseTimeout,
 } from './dsh-eval-common.mjs'
@@ -32,6 +34,9 @@ export async function readInput() {
     if (typeof payload[name] !== 'string' || payload[name] === '') throw new Error('invalid-payload')
   }
   if (!Number.isInteger(payload.timeout_ms) || payload.timeout_ms < 1) throw new Error('invalid-payload')
+  if (payload.required_mcp_tools !== undefined && (payload.operation === 'review' || !validEvaluationToolNames(payload.required_mcp_tools))) {
+    throw new Error('invalid-required-tools')
+  }
   if (payload.operation === 'review' || payload.cases.length > 0) {
     const route = payload.operation === 'review' ? payload.model_route : payload.judge_model_route
     if (!route || typeof route !== 'object' || Array.isArray(route)
@@ -113,21 +118,69 @@ async function authenticate(authUrl, signal) {
   return { baseUrl, cookie }
 }
 
+async function rejectionLayer(response) {
+  const limit = 4096
+  const reader = response.body?.getReader()
+  if (!reader) return 'unknown'
+  const timeout = AbortSignal.timeout(500)
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  timeout.addEventListener('abort', cancel, { once: true })
+  try {
+    if (Number(response.headers.get('content-length')) > limit) return 'unknown'
+    const chunks = []
+    let bytes = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (timeout.aborted) return 'unknown'
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > limit) return 'unknown'
+      chunks.push(value)
+    }
+    const body = Buffer.concat(chunks, bytes).toString('utf8').trim()
+    const media = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+    if (media === 'application/json') {
+      const detail = JSON.parse(body)
+      if (response.status === 502 && detail?.code === 'business_upstream_unavailable'
+        || response.status === 504 && detail?.code === 'business_upstream_timeout') return 'business-gateway-upstream'
+      const message = detail?.error
+      if (message === '业务访问被拒绝') return 'business-gateway'
+      if (message === '业务请求被拒绝') return 'business-runtime-bridge'
+    } else if (!media || media === 'text/plain') {
+      if (body === '业务访问被拒绝') return 'business-runtime-admission'
+      if (body === 'forbidden') return 'native-exact-route'
+    }
+    return 'unknown'
+  } catch { return 'unknown' }
+  finally {
+    timeout.removeEventListener('abort', cancel)
+    cancel()
+  }
+}
+
 async function rpc(connection, method, args, signal) {
+  const rpcId = `dsh-eval-${randomUUID()}`
   const response = await fetch(new URL(`api/${method}`, connection.baseUrl), {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie: connection.cookie },
     signal,
     body: JSON.stringify({
       type: 'client-request',
-      rpcId: `dsh-eval-${randomUUID()}`,
+      rpcId,
       method,
       payload: { args },
     }),
   })
-  if (!response.ok) throw Object.assign(new Error('runtime-rpc-failed'), {
-    rpc_method: method, http_status: response.status,
-  })
+  if (!response.ok) {
+    const requestId = response.headers.get('x-harness-business-request-id')
+    const validRequestId = requestId !== null && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(requestId)
+    throw Object.assign(new Error('runtime-rpc-failed'), {
+      rpc_method: method, http_status: response.status,
+      // 回执只保留固定拒绝分类和可关联的请求编号。
+      ...([403, 502, 504].includes(response.status) ? { runtime_diagnostic: { rejection_layer: await rejectionLayer(response), rpc_id: rpcId,
+        ...(validRequestId ? { gateway_request_id: requestId } : {}) } } : {}),
+    })
+  }
   const body = await response.json()
   if (!body?.result?.ok) {
     const error = body?.result?.error
@@ -425,6 +478,13 @@ async function runCase(connection, payload, item, workspace, signal, traceState)
   }, `评测 ${item.case_id}`)
   traceState.session = session
   traceState.last_successful_step = 'target-session-verified'
+  if (payload.required_mcp_tools) {
+    traceState.stage = 'target-tools-readiness'
+    session.tool_readiness = { source: 'evaluation.tools-ready', required_tools: payload.required_mcp_tools, status: 'not-ready' }
+    await waitForSessionTools(connection, session.session_id, payload.required_mcp_tools, payload.timeout_ms, signal)
+    session.tool_readiness.status = 'ready'
+    traceState.last_successful_step = 'target-tools-ready'
+  }
   let completed
   for (let index = 0; index < item.inputs.length; index += 1) {
     completed = await promptSession(
@@ -568,9 +628,17 @@ async function main() {
         )
         const turn = turnsFromTrace(completed.archive, inputs)?.at(-1)
         if (!turn || turn.turn_reason !== 'completed') throw new Error('analysis-turn-invalid')
-        if (!turn.route || typeof turn.route !== 'object'
-          || Object.keys(turn.route).length !== Object.keys(payload.model_route).length
-          || Object.entries(payload.model_route).some(([key, value]) => turn.route[key] !== value)) {
+        const expected = payload.model_route, observed = turn.route
+        if (!observed || typeof observed !== 'object'
+          || Object.entries(expected).some(([key, value]) => observed[key] !== value)) {
+          throw new Error('analysis-route-mismatch')
+        }
+        // DSH 可补齐未指定的默认上限和档位；原始请求轨迹记录实际值。
+        const defaults = Object.entries(observed).filter(([key]) => !Object.hasOwn(expected, key))
+        if (defaults.some(([key, value]) =>
+          !(key === 'maxTokens' && Number.isSafeInteger(value) && value > 0)
+          && !(key === 'reasoningEffort' && typeof value === 'string' && value.length > 0
+            && value.length <= 128 && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value)))) {
           throw new Error('analysis-route-mismatch')
         }
         const toolAccesses = analysisToolAccesses(completed.archive, turn.tool_names)
@@ -578,7 +646,8 @@ async function main() {
           scene_id: scene.scene_id,
           text: turn.assistant_text,
           session_id: session.session_id,
-          route: turn.route,
+          route: expected,
+          ...(defaults.length ? { observed_route: observed } : {}),
           tool_names: ANALYSIS_TOOLS,
           tool_accesses: toolAccesses,
         }

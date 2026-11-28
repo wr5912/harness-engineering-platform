@@ -30,7 +30,7 @@ function git(repository: string, args: string[]): Buffer {
   return result.stdout
 }
 
-function contractBytes(repository: string, commit?: string): Buffer | undefined {
+function contractBytes(repository: string, commit?: string | null): Buffer | undefined {
   if (!commit) {
     const file = dataPath(repository, assetContractPath)
     const stat = lstatSync(file, { throwIfNoEntry: false })
@@ -38,7 +38,7 @@ function contractBytes(repository: string, commit?: string): Buffer | undefined 
       if (!stat.isFile()) throw Error(`业务合同必须是普通文件：${assetContractPath}`)
       return readFileSync(file)
     }
-    if (!existsSync(join(repository, '.git'))) return undefined
+    if (commit === null || !existsSync(join(repository, '.git'))) return undefined
   }
   const tree = git(repository, ['ls-tree', commit ?? 'HEAD', '--', assetContractPath])
   if (!tree.length) return undefined
@@ -47,7 +47,8 @@ function contractBytes(repository: string, commit?: string): Buffer | undefined 
   return git(repository, ['show', `${commit}:${assetContractPath}`])
 }
 
-export function readBusinessAssetContract(repository: string, commit?: string): Contract | undefined {
+/** 显式传 null 时只读取工作树，适用于不需要 Git 版本信息的展示。 */
+export function readBusinessAssetContract(repository: string, commit?: string | null): Contract | undefined {
   const bytes = contractBytes(repository, commit)
   if (!bytes) return undefined
   const digest = sha256(bytes)
@@ -83,10 +84,10 @@ export function validateBusinessAsset(contract: Contract | undefined, definition
   throw Error(`${path} 与业务资产合同 ${contract.version} 不符：${details}`)
 }
 
-export function readBusinessManifest(repository: string, contract = readBusinessAssetContract(repository)): BusinessManifest | undefined {
+export function readBusinessManifest(repository: string, contract: Contract | null | undefined = readBusinessAssetContract(repository)): BusinessManifest | undefined {
   const file = dataPath(repository, 'manifest.yaml')
   const manifest = existsSync(file) ? load(readFileSync(file, 'utf8')) as BusinessManifest | undefined : undefined
-  validateBusinessAsset(contract, 'manifest', manifest, 'manifest.yaml')
+  validateBusinessAsset(contract ?? undefined, 'manifest', manifest, 'manifest.yaml')
   return manifest
 }
 

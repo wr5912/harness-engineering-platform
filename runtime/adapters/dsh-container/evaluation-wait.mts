@@ -2,10 +2,17 @@
 import { redactText } from '../../../platform/plugin/src/redact.ts'
 
 export const name = 'harness-evaluation-wait'
-export const inject = ['agents', 'connection', 'sessions']
+export const inject = ['agents', 'connection', 'sessions', 'tools']
 export const EVALUATION_WAIT_PATH = '/api/evaluation.wait'
+export const EVALUATION_TOOLS_READY_PATH = '/api/evaluation.tools-ready'
+const toolReadinessMs = 15_000
 
 export interface EvaluationWaitConnection { baseUrl: string | URL; cookie?: string }
+
+export function validEvaluationToolNames(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && new Set(value).size === value.length
+    && value.every(name => typeof name === 'string' && /^mcp__[A-Za-z0-9_-]{1,59}$/.test(name))
+}
 
 function publicFailure(error: unknown) {
   const fields = (value: unknown) => {
@@ -61,6 +68,29 @@ export async function waitForSessionTree(connection: EvaluationWaitConnection, s
   } finally { controller.abort() }
 }
 
+/** 只读检查本次评测会话所需的工具注册。 */
+export async function waitForSessionTools(connection: EvaluationWaitConnection, sessionId: string, requiredTools: string[],
+  timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  const timeout = AbortSignal.timeout(Math.min(timeoutMs, toolReadinessMs))
+  const bounded = signal ? AbortSignal.any([timeout, signal]) : timeout
+  const url = new URL(EVALUATION_TOOLS_READY_PATH.slice(1), connection.baseUrl)
+  const failure = (code: string, status?: number) => Object.assign(new Error(code), {
+    rpc_method: 'evaluation.tools-ready', error_code: code, ...(status === undefined ? {} : { http_status: status }),
+  })
+  try {
+    const response = await fetch(url, { method: 'POST', headers: { cookie: connection.cookie ?? '', 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, required_tools: requiredTools }), signal: bounded })
+    if (!response.ok) throw failure(response.status === 408 ? 'evaluation-tools-timeout' : 'evaluation-tools-wait-failed', response.status)
+    const value = await response.json()
+    if (value?.ready !== true || value.session_id !== sessionId) throw failure('evaluation-tools-wait-invalid', response.status)
+  } catch (error) {
+    if (signal?.aborted) throw new Error('case-hard-timeout')
+    if (timeout.aborted) throw failure('evaluation-tools-timeout')
+    if (error instanceof Error && Object.hasOwn(error, 'rpc_method')) throw error
+    throw failure('evaluation-tools-wait-failed')
+  }
+}
+
 async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted()
   let abort: () => void = () => {}
@@ -107,6 +137,16 @@ export async function waitForEvaluationTree(ctx: any, sessionId: string, signal:
   }
 }
 
+async function waitForEvaluationTools(ctx: any, sessionId: string, requiredTools: string[], signal: AbortSignal) {
+  const agent = await liveAgent(ctx, sessionId, signal)
+  while (true) {
+    signal.throwIfAborted()
+    if (ctx.agents.get(sessionId) !== agent) throw new Error('evaluation-session-replaced')
+    if (requiredTools.every(name => ctx.tools.get(name, agent) !== undefined)) return
+    await abortable(new Promise<void>(resolve => setTimeout(resolve, 25)), signal)
+  }
+}
+
 export function apply(ctx: any): void {
   // 认证、Host、Origin 和连接策略继续由原生 connection 处理。
   ctx.connection.fetch.register({
@@ -120,6 +160,26 @@ export function apply(ctx: any): void {
       } catch (error) {
         request.signal.throwIfAborted()
         return Response.json({ error: publicFailure(error) }, { status: 409 })
+      }
+    },
+  })
+  ctx.connection.fetch.register({
+    path: EVALUATION_TOOLS_READY_PATH, methods: ['POST'], requestBody: 'buffered',
+    fetch: async (request: Request) => {
+      const body = await request.json().catch(() => null)
+      const sessionId = body?.session_id
+      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || !validEvaluationToolNames(body.required_tools)) {
+        return Response.json({ error: 'invalid-session-tool-request' }, { status: 400 })
+      }
+      const timeout = AbortSignal.timeout(toolReadinessMs)
+      try {
+        await waitForEvaluationTools(ctx, sessionId, body.required_tools, AbortSignal.any([request.signal, timeout]))
+        return Response.json({ session_id: sessionId, ready: true }, { headers: { 'Cache-Control': 'no-store' } })
+      } catch (error) {
+        request.signal.throwIfAborted()
+        return timeout.aborted
+          ? Response.json({ error: 'evaluation-tools-timeout' }, { status: 408 })
+          : Response.json({ error: publicFailure(error) }, { status: 409 })
       }
     },
   })

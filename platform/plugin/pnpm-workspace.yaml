@@ -11,3 +11,6 @@ allowBuilds:
 overrides:
   # 文档只提取文字，不安装 PDF 渲染所需的原生 canvas。
   "pdfjs-dist@6.4.299>@napi-rs/canvas": "-"
+patchedDependencies:
+  # 上游 PR https://github.com/thejoshwolfe/yazl/pull/91，正式版本包含修复后移除。
+  yazl@3.3.1: patches/yazl@3.3.1.patch

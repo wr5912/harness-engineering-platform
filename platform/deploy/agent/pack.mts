@@ -13,6 +13,7 @@ import { agentSeed } from './seed.mts'
 import { platformGroupUrl } from '../../plugin/src/business-control/group-link.ts'
 import { agentCommand } from './process.mts'
 import { writeRuntimeBundle } from './runtime/index.mts'
+import { nodeForTarget } from './runtime/compact.mts'
 import { runtimeDependencies } from './dependencies.mts'
 import { copyNativeHarness, harnessDigest, writeExportRecord } from './layout.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentPackageManifest, AgentSourceSnapshot } from './types.mts'
@@ -52,6 +53,8 @@ export function previewAgentPackage(input: AgentPackageInput) {
     try { verifyDockerResourceFiles(workspaceLocalPath(input.programRoot, 'docker-resources', input.arch), input.arch) }
     catch { issues.push({ code: 'docker_resources_missing', message: `缺少已核验的 ${input.arch} Docker 资源，请先运行 agent-prepare。` }) }
   }
+  try { nodeForTarget(input.programRoot, input.arch) }
+  catch (error) { issues.push({ code: 'node_resource_missing', message: (error as Error).message }) }
   const knowledge = inspectKnowledge({ roots: knowledgeRoots(snapshot), mode: input.mode })
   return {
     agentId: snapshot.agentId, experimentId: snapshot.experimentId, profile: snapshot.source.profile ?? 'web', arch: input.arch, mode: input.mode,
@@ -59,7 +62,7 @@ export function previewAgentPackage(input: AgentPackageInput) {
     files: snapshot.files.map(file => ({ path: `harness/${file.sourcePath}`, sha256: file.sha256 })),
     omitted: snapshot.omitted,
     dependencyPackages: dependencies.map(({ path, kind, name, dependencies, ready, reason }) => ({ path, kind: kind ?? 'node', name, dependencies, ready, reason })),
-    resourceReady: Boolean(image) && !issues.some(issue => issue.code === 'docker_resources_missing'), issues, image,
+    resourceReady: Boolean(image) && !issues.some(issue => ['docker_resources_missing', 'node_resource_missing'].includes(issue.code)), issues, image,
     knowledge,
   }
 }
@@ -113,7 +116,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
     // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
     const configuredRuntimeEnvironment = deploymentRuntimeEnvironment(input.assetRoot)
-    const supplied = agentSeed(snapshot, input.seed, configuredRuntimeEnvironment, id => platformGroupUrl(input.assetRoot, id))
+    const supplied = agentSeed(snapshot, input.seed, configuredRuntimeEnvironment, id => platformGroupUrl(input.assetRoot, id, input.programRoot))
     const publicTemplate = join(snapshot.candidate, 'dsh/workspace/deployment.env.example')
     const declaredPublic = existsSync(publicTemplate) ? Object.keys(parseEnv(readFileSync(publicTemplate, 'utf8'))) : []
     const publicNames = new Set([...Object.keys(configuredRuntimeEnvironment), ...declaredPublic].filter(name => snapshot.source.optional_env_names?.includes(name)))
@@ -153,7 +156,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     await copy(join(input.programRoot, 'platform/deploy/bootstrap-docker.sh'), join(staging, 'runtime/bootstrap-docker.sh'), hooks)
     hooks.onProgress?.({ stage: 'image', message: '已核对标准镜像，归档时直接读取镜像文件' })
     const manifest: AgentPackageManifest = {
-      schemaVersion: 2, kind: 'standalone-agent', package: { name, arch: input.arch, mode: input.mode, createdAt: new Date().toISOString(), sensitive: true },
+      schemaVersion: 3, kind: 'standalone-agent', package: { name, arch: input.arch, mode: input.mode, createdAt: new Date().toISOString(), sensitive: true },
       source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
         commit: snapshot.git.commit, dirty: snapshot.git.dirty, profile: snapshot.source.profile ?? 'web',
         paths: { workspace: 'harness/dsh/workspace', presets: 'harness/dsh/presets', managed: 'harness/dsh/managed',
@@ -167,13 +170,12 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     hooks.onProgress?.({ stage: 'archive', message: '正在生成安装包' })
     writeFileSync(partial, '', { mode: 0o600 })
     chmodSync(partial, 0o600)
-    if (!process.env.HEP_PYTHON) throw new Error('ZIP 打包需要先通过统一环境入口选择 HEP_PYTHON')
-    await agentCommand(process.env.HEP_PYTHON, zipArguments('create', staging, partial, { source: imagePath, path: manifest.image.archive }), { signal: hooks.signal })
+    await agentCommand(process.execPath, zipArguments('create', staging, partial, { source: imagePath, path: manifest.image.archive }, input.programRoot), { signal: hooks.signal })
     if (imageArchiveIdentity(imagePath).some((value, index) => value !== imageIdentity[index])) throw new Error('镜像归档在出包期间发生变化')
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
     renameSync(partial, archive)
-    writeZipInstaller(out, 'agent')
+    writeZipInstaller(out, 'agent', input.programRoot)
     writeFileSync(archive + '.sha256', `${sha256}  ${name}.zip\n`, { mode: 0o600 })
     writeExportRecord(input.assetRoot, name, { manifest, sourceFiles: snapshot.files, omitted: snapshot.omitted, knowledge, dependencies: runtimeDependencies(normalized, snapshot) }, input.evidenceDir)
     result = { archive, size: statSync(archive).size, sha256, manifest }

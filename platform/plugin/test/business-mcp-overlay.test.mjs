@@ -2,6 +2,7 @@ import { bindPlatformEntry } from '../src/platform-entry.ts'
 import { executeNative } from './fixtures/native-tool.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -188,7 +189,7 @@ test('业务仅投影声明重叠连接，地址更新保留组身份并使用�
   assert.deepEqual(readdirSync(join(root, '.local')).sort(), ['instances'])
 })
 
-test('平台保存连接后同一业务 Session 使用最新目标，停用后拒绝调用', async t => {
+test('平台保存连接后结算失效在途调用，旧和新业务 Session 的下一次调用使用当前目标', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'business-mcp-session-'))
   const root = join(directory, 'runtime-inputs')
   mkdirSync(root)
@@ -214,6 +215,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   mkdirSync(join(root, 'config'))
   mkdirSync(join(root, '.local', 'instances', 'soc-instance'), { recursive: true })
   const calls = []
+  const releaseOldReply = Promise.withResolvers()
   let origin
   const source = createServer(async (request, response) => {
     response.setHeader('content-type', 'application/json')
@@ -227,6 +229,12 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
       const body = JSON.parse(Buffer.concat(chunks).toString())
       return response.end(JSON.stringify({ valid: true, subjectId: body.subjectId,
         expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+    }
+    if (request.url === '/a/echo') {
+      calls.push({ path: request.url, hasOldCredential: request.headers.authorization?.includes('fixture-old-private') === true })
+      source.emit('old-request-arrived')
+      await releaseOldReply.promise
+      return response.end(JSON.stringify({ reached: 'a' }))
     }
     if (request.url === '/b/echo') {
       calls.push({ path: request.url, hasCurrentCredential: request.headers.authorization?.includes('fixture-current-private') === true })
@@ -251,7 +259,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     agents: [{ agentId: 'soc', enabled: true, subjects: ['A'], actions: ['*'], sourceDigest }],
     authentication: { endpoint: `${origin}/authenticate` },
     identityTrust: { endpoint: `${origin}/trust` },
-    operations: [{ serverId: 'source', operationId: 'echo', kind: 'resource', target: `${origin}/b/echo`, method: 'GET' }],
+    operations: [{ serverId: 'source', operationId: 'echo', kind: 'resource', target: `${origin}/{route}/echo`, method: 'GET' }],
     gateway: { instances: [{ agentId: 'soc', instanceId: 'soc-instance', sourceDigest }],
       sharedSecretFile: join(directory, 'business.secret') },
   }
@@ -330,13 +338,28 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   const store = new McpConfigStore(root, () => {})
   const previousTool = ctx.tools.get(name, first)
   let view = store.view()
-  view = store.mutate([{ op: 'set', path: ['servers', '0', 'specUrl'], value: `${origin}/b/openapi.json` },
-    { op: 'set', path: ['servers', '0', 'apiKey'], value: 'fixture-current-private' }], view.revision)
+  heartbeat()
+  const observed = once(source, 'old-request-arrived', { signal: AbortSignal.timeout(4000) })
+  const firstRequest = executeNative(ctx, { name, arguments: {}, callId: 'in-flight-call', agent: first,
+    signal: AbortSignal.timeout(8000) })
+  try {
+    const reachedOldTarget = await Promise.race([observed.then(() => true), firstRequest.then(() => false)])
+    assert.equal(reachedOldTarget, true, '先确认在途请求已经到达旧目标，再保存新地址')
+    view = store.mutate([{ op: 'set', path: ['servers', '0', 'specUrl'], value: `${origin}/b/openapi.json` },
+      { op: 'set', path: ['servers', '0', 'apiKey'], value: 'fixture-current-private' }], view.revision)
+  } finally {
+    releaseOldReply.resolve()
+  }
+  const inFlight = await firstRequest
+  assert.equal(inFlight.isError, true, '接口不返回已撤销目标的在途结果')
+  assert.match(inFlight.error?.message ?? '', /目标已变化或已停用/)
+  assert.ok(!inFlight.content.some(part => part.text?.includes('"reached":"a"')), '旧来源结果未进入 Session')
+  assert.deepEqual(calls, [{ path: '/a/echo', hasOldCredential: true }], '已发调用不重放到新目标')
   heartbeat()
   const oldCall = await executeNative(ctx, { name, arguments: {}, callId: 'old-call', agent: first,
     signal: new AbortController().signal })
   assert.equal(oldCall.isError, false, JSON.stringify(oldCall))
-  assert.deepEqual(calls, [{ path: '/b/echo', hasCurrentCredential: true }], '同一 Session 直接使用平台最新目标和凭据')
+  assert.deepEqual(calls.slice(1), [{ path: '/b/echo', hasCurrentCredential: true }], '同一 Session 直接使用平台最新目标和凭据')
   const second = await newSession('session-B')
   await waitForTool(second, previousTool)
   assert.ok(ctx.tools.get(name, second), '保存后新 Session 保留 Candidate 工具名并装载新目标')
@@ -344,7 +367,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
   const currentCall = await executeNative(ctx, { name, arguments: {}, callId: 'current-call', agent: second,
     signal: new AbortController().signal })
   assert.equal(currentCall.isError, false, JSON.stringify(currentCall))
-  assert.deepEqual(calls, Array.from({ length: 2 }, () => ({ path: '/b/echo', hasCurrentCredential: true })))
+  assert.deepEqual(calls.slice(1), Array.from({ length: 2 }, () => ({ path: '/b/echo', hasCurrentCredential: true })))
   const saved = JSON.parse(readFileSync(configFile, 'utf8'))
   assert.equal(saved.schemaVersion, 2)
   assert.deepEqual(saved.servers[0].auth,
@@ -358,7 +381,7 @@ test('平台保存连接后同一业务 Session 使用最新目标，停用后�
     signal: new AbortController().signal })
   assert.equal(disabledCall.isError, true)
   assert.match(JSON.stringify(disabledCall), /目标已变化|已停用|连接或工具范围已变化/)
-  assert.equal(calls.length, 2, '平台停用后旧 Session 不得继续触达目标')
+  assert.equal(calls.length, 3, '平台停用后旧 Session 不得继续触达目标')
   const third = await newSession('session-C')
   for (let i = 0; i < 300 && ctx.tools.get(name, third); i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(ctx.tools.get(name, third), undefined, '停用后的新 Session 不得装载工具')

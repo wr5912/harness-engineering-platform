@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 
 ADAPTER = Path(__file__).resolve().parent
@@ -27,6 +28,7 @@ def dev(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setattr(module, "STATE_ROOT", tmp_path / "instances")
+    monkeypatch.setattr(module.InstanceRegistry, "postgres", False)
     return module
 
 
@@ -219,7 +221,8 @@ def switching(dev, instance, monkeypatch):
     calls = []
     native = SimpleNamespace(asset_contract=dev.asset_contract, prepare_load_expectation=dev.prepare_load_expectation,
                              verify_switched_runtime=dev.verify_switched_runtime, home_snapshot=dev.image_switch_home_snapshot,
-                             existing_runtime_environment=dev.existing_runtime_environment)
+                             existing_runtime_environment=dev.existing_runtime_environment,
+                             instance_compose_env=dev.instance_compose_env)
     runtime = {"id": OLD_ID, "verify": None}
 
     def load(_name):
@@ -233,7 +236,7 @@ def switching(dev, instance, monkeypatch):
 
     def run(command, **kwargs):
         calls.append(("command", command, kwargs))
-        if "up" in command:
+        if "--managed-web" in command:
             runtime["id"] = kwargs["env"]["IMAGE_ID"]
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -306,7 +309,7 @@ def test_image_switch_and_rollback_keep_declared_environment(dev, instance, swit
             dev._command_image_switch(image_args())
     else:
         dev._command_image_switch(image_args())
-    recreates = [row for row in switching.calls if row[0] == "command" and "up" in row[1]]
+    recreates = [row for row in switching.calls if row[0] == "command" and "--managed-web" in row[1]]
     assert len(recreates) == (2 if rollback else 1)
     for row in recreates:
         environment = row[2]["env"]
@@ -340,7 +343,7 @@ def test_image_switch_missing_credential_preserves_running_instance(dev, instanc
     assert switching.runtime["id"] == OLD_ID
     assert path.read_bytes() == before
     assert not (instance.directory / "runtime-image-switch.json").exists()
-    assert not any(row[0] == "command" and "up" in row[1] for row in switching.calls)
+    assert not any(row[0] == "command" and "--managed-web" in row[1] for row in switching.calls)
 
 
 def test_image_switch_checks_legacy_mcp_before_snapshot(dev, instance, switching, monkeypatch, capsys):
@@ -381,11 +384,67 @@ def test_switch_verifies_fresh_runtime_and_preserves_home_sessions_and_nonimage_
     assert (instance.home / "sessions" / "session.json").read_bytes() == session_before
     kinds = [row[0] for row in switching.calls]
     assert "expectation" in kinds and "verify" in kinds
-    first_up = next(index for index, row in enumerate(switching.calls) if row[0] == "command" and "up" in row[1])
+    first_up = next(index for index, row in enumerate(switching.calls) if row[0] == "command" and "--managed-web" in row[1])
     assert kinds.index("expectation") < first_up < kinds.index("verify")
     command = switching.calls[first_up][1]
     assert "--force-recreate" in command
     assert "--pull" not in command
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("fail_target", [False, True])
+def test_switch_and_rollback_select_image_fallback_without_moving_home(dev, instance, switching, monkeypatch, capsys,
+                                                                       legacy, fail_target):
+    name = instance.manifest["name"]
+    project = dev.project_name(name)
+    compose_path = instance.directory / "compose.yaml"
+    template = (ADAPTER / "verification.compose.yaml").read_text(encoding="utf-8")
+    compose_path.write_text(dev.render_compose(template, mode="verification", name=name, project=project,
+                                                port=instance.manifest["port"], bind_home=True,
+                                                image_fingerprint=OLD_FINGERPRINT, image_id=None if legacy else OLD_ID))
+    before = yaml.safe_load(compose_path.read_text())
+    fallback_key = project + "-fallback" + ("-" + OLD_FINGERPRINT[7:19] if legacy else "")
+    old_volume = f"{project}_{fallback_key}" if legacy else f"{project}-fallback-{OLD_ID[7:]}"
+
+    def environment(manifest):
+        return {**switching.native.instance_compose_env(manifest), "IMAGE_ID": manifest["image_id"]}
+
+    monkeypatch.setattr(dev, "instance_compose_env", environment)
+
+    if fail_target:
+        def verify(manifest):
+            if manifest["image_id"] == NEW_ID:
+                raise RuntimeError("目标初始化失败")
+            return {"image_verified": True}
+
+        switching.runtime["verify"] = verify
+        with pytest.raises(SystemExit):
+            dev._command_image_switch(image_args(image_fingerprint=OLD_FINGERPRINT))
+        assert failure_receipt(capsys.readouterr().err)["status"] == "rolled_back"
+    else:
+        dev._command_image_switch(image_args(image_fingerprint=OLD_FINGERPRINT))
+        assert json.loads(capsys.readouterr().out)["status"] == "updated"
+        dev._command_image_switch(image_args(image_id=OLD_ID, image_tag="hep_standard_image:old", image_fingerprint=OLD_FINGERPRINT))
+        assert json.loads(capsys.readouterr().out)["status"] == "updated"
+
+    started = [row[2]["env"] for row in switching.calls if row[0] == "command" and "--managed-web" in row[1]]
+    assert [(env["DSH_IMAGE_TAG"], env["DSH_FALLBACK_VOLUME"]) for env in started] == [
+        (NEW_ID, f"{project}-fallback-{NEW_ID[7:]}"), (OLD_ID, old_volume),
+    ]
+    assert [env["DSH_HOME_HOST"] for env in started] == [str(instance.home)] * 2
+    after = yaml.safe_load(compose_path.read_text())
+    assert after["services"] == before["services"]
+    assert after["volumes"][fallback_key]["name"] == dev.FALLBACK_VOLUME_REFERENCE
+    if legacy:
+        assert after[dev.FALLBACK_ORIGIN] == {"image_id": OLD_ID, "volume": fallback_key}
+    regenerated = yaml.safe_load(dev.render_compose(
+        template, mode="verification", name=name, project=project, port=instance.manifest["port"], bind_home=True,
+        image_fingerprint=OLD_FINGERPRINT, image_id=OLD_ID,
+        fallback_origin=dev.legacy_fallback_origin(after, project, OLD_ID),
+    ))
+    assert regenerated == after
+    assert NEW_ID[7:] not in compose_path.read_text()
+    assert dev.instance_compose_env(switching.load(name)[1])["DSH_FALLBACK_VOLUME"] == old_volume
 
 
 def test_same_running_image_is_idempotent_and_does_not_recreate_container(dev, instance, switching, capsys):
@@ -397,7 +456,7 @@ def test_same_running_image_is_idempotent_and_does_not_recreate_container(dev, i
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["status"] == "unchanged"
     assert receipt["changed"] is False
-    assert not any(row[0] == "command" and "up" in row[1] for row in switching.calls)
+    assert not any(row[0] == "command" and "--managed-web" in row[1] for row in switching.calls)
     assert not any(row[0] == "expectation" for row in switching.calls)
 
 
@@ -474,7 +533,7 @@ def test_failed_switch_never_restarts_a_rejected_previous_image(dev, instance, s
     assert receipt["rollback"]["verified"] is False
     assert "旧镜像禁止启动" in receipt["rollback"]["error"]
     started = [row[2]["env"]["IMAGE_ID"] for row in switching.calls
-               if row[0] == "command" and "up" in row[1]]
+               if row[0] == "command" and "--managed-web" in row[1]]
     assert started == [NEW_ID]
     assert switching.load(instance.manifest["name"])[1]["image_id"] == NEW_ID
     # 不再接受旧镜像，也不能迫使用户只能回退到被拒绝的旧镜像。

@@ -7,8 +7,10 @@ import { dirname, join } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { BusinessControlError, getBusinessControl } from './core.ts'
 import { readProviderProtocol } from './protocol-documents.ts'
-import { agentAccessActions, businessOperationMethods, validAgentToolPolicies, type AgentAccessRule, type BusinessAccessConfig, type BusinessContext, type ControlScope, type OperationRule, type ProviderConfig, type Restriction, type RiskFact, type SessionTrustFact, type GatewayProviderRegistration, type BusinessProviderKind } from './contracts.ts'
+import { businessProviderBindingDigest, validateProviderRegistrations } from './configuration.ts'
+import { agentAccessActions, businessOperationMethods, validAgentToolPolicies, type AgentAccessRule, type BusinessAccessConfig, type BusinessContext, type ControlScope, type OperationRule, type ProviderConfig, type Restriction, type RiskFact, type SessionTrustFact, type GatewayProviderRegistration, type BusinessProviderKind, type InstanceProviderBindings } from './contracts.ts'
 import { background } from '../background.ts'
+import type { BusinessGatewayInstance } from './instance.ts'
 
 const actions = ['read', 'write', 'publish'] as const
 const scopeKeys = ['workspaceId', 'agentId', 'subjectId', 'instanceId', 'runtimeGeneration', 'sessionId', 'serverId']
@@ -74,6 +76,33 @@ function providerPatch(value: unknown, previous?: ProviderConfig): ProviderConfi
 function stringList(value: unknown, label: string, maximum = 256): string[] {
   if (!Array.isArray(value) || value.length > 64 || value.some(item => typeof item !== 'string' || !item.trim() || item.length > maximum)) return fail('invalid_request', `${label}必须为限定长度的非空字符串数组`)
   return [...new Set(value.map(item => item.trim()))]
+}
+
+function editProviderRegistration(value: unknown, config: BusinessAccessConfig, effective: BusinessAccessConfig): BusinessAccessConfig['gateway'] {
+  const input = object(value)
+  if (Object.keys(input).some(key => !['id', 'kind', 'name', 'description', 'scope', 'endpoint', 'timeoutMs'].includes(key))) return fail('invalid_request', '服务登记包含未知字段')
+  const id = text(input.id, '服务标识')
+  const gateway = config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined
+  if (!gateway) return fail('invalid_request', '请先初始化统一网关')
+  const entries = gateway.providerRegistrations ?? []
+  const previous = entries.find(entry => entry.id === id)
+  const provider = providerPatch({ endpoint: input.endpoint, timeoutMs: input.timeoutMs }, previous)!
+  const kind = input.kind ?? previous?.kind
+  const registration = { ...provider, id, kind,
+    ...(input.name !== undefined ? { name: text(input.name, '服务名称') } : {}),
+    ...(input.description !== undefined ? { description: text(input.description, '服务说明') } : {}),
+    ...(input.scope !== undefined ? { scope: stringList(input.scope, '适用范围') } : {}) }
+  const next = previous ? entries.map(entry => entry.id === id ? registration : entry) : [...entries, registration]
+  try { validateProviderRegistrations(next) }
+  catch (error) { return fail('invalid_request', (error as Error).message) }
+  const instances = (effective.gateway as { instances?: Array<{ providerBindings?: InstanceProviderBindings }> } | undefined)?.instances ?? []
+  for (const { providerBindings } of instances) {
+    if (!providerBindings || !Object.values(providerBindings).includes(id)) continue
+    if (previous?.kind !== registration.kind || businessProviderBindingDigest(providerBindings, entries) !== businessProviderBindingDigest(providerBindings, next)) {
+      return fail('conflict', '服务已被实例绑定。请登记新服务标识，再变更目标实例的绑定。')
+    }
+  }
+  return { ...gateway, providerRegistrations: next }
 }
 function operationRules(value: unknown, previous: OperationRule[] = []): OperationRule[] {
   if (!Array.isArray(value)) return fail('invalid_request', '操作授权必须是数组')
@@ -159,11 +188,18 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
     const status = control.status(), { config: stored, revision } = readConfiguration()
     const storedOperations = structuredClone(stored.operations ?? [])
     const config = effectiveBusinessAccess(assetRoot, stored, { recoverInstances: !control.usesIsolatedState() })
-    const registered = (config.gateway as { instances?: Array<{ agentId?: string; instanceId?: string; sourceDigest?: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'; providerBindings?: Record<string, string | null> }> } | undefined)?.instances ?? []
+    const registered = (config.gateway as { instances?: BusinessGatewayInstance[] } | undefined)?.instances ?? []
+    const pendingGeneration = new Set<string>()
     const instances = status.instances.map(value => {
       const row = registered.find(item => item.agentId === value.agentId && item.instanceId === value.instanceId)
       const identityMode = row?.identityMode === 'development' ? 'development' as const : 'published' as const
-      return { ...value, identityMode, accessMode: row?.accessMode ?? 'authenticated', ...(row?.providerBindings ? { providerBindings: { ...row.providerBindings } } : {}),
+      const runtimeGeneration = row?.runtimeGeneration
+      const awaitingRuntime = runtimeGeneration && runtimeGeneration !== value.runtimeGeneration
+      if (awaitingRuntime) pendingGeneration.add(value.instanceId)
+      const { acknowledgement, synchronization, ...binding } = value
+      return { ...binding, identityMode, accessMode: row?.accessMode ?? 'authenticated', ...(row?.providerBindings ? { providerBindings: { ...row.providerBindings } } : {}),
+        ...(awaitingRuntime ? { runtimeGeneration, sourceDigest: row?.sourceDigest ?? value.sourceDigest, applied: false }
+          : { acknowledgement, synchronization }),
         pinnedSourceDigest: row?.sourceDigest ?? (identityMode === 'published' ? config.agents.find(item => item.agentId === value.agentId)?.sourceDigest : undefined) }
     })
     const providerRegistrations = ((config.gateway as { providerRegistrations?: GatewayProviderRegistration[] } | undefined)?.providerRegistrations ?? []).map(item => {
@@ -172,7 +208,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
     })
     return { ...status, events: status.events.map(event => ({ ...event, ...(event.authorization ? { authorization: { ...event.authorization, ...(event.authorization.provider ? { provider: 'external-provider' } : {}) } } : {}) })), instances, revision,
       sessionTrustFacts: control.sessionTrustFacts(),
-      agentStatuses: control.agentStatuses(),
+      agentStatuses: control.agentStatuses().filter(value => !pendingGeneration.has(value.instanceId)),
       riskFacts: status.riskFacts.map(fact => ({ ...fact, source: /^https?:\/\//i.test(fact.source) ? 'external-provider' : fact.source })),
       configuration: { schemaVersion: 1, enabled: config.enabled, agents: config.agents.map(rule => ({ agentId: rule.agentId,
         enabled: rule.enabled, subjects: [...rule.subjects], actions: [...rule.actions],
@@ -191,11 +227,11 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
           ...(rule.queryParameters ? { queryParameters: [...rule.queryParameters] } : {}) })) },
       coverage: { immediate: true, schedules: false, leaseMs: 2000, acknowledgementDeadlineMs: 2000 } }
   }
-  function saveConfiguration(request: Record<string, unknown>): void {
-    if (Object.keys(request).some(key => !['revision', 'enabled', 'agents', 'authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization', 'operations', 'detection'].includes(key))) return fail('invalid_request', '本入口只编辑统一网关的四项功能配置')
+  function saveConfiguration(request: Record<string, unknown>, registrationOnly = false): void {
+    const keys = registrationOnly ? ['revision', 'registration'] : ['revision', 'enabled', 'agents', 'authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization', 'operations', 'detection']
+    if (Object.keys(request).some(key => !keys.includes(key))) return fail('invalid_request', '统一网关配置包含未知字段')
     const revision = text(request.revision, '配置版本')
-    if (typeof request.enabled !== 'boolean') return fail('invalid_request', '请明确是否开放即时业务访问')
-    const agents = agentRules(request.agents)
+    if (!registrationOnly && typeof request.enabled !== 'boolean') return fail('invalid_request', '请明确是否开放即时业务访问')
     mkdirSync(dirname(path), { recursive: true })
     const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
     const descriptor = openWorkspaceConfigLock(assetRoot, 'business-access.json')
@@ -203,9 +239,11 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       if (!tryConfigLock(descriptor)) return fail('conflict', '业务访问配置正在更新，当前草稿已保留，请读取最新状态后重试')
       const current = readConfiguration()
       if (current.revision !== revision) return fail('conflict', '业务访问配置已在其他位置更新，当前草稿已保留，请读取最新状态后重试')
-      const previousText = readFileSync(path, 'utf8')
-      control.config()
-      const config: BusinessAccessConfig = { ...current.config, enabled: request.enabled, agents }
+      const previousText = existsSync(path) ? readFileSync(path, 'utf8') : undefined
+      const effective = control.config()
+      const config: BusinessAccessConfig = registrationOnly
+        ? { ...current.config, gateway: editProviderRegistration(request.registration, current.config, effective) }
+        : { ...current.config, enabled: request.enabled as boolean, agents: agentRules(request.agents) }
       for (const key of ['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'] as const) if (request[key] !== undefined) {
         const value = providerPatch(request[key], current.config[key])
         if (value) config[key] = value
@@ -229,6 +267,7 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
       try {
         control.configurationChanged()
       } catch (error) {
+        if (previousText === undefined) { rmSync(path, { force: true }); throw error }
         const rollback = `${path}.${process.pid}.${randomUUID()}.rollback`
         try {
           writeFileSync(rollback, previousText, { mode: 0o600, flag: 'wx' })
@@ -312,8 +351,9 @@ export function createBusinessControlHandler(assetRoot: string): ConnectionRpcHa
         return { ok: true, value: readProviderProtocol(request.kind) }
       }
       if (endpoint === 'probeProvider') return { ok: true, value: await probeProvider(request, signal) }
-      if (['saveConfiguration', 'restrict', 'release', 'reassess'].includes(endpoint)) await control.refreshAuthority(false)
+      if (['saveConfiguration', 'saveProviderRegistration', 'restrict', 'release', 'reassess'].includes(endpoint)) await control.refreshAuthority(false)
       if (endpoint === 'saveConfiguration') { saveConfiguration(request); return { ok: true, value: view() } }
+      if (endpoint === 'saveProviderRegistration') { saveConfiguration(request, true); return { ok: true, value: view() } }
       if (endpoint === 'restrict') {
         const scope = scopeFor(request.scope)
         if (!Array.isArray(request.deniedActions) || !request.deniedActions.length) return fail('invalid_request', '请选择需要收紧的动作')

@@ -19,6 +19,7 @@ def dev(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "REPO", tmp_path / "data")
     monkeypatch.setattr(module, "STATE_ROOT", module.REPO / ".local/instances")
+    monkeypatch.setattr(module.InstanceRegistry, "postgres", False)
     monkeypatch.setattr(module, "port_in_use", lambda _port: False)
     return module
 

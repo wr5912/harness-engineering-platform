@@ -80,34 +80,6 @@ function isDevelopmentDependency(manifest: Record<string, Record<string, unknown
     && !['dependencies', 'optionalDependencies', 'peerDependencies'].some(scope => Object.hasOwn(manifest[scope] ?? {}, name))
 }
 
-function sdkExclusions(root: string, store: string) {
-  const server = lockedPackage(store, '@modelcontextprotocol/server', '2.2.0')
-  const adapter = lockedPackage(store, '@modelcontextprotocol/node', '2.0.0', '_@modelcontextprotocol+server@2.2.0_hono@4.13.7')
-  const packages = [server, adapter]
-  const installedDirectories = readdirSync(store).filter(name => /^@modelcontextprotocol\+(?:node|server)@/.test(name))
-  if (installedDirectories.length !== packages.length) throw new Error('DSH MCP 测试 SDK 的安装版本已变化')
-  const importer = join(root, 'packages/mcp/mcp-client')
-  const manifest = JSON.parse(readFileSync(join(importer, 'package.json'), 'utf8'))
-  const links: string[] = []
-  for (const [name, version, installed] of [
-    ['@modelcontextprotocol/server', '2.2.0', server.installed],
-    ['@modelcontextprotocol/node', '2.0.0', adapter.installed],
-  ]) {
-    if (!isDevelopmentDependency(manifest, name, version)) {
-      throw new Error(`DSH MCP SDK 已不再是锁定的测试依赖：${name}`)
-    }
-    for (const modules of [join(importer, 'node_modules'), join(store, 'node_modules')]) {
-      const link = join(modules, name)
-      requireLockedLink(link, installed)
-      links.push(link)
-    }
-  }
-  const serverPeer = join(adapter.directory, 'node_modules/@modelcontextprotocol/server')
-  requireLockedLink(serverPeer, server.installed)
-  links.push(serverPeer)
-  return { directories: packages.map(pkg => pkg.directory), installed: packages.map(pkg => pkg.installed), links }
-}
-
 function esbuildExclusions(store: string, vite: string, nativeName: string, version: string) {
   const esbuild = lockedPackage(store, 'esbuild', version).installed
   const native = lockedPackage(store, nativeName, version).installed
@@ -195,16 +167,14 @@ export function managedDshExclusions(directory: string, architecture = process.a
   const vite6Links = vite6Backlinks(root, store, vite6)
   const vite6Esbuild = esbuildExclusions(store, vite6, nativeName, '0.25.12')
   const vite8Esbuild = vite8EsbuildExclusions(root, store, nativeName)
-  const sdk = sdkExclusions(root, store)
-  // 校验移除实体及 Vite 6 的间接消费者，只遍历一次原生安装树。
-  assertKnownBacklinks(root, [...sdk.installed, ...vite6Esbuild.installed, ...vite8Esbuild.installed, vite6],
-    [...sdk.links, ...vite6Esbuild.links, ...vite8Esbuild.links, ...vite6Links])
+  // MCP 服务端测试依赖已在共享构建阶段移除；这里核对托管投影额外裁剪的工具。
+  assertKnownBacklinks(root, [...vite6Esbuild.installed, ...vite8Esbuild.installed, vite6],
+    [...vite6Esbuild.links, ...vite8Esbuild.links, ...vite6Links])
 
   return [
     ...browserLinks, playwright.directory, playwrightCore.directory,
     ...docsEsbuild.installed, ...docsEsbuild.links, ...vite6Esbuild.installed, ...vite6Esbuild.links,
     ...vite8Esbuild.installed, ...vite8Esbuild.links, ...vite8Esbuild.commands,
-    ...sdk.directories, ...sdk.links,
   ].map(path => relative(root, path)).sort()
 }
 

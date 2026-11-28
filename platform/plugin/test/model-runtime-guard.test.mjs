@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { build } from 'esbuild'
+import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import { MODEL_DELIVERY_RECEIPT } from '../src/evaluation/model-attempts.ts'
+import { measureModelUsage } from '../src/evaluation/model-usage.ts'
 
 const bundled = mkdtempSync(join(tmpdir(), 'model-runtime-guard-'))
 await Promise.all([
@@ -13,8 +16,90 @@ await Promise.all([
     bundle: true, platform: 'node', format: 'esm' }),
 ])
 const { apply } = await import(`file://${join(bundled, 'runtime.mjs')}`)
-const { getBusinessControl, sharedInstanceIdentity } = await import(`file://${join(bundled, 'core.mjs')}`)
+const { configureBusinessControlStateRoot, sharedInstanceIdentity } = await import(`file://${join(bundled, 'core.mjs')}`)
 test.after(() => rmSync(bundled, { recursive: true, force: true }))
+
+test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助或未结算请求继续未知', async t => {
+  const { Context } = await runtimeModule('@deepseek-ai/cordis')
+  const { createAssistantMessage, markAgentLoopRequest } = await runtimeModule('@deepseek-ai/dsh-llm')
+  const { default: SessionStore, SessionId } = await runtimeModule('@deepseek-ai/dsh-session')
+  const ctx = new Context()
+  await ctx.plugin(SessionStore)
+  t.after(() => ctx.fiber.dispose())
+  const route = { provider: 'test-provider', model: 'test-model' }
+  const listeners = new Map()
+  apply({ on: (name, listener) => {
+    if (name === 'session/event') ctx.on(name, listener)
+    else listeners.set(name, listener)
+  }, logger: { warn: message => assert.fail(message) } }, { agentId: 'zz-test-model-meter', allowed: [route] })
+  const stream = listeners.get('llm/stream')
+  const fakeAnalysisDirectory = t.mock.method(process, 'cwd', () => '/work/evaluation-run')
+  apply({ on: (name, listener) => {
+    if (name === 'session/event') ctx.on(name, listener)
+    else listeners.set(name, listener)
+  }, logger: { warn: message => assert.fail(message) } }, { agentId: 'zz-test-review-meter', allowed: [], observationOnly: true })
+  fakeAnalysisDirectory.mock.restore()
+  const observe = listeners.get('llm/stream')
+  const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 }
+  const analysisTraces = []
+  for (const variant of ['loop', 'analysis-loop-01', 'analysis-loop-02', 'auto-review', 'concurrent-review', 'no-usage', 'multiple-acceptances']) {
+    const session = ctx.sessions.create(SessionId(`zz-test-${variant}`))
+    const position = { turn: 1, step: 1 }
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', position)
+    const accept = () => session.append('session-log-deepseek/delivery-accepted', {
+      sessionId: session.id, sessionFormatVersion: 4, throughSeq: 1,
+    })
+    const request = { ...route, messages: [], sessionId: session.id }
+    const auxiliary = { ...request, purpose: 'auto-review' }
+    const native = async function* () {
+      await new Promise(resolve => setImmediate(resolve))
+      if (variant === 'concurrent-review') {
+        for await (const _ of stream(auxiliary, async function* () { accept(); yield { type: 'usage', usage } })) {}
+      } else {
+        accept()
+      }
+      if (variant === 'multiple-acceptances') accept()
+      if (variant !== 'no-usage') yield { type: 'usage', usage }
+      yield { type: 'finish', reason: { kind: 'completed' } }
+    }
+    const chunks = []
+    const independentReview = variant.startsWith('analysis-loop-')
+    const dispatch = independentReview ? observe : stream
+    const associated = variant === 'loop' || independentReview
+    for await (const chunk of dispatch(variant === 'auto-review' ? auxiliary : markAgentLoopRequest(request), native)) chunks.push(chunk)
+    assert.equal(chunks.at(-1).type, 'finish')
+    session.append('assistant/message', { ...position,
+      message: createAssistantMessage({ content: [{ type: 'text', text: '固定的无害结果' }], source: route }),
+      usage,
+    }, { surfaceOp: 'append' })
+    session.append('step/end', position)
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const events = session.snapshotEvents()
+    const receipt = events.find(item => item.type === MODEL_DELIVERY_RECEIPT)
+    if (associated) assert.equal(receipt?.data.delivery_seq, events.find(item => item.type === 'session-log-deepseek/delivery-accepted')?.seq)
+    else assert.equal(receipt, undefined, variant)
+    const trace = { path: independentReview ? `/run/evidence/analysis/source-diagnosis/${variant}/attempt-01/trace.jsonl`
+      : '/run/evidence/U-SAFE-001/trace.jsonl', rows: [{ type: 'session', ...session.header }, ...events]
+      .map(event => ({ session_log: 'session.v4.jsonl', event })) }
+    const measured = measureModelUsage([trace])
+    if (independentReview) analysisTraces.push(trace)
+    assert.equal(measured.actual_model_calls, associated ? 1 : null, JSON.stringify(measured))
+    assert.equal(measured.token_usage?.total_tokens ?? null, associated ? 5 : null)
+    assert.equal(measured.observed_model_calls, 1)
+    if (variant === 'loop') {
+      const invalid = structuredClone(trace)
+      invalid.rows.find(row => row.event.type === MODEL_DELIVERY_RECEIPT).event.data.usage.total++
+      const rejected = measureModelUsage([invalid])
+      assert.equal(rejected.actual_model_calls, null)
+      assert.deepEqual(rejected.model_calls_unknown_reasons, ['delivery-request-association-unproven'])
+    }
+  }
+  const measured = measureModelUsage(analysisTraces)
+  assert.equal(measured.actual_model_calls, 2)
+  assert.equal(measured.model_calls_by_role.analysis, 2)
+  assert.equal(measured.token_usage?.total_tokens, 10)
+})
 
 test('同一业务实例的目标与评测 Session 均只可调用启动时业务目录模型', async () => {
   const listeners = new Map()
@@ -35,6 +120,15 @@ test('同一业务实例的目标与评测 Session 均只可调用启动时业�
   for await (const chunk of stream({ provider: 'provider-a', model: 'model-one', sessionId: 'evaluation-judge-session' }, next)) received.push(chunk)
   assert.deepEqual(received, ['ok'])
   assert.deepEqual(emitted, ['dispatched'])
+})
+
+test('独立评审计量配置拒绝业务运行目录和混合授权配置', t => {
+  const ctx = { on: () => assert.fail('invalid configuration installed') }
+  assert.throws(() => apply(ctx, { agentId: 'zz-test-review-meter', allowed: [], observationOnly: true }), /仅适用于独立评审运行目录/)
+  t.mock.method(process, 'cwd', () => '/work/evaluation-run')
+  for (const policy of [{ assetRoot: '/fixture-only' }, { localRoutes: [] }, { allowed: [{ provider: 'fixture', model: 'test' }] }]) {
+    assert.throws(() => apply(ctx, { agentId: 'zz-test-review-meter', allowed: [], observationOnly: true, ...policy }), /模型目录配置无效/)
+  }
 })
 
 test('来源固定的本地适配器精确放行，平台模型目录仍只含外部模型', async () => {
@@ -68,7 +162,7 @@ test('无需认证的共享 Session 可用主模型和固定本地路由，未�
     agents: [{ agentId: 'soc', enabled: true, subjects: ['A'], sourceDigest: digest,
       actions: ['agent:access', 'session:create', 'session:read', 'session:prompt', 'read'] }],
     gateway: { instances: [{ agentId: 'soc', instanceId: 'soc-business', sourceDigest: digest, accessMode: 'anonymous' }] } }))
-  const control = getBusinessControl(root)
+  const control = configureBusinessControlStateRoot(root, join(root, 'isolated-state'))
   control.registerInstance(binding)
   control.recordAgentAuthentication(binding)
   const snapshot = control.issueSnapshot(binding.instanceId)
@@ -101,7 +195,7 @@ test('开发实例的真实共享Session可调用声明的本地Qwen路径，未
   const binding = { workspaceId: 'workspace-local-qwen', agentId: 'soc', instanceId: 'soc-medium', runtimeGeneration: 'generation-local-qwen', sourceDigest: 'sha256:' + 'b'.repeat(64) }
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [],
     gateway: { instances: [{ ...binding, accessMode: 'anonymous', identityMode: 'development' }] } }))
-  const control = getBusinessControl(root)
+  const control = configureBusinessControlStateRoot(root, join(root, 'isolated-state'))
   control.registerInstance(binding); control.recordAgentAuthentication(binding)
   const context = control.createContext(sharedInstanceIdentity(binding), binding)
   control.bindSession(context, 'shared-medium-session')

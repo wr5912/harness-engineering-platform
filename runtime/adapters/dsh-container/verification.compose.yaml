@@ -1,4 +1,8 @@
 name: harness-engineering-platform-dsh-verification
+x-hep-web-patches:
+  - ${DSH_MANAGED_PATCH:?Profile patch 路径由所选来源注入}
+  - ${DSH_EVALUATION_PATCH:?评测 Patch 路径由所选来源注入}
+  - /opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml
 
 services:
   home-init:
@@ -50,7 +54,6 @@ services:
     pull_policy: never
     restart: unless-stopped
     init: true
-    entrypoint: [node, --expose-internals, /opt/dsh/apps/cli/lib/bin.js]
     depends_on:
       home-init:
         condition: service_completed_successfully
@@ -75,16 +78,6 @@ services:
       - DSH_TELEMETRY_DISABLED=1
       - NODE_USE_ENV_PROXY=1
       - DSH_EVAL_TARGET_PRESET=${DSH_EVAL_TARGET_PRESET:?业务 Preset 由所选来源注入}
-    command:
-      - --profile
-      - web
-      - --patch
-      - ${DSH_MANAGED_PATCH:?Profile patch 路径由所选来源注入}
-      - --patch
-      - ${DSH_EVALUATION_PATCH:?评测 Patch 路径由所选来源注入}
-      - --patch
-      - /opt/dsh-adapter/verification-home-controls/web-base-path.patch.yml
-      - --no-open
     volumes:
       - type: bind
         source: ${DSH_ADAPTER_HOST:?适配层脚本目录由启动器注入}

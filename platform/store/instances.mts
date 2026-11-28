@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { DEFAULT_INSTANCE_START, DEFAULT_INSTANCE_END } from '../env/schema.mts'
 import { instanceStateRoot } from '../paths.mts'
 import { workspaceIdentity } from '../plugin/src/workspace.ts'
-import { createStore, readDatabaseUrl } from './store.mts'
+import { createStore, readDatabaseUrl, sharedReadStore } from './store.mts'
 import { invalidateGatewayProjection, projectedRegistration, writeGatewayProjection } from './gateway-projection.mts'
 import { gatewayProjectionPath, readGatewayProjection } from '../plugin/src/business-control/route-projection.ts'
 import { appendAuditEvent } from './audit.mts'
@@ -274,18 +274,18 @@ export async function activateInstanceDatabase(dataRoot: string, urlFile: string
   }
 }
 
-export function listInstances(dataRoot: string, urlFile: string, name?: string) {
+export async function listInstances(dataRoot: string, urlFile: string, name?: string) {
   if (name !== undefined && !namePattern.test(name)) throw new Error('实例名无效')
-  return useInstanceDatabase(dataRoot, urlFile, async (db, workspace) => {
-    const matchName = name === undefined ? sql`true` : sql`name = ${name}`
-    const result = await sql<RegisteredInstance>`select id, payload from hep.instances
-      where workspace_id = ${workspace.id} and deleted_at is null and ${matchName} order by name`.execute(db)
-    return result.rows
-  })
+  const db = sharedReadStore(urlFile), workspace = workspaceIdentity(dataRoot)
+  await assertInstanceAuthority(db, workspace)
+  const matchName = name === undefined ? sql`true` : sql`name = ${name}`
+  const result = await sql<RegisteredInstance>`select id, payload from hep.instances
+    where workspace_id = ${workspace.id} and deleted_at is null and ${matchName} order by name`.execute(db)
+  return result.rows
 }
 
 export function checkInstanceDatabase(dataRoot: string, urlFile: string) {
-  return useInstanceDatabase(dataRoot, urlFile, async () => undefined)
+  return assertInstanceAuthority(sharedReadStore(urlFile), workspaceIdentity(dataRoot))
 }
 
 export async function reconcileInstanceRegistrations(dataRoot: string, urlFile: string) {

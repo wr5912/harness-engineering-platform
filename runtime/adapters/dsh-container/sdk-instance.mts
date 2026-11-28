@@ -1,12 +1,13 @@
 /** 为一次 SDK 应用执行生成无业务监听端口的标准容器。 */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { composeProcessEnvironment, runtimeComposeService } from './instance-compose.mts'
+import { runtimeComposeService, sdkComposeArgs, sdkLaunch } from './instance-compose.mts'
 import { loadEnvironment } from '../../../platform/env/config.mts'
+import { spawnCompose } from './instance-execution.mts'
 import { observeSdkContainer, sdkExecutionStatus } from './sdk-instance-state.mts'
 
 const adapter = dirname(fileURLToPath(import.meta.url))
@@ -117,8 +118,7 @@ write(environmentFile, runtimeEnvironment, 0o600)
 const service = runtimeComposeService({
   image: identity.image_id, container_name: containerName, labels,
   user: '1000:1000', working_dir: options.cwd, read_only: true,
-  entrypoint: ['node', '/opt/dsh-adapter/runtime-environment.mts', '/opt/dsh-adapter/sdk-runner.mts'],
-  command: ['/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'],
+  ...sdkLaunch('/opt/dsh-adapter', '/opt/harness-sdk/options.json', '/opt/harness-sdk/input.json'),
   environment: { DSH_TELEMETRY_DISABLED: '1', HARNESS_SDK_OPTIONS: '/opt/harness-sdk/options.json', HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh' },
   secrets: [environmentSecret], tmpfs: ['/tmp:rw,exec,nosuid,nodev,size=64m,mode=1777'], volumes,
 })
@@ -134,12 +134,11 @@ const instance = { ...manifest, profile: 'sdk', port: null, base_url: null, web_
 cancelBeforeRuntime()
 writeRegistration(instance)
 generationWritten = true
-const args = ['compose', '--env-file', '/dev/null', '--project-name', project, '--file', join(target, 'compose.yaml')]
+const composeTarget = { directory: target, project, file: join(target, 'compose.yaml') }
 cancelBeforeRuntime()
 process.stdout.write(JSON.stringify({ type: 'launching', name, sdk_operation_id: operationId }) + '\n')
 cancelBeforeRuntime()
-child = spawn('docker', [...args, 'up', '--no-build', '--abort-on-container-exit', '--exit-code-from', 'dsh', '--no-log-prefix', '--no-color'],
-  { cwd: target, env: composeProcessEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] })
+child = spawnCompose(composeTarget, sdkComposeArgs(), { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] })
 if (stopRequested()) stop()
 createInterface({ input: child.stdout! }).on('line', line => {
   try {

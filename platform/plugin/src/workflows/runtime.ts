@@ -15,7 +15,10 @@ export { type WorkflowModelBinding, type WorkflowModelRoles } from './model-role
 declare const __WORKFLOW_BUILD_DIGEST__: string
 declare const __WORKFLOW_SOURCE_DIGEST__: string
 // 在模块装载时固定，后续宿主重建同路径不改写本进程实际装载的身份。
-const loadedEsmSha256 = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex')
+const workflowArtifact = {
+  esm_sha256: createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex'),
+  ...(typeof __WORKFLOW_BUILD_DIGEST__ === 'string' ? { build_digest: __WORKFLOW_BUILD_DIGEST__, source_digest: __WORKFLOW_SOURCE_DIGEST__ } : {}),
+}
 // 与真实工具执行器使用同一无损 JSON 校验，不用 stringify 静默删除业务字段。
 const runtimeManifest = '/opt/dsh/apps/cli/package.json'
 const runtimeAnchor = existsSync(runtimeManifest) ? runtimeManifest : undefined
@@ -31,6 +34,8 @@ export interface WorkflowContext {
   signal: AbortSignal
   executionId: string
   trace: Record<string, any>[]
+  /** 只读回最近一次同原生会话、同工作流的成功轨迹；失败或缺少原件时返回 undefined。 */
+  latestSuccessfulTrace(): readonly Readonly<Record<string, any>>[] | undefined
   callTool(name: string, args: Record<string, any>): Promise<any>
   infer(config: Record<string, any>, input: { system?: string; messages: any[] }): Promise<{ content: string }>
   decide(name: string, args: Record<string, any>): Promise<Record<string, any>>
@@ -51,6 +56,48 @@ export interface WorkflowToolOptions {
   renderResult?(result: any): string
 }
 class WorkflowModelUnavailableError extends Error {}
+
+function freezeTrace(value: unknown): void {
+  if (value === null || typeof value !== 'object') return
+  for (const child of Object.values(value)) freezeTrace(child)
+  Object.freeze(value)
+}
+
+function previousWorkflowTrace(session: any, callId: string, definition: WorkflowDefinition, mode: WorkflowToolOptions['executionMode']) {
+  const events = session?.snapshotEvents?.()
+  if (!Array.isArray(events) || typeof session.id !== 'string' || typeof callId !== 'string' || !callId) return
+  const sameTool = (event: any) => event?.type === 'tool/call' && event.data?.name === definition.toolName
+  let current = events.length - 1
+  while (current >= 0 && !(sameTool(events[current]) && events[current].data.callId === callId)) current--
+  let previous = current - 1
+  while (previous >= 0 && !(sameTool(events[previous]) && events[previous].data.callId !== callId)) previous--
+  if (previous < 0) return
+  const call = events[previous].data
+  if (typeof call.callId !== 'string' || !call.callId) return
+  let receipt
+  for (let index = current - 1; index > previous; index--) {
+    const event = events[index]
+    if (event?.type === 'tool/result' && event.data?.message?.toolCallId === call.callId) {
+      receipt = event.data
+      break
+    }
+  }
+  const message = receipt?.message
+  const meta = receipt?.meta
+  const graph = meta?.graph_execution
+  if (receipt?.error || message?.isError || message?.role !== 'tool' || message.source?.kind !== 'tool'
+    || message.source.callId !== call.callId || receipt.turn !== call.turn || receipt.step !== call.step
+    || graph?.session_id !== session.id || graph.tool_call_id !== call.callId || graph.workflow_id !== definition.id
+    || graph.role !== 'target' || graph.execution_mode !== mode || graph.esm_sha256 !== workflowArtifact.esm_sha256
+    || graph.build_digest !== workflowArtifact.build_digest || graph.source_digest !== workflowArtifact.source_digest
+    || graph.complete !== true || graph.status !== 'completed' || (meta.workflow_result !== undefined && meta.workflow_result?.ok !== true)
+    || !Array.isArray(graph.model_attempts) || (mode === 'code-only' && graph.model_attempts.length > 0)
+    || !Array.isArray(graph.trace)) return
+  const trace = snapshotJsonValue(graph.trace)
+  if (!Array.isArray(trace) || !trace.every(item => item && typeof item === 'object' && !Array.isArray(item))) return
+  freezeTrace(trace)
+  return trace
+}
 
 /** 顺序节点共用 LangGraph；业务条件和参数来源留在业务源码。 */
 export async function runWorkflow(context: WorkflowContext, steps: { id: string; run(values: Record<string, any>, context: WorkflowContext): Promise<any> }[]) {
@@ -137,6 +184,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
       }
       const context: WorkflowContext = {
         input, signal: exec.signal, executionId, trace,
+        latestSuccessfulTrace: () => previousWorkflowTrace(exec.agent?.session, exec.callId, definition, options.executionMode),
         async callTool(name, args) {
           toolCallsStarted++
           let phase = 'dispatch'
@@ -258,8 +306,7 @@ export function registerWorkflowTool(ctx: any, definition: WorkflowDefinition, o
       }
       const graph_execution = { ...identity, workflow_id: definition.id, complete: true,
         ...(options.executionMode ? { execution_mode: options.executionMode } : {}),
-        ...(typeof __WORKFLOW_BUILD_DIGEST__ === 'string' ? { build_digest: __WORKFLOW_BUILD_DIGEST__, source_digest: __WORKFLOW_SOURCE_DIGEST__ } : {}),
-        esm_sha256: loadedEsmSha256,
+        ...workflowArtifact,
         status: failure ? exec.signal.aborted ? 'cancelled' : 'failed' : 'completed', ...(modelFailure ? { failure: modelFailure } : {}),
         ...(failureContext ? { failure_context: { ...failureContext, tool_calls_started: toolCallsStarted } } : {}), trace, model_attempts: attempts }
       // 失败也返回完整结构化证据；上层必须检查 ok，不能用工具文字流畅代替成功。
@@ -320,7 +367,17 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
     return (selected ?? agent.session.header?.agentPreset) === options.presetId
   }
   const route = { provider: providerId, model: modelId, reasoningEffort: 'off' }
+  const matchesRoute = (selection: any) => selection?.provider === route.provider
+    && selection.model === route.model && selection.reasoningEffort === route.reasoningEffort
   const unknown = '工作流执行结果未知，已停止；请核对本轮工具回执后继续。'
+
+  ctx.on('agent/created', ({ agent, signal }: any) => {
+    if (!isSubject(agent)) return
+    signal?.throwIfAborted()
+    // DSH 到 pre-step 前已锁定模型；既有原生选择随 Session 恢复。
+    const selection = ctx.get('sessionProjections').stateOf(agent.session, 'modelSelection')
+    if (selection && !selection.pending && !selection.lastUsed) agent.model.select(route)
+  })
 
   function notice(message: any): WorkflowNotice | undefined {
     if (message?.source?.kind !== 'subagent-settled' || message.source.form !== 'notice'
@@ -360,9 +417,9 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
       }) }
   }
 
-  ctx.on('agent/pre-step', async ({ agent, turn }: any, next: () => Promise<any>) => {
+  ctx.on('agent/pre-step', async ({ agent, turn, modelSelection }: any, next: () => Promise<any>) => {
     const decision = await next()
-    if (!isSubject(agent) || decision.kind !== 'enter') return decision
+    if (!isSubject(agent) || !matchesRoute(modelSelection) || decision.kind !== 'enter') return decision
     const messages = decision.messages.filter((message: any) => message.source?.kind === 'user')
     const previous = turns.get(sessionId(agent))
     const current = decision.messages.some((message: any) => notice(message))
@@ -441,7 +498,8 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
   }
 
   ctx.on('agent/request', async ({ agent, turn, signal }: any, next: () => Promise<any>) => {
-    if (!isSubject(agent)) return next()
+    const prepared = await next()
+    if (!isSubject(agent) || !matchesRoute(prepared)) return prepared
     signal.throwIfAborted()
     const id = sessionId(agent)
     let state = turns.get(id)
@@ -455,7 +513,7 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
     } else if (state.noticeOnly) state.pending = { kind: 'text', text: state.replied ? '本轮子任务回执已投递。' : renderNotices(state.notices) }
     else state.pending = state.issued ? { kind: 'text', text: state.replied ? '本轮工作流已结束，请提交新的任务。'
       : [resultText(agent, state), renderNotices(state.notices)].filter(Boolean).join('\n\n') } : { kind: 'tool' }
-    return route
+    return prepared
   })
 
   ctx.llm.registerAdapter([providerId], {
@@ -494,6 +552,7 @@ function registerWorkflowAgent(ctx: any, options: CodeOnlyWorkflowAgent | Hybrid
       }
     },
   })
+  // 工作流 Profile 用确定性标题提供方替代原生 session-title-llm。
   ctx.sessionTitle.register({
     id: codeOnly ? 'harness-code-only-title' : 'harness-hybrid-title', automatic: 'first-prompt',
     async generate(request: any) {

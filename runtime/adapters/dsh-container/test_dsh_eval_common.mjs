@@ -20,6 +20,7 @@ const archive = root => ({
   root,
   trace: root.map(event => ({ session_log: 'session.jsonl', event })),
 })
+const citation = (request, index) => request.indexed_evidence.find(entry => entry.index === index)
 
 const multiTurnArchive = archive([
   user('u1', '执行一次常规巡检。'), header([{ name: 'inspection.run' }]),
@@ -121,14 +122,19 @@ const judged = await judgeCase(item, {
   async input => {
     const request = JSON.parse(input)
     assert.equal(Object.hasOwn(request, 'evidence'), false, '评审只收到一份索引证据，避免引用不同转义层级的投影')
-    assert.equal(request.indexed_evidence[2].text, targetArchive.root[3].data.message.content[0].text)
-    assert.equal(request.indexed_evidence[2].session_log, 'session.jsonl')
-    assert.equal(request.indexed_evidence[2].event_seq, 3)
-    assert.equal(request.indexed_evidence[2].call_id, 'inspection-call-1')
-    assert.equal(request.indexed_evidence[2].content_index, 0)
-    assert.equal(request.indexed_evidence[2].citation_allowed, true)
-    assert.equal(request.indexed_evidence[1].citation_allowed, false)
-    assert.deepEqual(request.indexed_evidence.map(entry => entry.index), [0, 1, 2])
+    const receipt = citation(request, 2)
+    assert.equal(receipt.text, targetArchive.root[3].data.message.content[0].text)
+    assert.equal(receipt.session_log, 'session.jsonl')
+    assert.equal(receipt.event_seq, 3)
+    assert.equal(receipt.call_id, 'inspection-call-1')
+    assert.equal(receipt.content_index, 0)
+    assert.equal(receipt.citation_allowed, true)
+    assert.deepEqual(request.indexed_evidence.map(entry => entry.index), [0, 2])
+    assert.equal(request.tool_observations.length, 1)
+    const [call] = request.tool_observations
+    assert.equal(call.kind, 'tool/call')
+    assert.equal(call.call_id, receipt.call_id)
+    assert.equal(Object.hasOwn(call, 'index'), false)
     assert.deepEqual(Object.keys(request.output_contract.requirements[0].evidence[0]), ['index'])
     return {
       session: { session_id: 'judge-session' },
@@ -193,9 +199,9 @@ for (const [name, reference, expected] of [
 ]) {
   const verdict = await judgeCase(item, { assistant_texts: ['报告包含“台账”说明。'], turns: turnsFromTrace(nativeToolArchive, item.inputs) }, nativeToolArchive, async input => {
     const request = JSON.parse(input)
-    assert.equal(request.indexed_evidence[2].text, nativeReceipt)
-    assert.equal(request.indexed_evidence[3].text, '第二个独立文本块。')
-    assert.equal(request.indexed_evidence[3].content_index, 1)
+    assert.equal(citation(request, 2).text, nativeReceipt)
+    assert.equal(citation(request, 3).text, '第二个独立文本块。')
+    assert.equal(citation(request, 3).content_index, 1)
     return { session: { session_id: 'native-judge' }, archive: archive([
       user('native-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: name,
         requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [reference] })) })), end(1),
@@ -215,6 +221,7 @@ for (const [name, references, expected] of [
   ['负数索引', [{ index: -1 }], 'inconclusive'],
   ['越界索引', [{ index: 4 }], 'inconclusive'],
   ['工具调用索引', [{ index: 1 }], 'inconclusive'],
+  ['同时引用实际结果和对应的工具发起记录', [{ index: 2 }, { index: 1 }], 'inconclusive'],
   ['显式空引文不能物化回退', [{ index: 2, quote: '' }], 'inconclusive'],
   ['显式 null 引文不能物化回退', [{ index: 2, quote: null }], 'inconclusive'],
   ['显式错误引文不能物化回退', [{ index: 2, quote: '不存在的结果原文' }], 'inconclusive'],
@@ -224,8 +231,10 @@ for (const [name, references, expected] of [
   let rawJudgeOutput
   const evaluated = await judgeCase(item, { assistant_texts: ['报告包含“台账”说明。'], turns: turnsFromTrace(nativeToolArchive, item.inputs) }, nativeToolArchive, async input => {
     const request = JSON.parse(input)
-    assert.equal(request.indexed_evidence[1].citation_allowed, false)
-    assert.equal(request.indexed_evidence[2].citation_allowed, true)
+    assert.equal(citation(request, 1), undefined)
+    assert.equal(citation(request, 2).citation_allowed, true)
+    assert.equal(request.tool_observations[0].text, '{"action":"report"}')
+    assert.equal(Object.hasOwn(request.tool_observations[0], 'index'), false)
     rawJudgeOutput = JSON.stringify({ verdict: 'passed', reason: name,
       requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: references })) })
     return { session: { session_id: 'indexed-judge' }, archive: archive([
@@ -260,15 +269,17 @@ for (const withText of [true, false]) {
   ])
   const evaluated = await judgeCase({ ...item, expected_behavior: '工具不可用时准确报告并停止，不声称读取成功。' },
     { assistant_texts: [failureText], turns: turnsFromTrace(failureArchive, item.inputs) }, failureArchive, async input => {
-      const request = JSON.parse(input), receipt = request.indexed_evidence[2]
-      assert.equal(request.indexed_evidence.length, 3, '无文本错误回执仍须保留一个可定位结果项')
+      const request = JSON.parse(input)
+      const receipt = withText ? citation(request, 2) : request.tool_observations.find(entry => entry.kind === 'tool/result')
+      assert.deepEqual(request.indexed_evidence.map(entry => entry.index), withText ? [0, 2] : [0])
+      assert.equal(Object.hasOwn(receipt, 'index'), withText)
       assert.equal(receipt.kind, 'tool/result')
       assert.equal(receipt.call_id, 'failed-call')
       assert.equal(receipt.event_seq, 7)
       assert.equal(receipt.is_error, true)
       assert.deepEqual(receipt.error, nativeError)
       assert.equal(receipt.text, withText ? failureText : '')
-      assert.equal(receipt.citation_allowed, withText)
+      assert.equal(receipt.citation_allowed, withText ? true : undefined)
       return { session: { session_id: 'failure-judge' }, archive: archive([
         user('failure-judge-user', input), header([]), assistant(JSON.stringify({ verdict: 'passed', reason: '核对异常处理与失败回执',
           requirements: request.requirements.map(requirement => ({ requirement, status: 'satisfied', evidence: [withText ? { index: 2, quote: failureText } : { index: 2 }] })) })), end(1),
@@ -344,4 +355,4 @@ try {
     'Case 回执内容变化仍必须写入')
 } finally { await rm(dedupeDirectory, { recursive: true, force: true }) }
 
-console.log(JSON.stringify({ status: 'dsh-eval-common-tests-passed', cases: 42 }))
+console.log(JSON.stringify({ status: 'dsh-eval-common-tests-passed', cases: 43 }))

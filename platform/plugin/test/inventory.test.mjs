@@ -47,6 +47,12 @@ test('查询真实business目录及canonical Run来源，旧资产目录与无�
 
 test('空数据根可查询，缺失根纯读不初始化；canonical Run路径不可读取时明确失败', async t => {
   const { root } = fixture(t, false)
+  const previousProgram = process.env.HARNESS_PROGRAM_ROOT
+  process.env.HARNESS_PROGRAM_ROOT = root
+  t.after(() => {
+    if (previousProgram === undefined) delete process.env.HARNESS_PROGRAM_ROOT
+    else process.env.HARNESS_PROGRAM_ROOT = previousProgram
+  })
   assert.deepEqual(inventory(root).agents, [])
   assert.deepEqual(inventory(root).experiments, [])
   assert.deepEqual(inventory(root).runs, [])
@@ -60,6 +66,9 @@ test('空数据根可查询，缺失根纯读不初始化；canonical Run路径�
   const unreadable = await createInventoryHandler(root)('inventory', {}, new AbortController().signal)
   assert.equal(unreadable.ok, false)
   assert.equal(unreadable.error.details.filesystem_code, 'ENOTDIR')
+  const workspace = await createInventoryHandler(root)('workspace', {}, new AbortController().signal)
+  assert.equal(workspace.ok, true)
+  assert.deepEqual(workspace.value.runs, [])
 })
 
 test('RPC固定数据根，每次刷新读取当前business目录，拒绝任意路径和未知操作', async t => {

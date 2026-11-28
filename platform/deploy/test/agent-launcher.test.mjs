@@ -1,228 +1,211 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { writeCompactRuntime } from '../agent/runtime/compact.mts'
+import { writeZipInstaller, zipCreate } from '../fsutil.mts'
 
-const imageId = `sha256:${'a'.repeat(64)}`, fingerprint = `sha256:${'b'.repeat(64)}`, arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+const programRoot = fileURLToPath(new URL('../../..', import.meta.url))
 
-function fixture(t, profile = 'web') {
-  const root = mkdtempSync(join(tmpdir(), 'agent-launcher-')), bin = join(root, 'bin'), log = join(root, 'docker.log'), input = join(root, 'mcp-input')
-  const dockerConfig = join(root, 'docker-config')
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(join(root, 'runtime')); mkdirSync(join(root, 'state')); mkdirSync(bin); mkdirSync(dockerConfig)
-  symlinkSync(process.execPath, join(bin, 'node'))
-  copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(root, 'runtime/bootstrap-docker.sh'))
-  copyFileSync(new URL('../agent/runtime/standalone_agent_launcher', import.meta.url), join(root, 'standalone_agent_launcher'))
-  writeFileSync(join(root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nAGENT_ARCH=${arch}\nIMAGE_TAG=fixture/runtime\nIMAGE_ID=${imageId}\nIMAGE_FINGERPRINT=${fingerprint}\n`)
-  writeFileSync(join(root, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', image: { id: imageId, tag: 'fixture/runtime', fingerprint }, package: { arch } }))
-  writeFileSync(join(root, 'runtime/compose.yaml'), JSON.stringify({ services: { init: { image: imageId }, dsh: { image: imageId } } }))
-  writeFileSync(join(root, 'state/deployment.env'), 'AGENT_PORT=28027\nAGENT_HOST=127.0.0.1\nCOMPOSE_PROJECT_NAME=launcher-fixture\n')
-  writeFileSync(join(bin, 'docker'), `#!/bin/bash
-. "$DOCKER_CONFIG/fixture.env"
-if [ "$1" = compose ] && [ "$2" = --project-directory ]; then printf '%s\n' "\${UNDECLARED_FIXTURE-absent}|\${COMPOSE_FILE-absent}" >> "$DOCKER_CONFIG/compose-environment.log"; fi
-if [ "$1" = run ]; then printf 'run verify-runtime port=%s\n' "$AGENT_PORT" >> "$LAUNCHER_LOG"; else printf '%s port=%s\n' "$*" "$AGENT_PORT" >> "$LAUNCHER_LOG"; fi
-if [ "$1 $2" = 'image inspect' ]; then
-  if [ -n "$LAUNCHER_INSPECT_ERROR" ]; then printf '%s\n' "$LAUNCHER_INSPECT_ERROR" >&2; exit 1; fi
-  printf '%s\n' "$LAUNCHER_IMAGE_META"; exit 0
-fi
-if [ "$1" = info ] && [ -n "$LAUNCHER_DOCKER_ERROR" ]; then printf '%s\n' "$LAUNCHER_DOCKER_ERROR" >&2; exit 1; fi
-if [ "\${*: -3}" = 'config --format json' ]; then cat "$LAUNCHER_COMPOSE"; exit 0; fi
-if [ "\${*: -2}" = 'config --images' ]; then node -e 'console.log([...new Set(Object.values(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).services).map(s=>s.image))].join("\\n"))' "$LAUNCHER_COMPOSE"; exit $?; fi
-if [ -n "$LAUNCHER_EXECUTE_ERROR" ] && [[ " $* " != *" --help "* ]] && [[ " $* " == *" run "* || " $* " == *" up "* ]]; then echo "$LAUNCHER_EXECUTE_ERROR" >&2; exit 19; fi
-if [ "$1 $2 $3" = 'compose up --help' ]; then echo '  --wait Wait for services'; exit 0; fi
-if [ "$1" = run ]; then
-  while [ "$1" != -e ]; do shift; done
-  shift; script=$1; shift
-  node -e "\${script//\\/runtime-manifest.json/$LAUNCHER_MANIFEST}" "$@"
-  exit $?
-fi
-if [ "\${*: -1}" = configure-mcp ]; then cat > "$LAUNCHER_INPUT"; exit "$LAUNCHER_CONFIGURE_EXIT"; fi
-`, { mode: 0o755 })
-  const run = (args, extra = {}) => {
-    const controls = { LAUNCHER_LOG: log, LAUNCHER_INPUT: input, LAUNCHER_CONFIGURE_EXIT: '0',
-      LAUNCHER_MANIFEST: join(root, 'manifest.json'), LAUNCHER_COMPOSE: join(root, 'runtime/compose.yaml'),
-      LAUNCHER_IMAGE_META: `${imageId}|linux|${arch}|${fingerprint}` }
-    for (const [key, value] of Object.entries(extra)) if (key.startsWith('LAUNCHER_')) controls[key] = value
-    writeFileSync(join(dockerConfig, 'fixture.env'), Object.entries(controls).map(([key, value]) =>
-      `export ${key}='${value.replaceAll("'", "'\\''")}'`).join('\n') + '\n')
-    return spawnSync('bash', [join(root, 'standalone_agent_launcher'), ...args], {
-      encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, DOCKER_CONFIG: dockerConfig, ...extra },
-    })
-  }
-  return { root, log, input, dockerConfig, run }
-}
-
-function bootstrapFixture(t, profile, missing) {
-  const f = fixture(t, profile), bin = join(f.root, 'bin'), template = join(f.root, 'docker-template')
-  copyFileSync(join(bin, 'docker'), template)
-  for (const name of ['awk', 'bash', 'cat', 'chmod', 'cksum', 'cp', 'dirname', 'env', 'flock', 'hostname', 'id', 'mkdir', 'mv', 'rm', 'uname']) {
-    const executable = ['/usr/bin', '/bin'].map(directory => join(directory, name)).find(existsSync)
-    assert.ok(executable, `测试所需系统命令不存在：${name}`)
-    symlinkSync(executable, join(bin, name))
-  }
-  if (missing === 'docker') rmSync(join(bin, 'docker'))
-  else writeFileSync(join(bin, 'docker'), '#!/bin/bash\n. "$DOCKER_CONFIG/fixture.env"\nif [ "$1 $2" = "compose version" ] && [ ! -f "$LAUNCHER_COMPOSE_READY" ]; then ' + (missing === 'compose' ? 'exit 1' : 'echo old-compose; exit 0') + '; fi\nexec "$LAUNCHER_DOCKER_TEMPLATE" "$@"\n', { mode: 0o755 })
-  mkdirSync(join(f.root, 'host-resources'))
-  writeFileSync(join(f.root, 'runtime/bootstrap-docker.sh'), `#!/bin/bash
-set -euo pipefail
-if [ "$1" = --check-compose ]; then [ -x "$LAUNCHER_FAKE_BIN/docker" ] && [ -f "$LAUNCHER_COMPOSE_READY" ]; exit; fi
-printf '%s\\n' "$1" > "$LAUNCHER_BOOTSTRAP_TRACE"
-if [ "\${LAUNCHER_BOOTSTRAP_EXIT:-0}" != 0 ]; then echo 'fixture-bootstrap-failed' >&2; exit "$LAUNCHER_BOOTSTRAP_EXIT"; fi
-if [ ! -x "$LAUNCHER_FAKE_BIN/docker" ]; then cp "$LAUNCHER_DOCKER_TEMPLATE" "$LAUNCHER_FAKE_BIN/docker"; fi
-: > "$LAUNCHER_COMPOSE_READY"
-`, { mode: 0o755 })
-  const environment = { PATH: bin, LAUNCHER_FAKE_BIN: bin, LAUNCHER_DOCKER_TEMPLATE: template,
-    LAUNCHER_BOOTSTRAP_TRACE: join(f.root, 'bootstrap.log'), LAUNCHER_COMPOSE_READY: join(f.root, 'compose-ready') }
-  return { ...f, environment }
-}
-
-for (const profile of ['web', 'sdk']) for (const missing of ['docker', 'compose', 'old-compose']) {
-  test(`${profile} 首次安装缺少 ${missing} 时从随包资源自动准备，再核对镜像并启动`, t => {
-    const f = bootstrapFixture(t, profile, missing), result = f.run(['install'], f.environment)
-    assert.equal(result.status, 0, result.stderr)
-    assert.equal(readFileSync(join(f.root, 'bootstrap.log'), 'utf8').trim(), join(f.root, 'host-resources'))
-    assert.match(readFileSync(f.log, 'utf8'), /image inspect/)
-    assert.match(result.stdout, profile === 'sdk' ? /SDK 环境已准备/ : /智能体已启动/)
+async function fixture(t, profile = 'web') {
+  const parent = mkdtempSync(join(tmpdir(), 'hep agent target-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  const root = join(parent, 'source'), bin = join(parent, 'bin'), trace = join(parent, 'docker.jsonl')
+  mkdirSync(bin)
+  for (const path of ['workspace/project', 'presets', 'managed']) mkdirSync(join(root, 'harness/dsh', path), { recursive: true })
+  writeFileSync(join(root, 'harness/harness.yaml'), 'agent: {id: zz-test-node}\nloadable_assets: {preset_id: zz-test-node}\nproject_workspace: {path: dsh/workspace/project}\n')
+  writeFileSync(join(root, 'harness/dsh/workspace/project/original.md'), '业务工作区种子')
+  await writeCompactRuntime(root, {
+    programRoot, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', agentId: 'zz-test-node', profile,
+    imageTag: 'dsh:zz-test', imageId: 'sha256:' + 'b'.repeat(64), imageFingerprint: 'sha256:' + 'a'.repeat(64),
   })
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify({
+    schemaVersion: 3, kind: 'standalone-agent', source: { agentId: 'zz-test-node', profile },
+  }))
+  writeFileSync(join(root, 'config/seed/standalone.json'), '{}')
+  writeFileSync(join(root, 'config/seed/environment.llm-api-key'), '{}')
+  writeFileSync(join(root, 'runtime/bootstrap-docker.sh'), '#!/bin/sh\nexec docker compose version\n', { mode: 0o755 })
+  for (const cmd of ['bash', 'dirname', 'realpath', 'mktemp', 'basename', 'chmod', 'unzip', 'rm', 'cat', 'flock']) symlinkSync('/usr/bin/' + cmd, join(bin, cmd))
+  const state = { trace, active: join(parent, 'active'), root: join(parent, 'root'), failure: join(parent, 'failure') }
+  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify(state) + '\n' + String.raw`
+const fs = require('node:fs')
+const { createHash } = require('node:crypto')
+const { join } = require('node:path')
+const args = process.argv.slice(2)
+const index = args.indexOf('-f')
+const root = args.includes('--project-directory') ? args[args.indexOf('--project-directory') + 1] : null
+if (root) fs.writeFileSync(state.root, root)
+fs.appendFileSync(state.trace, JSON.stringify(args) + '\n')
+const active = state.active
+const action = index >= 0 ? args[index + 2] : null
+if (fs.existsSync(state.failure) && fs.readFileSync(state.failure, 'utf8') === action) { console.error('模拟 Compose 启动失败'); process.exit(37) }
+if (args[0] === 'ps') {
+  if (fs.existsSync(active) && (args[1] !== '-q' || fs.readFileSync(active, 'utf8') === 'running')) console.log('fixture-container')
+} else if (args[0] === 'inspect') {
+  console.log(createHash('sha256').update(fs.readFileSync(state.root, 'utf8')).digest('hex'))
+} else if (action === 'up') {
+  fs.writeFileSync(active, args.includes('--abort-on-container-exit') ? 'stopped' : 'running')
+} else if (action === 'stop') {
+  fs.writeFileSync(active, 'stopped')
+} else if (action === 'down') {
+  fs.rmSync(active, {force:true})
+} else if (action === 'logs') {
+  console.log('普通日志')
+} else if (action === 'ps') {
+  console.log('[]')
+} else if (action === 'run' && args.includes('home-init')) {
+  fs.mkdirSync(join(root, 'state/home/standalone'), {recursive:true})
+  fs.writeFileSync(join(root, 'state/home/standalone/initialized.json'), '{}')
+} else if (action === 'run' && args.includes('configure-mcp')) {
+  fs.writeFileSync(join(root, 'state/configure-receipt'), String(fs.readFileSync(0).toString().split('\0').length))
+}
+`
+  writeFileSync(join(bin, 'docker'), docker, { mode: 0o755 })
+  const accountHome = join(parent, 'account home'), preload = join(parent, 'private-account.cjs')
+  mkdirSync(accountHome)
+  writeFileSync(preload, `const os = require('node:os')
+const userInfo = os.userInfo
+os.userInfo = () => ({ ...userInfo(), homedir: ${JSON.stringify(accountHome)} })
+require('node:module').syncBuiltinESMExports()
+`)
+  const installed = join(accountHome, 'standalone', 'zz-test-node')
+  const env = { PATH: bin, HOME: parent, NODE_OPTIONS: '--require=' + JSON.stringify(preload),
+    HEP_PYTHON: '/missing-python', HARNESS_PYTHON: '/missing-python' }
+  const command = (args, opts = {}) => {
+    if (opts.fail) writeFileSync(state.failure, opts.fail)
+    try { return spawnSync(opts.program ?? join(root, 'dsh-dev'), args, {
+      env, cwd: parent, encoding: 'utf8', timeout: 20_000,
+    }) } finally { rmSync(state.failure, { force: true }) }
+  }
+  const calls = () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) : []
+  const runInstalled = (args, opts = {}) => command(args, { ...opts, program: join(installed, 'dsh-dev') })
+  return { parent, root, accountHome, installed, env, command, runInstalled, calls }
 }
 
-test('宿主依赖准备失败保留原始错误和退出码，不继续创建业务容器', t => {
-  const f = bootstrapFixture(t, 'web', 'docker'), result = f.run(['install'], { ...f.environment, LAUNCHER_BOOTSTRAP_EXIT: '17' })
-  assert.equal(result.status, 17)
-  assert.match(result.stderr, /fixture-bootstrap-failed/)
-  assert.equal(existsSync(f.log), false)
-  assert.doesNotMatch(result.stdout, /智能体已启动/)
+const success = result => { assert.equal(result.status, 0, result.stderr || result.error?.message); return result.stdout }
+
+test('随包 Node 在无宿主 Node/Python 的 PATH 中展开预览，调用原生 Web Profile', async t => {
+  const f = await fixture(t)
+  const output = JSON.parse(success(f.command(['up', '--dry-run', '--host', 'localhost', '--port', '18533'])))
+  const service = output.compose.services.dsh
+  assert.deepEqual(service.entrypoint.slice(-2), ['--expose-internals', '/opt/dsh/apps/cli/lib/bin.js'])
+  assert.deepEqual(service.command.slice(0, 2), ['--profile', 'web'])
+  assert.ok(service.command.includes('18533'))
+  assert.deepEqual(service.ports, ['127.0.0.1:18533:18533'])
+  const external = JSON.parse(success(f.command(['up', '--dry-run', '--host', 'agent.example.test', '--port', '18533'])))
+  assert.deepEqual(external.compose.services.dsh.ports, ['18533:18533'])
+  assert.equal(service.working_dir, '/work/project')
+  assert.ok(service.volumes.some(mount => mount.target === '/work/project' && !mount.read_only))
+  assert.ok(service.volumes.some(mount => mount.target === '/work/harness/workspace' && mount.read_only))
+  assert.deepEqual(f.calls(), [])
+  assert.equal(existsSync(join(f.root, 'state')), false)
 })
 
-test('安装介质缺少引导程序时指出实际路径，状态查询不自动安装宿主依赖', t => {
-  const f = bootstrapFixture(t, 'web', 'docker')
-  const status = f.run(['status'], f.environment)
-  assert.equal(status.status, 2)
-  assert.equal(existsSync(join(f.root, 'bootstrap.log')), false)
-  rmSync(join(f.root, 'runtime/bootstrap-docker.sh'))
-  const install = f.run(['install'], f.environment)
-  assert.equal(install.status, 2)
-  assert.ok(install.stderr.includes(join(f.root, 'runtime/bootstrap-docker.sh')))
-  assert.match(install.stderr, /host-resources/)
-  assert.equal(existsSync(f.log), false)
+test('启动、停机、配置和清理使用同一实例身份，重启保留任务工作区', async t => {
+  const f = await fixture(t)
+  assert.match(success(f.command(['install', '--host', 'localhost', '--port', '18533'])), /localhost:18533/)
+  assert.equal(JSON.parse(readFileSync(join(f.installed, 'state/instance.json'), 'utf8')).root, f.installed)
+  assert.equal(existsSync(join(f.root, 'state')), false)
+  const project = join(f.installed, 'state/project-workspace')
+  assert.equal(readFileSync(join(project, 'original.md'), 'utf8'), '业务工作区种子')
+  writeFileSync(join(project, 'task.md'), '本次任务')
+  success(f.runInstalled(['up']))
+  assert.notEqual(f.runInstalled(['up', '--port', '18534']).status, 0)
+  assert.match(success(f.runInstalled(['up', '--replace', '--port', '18534'])), /localhost:18534/)
+  assert.equal(readFileSync(join(project, 'task.md'), 'utf8'), '本次任务')
+  const secret = 'isolated-fixture-secret'
+  success(f.runInstalled(['configure', '--mcp-server', 'fixture', '--mcp-url', 'http://example.test/mcp', '--mcp-token', secret]))
+  assert.ok(f.calls().some(args => args.includes('configure-mcp')))
+  assert.ok(f.calls().every(args => !args.join(' ').includes(secret)))
+  assert.match(success(f.runInstalled(['logs'])), /普通日志/)
+  assert.equal(success(f.runInstalled(['url'])).trim(), 'http://localhost:18534/assistant/')
+  success(f.runInstalled(['ps', '--all']))
+  success(f.runInstalled(['stop']))
+  success(f.runInstalled(['cleanup']))
+  assert.equal(readFileSync(join(project, 'task.md'), 'utf8'), '本次任务')
+  success(f.runInstalled(['up']))
 })
 
-test('帮助和错误参数直接显示完整用法，不调用 Docker、不输出 Token', t => {
-  const f = fixture(t)
-  for (const args of [['-h'], ['--help'], ['start', '-h']]) {
-    const r = f.run(args); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /--mcp-server/); assert.match(r.stdout, /用法：\.\/standalone_agent_launcher /); assert.doesNotMatch(r.stdout, /\.\/agent(?: |$)/)
+test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式执行', async t => {
+  const f = await fixture(t)
+  const failed = f.command(['install'], { fail: 'up' })
+  assert.equal(failed.status, 37)
+  assert.match(failed.stderr, /模拟 Compose 启动失败/)
+  assert.ok(existsSync(join(f.installed, 'state/project-workspace/original.md')))
+  success(f.runInstalled(['up']))
+  const sdk = await fixture(t, 'sdk')
+  success(sdk.command(['install']))
+  assert.ok(sdk.calls().every(args => !args.includes('--abort-on-container-exit')))
+  assert.notEqual(sdk.runInstalled(['up']).status, 0)
+  const input = join(sdk.parent, 'input.json')
+  writeFileSync(input, JSON.stringify({ input: '列出本次待办', session_id: 'fixture-session' }))
+  success(sdk.runInstalled(['sdk-run', '--input-file', input]))
+  assert.ok(sdk.calls().some(args => args.includes('--abort-on-container-exit')))
+  const service = JSON.parse(readFileSync(join(sdk.installed, 'state/compose.yaml'), 'utf8')).services.dsh
+  assert.ok(service.entrypoint.at(-1).endsWith('/sdk-runner.mts'))
+  assert.equal(service.ports, undefined)
+})
+
+test('ZIP 安装器以随包 Node 解包并交给新入口，不要求系统 Python 或 Node', async t => {
+  const f = await fixture(t)
+  const archive = join(f.parent, 'renamed-by-operator.zip')
+  zipCreate(f.root, archive)
+  writeZipInstaller(f.parent, 'agent')
+  assert.match(success(f.command(['--archive', archive, '--host', 'localhost'],
+    { program: join(f.parent, 'install.sh') })), /localhost/)
+  assert.ok(existsSync(join(f.installed, 'dsh-dev')))
+  assert.equal(existsSync(join(f.installed, 'standalone_agent_launcher')), false)
+  assert.equal(existsSync(join(f.parent, 'renamed-by-operator')), false)
+})
+
+test('独立安装拒绝不同前缀、部署身份冲突及占用目录，且不调用 Docker', async t => {
+  const f = await fixture(t)
+  const failure = (args, message) => {
+    const result = f.command(args)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, message)
+    assert.deepEqual(f.calls(), [])
   }
-  for (const args of [['unknown'], ['stop', 'extra'], ['start', '--mcp-url'], ['start', '--mcp-url', 'http://test/mcp'], ['restart', '--mcp-server', 'soc'], ['start', '--mcp-server', 'soc', '--mcp-url', 'bad'], ['configure', '--config-file', '/missing'], ['run', '--input-file'], ['configure', '--mcp-token', 'must-not-echo']]) {
-    const r = f.run(args); assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /用法：/); assert.doesNotMatch(r.stdout + r.stderr, /must-not-echo/)
-  }
-  assert.equal(existsSync(f.log), false)
+  failure(['install', '--prefix', join(f.parent, 'other')], /固定安装/)
+  const deployment = join(f.root, 'config/deployment.env')
+  const original = readFileSync(deployment, 'utf8')
+  writeFileSync(deployment, original.replace('AGENT_ID=zz-test-node', 'AGENT_ID=zz-test-other'))
+  failure(['install'], /AGENT_ID 与 manifest\.json/)
+  writeFileSync(deployment, original.replace('AGENT_PROFILE=web', 'AGENT_PROFILE=sdk'))
+  failure(['install'], /AGENT_PROFILE 与 manifest\.json/)
+  writeFileSync(deployment, original)
+  failure(['up'], /尚未安装/)
+  failure(['configure'], /尚未安装/)
+  const parent = join(f.accountHome, 'standalone')
+  symlinkSync(f.parent, parent)
+  failure(['install'], /实体目录/)
+  rmSync(parent)
+  mkdirSync(parent)
+  symlinkSync('missing-directory', f.installed)
+  failure(['install'], /安装目标已存在/)
+  rmSync(f.installed)
+  mkdirSync(f.installed)
+  writeFileSync(join(f.installed, 'owned-by-other.txt'), '原有内容')
+  failure(['install'], /安装目标已存在/)
+  assert.equal(readFileSync(join(f.installed, 'owned-by-other.txt'), 'utf8'), '原有内容')
+  rmSync(f.installed, { recursive: true })
+  success(f.command(['install', '--prefix', f.installed]))
 })
 
-test('安装、启动、重启和SDK不因来源、镜像或Compose登记差异阻止实际执行', t => {
-  for (const profile of ['web', 'sdk']) {
-    for (const action of profile === 'web' ? ['install', 'start', 'restart', 'configure'] : ['install', 'prepare-sdk', 'example']) {
-      const f = fixture(t, profile)
-      writeFileSync(join(f.root, 'manifest.json'), JSON.stringify({ kind: 'changed', image: { id: 'edited', fingerprint: 'edited' }, package: { arch: 'other' } }))
-      writeFileSync(join(f.root, 'runtime/bundle.env'), `AGENT_ID=fixture\nAGENT_PROFILE=${profile}\nAGENT_ARCH=other\nIMAGE_TAG=changed/runtime\nIMAGE_ID=edited\nIMAGE_FINGERPRINT=edited\n`)
-      for (const services of [{ init: { image: imageId }, dsh: { image: 'local/runtime' } }, { init: { image: imageId }, dsh: { image: imageId, build: '.' } }]) {
-        const compose = JSON.stringify({ services })
-        writeFileSync(join(f.root, 'runtime/compose.yaml'), compose)
-        const result = f.run([action], { LAUNCHER_IMAGE_META: `${imageId}|windows|other|changed` })
-        assert.equal(result.status, 0, result.stderr)
-        assert.equal(readFileSync(join(f.root, 'runtime/compose.yaml'), 'utf8'), compose)
-      }
-      assert.match(readFileSync(f.log, 'utf8'), /(?: up | run )/)
-      assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?:^| )load(?: |$)/m, '可用的现场镜像不因登记差异重新导入')
-    }
-  }
-})
-
-test('打开入口使用当前配置的直接地址，无需认证文件或访问 Token', t => {
-  const f = fixture(t)
-  const result = f.run(['open'], { DISPLAY: '', WAYLAND_DISPLAY: '' })
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.stdout.trim(), 'http://127.0.0.1:28027/assistant/')
-  assert.equal(existsSync(f.log), false)
-})
-
-test('清单缺失和不可查询的镜像记录不代替实际Docker执行结果', t => {
-  const f = fixture(t)
+test('既有绝对路径上的登记实例可以在原目录继续启动和停止', async t => {
+  const f = await fixture(t)
+  const owner = createHash('sha256').update(f.root).digest('hex')
+  const record = { root: f.root, owner, project: 'hep-agent-zz-test-node-' + owner.slice(0, 12),
+    name: 'zz-test-node', profile: 'web' }
+  mkdirSync(join(f.root, 'state'))
+  writeFileSync(join(f.root, 'state/instance.json'), JSON.stringify(record))
   rmSync(join(f.root, 'manifest.json'))
-  const continued = f.run(['start'], { LAUNCHER_INSPECT_ERROR: 'Error: No such image: fixture/runtime' })
-  assert.equal(continued.status, 0, continued.stderr)
-  assert.match(continued.stderr, /提醒/)
-  assert.match(readFileSync(f.log, 'utf8'), / up /)
-  const failed = f.run(['start'], { LAUNCHER_EXECUTE_ERROR: 'actual Docker container execution failed' })
-  assert.equal(failed.status, 19)
-  assert.match(failed.stderr, /actual Docker container execution failed/)
-  assert.doesNotMatch(failed.stdout, /智能体已启动/)
-})
-
-test('启动、重启和配置的 MCP 参数通过 stdin 进入当前配置，Docker 参数不携带凭据', t => {
-  const f = fixture(t)
-  for (const action of ['start', 'restart', 'configure']) {
-    const r = f.run([action, '--mcp-server', 'soc', '--mcp-url', 'http://new.test/openapi.json', '--mcp-token', 'test-secret-"-\\-$'])
-    assert.equal(r.status, 0, r.stderr)
-    assert.equal(readFileSync(f.input, 'utf8'), 'soc\0http://new.test/openapi.json\0test-secret-"-\\-$\0')
-    assert.doesNotMatch(readFileSync(f.log, 'utf8') + r.stdout + r.stderr, /test-secret/)
-    if (action !== 'configure') assert.match(readFileSync(f.log, 'utf8').split('\n').findLast(line => line.includes(' up ')), /up -d --force-recreate --wait dsh/)
-  }
-  assert.match(readFileSync(f.log, 'utf8'), /up -d --force-recreate --wait dsh/)
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /(?:^| )build(?: |$)/m)
-  assert.equal(f.run(['configure', '--mcp-server', 'soc', '--mcp-token', '']).status, 0)
-  assert.equal(readFileSync(f.input, 'utf8'), 'soc\0\0\0')
-  assert.equal(f.run(['configure', '--mcp-server', 'soc', '--mcp-url', 'http://new.test/mcp']).status, 0)
-  assert.equal(readFileSync(f.input, 'utf8'), 'soc\0http://new.test/mcp\0')
-  const failure = f.run(['restart', '--mcp-server', 'soc', '--mcp-token', 'test-secret'], { LAUNCHER_CONFIGURE_EXIT: '1' })
-  assert.equal(failure.status, 1); assert.match(failure.stderr, /用法：/)
-})
-
-test('重启重新读取配置文件端口并重新建立映射，SDK 不重放任务', t => {
-  const f = fixture(t)
-  assert.equal(f.run(['start']).status, 0)
-  assert.equal(f.run(['restart']).status, 0)
-  writeFileSync(join(f.root, 'state/deployment.env'), 'AGENT_PORT=28028\nAGENT_HOST=127.0.0.1\n')
-  assert.equal(f.run(['restart']).status, 0)
-  const log = readFileSync(f.log, 'utf8')
-  assert.match(log, /up -d --wait dsh port=28027/)
-  assert.match(log, /up -d --force-recreate --wait dsh port=28027/)
-  assert.match(log, /up -d --force-recreate --wait dsh port=28028/)
-  writeFileSync(join(f.root, 'state/deployment.env'), 'AGENT_PORT=65536\n')
-  const invalid = f.run(['start']); assert.equal(invalid.status, 2); assert.match(invalid.stderr, /用法：/)
-  const sdk = fixture(t, 'sdk'), result = sdk.run(['restart'])
-  assert.equal(result.status, 2); assert.match(result.stderr, /不会自动重放/); assert.equal(existsSync(sdk.log), false)
-})
-
-test('独立编排只使用记录的实例参数，宿主变量不会改变 Compose 环境', t => {
-  const f = fixture(t)
-  const result = f.run(['status'], { AGENT_PORT: '60999', COMPOSE_FILE: 'external.yaml', UNDECLARED_FIXTURE: 'outside' })
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(readFileSync(f.log, 'utf8'), /ps port=28027/)
-  assert.equal(readFileSync(join(f.dockerConfig, 'compose-environment.log'), 'utf8').trim(), 'absent|absent')
-})
-
-test('旧包未显式指定端口时读取其 Compose 默认', t => {
-  const f = fixture(t)
-  writeFileSync(join(f.root, 'state/deployment.env'), 'AGENT_HOST=127.0.0.1\n')
-  writeFileSync(join(f.root, 'runtime/compose.yaml'), JSON.stringify({ services: { dsh: { ports: ['${AGENT_PORT:-28029}:3080'] } } }))
-  const result = f.run(['status'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(readFileSync(f.log, 'utf8'), /ps port=28029/)
-})
-
-test('清理只移除本实例容器和安装介质，保留 Harness、HOME 和配置', t => {
-  const f = fixture(t)
-  for (const file of ['images/dsh-runtime.tar', 'offline/docker/archive', 'host-resources/docker.tgz', 'assets/workspace/AGENTS.md', 'state/home/session']) {
-    mkdirSync(join(f.root, file, '..'), { recursive: true }); writeFileSync(join(f.root, file), 'retained-or-media')
-  }
-  const result = f.run(['cleanup'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(readFileSync(f.log, 'utf8'), /down --remove-orphans/)
-  assert.doesNotMatch(readFileSync(f.log, 'utf8'), /--rmi|--volumes|\bprune\b/)
-  for (const file of ['assets/workspace/AGENTS.md', 'state/home/session', 'state/deployment.env']) assert.ok(existsSync(join(f.root, file)))
-  assert.equal(existsSync(join(f.root, 'images')), false)
-  assert.equal(existsSync(join(f.root, 'offline')), false)
-  assert.equal(existsSync(join(f.root, 'host-resources')), false)
+  success(f.command(['up', '--host', 'localhost']))
+  success(f.command(['stop']))
+  assert.equal(JSON.parse(readFileSync(join(f.root, 'state/instance.json'), 'utf8')).root, f.root)
+  assert.equal(existsSync(f.installed), false)
 })

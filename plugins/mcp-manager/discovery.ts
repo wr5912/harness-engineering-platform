@@ -29,6 +29,7 @@ export async function discover<T>(server: any, kind: string, run: (server: any) 
     && (!key.startsWith('platform') || ['platformWorkspaceId', 'platformComposition', 'platformToolResources'].includes(key))))
   const key = createHash('sha256').update(JSON.stringify([kind, fingerprint])).digest('hex')
   let job = jobs.get(key)
+  if (job && typeof server.platformMcpObserveReuse === 'function') server.platformMcpObserveReuse(job.server)
   if (!job) {
     if (queue.length >= 32) throw new Error(`服务 ${server.id}：发现任务队列已满（4 个执行、32 个等待）；请稍后重试`)
     const controller = new AbortController(), signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])

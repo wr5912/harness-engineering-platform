@@ -17,41 +17,28 @@ const managerEntries = new Map([
   ['harness-mcp-manager-core', 'mcp-client-core.ts'],
   ['harness-mcp-manager-server', 'mcp-platform-gateway.ts'],
   ['harness-mcp-manager-openapi', 'openapi.ts'],
-  ['harness-mcp-manager-client', 'client.tsx'],
+  ['harness-mcp-manager-client', 'platform-client.tsx'],
 ])
 export const managerSources: Plugin = {
   name: 'mcp-manager-sources',
   setup(build) {
     build.onResolve({ filter: /^harness-mcp-/ }, args => {
       const path = managerEntries.get(args.path)
+      if (path === 'platform-client.tsx') return { path: resolve(managerSource, path) }
       if (path) return { path, namespace: 'manager-source' }
     })
     build.onResolve({ filter: /^\.\/(?:mcp-client-core|mcp-group-server|openapi)\.ts$/, namespace: 'manager-source' }, ({ path }) =>
       ({ path: path.slice(2), namespace: 'manager-source' }))
     build.onLoad({ filter: /.*/, namespace: 'manager-source' }, async ({ path }) => {
       let contents = await readFile(resolve(managerSource, path), 'utf8')
-      if (path === 'client.tsx') {
-        const original = contents
-        const start = original.indexOf('    const formName =')
-        const end = original.indexOf('    function apply(ctx)')
-        if (start < 0 || end <= start) throw new Error('MCP 管理客户端装载合同已变化')
-        const client = original.slice(start, end)
-        contents = `import * as React from 'react'; const { useEffect, useState, useRef } = React;
-import { connectionIssue } from './connection.ts';
-import { copyText } from './clipboard.ts';
-import { matchResourceAddress } from './resource-address.ts';
-import { createParameterEditor, initialArguments, parameterErrors, templateParameterSchema } from './debug-parameters.tsx';
-const ParameterEditor = createParameterEditor(React);
-${client}
-export { Manager };`
-      } else if (path === 'mcp-client-core.ts') {
+      if (path === 'mcp-client-core.ts') {
         contents = contents
           .replace("transport: 'streamable-http',\n              serverName:", "transport: 'streamable-http',\n              ...(server.platformComposition ? { toolCallTimeoutMs: 36 * 60_000 } : {}),\n              serverName:")
           .replace('Boolean(server.specUrl || resolvedUrl(server))', 'Boolean(server.platformComposition || server.specUrl || resolvedUrl(server))')
           .replace('!(server.specUrl || resolvedUrl(server))', '!(server.platformComposition || server.specUrl || resolvedUrl(server))')
           .replace('source.tools.map(({ name, description }: any) => ({ name, description }))', 'source.tools.map(({ name, description, inputSchema }: any) => ({ name, description, inputSchema }))')
         // 从同一个原生 HTTP 处理函数提取业务 dispatch，供 AI 工具复用。
-        const adminStart = contents.indexOf("  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager'")
+        const adminStart = contents.indexOf("  if (registerTransport) ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/mcp-manager'")
         const dispatchStart = contents.indexOf('      const server = current.servers.find', adminStart)
         const dispatchEnd = contents.indexOf('    } catch (error)', dispatchStart)
         if (adminStart < 0 || dispatchStart < 0 || dispatchEnd < 0) throw new Error('MCP 管理 dispatch 合同已变化')
@@ -73,7 +60,7 @@ export { Manager };`
 ` + contents.slice(dispatchEnd)
         contents = contents.slice(0, adminStart) + dispatcher + contents.slice(adminStart)
       }
-      return { contents, loader: path === 'client.tsx' ? 'tsx' : 'ts', resolveDir: managerSource }
+      return { contents, loader: 'ts', resolveDir: managerSource }
     })
   },
 }

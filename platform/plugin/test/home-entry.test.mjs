@@ -3,13 +3,13 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import test from 'node:test'
 import { build } from 'esbuild'
-import { GENERAL_PLACEHOLDER, HOME_SUBTITLE, PLATFORM_SLOGAN, homeTaskRequest } from '../src/home-entry.ts'
+import { GENERAL_PLACEHOLDER, PLATFORM_SLOGAN, homeTaskRequest } from '../src/home-entry.ts'
 import { createPlatformUpdates } from '../src/realtime/client.ts'
 
 const require = createRequire(import.meta.url)
 const compile = async entry => (await build({ entryPoints: [new URL(entry, import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', loader: { '.svg': 'dataurl' }, external: ['react', 'react/jsx-runtime', 'react-dom/server', '@deepseek-ai/dsh-client-ui-primitives'] })).outputFiles[0].text
 const homeSource = await compile('../src/home.tsx'), loginSource = await compile('../src/login.tsx')
-const experiment = 'EXP-alpha-001-r123456abcdef'
+const experiment = 'business:alpha@fixture-v1'
 const runId = 'run-12345678-1234-4234-8234-123456789abc'
 const exampleAsset = {
   agent_id: 'zz-test-0123456789abcdef', case_id: 'U-SAMPLE-LIST-001', plugin_id: 'sample-list-tool',
@@ -36,7 +36,7 @@ function localClock(initial = Date.parse('2026-10-29T08:00:00Z')) {
     advance(duration) { now += duration; for (const [id, timer] of timers) if (timer.at <= now) { timers.delete(id); timer.callback() } },
   }
 }
-function home({ example = false, exampleCase = true, exampleTools = true, declaredExample = exampleAsset, noRuns = false, runVerdict = 'passed', runStatus = 'completed', runsFixture, agentsFixture = [{ id: 'alpha', name: '行业简报助手' }], experimentsFixture = [{ id: experiment, agent_id: 'alpha', change: {} }], historicalExperimentsFixture = [], failStart = false, sessionFixture, controlsFixture = [], active = true, intercept, storage = memoryStorage(), username = 'admin', workspaceRoot = '/test-assets', workspaceId = 'workspace-test', managementRoots, accountError = false, clock, beforeStart } = {}) {
+function home({ example = false, exampleCase = true, exampleTools = true, declaredExample = exampleAsset, noRuns = false, runVerdict = 'passed', runStatus = 'completed', runsFixture, agentsFixture = [{ id: 'alpha', name: '行业简报助手' }], failStart = false, sessionFixture, controlsFixture = [], active = true, intercept, storage = memoryStorage(), username = 'admin', workspaceRoot = '/test-assets', workspaceId = 'workspace-test', managementRoots, accountError = false, clock, beforeStart } = {}) {
   const states = [], dependencies = [], cleanups = [], calls = [], tasks = [], navigations = [], assistantSelections = [], projectionRefreshes = []
   let cursor = 0, effects = [], changed = false, tree
   const react = { ...require('react'),
@@ -51,14 +51,14 @@ function home({ example = false, exampleCase = true, exampleTools = true, declar
   const browserWindow = { setTimeout: clock?.setTimeout ?? setTimeout, clearTimeout: clock?.clearTimeout ?? clearTimeout,
     addEventListener(type, fn) { if (!navigationListeners.has(type)) navigationListeners.set(type, new Set()); navigationListeners.get(type).add(fn) }, removeEventListener(type, fn) { navigationListeners.get(type)?.delete(fn) } }
   const module = { exports: {} }
-  vm.runInNewContext(homeSource, { module, exports: module.exports, Error, Date: clock?.Date ?? Date, sessionStorage: storage, window: browserWindow, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? primitives : require(name) })
+  vm.runInNewContext(homeSource, { module, exports: module.exports, Error, AbortSignal, Date: clock?.Date ?? Date, sessionStorage: storage, window: browserWindow, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? primitives : require(name) })
   const demo = declaredExample ?? exampleAsset
   const source = `business:${demo.agent_id}`
   let inventory = { root: workspaceRoot, workspace: { id: workspaceId, legacyRoots: [], ...(managementRoots ? { managementRoots } : {}) }, observed_at: '2026-10-16T00:00:00Z', agents: [{ id: 'alpha' }, ...(example ? [{ id: demo.agent_id }] : [])], experiments: [], runs: [],
     ...(declaredExample ? { home_example: declaredExample } : {}) }
   const updates = createPlatformUpdates()
   const sessionSnapshot = sessionFixture ?? { ids: [], byId: {}, projectionsBySession: {}, phase: 'ready' }
-  const props = { active, catalog: { subscribe() { return () => {} }, getSnapshot() { return { status: 'ready', inventory } }, refresh: async () => {} },
+  const props = { active, account: accountError ? { username: '', error: '账号暂不可读' } : { username }, catalog: { subscribe() { return () => {} }, getSnapshot() { return { status: 'ready', inventory } }, refresh: async () => {} },
     sessions: { list: { subscribe() { return () => {} }, getSnapshot() { return sessionSnapshot } }, refresh: async () => {}, refreshProjections: async id => { projectionRefreshes.push(id) } },
     assistant: { select: async id => { assistantSelections.push(id) } },
     updates, navigate: target => navigations.push(target),
@@ -67,11 +67,12 @@ function home({ example = false, exampleCase = true, exampleTools = true, declar
       calls.push({ method, body })
       const intercepted = intercept?.(method, body)
       if (intercepted !== undefined) return await intercepted
-      if (method === 'auth/current') return accountError ? { ok: false, error: { message: '账号暂不可读' } } : { ok: true, value: { username } }
-      if (method === 'home') return { ok: true, value: { recent_runs: runsFixture ?? (noRuns ? [] : [{ id: runId, agent_id: 'alpha', experiment_id: experiment, status: runStatus, effective_verdict: runVerdict, created_at: '2026-10-16T00:00:00Z' }]), instances: { ok: true, value: { instances: [] } }, mcp: { ok: true, value: { connections: [] } } } }
+      if (method === 'home/runs') return { ok: true, value: runsFixture ?? (noRuns ? [] : [{ id: runId, agent_id: 'alpha', experiment_id: experiment, status: runStatus, effective_verdict: runVerdict, created_at: '2026-10-16T00:00:00Z' }]) }
+      if (method === 'instances/overview') return { ok: true, value: { instances: [] } }
+      if (method === 'mcp/list') return { ok: true, value: { connections: [] } }
       if (method === 'mcp/control/status') return { ok: true, value: { configuration: { riskAssessment: { configured: true } }, riskFacts: [] } }
       if (method === 'agents/eval/list') return { ok: true, value: { runs: controlsFixture, errors: [] } }
-      if (method === 'agents/list') return { ok: true, value: { agents: agentsFixture, experiments: experimentsFixture, historical_experiments: historicalExperimentsFixture } }
+      if (method === 'agents/identity') return { ok: true, value: { agents: agentsFixture } }
       if (method === 'agents/detail') return { ok: true, value: { agent: { id: body.agent_id, manifest: { active_experiment: body.experiment_id || experiment } }, experiment: { id: body.experiment_id || experiment }, selection: { basis: body.experiment_id ? 'explicit' : 'active_experiment' }, versions: [{ id: body.experiment_id || experiment }], evaluation: { cases: [{ id: 'U-BUSINESS-001' }] } } }
       if (method === 'agents/business/detail') return { ok: true, value: { id: demo.agent_id, name: demo.title, source_id: body.source } }
       if (method === 'agents/cases/list') return { ok: true, value: { cases: exampleCase ? [{ id: demo.case_id }] : [] } }
@@ -144,7 +145,22 @@ test('父工作区和业务仓会话均出现在继续处理，程序仓会话�
     await ui.settle()
     assert.match(ui.text(), /manager-session/); assert.match(ui.text(), /business-session/); assert.match(ui.text(), /data-session/)
     assert.doesNotMatch(ui.text(), /program-session/)
-    assert.deepEqual(ui.projectionRefreshes.sort(), ids.slice(0, 3).sort())
+    assert.deepEqual(ui.projectionRefreshes, [])
+  } finally { ui.cleanup() }
+})
+
+test('原生会话请求完成早于快照发布时不报错，迟到的有效快照撤销超时', async () => {
+  const clock = localClock(), session = { ids: [], byId: {}, projectionsBySession: {}, phase: 'pending' }
+  const ui = home({ clock, sessionFixture: session, noRuns: true })
+  try {
+    await ui.settle()
+    assert.doesNotMatch(ui.text(), /会话列表暂不可读/)
+    assert.equal(ui.label('继续处理').props['aria-busy'], true)
+    clock.advance(10_000); await ui.settle()
+    assert.match(ui.text(), /会话列表暂不可读/)
+    session.phase = 'ready'; await ui.settle()
+    assert.doesNotMatch(ui.text(), /会话列表暂不可读/)
+    assert.equal(ui.label('继续处理').props['aria-busy'], false)
   } finally { ui.cleanup() }
 })
 
@@ -291,7 +307,7 @@ test('继续工作读取较早待确认会话，跨会话与活动 Run 按待处
   ] })
   try {
     await ui.settle()
-    assert.equal(ui.projectionRefreshes.length, 13)
+    assert.equal(ui.projectionRefreshes.length, 0)
     const rows = ui.nodes().filter(node => node.type === 'article' && node.props.className === 'harness-continue-item')
     assert.match(ui.text(rows[0]), /会话 12.*待确认/s)
     assert.match(ui.text(rows[1]), /行业简报助手.*智能体评测.*运行中/s)
@@ -324,7 +340,7 @@ test('业务未通过、无法判定与执行失败的 Run 进入继续处理，
     const rows = ui.nodes().filter(node => node.type === 'article' && node.props.className === 'harness-continue-item')
     assert.equal(rows.length, 4, '摘要只展示前四项，同一 Run 合并对应 Job')
     const title = row => ui.nodes(row).find(node => node.props?.className === 'harness-continue-title')
-    assert.match(ui.text(title(rows[0])), /行业简报助手.*v001-r123456abcdef.*智能体评测.*结果待处理/s)
+    assert.match(ui.text(title(rows[0])), /行业简报助手.*fixture-v1.*智能体评测.*结果待处理/s)
     assert.match(ui.text(rows[0]), /执行结束.*业务未通过/s)
     assert.match(ui.text(rows[1]), /结论待核实/)
     assert.match(ui.text(rows[2]), /执行失败.*尚无业务结论/s)
@@ -345,34 +361,32 @@ test('最近评测按确认顺序拆分对象列，完整版本与原始跳转�
   const variant = 'VAR-alpha-001-rabcdef123456'
   const base = { agent_id: 'alpha', agent_name: '不应作为所属智能体的Candidate名称', status: 'completed', effective_verdict: 'passed', created_at: '2026-11-04T08:00:00Z' }
   const ui = home({ runsFixture: [{ ...base, id: runId, experiment_id: experiment }, { ...base, id: 'variant-run', experiment_id: variant }],
-    agentsFixture: [{ id: 'alpha', name: 'Candidate名称', manifest: { name: '所属智能体' } }],
-    experimentsFixture: [{ id: experiment, change: {} }, { id: variant, change: { variant_name: '不应展示的变体名称' } }] })
+    agentsFixture: [{ id: 'alpha', name: '所属智能体' }] })
   try {
     await ui.settle()
     const table = ui.nodes().find(node => node.props?.className === 'harness-home-run-table')
     assert.deepEqual(ui.nodes(table).filter(node => node.type === 'th').map(node => ui.text(node)), ['所属智能体', '被测版本', '对象类型', '执行状态', '评测结论', '时间', '操作'])
     const rows = ui.nodes(table).filter(node => node.type === 'tr' && node.props?.className === 'harness-run-row')
     const cells = row => ui.nodes(row).filter(node => node.type === 'td').map(node => ui.text(node))
-    assert.deepEqual(cells(rows[0]).slice(0, 3), ['所属智能体', 'v001-r123456abcdef', '智能体'])
+    assert.deepEqual(cells(rows[0]).slice(0, 3), ['所属智能体', 'fixture-v1', '智能体'])
     assert.deepEqual(cells(rows[1]).slice(0, 3), ['所属智能体', 'v001-rabcdef123456', '变体'])
     assert.doesNotMatch(ui.text(table), /Candidate名称|不应展示的变体名称/)
     await ui.nodes(rows[1]).find(node => node.type === 'button').props.onClick()
     assert.deepEqual({ ...ui.navigations.at(-1) }, { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: variant, run_id: 'variant-run' })
-    assert.equal(ui.calls.filter(call => call.method === 'agents/list').length, 1)
+    assert.equal(ui.calls.filter(call => call.method === 'agents/identity').length, 1)
   } finally { ui.cleanup() }
 })
 
-test('首页识别历史EXP变体，元数据失败时保留Run并明确类型待核对', async () => {
+test('首页保留缺少来源声明的历史 EXP，未确认类型显示待核对', async () => {
   const legacy = 'EXP-alpha-002'
   for (const unavailable of [false, true]) {
     const ui = home({ runsFixture: [{ id: runId, agent_id: 'alpha', experiment_id: legacy, status: 'completed', effective_verdict: 'passed' }],
-      historicalExperimentsFixture: [{ id: legacy, change: { variant_kind: 'end' } }],
-      intercept(method) { if (unavailable && method === 'agents/list') return { ok: false, error: { message: '对象声明不可读' } } } })
+      intercept(method) { if (unavailable && method === 'agents/identity') return { ok: false, error: { message: '对象声明不可读' } } } })
     try {
       await ui.settle()
       const row = ui.nodes().find(node => node.props?.className === 'harness-run-row')
       const type = ui.nodes(row).find(node => node.props?.['data-label'] === '对象类型')
-      assert.equal(ui.text(type), unavailable ? '待核对' : '变体')
+      assert.equal(ui.text(type), '待核对')
       assert.match(ui.text(row), /业务通过/)
       if (unavailable) assert.match(ui.text(), /对象信息读取失败.*对象声明不可读/)
     } finally { ui.cleanup() }
@@ -380,7 +394,7 @@ test('首页识别历史EXP变体，元数据失败时保留Run并明确类型�
 })
 
 test('Run 索引读取失败时不把继续处理误判为空', async () => {
-  const ui = home({ intercept(method) { if (method === 'home') return { ok: false, error: { message: 'Run 索引不可读' } } } })
+  const ui = home({ intercept(method) { if (method === 'home/runs') return { ok: false, error: { message: 'Run 索引不可读' } } } })
   try {
     await ui.settle()
     assert.match(ui.text(), /继续处理暂无法核对全部结果/)
@@ -406,13 +420,30 @@ test('首页评测图只汇总当前最近记录，执行中或执行失败不�
     assert.deepEqual(Object.fromEntries(chart.props.segments.filter(item => item.count).map(item => [item.key, item.count])), {
       passed: 1, unreviewed: 1, 'execution-failed': 1, unfinished: 1, unknown: 1,
     })
-    assert.equal(ui.calls.filter(call => call.method === 'home').length, 1, '图表直接复用首页读取，不新增请求')
+    assert.equal(ui.calls.filter(call => call.method === 'home/runs').length, 1, '图表直接复用首页读取，不新增请求')
   } finally { ui.cleanup() }
 })
 
 test('首页突出任务输入、同层快捷入口和继续工作，登录承接品牌口号', async () => {
   const ui = home()
-  try { await ui.settle(); assert.match(ui.text(), /用 AI 构建和管理智能体/); assert.ok(ui.text().includes(HOME_SUBTITLE)); assert.equal(ui.label('业务任务').props.placeholder, GENERAL_PLACEHOLDER); assert.equal(ui.label('业务任务').props.rows, 1); assert.equal(ui.button('开始任务').props.disabled, true); assert.equal(ui.text().includes(PLATFORM_SLOGAN), false); assert.ok(ui.nodes().some(node => node.props?.className === 'harness-home-workspace')); assert.ok(ui.nodes().some(node => node.props?.className === 'harness-home-shortcuts')); assert.equal(ui.button('自由咨询'), undefined, '默认输入即自由咨询，不额外占用手机首屏'); const layout = ui.nodes().find(node => node.props?.className === 'harness-home-workspace'); assert.deepEqual(Array.from(layout.props.children, child => child.props.className), ['harness-home-primary', 'harness-home-secondary']); assert.match(ui.text(layout.props.children[0]), /继续处理.*最近评测/s); assert.match(ui.text(layout.props.children[1]), /工作区概况.*从一个可验证的目标开始/s); await ui.click('查看结果'); assert.deepEqual({ ...ui.navigations.at(-1) }, { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: experiment, run_id: runId }) } finally { ui.cleanup() }
+  try {
+    await ui.settle()
+    assert.match(ui.text(), /用 AI 构建和管理智能体/)
+    assert.doesNotMatch(ui.text(), /工程工作台 · WORKSPACE|先处理需要你参与的事项|来自当前工作区的实际观察/)
+    assert.ok(ui.nodes().some(node => node.props?.label === '任务处理说明' && node.props?.text.includes('先展示方案与影响')))
+    assert.equal(ui.label('业务任务').props.placeholder, GENERAL_PLACEHOLDER)
+    assert.equal(ui.label('业务任务').props.rows, 1)
+    assert.equal(ui.button('开始任务').props.disabled, true)
+    assert.equal(ui.text().includes(PLATFORM_SLOGAN), false)
+    assert.ok(ui.nodes().some(node => node.props?.className === 'harness-home-shortcuts'))
+    assert.equal(ui.button('自由咨询'), undefined, '默认输入即自由咨询，不额外占用手机首屏')
+    const layout = ui.nodes().find(node => node.props?.className === 'harness-home-workspace')
+    assert.deepEqual(Array.from(layout.props.children, child => child.props.className), ['harness-home-primary', 'harness-home-secondary'])
+    assert.match(ui.text(layout.props.children[0]), /继续处理.*最近评测/s)
+    assert.match(ui.text(layout.props.children[1]), /工作区概况.*从一个可验证的目标开始/s)
+    await ui.click('查看结果')
+    assert.deepEqual({ ...ui.navigations.at(-1) }, { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: experiment, run_id: runId })
+  } finally { ui.cleanup() }
   const module = { exports: {} }; vm.runInNewContext(loginSource, { module, exports: module.exports, require })
   const slogan = module.exports.loginPage('/hep/login').match(/<h2>([\s\S]*?)<\/h2>/)?.[1].replace(/<[^>]+>/g, '')
   assert.equal(slogan, PLATFORM_SLOGAN)
@@ -453,7 +484,7 @@ test('四类快捷任务仅凭描述进入对应意图，不预选智能体、�
       assert.equal(ui.tasks[0].root, '/test-assets'); assert.equal(ui.tasks[0].context.page, 'home')
       assert.equal(ui.tasks[0].context.skill, entry.skill); assert.equal(ui.tasks[0].context.workflow, entry.workflow); assert.equal(ui.tasks[0].context.entry_intent, entry.mode)
       for (const key of ['agent_id', 'experiment_id', 'source', 'run_id', 'evaluation_case_ids']) assert.equal(ui.tasks[0].context[key], undefined)
-      assert.equal(ui.calls.filter(call => call.method === 'agents/list').length, 1, '仅摘要读取一次对象元数据，快捷任务不追加选择器请求')
+      assert.equal(ui.calls.filter(call => call.method === 'agents/identity').length, 1, '仅摘要读取一次对象元数据，快捷任务不追加选择器请求')
       assert.equal(ui.calls.some(call => call.method === 'agents/detail'), false)
     } finally { ui.cleanup() }
   }
@@ -488,16 +519,18 @@ test('首页按实际业务域刷新摘要，助手事件及模式切换不触�
   try {
     await ui.settle()
     const count = method => ui.calls.filter(call => call.method === method).length
-    const initial = count('home')
+    const initial = count('home/runs')
     const initialJobs = count('agents/eval/list')
     for (const label of ['构建智能体', '评测效果', '改进能力', '管理实例与工具', '自由咨询']) await ui.click(label)
     for (let index = 0; index < 5; index++) { ui.invalidate(['assistant']); await ui.settle() }
-    assert.equal(count('home'), initial)
+    assert.equal(count('home/runs'), initial)
     assert.equal(count('agents/eval/list'), initialJobs, '助手状态更新不重读评测任务或清空已读取结果')
     for (const domain of ['instances', 'mcp', 'agents', 'catalog']) { ui.invalidate([domain]); await ui.settle() }
-    assert.equal(count('home'), initial + 4)
-    assert.equal(count('agents/eval/list'), initialJobs + 1)
-    assert.equal(count('agents/list'), 3, '首次、agents及catalog变化更新对象身份；模式和助手事件不触发读取')
+    assert.equal(count('home/runs'), initial + 2)
+    assert.equal(count('instances/overview'), 2)
+    assert.equal(count('mcp/list'), 2)
+    assert.equal(count('agents/eval/list'), initialJobs + 2)
+    assert.equal(count('agents/identity'), 3, '首次、agents及catalog变化更新对象身份；模式和助手事件不触发读取')
     assert.equal(count('agents/detail'), 0)
   } finally { ui.cleanup() }
 })
@@ -506,7 +539,7 @@ test('首页摘要后台请求不阻断评测和改进，也不会给任务注�
   let hold = false
   const pending = []
   const ui = home({ intercept(method) {
-    if (hold && method === 'home') return new Promise(resolve => pending.push(resolve))
+    if (hold && method === 'home/runs') return new Promise(resolve => pending.push(resolve))
   } })
   try {
     await ui.settle(); hold = true; ui.invalidate(['agents']); await ui.settle()
@@ -515,7 +548,7 @@ test('首页摘要后台请求不阻断评测和改进，也不会给任务注�
       await ui.click(label); assert.equal(ui.button(action).props.disabled, false); await ui.submit()
       assert.equal(ui.tasks.at(-1).context.agent_id, undefined); assert.equal(ui.tasks.at(-1).context.run_id, undefined)
     }
-    pending[0]({ ok: true, value: { recent_runs: [], instances: { ok: true, value: { instances: [] } }, mcp: { ok: true, value: { connections: [] } } } }); await ui.settle()
+    pending[0]({ ok: true, value: [] }); await ui.settle()
     assert.equal(ui.tasks.length, 2)
   } finally { ui.cleanup() }
 })
@@ -688,7 +721,6 @@ test('工作区来源变化时立即隐藏旧草稿，回到原工作区才恢�
     await ui.settle(); ui.change('业务任务', '原工作区的任务')
     ui.switchWorkspace('/other-assets', 'other-workspace')
     assert.equal(ui.label('业务任务').props.value, '')
-    assert.equal(ui.label('业务任务').props.disabled, true)
     await ui.settle(); assert.equal(ui.label('业务任务').props.value, '')
     ui.switchWorkspace('/test-assets', 'workspace-test')
     await ui.settle(); assert.equal(ui.label('业务任务').props.value, '原工作区的任务')
@@ -815,7 +847,7 @@ test('摘要刷新保留条目和已知数字，加载状态不插入正文且�
   let hold = false
   const pending = new Map()
   const ui = home({ runVerdict: 'failed', controlsFixture: [{ run_id: 'run-88888888-8888-4888-8888-888888888888', run_created: true, status: 'running', agent_id: 'alpha', experiment_id: experiment }],
-    intercept(method) { if (hold && ['home', 'agents/eval/list', 'mcp/control/status'].includes(method)) return new Promise(resolve => pending.set(method, resolve)) } })
+    intercept(method) { if (hold && ['home/runs', 'agents/eval/list', 'mcp/control/status'].includes(method)) return new Promise(resolve => pending.set(method, resolve)) } })
   try {
     await ui.settle()
     const entries = () => ui.nodes(ui.label('继续处理')).filter(node => node.props?.className === 'harness-continue-item')
@@ -824,7 +856,7 @@ test('摘要刷新保留条目和已知数字，加载状态不插入正文且�
     const values = stats().map(node => ui.text(ui.nodes(node).find(child => child.type === 'strong')))
     const chart = () => ui.nodes().find(node => node.type?.name === 'DistributionChart')
     const distribution = JSON.stringify(chart().props.segments)
-    hold = true; ui.invalidate(['agents']); await ui.settle()
+    hold = true; ui.invalidate(['agents', 'mcp']); await ui.settle()
     assert.equal(ui.label('继续处理').props['aria-busy'], true)
     assert.deepEqual(entries().map(node => ui.text(node)), before)
     assert.deepEqual(stats().map(node => ui.text(ui.nodes(node).find(child => child.type === 'strong'))), values)
@@ -834,7 +866,7 @@ test('摘要刷新保留条目和已知数字，加载状态不插入正文且�
     assert.equal(ui.nodes(ui.label('继续处理')).some(node => node.type === 'p' && node.props?.role === 'status'), false)
     assert.ok(ui.nodes(ui.label('继续处理')).some(node => node.props?.role === 'status' && node.props['aria-label'] === '更新继续处理事项'))
     assert.doesNotMatch(ui.text(), /正在读取已有会话|正在读取 Run|正在更新，显示/)
-    pending.get('home')({ ok: false, error: { message: '上游暂不可用' } })
+    pending.get('home/runs')({ ok: false, error: { message: '上游暂不可用' } })
     pending.get('agents/eval/list')({ ok: false, error: { message: '任务列表失败' } })
     pending.get('mcp/control/status')({ ok: false, error: { message: '风险读取失败' } })
     await ui.settle()
@@ -848,24 +880,24 @@ test('摘要刷新保留条目和已知数字，加载状态不插入正文且�
 })
 
 test('首页隐藏只记脏，首次慢请求及在途通知共用单批刷新，恢复补一次', async () => {
-  const waiting = [], endpoints = new Set(['home', 'agents/list', 'agents/eval/list', 'mcp/control/status'])
+  const waiting = [], endpoints = new Set(['home/runs', 'agents/identity', 'agents/eval/list'])
   let slow = true, activeReads = 0, maximum = 0
   const ui = home({ active: false, intercept(method) {
     if (!slow || !endpoints.has(method)) return
     activeReads++; maximum = Math.max(maximum, activeReads)
-    return new Promise(resolve => waiting.push(() => { activeReads--; resolve(method === 'home' ? { ok: true, value: { recent_runs: [], instances: { ok: true, value: { instances: [] } }, mcp: { ok: true, value: { connections: [] } } } } : method === 'agents/list' ? { ok: true, value: { agents: [], experiments: [] } } : method === 'agents/eval/list' ? { ok: true, value: { jobs: [] } } : { ok: true, value: { riskFacts: [] } }) }))
+    return new Promise(resolve => waiting.push(() => { activeReads--; resolve(method === 'home/runs' ? { ok: true, value: [] } : method === 'agents/identity' ? { ok: true, value: { agents: [], experiments: [] } } : method === 'agents/eval/list' ? { ok: true, value: { jobs: [] } } : { ok: true, value: { riskFacts: [] } }) }))
   } })
   try {
     await ui.settle(); const before = ui.calls.length
     for (let n = 0; n < 3; n++) { ui.invalidate(['agents']); await ui.settle() }
     assert.equal(ui.calls.length, before)
-    ui.setActive(true); await ui.settle(); assert.equal(activeReads, 4)
+    ui.setActive(true); await ui.settle(); assert.equal(activeReads, 3)
     const started = ui.calls.length
     for (let n = 0; n < 3; n++) { ui.invalidate(['agents']); await ui.settle() }
     assert.equal(ui.calls.length, started)
     slow = false; waiting.splice(0).forEach(release => release()); await ui.settle()
-    assert.equal(ui.calls.length, started + 4)
-    assert.equal(maximum, 4, '同一批四个不同端点并行，不启动第二批')
+    assert.equal(ui.calls.length, started + 3)
+    assert.equal(maximum, 3, '同一批三个评测端点并行，不启动第二批')
     ui.setActive(false); await ui.settle(); const hidden = ui.calls.length
     ui.invalidate(['agents']); ui.invalidate(['instances']); await ui.settle(); assert.equal(ui.calls.length, hidden)
     ui.setActive(true); await ui.settle(); assert.equal(ui.calls.length, hidden + 4)

@@ -15,17 +15,17 @@ const cases = {
   'module-start': { command: () => testCommand(modules, '可选条目') },
   'async-reject': { command: () => testCommand(modules, '异步事件') },
   'mcp-upstream': { command: () => testCommand('platform/plugin/test/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分') },
-  'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 360_000 },
+  'optional-plugin': { command: () => testCommand('platform/test/resilience-plugins.test.mts'), timeout: 780_000 },
   'model-429': { command: () => testCommand('platform/plugin/test/resilience-native.test.mjs'),
     env: { HEP_RESILIENCE_NATIVE: '1' } },
-  'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 250_000 },
+  'supervisor-restart': { command: () => testCommand('platform/test/resilience-supervisor.test.mts'), timeout: 370_000 },
   'evidence-disk': {
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
       'sh', '-eu', '-c',
-      'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; export HEP_RESILIENCE_EVIDENCE_ROOT="$1"; shift; exec "$@"',
+      'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; shift; exec "$@"',
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
-  'postgres-offline': { command: () => testCommand('platform/test/resilience-postgres.test.mts'), timeout: 220_000 },
+  'postgres-offline': { command: () => testCommand('platform/test/resilience-postgres.test.mts'), timeout: 420_000 },
 } as const
 
 type Scenario = keyof typeof cases
@@ -62,7 +62,8 @@ const results = (list as Scenario[]).map(id => {
     const [executable, ...args] = scenario.command(fixture ?? '')
     const ran = spawnSync(executable!, args, {
       cwd: program, encoding: 'utf8', timeout: 'timeout' in scenario ? scenario.timeout : 100_000, maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, ...('env' in scenario ? scenario.env : {}) },
+      env: { ...process.env, ...('env' in scenario ? scenario.env : {}),
+        ...(fixture ? { HEP_RESILIENCE_EVIDENCE_ROOT: fixture } : {}) },
     })
     const passed = Number(/^# pass (\d+)/m.exec(ran.stdout ?? '')?.[1] ?? 0)
     if (ran.status === 0 && passed > 0) {

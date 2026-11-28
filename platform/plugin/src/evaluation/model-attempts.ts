@@ -14,6 +14,14 @@ export type ModelAttempt = ModelAttemptContext & {
 }
 export type AttemptRecorder = (attempt: ModelAttempt) => void | Promise<void>
 
+export const MODEL_DELIVERY_RECEIPT = 'plugin:hep-model-meter/delivery'
+export type ModelDeliveryReceipt = {
+  delivery_seq: number
+  provider: string
+  model: string
+  usage: { input: number; output: number; total: number }
+}
+
 /** 原生输入与缓存桶互斥，reasoning 已包含在 output，缺失 aggregate 不补造。 */
 export function normalizeTokenUsage(usage: Record<string, any> | undefined) {
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0

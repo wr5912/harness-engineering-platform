@@ -1,3 +1,5 @@
+import { processBirth } from '../../platform/plugin/src/platform-entry.ts'
+import { defaultProgramRoot } from '../../platform/paths.mts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
@@ -92,7 +94,10 @@ async function fixture(t, mode = {}) {
   }))
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   const url = `http://127.0.0.1:${server.address().port}/hep/`
-  writeFileSync(join(root, 'config/business-access.json'), JSON.stringify({ gateway: { managementUrl: url } }))
+  const service = join(root, '.local/platform-service')
+  mkdirSync(service, { recursive: true })
+  writeFileSync(join(service, 'state.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid),
+    programRoot: defaultProgramRoot(), dataRoot: root, phase: 'running', publicUrl: url }))
   t.after(async () => { for (const socket of sockets) socket.terminate(); wss.close(); server.closeAllConnections(); await new Promise(done => server.close(done)); rmSync(root, { recursive: true, force: true }) })
   const options = { url, assetRoot: root, sessionId: session, helperPath: helper, irFile, expectedIRSha256: sha(ir), sampleIdsFile: idsFile, expectedIdsSha256: sha(ids),
     answersFile, expectedAnswersSha256: sha(answers), out: join(root, 'finalized') }

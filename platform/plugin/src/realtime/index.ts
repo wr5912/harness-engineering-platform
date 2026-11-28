@@ -6,12 +6,15 @@ import { existsSync, readdirSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import { gatewayProjectionPath } from '../business-control/route-projection.ts'
 import { PLATFORM_DOMAINS, type PlatformDomain } from './client.ts'
 
 export type PlatformInvalidation = { revision: number; domains: PlatformDomain[]; ids: string[] }
 type Options = { docker?: boolean; stateRoot?: string; minIntervalMs?: number }
 const IGNORED = new Set(['node_modules', '.git', '.venv', '__pycache__', 'lib', 'dist', '.cache', 'cache', 'asset-file-cache.json', 'history', 'RuntimeHOME', 'dsh-home', 'sessions', 'attachments'])
 const RUN_DIRECTORY = /^run-/
+const INSTANCE_DIRECTORY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const CONTAINER_LIFECYCLE_EVENTS = new Set(['create', 'start', 'stop', 'restart', 'die', 'destroy', 'kill', 'oom', 'pause', 'unpause', 'rename', 'health_status'])
 
 /** 观察已有事实源；通知只含稳定标识，不携带文件内容、配置或运行日志。 */
 export function createPlatformEvents(assetRoot: string, options: Options = {}) {
@@ -171,7 +174,12 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     // 凭据变更仅触发身份元数据回读；监听不读取或广播秘密文件内容。
     observePolling(workspaceLocalPath(root, 'agent-access'), ['instances'], 'state.json')
     observePolling(workspaceLocalPath(root, 'external-instances/records'), ['instances'])
-    observe(stateRoot, ['instances', 'agents'], true)
+    observe(stateRoot, ['instances', 'agents'], false)
+    for (const entry of entries(stateRoot)) if (entry.isDirectory() && INSTANCE_DIRECTORY.test(entry.name)) {
+      observe(join(stateRoot, entry.name), ['instances', 'agents'], false, ['instance.json', 'provider-rebind.json', 'runtime-image-switch.json'])
+    }
+    const projection = gatewayProjectionPath(root)
+    observe(dirname(projection), ['instances'], false, basename(projection))
     // 尚无实例目录时，观察其既有父目录以捕获首次登记。
     if (!existsSync(stateRoot)) observe(resolve(stateRoot, '..'), ['instances', 'agents'], false, basename(stateRoot))
   }
@@ -191,7 +199,8 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
           const labels = event.Actor?.Attributes
           const belongs = labels?.['io.hep.workspace'] === workspaceId
             || !labels?.['io.hep.workspace'] && labels?.['com.docker.compose.project']?.startsWith('dsh-dev-')
-          if (belongs) notify(['instances', 'agents'])
+          const action = event.Action
+          if (belongs && (CONTAINER_LIFECYCLE_EVENTS.has(action) || typeof action === 'string' && action.startsWith('health_status:'))) notify(['instances', 'agents'])
         } catch { /* Docker 的非 JSON 输出不进入客户端。 */ }
       }
       if (remaining.length > 64 * 1024) remaining = ''

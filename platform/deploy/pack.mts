@@ -27,6 +27,8 @@ import { copyBrowserTools } from './browser-image.mts'
 import { assertOfflineProgramDependencies, programDependencyProjects } from './program-dependencies.mts'
 import { frozenCompositionSourceDirectory, materializeFrozenCompositionSources, publishFrozenCompositions } from './frozen-compositions.mts'
 import { assertBundledManagerWorkspace } from './manager-workspace-state.mts'
+import { COMPOSITION_SERVICE_ID } from '../plugin/src/mcp/connections.ts'
+import { decode } from '../plugin/src/mcp/store.ts'
 
 export interface PackOptions {
   programRoot: string
@@ -126,14 +128,31 @@ export function copyProgram(programRoot: string, staging: string, assetsDir?: st
   return repository
 }
 
+function assertPackagedMcpGroups(path: string): void {
+  if (!existsSync(path)) return
+  let document: { schemaVersion?: number } | null
+  try { document = JSON.parse(readFileSync(path, 'utf8')) }
+  catch { throw new Error('安装包 MCP 配置 mcp/manager.json 无法读取或 JSON 无效') }
+  if (document?.schemaVersion !== 2) return
+  const { groups, servers } = decode(document)
+  const ids = new Set([COMPOSITION_SERVICE_ID, ...servers.map(server => server.id)])
+  for (const group of groups) {
+    for (const { serverId } of group.members) {
+      if (!ids.has(serverId)) throw new Error(`安装包 MCP 配置 mcp/manager.json 中分组 ${group.id} 引用了缺失的服务器 ${serverId}`)
+    }
+  }
+}
+
 function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.data)
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
-  copyDataState(dataRoot, target, !externalHome, ['.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
+  // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
+  copyDataState(dataRoot, target, !externalHome, ['.local/postgres', '.local/asset-dependencies', '.local/artifacts/agent-deployments', frozenCompositionSourceDirectory,
     managedProjectionDirectory, installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     `.local/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths], true)
+  assertPackagedMcpGroups(join(target, 'mcp/manager.json'))
   if (!externalHome) restrictManagerCredentialPermissions(join(target, '.local/platform-home'))
   initializeDeploymentInstanceState(target)
   for (const path of [join(target, 'mcp/manager.json'), join(staging, bundlePaths.repositories, 'data.bundle')]) {
@@ -263,6 +282,7 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   console.error('pack: 正在生成程序和数据仓库快照')
   const programRepository = copyProgram(programRoot, staging, options.assetsDir, options.includeWorkingTree)
   assertPackagedNativePnpm(join(staging, bundlePaths.program), join(offline, 'pnpm'))
+  const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
   commit = programRepository.commit
   dirty = programRepository.dirty
   const version = versionOf(join(staging, bundlePaths.program))
@@ -280,7 +300,6 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const frozenCompositions = dataRoot ? publishFrozenCompositions(staging) : []
   console.error('pack: 正在核对并收集标准 Runtime 镜像')
   const image = copyImage(options, staging)
-  const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
   const postgres = options.includeImage ? copyPostgresImage(staging, options.arch, options.assetsDir!) : undefined
   const hostResources = workspaceLocalPath(programRoot, 'docker-resources', options.arch)
   try { verifyDockerResourceFiles(hostResources, options.arch) }
@@ -328,7 +347,9 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   writeManifest(join(staging, bundlePaths.manifest), manifest)
   const archive = join(out, `${packageName}.zip`)
   console.error('pack: 正在压缩安装包')
+  const zipStarted = performance.now()
   zipCreate(staging, archive)
+  console.error(`pack: ZIP 归档用时 ${Math.round((performance.now() - zipStarted) / 1000)} 秒`)
   writeZipInstaller(out, 'platform')
   console.error('pack: 正在计算安装包校验和')
   const checksum = `${sha256File(archive)}  ${basename(archive)}\n`

@@ -12,6 +12,7 @@ import argparse
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr
 import fcntl
 import hashlib
+import hmac
 import io
 import http.cookiejar
 import json
@@ -33,6 +34,7 @@ import yaml
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from subprocess import Popen as start_sdk_worker
 from typing import NamedTuple
 
 if sys.version_info < (3, 10):
@@ -40,8 +42,9 @@ if sys.version_info < (3, 10):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from instance_startup import EVALUATION_STARTUP_QUEUE_SECONDS
 from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, effective_node, instance_desired_source, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
-from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
+from workspace_paths import InstancePortConflict, InstanceRegistry, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
 WEB_ADAPTER = ADAPTER.parent / "dsh-web"
@@ -290,7 +293,7 @@ def _model_policy(raw: object, agent_id: str, *, source: str, manifest_sha256: s
 
 def read_business_model_policy(repo: Path) -> dict:
     """读取安装配置中的业务默认模型，已安装旧现场保留 JSON 迁移入口。"""
-    program = ADAPTER.parents[2]
+    program = platform_service_root(ADAPTER.parents[2])
     if (program / "config/hep-platform.env").is_file():
         result = subprocess.run([NODE_EXECUTABLE, str(program / "platform/env/cli.mts"),
                                  "business-default", "--program-root", str(program), "--json"],
@@ -496,9 +499,12 @@ def assert_model_policy_current(policy: dict, *, repo: Path = REPO, contract: di
 
 
 def model_policy_patch(policy: dict, local_routes: list[dict] | None = None, *, business: bool = False) -> str:
-    if policy["source"] == "analysis-runtime":
-        return json.dumps(policy["patch"], ensure_ascii=False, indent=2) + "\n" if policy["patch"] else "[]\n"
-    config = {"agentId": policy["agent_id"], "allowed": policy["allowed"]}
+    observing = policy["source"] == "analysis-runtime"
+    if observing and (business or local_routes is not None):
+        raise ValueError("独立评审模型计量不能与业务模型授权合并")
+    config = {"agentId": policy["agent_id"], "allowed": [] if observing else policy["allowed"]}
+    if observing:
+        config["observationOnly"] = True
     if business:
         config["assetRoot"] = "/opt/harness-business-assets"
     if local_routes:
@@ -620,9 +626,9 @@ def project_workspace_seed(contract: dict) -> str | None:
 
 
 def uses_project_workspace(contract: dict) -> bool:
-    # Web 按受信启动阶段选装任务目录。SDK 保留来源显式声明的项目副本。
+    # 托管 Web 实例有独立的任务目录。非托管 Web 和归因运行保留只读来源。
     if contract.get("profile") == "web" or contract.get("business_control"):
-        return (contract.get("business_control") or {}).get("identity_mode") == "development"
+        return bool(contract.get("business_control"))
     return project_workspace_seed(contract) is not None
 
 
@@ -736,6 +742,9 @@ def compose_env(contract: dict, mode: str, port: int, name: str,
             if analysis_workspace else contract.get("runtime_profile_manifest", contract.get("profile_manifest", str(ADAPTER / "verification-home-controls/web-profile.package.json")))
         ),
     })
+    fallback_image = image_id or contract["image"].get("image_id")
+    if fallback_image:
+        environment["DSH_FALLBACK_VOLUME"] = instance_fallback_volume(name, fallback_image, project_name(name))
     seed_profile = (str(ADAPTER / "verification-home-controls/web-profile.package.json") if analysis_workspace
                     else contract.get("profile_manifest", environment["DSH_WEB_PROFILE_MANIFEST_HOST"]))
     environment["DSH_WEB_PROFILE_SEED_DIR_HOST"] = contract.get("runtime_profile_seed_directory") or str(Path(seed_profile).parent)
@@ -801,6 +810,7 @@ def source_optional_env_names(contract: dict) -> list[str]:
 def ambient_runtime_environment() -> dict[str, str]:
     """直接启动时剥离上游平台进程标记的受管模型凭据。"""
     environment = os.environ.copy()
+    environment.pop("HEP_INSTANCE_PREVIEW_KEY", None)
     injected = environment.pop("HEP_PLATFORM_INJECTED_LLM_API_KEY_REF", None)
     if injected in ("DEEPSEEK_API_KEY", "LOCAL_LLM_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY"):
         environment.pop(injected, None)
@@ -881,7 +891,51 @@ def existing_runtime_environment(args: argparse.Namespace, contract: dict,
             raise ValueError()
     except (OSError, ValueError):
         fail(f"实例 {args.name} 的运行环境 secret 缺失或不可读取，原实例未停止")
-    return declared_runtime_environment(contract, args.analysis_workspace, saved)
+    names = required_env_names(contract, args.analysis_workspace)
+    if not args.analysis_workspace:
+        names += source_optional_env_names(contract)
+        names += list(contract.get("asset_dependencies", {}).get("environment", {}))
+    return {name: saved[name] for name in names if name in saved}
+
+
+def resolve_launch_environment(args: argparse.Namespace, contract: dict,
+                               current: tuple[Path, dict] | None, *, preserve_applied: bool = False) -> tuple[dict, dict, list[str]]:
+    """预览与执行使用同一快照。兼容值仅来自当前实例受管 secret。"""
+    analysis = args.analysis_workspace
+    applied = existing_runtime_environment(args, contract, current)
+    saved = applied or {}
+    previous = current[1].get("runtime_environment_sources", {}) if current else {}
+    if not isinstance(previous, dict):
+        fail("已登记的实例环境来源无效，请核对实例登记")
+    if preserve_applied and applied is not None:
+        return saved, {name: previous.get(name, "instance-legacy") for name in saved}, []
+    retained = set(getattr(args, "retain_runtime_env", None) or [])
+    if retained - saved.keys():
+        fail("仅可保留已有实例已保存且仍由来源声明的环境变量")
+    configured = deployment_runtime_environment(REPO)
+    ambient = ambient_runtime_environment()
+    defaults = contract.get("environment_defaults", {})
+    assets = {} if analysis else contract.get("asset_dependencies", {}).get("environment", {})
+    if retained & assets.keys():
+        fail("资产装载路径由运行计划生成，不能保留为实例环境覆盖")
+    names = required_env_names(contract, analysis) + ([] if analysis else source_optional_env_names(contract))
+    values, origins = {}, {}
+    for name in dict.fromkeys(names):
+        sources = [
+            ("instance-override", saved, name in retained or previous.get(name) == "instance-override"),
+            ("deployment", configured, True),
+            ("instance-legacy", saved, previous.get(name) in (None, "instance-legacy") and name not in defaults),
+            ("process", ambient, True),
+            ("harness-default", defaults, True),
+        ]
+        for origin, source, enabled in sources:
+            if enabled and name in source:
+                values[name], origins[name] = source[name], origin
+                break
+    values.update(assets)
+    origins.update(dict.fromkeys(assets, "asset"))
+    changed = [name for name in sorted(values.keys() | saved.keys()) if values.get(name) != saved.get(name)]
+    return values, origins, changed
 
 
 def check_environment(contract: dict, analysis_workspace: str | None = None,
@@ -909,7 +963,8 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
                    analysis_workspace: bool = False, trusted_host: str | None = None,
                    unsafe_no_auth: bool = False, skip_testing_notice: bool = False,
                    plugin_node_modules: bool = False, bind_home: bool = False,
-                   image_fingerprint: str | None = None, schedule_compat: bool = False,
+                   image_fingerprint: str | None = None, image_id: str | None = None,
+                   fallback_origin: dict | None = None, schedule_compat: bool = False,
                    managed_patch_compat: bool = False, harness_runtime: bool = False,
                    project_workspace: bool = False, dependency_mounts: list[dict] = (),
                    asset_load_directory: str | None = None, workspace_env: bool = False,
@@ -927,132 +982,25 @@ def render_compose(template: str, *, mode: str, name: str, project: str, port: i
     if plugin_node_modules:
         fail("实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules")
     validate_trusted_host(trusted_host)
-    fallback_suffix = ""
-    if image_fingerprint:
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_fingerprint):
-            fail("镜像构建指纹格式无效，不能确定只读安装 fallback 卷")
-        fallback_suffix = "-" + image_fingerprint[7:19]
-
-    common = json.loads((ADAPTER / "instance.compose.json").read_text(encoding="utf-8"))
-    try:
-        compose = yaml.safe_load(template)
-        initializer = compose["services"]["home-init"]
-        runtime = {**common["service"], **compose["services"]["dsh"]}
-    except (yaml.YAMLError, KeyError, TypeError):
-        fail("Compose 模板必须定义 home-init 和 dsh 两个服务")
-    compose["name"] = project
-    compose["services"]["dsh"] = runtime
-    home_volume = f"{project}-home"
-    fallback_volume = f"{project}-fallback{fallback_suffix}"
-    compose["volumes"] = {fallback_volume: {}}
-    if not bind_home:
-        compose["volumes"][home_volume] = {}
-
-    def bind(source: str, target: str, read_only: bool = True) -> dict:
-        return {"type": "bind", "source": source, "target": target, "read_only": read_only}
-
-    def escape_literal(value: str) -> str:
-        return value.replace("$", "$$")
-
-    for service in (initializer, runtime):
-        mounts = []
-        for mount in service["volumes"]:
-            source = mount["source"]
-            target = mount["target"]
-            if target == EVALUATION_WAIT_CONTAINER and not evaluation_wait:
-                continue
-            if source.startswith("./"):
-                mount["source"] = escape_literal(str(ADAPTER / source[2:]))
-            if source == f"dsh-{mode}-trusted-fallback":
-                mount["source"] = fallback_volume
-            if source == f"dsh-{mode}-home":
-                if bind_home:
-                    mount = bind("${DSH_HOME_HOST:?实例 HOME 路径由启动器注入}", target, False)
-                else:
-                    mount["source"] = home_volume
-            if target == f"{CONTAINER_WORKSPACE}/.env" and (not workspace_env or analysis_workspace):
-                continue
-            if analysis_workspace and target in ("/opt/dsh-presets", "/opt/dsh-managed"):
-                continue
-            if analysis_workspace and target == CONTAINER_WORKSPACE:
-                mount = bind("${DSH_ANALYSIS_WORKSPACE_HOST:?归因 Run 根由启动器注入}", CONTAINER_ANALYSIS_WORKSPACE)
-            mounts.append(mount)
-        service["volumes"] = mounts
-
-    runtime["container_name"] = container_name(name, project)
-    runtime["network_mode"] = "host"
-    runtime["extra_hosts"] = ["host.docker.internal:host-gateway"]
-    if project != legacy_project_name(name):
-        labels = {"io.hep.workspace": workspace_id(REPO), "io.hep.instance": name}
-        initializer["labels"] = runtime["labels"] = labels
-        for volume in compose["volumes"].values():
-            volume["labels"] = labels
-        compose["networks"] = {"default": {"labels": labels}}
-
-    mounts = runtime["volumes"]
-    for mount in mounts:
-        if isinstance(mount, dict) and mount.get("target") == "/var/lib/dsh/profiles/web/node_modules":
-            mount["source"] = profile_modules or str(ADAPTER / "verification-home-controls/module-deny")
-    mounts.append(bind("${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}", "/opt/harness-config/sites.json"))
-    mounts.append(bind("${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}", MODEL_RUNTIME_CONTAINER))
-    mounts.append(bind("${DSH_MODEL_PATCH_HOST:?模型授权 Patch 由启动器注入}", MODEL_PATCH_CONTAINER))
-    if asset_load_directory:
-        mounts.append(bind(escape_literal(asset_load_directory), "/opt/harness-asset-load"))
-    if harness_runtime and not analysis_workspace:
-        mounts.append(bind("${DSH_MODEL_BINDING_HOST:?角色绑定插件由启动器注入}", MODEL_BINDING_CONTAINER))
-        mounts.append(bind("${DSH_CANDIDATE_SOURCE_HOST:?Candidate 来源由启动器注入}", "/opt/harness-candidate"))
-    if managed_patch_compat:
-        mounts.append(bind("${DSH_RUNTIME_MANAGED_PATCH_HOST:?兼容 Patch 由启动器注入}", "/opt/dsh-profile-compat/managed.patch.yml"))
-    if not analysis_workspace:
-        mounts.extend(bind(escape_literal(item["source"]), escape_literal(item["target"])) for item in dependency_mounts)
-    runtime["environment"].append("HARNESS_SITES_CONFIG=/opt/harness-config/sites.json")
-    if runtime_secret:
-        runtime.pop("env_file", None)
-        runtime["entrypoint"][1:1] = ["/opt/dsh-adapter/runtime-environment.mts"]
-        runtime["secrets"] = [RUNTIME_ENV_SECRET]
-        compose["secrets"] = {RUNTIME_ENV_SECRET: {"file": "./" + RUNTIME_ENV_SECRET_FILE}}
-    else:
-        runtime["environment"].extend(dict.fromkeys(runtime_env_names))
-    if analysis_workspace:
-        runtime["working_dir"] = CONTAINER_ANALYSIS_WORKSPACE
-    elif project_workspace:
-        mounts.append(bind("${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}", CONTAINER_PROJECT_WORKSPACE, False))
-        runtime["working_dir"] = CONTAINER_PROJECT_WORKSPACE
-        environment = runtime["environment"]
-        environment[environment.index("DSH_PERMISSION_MODE=read-only")] = "DSH_PERMISSION_MODE=workspace-write"
-
-    command = runtime["command"]
-    if analysis_workspace:
-        index = next((index for index, arg in enumerate(command) if arg.startswith("${DSH_MANAGED_PATCH:")), None)
-        if not index or command[index - 1] != "--patch":
-            fail("Compose 模板缺少业务 managed patch")
-        del command[index - 1:index + 1]
-    if not command or command.pop() != "--no-open":
-        fail("Compose 模板命令须以 --no-open 结束")
-    patches = (
-        (schedule_compat, "/opt/dsh-adapter/schedule-compat/cordis.patch.yml"),
-        (asset_load_directory, "/opt/dsh-adapter/instance-load.patch.yml"),
-        (unsafe_no_auth, UNSAFE_NO_AUTH_PATCH),
-        (skip_testing_notice, SKIP_TESTING_NOTICE_PATCH),
-        (not analysis_workspace, DISABLE_HMR_PATCH),
-        (lan_access, LAN_LISTEN_PATCH),
-        (True, "/opt/dsh-adapter/runtime-model.patch.yml"),
-        (True, MODEL_PATCH_CONTAINER),
+    # 运行参数及 Compose 共用 Node 实现；这里保留当前平台状态和来源边界。
+    values = locals()
+    keys = (
+        "template", "name", "project", "port", "runtime_env_names", "lan_access", "analysis_workspace",
+        "trusted_host", "unsafe_no_auth", "skip_testing_notice", "plugin_node_modules", "bind_home",
+        "image_fingerprint", "image_id", "fallback_origin", "schedule_compat", "managed_patch_compat", "harness_runtime",
+        "project_workspace", "dependency_mounts", "asset_load_directory", "workspace_env",
+        "evaluation_wait", "health_path", "runtime_secret", "profile_modules",
     )
-    for selected, patch in patches:
-        if selected:
-            command.extend(["--patch", patch])
-    command.append("--no-open")
-    if not lan_access:
-        command.extend(["--host", "127.0.0.1"])
-    command.extend(["--port", str(port)])
-    if trusted_host:
-        command.extend(["--trusted-host", trusted_host])
-    healthcheck = common["httpHealthcheck"]
-    test = (["CMD", "node", "/opt/dsh-adapter/instance-healthcheck.mts", str(port), health_path]
-            if asset_load_directory else [*healthcheck["test"], str(port), health_path, "127.0.0.1"])
-    runtime["healthcheck"] = {**healthcheck, "test": test}
-    return yaml.safe_dump(compose, allow_unicode=True, sort_keys=False, width=1000)
+    def camel(key):
+        first, *rest = key.split("_")
+        return first + "".join(word.capitalize() for word in rest)
+    payload = {camel(key): values[key] for key in keys}
+    payload["workspaceId"] = workspace_id(REPO)
+    rendered = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "managed-compose.mts")],
+                              input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True, timeout=20)
+    if rendered.returncode:
+        fail(rendered.stderr.strip() or "Compose 渲染失败")
+    return rendered.stdout
 
 
 def extract_auth_url(log_text: str, port: int, base_path: str | None = None) -> str | None:
@@ -1130,6 +1078,63 @@ def project_name(name: str) -> str:
     except (OSError, ValueError):
         pass
     return scoped_project_name(name)
+
+
+FALLBACK_ORIGIN = "x-hep-trusted-fallback-origin"
+FALLBACK_VOLUME_REFERENCE = "${DSH_FALLBACK_VOLUME:?镜像派生卷由启动器注入}"
+
+
+def read_instance_compose(path: Path) -> dict:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        return {}
+
+
+def legacy_fallback_origin(compose: dict, project: str, image_id: str | None = None) -> dict | None:
+    if not isinstance(compose, dict) or compose.get("name") != project:
+        return None
+    origin = compose.get(FALLBACK_ORIGIN)
+    generated_key = re.escape(project) + r"-fallback(?:-[0-9a-f]{12})?"
+    if isinstance(origin, dict) and re.fullmatch(generated_key, str(origin.get("volume"))) \
+            and IMAGE_ID_RE.fullmatch(str(origin.get("image_id"))):
+        return origin
+    if not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id):
+        return None
+    # 只迁移平台为同一闭包声明的三个挂载，用户自定义卷仍由原 Compose 管理。
+    services = compose.get("services", {})
+    mounts = [("home-init", "/var/lib/dsh/profiles/node_modules", False),
+              ("dsh", "/opt/node_modules", True), ("dsh", "/var/lib/dsh/profiles/node_modules", True)]
+    volume_keys = []
+    for service, target, read_only in mounts:
+        matches = [mount for mount in services.get(service, {}).get("volumes", []) if isinstance(mount, dict)
+                   and mount.get("target") == target and mount.get("type") == "volume"
+                   and mount.get("read_only", False) == read_only]
+        if len(matches) != 1 or not isinstance(matches[0].get("source"), str):
+            return None
+        volume_keys.append(matches[0]["source"])
+    volume = volume_keys[0]
+    volumes = compose.get("volumes", {})
+    if len(set(volume_keys)) != 1 or not re.fullmatch(generated_key, volume) or volume not in volumes:
+        return None
+    definition = volumes[volume] or {}
+    if "name" in definition or definition.get("external"):
+        return None
+    return {"image_id": image_id, "volume": volume}
+
+
+def instance_fallback_volume(name: str, image_id: str, project: str) -> str | None:
+    if not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id):
+        return None
+    path = instance_dir(name) / "compose.yaml"
+    try:
+        rendered = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        rendered = ""
+    origin = (legacy_fallback_origin(yaml.safe_load(rendered), project) if FALLBACK_ORIGIN in rendered else None)
+    if origin and origin["image_id"] == image_id:
+        return f"{project}_{origin['volume']}"
+    return f"{project}-fallback-{image_id.removeprefix('sha256:')}"
 
 
 def container_name(name: str, project: str | None = None) -> str:
@@ -1250,38 +1255,13 @@ def prepare_harness_projection(contract: dict, target: Path, *, copy_workspace: 
 
 
 def initialize_project_workspace(workspace: Path, origin: dict) -> None:
-    seed_path = origin["project_path"]
-    seed = Path(origin["candidate_source_root"]) / seed_path if seed_path else None
-    if seed is not None:
-        if not seed.is_dir() or seed.resolve() != seed:
-            fail("业务工作副本种子必须是普通 Candidate 目录")
-        for parent, directories, files in os.walk(seed, followlinks=False):
-            for name in directories + files:
-                item = Path(parent) / name
-                if item.is_symlink() or not (item.is_dir() or item.is_file()):
-                    fail("业务工作副本种子不能包含符号链接或特殊文件")
-    staging = workspace.with_suffix(".pending")
-    if staging.is_symlink() or staging.exists() and not staging.is_dir():
-        fail("业务工作副本暂存路径异常；原文件已保留")
-    if staging.exists():
-        shutil.rmtree(staging)
-    try:
-        if seed is not None:
-            shutil.copytree(seed, staging)
-        else:
-            staging.mkdir(mode=0o700)
-        for parent, _, files in os.walk(staging):
-            directory = Path(parent)
-            directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
-            for item in (directory, *(directory / name for name in files)):
-                if item != directory:
-                    item.chmod(item.stat().st_mode | stat.S_IWUSR | stat.S_IRUSR)
-                if os.geteuid() == 0:
-                    os.chown(item, 1000, 1000)
-        staging.rename(workspace)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
+    completed = subprocess.run(
+        [NODE_EXECUTABLE, str(ADAPTER / "dsh-dev.mts"), "--managed-workspace", str(workspace),
+         origin["candidate_source_root"] or "", origin["project_path"] or ""],
+        capture_output=True, text=True, timeout=300,
+    )
+    if completed.returncode:
+        fail(completed.stderr.strip() or "业务工作副本初始化失败")
 
 
 def assert_asset_dependencies(contract: dict, image_id: str | None = None) -> None:
@@ -1792,6 +1772,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
     contract["runtime_profile_seed_directory"] = seed_directory
     template = (ADAPTER / f"{mode}.compose.yaml").read_text(encoding="utf-8")
     project = project_name(name)
+    fallback_origin = (legacy_fallback_origin(read_instance_compose(target / "compose.yaml"), project, current[1].get("image_id"))
+                       if current and image_id else None)
     health_path = f"/agents/{contract['agent_id']}/instances/{name}/" if contract.get("business_control") else current_web_base_path()
     rendered = render_compose(
         template,
@@ -1808,6 +1790,8 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         plugin_node_modules=plugin_node_modules is not None,
         bind_home=home_directory is not None,
         image_fingerprint=contract["image"].get("build_fingerprint"),
+        image_id=image_id,
+        fallback_origin=fallback_origin,
         schedule_compat=runtime_profile != original_profile,
         managed_patch_compat=bool(contract.get("runtime_managed_patch")),
         harness_runtime=bool(contract.get("harness_runtime")) and not analysis_workspace,
@@ -1900,6 +1884,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
         "web_base_path": f"/agents/{contract['agent_id']}/instances/{name}/" if business else current_web_base_path(),
         "sites_config_file": str(sites_config(REPO)),
         **({"runtime_environment_secret": RUNTIME_ENV_SECRET_FILE} if "runtime_environment_values" in contract else {}),
+        **({"runtime_environment_sources": contract["runtime_environment_sources"]} if "runtime_environment_sources" in contract else {}),
         "web_profile_manifest": runtime_profile,
         "web_profile_seed_directory": seed_directory,
         "evaluation_patch": contract["evaluation_patch"],
@@ -1952,9 +1937,13 @@ def instance_compose_env(manifest: dict) -> dict:
     缺值由 Compose 自己报出变量名。
     """
     mounts = manifest.get("mounts") or {}
+    name = str(manifest.get("name"))
+    image_id = manifest.get("image_id")
     values = {
         **runtime_user(manifest.get("home_directory")),
-        "DSH_IMAGE_TAG": image_reference(manifest.get("image_tag"), manifest.get("image_id")),
+        "DSH_IMAGE_TAG": image_reference(manifest.get("image_tag"), image_id),
+        "DSH_FALLBACK_VOLUME": (instance_fallback_volume(name, image_id, manifest.get("project") or project_name(name))
+                                if image_id and NAME_RE.fullmatch(name) else None),
         "DSH_ADAPTER_HOST": manifest.get("adapter_root") or str(ADAPTER),
         "DSH_HOME_HOST": manifest.get("home_directory"),
         "DSH_SITES_CONFIG_HOST": manifest.get("sites_config_file"),
@@ -2004,6 +1993,14 @@ def compose_command(target: Path, name: str, *args: str) -> list[str]:
     return ["docker", "compose", "--env-file", "/dev/null", "-p", project_name(name), "-f", str(target / "compose.yaml"), *args]
 
 
+def managed_compose_command(target: Path, name: str, operation: str, *args: str) -> list[str]:
+    return [NODE_EXECUTABLE, str(ADAPTER / "dsh-dev.mts"), operation, str(target), project_name(name), *args]
+
+
+def managed_web_command(target: Path, name: str, *, replace=False) -> list[str]:
+    return managed_compose_command(target, name, "--managed-web", *(["--force-recreate"] if replace else []))
+
+
 def command_compose(args: argparse.Namespace) -> None:
     argv = args.compose_args
     if argv[:1] == ["--"]:
@@ -2012,7 +2009,7 @@ def command_compose(args: argparse.Namespace) -> None:
         fail("用法：hep instance compose <实例> -- <Compose 子命令和参数>")
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
-    result = run(compose_command(target, args.name, *argv), env=instance_compose_env(manifest),
+    result = run(managed_compose_command(target, args.name, "--managed-compose", *argv), env=instance_compose_env(manifest),
                  capture=False, check=False, timeout=None)
     if result.returncode:
         raise SystemExit(result.returncode)
@@ -2321,13 +2318,16 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             managed_candidate = candidate
     if business_file:
         home = instance_dir(args.name) / "dsh-home"
-        previous_modes = {key: current[1]["business_control"].get(key) for key in ("access_mode", "identity_mode")} if current else {}
-        recorded_modes = previous_modes if current and any(key in current[1]["business_control"] for key in previous_modes) else None
+        recorded_business = current[1]["business_control"] if current else {}
+        previous_modes = {key: recorded_business.get(key) for key in ("access_mode", "identity_mode")}
+        recorded_modes = previous_modes if any(key in recorded_business for key in previous_modes) else None
+        # 停止实例不在网关路由投影中，显式空绑定也必须从实例登记恢复。
+        launch_bindings = recorded_business.get("provider_bindings", provider_bindings)
         launch = business_helper(business_file, {"name": args.name, "agentId": contract["agent_id"],
                                                **({"identityMode": identity_mode} if identity_mode else {}),
                                                **({"accessMode": access_mode} if access_mode else {}),
                                                **({"startupModes": recorded_modes} if recorded_modes else {}),
-                                               **({"providerBindings": provider_bindings} if provider_bindings is not None else {}),
+                                               **({"providerBindings": launch_bindings} if launch_bindings is not None else {}),
                                                **({"expectedProviderConfigSha256": provider_digest} if provider_digest else {}),
                                                **({"sourceCandidate": managed_candidate, "sourceRef": contract.get("source_ref")} if managed_candidate else {}),
                                                "sourcePaths": {key: contract[key] for key in ("workspace", "presets", "managed")}})
@@ -2352,6 +2352,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
             "access_mode": launch["accessMode"],
             **({"feedback_mode": True} if feedback_mode else {}),
             **({"provider_bindings": launch["providerBindings"]} if launch.get("providerBindings") is not None else {}),
+            **({"provider_config_sha256": launch["providerConfigSha256"]} if launch.get("providerConfigSha256") else {}),
             **({"expected_provider_config_sha256": provider_digest} if provider_digest else {}),
         }
         if current is not None and current[1]["business_control"].get("source_digest") != launch["sourceDigest"] and not (development or anonymous):
@@ -2403,7 +2404,9 @@ def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | 
     analysis_workspace = getattr(args, "analysis_workspace", None)
     required_names = required_env_names(contract, analysis_workspace)
     runtime_names = runtime_env_names(contract, analysis_workspace)
-    environment = declared_runtime_environment(contract, analysis_workspace)
+    environment = contract.get("runtime_environment_values")
+    if environment is None:
+        environment = declared_runtime_environment(contract, analysis_workspace)
     missing = [name for name in required_names if not environment.get(name)]
     base_path = f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path()
     plan = {
@@ -2431,6 +2434,10 @@ def build_plan(args: argparse.Namespace, contract: dict, project_origin: dict | 
         "source_kind": contract["source_kind"],
         "image_tag": contract["image"]["local_image_tag"],
         "image_build_fingerprint": contract["image"].get("build_fingerprint"),
+        **({"image_id": contract["image"]["image_id"]} if contract["image"].get("image_id") else {}),
+        **({"launch_digest": contract["launch_digest"]} if contract.get("launch_digest") else {}),
+        "runtime_environment_sources": contract.get("runtime_environment_sources", {}),
+        "runtime_environment_changes": contract.get("runtime_environment_changes", []),
         "mounts": ([{"container": CONTAINER_ANALYSIS_WORKSPACE, "mode": "ro"}]
                    if analysis_workspace else [
             {"container": "/work/harness/workspace", "mode": "ro"},
@@ -2647,15 +2654,21 @@ def selected_runtime_image(current: tuple[Path, dict] | None = None) -> dict:
     return selected_workspace_image(REPO)
 
 
-def asset_command(operation: str, contract: dict, manifest: dict, **extra):
+def asset_inspection_input(contract: dict, manifest: dict, **extra):
     public_contract = {key: value for key, value in contract.items() if key != "runtime_environment_values"}
+    return {"contract": public_contract, "manifest": manifest, "directory": str(instance_dir(manifest["name"])), **extra}
+
+
+def inspect_instance_assets(operation: str, payload):
     result = subprocess.run([NODE_EXECUTABLE, str(ADAPTER / "instance-assets.mts"), operation],
-                            input=json.dumps({"contract": public_contract, "manifest": manifest,
-                                              "directory": str(instance_dir(manifest["name"])), **extra}),
-                            text=True, capture_output=True, timeout=60)
+                            input=json.dumps(payload), text=True, capture_output=True, timeout=60)
     if result.returncode:
         fail("无法核对实例装载闭包；请检查来源和只读挂载，未认定资产已生效")
     return json.loads(result.stdout)
+
+
+def asset_command(operation: str, contract: dict, manifest: dict, **extra):
+    return inspect_instance_assets(operation, asset_inspection_input(contract, manifest, **extra))
 
 
 def asset_contract(manifest: dict) -> dict:
@@ -2803,12 +2816,15 @@ def reload_one(args: argparse.Namespace) -> None:
             "retention": {"home": "保留", "sessions": "保留", "port": "保留", "model": "保留", "gateway_identity": "保留"}}
     if getattr(args, "apply_source_mcp", False):
         plan["mcp_connection_sync"] = sync_source_mcp(contract, manifest)
-    if args.dry_run:
+    managed_preview = args.dry_run and bool(os.environ.get("HEP_INSTANCE_PREVIEW_KEY"))
+    if args.dry_run and not managed_preview:
         print(json.dumps(plan, ensure_ascii=False))
         return
-    if not args.expected_asset_digest or not args.expected_generation_digest:
+    asset_digest = status["current_digest"] if managed_preview else args.expected_asset_digest
+    generation_digest = status["generation_digest"] if managed_preview else args.expected_generation_digest
+    if not asset_digest or not generation_digest:
         fail("重载必须提供预览的 --expected-asset-digest 与 --expected-generation-digest")
-    for value in (args.expected_asset_digest, args.expected_generation_digest):
+    for value in (asset_digest, generation_digest):
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", value):
             fail("重载预览摘要无效")
     launch = argparse.Namespace(**{key: manifest.get(key) for key in
@@ -2817,11 +2833,11 @@ def reload_one(args: argparse.Namespace) -> None:
         analysis_workspace=manifest.get("mounts", {}).get("analysis_workspace"),
         plugin_node_modules=manifest.get("mounts", {}).get("plugin_node_modules"),
         business_control=manifest.get("business_control", {}).get("launch_config_file") or manifest.get("business_control", {}).get("config_file"),
-        business_access_mode=None, business_identity_mode=None, dry_run=False, replace=True, migrate_home=False,
+        business_access_mode=None, business_identity_mode=None, dry_run=args.dry_run, replace=True, migrate_home=False,
         allow_missing_env=False, model_policy=args.model_policy, mcp_fixture=None,
-        reload_manifest=manifest, expected_asset_digest=args.expected_asset_digest,
+        reload_manifest=manifest, expected_asset_digest=asset_digest,
         apply_source_mcp=getattr(args, "apply_source_mcp", False),
-        expected_generation_digest=args.expected_generation_digest)
+        expected_generation_digest=generation_digest, expected_launch_digest=getattr(args, "expected_launch_digest", None))
     if str(manifest.get("source_id", "")).startswith("experiment:"):
         launch.source_ref = None
     if launch.port is None:
@@ -2835,7 +2851,18 @@ def reload_one(args: argparse.Namespace) -> None:
             fixture_path = Path(temporary) / "fixture.json"
             fixture_path.write_text(json.dumps(mapping), encoding="utf-8")
             launch.mcp_fixture = str(fixture_path)
-        command_up(launch)
+        if managed_preview:
+            output = io.StringIO()
+            from contextlib import redirect_stdout
+            with redirect_stdout(output):
+                command_up(launch)
+            projected_plan = json.loads(output.getvalue())
+            for field in ("launch_digest", "image_id", "runtime_environment_sources", "runtime_environment_changes", "missing_env_names"):
+                if field in projected_plan:
+                    plan[field] = projected_plan[field]
+            print(json.dumps(plan, ensure_ascii=False))
+        else:
+            command_up(launch)
 
 
 def command_reload(args: argparse.Namespace) -> None:
@@ -2846,14 +2873,15 @@ def command_reload(args: argparse.Namespace) -> None:
     names = args.name
     if len(names) != len(set(names)):
         fail("批量重载不能包含重复目标")
-    for key in ("expected_asset_digest", "expected_generation_digest"):
-        values = getattr(args, key) or []
+    for key in ("expected_asset_digest", "expected_generation_digest", "expected_launch_digest"):
+        values = getattr(args, key, None) or []
         if values and len(values) != len(names):
             fail("批量重载的预览摘要数量必须与目标数量相同")
     for index, name in enumerate(names):
         item = argparse.Namespace(**{**vars(args), "name": name,
             "expected_asset_digest": (args.expected_asset_digest or [None] * len(names))[index],
-            "expected_generation_digest": (args.expected_generation_digest or [None] * len(names))[index]})
+            "expected_generation_digest": (args.expected_generation_digest or [None] * len(names))[index],
+            "expected_launch_digest": (getattr(args, "expected_launch_digest", None) or [None] * len(names))[index]})
         output = io.StringIO()
         errors = io.StringIO()
         try:
@@ -2887,14 +2915,32 @@ def command_reload(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def report_startup_stage(args: argparse.Namespace, stage: str) -> None:
+    if getattr(args, "startup_progress", False) or getattr(args, "evaluation_cleanup", False):
+        print(f"dsh-dev startup stage: {stage}", file=sys.stderr, flush=True)
+
+
 def command_up(args: argparse.Namespace) -> None:
     require_up_arguments(args)
     # 必须在选端口前加锁；仅锁写 instance.json 无法避免两个启动同时看到空闲端口。
     dry_run = bool(getattr(args, "dry_run", False))
     automatic_port = getattr(args, "port", None) is None
     lock_business = not dry_run and not getattr(args, "analysis_workspace", None)
-    with model_policy_start_lock(REPO) if lock_business else nullcontext():
-        with nullcontext() if dry_run else instance_startup_lock():
+    evaluation_queue = not dry_run and getattr(args, "evaluation_startup", False)
+    queue_deadline = time.monotonic() + EVALUATION_STARTUP_QUEUE_SECONDS if evaluation_queue else None
+
+    def queue_remaining() -> float:
+        return max(0, queue_deadline - time.monotonic())
+
+    if lock_business:
+        report_startup_stage(args, "model-policy-lock")
+    model_lock = model_policy_start_lock(REPO, **({"timeout": queue_remaining()} if evaluation_queue else {})) if lock_business else nullcontext()
+    with model_lock:
+        if not dry_run:
+            report_startup_stage(args, "host-startup-lock")
+        host_lock = nullcontext() if dry_run else instance_startup_lock(**({"timeout": queue_remaining()} if evaluation_queue else {}))
+        with host_lock:
+            report_startup_stage(args, "prepare")
             if hasattr(args, "reload_manifest"):
                 assert_reload_cas(args)
             contract, current = prepare_up(args)
@@ -2904,9 +2950,8 @@ def command_up(args: argparse.Namespace) -> None:
                 contract["reload_manifest"] = args.reload_manifest
                 if args.reload_manifest.get("mcp_fixture"):
                     contract["mcp_fixture"] = args.reload_manifest["mcp_fixture"]
-            if not dry_run:
-                inherited = existing_runtime_environment(args, contract, current)
-                contract["runtime_environment_values"] = declared_runtime_environment(contract, args.analysis_workspace, inherited)
+            values, origins, changes = resolve_launch_environment(args, contract, current)
+            contract.update(runtime_environment_values=values, runtime_environment_sources=origins, runtime_environment_changes=changes)
             try:
                 attempted = set()
                 while True:
@@ -2942,6 +2987,7 @@ def command_up(args: argparse.Namespace) -> None:
                 raise
             finally:
                 if not dry_run:
+                    report_startup_stage(args, "image-references")
                     warn_runtime_image_references()
 
 
@@ -2949,6 +2995,177 @@ def command_image_switch(args: argparse.Namespace) -> None:
     """只切换现有实例的 Runtime 镜像，保留来源、模型、Compose 和 HOME。"""
     with instance_startup_lock():
         _command_image_switch(args)
+
+
+def provider_runtime_receipt(manifest: dict, revision: str | None) -> None:
+    request = urllib.request.Request(instance_base_url(manifest))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirectHandler())
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            try:
+                response = opener.open(request, timeout=2)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                if (response.headers.get("x-harness-business-transport-version") == "3"
+                        and response.headers.get("x-harness-provider-binding-revision") == revision):
+                    return
+        except OSError:
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("业务 Runtime 未回执目标提供方绑定修订")
+
+
+def command_provider_rebind(args: argparse.Namespace) -> None:
+    """沿用已登记的运行快照，仅更换目标业务实例的提供方绑定。"""
+    registry = instance_registry()
+    if not registry.postgres:
+        fail("修改存量实例提供方绑定需要 PostgreSQL 实例登记")
+    lock_dir = workspace_local_path(REPO, "config-locks")
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (nullcontext() if args.preview else instance_startup_lock()), os.fdopen(os.open(lock_dir / "business-access.json.lock",
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "rb") as lock:
+        try:
+            mode = fcntl.LOCK_SH if args.preview else fcntl.LOCK_EX
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("业务访问配置正在更新，请稍后重新预览")
+        _command_provider_rebind(args, registry)
+
+
+def _command_provider_rebind(args: argparse.Namespace, registry: InstanceRegistry) -> None:
+    require_not_deleting(args.name)
+    target, manifest = load_instance(args.name)
+    business = manifest.get("business_control") or {}
+    require_docker_registration(args.name, manifest)
+    if manifest.get("profile") != "web" or not business.get("runtime_generation") or not manifest.get("image_id"):
+        fail("业务实例缺少已登记的 Web Runtime、运行代次或 Image ID")
+    receipt_path = target / "provider-rebind.json"
+    rollback_path = target / ".provider-rebind-rollback.json"
+    previous_receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
+    recovering = previous_receipt.get("status") in ("switching", "recovery_required")
+    if recovering != args.recover:
+        if recovering:
+            fail(json.dumps({"code": "provider_binding_recovery_required", "message": "上次提供方绑定未完成，请恢复原绑定。",
+                             "previousRevision": previous_receipt.get("previousRevision")}, ensure_ascii=False))
+        fail("没有待恢复的提供方绑定")
+    paths = {"compose": target / "compose.yaml", "patch": target / "business.patch.yml"}
+
+    def store(path, value):
+        _atomic_replace(path, (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode(), mode=0o600)
+
+    def boot(value, artifacts, revision, home):
+        require_docker_registration(args.name, value)
+        pending = {**value, "status": "creating", "route_ready": False}
+        write_instance_registration(target, pending, atomic=True)
+        for key, path in paths.items():
+            metadata = path.stat(follow_symlinks=False)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise RuntimeError("实例启动文件必须是普通文件")
+            _atomic_replace(path, artifacts[key].encode(), owner=(metadata.st_uid, metadata.st_gid))
+        contract = asset_contract(value)
+        expectation = prepare_load_expectation(args.name, contract)
+        environment = instance_compose_env(value)
+        completed = run(managed_web_command(target, args.name, replace=True), env=environment, check=False, timeout=480)
+        if completed.returncode:
+            raise RuntimeError(f"业务 Runtime 重建失败，退出码 {completed.returncode}")
+        running_id, failed = running_dsh_image_id(args.name)
+        if failed or running_id != value["image_id"] or not wait_for_instance_listener(args.name, value["port"]):
+            raise RuntimeError("业务 Runtime 启动后未核对到原 Image ID 或实例监听端口")
+        provider_runtime_receipt(value, revision)
+        assets = verify_load_receipt(args.name, contract, expectation)
+        if assets.get("status") != "current":
+            raise RuntimeError("实例装载期间来源发生变化，提供方绑定未确认")
+        verify_image_switch_home(value, home)
+        registry.confirm(target, "running", value["business_control"]["runtime_generation"])
+        entry = business_command(["--check-entry", str(REPO), value["agent_id"], args.name])
+        if entry.get("ready") is not True:
+            raise RuntimeError(entry.get("detail") or "业务网关未确认实例入口就绪")
+        return {"gatewayStatus": entry["httpStatus"], "assetDigest": assets["current_digest"]}
+
+    if recovering:
+        receipt = previous_receipt
+        previous = json.loads(rollback_path.read_text())
+        if receipt.get("instanceId") != manifest.get("instance_id") or previous["manifest"].get("instance_id") != manifest.get("instance_id"):
+            fail("待恢复回执与当前实例登记不一致")
+        error = RuntimeError("恢复中断的提供方绑定")
+    else:
+        if not args.bindings or args.preview == bool(args.expected):
+            fail("请提供 --bindings 和 --preview 或 --expected")
+        bindings = json.loads(args.bindings, object_pairs_hook=_unique_json)
+        if not isinstance(bindings, dict):
+            fail("业务实例提供方绑定无效")
+        running = observe_generation(args.name, manifest)
+        running_image, failed = running_dsh_image_id(args.name)
+        if not running["running"] or failed or running_image != manifest["image_id"] or manifest.get("route_ready") is not True:
+            fail("提供方改绑需要已经就绪且镜像登记一致的业务实例")
+        for path in paths.values():
+            if path.is_symlink() or not path.is_file():
+                fail("实例启动文件必须是普通文件")
+        original = {key: path.read_text(encoding="utf-8") for key, path in paths.items()}
+        generation = secrets.token_hex(16)
+        rendered = business_command(["--provider-rebind", str(REPO / "config/business-access.json")], {
+            **original, "agentId": manifest["agent_id"], "name": args.name,
+            "previousGeneration": business["runtime_generation"], "generation": generation, "providerBindings": bindings,
+            "sourceDigest": business["source_digest"], "workspaceId": manifest["workspace_id"],
+            "identityMode": business["identity_mode"], "accessMode": business["access_mode"],
+            "startupModes": {"identity_mode": business["identity_mode"], "access_mode": business["access_mode"]},
+        })
+        provider_digest = rendered.get("providerConfigSha256")
+        digest_parts = [manifest, running, bindings, rendered["configurationDigest"], original]
+        digest = "sha256:" + hashlib.sha256(json.dumps(digest_parts, sort_keys=True).encode()).hexdigest()
+        changed = bindings != business.get("provider_bindings") or provider_digest != business.get("provider_config_sha256")
+        receipt = {"name": args.name, "instanceId": manifest["instance_id"], "agentId": manifest["agent_id"],
+                   "previousBindings": business.get("provider_bindings"), "bindings": bindings, "digest": digest,
+                   "changed": changed, "sourceDigest": business.get("source_digest"), "imageId": manifest["image_id"],
+                   "previousRevision": business["runtime_generation"], "providerConfigSha256": provider_digest,
+                   "accessMode": business["access_mode"], "identityMode": business["identity_mode"]}
+        if args.preview:
+            print(json.dumps({**receipt, "status": "preview"}, ensure_ascii=False))
+            return
+        if not hmac.compare_digest(args.expected, digest):
+            fail("提供方绑定预览已失效，请重新预览；本次未执行")
+        if not changed:
+            print(json.dumps({**receipt, "status": "unchanged", "revision": business["runtime_generation"]}, ensure_ascii=False))
+            return
+        image_switch_activity(manifest)
+        home = image_switch_home_snapshot(manifest)
+        provider_control = {**business, "runtime_generation": generation, "provider_bindings": bindings}
+        provider_control.pop("provider_config_sha256", None)
+        if provider_digest:
+            provider_control["provider_config_sha256"] = provider_digest
+        previous = {"manifest": manifest, "artifacts": original, "revision": rendered.get("previousRevision"), "home": home}
+        receipt.update(status="switching", revision=generation, startedAt=datetime.now(timezone.utc).isoformat())
+        store(rollback_path, previous)
+        store(receipt_path, receipt)
+        try:
+            verified = boot({**manifest, "business_control": provider_control}, rendered, generation, home)
+            receipt.update(status="updated", runtimeVerified=True, completedAt=datetime.now(timezone.utc).isoformat(), **verified)
+            store(receipt_path, receipt)
+        except (ValueError, OSError, RuntimeError, SystemExit, subprocess.TimeoutExpired) as cause:
+            error = cause
+        else:
+            rollback_path.unlink(missing_ok=True)
+            print(json.dumps(receipt, ensure_ascii=False))
+            return
+
+    receipt.pop("runtimeVerified", None)
+    receipt.update(error=redact_secrets(str(error)), changed=False)
+    try:
+        verified = boot(previous["manifest"], previous["artifacts"], previous["revision"], previous["home"])
+        receipt.update(status="rolled_back", rollbackVerified=True, revision=receipt["previousRevision"], **verified)
+        store(receipt_path, receipt)
+        rollback_path.unlink(missing_ok=True)
+    except (ValueError, OSError, RuntimeError, SystemExit, subprocess.TimeoutExpired) as failure:
+        receipt.update(status="recovery_required", rollbackVerified=False, recoveryError=redact_secrets(str(failure)))
+        store(receipt_path, receipt)
+    if args.recover and receipt["status"] == "rolled_back":
+        print(json.dumps(receipt, ensure_ascii=False))
+    else:
+        restored = receipt["status"] == "rolled_back"
+        fail(json.dumps({**receipt, "code": "provider_binding_rolled_back" if restored else "provider_binding_recovery_required",
+                         "message": "新绑定启动失败，已核验恢复原绑定。" if restored else "原绑定尚未恢复，请核对实例入口并重试恢复。"}, ensure_ascii=False))
 
 
 def image_switch_home_snapshot(manifest: dict) -> dict:
@@ -3265,6 +3482,7 @@ def save_runtime_image_previous(name: str, previous: dict) -> None:
 def _command_image_switch(args: argparse.Namespace) -> None:
     """只切换镜像；前一登记与验证回执保留在同一实例目录，失败核验恢复结果。"""
     require_not_deleting(args.name)
+    require_not_rebinding(args.name)
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
     if not manifest.get("image_platform"):
@@ -3291,14 +3509,8 @@ def _command_image_switch(args: argparse.Namespace) -> None:
     receipt_path = target / "runtime-image-switch.json"
     recovery_snapshot = None
     recovery_receipt = None
-    if getattr(args, "dry_run", False):
-        print(json.dumps({"name": args.name, "dry_run": True, "image": identity,
-                          "previous_image_id": manifest.get("image_id"),
-                          "previous": {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")},
-                          "retention": ["HOME", "Session", "Harness", "model", "Compose"],
-                          "steps": ["snapshot", "recreate", "verify-image-and-load", "verify-home", "rollback-on-failure"]}, ensure_ascii=False))
-        return
-    if receipt_path.exists():
+    dry_run = getattr(args, "dry_run", False)
+    if not dry_run and receipt_path.exists():
         pending = json.loads(receipt_path.read_text(encoding="utf-8"))
         if pending.get("status") in ("switching", "recovering", "recovery_required"):
             rollback_id = pending.get("previous", {}).get("image_id")
@@ -3311,7 +3523,7 @@ def _command_image_switch(args: argparse.Namespace) -> None:
             manifest = pending["previous_manifest"]
             recovery_snapshot = pending.get("home_snapshot")
             recovery_receipt = pending
-    if recovery_receipt is None and manifest.get("image_id") == identity["image_id"] and running_id == identity["image_id"]:
+    if not dry_run and recovery_receipt is None and manifest.get("image_id") == identity["image_id"] and running_id == identity["image_id"]:
         warn_runtime_image_references()
         print(json.dumps({"name": args.name, "status": "unchanged", "changed": False, "image": identity,
                           "previous": {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")},
@@ -3324,9 +3536,16 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         "credential_refs": manifest.get("model_policy", {}).get("credential_env_names", []),
     }}
     environment_args = argparse.Namespace(name=args.name, mode=manifest["mode"], analysis_workspace=analysis_workspace)
-    saved_environment = existing_runtime_environment(environment_args, runtime_contract, (target, manifest))
-    runtime_environment = declared_runtime_environment(runtime_contract, analysis_workspace, saved_environment)
+    runtime_environment, runtime_sources, _ = resolve_launch_environment(environment_args, runtime_contract, (target, manifest), preserve_applied=True)
     check_environment(runtime_contract, analysis_workspace, runtime_environment)
+    if dry_run:
+        print(json.dumps({"name": args.name, "dry_run": True, "image": identity,
+                          "previous_image_id": manifest.get("image_id"),
+                          "previous": {key: manifest.get(key) for key in ("image_tag", "image_id", "image_build_fingerprint", "image_platform")},
+                          "runtime_environment_sources": runtime_sources,
+                          "retention": ["HOME", "Session", "Harness", "model", "Compose"],
+                          "steps": ["snapshot", "recreate", "verify-image-and-load", "verify-home", "rollback-on-failure"]}, ensure_ascii=False))
+        return
     contract = asset_contract(manifest)
     if not analysis_workspace and not manifest.get("business_control"):
         assert_legacy_mcp_image(contract, identity["image_id"])
@@ -3362,12 +3581,11 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         expectation = prepare_load_expectation(args.name, contract) if not manifest.get("mounts", {}).get("analysis_workspace") else None
         environment = instance_compose_env(value)
         if not value.get("runtime_environment_secret"):
-            environment.update(runtime_environment)
-        for command in (("config", "--quiet"), ("up", "-d", "--no-build", "--force-recreate")):
-            completed = run(compose_command(target, args.name, *command), env=environment, check=False)
-            if completed.returncode:
-                detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
-                raise RuntimeError(f"docker compose {command[0]} 失败（退出码 {completed.returncode}）：{detail[-2000:]}")
+            environment.update({key: value for key, value in runtime_environment.items() if key != "DSH_FALLBACK_VOLUME"})
+        completed = run(managed_web_command(target, args.name, replace=True), env=environment, check=False, timeout=480)
+        if completed.returncode:
+            detail = redact_secrets((completed.stderr or completed.stdout or "").strip())
+            raise RuntimeError(f"重建运行容器失败（退出码 {completed.returncode}）：{detail[-2000:]}")
         errors = io.StringIO()
         try:
             with redirect_stderr(errors):
@@ -3376,6 +3594,15 @@ def _command_image_switch(args: argparse.Namespace) -> None:
             raise RuntimeError(redact_secrets(errors.getvalue().strip()) or str(error)) from error
 
     try:
+        compose_path = target / "compose.yaml"
+        compose = read_instance_compose(compose_path)
+        origin = legacy_fallback_origin(compose, project_name(args.name), manifest.get("image_id"))
+        if origin and FALLBACK_ORIGIN not in compose:
+            compose[FALLBACK_ORIGIN] = origin
+            compose["volumes"][origin["volume"]] = {**(compose["volumes"][origin["volume"]] or {}), "name": FALLBACK_VOLUME_REFERENCE}
+            metadata = compose_path.stat()
+            _atomic_replace(compose_path, yaml.safe_dump(compose, allow_unicode=True, sort_keys=False).encode(),
+                            owner=(metadata.st_uid, metadata.st_gid))
         verified = start_and_verify(next_manifest)
         receipt.update(status="updated", changed=True, **verified)
         if recovery_receipt is not None:
@@ -3399,9 +3626,7 @@ def _command_image_switch(args: argparse.Namespace) -> None:
         fail(json.dumps({key: value for key, value in receipt.items() if key not in ("previous_manifest", "home_snapshot")}, ensure_ascii=False))
 
 
-def _command_up(args: argparse.Namespace, contract: dict,
-                current: tuple[Path, dict] | None) -> None:
-    project_origin = None if getattr(args, "analysis_workspace", None) else assert_project_workspace_origin(contract, instance_dir(args.name))
+def launch_image_override(args: argparse.Namespace, contract: dict, current: tuple[Path, dict] | None) -> dict:
     explicit = {key: value for key, value in {
         "local_image_tag": getattr(args, "image_tag", None),
         "image_id": getattr(args, "image_id", None),
@@ -3410,9 +3635,60 @@ def _command_up(args: argparse.Namespace, contract: dict,
     }.items() if value}
     # 新直连实例的公共 MCP 入口由来源的 standalone 锁定镜像提供。
     selected = {} if current is None and contract.get("native_mcp") else selected_runtime_image(current)
+    return {**selected, **explicit}
+
+
+def pin_launch_image(contract: dict, identity: dict, override: dict) -> None:
+    contract["image"] = {**contract.get("image", {}), **override, "local_image_tag": identity["image_tag"],
+                         "image_id": identity["image_id"], "build_fingerprint": identity["image_build_fingerprint"],
+                         "platform": identity["platform"]}
+
+
+def confirm_launch_plan(args: argparse.Namespace, contract: dict, current: tuple[Path, dict] | None) -> None:
+    expected = getattr(args, "expected_launch_digest", None)
+    key = os.environ.get("HEP_INSTANCE_PREVIEW_KEY", "")
+    if not key and not expected:
+        return
+    if not re.fullmatch(r"[a-f0-9]{64}", key) or expected and not re.fullmatch(r"sha256:[a-f0-9]{64}", expected):
+        fail("启动预览已失效，请重新预览；本次未执行")
+    saved = current[1] if current else {}
+    business = contract.get("business_control") or {}
+    binding = {field: business.get(field) for field in ("source_digest", "access_mode", "identity_mode", "feedback_mode",
+                                                      "provider_bindings", "provider_config_sha256")}
+    observed = saved.get("asset_load") or {}
+    image = contract["image"]
+    plan = {
+        "name": args.name, "port": args.port, "mode": args.mode, "replace": bool(getattr(args, "replace", False)),
+        "source": [contract["source_id"], contract.get("source_ref")],
+        "registered": [saved.get("instance_id"), saved.get("source_id"), saved.get("created_at"),
+                       (saved.get("business_control") or {}).get("runtime_generation"),
+                       observed.get("container_id"), observed.get("started_at")],
+        "reload": [getattr(args, "expected_asset_digest", None), getattr(args, "expected_generation_digest", None),
+                   bool(getattr(args, "apply_source_mcp", False))],
+        "binding": binding,
+        "image": [image.get(field) for field in ("image_id", "build_fingerprint", "platform")],
+        "environment": contract.get("runtime_environment_values", {}),
+        "environment_sources": contract.get("runtime_environment_sources", {}),
+        "model": (contract.get("model_policy") or {}).get("sha256"),
+    }
+    digest = "sha256:" + hmac.new(bytes.fromhex(key), json.dumps(plan, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+    if expected and not hmac.compare_digest(expected, digest):
+        fail("启动输入与预览不一致，请重新预览；本次未执行")
+    contract["launch_digest"] = digest
+
+
+def _command_up(args: argparse.Namespace, contract: dict,
+                current: tuple[Path, dict] | None) -> None:
+    project_origin = None if getattr(args, "analysis_workspace", None) else assert_project_workspace_origin(contract, instance_dir(args.name))
+    override = launch_image_override(args, contract, current)
     if getattr(args, "dry_run", False):
-        # 预览也展示环境默认/既有实例镜像；不在 dry-run 中调用 Docker 做身份核对。
-        contract["image"] = {**contract.get("image", {}), **selected, **explicit}
+        # 受管预览冻结实际镜像身份，裸 CLI 只读计划保留离线诊断能力。
+        if os.environ.get("HEP_INSTANCE_PREVIEW_KEY"):
+            identity = validate_image_identity(contract, replace=True, override=override or None)
+            pin_launch_image(contract, identity, override)
+        else:
+            contract["image"] = {**contract.get("image", {}), **override}
+        confirm_launch_plan(args, contract, current)
         print(json.dumps(build_plan(args, contract, project_origin), ensure_ascii=False, indent=2, sort_keys=True))
         return
     if current is None:
@@ -3435,13 +3711,14 @@ def _command_up(args: argparse.Namespace, contract: dict,
         check_environment(contract, args.analysis_workspace, runtime_environment)
     mcp_sync = sync_source_mcp(contract, current[1]) if getattr(args, "apply_source_mcp", False) else None
     # 显式镜像参数覆盖当前启动路径选出的默认值。
-    override = {**selected, **explicit}
     identity = validate_image_identity(contract, current=current, replace=getattr(args, "replace", False), override=override or None)
     if args.port in reserved_instance_ports(args.name):
         fail(f"端口 {args.port} 已由其它 DSH 实例保留（包括停止的实例）；请使用新的端口或删除对应实例后重试")
-    contract["image"] = {**contract.get("image", {}), **override, "local_image_tag": identity["image_tag"], "build_fingerprint": identity["image_build_fingerprint"], "platform": identity["platform"]}
+    pin_launch_image(contract, identity, override)
+    confirm_launch_plan(args, contract, current)
     if args.analysis_workspace is None:
         assert_asset_dependencies(contract, identity["image_id"])
+        check_managed_plugin_dependencies(contract, image_id=identity["image_id"])
         if not contract.get("business_control"):
             assert_legacy_mcp_image(contract, identity["image_id"])
     # Compose 插值与模板结构都可以在停旧实例前检查；明显无效的新配置不得先触发停机。
@@ -3501,9 +3778,10 @@ def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
         plugin_node_modules=getattr(args, "plugin_node_modules", None),
     )
     expectation = prepare_load_expectation(args.name, contract) if args.analysis_workspace is None else None
-    run(compose_command(target, args.name, "config", "--quiet"), env=environment)
-    run(compose_command(target, args.name, "up", "-d", "--no-build"), env=environment)
+    report_startup_stage(args, "compose-up")
+    run(managed_web_command(target, args.name), env=environment, timeout=480)
     # `docker compose up -d` 返回 0 只说明命令成功，不说明容器在运行：容器可能立刻退出。
+    report_startup_stage(args, "service-readiness")
     containers = wait_for_service(args.name, "dsh")
     business_base = f"/agents/{contract['agent_id']}/instances/{args.name}/" if contract.get("business_control") else current_web_base_path()
     report = {"name": args.name, "container_name": container_name(args.name),
@@ -3518,6 +3796,8 @@ def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
               **({"model_policy": model_policy_summary(contract["model_policy"])}
                  if contract.get("model_policy") else {}),
               "profile": "web",
+              **({"launch_digest": contract["launch_digest"]} if contract.get("launch_digest") else {}),
+              "runtime_environment_sources": contract.get("runtime_environment_sources", {}),
               "lan_access": bool(getattr(args, "lan_access", False)),
               "unsafe_no_auth": bool(getattr(args, "unsafe_no_auth", False)),
               "skip_testing_notice": bool(getattr(args, "skip_testing_notice", False)),
@@ -3541,12 +3821,14 @@ def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
     if not running:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), file=sys.stderr)
         fail("docker compose up 返回 0，但 dsh 服务没有进入运行状态；用 logs 查看失败原因")
+    report_startup_stage(args, "listener-verify")
     report["listener_verified"] = wait_for_instance_listener(args.name, args.port)
     if not report["listener_verified"]:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True), file=sys.stderr)
         fail("dsh 容器未确认拥有指定端口的监听；不能交付可能属于其它实例的入口，用 logs 查看失败原因")
     instance_registry().confirm(target, "running", (contract.get("business_control") or {}).get("runtime_generation"))
     if contract.get("business_control"):
+        report_startup_stage(args, "gateway-registration")
         try:
             report["base_url"] = business_command(["--register", str(REPO), args.name,
                                                    *([previous_digest] if previous_digest else [])])["url"]
@@ -3555,6 +3837,7 @@ def start_web_instance(args: argparse.Namespace, contract: dict, identity: dict,
             stop_instance(args.name, load_instance(args.name)[1])
             fail("业务网关登记失败，已停止本次实例并保留 HOME；修复登记后以同名重试")
     if expectation:
+        report_startup_stage(args, "asset-verification")
         try:
             report["asset_status"] = verify_load_receipt(args.name, contract, expectation)
         except RequiredManagedPluginError as error:
@@ -3617,18 +3900,8 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
     args.name = args.instance
     if not NAME_RE.fullmatch(args.name):
         fail("实例名必须是小写 kebab-case")
-    input_path = Path(args.input_file).expanduser()
-    if not input_path.is_file() or input_path.is_symlink() or input_path.stat().st_size > 2 * 1024 * 1024:
-        fail("SDK 输入必须来自不超过 2 MiB 的普通 JSON 文件")
-    payload = json.loads(input_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json)
-    if not isinstance(payload, dict) or not set(payload) <= {"input", "session_id"} \
-            or not isinstance(payload.get("input"), str) or not payload["input"].strip():
-        fail("SDK 输入必须包含非空 input 文本和可选 session_id")
-    if len(payload["input"].encode("utf-8")) > 1024 * 1024:
-        fail("SDK input 文本不能超过 1 MiB")
-    if "session_id" in payload and (not isinstance(payload["session_id"], str)
-                                    or not payload["session_id"].strip() or len(payload["session_id"]) > 256):
-        fail("SDK session_id 必须为非空字符串且不超过 256 个字符")
+    validated = run([NODE_EXECUTABLE, str(ADAPTER / "dsh-dev.mts"), "--sdk-input", args.input_file])
+    payload = json.loads(validated.stdout)
     _sdk_cancel_checkpoint(args)
     with ExitStack() as stack:
         with instance_startup_lock():
@@ -3707,7 +3980,7 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
             sdk_environment = docker_process_env(declared_runtime_environment(contract))
             if "HARNESS_SDK_STOP_FILE" in os.environ:
                 sdk_environment["HARNESS_SDK_STOP_FILE"] = os.environ["HARNESS_SDK_STOP_FILE"]
-            child = subprocess.Popen([NODE_EXECUTABLE, str(ADAPTER / "sdk-instance.mts"), str(launch_path)],
+            child = start_sdk_worker([NODE_EXECUTABLE, str(ADAPTER / "sdk-instance.mts"), str(launch_path)],
                                      env=sdk_environment)
             args.sdk_process_started = True
             if cancelled:
@@ -3723,11 +3996,16 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
 
 def command_ps(args: argparse.Namespace) -> None:
     show_all = bool(getattr(args, "all", False))
+    name = getattr(args, "name", None)
+    lifecycle_only = bool(getattr(args, "lifecycle_only", False))
+    postgres = instance_registry().postgres
     entries = []
+    pending_assets = []
     unowned_record_count = 0
-    observation = docker_instance_observation()
-    if instance_registry().postgres or STATE_ROOT.is_dir():
-        for target, stored in instance_registration_entries():
+    if postgres or STATE_ROOT.is_dir():
+        registrations = [(instance_dir(name), None)] if name else instance_registration_entries()
+        observation = docker_instance_observation() if registrations else None
+        for target, stored in registrations:
             # 共享状态内损坏的登记无法确认归属，不将名称或状态归入当前用户。
             owned = False
             try:
@@ -3742,22 +4020,26 @@ def command_ps(args: argparse.Namespace) -> None:
                     if show_all:
                         entries.append(entry)
                     continue
-                try:
-                    generation = (observation.get("generations") or {}).get(manifest.get("container_name") or target.name)
+                if lifecycle_only:
+                    if postgres and manifest.get("route_ready") is True and entry["state"] == "running":
+                        entry["provider_rebind_available"] = True
+                else:
                     loaded = manifest.get("asset_load") or {}
-                    if entry["state"] != "running" or loaded.get("verification") != "runtime-observer":
-                        raise ValueError("当前运行代次缺少实际加载回执")
-                    entry["asset_status"] = asset_command("status", asset_contract(manifest), manifest,
-                                                          generation=generation, state=entry["state"])
-                except (SystemExit, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
                     entry["asset_status"] = {"status": "unknown", "current_digest": None,
-                                            "checked_at": datetime.now(timezone.utc).isoformat(), "changed_files": [],
-                                            "loaded": {key: value for key, value in loaded.items() if key != "source_files"} if loaded else None,
-                                            "last_attempt": manifest.get("asset_reload_attempt"),
-                                            "reason": "来源或运行代次无法核对，尚未核验"}
+                                             "checked_at": datetime.now(timezone.utc).isoformat(), "changed_files": [],
+                                             "loaded": {key: value for key, value in loaded.items() if key != "source_files"} if loaded else None,
+                                             "last_attempt": manifest.get("asset_reload_attempt"),
+                                             "reason": "来源或运行代次无法核对，尚未核验"}
+                    if entry["state"] == "running" and loaded.get("verification") == "runtime-observer":
+                        generation = (observation.get("generations") or {}).get(manifest.get("container_name") or target.name)
+                        try:
+                            pending_assets.append((entry, asset_inspection_input(asset_contract(manifest), manifest, generation=generation, state=entry["state"])))
+                        except (SystemExit, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+                            pass
             except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
                 if not owned:
-                    unowned_record_count += 1
+                    if not name or not isinstance(error, FileNotFoundError):
+                        unowned_record_count += 1
                     continue
                 entry = {
                     "name": target.name,
@@ -3771,6 +4053,14 @@ def command_ps(args: argparse.Namespace) -> None:
                 continue
             if show_all or entry.get("state") == "running":
                 entries.append(entry)
+    if pending_assets:
+        try:
+            statuses = inspect_instance_assets("statuses", [payload for _, payload in pending_assets])
+            for (entry, _), status in zip(pending_assets, statuses, strict=True):
+                if isinstance(status, dict):
+                    entry["asset_status"] = status
+        except (SystemExit, OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+            pass
     print(json.dumps({"schema_version": "1.0", "instances": entries,
                       "unowned_record_count": unowned_record_count}, ensure_ascii=False, indent=2, sort_keys=True))
 
@@ -3875,6 +4165,7 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         homes = observation.get("homes")
         resolved_volume = homes.get(project, f"{project}-home") if isinstance(homes, dict) else None
         home_preserved = project in homes if isinstance(homes, dict) else None
+    source_ref = manifest.get("source_ref")
     return {
         "name": name,
         "container_name": observed_dsh or manifest.get("container_name"),
@@ -3882,6 +4173,7 @@ def instance_entry(target: Path, manifest: dict, observation: dict | None = None
         "observed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "source_id": manifest.get("source_id"),
         "source_kind": manifest.get("source_kind"),
+        **({"source_ref": source_ref} if isinstance(source_ref, str) and re.fullmatch(r"git:[a-f0-9]{40}", source_ref) else {}),
         "mode": manifest.get("mode"),
         "purpose": manifest.get("purpose", PURPOSES.get(manifest.get("mode"), manifest.get("mode"))),
         "agent_id": manifest.get("agent_id"),
@@ -4099,15 +4391,18 @@ def probe_url(url: str, port: int) -> dict:
 def command_logs(args: argparse.Namespace) -> None:
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
-    logs = run(compose_command(target, args.name, "logs", "--no-color", "--tail", str(args.tail), "dsh"),
-               env=instance_compose_env(manifest)).stdout or ""
-    sys.stdout.write(redact_secrets(logs))
+    result = run(managed_compose_command(target, args.name, "--managed-logs", str(args.tail)),
+                 env=instance_compose_env(manifest), check=False, timeout=310)
+    if result.returncode:
+        detail = redact_secrets((result.stderr or result.stdout or "").strip())
+        fail(f"命令失败（docker compose logs）：{detail[-400:]}")
+    sys.stdout.write(redact_secrets(result.stdout or ""))
 
 
-def project_containers(name: str, *, timeout: float = 300) -> list[dict] | None:
+def project_containers(name: str, *, timeout: float = 300, project: str | None = None) -> list[dict] | None:
     """查询本实例实际容器状态；查询失败返回 None，由调用方按未知处理。"""
     listing = run(
-        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project_name(name)}",
+        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project or project_name(name)}",
          "--format", "{{.ID}}\t{{.State}}\t{{.Status}}\t{{.Names}}\t{{.Label \"com.docker.compose.service\"}}"],
         check=False, timeout=timeout,
     )
@@ -4170,21 +4465,31 @@ def require_docker_registration(name: str, manifest: dict, *, timeout: float = 3
         fail(f"同名 Docker 项目 {name} 不属于当前实例登记或无法确认归属；未读取或变更该容器")
 
 
+def readiness_probe_timeout(deadline: float | None) -> float:
+    return 5.0 if deadline is None else max(0.0, min(5.0, deadline - time.monotonic()))
+
+
 def wait_for_service(name: str, service: str, timeout: float = 20.0) -> list[dict] | None:
     """等待指定服务进入运行状态；超时返回最后一次观测，无法查询返回 None。"""
-    deadline = time.monotonic() + timeout
-    while True:
-        containers = project_containers(name)
+    project = project_name(name)
+    deadline = time.monotonic() + timeout if timeout > 0 else None
+    containers = None
+    while probe_timeout := readiness_probe_timeout(deadline):
+        try:
+            containers = project_containers(name, timeout=probe_timeout, project=project)
+        except subprocess.TimeoutExpired:
+            return None
         if containers is None:
             return None
         if any(item["service"] == service and item["state"] == "running" for item in containers):
             return containers
-        if time.monotonic() >= deadline:
-            return containers
-        time.sleep(1.0)
+        if deadline is None:
+            break
+        time.sleep(min(1.0, readiness_probe_timeout(deadline)))
+    return containers
 
 
-def container_owns_listener(container_id: str, port: int) -> bool:
+def container_owns_listener(container_id: str, port: int, *, timeout: float = 5.0) -> bool:
     """host 网络中的 /proc/net 是共享的，只有本容器进程持有 socket 才算就绪。"""
     script = r"""
 const fs = require('node:fs');
@@ -4217,7 +4522,7 @@ process.stdout.write(JSON.stringify({owned}));
 """
     try:
         probe = run(["docker", "exec", container_id, "node", "-e", script, str(port)],
-                    check=False, timeout=5)
+                    check=False, timeout=timeout)
         return probe.returncode == 0 and json.loads(probe.stdout).get("owned") is True
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
         return False
@@ -4225,21 +4530,28 @@ process.stdout.write(JSON.stringify({owned}));
 
 def wait_for_instance_listener(name: str, port: int, timeout: float = 120.0) -> bool:
     _, manifest = load_instance(name)
-    require_docker_registration(name, manifest)
-    deadline = time.monotonic() + timeout
-    while True:
-        containers = project_containers(name)
-        running = [item for item in containers or [] if item["service"] == "dsh" and item["state"] == "running"]
-        if len(running) != 1 or not running[0].get("id"):
-            return False
-        identity = running[0]["id"]
-        if container_owns_listener(identity, port):
-            # 监听探测期间也可能退出，不能用探测前的短暂 running 作为成功回执。
-            return any(item.get("id") == identity and item["state"] == "running"
-                       for item in project_containers(name) or [])
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.25)
+    project = project_name(name)
+    deadline = time.monotonic() + timeout if timeout > 0 else None
+    try:
+        require_docker_registration(name, manifest, timeout=readiness_probe_timeout(deadline))
+        while probe_timeout := readiness_probe_timeout(deadline):
+            containers = project_containers(name, timeout=probe_timeout, project=project)
+            running = [item for item in containers or [] if item["service"] == "dsh" and item["state"] == "running"]
+            if len(running) != 1 or not running[0].get("id"):
+                return False
+            identity = running[0]["id"]
+            probe_timeout = readiness_probe_timeout(deadline)
+            if probe_timeout and container_owns_listener(identity, port, timeout=probe_timeout):
+                # 监听探测期间也可能退出，不能用探测前的短暂 running 作为成功回执。
+                probe_timeout = readiness_probe_timeout(deadline)
+                return bool(probe_timeout and any(item.get("id") == identity and item["state"] == "running"
+                            for item in project_containers(name, timeout=probe_timeout, project=project) or []))
+            if deadline is None:
+                break
+            time.sleep(min(0.25, readiness_probe_timeout(deadline)))
+    except subprocess.TimeoutExpired:
+        return False
+    return False
 
 
 def home_volume(manifest: dict, *, timeout: float = 300) -> tuple[str | None, bool | None]:
@@ -4316,8 +4628,25 @@ def stop_instance(name: str, manifest: dict, *, remove: bool = True, deleting: b
     return report
 
 
+@contextmanager
+def cleanup_startup_lock(args: argparse.Namespace, *, deleting: bool = False):
+    options = {"deleting": True} if deleting else {}
+    if getattr(args, "evaluation_cleanup", False):
+        options["timeout"] = EVALUATION_STARTUP_QUEUE_SECONDS
+    report_startup_stage(args, "host-startup-lock")
+    with instance_startup_lock(**options):
+        report_startup_stage(args, "prepare")
+        yield
+
+
 def command_stop(args: argparse.Namespace) -> None:
     """停止实例并如实报告结果：命令失败、仍有容器运行或状态未知都不报告停止成功。"""
+    with cleanup_startup_lock(args):
+        require_not_rebinding(args.name)
+        _command_stop(args)
+
+
+def _command_stop(args: argparse.Namespace) -> None:
     _, manifest = load_instance(args.name)
     report = stop_instance(args.name, manifest, remove=False)
     if manifest.get("profile") == "sdk" and manifest.get("status") in {"starting", "running"}:
@@ -4358,6 +4687,11 @@ def command_adopt(args: argparse.Namespace) -> None:
         if any(not key.startswith(old + "-") or (value or {}).get("external") for key, value in volumes.items()):
             fail("旧 Compose 包含未知或外部卷，不能自动迁移")
         new_names = {key: project + key[len(old):] for key in volumes}
+        origin = legacy_fallback_origin(compose, old)
+        if origin:
+            # 新工作区不继承原项目的派生闭包，迁移后使用该工作区的标准卷名。
+            new_names[origin["volume"]] = project + "-fallback"
+            del compose[FALLBACK_ORIGIN]
         compose["name"] = project
         compose["networks"] = {**(compose.get("networks") or {}), "default": {"labels": labels}}
         compose["services"]["dsh"]["container_name"] = container_name(name, project)
@@ -4454,6 +4788,12 @@ def require_not_deleting(name: str) -> None:
         fail(f"实例 {name} 有未完成的删除，请重试删除")
 
 
+def require_not_rebinding(name: str) -> None:
+    receipt = instance_dir(name) / "provider-rebind.json"
+    if receipt.exists() and json.loads(receipt.read_text(encoding="utf-8")).get("status") in ("switching", "recovery_required"):
+        fail(f"实例 {name} 有未完成的提供方绑定，请执行 provider-rebind --recover 恢复")
+
+
 def validate_delete_directory(name: str, manifest: dict) -> Path:
     target = instance_dir(name)
     if target.resolve() != target or target.exists() and not target.is_dir():
@@ -4468,6 +4808,42 @@ def validate_delete_directory(name: str, manifest: dict) -> Path:
         if mount.is_relative_to(target):
             fail(f"实例目录仍包含宿主挂载点 {mount}，请解除挂载后重试")
     return target
+
+
+def delete_instance_networks(name: str, manifest: dict) -> list[str]:
+    identity = workspace_id(REPO)
+    project = manifest.get("project")
+    if not identity or project != scoped_project_name(name):
+        return []
+    listing = ["docker", "network", "ls", "--no-trunc", "--quiet", "--filter",
+               f"label=com.docker.compose.project={project}"]
+    expected = {"com.docker.compose.project": project, "io.hep.workspace": identity, "io.hep.instance": name}
+    listed = run(listing, check=False, timeout=DELETE_PROBE_TIMEOUT)
+    if listed.returncode:
+        fail(f"无法核对实例 {name} 的 Docker 网络；保留实例登记以便重试")
+    network_ids = (listed.stdout or "").split()
+    for network_id in network_ids:
+        if not re.fullmatch(r"[a-f0-9]{64}", network_id):
+            fail(f"实例 {name} 的 Docker 网络标识无法核对；保留实例登记以便重试")
+        inspected = run(["docker", "network", "inspect", "--format", "{{json .}}", network_id],
+                        check=False, timeout=DELETE_PROBE_TIMEOUT)
+        try:
+            network = json.loads(inspected.stdout or "null")
+        except ValueError:
+            network = None
+        labels = network.get("Labels") if isinstance(network, dict) else None
+        owned = isinstance(labels, dict) and all(labels.get(key) == value for key, value in expected.items())
+        if inspected.returncode or not owned or network.get("Id") != network_id or network.get("Containers") != {}:
+            fail(f"实例 {name} 的 Docker 网络归属或连接状态无法确认；保留实例登记以便重试")
+    for network_id in network_ids:
+        removed = run(["docker", "network", "rm", network_id], check=False, timeout=DELETE_PROBE_TIMEOUT)
+        if removed.returncode:
+            fail(f"实例 {name} 的 Docker 网络无法删除；保留实例登记以便重试")
+    if network_ids:
+        verified = run(listing, check=False, timeout=DELETE_PROBE_TIMEOUT)
+        if verified.returncode or (verified.stdout or "").strip():
+            fail(f"无法确认实例 {name} 的 Docker 网络已全部删除；保留实例登记以便重试")
+    return network_ids
 
 
 def delete_instance(name: str, manifest: dict) -> dict:
@@ -4505,6 +4881,8 @@ def delete_instance(name: str, manifest: dict) -> dict:
             report["containers_after"] = remaining
             print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
             fail(f"实例 {name} 仍有容器记录，拒绝删除登记")
+    with deletion_stage(name, "移除本实例残留的 Docker 网络"):
+        report["removed_networks"] = delete_instance_networks(name, manifest)
     after_volume, after_preserved = home_volume(manifest, timeout=DELETE_PROBE_TIMEOUT)
     report["home_volume"] = after_volume
     report["home_preserved"] = after_preserved
@@ -4538,7 +4916,8 @@ def delete_instance(name: str, manifest: dict) -> dict:
 
 def command_delete(args: argparse.Namespace) -> None:
     name = args.name
-    with instance_startup_lock(deleting=True):
+    with cleanup_startup_lock(args, deleting=True):
+        require_not_rebinding(name)
         target = instance_dir(name)
         pending = pending_delete_path(name)
         if pending.is_symlink() or pending.exists() and not pending.is_file():
@@ -4612,6 +4991,7 @@ def validate_existing_identity(name: str, manifest: dict, contract: dict, mode: 
 
 def existing_instance(name: str) -> tuple[Path, dict] | None:
     require_not_deleting(name)
+    require_not_rebinding(name)
     target = instance_dir(name)
     if instance_registry().postgres:
         try:
@@ -4652,15 +5032,32 @@ def selected_home_directory(name: str, current: tuple[Path, dict] | None,
     return str(directory)
 
 
+def assert_prepared_web_adapter() -> None:
+    """沿用 Web 构建产物清单，启动只校验准备好的入口及分块。"""
+    directory = WEB_ADAPTER / "lib"
+    prepare = "请先运行 platform/hep platform prepare"
+    try:
+        manifest = strict_json(directory / "build.outputs.json")
+    except (OSError, ValueError):
+        fail(f"无法读取 Web 基址适配器构建清单。{prepare}")
+    version, files = manifest.get("schemaVersion"), manifest.get("files")
+    entries = {"container-webserver.mjs", "container-web-app.mjs"}
+    if (type(version) is not int or version != 1 or not isinstance(files, list)
+            or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+\.mjs", name) for name in files)
+            or len(set(files)) != len(files) or not entries.issubset(files)):
+        fail(f"Web 基址适配器构建清单无效或缺少容器入口。{prepare}")
+    for name in files:
+        artifact = directory / name
+        if not artifact.is_file():
+            fail(f"Web 基址适配器缺少构建产物 {name}。{prepare}")
+
+
 def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
     """在停旧实例前校验新 Compose 可展开，不写入实例目录。"""
+    assert_prepared_web_adapter()
     analysis_workspace = getattr(args, "analysis_workspace", None)
     home_directory = selected_home_directory(args.name, existing_instance(args.name),
                                               migrate_home=bool(getattr(args, "migrate_home", False)))
-    run([NODE_EXECUTABLE, str(WEB_ADAPTER / "build.mjs")])
-    for filename in ("container-webserver.mjs", "container-web-app.mjs"):
-        if not (WEB_ADAPTER / "lib" / filename).is_file():
-            fail(f"Web 基址适配器缺少构建产物：{filename}")
     if not MODEL_RUNTIME_HOST.is_file() or MODEL_RUNTIME_HOST.is_symlink():
         fail("模型授权插件尚未构建；请先运行 platform/plugin 的 pnpm run build")
     with tempfile.TemporaryDirectory(prefix="dsh-dev-preflight-") as location:
@@ -4685,6 +5082,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             plugin_node_modules=bool(getattr(args, "plugin_node_modules", None)),
             bind_home=home_directory is not None,
             image_fingerprint=contract["image"].get("build_fingerprint"),
+            image_id=contract["image"].get("image_id"),
             schedule_compat=not analysis_workspace and needs_schedule_compat(contract.get("profile_manifest")),
             managed_patch_compat=bool(contract.get("runtime_managed_patch")),
             harness_runtime=bool(contract.get("harness_runtime")) and not analysis_workspace,
@@ -4709,6 +5107,7 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
             write_runtime_environment(root, {}, os.geteuid(), os.getegid())
         environment = compose_env(
             contract, args.mode, args.port, args.name, analysis_workspace=analysis_workspace,
+            image_id=contract["image"].get("image_id"),
             plugin_node_modules=getattr(args, "plugin_node_modules", None),
         )
         environment["DSH_MODEL_PATCH_HOST"] = str(root / "model.patch.yml")
@@ -4717,11 +5116,13 @@ def preflight_new_instance(args: argparse.Namespace, contract: dict) -> None:
         run(compose_command(root, args.name, "config", "--quiet"), env=environment)
 
 
-def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None, *, optional_bundles: tuple | list = ()) -> None:
+def check_managed_plugin_dependencies(contract: dict, external_modules: str | None = None, *, optional_bundles: tuple | list = (),
+                                      image_id: str | None = None) -> None:
     """核对标准镜像闭包；仅显式可选插件可在缺少依赖时停用。"""
     if external_modules:
         fail("实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules")
     managed = Path(contract.get("managed_source", contract["managed"]))
+    runtime_image = image_id or contract["image"]["local_image_tag"]
     runtime_dependencies = None
     optional = []
     for manifest in sorted(managed.glob("*/package.json")):
@@ -4739,7 +5140,7 @@ def check_managed_plugin_dependencies(contract: dict, external_modules: str | No
             result = run([
                 "docker", "run", "--pull", "never", "--rm", "--network", "none", "--read-only",
                 "--mount", f"type=bind,source={ADAPTER},target=/opt/dsh-adapter,readonly",
-                "--entrypoint", "node", contract["image"]["local_image_tag"],
+                "--entrypoint", "node", runtime_image,
                 "--input-type=module", "-e",
                 "import { runtimeInstallationClosure } from '/opt/dsh-adapter/prepare-verification-home.mjs';"
                 "console.log(JSON.stringify([...runtimeInstallationClosure().keys()]))",
@@ -4747,7 +5148,7 @@ def check_managed_plugin_dependencies(contract: dict, external_modules: str | No
             runtime_dependencies = set(json.loads(result.stdout))
         missing = [f"{name}（要求 {version}）" for name, version in sorted(dependencies.items()) if name not in runtime_dependencies]
         if missing and required:
-            fail(f"插件 {manifest} 声明运行依赖 {'、'.join(missing)}，实际标准 Runtime 镜像 {contract['image']['local_image_tag']} 的安装闭包未包含该包；请更新 Runtime 依赖锁并重建共享标准镜像")
+            fail(f"插件 {manifest} 声明运行依赖 {'、'.join(missing)}，实际标准 Runtime 镜像 {runtime_image} 的安装闭包未包含该包；请更新 Runtime 依赖锁并重建共享标准镜像")
         if not required:
             optional.append({"id": manifest.parent.name, "path": f"/opt/dsh-managed/{manifest.parent.name}",
                              **({"reason": "标准 Runtime 缺少依赖 " + "、".join(missing)} if missing else {})})
@@ -4827,7 +5228,9 @@ def main() -> None:
                     help="eval（被测模式）")
     up.add_argument("--name", help="实例名；默认 <agent-id>-eval")
     up.add_argument("--port", type=int, help="宿主 Web 端口；新实例从 HEP_INSTANCE_PORT_RANGE 自动选择")
-    up.add_argument("--dry-run", action="store_true", help="只输出实例计划，不写状态、不调用 Docker")
+    up.add_argument("--dry-run", action="store_true", help="只输出实例计划，不写状态；受管入口检查选定镜像")
+    up.add_argument("--expected-launch-digest", help="管理入口已确认的启动计划摘要")
+    up.add_argument("--retain-runtime-env", action="append", metavar="NAME", help="把当前实例中已保存的变量明确保留为实例覆盖")
     up.add_argument("--replace", action="store_true",
                     help="先停止同名实例自身的容器（保留 HOME 数据卷）再启动；用于重载配置或迁移旧状态")
     up.add_argument("--expected-native-mcp-home-digest", help="原生 MCP HOME 预览中的切换事务摘要")
@@ -4849,6 +5252,8 @@ def main() -> None:
                     help="允许额外的浏览器请求 Host（如反向代理入口）；不改变监听地址")
     up.add_argument("--analysis-workspace", metavar="PATH",
                     help=argparse.SUPPRESS)
+    up.add_argument("--startup-progress", action="store_true", help=argparse.SUPPRESS)
+    up.add_argument("--evaluation-startup", action="store_true", help=argparse.SUPPRESS)
     up.add_argument("--plugin-node-modules", metavar="PATH",
                     help=argparse.SUPPRESS)
     up.add_argument("--model-policy", metavar="PATH",
@@ -4888,6 +5293,15 @@ def main() -> None:
     image_switch.add_argument("--dry-run", action="store_true")
     image_switch.set_defaults(handler=command_image_switch)
 
+    provider_rebind = commands.add_parser("provider-rebind", help="预览、执行或恢复存量业务实例的提供方改绑")
+    provider_rebind.add_argument("name")
+    provider_rebind.add_argument("--bindings", metavar="JSON")
+    rebind_mode = provider_rebind.add_mutually_exclusive_group(required=True)
+    rebind_mode.add_argument("--preview", action="store_true")
+    rebind_mode.add_argument("--expected", metavar="SHA256")
+    rebind_mode.add_argument("--recover", action="store_true")
+    provider_rebind.set_defaults(handler=command_provider_rebind)
+
     runtime_select = commands.add_parser("runtime-image-select", help=argparse.SUPPRESS)
     runtime_select.add_argument("--selection-json", required=True)
     runtime_select.add_argument("--environment", default="lab")
@@ -4905,6 +5319,7 @@ def main() -> None:
     reload_parser.add_argument("--dry-run", action="store_true", help="只读观察来源和运行代次，不停止实例")
     reload_parser.add_argument("--expected-asset-digest", action="append")
     reload_parser.add_argument("--expected-generation-digest", action="append")
+    reload_parser.add_argument("--expected-launch-digest", action="append")
     reload_parser.add_argument("--apply-source-mcp", action="store_true", help="显式同步来源 MCP 服务连接，保留其他 HOME 设置")
     reload_parser.add_argument("--model-policy", help="既有平台实例的当前模型策略，保留登记的模型选择")
     reload_parser.set_defaults(handler=command_reload)
@@ -4918,6 +5333,8 @@ def main() -> None:
 
     ps_parser = commands.add_parser("ps", help="默认列出运行中的实例；加 --all 查看全部状态记录")
     ps_parser.add_argument("-a", "--all", action="store_true", help="包含 stopped、absent（无容器登记）、failed、unknown 和损坏记录")
+    ps_parser.add_argument("--name", help="只核对指定实例")
+    ps_parser.add_argument("--lifecycle-only", action="store_true", help="只读取实例状态，跳过来源资产核验")
     ps_parser.set_defaults(handler=command_ps)
 
     url_parser = commands.add_parser("url", help="取得实例访问 URL")
@@ -4933,11 +5350,13 @@ def main() -> None:
 
     stop_parser = commands.add_parser("stop", help="停止实例，保留容器、端口与 HOME")
     stop_parser.add_argument("name")
+    stop_parser.add_argument("--evaluation-cleanup", action="store_true", help=argparse.SUPPRESS)
     stop_parser.set_defaults(handler=command_stop)
 
     delete_parser = commands.add_parser("delete", help="永久删除实例容器、登记和专用 HOME")
     delete_parser.add_argument("name")
     delete_parser.add_argument("--expected-instance-id")
+    delete_parser.add_argument("--evaluation-cleanup", action="store_true", help=argparse.SUPPRESS)
     delete_parser.set_defaults(handler=command_delete)
 
     promote_parser = commands.add_parser("mcp-promote", help="已停用：MCP 配置由平台服务目录管理")

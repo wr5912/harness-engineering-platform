@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,6 +14,7 @@ import { initializeBusinessAccess } from '../../plugin/src/business-control/conf
 import { ensureDshScopeLink } from '../runtime.mts'
 import { inspectDataRoot } from '../data.mts'
 import { copyProgram, pack } from '../pack.mts'
+import { verifyFrozenCompositionSources } from '../frozen-compositions.mts'
 import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
 import { copyDataState } from '../state.mts'
@@ -398,7 +399,12 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
     const oldRun = legacy + '/runs/run-archived/observations.md'
     const identityA = { tag: 'hep:frozen-a', fingerprint: `sha256:${'a'.repeat(64)}` }
     const identityB = { tag: 'hep:advanced-b', fingerprint: `sha256:${'b'.repeat(64)}` }
-    const manager = { schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'same-batch-mcp-token' } }
+    const manager = { schemaVersion: 2,
+      servers: [{ id: 'fixture-source', enabled: false, tools: { mode: 'all', names: [] }, auth: { type: 'none' } }],
+      groups: [{ id: 'fixture-group', members: [
+        { serverId: 'fixture-source', names: ['read_fixture'], resourceUris: [], resourceTemplates: [] },
+        { serverId: 'platform-compositions', names: ['fixture-flow-0'], resourceUris: [], resourceTemplates: [] },
+      ] }], publicationAuth: { bearerToken: 'same-batch-mcp-token' } }
     const sourceAccess = { enabled: true, policy: 'keep-policy', gateway: { host: '127.0.0.1', port: 53105,
       sharedSecretFile: '.local/credentials/business-shared.key', instances: [{ agentId: 'agent', instanceId: 'source-instance' }] } }
     const fixtureFlow = { data: { edges: [], nodes: [{ id: 'fixed', position: { x: 0, y: 0 },
@@ -447,7 +453,7 @@ test('完整包携带原生设置、会话及匹配的目标插件依赖，排�
         }
         writeRuntimeProjection(program)
         write(join(program, 'runtime-identity.json'), JSON.stringify(identityA))
-        write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), 'from pathlib import Path\nprint((Path(__file__).parents[3] / "runtime-identity.json").read_text())\n')
+        write(join(program, 'runtime/adapters/dsh-container/image-identity.mts'), 'import { readFileSync } from "node:fs"\nconsole.log(readFileSync(new URL("../../../runtime-identity.json", import.meta.url), "utf8"))\n')
         write(join(program, 'platform/plugin/build.mjs'), `import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {dirname,join} from 'node:path';
@@ -493,6 +499,7 @@ if(existsSync(advance)) {
     write(join(data, '.local/platform-home/plugins/subscriptions/auth.json'), 'subscription-state')
     write(join(data, '.local/credentials/models.llm-api-key'), '{}')
     write(join(data, '.local/credentials/business-shared.key'), 'gateway-credential')
+    write(join(data, '.local/postgres/app.url'), 'fixture-source-postgres')
     write(join(data, '.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
     write(join(data, '.local/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
     write(join(data, '.local/business-control/state.json'), JSON.stringify(controlState))
@@ -544,12 +551,22 @@ process.exit(result.status ?? 1)
     write(join(assets, 'data', oldModule), 'export default "retired-runtime"\n')
     const platformLink = join(assets, 'data', profile, 'node_modules/@harness-engineering-platform/harness-platform')
     mkdirSync(join(platformLink, '..'), { recursive: true }); symlinkSync(program, platformLink)
+    const managerFile = join(data, 'mcp/manager.json')
+    const missingSource = { id: 'missing-source-group', members: [{ serverId: 'missing-source', names: ['read_fixture'] }] }
+    write(managerFile, JSON.stringify({ ...manager, groups: [...manager.groups, missingSource] }))
+    const invalidMcpOutput = join(root, 'invalid-mcp-out')
+    assert.throws(() => pack({ ...options, out: invalidMcpOutput }),
+      /mcp\/manager\.json 中分组 missing-source-group 引用了缺失的服务器 missing-source/)
+    assert.ok(readdirSync(invalidMcpOutput).every(file => !file.endsWith('.zip')))
+    write(managerFile, JSON.stringify(manager))
     const result = pack(options)
     const unpacked = join(root, 'unpacked')
     zipExtract(result.archive, unpacked)
     const [small, large] = frozenFixtures
     const bundleData = join(unpacked, 'manager-workspace/harness-engineering-platform-data')
     const packedManifest = JSON.parse(readFileSync(join(unpacked, 'install/manifest.json'), 'utf8'))
+    assert.equal(existsSync(join(bundleData, '.local/postgres')), false)
+    assert.equal(readFileSync(join(data, '.local/postgres/app.url'), 'utf8'), 'fixture-source-postgres')
     assert.equal(existsSync(join(bundleData, oldModule)), false)
     assert.equal(readFileSync(join(bundleData, oldRun), 'utf8'), '固定历史运行\n')
     assert.equal(readFileSync(join(bundleData, plugin, 'package.json'), 'utf8'), '{"dependencies":{"fixture-runtime":"1.0.0"}}')
@@ -608,7 +625,9 @@ process.exit(result.status ?? 1)
     const checkoutCatalog = readCompositions(join(cleanCheckout, 'mcp/compositions.json')).catalog
     assert.equal(lfxDigest(loadLfxBundle(cleanCheckout, large.entry.id,
       versionConfig(checkoutCatalog, large.entry.id, large.entry.publishedVersionId), checkoutCatalog)), large.flowDigest)
+    assert.doesNotThrow(() => verifyFrozenCompositionSources(cleanCheckout))
     rmSync(checkoutObject)
+    assert.throws(() => verifyFrozenCompositionSources(cleanCheckout), /冻结组合源制品缺失或字节摘要不符/)
     const movedObject = exported.object + '.moved'
     renameSync(exported.object, movedObject)
     try {

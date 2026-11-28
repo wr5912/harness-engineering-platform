@@ -356,7 +356,7 @@ test('统一准备 all 分开保留 managed 归档和 standalone 独立资源，
     for (const name of ['package.json', 'pnpm-lock.yaml']) write(join(offline, name), readFileSync(join(f.program, directory, name)))
     write(join(offline, 'node_modules/.pnpm/lock.yaml'), readFileSync(join(f.program, directory, 'pnpm-lock.yaml')))
   }
-  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), `import json,sys\nrole='managed' if 'managed' in sys.argv else 'standalone'\nprint(json.dumps({'tag':${JSON.stringify(tags)}[role],'fingerprint':${JSON.stringify(fingerprints)}[role]}))\n`)
+  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `const role = process.argv.includes('managed') ? 'managed' : 'standalone'\nconsole.log(JSON.stringify({ tag: ${JSON.stringify(tags)}[role], fingerprint: ${JSON.stringify(fingerprints)}[role] }))\n`)
   const standaloneRoot = join(f.root, 'standalone-fixture'), standaloneArchive = join(f.root, 'standalone-fixture.tar')
   const labels = { 'io.hep.runtime-role': 'standalone', 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprints.standalone }
   const standaloneConfig = join(standaloneRoot, 'config.json')
@@ -415,7 +415,7 @@ test('旧 standalone 环境继续共享原归档，独立准备原位刷新资�
 
 test('源码指纹不一致的归档不可绕过校验复用', async t => {
   const f = fixture(t), archive = join(f.resources, 'images/dsh-runtime.tar')
-  write(join(f.program, 'runtime/adapters/dsh-container/source_contract.py'), 'import json\nprint(json.dumps({"tag":"new:source","fingerprint":"sha256:new"}))\n')
+  write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), 'console.log(JSON.stringify({ tag: "new:source", fingerprint: "sha256:new" }))\n')
   await assert.rejects(prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data))
 })
 

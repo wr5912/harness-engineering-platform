@@ -3,9 +3,11 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync, readdirSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { decodeMountPath, fileSnapshot } from './tree-digest.mjs'
 import { runtimeInstallationClosure, validateFallback } from './prepare-verification-home.mjs'
 import { managedProfileBundles } from './profile-bundles.mjs'
+import { verifyManagedProfileBundles } from './profile-bundle-load.mjs'
 
 const mode = process.env.DSH_HARNESS_MODE
 if (mode !== 'verification') {
@@ -240,6 +242,16 @@ if (!fallbackMount || !fallbackMount.options.includes('ro')) {
 const closure = runtimeInstallationClosure()
 const linkedFallback = validateFallback(fallbackPath, closure, true)
 const profileRequire = createRequire('/var/lib/dsh/profiles/web/cordis.yml')
+const installAnchor = '/opt/dsh/apps/cli/package.json'
+const nativeBoot = !linkedFallback || managedBundles.length
+  ? await import(createRequire(installAnchor).resolve('@deepseek-ai/dsh-app-boot')) : undefined
+if (managedBundles.length) {
+  const parent = pathToFileURL(manifestPath).href
+  const resolved = verifyManagedProfileBundles(manifestPath, managedBundles, {
+    resolveEntry: name => nativeBoot.resolvePluginResource(name, parent),
+  })
+  moduleEvidence[webModulePath].managed_bundle_entries = resolved.map(({ name, entry }) => ({ name, entry }))
+}
 const criticalModules = [
   '@deepseek-ai/dsh-base',
   '@deepseek-ai/dsh-web-app',
@@ -249,9 +261,7 @@ const criticalModules = [
 if (manifest.dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-schedule-bundle')) {
   criticalModules.push('@deepseek-ai/dsh-experimental-schedule-bundle')
 }
-const nativeResolution = linkedFallback ? undefined : await (await import(
-  createRequire('/opt/dsh/apps/cli/package.json').resolve('@deepseek-ai/dsh-app-boot')
-)).createRuntimeResolution({ installAnchor: '/opt/dsh/apps/cli/package.json' })
+const nativeResolution = linkedFallback ? undefined : await nativeBoot.createRuntimeResolution({ installAnchor })
 for (const name of criticalModules) {
   if (!closure.has(name)) throw new Error(`critical DSH module is outside pinned installation closure: ${name}`)
   if (linkedFallback) {

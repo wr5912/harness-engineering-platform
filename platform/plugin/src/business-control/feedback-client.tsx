@@ -18,7 +18,7 @@ export const inject = ['slots', 'feedbackUi']
 
 type MessageTarget = Extract<FeedbackDialogTarget, { kind: 'message' }>
 type Target = Pick<FeedbackSelectionRequest, 'session_id' | 'message_id'>
-type Submission = FeedbackSelectionRequest & Required<Pick<FeedbackSelectionRequest, 'native_version' | 'expected_selection_sha256'>>
+type Submission = FeedbackSelectionRequest & { native_version: string }
 type DialogProps = FeedbackDialogProps & {
   sessionId: SessionId
   nativeState: FeedbackDialogInjected['hooks']['dialog']
@@ -33,7 +33,7 @@ type Form = {
   preview?: FeedbackSelection
   error?: string
 }
-type HeldDraft = { view: FeedbackDialogState; submission?: Submission; error?: string }
+type HeldDraft = { view: FeedbackDialogState; submission?: Submission; confirmation?: FeedbackSelection; error?: string }
 
 const overlaySlot = 'conversation.input.overlay'
 const actionsSlot = 'conversation.chat.assistant-actions'
@@ -143,20 +143,35 @@ function EvaluationFields({ form, held, update, flipPreview, retry }: {
       </select></label>
     </div>}
     {form.reading && <p role="status">正在读取所选轮次</p>}
-    {form.preview && <RoundPreview preview={form.preview} />}
+    {held?.confirmation ? <RoundPreview preview={held.confirmation} /> : form.preview && <RoundPreview preview={form.preview} />}
     {error && <p role="alert">{error}</p>}
-    {held?.error && held.submission && <Button variant="outline" size="sm" onClick={() => { retry().catch(report) }}>重试保存</Button>}
+    {held?.error && held.submission && <Button variant="outline" size="sm" onClick={() => { retry().catch(report) }}>
+      {held.confirmation ? '确认当前轮次并保存' : '重试保存'}
+    </Button>}
   </>
 }
 
 async function storeSubmission(view: FeedbackDialogState, submission: Submission): Promise<HeldDraft | null> {
+  const { session_id, message_id, turn_count } = submission
+  const address = { session_id, message_id, turn_count }
+  let expected = submission.expected_selection_sha256
   try {
-    await capture(submission)
+    expected ??= (await capture<FeedbackSelection>(address)).selection_sha256
+    await capture({ ...submission, expected_selection_sha256: expected })
     return null
   } catch (cause) {
     const { status, message } = cause as Error & { status?: number }
+    const pending = { ...submission, expected_selection_sha256: expected }
+    if (status === 409 && expected) {
+      const current = await capture<FeedbackSelection>(address).catch(() => undefined)
+      if (!current) return { view, submission: pending, error: '原生评价已保存。暂时无法核对所选轮次，请重试。' }
+      if (current.selection_sha256 !== expected) return {
+        view, confirmation: current, submission: { ...pending, expected_selection_sha256: current.selection_sha256 },
+        error: '原生评价已保存。所选轮次已变化，请核对当前内容后确认。',
+      }
+    }
     const retryable = status === undefined || status >= 500 || status === 429 || status === 408
-    return { view, ...(retryable ? { submission } : {}), error: '原生评价已保存，评测反馈保存失败。' + message }
+    return { view, ...(retryable ? { submission: pending } : {}), error: '原生评价已保存，评测反馈保存失败。' + message }
   }
 }
 
@@ -192,8 +207,6 @@ function EvaluationDialog({ NativeDialog, ...props }: DialogProps & { NativeDial
     const address = { session_id: props.sessionId, message_id: form.target.messageId, turn_count: form.count }
     let result: HeldDraft | null = null
     try {
-      const selected = form.preview ?? await capture<FeedbackSelection>(address)
-      if (attempt.dismissed || props.nativeState.getSnapshot().target !== form.target) return
       const previousVersion = props.currentFeedback(form.target.messageId)?.version
       await props.submit()
       const after = props.nativeState.getSnapshot()
@@ -204,7 +217,7 @@ function EvaluationDialog({ NativeDialog, ...props }: DialogProps & { NativeDial
         return
       }
       result = await storeSubmission(native, { ...address, native_version: item.version,
-        expected_selection_sha256: selected.selection_sha256, ...(form.resolution ? { user_resolution: form.resolution } : {}) })
+        expected_selection_sha256: form.preview?.selection_sha256, ...(form.resolution ? { user_resolution: form.resolution } : {}) })
     } catch (cause) {
       if (!attempt.dismissed) update({ error: (cause as Error).message })
     } finally {

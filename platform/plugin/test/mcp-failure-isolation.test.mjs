@@ -36,6 +36,8 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   let upstreamUnavailable = false
   let upstreamRequests = 0
   let requiresLabel = false
+  let dropDiscoveryAt, onDroppedDiscovery
+  const discoveryRequests = new Map()
   const serveMcp = toNodeHandler(createMcpHandler(() => {
     const mcp = new McpServer({ name: 'healthy-fixture', version: '1' }, { capabilities: { tools: {} } })
     mcp.server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object',
@@ -45,6 +47,12 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   }))
   const upstream = createServer((request, response) => {
     upstreamRequests++
+    discoveryRequests.set(request.url, (discoveryRequests.get(request.url) ?? 0) + 1)
+    if (request.url === dropDiscoveryAt) {
+      dropDiscoveryAt = undefined
+      onDroppedDiscovery?.()
+      return
+    }
     if (upstreamUnavailable) return response.writeHead(503).end()
     return serveMcp(request, response)
   })
@@ -116,6 +124,50 @@ test('配置损坏与上游拒绝连接不阻断插件、依赖界面或原生 S
   assert.ok(warnings.some(message => /本地凭据不存在/.test(message)))
   assert.ok(warnings.some(message => /MCP 服务 offline.*ECONNREFUSED/.test(message)), warnings.join('\n'))
   assert.equal((await fetch(`${origin}/api/mcp-manager`)).status, 200)
+
+  await t.test('工具发现超时后原 Session 恢复，关闭 Session 或停用来源会阻止旧范围重试', { timeout: 10_000 }, async () => {
+    const healthy = servers[0]
+    const originalUrl = healthy.url
+    const name = 'mcp__healthy__echo'
+    const dropFirst = path => new Promise(resolve => {
+      healthy.url = new URL(path, originalUrl).href
+      dropDiscoveryAt = path
+      onDroppedDiscovery = resolve
+    })
+    healthy.platformTimeoutMs = 400
+    try {
+      const lost = dropFirst('/mcp/recover-current')
+      const current = await newSession('recover-current', {})
+      await lost
+      assert.equal(ctx.tools.get(name, current), undefined)
+      for (let i = 0; i < 500 && !ctx.tools.get(name, current); i++) await new Promise(resolve => setTimeout(resolve, 10))
+      assert.ok(ctx.tools.get(name, current), '无需创建新 Session 就能恢复同一已授权工具')
+
+      const cancelled = dropFirst('/mcp/cancel-current')
+      const closed = await newSession('cancel-current', {})
+      await cancelled
+      await scopes.at(-1).dispose()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      assert.equal(discoveryRequests.get('/mcp/cancel-current'), 1, '关闭 Session 后停止旧作用域的发现与重试')
+      assert.equal(ctx.tools.get(name, closed), undefined)
+
+      const stale = dropFirst('/mcp/withdrawn-current')
+      const withdrawn = await newSession('withdrawn-current', {})
+      await stale
+      const warningStart = warnings.length
+      healthy.enabled = false
+      const outdated = () => warnings.slice(warningStart).some(message => message.includes('MCP 当前连接或工具范围已变化'))
+      for (let i = 0; i < 500 && !outdated(); i++) await new Promise(resolve => setTimeout(resolve, 10))
+      assert.ok(outdated(), '重试之前应核对当前来源范围')
+      assert.equal(discoveryRequests.get('/mcp/withdrawn-current'), 1)
+      assert.equal(ctx.tools.get(name, withdrawn), undefined)
+    } finally {
+      healthy.enabled = true
+      healthy.url = originalUrl
+      delete healthy.platformTimeoutMs
+      dropDiscoveryAt = onDroppedDiscovery = undefined
+    }
+  })
 
   await t.test('隔离 PostgreSQL 保存的 LKG 进入实际 Agent，工具不可达时不发送调用', {
     skip: !process.env.HEP_TEST_MCP_POSTGRES_FILE,

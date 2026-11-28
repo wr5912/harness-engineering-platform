@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apply, waitForEvaluationTree, waitForSessionTree } from './evaluation-wait.mts'
+import { apply, EVALUATION_TOOLS_READY_PATH, EVALUATION_WAIT_PATH, waitForEvaluationTree, waitForSessionTools, waitForSessionTree } from './evaluation-wait.mts'
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 
@@ -25,7 +25,7 @@ test('HTTP evaluation.wait 覆盖 prompt accepted 后的 Agent 注册竞态', as
   let agent
   const session = {}
   const ctx = { agents: { get: () => agent }, sessions: { get: () => session }, get: () => undefined,
-    connection: { fetch: { register: value => { ctx.route = value } } } }
+    connection: { fetch: { register: value => { if (value.path === EVALUATION_WAIT_PATH) ctx.route = value } } } }
   apply(ctx)
   const response = ctx.route.fetch(new Request('http://runtime/api/evaluation.wait?sessionId=root'))
   await new Promise(resolve => setTimeout(resolve, 35))
@@ -84,7 +84,7 @@ test('原生等待入口只返回脱敏code/message/cause，不泄露额外env�
     { code: 'E_NATIVE_WAIT', env: { SECRET: 'extra-env-secret' }, headers: { Authorization: 'extra-header-secret' } })
   const agent = { status: 'idle', session: { seq: 1 }, whenIdle: async () => { throw failure } }
   const ctx = { agents: { get: () => agent }, get: () => undefined,
-    connection: { fetch: { register: value => { route = value } } } }
+    connection: { fetch: { register: value => { if (value.path === EVALUATION_WAIT_PATH) route = value } } } }
   apply(ctx)
   assert.equal(route.path, '/api/evaluation.wait')
   assert.deepEqual(route.methods, ['GET'])
@@ -98,6 +98,58 @@ test('原生等待入口只返回脱敏code/message/cause，不泄露额外env�
   assert.match(value.error.cause.message, /Bearer \[REDACTED\]/)
   assert.doesNotMatch(JSON.stringify(value), /fixture-secret|cause-secret|extra-env-secret|extra-header-secret|stack|headers|env/)
   assert.deepEqual(Object.keys(value.error).sort(), ['cause', 'code', 'message'])
+})
+
+test('工具就绪只核对同一 Agent 的已选注册，仍在发现时保持等待', async () => {
+  const required = ['mcp__fixture__read_asset']
+  const agent = {}
+  const lookedUp = deferred()
+  let route, ready = false, completed = false
+  apply({
+    agents: { get: id => id === 'root' ? agent : undefined },
+    tools: { get: (name, scope) => {
+      assert.equal(name, required[0])
+      assert.equal(scope, agent)
+      lookedUp.resolve()
+      return ready ? {} : undefined
+    } },
+    connection: { fetch: { register: value => { if (value.path === EVALUATION_TOOLS_READY_PATH) route = value } } },
+  })
+  assert.deepEqual(route.methods, ['POST'])
+  const request = (session_id, required_tools, signal) => new Request('http://runtime' + EVALUATION_TOOLS_READY_PATH,
+    { method: 'POST', body: JSON.stringify({ session_id, required_tools }), signal })
+  assert.equal((await route.fetch(request('root', ['read']))).status, 400)
+  assert.equal((await route.fetch(request('absent', required))).status, 409)
+  const check = route.fetch(request('root', required)).then(value => { completed = true; return value })
+  await lookedUp.promise
+  assert.equal(completed, false)
+  ready = true
+  const response = await check
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { session_id: 'root', ready: true })
+
+  const controller = new AbortController()
+  ready = false
+  const pending = route.fetch(request('root', required, controller.signal))
+  controller.abort(new Error('request-cancelled'))
+  await assert.rejects(pending, /request-cancelled/)
+})
+
+test('工具等待客户端传递同一会话和已选名称，拒绝错配回执并保留超时原因', async t => {
+  const connection = { baseUrl: 'http://runtime/private/', cookie: 'fixture' }
+  const required = ['mcp__fixture__read_asset']
+  const method = t.mock.method(globalThis, 'fetch', async (url, request) => {
+    assert.equal(url.href, 'http://runtime/private/api/evaluation.tools-ready')
+    assert.equal(request.headers.cookie, connection.cookie)
+    assert.equal(request.method, 'POST')
+    assert.deepEqual(JSON.parse(request.body), { session_id: 'root', required_tools: required })
+    return Response.json({ session_id: 'other', ready: true })
+  })
+  await assert.rejects(waitForSessionTools(connection, 'root', required, 100), error =>
+    error.error_code === 'evaluation-tools-wait-invalid')
+  method.mock.mockImplementation(async () => Response.json({ error: 'evaluation-tools-timeout' }, { status: 408 }))
+  await assert.rejects(waitForSessionTools(connection, 'root', required, 100), error =>
+    error.error_code === 'evaluation-tools-timeout' && error.http_status === 408)
 })
 
 test('HTTP等待客户端把安全的原code/message/cause保留到运行诊断', async t => {

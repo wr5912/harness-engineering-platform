@@ -23,11 +23,12 @@ GENERATION = "sha256:" + "b" * 64
 
 class TestInstanceReload:
     @pytest.fixture(autouse=True)
-    def setup(self, request):
+    def setup(self, request, monkeypatch):
         self.pytest_request = request
         self.temporary = tempfile.TemporaryDirectory()
         self.pytest_request.addfinalizer(self.temporary.cleanup)
         root = Path(self.temporary.name)
+        monkeypatch.setattr(dev.InstanceRegistry, "postgres", False)
         repository = mock.patch.object(dev, "REPO", root)
         repository.start()
         self.pytest_request.addfinalizer(repository.stop)
@@ -233,18 +234,19 @@ class TestInstanceReload:
 
     def test_explicit_mcp_sync_is_previewed_and_forwarded_to_existing_lifecycle(self):
         receipt = {"before_digest": ASSET, "server_ids": ["current"]}
-        with mock.patch.object(dev, "reload_snapshot", return_value=({}, self.manifest, self.status)), \
+        contract = {"agent_id": "fixture"}
+        with mock.patch.object(dev, "reload_snapshot", return_value=(contract, self.manifest, self.status)), \
                 mock.patch.object(dev, "sync_source_mcp", return_value=receipt) as sync, \
                 mock.patch.object(dev, "command_up") as up, contextlib.redirect_stdout(io.StringIO()) as output:
             dev.reload_one(self.args(dry_run=True, apply_source_mcp=True))
             assert (json.loads(output.getvalue())["mcp_connection_sync"]) == (receipt)
-            sync.assert_called_once_with({}, self.manifest)
+            sync.assert_called_once_with(contract, self.manifest)
             up.assert_not_called()
             dev.reload_one(self.args(apply_source_mcp=True))
             assert (up.call_args.args[0].apply_source_mcp)
 
     def test_reload_reuses_exact_registered_parameters_and_lifecycle(self):
-        with mock.patch.object(dev, "reload_snapshot", return_value=({}, self.manifest, self.status)), \
+        with mock.patch.object(dev, "reload_snapshot", return_value=({"agent_id": "fixture"}, self.manifest, self.status)), \
                 mock.patch.object(dev, "command_up") as up:
             dev.reload_one(self.args())
             launch = up.call_args.args[0]

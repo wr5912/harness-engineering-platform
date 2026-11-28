@@ -21,6 +21,7 @@ import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
 import { writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
+import { verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { runtimeSource } from '../../plugin/src/agents/business-source.ts'
 import { managedPayloads, prepareManagedMount } from '../../../runtime/adapters/dsh-container/managed-artifacts.mts'
 import { businessSourceDigest } from '../../../runtime/adapters/dsh-container/business.ts'
@@ -446,7 +447,7 @@ test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订�
   // 只保留安装器需要的基础命令；PATH 中确实没有系统 Git。
   const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH
   mkdirSync(baseBin)
-  for (const command of ['dirname', 'flock', 'sh']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
+  for (const command of ['dirname', 'sh', 'flock']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
   process.env.PATH = baseBin
   try {
     assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
@@ -552,7 +553,8 @@ test('五仓 ZIP 交付固定业务制品，更新恢复现场任务、阻断未
   const fixture = fiveRepoArtifactSource()
   const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh/managed/voice/assets'
-  const declaration = 'dsh/managed/artifacts.json', checksums = assets + '/SHA256SUMS'
+  const declaration = 'dsh/managed/artifacts.json', legacyChecksums = assets + '/SHA256SUMS'
+  const checksums = 'dsh/managed/voice/SHA256SUMS'
   const store = '.local/artifacts/business-assets', medium = 'install/offline/business-artifacts'
   const realAssets = process.env.HEP_TEST_VOICE_ASSETS
   const names = realAssets ? readdirSync(realAssets).filter(name => /\.(?:wasm|data)$/.test(name)) : ['fixture.data', 'fixture.wasm']
@@ -575,8 +577,8 @@ test('五仓 ZIP 交付固定业务制品，更新恢复现场任务、阻断未
     [candidate + '/dsh/workspace/AGENTS.md']: '中性的测试角色\n',
     [candidate + '/dsh/presets/fixture/agent.cordis.yml']: '[]\n',
     [candidate + '/dsh/managed/fixture.patch.yml']: '[]\n',
-    [candidate + '/' + declaration]: JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: names }] }),
-    [candidate + '/' + checksums]: checksumData(older), ...oldPaths,
+    [candidate + '/' + declaration]: JSON.stringify({ schemaVersion: 1, groups: [{ checksums: legacyChecksums, files: names }] }),
+    [candidate + '/' + legacyChecksums]: checksumData(older), ...oldPaths,
   })
   git(business, 'tag', 'inline-v1')
   const publish = name => {
@@ -611,7 +613,9 @@ test('五仓 ZIP 交付固定业务制品，更新恢复现场任务、阻断未
 
   git(business, 'rm', ...Object.keys(oldPaths))
   write(join(business, '.gitignore'), Object.keys(oldPaths).map(path => '/' + path).join('\n') + '\nlib/\n')
+  git(business, 'rm', candidate + '/' + legacyChecksums)
   write(join(business, candidate, checksums), checksumData(newer))
+  write(join(business, candidate, declaration), JSON.stringify({ schemaVersion: 1, groups: [{ checksums, directory: assets, files: names }] }))
   const plugin = join(business, candidate, 'dsh/managed/client')
   const pluginPackage = { name: 'fixture-client', version: '1.0.0' }
   write(join(plugin, 'package.json'), JSON.stringify({ ...pluginPackage, scripts: { build: 'node build.mjs' },
@@ -625,6 +629,16 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   const generatedBody = 'export default ' + JSON.stringify(lockedCommit)
   await preparePlatformBusinessBuilds(data)
   for (const [index, sha] of locked.entries()) write(join(data, store, sha), newer[index])
+  assert.doesNotThrow(() => verifyWorkspaceBusinessArtifacts(business, data))
+  const missingObject = join(data, store, locked[0])
+  const ignoredInline = join(business, candidate, assets, names[0])
+  renameSync(missingObject, missingObject + '.missing')
+  write(ignoredInline, newer[0])
+  try { assert.throws(() => verifyWorkspaceBusinessArtifacts(business, data), /业务制品缺失/) }
+  finally {
+    rmSync(ignoredInline)
+    renameSync(missingObject + '.missing', missingObject)
+  }
   write(join(data, store, 'unreferenced'), '其他制品不要入包')
   write(join(business, candidate, checksums), '打包前未提交的校验清单改动\n')
   const unavailable = join(data, store, locked[0])
@@ -752,6 +766,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
     for (const [index, sha] of locked.entries()) {
       assert.equal(sha256File(join(installedBusiness, candidate, assets, names[index])), sha)
       assert.equal(sha256File(join(target.dataRoot, store, sha)), sha)
+      assert.equal(sha256File(join(managed, 'voice/assets', names[index])), sha)
     }
   }
   assert.equal(readFileSync(join(onSite.dataRoot, '.local/artifacts/research/site-state'), 'utf8'), '保留现场')

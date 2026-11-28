@@ -40,13 +40,27 @@ export function readDatabaseUrl(file: string): string {
   }
 }
 
-export function createStore(connectionString: string): Store {
+export function createStore(connectionString: string, reusable = false): Store {
   const pool = new Pool({
-    connectionString, max: 4, connectionTimeoutMillis: 2000, idleTimeoutMillis: 10000,
+    connectionString, max: 4, connectionTimeoutMillis: reusable ? 4000 : 2000, idleTimeoutMillis: 10000,
+    allowExitOnIdle: reusable,
     statement_timeout: 30000, application_name: 'hep',
   })
   pool.on('error', () => { /* 已断开的空闲连接由 pg 淘汰，下一次操作重新连接。 */ })
   return new Kysely({ dialect: new PostgresDialect({ pool }) })
+}
+
+const readStores = new Map<string, { connectionString: string; db: Store }>()
+
+/** 高频只读入口共用连接池，凭据更换后下一次读取使用新连接。 */
+export function sharedReadStore(file: string): Store {
+  const connectionString = readDatabaseUrl(file)
+  const previous = readStores.get(file)
+  if (previous?.connectionString === connectionString) return previous.db
+  const db = createStore(connectionString, true)
+  readStores.set(file, { connectionString, db })
+  if (previous) void previous.db.destroy().catch(() => { /* 替换后的连接池无需复用。 */ })
+  return db
 }
 
 function migrations() {

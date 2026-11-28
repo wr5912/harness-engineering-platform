@@ -27,7 +27,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
   const schedule = timers?.setTimeout ?? ((callback, duration) => duration === 1_000
     ? setTimeout(callback, 0) : setTimeout(callback, duration).unref())
   const cancel = timers?.clearTimeout ?? clearTimeout
-  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback, duration) => { timeoutDurations.push(duration); return schedule(callback, duration) }, clearTimeout: cancel, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
+  vm.runInNewContext(source, { module, exports: module.exports, URL, AbortController, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout: (callback, duration) => { timeoutDurations.push(duration); return schedule(callback, duration) }, clearTimeout: cancel, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Modal: () => null, Tooltip: ({ children }) => children } : require(name), window: { location: { hostname: '127.0.0.1' }, ...browser?.window }, ...(browser ? { document: browser.document, HTMLElement: class {} } : {}), navigator: { clipboard: { async writeText(value) { copied.push(value) } } } })
   const props = {
     target,
     onNavigate(target) { navigations.push(target) },
@@ -46,7 +46,7 @@ function page({ instances = [{ name: 'basic-instance', agent_id: 'basic-agent', 
         { source_id: 'experiment:EXP-basic-001', experiment_id: 'EXP-basic-001', agent_id: 'basic-agent', selectable: true, reason: '已登记' },
         { source_id: 'experiment:EXP-other-002', experiment_id: 'EXP-other-002', agent_id: 'other-agent', selectable: true, reason: '已登记' },
       ] } }
-      if (endpoint === 'agents/list') return { ok: true, value: { agents: [{ id: 'basic-agent', name: '基础助手' }, { id: 'other-agent', name: '其他助手' }, { id: 'empty-agent', name: '无版本助手' }] } }
+      if (endpoint === 'agents/identity') return { ok: true, value: { agents: [{ id: 'basic-agent', name: '基础助手' }, { id: 'other-agent', name: '其他助手' }, { id: 'empty-agent', name: '无版本助手' }] } }
       if (endpoint === 'agents/runs/index') return { ok: true, value: { experiments: payload.agent_id === 'basic-agent' ? [{ experiment_id: 'EXP-basic-001', runs: [{ run_id: 'run-00000000-0000-4000-8000-000000000001', status: 'completed', created_at: '2026-10-21T01:00:00.000Z', title: '基础能力验证', case_scope: '3 项已选用例', case_counts: { total: 3, passed: 1, failed: 1, inconclusive: 1, mixed: 0, pending: 0 }, effective_verdict: 'failed' }] }] : [{ experiment_id: 'EXP-other-002', runs: [] }] } }
       if (endpoint === 'models/list') return { ok: true, value: modelList }
       if (endpoint === 'instances/detail') return { ok: true, value: { instance: instances.find(item => item.name === payload.name), runs: [{ id: `run-${payload.name}`, path: `runs/run-${payload.name}` }], session_scope: { home_volume: `${payload.name}-home`, preserved: true, note: '会话保存在独立 HOME 中。' } } }
@@ -78,6 +78,31 @@ function deferred() {
   return { promise, resolve }
 }
 
+test('手动刷新与通知共用在途列表读取，后续后台同步不保持按钮忙碌', async () => {
+  const manual = deferred(), queued = deferred()
+  let listening = false, requested = 0
+  const result = { ok: true, value: { instances: [], workspace_id: 'fixture-workspace' } }
+  const ui = page({ respond(endpoint) {
+    if (endpoint !== 'instances/list' || !listening) return
+    return ++requested === 1 ? manual.promise : queued.promise
+  } })
+  await ui.settle()
+  listening = true
+  ui.button('刷新列表').props.onClick()
+  ui.invalidate()
+  ui.invalidate()
+  await ui.settle()
+  assert.equal(requested, 1)
+  assert.equal(ui.buttons('刷新列表')[0].props.disabled, true)
+  manual.resolve(result)
+  await ui.settle()
+  assert.equal(requested, 2)
+  assert.ok(ui.button('刷新列表'))
+  queued.resolve(result)
+  await ui.settle()
+  ui.unmount()
+})
+
 test('实例列表超时释放刷新按钮，迟到列表不能覆盖重读结果', async () => {
   const deadlines = new Set(), waiting = deferred()
   let waitForList = false
@@ -107,12 +132,15 @@ test('智能体名称及后台模型刷新失败不阻塞已有来源的创建�
   const waiting = deferred()
   let failModels = false
   const ui = page({ updateDomains: ['catalog'], respond(endpoint) {
-    if (endpoint === 'agents/list') return waiting.promise
+    if (endpoint === 'agents/identity') return waiting.promise
     if (endpoint === 'models/list' && failModels) return { ok: false, error: { message: '暂时无法刷新模型' } }
   } })
   await ui.settle()
   openCreate(ui); await ui.settle()
+  assert.ok(ui.calls.some(call => call.endpoint === 'agents/identity'))
+  assert.ok(!ui.calls.some(call => call.endpoint === 'agents/list'))
   chooseAgent(ui, 'basic-agent')
+  chooseSource(ui, 'experiment:EXP-basic-001')
   assert.ok(ui.button('查看创建预览'))
   failModels = true
   ui.invalidate(); await ui.settle()
@@ -137,6 +165,7 @@ test('实例创建预览使用独立期限，覆盖真实 dry-run 的构建耗�
   await ui.settle()
   openCreate(ui); await ui.settle()
   chooseAgent(ui, 'basic-agent')
+  chooseSource(ui, 'experiment:EXP-basic-001')
   const preview = ui.button('查看创建预览').props.onClick()
   await ui.settle()
   assert.ok(ui.timeoutDurations.some(duration => duration >= 120_000), `预览期限不足：${ui.timeoutDurations.join(', ')}`)
@@ -153,6 +182,11 @@ function openCreate(ui) {
 function chooseAgent(ui, value) {
   ui.nodes().find(node => node.props.role === 'combobox' && node.props['aria-label'] === '来源智能体')
     .props.onChange({ target: { value } })
+  ui.render()
+}
+
+function chooseSource(ui, value) {
+  ui.nodes().find(node => node.props['aria-label'] === '选择来源版本').props.onChange({ target: { value } })
   ui.render()
 }
 
@@ -260,7 +294,7 @@ test('运行中 Web 与 SDK 实例均可一次确认删除，只派发删除而�
     } })
     await ui.settle()
     await ui.button('删除').props.onClick(); await ui.settle()
-    assert.match(ui.text(), /永久删除其目录、专用 HOME、会话和附件/)
+    assert.match(ui.text(), /移除容器与管理登记，保留实例 HOME、会话和附件/)
     assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 0)
     await ui.button('确认删除 1 项').props.onClick(); await ui.settle()
     const writes = ui.calls.filter(call => call.endpoint === 'instances/start-operation')
@@ -338,7 +372,10 @@ test('单项重载只发送预览冻结的摘要并回读实际加载回执，�
   const instance = { name: 'basic-instance', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084,
     asset_status: { status: 'pending_reload', current_digest: assetDigest } }
   const loaded = { digest: assetDigest, container_id: 'new-container', started_at: '2026-11-04T00:00:00Z', loaded_at: '2026-11-04T00:00:01Z' }
+  const launchDigest = 'sha256:' + 'd'.repeat(64)
   const ui = page({ instances: [instance], respond(endpoint, payload) {
+    if (endpoint === 'instances/preview') return { ok: true, value: { ...payload, model_policy_hash: previewHash,
+      plan: { source_id: instance.source_id, current_asset_digest: assetDigest, generation_digest: generationDigest, launch_digest: launchDigest } } }
     if (endpoint === 'instances/start-operation') {
       instance.asset_status = { status: 'current', current_digest: assetDigest, loaded }
       return { ok: true, value: { ...payload, ok: true, requested_source_id: instance.source_id, value: { value: { asset_status: instance.asset_status } } } }
@@ -353,7 +390,8 @@ test('单项重载只发送预览冻结的摘要并回读实际加载回执，�
   const { operation_id, ...submitted } = writes()[0].payload
   assert.match(operation_id, /^[0-9a-f-]{36}$/)
   assert.deepEqual(JSON.parse(JSON.stringify(submitted)), { operation: 'reload', name: instance.name,
-    expected_source_id: instance.source_id, expected_asset_digest: assetDigest, expected_generation_digest: generationDigest, expected_model_policy_hash: previewHash })
+    expected_launch_digest: launchDigest, expected_source_id: instance.source_id, expected_asset_digest: assetDigest,
+    expected_generation_digest: generationDigest, expected_model_policy_hash: previewHash })
   assert.match(ui.text(), /成功 1 项/)
   assert.doesNotMatch(ui.text(), /当前登记与本次操作预期不一致/)
   ui.invalidate(); await ui.settle()
@@ -466,6 +504,7 @@ test('SDK来源创建不依赖HTTP网关，不显示Web访问方式与端口设�
     if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: false, sources: [{ source_id: 'experiment:EXP-basic-001', experiment_id: 'EXP-basic-001', agent_id: 'basic-agent', profile: 'sdk', selectable: true, reason: 'SDK 来源' }] } }
   } })
   await ui.settle(); openCreate(ui); ui.render(); await ui.settle(); chooseAgent(ui, 'basic-agent'); await ui.settle()
+  chooseSource(ui, 'experiment:EXP-basic-001')
   ui.nodes().find(node => node.props['aria-label'] === '实例名').props.onChange({ target: { value: 'sdk-demo' } }); ui.render()
   assert.ok(ui.button('前往 SDK 调试'))
   assert.doesNotMatch(ui.text(), /业务网关未启用|高级设置 · 端口|实例阶段/)
@@ -603,14 +642,15 @@ test('创建弹窗填写后只请求预览，返回修改与关闭均不创建�
   assert.equal(ui.button('新建实例').props['aria-expanded'], false)
   openCreate(ui); await ui.settle()
   assert.ok(ui.nodes().some(node => node.type === 'dialog' && node.props.id === 'instance-create'))
-  assert.match(ui.text(), /创建业务实例.*通过可读名称选择来源/)
+  assert.match(ui.text(), /创建业务实例/)
+  assert.ok(select('来源智能体'))
+  assert.ok(select('选择来源版本'))
   assert.equal(ui.buttons('查看创建预览')[0].props.disabled, true)
   for (const [label, value] of [['实例名', 'new-instance'], ['端口', '3088']]) {
     input(label).props.onChange({ target: { value } }); ui.render()
   }
   chooseAgent(ui, '基础助手 · basic-agent')
   select('选择来源版本').props.onChange({ target: { value: 'experiment:EXP-basic-001' } }); await ui.settle()
-  assert.match(ui.text(), /现有业务实例不会因创建操作而停止或切换版本/)
   await ui.button('查看创建预览').props.onClick(); await ui.settle()
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find(call => call.endpoint === 'instances/preview').payload)), { operation: 'create', name: 'new-instance', source: 'experiment:EXP-basic-001', port: 3088, business_control: true, access_mode: 'anonymous', identity_mode: 'development', model_selection: defaultModel })
   assert.match(ui.text(), /确认创建业务实例.*来源版本.*EXP-basic-001.*验证范围.*3 项已选用例.*最近 Run：最近评测未通过.*内部 Runtime 端口.*127\.0\.0\.1:3088.*经统一网关路径/)
@@ -623,6 +663,55 @@ test('创建弹窗填写后只请求预览，返回修改与关闭均不创建�
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
   ui.nodes().find(node => node.type === 'button' && node.props['aria-label'] === '关闭创建实例').props.onClick(); ui.render()
   assert.equal(input('实例名'), undefined)
+})
+
+test('冷启动先读到智能体名称时等待来源，默认版本和显式版本可正常预览', async () => {
+  const initial = deferred(), refresh = deferred()
+  const agentId = 'security-operations-expert-mock', sourceId = `business:${agentId}`, fixedSource = `${sourceId}@release%2Fv2`
+  const sourceRef = 'git:' + 'a'.repeat(40)
+  const sources = [fixedSource, `${sourceId}@v1`, sourceId].map(source => ({ source_id: source, experiment_id: source, agent_id: agentId, profile: 'web', selectable: true, reason: '已登记', ...(source === sourceId ? {} : { source_ref: sourceRef }) }))
+  const catalog = { ok: true, value: { business_gateway_available: true, sources } }
+  let sourceReads = 0
+  const ui = page({ updateDomains: ['catalog'], respond(endpoint, payload) {
+    if (endpoint === 'agents/identity') return { ok: true, value: { agents: [{ id: agentId, name: '网络安全运营专家（Mock）' }] } }
+    if (endpoint === 'instances/sources') return ++sourceReads === 1 ? initial.promise : refresh.promise
+    if (endpoint === 'agents/runs/index') return { ok: true, value: { experiments: [] } }
+    if (endpoint === 'instances/preview') return { ok: true, value: { ...payload, model_policy_hash: previewHash,
+      plan: { source_id: payload.source, ...(payload.source === fixedSource ? { source_ref: sourceRef } : {}), port: 3199, business_control: { source_digest: assetDigest } } } }
+  } })
+  const field = label => ui.nodes().find(node => node.props?.['aria-label'] === label)
+  await ui.settle(); openCreate(ui); await ui.settle()
+  assert.equal(field('来源智能体').props.options[0].label, '网络安全运营专家（Mock）')
+  assert.equal(field('来源智能体').props.disabled, true)
+  assert.equal(field('来源智能体').props.placeholder, '正在读取来源…')
+  assert.equal(field('选择来源版本').props.disabled, true)
+  assert.equal(ui.button('查看创建预览'), undefined)
+
+  initial.resolve(catalog); await ui.settle()
+  assert.equal(field('来源智能体').props.disabled, false)
+  chooseAgent(ui, agentId); await ui.settle()
+  assert.equal(field('选择来源版本').props.value, sourceId)
+  assert.deepEqual(Array.from(field('选择来源版本').props.options, option => option.label), ['Git 标签 release/v2', 'Git 标签 v1', '当前工作树'])
+  assert.ok(ui.calls.some(call => call.endpoint === 'agents/runs/index' && call.payload.agent_id === agentId))
+  await ui.button('查看创建预览').props.onClick(); await ui.settle()
+  assert.equal(ui.calls.find(call => call.endpoint === 'instances/preview').payload.source, sourceId)
+  assert.ok(ui.button('确认创建'))
+  ui.button('返回修改').props.onClick(); ui.render()
+  field('选择来源版本').props.onChange({ target: { value: fixedSource } }); await ui.settle()
+
+  ui.invalidate(); await ui.settle()
+  assert.equal(sourceReads, 2)
+  assert.equal(field('来源智能体').props.disabled, false)
+  assert.equal(field('选择来源版本').props.disabled, false)
+  assert.ok(ui.button('查看创建预览'))
+  refresh.resolve(catalog); await ui.settle()
+  assert.equal(field('选择来源版本').props.value, fixedSource)
+  await ui.button('查看创建预览').props.onClick(); await ui.settle()
+  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/preview').map(call => call.payload.source), [sourceId, fixedSource])
+  assert.match(ui.text(), /来源版本.*Git 标签 release\/v2.*固定提交/)
+  assert.ok(ui.button('确认创建'))
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
+  ui.unmount()
 })
 
 test('来源最近评测读取在途时仍可查看创建预览', async () => {
@@ -1339,17 +1428,19 @@ test('创建预览缺少网关来源摘要时不能确认执行', async () => {
   assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
 })
 
-test('来源选择自动建议可用实例名并带入登记版本，手工名称跨对象切换保留', async () => {
+test('仅有固定或历史来源时需要明确选择，手工实例名跨对象切换保留', async () => {
   const ui = page()
   await ui.settle(); openCreate(ui); await ui.settle()
   chooseAgent(ui, 'basic-agent'); await ui.settle()
   const field = label => ui.nodes().find(node => node.props?.['aria-label'] === label)
   assert.equal(field('实例名').props.value, 'basic-agent-1')
-  assert.equal(field('选择来源版本').props.value, 'experiment:EXP-basic-001')
+  assert.equal(field('选择来源版本').props.value, '')
+  assert.equal(ui.button('查看创建预览'), undefined)
+  chooseSource(ui, 'experiment:EXP-basic-001')
   field('实例名').props.onChange({ target: { value: 'my-instance' } }); ui.render()
   chooseAgent(ui, 'other-agent'); await ui.settle()
   assert.equal(field('实例名').props.value, 'my-instance')
-  assert.equal(field('选择来源版本').props.value, 'experiment:EXP-other-002')
+  assert.equal(field('选择来源版本').props.value, '')
 })
 
 
@@ -1375,6 +1466,49 @@ test('实例来源运行历史在评测中心维护，实例页仅保留固定�
   assert.equal(ui.nodes().some(node => node.props?.className === 'instance-run-list'), false)
   ui.button('查看来源版本评测').props.onClick()
   assert.deepEqual(JSON.parse(JSON.stringify(ui.navigations.at(-1))), { page: 'evaluation', tab: 'runs', agent_id: 'basic-agent', experiment_id: 'EXP-basic-001' })
+})
+
+test('业务实例评测按已装载的固定提交核对，排除同名移动标签的 Run', async () => {
+  const instanceSource = 'business:basic-agent@release%2Fmain', matchedSource = 'business:basic-agent@previous-tag'
+  const commit = 'git:' + 'a'.repeat(40), moved = 'git:' + 'b'.repeat(40)
+  const matchedId = 'run-00000000-0000-4000-8000-000000000001'
+  const instance = { name: 'basic-instance', agent_id: 'basic-agent', source_id: instanceSource, source_ref: commit, state: 'running',
+    asset_status: { status: 'current', loaded: { verification: 'runtime-observer', digest: assetDigest, container_id: 'first', started_at: 't1' } } }
+  const ui = page({ instances: [instance], respond(endpoint) {
+    if (endpoint === 'agents/runs/index') return { ok: true, value: { experiments: [
+      { experiment_id: instanceSource, runs: [{ run_id: 'run-00000000-0000-4000-8000-000000000002', source_ref: moved, created_at: '2026-10-22T00:00:00Z' }] },
+      { experiment_id: matchedSource, runs: [{ run_id: matchedId, source_ref: commit, created_at: '2026-10-21T00:00:00Z' }] },
+    ] } }
+  } })
+  await ui.settle(); ui.button('详情').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /Git 标签 release\/main.*登记固定提交.*固定提交一致/)
+  ui.button('查看对应评测 Run').props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.navigations.at(-1))), { page: 'evaluation', tab: 'runs', agent_id: 'basic-agent', experiment_id: matchedSource, run_id: matchedId })
+})
+
+test('工作树实例只按同域装载摘要匹配，读取失败和未知装载分别提示', async () => {
+  const source = 'business:basic-agent', runId = 'run-00000000-0000-4000-8000-000000000001'
+  let matched = false, readIncomplete = true
+  const instance = { name: 'basic-instance', agent_id: 'basic-agent', source_id: source, state: 'running',
+    asset_status: { status: 'pending_reload', loaded: { verification: 'runtime-observer', digest: assetDigest, container_id: 'first', started_at: 't1' } } }
+  const ui = page({ instances: [instance], respond(endpoint) {
+    if (endpoint === 'agents/runs/index') return { ok: true, value: {
+      experiments: [{ experiment_id: source, runs: [{ run_id: runId, evaluated_instance_asset_digest: matched ? assetDigest : generationDigest }] }],
+      errors: readIncomplete ? [{ agent_id: 'basic-agent', error: '记录不可读' }] : [],
+    } }
+  } })
+  await ui.settle(); ui.button('详情').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /评测记录待核对：部分评测记录暂不可读/)
+  assert.equal(ui.button('查看对应评测 Run'), undefined)
+  readIncomplete = false; matched = true
+  ui.button('重新核对来源评测').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /装载摘要一致/)
+  ui.button('查看对应评测 Run').props.onClick()
+  assert.equal(ui.navigations.at(-1).run_id, runId)
+  instance.asset_status = { ...instance.asset_status, status: 'unknown' }
+  ui.button('刷新详情').props.onClick(); await ui.settle()
+  assert.match(ui.text(), /实际装载尚未核验，无法关联对应评测/)
+  assert.equal(ui.button('查看对应评测 Run'), undefined)
 })
 
 

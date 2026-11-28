@@ -40,6 +40,118 @@ _IMAGE_LOCK = _read_source_lock(ADAPTER / "source.lock.json")
 IMAGE_TAG = f"{_IMAGE_LOCK['local_image_tag']}-amd64-{image_build_fingerprint(_IMAGE_LOCK, image_platform_name='linux/amd64')[7:19]}"
 
 
+@pytest.mark.parametrize("rejected", [set(), {"updated"}, {"updated", "original"}])
+def test_provider_rebind_publishes_only_verified_generation_or_restores_previous(monkeypatch, tmp_path, capsys, rejected):
+    target = tmp_path / "zz-test-rebind"
+    target.mkdir()
+    (target / "compose.yaml").write_text("first compose\n")
+    (target / "business.patch.yml").write_text("first patch\n")
+    old = {"name": target.name, "profile": "web", "instance_id": "stable", "workspace_id": "workspace-fixture", "agent_id": "fixture",
+           "route_ready": True, "status": "running", "port": 19382, "image_id": "sha256:fixed", "business_control": {
+               "runtime_generation": "original", "source_digest": "sha256:source", "access_mode": "anonymous", "identity_mode": "development"}}
+    calls = []
+    monkeypatch.setattr(dev, "load_instance", lambda name: (target, old))
+    monkeypatch.setattr(dev, "require_not_deleting", lambda name: None)
+    monkeypatch.setattr(dev, "require_docker_registration", lambda *args: None)
+    monkeypatch.setattr(dev, "observe_generation", lambda *args: {"id": "old-test-container", "running": True})
+    monkeypatch.setattr(dev, "running_dsh_image_id", lambda name: (old["image_id"], False))
+    monkeypatch.setattr(dev, "wait_for_instance_listener", lambda *args: True)
+    monkeypatch.setattr(dev, "image_switch_activity", lambda manifest: {})
+    monkeypatch.setattr(dev, "image_switch_home_snapshot", lambda manifest: {"path": str(target / "home")})
+    monkeypatch.setattr(dev, "verify_image_switch_home", lambda manifest, home: None)
+    monkeypatch.setattr(dev, "asset_contract", lambda manifest: {})
+    monkeypatch.setattr(dev, "prepare_load_expectation", lambda name, contract: {})
+    monkeypatch.setattr(dev, "verify_load_receipt", lambda *args: {"status": "current", "current_digest": "sha256:assets"})
+    monkeypatch.setattr(dev, "write_instance_registration", lambda path, manifest, **kwargs: calls.append(("hide", manifest["business_control"]["runtime_generation"], manifest["route_ready"])))
+    monkeypatch.setattr(dev, "instance_compose_env", lambda manifest: {})
+    monkeypatch.setattr(dev, "managed_web_command", lambda *args, **kwargs: ["recreate"])
+    monkeypatch.setattr(dev, "run", lambda *args, **kwargs: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(dev, "business_command", lambda args, value=None: {"ready": True, "httpStatus": 200} if value is None else {
+        "compose": "next compose\n", "patch": "next patch\n", "previousRevision": "original", "configurationDigest": "fixed",
+        "providerConfigSha256": "sha256:provider"})
+
+    rejection = rejected.copy()
+
+    def verify(manifest, revision):
+        calls.append(("verify", revision))
+        if ("original" if revision == "original" else "updated") in rejection:
+            raise RuntimeError("fixture rejected Runtime")
+
+    monkeypatch.setattr(dev, "provider_runtime_receipt", verify)
+    registry = types.SimpleNamespace(confirm=lambda path, status, revision: calls.append(("publish", revision)))
+    args = types.SimpleNamespace(name=target.name, preview=True, recover=False, expected=None, bindings='{"riskAssessment":"mock-risk"}')
+    dev._command_provider_rebind(args, registry)
+    preview = json.loads(capsys.readouterr().out)
+    assert not calls and preview["changed"]
+    args.preview, args.expected = False, "wrong"
+    with pytest.raises(SystemExit):
+        dev._command_provider_rebind(args, registry)
+    assert not calls
+    args.expected = preview["digest"]
+    if rejected:
+        with pytest.raises(SystemExit):
+            dev._command_provider_rebind(args, registry)
+    else:
+        dev._command_provider_rebind(args, registry)
+    persisted = json.loads((target / "provider-rebind.json").read_text())
+    next_revision = calls[0][1]
+    assert calls[:2] == [("hide", next_revision, False), ("verify", next_revision)]
+    if "original" in rejected:
+        assert persisted["status"] == "recovery_required"
+        assert calls[2:] == [("hide", "original", False), ("verify", "original")]
+        assert (target / ".provider-rebind-rollback.json").is_file()
+        rejection.clear()
+        args.recover = True
+        dev._command_provider_rebind(args, registry)
+        persisted = json.loads((target / "provider-rebind.json").read_text())
+        assert calls[-3:] == [("hide", "original", False), ("verify", "original"), ("publish", "original")]
+    else:
+        assert calls[2:] == ([("hide", "original", False), ("verify", "original"), ("publish", "original")]
+                             if rejected else [("publish", next_revision)])
+    assert persisted["status"] == ("rolled_back" if rejected else "updated")
+    assert persisted["assetDigest"] == "sha256:assets"
+    assert persisted["revision"] == ("original" if rejected else next_revision)
+    assert (target / "compose.yaml").read_text() == ("first compose\n" if rejected else "next compose\n")
+    assert (target / "business.patch.yml").read_text() == ("first patch\n" if rejected else "next patch\n")
+    assert not (target / ".provider-rebind-rollback.json").exists()
+
+
+def test_instance_entry_projects_only_a_recorded_fixed_commit(tmp_path):
+    manifest = {"name": "fixed-instance", "source_id": "business:fixture@release%2Fv1"}
+    observed = {"projects": {}, "homes": {}}
+    assert "source_ref" not in dev.instance_entry(tmp_path, manifest, observed)
+    manifest["source_ref"] = "git:" + "a" * 40
+    assert dev.instance_entry(tmp_path, manifest, observed)["source_ref"] == manifest["source_ref"]
+    manifest["source_ref"] = "git:unknown"
+    assert "source_ref" not in dev.instance_entry(tmp_path, manifest, observed)
+
+
+def test_instance_list_batches_asset_observations_and_a_targeted_lifecycle_read_skips_them(monkeypatch, tmp_path, capsys):
+    names = ("fixture-one", "fixture-two")
+    entries = {name: {"name": name, "container_name": name, "asset_load": {"verification": "runtime-observer"}} for name in names}
+    calls = []
+    monkeypatch.setattr(dev, "instance_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(dev, "instance_registry", lambda: types.SimpleNamespace(postgres=True, read=lambda path: entries[path.name]))
+    monkeypatch.setattr(dev, "instance_registration_entries", lambda: [(tmp_path / name, entries[name]) for name in names])
+    monkeypatch.setattr(dev, "instance_belongs_to_workspace", lambda root, manifest: True)
+    monkeypatch.setattr(dev, "docker_instance_observation", lambda: {"generations": {name: {"id": name} for name in names}})
+    monkeypatch.setattr(dev, "instance_entry", lambda target, manifest, observed: {"name": target.name, "state": "running"})
+    monkeypatch.setattr(dev, "asset_contract", lambda manifest: {"name": manifest["name"]})
+
+    def inspect(operation, payload):
+        calls.append((operation, [row["generation"]["id"] for row in payload]))
+        return [{"status": "current", "current_digest": "fixture-digest"}, None]
+
+    monkeypatch.setattr(dev, "inspect_instance_assets", inspect)
+    dev.command_ps(types.SimpleNamespace(all=True))
+    all_rows = json.loads(capsys.readouterr().out)["instances"]
+    assert calls == [("statuses", list(names))]
+    assert [row["asset_status"]["status"] for row in all_rows] == ["current", "unknown"]
+    dev.command_ps(types.SimpleNamespace(all=True, name=names[1], lifecycle_only=True))
+    assert json.loads(capsys.readouterr().out)["instances"] == [{"name": names[1], "state": "running"}]
+    assert len(calls) == 1
+
+
 @pytest.fixture(autouse=True)
 def isolated_workspace(tmp_path, monkeypatch):
     """每个用例使用独立业务仓和数据根，隔离统一入口继承的现场配置与凭据。"""
@@ -360,6 +472,38 @@ class TestRenderCompose:
 
 
 class TestModelPolicy:
+    def test_alternate_executor_uses_coordinator_model_and_instance_registry(self, tmp_path, monkeypatch):
+        coordinator = tmp_path / "coordinator"
+        data = tmp_path / "data"
+        executor = tmp_path / "executor"
+        (coordinator / "config").mkdir(parents=True)
+        (coordinator / "config/hep-platform.env").touch()
+        monkeypatch.setenv("HARNESS_PLATFORM_SERVICE_ROOT", str(coordinator))
+        monkeypatch.setenv("HEP_ROOT", str(executor))
+        monkeypatch.setenv("HARNESS_PROGRAM_ROOT", str(executor))
+        monkeypatch.setenv("HEP_DATA_ROOT", str(data))
+        monkeypatch.delenv("HEP_TEST_INSTANCE_REGISTRY", raising=False)
+        executor_environment = dict(os.environ)
+        policy = {"default": {"provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "off"},
+                  "revision": "a" * 64, "migration_required": False}
+        responses = [subprocess.CompletedProcess([], 0, json.dumps(policy)),
+                     subprocess.CompletedProcess([], 0, '{"enabled":true}')]
+        with mock.patch.object(subprocess, "run", side_effect=responses) as run:
+            assert dev.read_business_model_policy(data) == policy
+            registry = dev.InstanceRegistry(dev.ADAPTER.parents[2], data, dev.NODE_EXECUTABLE)
+            assert registry.program == coordinator
+            assert registry._call("authority") == {"enabled": True}
+        assert run.call_args_list[0].args[0][1:] == [
+            str(coordinator / "platform/env/cli.mts"), "business-default", "--program-root", str(coordinator), "--json",
+        ]
+        assert run.call_args_list[1].args[0][1:] == [
+            str(coordinator / "platform/store/instance-io-cli.mts"), "authority", str(coordinator), str(data),
+        ]
+        assert run.call_args_list[1].kwargs["env"] == {
+            **executor_environment, "HEP_ROOT": str(coordinator), "HARNESS_PROGRAM_ROOT": str(coordinator),
+        }
+        assert dict(os.environ) == executor_environment
+
     def test_model_policy_lock_is_released_when_owner_is_killed(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
@@ -741,7 +885,11 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
 
     def test_analysis_instance_keeps_its_own_model_route(self):
         policy = dev.analysis_model_policy("example-agent")
-        assert (dev.model_policy_patch(policy)) == ("[]\n")
+        observer = {"insert": [{"id": "harness-model-runtime", "name": "file:///opt/harness-model-runtime/model-runtime.mjs",
+                                "config": {"agentId": "example-agent", "allowed": [], "observationOnly": True}}]}
+        assert json.loads(dev.model_policy_patch(policy)) == [observer]
+        with pytest.raises(ValueError, match="不能与业务模型授权合并"):
+            dev.model_policy_patch(policy, business=True)
         assert not (dev.model_policy_summary(policy)["enforced"])
         dev.assert_model_policy_current(policy)
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(dev, "STATE_ROOT", Path(temporary)):
@@ -750,7 +898,7 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
                                         analysis_workspace="/tmp/analysis-run")
             state = json.loads((target / "instance.json").read_text())
             assert (state["model_policy"]["source"]) == ("analysis-runtime")
-            assert (json.loads((target / "model.patch.yml").read_text())) == ([])
+            assert json.loads((target / "model.patch.yml").read_text()) == [observer]
             entry = dev.instance_entry(target, state, {"projects": {}, "homes": {}})
             assert (entry["model_policy"]["sha256"]) == (state["model_policy"]["sha256"])
 
@@ -772,7 +920,11 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         assert (policy["default"]) == (selected)
         assert ("harness_runtime") not in (policy)
         assert ("asset_dependencies") not in (policy)
-        assert (json.loads(dev.model_policy_patch(policy))) == (projected["patch"])
+        patch = json.loads(dev.model_policy_patch(policy))
+        assert patch[:-1] == projected["patch"]
+        observer = patch[-1]["insert"][0]
+        assert observer["id"] == "harness-model-runtime"
+        assert observer["config"] == {"agentId": "example-agent", "allowed": [], "observationOnly": True}
         contract = TestEvaluationModeContract().contract(model_policy=policy,
                                                        required_env_names=["DEEPSEEK_API_KEY", "OPS_MCP_URL"])
         assert (dev.required_env_names(contract, "/fixture/analysis")) == (["XIAOMI_TOKEN_PLAN_CN_API_KEY"])
@@ -798,7 +950,9 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
             assert "XIAOMI_TOKEN_PLAN_CN_API_KEY" in yaml.safe_load(compose)["services"]["dsh"]["environment"]
             assert "DEEPSEEK_API_KEY" not in yaml.safe_load(compose)["services"]["dsh"]["environment"]
             assert "OPS_MCP_URL" not in yaml.safe_load(compose)["services"]["dsh"]["environment"]
-            assert (json.loads((target / "model.patch.yml").read_text())) == (projected["patch"])
+            live_patch = json.loads((target / "model.patch.yml").read_text())
+            assert live_patch[:-1] == projected["patch"]
+            assert live_patch[-1]["insert"][0]["config"] == {**observer["config"], "agentId": contract["agent_id"]}
 
     def test_eval_source_reads_candidate_local_routes_without_expanding_external_catalog(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1672,9 +1826,11 @@ class TestImageIdentityAndPsState:
         assert "image build --source" not in errors.getvalue()
 
     @pytest.mark.parametrize("existing,replace", [(False, False), (True, False), (True, True)])
-    def test_create_start_and_restart_reach_workflow_with_different_label_metadata(self, existing, replace):
+    def test_create_start_and_restart_reach_workflow_with_different_label_metadata(self, existing, replace, tmp_path):
         fingerprint = "sha256:" + "2" * 64
-        contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG,
+        managed = tmp_path / "managed"
+        managed.mkdir()
+        contract = {"source_id": "business:demo", "managed": str(managed), "image": {"local_image_tag": IMAGE_TAG,
                     "build_fingerprint": fingerprint, "platform": "linux/amd64"}, "required_env_names": []}
         current = (Path("/unused/demo"), {"name": "demo", "source_id": "business:demo"}) if existing else None
         args = types.SimpleNamespace(name="demo", analysis_workspace=None, replace=replace, port=18560)
@@ -1874,7 +2030,7 @@ class TestDeleteCommand:
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         removed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, _ = self.call([stopped, volume, removed, empty, volume, volume])
+        code, printed, _ = self.call([stopped, volume, removed, empty, volume, empty, volume])
         report = json.loads(printed)
         assert (code) == (0)
         assert (report["deleted"])
@@ -1885,13 +2041,50 @@ class TestDeleteCommand:
     def test_delete_removes_stopped_registration_when_container_is_already_gone(self):
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
-        code, printed, _ = self.call([empty, volume, volume])
+        code, printed, _ = self.call([empty, volume, empty, volume])
         assert (code) == (0)
         report = json.loads(printed)
         assert (report["deleted"])
         assert (report["state"]) == ("absent")
         assert report["home_preserved"] is True
         assert not ((dev.STATE_ROOT / "delete-probe").exists())
+
+    @pytest.mark.parametrize("network_state", ["empty", "attached", "foreign"])
+    def test_delete_checks_leftover_network_without_a_container(self, tmp_path, monkeypatch, network_state):
+        identity = "workspace-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        name = "delete-probe"
+        root = tmp_path.resolve()
+        (root / "workspace.json").write_text(json.dumps({"id": identity}))
+        monkeypatch.setattr(dev, "REPO", root)
+        project = f"hep-{identity}-{name}"
+        path = dev.STATE_ROOT / name / "instance.json"
+        manifest = json.loads(path.read_text())
+        manifest.update(project=project, workspace_id=identity, asset_root=str(root))
+        path.write_text(json.dumps(manifest))
+        network_id = "c" * 64
+        network = {"Id": network_id, "Labels": {"com.docker.compose.project": project,
+            "io.hep.workspace": identity if network_state != "foreign" else "another-workspace",
+            "io.hep.instance": name}, "Containers": {"attached": {}} if network_state == "attached" else {}}
+
+        def output(stdout=""):
+            return subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+
+        volume = output("dsh-dev-delete-probe-home\n")
+        effects = [output(), volume, output(network_id + "\n"), output(json.dumps(network))]
+        if network_state == "empty":
+            effects.extend([output(network_id), output(), volume])
+        code, printed, errors = self.call(effects)
+        commands = [call.args[0] for call in self.runner.call_args_list]
+        if network_state == "empty":
+            assert code == 0, errors
+            assert json.loads(printed)["removed_networks"] == [network_id]
+            assert ["docker", "network", "rm", network_id] in commands
+            assert not path.exists()
+        else:
+            assert code != 0 and not printed
+            assert "Docker 网络归属或连接状态无法确认" in errors
+            assert not any(command[:3] == ["docker", "network", "rm"] for command in commands)
+            assert path.is_file()
 
     def test_compose_timeout_keeps_pending_delete_and_allows_same_identity_to_retry(self):
         running = subprocess.CompletedProcess([], 0, stdout="abc\trunning\tUp\tdelete-probe\tdsh\n", stderr="")
@@ -1910,7 +2103,7 @@ class TestDeleteCommand:
         assert dev.pending_delete_path("delete-probe").is_file()
         assert path.is_file()
 
-        code, printed, errors = self.call([empty, empty, empty], expected_instance_id=identity)
+        code, printed, errors = self.call([empty, empty, empty, empty], expected_instance_id=identity)
         assert code == 0, errors
         assert json.loads(printed)["deleted"]
         assert not dev.pending_delete_path("delete-probe").exists()
@@ -1920,13 +2113,13 @@ class TestDeleteCommand:
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         unknown = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon down")
-        code, printed, errors = self.call([empty, volume, unknown])
+        code, printed, errors = self.call([empty, volume, empty, unknown])
         assert code != 0
         assert not printed
         assert "无法复查 HOME 卷" in errors
         assert (dev.STATE_ROOT / "delete-probe" / "instance.json").is_file()
         assert dev.pending_delete_path("delete-probe").is_file()
-        code, printed, errors = self.call([empty, volume, volume])
+        code, printed, errors = self.call([empty, volume, empty, volume])
         assert code == 0, errors
         assert json.loads(printed)["home_preserved"] is True
         assert not dev.pending_delete_path("delete-probe").exists()
@@ -1947,7 +2140,7 @@ class TestDeleteCommand:
             "init\texited\tExited (0)\tdelete-probe-home-init-1\thome-init\n"), stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, errors = self.call([running, volume, empty, empty, volume, volume])
+        code, printed, errors = self.call([running, volume, empty, empty, volume, empty, volume])
         assert (code) == (0), errors
         report = json.loads(printed)
         assert (report["state"]) == ("running")
@@ -1977,7 +2170,7 @@ class TestDeleteCommand:
         failed = subprocess.CompletedProcess([], 0, stdout="abc\tdead\tDead\tdelete-probe\tdsh\n", stderr="")
         volume = subprocess.CompletedProcess([], 0, stdout="dsh-dev-delete-probe-home\n", stderr="")
         empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        code, printed, errors = self.call([failed, volume, empty, empty, volume, volume])
+        code, printed, errors = self.call([failed, volume, empty, empty, volume, empty, volume])
         assert (code) == (0), errors
         report = json.loads(printed)
         assert (report["state"]) == ("failed")
@@ -2111,6 +2304,8 @@ class TestRuntimeEnvironmentRetention:
                 return subprocess.CompletedProcess(command, 0, "", "")
             if command[:3] == [dev.NODE_EXECUTABLE, str(ADAPTER / "harness-runtime.mts"), "--private-files"]:
                 return subprocess.CompletedProcess(command, 0, "[]", "")
+            if "--managed-web" in command:
+                passed_environments.append(options["env"])
             if command[0] in {"node", dev.NODE_EXECUTABLE}:
                 return subprocess.CompletedProcess(command, 0, command[-1] + "\n", "")
             passed_environments.append(options["env"])
@@ -2136,7 +2331,7 @@ class TestRuntimeEnvironmentRetention:
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             dev.command_up(self.args())
             assert (order) == (["preflight", "stop"])
-            assert (len(passed_environments)) == (2)
+            assert (len(passed_environments)) == (1)
             assert all("DEEPSEEK_API_KEY" not in value and "THREAT_ANALYSIS_MCP_TOKEN" not in value
                        for value in passed_environments)
             saved = Path(directory) / "environment-probe"
@@ -2293,7 +2488,13 @@ class TestUpCommandState:
         original = seed.read_bytes()
         (root / "config/sites.json").write_text(json.dumps({"assistant": "/assistant/", "platform": "/tenant/"}))
         if entry:
-            (root / "config/business-access.json").write_text(json.dumps({"gateway": {"managementUrl": entry}}))
+            service = root / ".local/platform-service"
+            service.mkdir(parents=True, exist_ok=True)
+            pid = os.getpid()
+            birth = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+            (service / "state.json").write_text(json.dumps({"pid": pid, "birth": birth,
+                "programRoot": os.environ.get("HEP_ROOT") or str(ADAPTER.parents[2]), "dataRoot": str(root),
+                "phase": "running", "publicUrl": entry}))
         name = "zz-test-platform-group"
         target = dev.instance_dir(name)
         home_patch = target / "dsh-home/profiles/web/cordis.patch.yml"
@@ -2307,9 +2508,9 @@ class TestUpCommandState:
         native_run = dev.run
 
         def run(command, **options):
-            if command[0] == dev.NODE_EXECUTABLE:
+            if command[0] == dev.NODE_EXECUTABLE and "--managed-web" not in command:
                 return native_run(command, **options)
-            if "compose" in command and "up" in command:
+            if "--managed-web" in command:
                 calls.append(options["env"])
                 chosen = Path(options["env"]["DSH_WEB_PROFILE_SEED_DIR_HOST"]) / seed.name
                 subprocess.run([dev.NODE_EXECUTABLE, "--input-type=module", "-e",
@@ -2319,6 +2520,7 @@ class TestUpCommandState:
                                 (ADAPTER / "prepare-verification-home.mjs").as_uri(), str(home_patch), str(chosen),
                                 str(home_profile), options["env"]["DSH_WEB_PROFILE_MANIFEST_HOST"],
                                 str(chosen.with_name(source_profile.name))], check=True, capture_output=True, text=True)
+                return subprocess.CompletedProcess(command, 0, "", "")
             return self.runtime_command(command, **options)
 
         with mock.patch.object(dev, "port_in_use", return_value=False), \
@@ -2524,6 +2726,77 @@ class TestLegacyInstanceState:
         assert ("legacy") in (instances)
 
 
+@pytest.fixture
+def prepared_web_adapter(tmp_path, monkeypatch):
+    adapter = tmp_path / "dsh-web"
+    output = adapter / "lib"
+    output.mkdir(parents=True)
+    files = ["container-webserver.mjs", "container-web-app.mjs", "chunk-PREPARED.mjs"]
+    manifest = output / "build.outputs.json"
+    manifest.write_text(json.dumps({"schemaVersion": 1, "files": files}), encoding="utf-8")
+    for name in files:
+        (output / name).write_text("// 已准备的测试制品\n", encoding="utf-8")
+    monkeypatch.setattr(dev, "WEB_ADAPTER", adapter)
+    return output, manifest, files
+
+
+@pytest.mark.parametrize("mutation, diagnostic", [
+    ("manifest", "无法读取"),
+    ("entry", "缺少容器入口"),
+    ("duplicated", "构建清单无效"),
+    ("invalid-name", "构建清单无效"),
+    ("missing-chunk", "缺少构建产物 chunk-PREPARED.mjs"),
+])
+def test_web_preflight_refuses_incomplete_prepared_outputs(prepared_web_adapter, mutation, diagnostic,
+                                                           monkeypatch, capsys):
+    output, manifest, files = prepared_web_adapter
+    if mutation == "manifest":
+        manifest.unlink()
+    elif mutation == "missing-chunk":
+        (output / files[-1]).unlink()
+    else:
+        changed = {"entry": files[1:], "duplicated": files + files[:1], "invalid-name": files + ["chunk.json"]}
+        manifest.write_text(json.dumps({"schemaVersion": 1, "files": changed[mutation]}), encoding="utf-8")
+    commands = mock.Mock()
+    monkeypatch.setattr(dev, "run", commands)
+
+    with pytest.raises(SystemExit):
+        dev.preflight_new_instance(types.SimpleNamespace(), {})
+
+    commands.assert_not_called()
+    message = capsys.readouterr().err
+    assert diagnostic in message
+    assert "platform/hep platform prepare" in message
+
+
+def test_analysis_preflight_checks_prepared_web_without_building(prepared_web_adapter, tmp_path, monkeypatch):
+    output, _, _ = prepared_web_adapter
+    original = {file.name: file.read_bytes() for file in output.iterdir()}
+    model = tmp_path / "model-runtime.js"
+    model.write_text("// 测试模型插件\n", encoding="utf-8")
+    monkeypatch.setattr(dev, "MODEL_RUNTIME_HOST", model)
+    monkeypatch.setattr(dev, "existing_instance", lambda _name: None)
+    monkeypatch.setattr(dev, "selected_home_directory", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dev, "current_web_base_path", lambda: "/assistant/")
+    monkeypatch.setattr(dev, "workspace_id", lambda _root: None)
+    monkeypatch.setattr(dev, "project_name", dev.legacy_project_name)
+    monkeypatch.setattr(dev, "instance_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(dev, "runtime_env_names", lambda *args: [])
+    monkeypatch.setattr(dev, "runtime_mounts", lambda *args: [])
+    monkeypatch.setattr(dev, "compose_env", lambda *args, **kwargs: {})
+    monkeypatch.setattr(dev, "model_policy_patch", lambda *args, **kwargs: "[]")
+    commands = mock.Mock()
+    monkeypatch.setattr(dev, "run", commands)
+
+    args = types.SimpleNamespace(name="zz-test-web-preflight", mode="verification", port=18501, analysis_workspace=str(tmp_path))
+    dev.preflight_new_instance(args, {"image": {}, "agent_id": "fixture", "model_policy": {}})
+
+    commands.assert_called_once()
+    command, = commands.call_args.args
+    assert command[-2:] == ["config", "--quiet"]
+    assert {file.name: file.read_bytes() for file in output.iterdir()} == original
+
+
 class TestUpPortOwnership:
     """端口归属决定出路：本实例自身占用可重载，其他占用者只能换端口。"""
 
@@ -2666,6 +2939,37 @@ class TestUpPortOwnership:
         assert (contract["business_control"]["access_mode"]) == ("anonymous")
         assert (contract["business_control"]["identity_mode"]) == ("development")
         assert (session.read_text(encoding="utf-8")) == ("retained-session-bytes")
+
+    @pytest.mark.parametrize("binding", [{}, {"provider_bindings": {}}, {"provider_bindings": {"riskAssessment": "fixture-risk"}}])
+    def test_stopped_postgres_business_instance_preserves_recorded_provider_bindings(self, binding):
+        target = dev.STATE_ROOT / "probe"
+        manifest = {
+            **self.contract(), "name": "probe", "asset_root": str(dev.REPO), "workspace_id": dev.workspace_id(dev.REPO),
+            "mode": "verification", "port": 3302, "status": "stopped", "route_ready": False, "model_policy": self._model_policy,
+            "business_control": {
+                "runtime_generation": "generation", "source_digest": "sha256:fixed", "access_mode": "anonymous",
+                "identity_mode": "development", **binding,
+            },
+        }
+        registry = types.SimpleNamespace(postgres=True, read=mock.Mock(return_value=manifest))
+
+        def launch(_file, payload):
+            assert payload.get("providerBindings") == binding.get("provider_bindings")
+            assert ("providerBindings" in payload) == ("provider_bindings" in binding)
+            return {"assetRoot": str(dev.REPO), "sourceDigest": "sha256:fixed", "development": True,
+                    "accessMode": "anonymous", "registered": False,
+                    **({"providerBindings": payload["providerBindings"]} if "providerBindings" in payload else {})}
+
+        with mock.patch.object(dev, "resolve", return_value=self.contract()), \
+                mock.patch.object(dev, "instance_registry", return_value=registry), \
+                mock.patch.object(dev, "business_helper", side_effect=launch) as helper:
+            contract, current = dev.prepare_up(self.args(business_control="/fixture/launch.json"))
+            dev.render_business_instance(contract, "probe", 3302, "fixture compose")
+            with contextlib.redirect_stderr(io.StringIO()) as error, pytest.raises(SystemExit):
+                dev.prepare_up(self.args(business_control="/fixture/launch.json", business_provider_bindings="{}"))
+            assert "不能通过启动参数覆盖" in error.getvalue()
+        assert current == (target, manifest)
+        assert helper.call_count == 2
 
     def test_legacy_unregistered_business_requires_explicit_modes_and_no_home_files(self):
         home = dev.STATE_ROOT / "probe/dsh-home/profiles/web"
@@ -3230,14 +3534,15 @@ def write_instance(name, **kwargs):
  return target
 def docker(command, **kwargs):
  global listener
- if 'up' in command:
+ if '--managed-web' in command:
   time.sleep(.25)
   listener = socket.socket(); listener.bind(('127.0.0.1', args.port)); listener.listen()
  return types.SimpleNamespace(returncode=0, stdout='', stderr='')
 container = [{'id':name,'name':name,'service':'dsh','state':'running'}]
 while not (base / 'go').exists(): time.sleep(.01)
 args = types.SimpleNamespace(source='business:fixture', mode='verification', name=name,
- port=None, allow_missing_env=False, replace=False)
+ port=None, allow_missing_env=False, replace=False, startup_progress=True)
+startup_log = io.StringIO()
 with mock.patch.object(dev, 'resolve', return_value=contract), \
  mock.patch.object(dev, 'read_model_policy', return_value=policy), mock.patch.object(dev, 'assert_model_policy_current'), \
  mock.patch.object(dev, 'require_unused_docker_name'), mock.patch.object(dev, 'require_docker_registration'), \
@@ -3250,10 +3555,12 @@ with mock.patch.object(dev, 'resolve', return_value=contract), \
  mock.patch.object(dev, 'load_instance', return_value=(dev.STATE_ROOT / name, {})), \
  mock.patch.object(dev, 'prepare_load_expectation', return_value=None), \
  mock.patch.object(dev, 'project_containers', return_value=container), \
- mock.patch.object(dev, 'container_owns_listener', side_effect=lambda *_: listener is not None), \
- contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+ mock.patch.object(dev, 'container_owns_listener', side_effect=lambda *_, **__: listener is not None), \
+ contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(startup_log):
  dev.command_up(args)
-(base / (name + '.json')).write_text(json.dumps({'port':args.port, 'listener_owned': listener is not None}))
+(base / (name + '.json')).write_text(json.dumps({'port':args.port, 'listener_owned': listener is not None,
+ 'stages': [line.removeprefix('dsh-dev startup stage: ') for line in startup_log.getvalue().splitlines()
+            if line.startswith('dsh-dev startup stage: ')]}))
 deadline = time.monotonic() + 5
 while len(list(base.glob('*.json'))) < 2 and time.monotonic() < deadline: time.sleep(.02)
 listener.close()
@@ -3273,6 +3580,8 @@ listener.close()
                 results = [json.loads((Path(directory) / (name + ".json")).read_text()) for name in ("first", "second")]
                 assert (len({result["port"] for result in results})) == (2)
                 assert (all(result["listener_owned"] for result in results))
+                assert all(result["stages"] == ["model-policy-lock", "host-startup-lock", "prepare", "compose-up",
+                                                 "service-readiness", "listener-verify", "image-references"] for result in results)
             finally:
                 for process in processes:
                     if process.poll() is None:
@@ -3297,18 +3606,46 @@ listener.close()
 
 
 class TestListenerReadiness:
+    def test_service_observation_uses_a_short_capped_probe(self):
+        with mock.patch.object(dev, "project_name", return_value="fixed-project"), \
+                mock.patch.object(dev.time, "monotonic", return_value=10), \
+                mock.patch.object(dev, "project_containers", side_effect=subprocess.TimeoutExpired("docker ps", 2)) as observe:
+            assert dev.wait_for_service("ours", "dsh", timeout=2) is None
+        observe.assert_called_once_with("ours", timeout=2, project="fixed-project")
+
+    def test_listener_stops_scheduling_probes_when_its_budget_is_spent(self):
+        clock = [0.0]
+        running = [{"id": "ours", "service": "dsh", "state": "running"}]
+
+        def slow_socket(_identity, _port, *, timeout):
+            clock[0] += timeout
+            return True
+
+        with mock.patch.object(dev, "load_instance", return_value=(Path("/unused"), {})), \
+                mock.patch.object(dev, "project_name", return_value="fixed-project"), \
+                mock.patch.object(dev, "require_docker_registration") as registration, \
+                mock.patch.object(dev, "project_containers", return_value=running) as observe, \
+                mock.patch.object(dev, "container_owns_listener", side_effect=slow_socket), \
+                mock.patch.object(dev.time, "monotonic", side_effect=lambda: clock[0]):
+            assert not dev.wait_for_instance_listener("ours", 3212, timeout=2)
+        registration.assert_called_once_with("ours", {}, timeout=2)
+        observe.assert_called_once_with("ours", timeout=2, project="fixed-project")
+        assert clock[0] == 2
+
     def test_cold_start_can_cross_thirty_seconds_and_still_requires_owned_listener(self):
         clock = [0.0]
         running = [{"id": "ours", "service": "dsh", "state": "running"}]
         def advance(seconds):
             clock[0] += seconds
         with mock.patch.object(dev, "load_instance", return_value=(Path("/unused"), {})), \
+                mock.patch.object(dev, "project_name", return_value="fixed-project") as project, \
                 mock.patch.object(dev, "require_docker_registration"), \
                 mock.patch.object(dev, "project_containers", return_value=running), \
                 mock.patch.object(dev.time, "monotonic", side_effect=lambda: clock[0]), \
                 mock.patch.object(dev.time, "sleep", side_effect=advance), \
-                mock.patch.object(dev, "container_owns_listener", side_effect=lambda *_: clock[0] >= 45):
+                mock.patch.object(dev, "container_owns_listener", side_effect=lambda *_, **__: clock[0] >= 45):
             assert (dev.wait_for_instance_listener("ours", 3212))
+        project.assert_called_once_with("ours")
         assert (clock[0]) == (45)
 
     def test_native_socket_probe_reads_real_owned_descriptor(self):
@@ -3327,15 +3664,17 @@ class TestListenerReadiness:
         running = [{"id":"ours", "service":"dsh", "state":"running"}]
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler) as server, \
                 mock.patch.object(dev, "load_instance", return_value=(Path("/unused"), {})), \
+                mock.patch.object(dev, "project_name", return_value="fixed-project"), \
                 mock.patch.object(dev, "require_docker_registration"), \
                 mock.patch.object(dev, "project_containers", return_value=running), \
                 mock.patch.object(dev, "container_owns_listener", return_value=False) as owned:
             assert (dev.port_in_use(server.server_port))
             assert not (dev.wait_for_instance_listener("ours", server.server_port, timeout=0))
-            owned.assert_called_once_with("ours", server.server_port)
+            owned.assert_called_once_with("ours", server.server_port, timeout=5)
 
     def test_exit_after_listener_probe_is_not_delivered_as_running(self):
         with mock.patch.object(dev, "load_instance", return_value=(Path("/unused"), {})), \
+                mock.patch.object(dev, "project_name", return_value="fixed-project"), \
                 mock.patch.object(dev, "require_docker_registration"), \
                 mock.patch.object(dev, "project_containers", side_effect=[
                     [{"id":"ours", "service":"dsh", "state":"running"}],

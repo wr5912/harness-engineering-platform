@@ -12,14 +12,19 @@ function assertBrowserImage(info: ImageInfo, arch: Arch, fingerprint: string, id
   }
 }
 
-export function copyBrowserTools(staging: string, arch: Arch): ImageEntry | undefined {
-  const root = join(staging, bundlePaths.program)
+export function browserToolsForProgram(root: string, arch: Arch) {
   if (!existsSync(join(root, 'runtime/adapters/dsh-container/Dockerfile.tools'))) return undefined
-  const reference = availableBrowserTools(arch, root)
-  if (!reference.id) return undefined
+  return availableBrowserTools(arch, root)
+}
+
+export function copyBrowserTools(staging: string, arch: Arch): ImageEntry | undefined {
+  const reference = browserToolsForProgram(join(staging, bundlePaths.program), arch)
+  if (!reference) return undefined
+  if (!reference.id) throw new Error(`缺少冻结程序所需的浏览器工具镜像 ${reference.tag}。请先运行 release-prepare 或导入同指纹镜像`)
   const archive = `${bundlePaths.images}/hep-tools-browser-${arch}.tar`
   const target = join(staging, archive)
   mkdirSync(dirname(target), { recursive: true })
+  console.error(`pack: 正在归档浏览器工具镜像 ${reference.tag}`)
   saveImage(reference.tag, target)
   const info = inspectImageArchive(target, reference.tag, arch)
   assertBrowserImage(info, arch, reference.fingerprint, reference.id)

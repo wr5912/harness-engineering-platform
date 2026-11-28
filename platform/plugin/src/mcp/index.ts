@@ -492,11 +492,15 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
           ? versionConfig(catalog, request.compositionId, request.versionId) : selectedComposition(catalog, request)
         const resolved = await resolveInRegistry(registry, assetRoot, config, catalog, { candidate, published: !candidate })
         const actual = await resolvedVersion(assetRoot, resolved, catalog)
+        const publicationConfig = candidate ? { ...resolved.config, implementation: actual.implementationDigest } : undefined
         if (endpoint === 'publishComposition' || rollback) {
           const digest = candidateDigest(resolved)
           if (request.expectedCandidateDigest !== undefined && request.expectedCandidateDigest !== digest) return failure('conflict', '组合候选已变化，请重新预览后发布')
           if (request.expectedImplementationDigest !== undefined && request.expectedImplementationDigest !== actual.implementationDigest) {
             return failure('conflict', '组合实现或工具合同已变化，请重新预览后发布')
+          }
+          if (publicationConfig && request.expectedVersionId !== undefined && request.expectedVersionId !== compositionVersionId(publicationConfig)) {
+            return failure('conflict', '候选发布版本已变化，请重新预览后发布')
           }
           const dry = { ...await dryRunComposition(resolved.registry, resolved.config, request.input ?? {}, catalog), candidateDigest: digest }
           const drift = await compositionContractDrift(resolved.registry, resolved.config, catalog)
@@ -511,14 +515,14 @@ export function createMcpHandler(assetRoot: string, options: { stateFile?: strin
             const legacyContract = resolved.config.engine === 'lfx' ? undefined : {
               contract: resolved.contract, contractDigest: resolved.contractDigest, sourceDigest: resolved.sourceDigest,
             }
-            publishCompositionVersion(entry, { ...resolved.config, implementation: actual.implementationDigest }, actual.implementationDigest, legacyContract)
+            publishCompositionVersion(entry, publicationConfig!, actual.implementationDigest, legacyContract)
           }
           writeCompositions(compositionsFile, catalog, revision)
           const publication = { compositionId: entry.id, versionId: entry.publishedVersionId, flowDigest: entry.published?.flowDigest, contractDigest: resolved.contractDigest }
           return success({ ...await publicationState(registry, assetRoot, compositionsFile), publication, dry })
         }
         if (endpoint === 'dryRunComposition') return success({ ...await dryRunComposition(resolved.registry, resolved.config, request.input ?? {}, catalog), version: actual,
-          ...(candidate ? { candidateDigest: candidateDigest(resolved) } : {}) })
+          ...(publicationConfig ? { candidateDigest: candidateDigest(resolved), candidateVersionId: compositionVersionId(publicationConfig) } : {}) })
         if (!execution) return success(await executeComposition(resolved.registry, assetRoot, resolved.config, request.input ?? {}, signal, catalog, false, undefined, actual))
         compositionInput(request.input ?? {}, resolved.config, resolved.extension)
         let executionFailure: unknown

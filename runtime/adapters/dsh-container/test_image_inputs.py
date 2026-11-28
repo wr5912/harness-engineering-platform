@@ -177,6 +177,7 @@ class TestManagedDshProjection:
         docs_link = alias(vite.parent / "esbuild", old_esbuild)
         server = package("@modelcontextprotocol/server", "2.2.0")
         adapter = package("@modelcontextprotocol/node", "2.0.0", "_@modelcontextprotocol+server@2.2.0_hono@4.13.7")
+        client = package("@modelcontextprotocol/client", "2.2.0")
         v1 = package("@modelcontextprotocol/sdk", "1.31.0", "_supports-color@9.4.0_zod@4.6.6")
         hono = package("hono", "4.13.7")
         hono_node = package("@hono/node-server", "1.19.17", "_hono@4.13.7")
@@ -185,8 +186,10 @@ class TestManagedDshProjection:
         importer = root / "packages/mcp/mcp-client"
         importer.mkdir(parents=True)
         (importer / "package.json").write_text(json.dumps({
+            "dependencies": {"@modelcontextprotocol/client": "2.2.0"},
             "devDependencies": {"@modelcontextprotocol/server": "2.2.0", "@modelcontextprotocol/node": "2.0.0"},
         }))
+        retained_sdk.extend((client, alias(importer / "node_modules/@modelcontextprotocol/client", client)))
         sdk_links = [alias(base / name, target)
                      for base in (importer / "node_modules", store / "node_modules")
                      for name, target in (("@modelcontextprotocol/server", server), ("@modelcontextprotocol/node", adapter))]
@@ -197,19 +200,24 @@ class TestManagedDshProjection:
         cli.chmod(0o755)
         linked_cli = cli.with_name("bin-copy.js")
         os.link(cli, linked_cli)
+        # 与镜像构建一致，托管投影消费已裁剪 MCP 测试依赖的共享安装树。
+        omit_sdk = source_contract.ADAPTER / "omit-dsh-mcp-test-deps.mjs"
+        prune = subprocess.run([os.environ.get("HEP_NODE") or "node", str(omit_sdk), str(root)],
+                               capture_output=True, text=True, timeout=15)
+        assert prune.returncode == 0, prune.stderr
         return {
             "root": root, "arch": arch, "docs_link": docs_link, "native_link": native_link,
-            "destination": tmp_path / "managed", "runtime_esbuild": runtime_esbuild, "sdk_link": sdk_links[0],
-            "server": server, "cli": cli, "linked_cli": linked_cli,
+            "destination": tmp_path / "managed", "runtime_esbuild": runtime_esbuild,
+            "cli": cli, "linked_cli": linked_cli,
             "vite6": vite6, "web_esbuild": web_esbuild, "web_native": web_native,
             "web_esbuild_link": web_esbuild_link, "web_native_link": web_native_link,
             "recent_esbuild": recent_esbuild, "recent_native": recent_native, "recent_vite_link": recent_vite_link,
             "recent_native_link": recent_native_link, "hmr_link": hmr_links[0], "vendor_hmr_link": hmr_links[1],
             "hoisted": hoisted, "hoisted_native": hoisted_native, "recent_command": recent_commands[-1],
             "hmr": hmr, "vite8": vite8,
+            "shared_removed": [server.parents[2], adapter.parents[2], *sdk_links],
             "removed": [stable, stable_core, *playwright_links, old_esbuild, old_native, docs_link, native_link,
                         web_esbuild, web_native, web_esbuild_link, web_native_link,
-                        server.parents[2], adapter.parents[2], *sdk_links,
                         recent_esbuild, recent_native, recent_vite_link, recent_native_link,
                         *hmr_links, hoisted, hoisted_native, *recent_commands],
             "retained": [alpha, alpha_core, docs_vite, other_native, other_native_link,
@@ -230,6 +238,9 @@ class TestManagedDshProjection:
         result = self.project(installed_dsh)
         assert result.returncode == 0, result.stderr
         root, destination = installed_dsh["root"], installed_dsh["destination"]
+        for path in installed_dsh["shared_removed"]:
+            projected = destination / path.relative_to(root)
+            assert not (path.exists() or path.is_symlink() or projected.exists() or projected.is_symlink())
         for path in installed_dsh["removed"]:
             assert path.exists() or path.is_symlink()
             projected = destination / path.relative_to(root)
@@ -244,7 +255,7 @@ class TestManagedDshProjection:
         assert cli.stat().st_mode & 0o777 == 0o755
 
     @pytest.mark.parametrize("alias", [
-        "docs_link", "native_link", "sdk_link", "web_esbuild_link", "web_native_link",
+        "docs_link", "native_link", "web_esbuild_link", "web_native_link",
         "recent_vite_link", "recent_native_link", "hmr_link", "vendor_hmr_link", "hoisted", "hoisted_native",
     ])
     def test_changed_link_fails_before_writing(self, installed_dsh, alias):
@@ -257,7 +268,7 @@ class TestManagedDshProjection:
         assert not installed_dsh["destination"].exists()
         assert all(path.exists() for path in installed_dsh["removed"])
 
-    @pytest.mark.parametrize("target", ["server", "web_esbuild", "web_native", "vite6", "recent_esbuild", "recent_native"])
+    @pytest.mark.parametrize("target", ["web_esbuild", "web_native", "vite6", "recent_esbuild", "recent_native"])
     def test_unknown_backlink_fails_before_writing(self, installed_dsh, target):
         unexpected = installed_dsh["root"] / "apps/cli/node_modules/unexpected"
         unexpected.parent.mkdir(parents=True)

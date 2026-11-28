@@ -12,7 +12,8 @@ import { McpServer, createMcpHandler } from '@modelcontextprotocol/server'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { runtimeModule } from '../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import { boundDrafts, inspectDraftBinding, saveDraftBinding, withDraftInstance } from '../src/mcp/draft-bindings.ts'
-import { listCatalog } from '../src/mcp/client-http.ts'
+import { listCatalog, mcpRequestIdHeader, traceMcpCatalog, withHttpClient } from '../src/mcp/client-http.ts'
+import { serverFetch } from '../src/mcp/http.ts'
 import { inspectOpenApiTemplate, migrateServiceOrigins } from '../../../plugins/mcp-manager/resource-address.ts'
 
 async function waitFor(check) {
@@ -239,6 +240,104 @@ async function groupServer(t, manager, servers, groups, methods = [], rpcRequest
   }
   return { origin, context, token, client, rpcRequests }
 }
+
+test('原生 MCP 目录链路的编号跨发布入口到本机服务，超时和响应仅记录固定诊断字段', { timeout: 30_000 }, async t => {
+  const manager = await managerModule(t)
+  const traces = [], upstreamIds = []
+  const credentials = 'fixture-private-authorization', errorText = 'fixture-private-timeout'
+  let beforeList, redirectedOrigin, traceUpstream = true
+  const handler = createMcpHandler(() => {
+    const mcp = new McpServer({ name: 'readonly-fixture', version: '1' }, { capabilities: { tools: {} } })
+    mcp.server.setRequestHandler('tools/list', async () => {
+      await beforeList?.()
+      return { tools: [{ name: 'sample_read', inputSchema: { type: 'object' } }] }
+    })
+    return mcp
+  })
+  t.after(() => handler.close())
+  const upstream = await serve(t, (req, res) => {
+    upstreamIds.push(req.headers[mcpRequestIdHeader])
+    assert.equal(req.headers.authorization, credentials)
+    if (redirectedOrigin) return res.writeHead(307, { Location: redirectedOrigin + '/mcp/' }).end()
+    return toNodeHandler(handler)(req, res)
+  })
+  const servers = [{ id: 'fixture', enabled: true, url: upstream + '/mcp/', tools: { mode: 'all', names: [] },
+    headers: [{ name: 'authorization', value: credentials }] }]
+  const { origin, token } = await groupServer(t, manager, servers, [], [], [], {
+    platformMcpObserver: diagnostic => traces.push(diagnostic),
+    platformMcpLocalTransport: { ownsAddress: async host => traceUpstream && host === '127.0.0.1', fetch: serverFetch },
+  })
+  const url = origin + '/mcp/servers/fixture/v2'
+  const catalog = signal => traceMcpCatalog({ id: 'fixture', url, platformGroup: true, platformSignal: signal,
+    platformMcpObserver: diagnostic => traces.push(diagnostic), platformFetch: (input, init) => fetch(input, { ...init, redirect: 'error' }),
+    headers: [{ name: 'Authorization', value: 'Bearer ' + token }] },
+  selected => withHttpClient(selected, client => listCatalog(client, 'tools', signal)))
+  assert.deepEqual((await catalog()).map(tool => tool.name), ['sample_read'])
+  const published = traces.filter(item => item.location === 'publication')
+  const upstreamRequests = traces.filter(item => item.location === 'upstream' && item.phase === 'http')
+  assert.ok(published.some(item => item.status === 200 && item.result === 'ok'))
+  assert.ok(upstreamRequests.some(item => item.status === 200))
+  assert.ok(upstreamIds.length > 0)
+  assert.equal(new Set([...traces.map(item => item.requestId), ...upstreamIds]).size, 1)
+  assert.match(upstreamIds[0], /^[\da-f-]{36}$/)
+  for (const phase of ['prepare', 'connect', 'tools/list', 'discovery']) {
+    assert.ok(traces.some(item => item.location === 'runtime' && item.phase === phase && item.result === 'ok'))
+    assert.ok(traces.some(item => item.location === 'upstream' && item.phase === phase && item.result === 'ok'))
+  }
+  assert.ok(traces.every(item => Number.isInteger(item.elapsedMs) && item.elapsedMs >= 0))
+
+  const redirectedIds = []
+  redirectedOrigin = await serve(t, (req, res) => {
+    redirectedIds.push(req.headers[mcpRequestIdHeader])
+    assert.equal(req.headers.authorization, undefined)
+    return toNodeHandler(handler)(req, res)
+  })
+  assert.deepEqual((await catalog()).map(tool => tool.name), ['sample_read'])
+  assert.ok(redirectedIds.length > 0 && redirectedIds.every(id => id === undefined))
+  redirectedOrigin = undefined
+
+  traceUpstream = false
+  const externalStart = { traces: traces.length, requests: upstreamIds.length }
+  assert.deepEqual((await catalog()).map(tool => tool.name), ['sample_read'])
+  const externalRequests = upstreamIds.slice(externalStart.requests)
+  assert.ok(externalRequests.length > 0 && externalRequests.every(id => id === undefined))
+  assert.ok(!traces.slice(externalStart.traces).some(item => item.location === 'upstream'))
+  traceUpstream = true
+
+  let sharedListCalls = 0, listRequested, resumeShared
+  const sharedStarted = new Promise(resolve => { listRequested = resolve })
+  const sharedRelease = new Promise(resolve => { resumeShared = resolve })
+  beforeList = async () => { sharedListCalls++; listRequested(); await sharedRelease }
+  const printedBeforeFirst = traces.length
+  const first = catalog()
+  void first.catch(() => {})
+  let follower
+  try {
+    await sharedStarted
+    const firstId = traces.slice(printedBeforeFirst).find(item => item.location === 'runtime').requestId
+    follower = catalog()
+    void follower.catch(() => {})
+    await waitFor(() => traces.some(item => item.phase === 'shared' && item.relatedRequestId === firstId && item.requestId !== firstId))
+  } finally { resumeShared() }
+  assert.deepEqual((await first).map(tool => tool.name), ['sample_read'])
+  assert.deepEqual((await follower).map(tool => tool.name), ['sample_read'])
+  assert.equal(sharedListCalls, 1)
+
+  let listStarted, releaseList
+  const started = new Promise(resolve => { listStarted = resolve })
+  const release = new Promise(resolve => { releaseList = resolve })
+  beforeList = async () => { listStarted(); await release }
+  const controller = new AbortController()
+  const pending = assert.rejects(catalog(controller.signal))
+  try {
+    await started
+    controller.abort(new DOMException(errorText, 'TimeoutError'))
+    await pending
+    assert.ok(traces.some(item => item.location === 'runtime' && item.phase === 'tools/list' && item.result === 'timeout'))
+    const recorded = JSON.stringify(traces)
+    for (const privateText of [token, credentials, errorText, 'sample_read', origin, upstream]) assert.ok(!recorded.includes(privateText))
+  } finally { releaseList() }
+})
 
 test('分组工具发现只装配一次执行配置，返回前重新核对当前目标', async t => {
   const manager = await managerModule(t)

@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_validators as fixtures
-from business_fixture import create_business_agent, isolated_environment
+from business_fixture import create_business_agent, git, isolated_environment
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +34,28 @@ def load_module(path: Path, prefix: str):
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_alternate_executor_keeps_coordinator_evaluation_store(tmp_path, monkeypatch, enabled):
+    module = load_module(fixtures.RUN_RECORD, "coordinator_store")
+    executor, coordinator = tmp_path / "executor", tmp_path / "coordinator"
+    cli = module.PROGRAM_ROOT / "platform/store/evaluation-io-cli.mts"
+    for root, setting in [(executor, not enabled), (coordinator, enabled)]:
+        (root / "config").mkdir(parents=True)
+        (root / "platform/store").mkdir(parents=True)
+        (root / "platform/store/evaluation-io-cli.mts").symlink_to(cli)
+        (root / "platform/plugin").mkdir()
+        (root / "platform/plugin/node_modules").symlink_to(module.PROGRAM_ROOT / "platform/plugin/node_modules")
+        (root / "config/hep-platform.env").write_text(
+            f"HEP_EVALUATION_PG_ENABLED={str(setting).lower()}\n"
+            f"HEP_DATABASE_URL_FILE={tmp_path / 'local-db-url'}\n")
+    monkeypatch.setattr(module, "PROGRAM_ROOT", executor)
+    monkeypatch.setenv("HEP_ROOT", str(executor))
+    monkeypatch.setenv("HARNESS_PROGRAM_ROOT", str(executor))
+    monkeypatch.setenv("HARNESS_PLATFORM_SERVICE_ROOT", str(coordinator))
+    assert module.evaluation_pg_enabled() is enabled
+    assert module.PROGRAM_ROOT == executor
 
 
 def evaluation_text(case_id: str, stage: str) -> str:
@@ -55,10 +77,10 @@ def evaluation_text(case_id: str, stage: str) -> str:
 """
 
 
-def configure_business_model(repo: Path) -> None:
+def configure_business_model(repo: Path, route: dict | None = None) -> None:
     (repo / "config").mkdir(exist_ok=True)
     (repo / "config/business-model-default.json").write_text(json.dumps({
-        "schema_version": "1.2", "default": TestReviewContractSnapshot.ROUTE}))
+        "schema_version": "1.2", "default": TestReviewContractSnapshot.ROUTE if route is None else route}))
 
 
 def recorded_run(module, repo: Path, external_fixture: bytes | None = None,
@@ -88,6 +110,105 @@ def recorded_run(module, repo: Path, external_fixture: bytes | None = None,
     with contextlib.redirect_stdout(io.StringIO()):
         module.command_record(repo, argparse.Namespace(run=run_id, trial_file=str(trial)))
     return run_dir, contract
+
+
+@pytest.fixture
+def independent_evaluation_fixture(tmp_path):
+    tmp_path.chmod(0o700)
+    candidate = fixtures.write_business_agent(tmp_path)
+    configure_business_model(tmp_path, {"provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "off"})
+    commit = git(tmp_path / "business-agents", "rev-parse", "HEAD")
+    source = f"business:example-agent@{commit}"
+    approval = "a" * 64
+    body = evaluation_text("U-PRIVATE-001", "独立留出").encode("utf-8")
+    original = (candidate / "evaluation.md").read_bytes()
+    metadata = {"schema_version": 1, "workspace_id": "workspace-private-fixture",
+                "origin_workspace_id": "workspace-origin-fixture", "source_ids": [source],
+                "authorization_sha256": approval, "case_ids": ["U-PRIVATE-001"],
+                "evaluation_sha256": hashlib.sha256(body).hexdigest()}
+    manifest = json.dumps(metadata).encode("utf-8")
+    asset_id = hashlib.sha256(manifest).hexdigest()
+    descriptor = {"schemaVersion": 1, "id": "workspace-private-fixture", "privateEvaluation": {
+        "origin_workspace_id": "workspace-origin-fixture", "authorized_manifests": {asset_id: approval},
+    }}
+    (tmp_path / "workspace.json").write_text(json.dumps(descriptor), encoding="utf-8")
+    path = tmp_path / ".local/independent-evaluation" / asset_id
+    path.mkdir(mode=0o700, parents=True)
+    for name, content in [("manifest.json", manifest), ("evaluation.md", body)]:
+        file = path / name
+        file.write_bytes(content)
+        file.chmod(0o600)
+    return tmp_path, path, source, commit, original, metadata
+
+
+def test_independent_evaluation_exact_asset_is_frozen_separately_from_candidate(independent_evaluation_fixture):
+    repo, asset, source, commit, original, metadata = independent_evaluation_fixture
+    evaluator = load_module(fixtures.DSH_EVAL, "private_eval_preview")
+    args = argparse.Namespace(source=source, source_ref=f"git:{commit}", independent_evaluation=asset.name,
+                              case=["U-PRIVATE-001"], mode="full", executor="api", review="none",
+                              dry_run=True, model=None, compare_to=None, timeout_seconds=10)
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        with mock.patch.object(evaluator, "evaluation_pg_enabled", return_value=False):
+            assert evaluator.execute(args) == 0
+    preview = json.loads(output.getvalue())
+    assert preview["case_ids"] == ["U-PRIVATE-001"]
+    assert preview["independent_evaluation"]["evaluation_sha256"] == metadata["evaluation_sha256"]
+    assert preview["independent_evaluation"]["manifest_sha256"] == asset.name
+    module = load_module(fixtures.RUN_RECORD, "private_eval_lock")
+    assert not (repo / "evolution/runs").exists()
+    args = argparse.Namespace(source=source, source_ref=f"git:{commit}", independent_evaluation=asset.name,
+                              expected_inputs_sha256=preview["inputs_sha256"], case=["U-PRIVATE-001"],
+                              baseline_ref=None, selection_mode="explicit", kind="research", model=None,
+                              executor="api", review_mode="none", compare_to=None)
+    with mock.patch.object(module, "evaluation_pg_enabled", return_value=False):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            module.command_init(repo, args)
+    directory = repo / "evolution/runs" / output.getvalue().strip()
+    locked = json.loads((directory / "inputs.lock.json").read_text(encoding="utf-8"))
+    assert directory.stat().st_mode & 0o077 == 0
+    fixed = module.resolve(source, repo=repo)
+    assert locked["source_ref"] == f"git:{commit}"
+    assert locked["candidate_sha256"] == module.candidate_digest(Path(fixed["reference_root"]))
+    assert locked["independent_evaluation"] == preview["independent_evaluation"]
+    assert list(case["case_id"] for case in locked["evaluation_cases"]) == ["U-PRIVATE-001"]
+    assert (repo / "business-agents/agents/example-agent/evaluation.md").read_bytes() == original
+    assert not any(run_file.name == "evaluation.md" for run_file in directory.rglob("*"))
+    with mock.patch.object(module, "evaluation_pg_enabled", return_value=False):
+        verified = module.verify_run_source(repo, {"run_id": directory.name}, locked)
+        assert verified["status"] == "matched", verified
+        (asset / "evaluation.md").write_bytes(evaluation_text("U-PRIVATE-001", "篡改").encode("utf-8"))
+        assert module.verify_run_source(repo, {"run_id": directory.name}, locked)["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("mutation, reason", [
+    ("workspace", "专用私有工作区"), ("approval", "未获当前工作区"),
+    ("source", "固定来源的授权"), ("body", "原文字节摘要"),
+    ("symlink", "打开独立评测资产"), ("external-run", "打开独立评测资产"),
+    ("shared-store", "独立本地 Run 存储"),
+])
+def test_independent_evaluation_rejects_disallowed_assets(independent_evaluation_fixture, mutation, reason):
+    repo, asset, source, _, _, _ = independent_evaluation_fixture
+    module = load_module(fixtures.RUN_RECORD, "private_eval_rejection")
+    if mutation == "workspace":
+        repo.chmod(0o755)
+    elif mutation == "approval":
+        path = repo / "workspace.json"
+        descriptor = json.loads(path.read_text())
+        descriptor["privateEvaluation"]["authorized_manifests"] = {asset.name: "b" * 64}
+        path.write_text(json.dumps(descriptor))
+    elif mutation == "source":
+        source = f"business:example-agent@{'b' * 40}"
+    elif mutation == "body":
+        (asset / "evaluation.md").write_bytes(b"different")
+    elif mutation == "symlink":
+        target = repo / "outside-evaluation.md"
+        (asset / "evaluation.md").rename(target)
+        (asset / "evaluation.md").symlink_to(target)
+    elif mutation == "external-run":
+        (repo / "evolution").symlink_to(repo.parent, target_is_directory=True)
+    with pytest.raises(ValueError, match=reason):
+        module.read_independent_evaluation(repo, asset.name, source,
+                                           shared_evaluation_store=mutation == "shared-store")
 
 
 class TestReviewContractSnapshot:
@@ -619,7 +740,7 @@ class TestFrozenRunSnapshot:
                 module = load_module(repo / "runtime/adapters/dsh-container/dsh-eval", "dsh_eval_snapshot")
             evaluation = repo / "business-agents/agents/security-operations-expert/evaluation.md"
             case_id = "U-INS-001"
-            planning_cases = module.execution_for(evaluation, [case_id])
+            planning_cases = module.execution_from(module.load_evaluation(evaluation), [case_id])
             captured = root / "actual-driver-payload.json"
             fixture_driver = env["DSH_EVAL_API_DRIVER"]
             tee_driver = root / "capture-driver"
@@ -666,7 +787,7 @@ class TestFrozenRunSnapshot:
             locked = initialized["locked"]
             assert (actual_payload["cases"]) == (locked["evaluation_cases"])
             assert (actual_payload["cases"]) != (planning_cases)
-            assert (actual_payload["cases"]) != (module.execution_for(evaluation, [case_id]))
+            assert (actual_payload["cases"]) != (module.execution_from(module.load_evaluation(evaluation), [case_id]))
             assert (actual_payload["cases"][0]["inputs"]) == (["真正初始化输入。"])
             run_dir = (repo / result["summary"]).parent
             summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))

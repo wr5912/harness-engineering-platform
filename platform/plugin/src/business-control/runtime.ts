@@ -3,12 +3,14 @@ import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { ConnectionAdmission, ConnectionIndexRequest, ConnectionIndexResponse, ConnectionTrustRequest, PeerAdmission, PeerScope } from '@deepseek-ai/dsh-client-connection'
 import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
 import type { ApprovalRequest, ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from './core.ts'
 import type { BusinessContext, BusinessOperation, InstanceBinding } from './contracts.ts'
-import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, businessFeedbackPath } from './contracts.ts'
+import { BUSINESS_PROVIDER_REVISION_HEADER, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, businessFeedbackPath } from './contracts.ts'
 import { readBusinessReport } from './reports.ts'
 import { HttpIdentityTrustProvider } from './providers.ts'
 import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './transport.ts'
@@ -17,6 +19,9 @@ import { readMcpSharedToken } from '../mcp/store.ts'
 import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
 import { bindPlatformEntryProjection } from '../platform-entry.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, readNativeFeedback, type NativeFeedbackServices } from './native-feedback.ts'
+import { assertBusinessWorkspaceRpc, assertBusinessWorkspaceTool, businessWorkspaceFileActions, businessWorkspacePathError } from './workspace-files.ts'
+import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessSessionFailure } from './request-diagnostics.ts'
+import { businessRuntimeInject } from './patch.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 const PRINCIPAL = 'harness-business'
@@ -148,7 +153,7 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     } else if (assertion.snapshotVersion === undefined || !this.control.hasCurrentSnapshot(this.businessConfig.binding.instanceId, assertion.snapshotVersion)) throw new Error('业务许可尚未同步')
     return assertion
   }
-  override admit(request: ConnectionTrustRequest): BusinessAdmission {
+  override admit(request: ConnectionTrustRequest, onRejected?: (error: unknown) => void): BusinessAdmission {
     if (this.disposedBusiness) return { rejection: 401 }
     const cached = this.requestContext.get(request)
     if (cached) return 'peer' in cached && cached.peer.signal.aborted ? { rejection: 403 } : cached
@@ -172,7 +177,10 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       const admitted = { peer, context, release: sharedAccess ? async () => {} : () => peer.dispose() }
       this.requestContext.set(request, admitted)
       return admitted
-    } catch { return { rejection: 403 } }
+    } catch (error) {
+      onRejected?.(error)
+      return { rejection: 403 }
+    }
   }
   override admitConnection(request: ConnectionTrustRequest): ConnectionAdmission {
     const admitted = this.admit(request)
@@ -182,10 +190,12 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
   override authorizeIndex(request: ConnectionIndexRequest, response: ConnectionIndexResponse): boolean {
     const actualResponse = response as ServerResponse
     // 来自已装载模块，挂载目录中的文件更新不能冒充进程已更新。
-    actualResponse.setHeader?.(BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION)
+    const headers: Record<string, string> = { [BUSINESS_TRANSPORT_HEADER]: BUSINESS_TRANSPORT_VERSION }
+    if (this.businessConfig.providerBindingRevision) headers[BUSINESS_PROVIDER_REVISION_HEADER] = this.businessConfig.providerBindingRevision
+    for (const [key, value] of Object.entries(headers)) actualResponse.setHeader?.(key, value)
     const admitted = this.admit(request)
     if ('rejection' in admitted) {
-      response.writeHead(admitted.rejection, { [BUSINESS_TRANSPORT_HEADER]: BUSINESS_TRANSPORT_VERSION })
+      response.writeHead(admitted.rejection, headers)
       response.end('业务访问被拒绝')
       return false
     }
@@ -290,6 +300,10 @@ function addressedSession(args: unknown, verifyChild?: (parentId: string, childI
   const session = request.sessionId
   return typeof session === 'string' && session ? session : undefined
 }
+function workspaceFileSession(args: unknown): string | undefined {
+  const id = (args as { workspaceFileScopeId?: unknown } | undefined)?.workspaceFileScopeId
+  return typeof id === 'string' && id.length > 0 ? id : undefined
+}
 function assertChildAddress(control: BusinessControl, context: BusinessContext, binding: InstanceBinding, parentId: string, childId: string): void {
   const parent = control.sessionContext(context, parentId), child = control.sessionContext(context, childId)
   if (!matchesInstance(parent, binding) || !matchesInstance(child, binding)
@@ -316,9 +330,11 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
         condition(request: { action: string; args?: unknown }) {
           try {
             if (request.action === 'workspace/create' && !fixedWorkspaceRequest(request.args, workspacePath)) throw new Error('业务工作区使用服务端固定路径')
-            const session = addressedSession(request.args, (parentId, childId) => assertChildAddress(control, context, instanceBinding, parentId, childId))
+            const workspaceFile = businessWorkspaceFileActions.includes(request.action)
+            const session = workspaceFile ? workspaceFileSession(request.args)
+              : addressedSession(request.args, (parentId, childId) => assertChildAddress(control, context, instanceBinding, parentId, childId))
             const scoped = session ? control.sessionContext(context, session) : context
-            if (scopedSessionActions.includes(request.action) && !session && request.args) throw new Error('Session 缺失')
+            if ((workspaceFile || scopedSessionActions.includes(request.action)) && !session && request.args) throw new Error('Session 缺失')
             control.assert(scoped, actionFor(request.action), kind === 'session' ? [{ kind, id: id! }] : [])
             return { kind: 'allow' }
           } catch { return { kind: 'deny', reason: 'business-access-denied' } }
@@ -326,9 +342,10 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
       })
       const owned = control.listSessions(context)
       const workspace = nativeFixedWorkspace(ctx, workspacePath)
-      const workspaceActions = workspacePath ? ['workspace/create', 'workspace/follow'] : []
+      const workspaceActions = workspacePath ? ['workspace/create', 'workspace/follow', 'officeKit/generation'] : []
       return [binding('global', undefined, [...generalReads, ...scheduleActions, 'session/create', ...scopedSessionActions, ...workspaceActions]),
-        ...owned.map(id => binding('session', id, [...generalReads, ...scheduleActions, ...scopedSessionActions, ...sessionEvents, ...(workspacePath ? ['workspace/follow'] : [])])),
+        ...owned.map(id => binding('session', id, [...generalReads, ...scheduleActions, ...scopedSessionActions, ...sessionEvents,
+          ...(workspacePath ? ['workspace/follow', ...businessWorkspaceFileActions] : [])])),
         ...(workspace ? [binding('workspace', workspace.id, ['workspace/follow', 'session/create'])] : [])]
     },
     explain: () => 'business-access-denied',
@@ -419,7 +436,7 @@ export function registerBusinessInboxChecks(ctx: Context, control: BusinessContr
 }
 
 export const name = 'harness-business-runtime'
-export const inject = ['webServer', 'remoteAccess', 'tools', 'approval', 'workspaceRegistry']
+export const inject = businessRuntimeInject
 const scheduleTools = new Set(['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete'])
 
 export function businessToolDeniedReason(exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown },
@@ -443,15 +460,17 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   // 原生文件锁会读取诊断报告；离线环境不得因此同步等待反向 DNS。
   Object.assign(process.report, { excludeNetwork: true })
   if (!config?.binding || !config.assetRoot || !config.stateRoot || !config.coordinatorOrigin || !config.workspacePath) throw new Error('业务 Runtime 配置缺失')
+  if (config.providerBindingRevision !== undefined && config.providerBindingRevision !== config.binding.runtimeGeneration) throw new Error('提供方绑定修订与 Runtime 代次不一致')
   if (config.localTools !== undefined && (!Array.isArray(config.localTools) || config.localTools.some(name => typeof name !== 'string' || !name)
     || new Set(config.localTools).size !== config.localTools.length)) throw new Error('业务本地工具声明无效')
   if (ctx.get('connection')) throw new Error('业务 Profile 必须停用默认 owner Connection')
+  const workspacePath = config.workspacePath
   bindPlatformEntryProjection(config.assetRoot, config.binding.workspaceId)
   const control = configureBusinessControlStateRoot(config.assetRoot, config.stateRoot)
   if (config.access) control.setRuntimeRegistration(config.binding, config.access)
   if ((!control.isAnonymousInstance(config.binding) || !control.isUnrestrictedInstance(config.binding)) && !control.enabled()) throw new Error('业务 Runtime 控制未启用')
   try {
-    await (ctx.get('workspaceRegistry') as { create(path: string): Promise<unknown> }).create(config.workspacePath)
+    await (ctx.get('workspaceRegistry') as { create(path: string): Promise<unknown> }).create(workspacePath)
   } catch (error) {
     throw new Error(`业务固定工作区登记失败：${config.workspacePath}：${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
@@ -489,6 +508,24 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     if (!parentId || !trustedNativeChild(ctx, control, config.binding, parentId, info.id)) return
     connection.invalidateSubject(ctx, control.contextForSession(info.id)!)
   })
+  // 原生文件服务从受信配置取得实例工作区，历史 Session 保留原 cwd。
+  const typert = ctx.get('typert') as { lookups: { configure(key: string, resolver: (id: SessionId) => Promise<unknown>): void } }
+  const sessions = ctx.get('sessions') as unknown as Pick<SessionStore, 'get'>
+  typert.lookups.configure('workspaceFileScope', async sessionId => {
+    const live = sessions.get(sessionId)?.header
+    const stored = live ?? (await ctx.get('sessionPersistence')?.stat(sessionId))?.header
+    return stored === undefined ? undefined : { sessionId, workspaceRoot: workspacePath }
+  })
+  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: NonNullable<ToolExecution['agent']>, signal: AbortSignal): Promise<string> }
+  ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
+    try {
+      await assertBusinessWorkspaceTool(ctx.fs, workspacePath, exec.name, exec.arguments, async () =>
+        exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal)
+    } catch {
+      return exec.signal.aborted ? { kind: 'cancel' } : { kind: 'deny', reason: businessWorkspacePathError }
+    }
+    return next()
+  }, { prepend: true })
   // 所有模型工具先恢复Session真实归属；来源声明仅增加精确本地工具，受管MCP仍走平台授权。
   ;(ctx as any).tools.guard((exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown }) => {
     if (control.isUnrestrictedInstance(config.binding) && control.isAnonymousInstance(config.binding)) return
@@ -503,10 +540,18 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
   const approvals = createBusinessApprovalAdapter(ctx, control)
   const fetchHandler = connection.createSharedFetchHandler('/api')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api', handler: async (req, res) => {
-    const admission = connection.admit(req)
-    if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('业务访问被拒绝'); return }
+    const action = req.method === 'POST' ? businessSessionAction(req.url?.split('?', 1)[0]) : undefined
+    const id = action && businessRequestId(req.headers[BUSINESS_REQUEST_ID_HEADER])
+    const trace = action && id ? { id, action } : undefined
+    let admissionError: unknown
+    const admission = connection.admit(req, trace ? error => { admissionError = error } : undefined)
+    if ('rejection' in admission) {
+      logBusinessSessionFailure(trace, 'runtime-admission', admission.rejection, admissionError)
+      res.writeHead(admission.rejection); res.end('业务访问被拒绝'); return
+    }
     const lifetime = new AbortController()
     res.once('close', () => lifetime.abort())
+    let stage = 'runtime-request-body'
     try {
       const base = admission.context
       const requestPath = new URL(req.url || '/', 'http://runtime').pathname
@@ -541,9 +586,18 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       const upload = streaming && endpoint === 'session/uploadFileBinary'
       let body = !streaming && ['POST', 'PUT', 'PATCH'].includes(req.method || '') ? await readBody(req) : undefined
       const envelope = body ? JSON.parse(body.toString()) : undefined
-      const session = upload ? url.searchParams.get('sessionId') || undefined : endpoint === 'session/create' ? undefined : addressedSession(envelope?.payload?.args,
+      const args = envelope?.payload?.args
+      stage = 'runtime-session-context'
+      const workspaceFile = businessWorkspaceFileActions.includes(endpoint)
+      const session = workspaceFile ? workspaceFileSession(args)
+        : upload ? url.searchParams.get('sessionId') || undefined : endpoint === 'session/create' ? undefined : addressedSession(args,
         (parentId, childId) => assertChildAddress(control, base, config.binding, parentId, childId))
       const context = session ? control.sessionContext(base, session) : base
+      if (workspaceFile) {
+        if (!session) throw new Error('业务工作区文件缺少 Session')
+        control.assert(context, 'session:read', [{ kind: 'session', id: session }])
+        await assertBusinessWorkspaceRpc(ctx.fs, workspacePath, endpoint, args, lifetime.signal)
+      }
       if (upload && session) control.assert(context, 'session:read', [{ kind: 'session', id: session }])
       if (endpoint === 'workspace/create') {
         if (!fixedWorkspaceRequest(envelope?.payload?.args, config.workspacePath)) throw new Error('业务工作区使用服务端固定路径')
@@ -561,6 +615,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       }
       const content = businessInboxContent(endpoint, envelope?.payload?.args)
       if (content) { await control.inspect(context, 'input', content, lifetime.signal, 'session:prompt'); control.assert(context, 'session:prompt', session ? [{ kind: 'session', id: session }] : []) }
+      stage = 'runtime-native-handler'
       // 原生流式路由保留二进制和背压，不套用 JSON RPC 的解析与大小限制。
       const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string>,
         body: streaming ? Readable.toWeb(req) as ReadableStream<Uint8Array> : body?.toString('utf8'),
@@ -570,20 +625,26 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       let response: Response
       try { response = await withBusinessContext(context, () => fetchHandler.fetch(request, uploadPeer ?? admission.peer)) }
       finally { await uploadPeer?.dispose() }
+      if (response.status >= 400) logBusinessSessionFailure(trace, stage, response.status)
       if (endpoint === 'workspace/create') {
         const result = await response.clone().json() as { result?: { ok?: boolean; value?: { workspace?: { sessionIds?: string[] } } } }
         const workspace = result.result?.ok ? result.result.value?.workspace : undefined
         if (workspace?.sessionIds) { const owned = new Set(control.listSessions(base)); workspace.sessionIds = workspace.sessionIds.filter(id => owned.has(id)); const headers = new Headers(response.headers); headers.delete('content-length'); response = new Response(JSON.stringify(result), { status: response.status, headers }) }
       }
       if (endpoint === 'session/create' || endpoint === 'session/fork') {
+        stage = 'runtime-session-binding'
         const result = await response.clone().json() as { result?: { ok?: boolean; value?: { sessionId?: string } } }
         if (result.result?.ok && result.result.value?.sessionId) { control.bindSession(base, result.result.value.sessionId); (ctx as any).remoteAccess.invalidate(admission.peer.principal) }
       }
+      stage = 'runtime-response'
       await sendFetch(res, response)
     } catch (error) {
       if (res.headersSent) res.destroy()
       else if (error instanceof FeedbackCaptureError) await sendFetch(res, Response.json({ error: error.message }, { status: error.status }))
-      else { res.writeHead(403, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '业务请求被拒绝' })) }
+      else {
+        logBusinessSessionFailure(trace, stage, 403, error)
+        res.writeHead(403, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '业务请求被拒绝' }))
+      }
     }
     finally { await admission.release() }
   } }), 'business Runtime: native API bridge')

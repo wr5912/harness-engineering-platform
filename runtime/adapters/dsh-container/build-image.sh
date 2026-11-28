@@ -3,7 +3,7 @@ set -euo pipefail
 
 task_adapter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 task_repo_dir="$(cd "$task_adapter_dir/../../.." && pwd -P)"
-source "$task_repo_dir/platform/tool-env.sh"
+source "$task_repo_dir/platform/tool-env.sh" --node-only
 task_source_id=""
 task_arch=""
 task_runtime_role=""
@@ -11,7 +11,6 @@ task_base_image_archive=""
 task_evidence_file=""
 task_build_network=""
 task_node="$HEP_NODE"
-task_python="$HEP_PYTHON"
 # 下载源已经由统一环境入口选择，构建阶段与宿主使用同一份选择。
 task_apt_mirror="$HEP_APT_MIRROR"
 task_apt_mirror_selected=""
@@ -113,18 +112,17 @@ if [[ "$task_source_id" == business:* ]]; then
 fi
 "$task_node" "$task_repo_dir/platform/deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_dependency_scope[@]}" >&2
 if [[ -n "$task_source_id" ]]; then
-  task_source_id="$("$task_python" "$task_adapter_dir/source_contract.py" --source "$task_source_id" --field source_id)"
+  task_source_id="$("$task_node" "$task_adapter_dir/version-source.mts" "$HARNESS_ASSET_ROOT" "$task_source_id" |
+    "$task_node" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).source_id')"
 fi
 task_image_metadata_args=(--image-metadata --runtime-role "$task_runtime_role")
 if [[ -n "$task_arch" ]]; then task_image_metadata_args+=(--image-identity-for "linux/$task_arch"); fi
-task_image_metadata="$("$task_python" "$task_adapter_dir/source_contract.py" "${task_image_metadata_args[@]}")"
+task_image_metadata="$("$task_node" "$task_adapter_dir/image-identity.mts" "${task_image_metadata_args[@]}")"
 task_image_field() {
-  "$task_python" -c '
-import json, sys
-value = json.loads(sys.argv[1]).get(sys.argv[2])
-if not isinstance(value, str):
-    raise SystemExit(f"标准 Runtime 元数据缺少字符串字段：{sys.argv[2]}")
-print(value)
+  "$task_node" -e '
+const field = process.argv[2], value = JSON.parse(process.argv[1])[field];
+if (typeof value !== "string") throw new Error("标准 Runtime 元数据缺少字符串字段：" + field);
+console.log(value);
 ' "$task_image_metadata" "$1"
 }
 task_source_repository="$(task_image_field repository)"
@@ -138,7 +136,7 @@ task_platform="$(task_image_field platform)"
 task_cli_version="$(task_image_field cli_version)"
 task_image_tag="$(task_image_field local_image_tag)"
 task_image_build_fingerprint="$(task_image_field build_fingerprint)"
-task_image_input_digests="$("$task_python" "$task_adapter_dir/source_contract.py" --image-input-digests --runtime-role "$task_runtime_role")"
+task_image_input_digests="$("$task_node" "$task_adapter_dir/image-identity.mts" --image-input-digests --runtime-role "$task_runtime_role")"
 task_image_label_key="org.harness-engineering-platform.dsh.image-build-fingerprint"
 if [[ -z "$task_evidence_file" ]]; then
   task_data_local="$(HEP_DATA_ROOT="$HARNESS_ASSET_ROOT" "$task_node" "$task_repo_dir/platform/paths-cli.mts" --json |
@@ -309,7 +307,7 @@ task_diagnostic_probe() {
 task_image_id="$(task_diagnostic_probe 'Image ID' docker image inspect "$task_image_tag" --format '{{.Id}}')"
 task_image_platform="$(task_diagnostic_probe '镜像平台' docker image inspect "$task_image_tag" --format '{{.Os}}/{{.Architecture}}')"
 task_image_labels="$(task_diagnostic_probe '镜像标签' docker image inspect "$task_image_tag" --format '{{json .Config.Labels}}')"
-task_image_label="$(task_diagnostic_probe '镜像指纹' "$task_python" -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get(sys.argv[2], ""))' \
+task_image_label="$(task_diagnostic_probe '镜像指纹' "$task_node" -pe '(JSON.parse(process.argv[1]) || {})[process.argv[2]] ?? ""' \
   "$task_image_labels" "$task_image_label_key")"
 task_image_ref="$task_image_id"
 if [[ ! "$task_image_ref" =~ ^sha256:[0-9a-f]{64}$ ]]; then task_image_ref="$task_image_tag"; fi
@@ -324,70 +322,7 @@ fi
 # 使用镜像自身的 fontconfig 和字体核对中文匹配，不借用宿主字体目录。
 task_zh_font_family="$(task_diagnostic_probe '中文字体' docker run --pull never --rm --platform "$task_platform" --network none --entrypoint fc-match "$task_image_ref" -f '%{family}\n' 'sans-serif:lang=zh-cn')"
 
-"$task_python" - "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic" "$task_runtime_role" <<'PY'
-from datetime import datetime, timezone
-import json
-from pathlib import Path
-import re
-import sys
-
-target = Path(sys.argv[1]).absolute()
-target.parent.mkdir(parents=True, exist_ok=True)
-evidence = {
-    "schema_version": "1.1",
-    "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "build_status": "pass",
-    "source_id": sys.argv[2],
-    "source_repository": sys.argv[3],
-    "source_commit": sys.argv[4],
-    "source_tree": sys.argv[5],
-    "pnpm_lock_sha256": sys.argv[6],
-    "declared_source": {"commit": sys.argv[22], "tree": sys.argv[23], "pnpm_lock_sha256": sys.argv[24]},
-    "package_manager": sys.argv[7],
-    "node_base": sys.argv[8],
-    "local_image_tag": sys.argv[9],
-    "local_image_id": sys.argv[10],
-    "platform": sys.argv[11],
-    "dsh_cli_version": sys.argv[12],
-    "dsh_command_version": sys.argv[13],
-    "pnpm_runtime_version": sys.argv[14],
-    "build_network_mode": sys.argv[15],
-    "apt_mirror_main": sys.argv[16],
-    "apt_mirror_security": "http://mirrors.aliyun.com/debian-security" if sys.argv[16] == "http://mirrors.aliyun.com/debian" else "http://deb.debian.org/debian-security",
-    "npm_registry": sys.argv[17],
-    "image_build_fingerprint": sys.argv[18],
-    "image_label_key": sys.argv[19],
-    "image_label_fingerprint": sys.argv[25],
-    "image_input_digests": json.loads(sys.argv[20]),
-    "runtime_role": sys.argv[31],
-    "chromium_executable": "/usr/bin/chromium" if sys.argv[31] == "standalone" else None,
-    "chinese_font_family": sys.argv[21],
-    "apt_signed_metadata_preflight": "pass",
-    "registry_digest_verified": False,
-    "scope": "local image build and post-build diagnostics; no Harness or business acceptance",
-}
-expected = {
-    "source_commit": sys.argv[22], "source_tree": sys.argv[23], "pnpm_lock_sha256": sys.argv[24],
-    "platform": sys.argv[26], "dsh_cli_version": sys.argv[27], "dsh_command_version": sys.argv[27],
-    "pnpm_runtime_version": sys.argv[28], "image_label_fingerprint": sys.argv[18],
-}
-warnings = [f"{key}：登记 {value}，实际 {evidence[key]}" for key, value in expected.items() if evidence[key] != value]
-if not re.fullmatch(r"sha256:[0-9a-f]{64}", evidence["local_image_id"]):
-    warnings.append(f"Image ID 探测结果：{evidence['local_image_id']}")
-if "Usage: dsh --profile web" not in sys.argv[29]:
-    warnings.append(f"DSH Web 帮助探测结果：{sys.argv[29]}")
-if sys.argv[31] == "standalone" and sys.argv[30] != "available":
-    warnings.append(f"Chromium 探测结果：{sys.argv[30]}")
-if not re.search(r"Noto.*CJK", evidence["chinese_font_family"]):
-    warnings.append(f"中文字体探测结果：{evidence['chinese_font_family']}")
-evidence["diagnostic_status"] = "warning" if warnings else "pass"
-evidence["warnings"] = warnings
-for warning in warnings:
-    print(f"hep: 提醒：{warning}", file=sys.stderr)
-with target.open("x", encoding="utf-8") as output:
-    json.dump(evidence, output, ensure_ascii=False, indent=2)
-    output.write("\n")
-PY
+"$task_node" "$task_adapter_dir/image-build-evidence.mts" "$task_evidence_file" "$task_source_id" "$task_source_repository" "$task_source_commit" "$task_source_tree" "$task_lock_sha" "$task_package_manager" "$task_node_base" "$task_image_tag" "$task_image_id" "$task_image_platform" "$task_runtime_version" "$task_dsh_command_version" "$task_pnpm_runtime_version" "$task_build_network" "$task_apt_mirror" "$task_npm_registry" "$task_image_build_fingerprint" "$task_image_label_key" "$task_image_input_digests" "$task_zh_font_family" "$task_declared_source_commit" "$task_declared_source_tree" "$task_declared_lock_sha" "$task_image_label" "$task_platform" "$task_cli_version" "$task_pnpm_version" "$task_dsh_web_help" "$task_chromium_diagnostic" "$task_runtime_role"
 
 printf 'DSH source commit: %s\n' "$task_source_commit"
 printf 'DSH image tag: %s\n' "$task_image_tag"

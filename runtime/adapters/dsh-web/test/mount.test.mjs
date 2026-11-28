@@ -52,7 +52,7 @@ test('既有 LAN 仅兼容明确的 IPv4 wildcard，其他原生配置校验保�
 })
 
 for (const routeMode of ['resource', 'handler'])
-for (const basePath of ['/assistant/', '/hep/', '/agents/security-operations-expert/', '/agents/security-operations-expert/instances/business-test/']) test(`${basePath} ${routeMode} 原生 HTTP、插件资源、SSE 和 upgrade 共同挂载且旧入口拒绝`, async t => {
+for (const basePath of ['/assistant/', '/hep/', '/Ops/hep_1/', '/agents/security-operations-expert/', '/agents/security-operations-expert/instances/business-test/']) test(`${basePath} ${routeMode} 原生 HTTP、插件资源、SSE 和 upgrade 共同挂载且旧入口拒绝`, async t => {
   const root = new Context()
   t.after(() => root.fiber.dispose())
   const productTitle = basePath === '/hep/' ? 'Harness工程平台' : undefined
@@ -192,14 +192,14 @@ test('业务 Agent 与实例身份派生入口，历史 Agent 入口及平台站
     if (oldSites === undefined) delete process.env.HARNESS_SITES_CONFIG; else process.env.HARNESS_SITES_CONFIG = oldSites
     rmSync(root, { recursive: true, force: true })
   })
-  writeFileSync(siteConfig, JSON.stringify({ assistant: '/existing-assistant/', platform: '/existing-platform/' }))
+  writeFileSync(siteConfig, JSON.stringify({ assistant: '/existing-assistant/', platform: '/Ops/hep_1/' }))
   process.env.HARNESS_SITES_CONFIG = siteConfig
   process.env.HARNESS_BUSINESS_AGENT_ID = 'security-operations-expert'
   delete process.env.HARNESS_BUSINESS_INSTANCE_ID
   assert.equal(sitePath('assistant'), '/agents/security-operations-expert/')
   process.env.HARNESS_BUSINESS_INSTANCE_ID = 'business-test'
   assert.equal(sitePath('assistant'), '/agents/security-operations-expert/instances/business-test/')
-  assert.equal(sitePath('platform'), '/existing-platform/')
+  assert.equal(sitePath('platform'), '/Ops/hep_1/')
   for (const invalid of ['', '../other', 'instance/other', 'instance--other', 'Instance', '1instance']) {
     process.env.HARNESS_BUSINESS_INSTANCE_ID = invalid
     assert.throws(() => sitePath('assistant'), /无效业务实例 ID/)
@@ -215,8 +215,8 @@ test('业务 Agent 与实例身份派生入口，历史 Agent 入口及平台站
   assert.equal(sitePath('assistant'), '/existing-assistant/')
 })
 
-test('多段业务挂载仍拒绝空路径段及缺失末尾斜线', () => {
-  for (const invalid of ['/agents//soc/', '//agents/soc/', '/agents/soc']) assert.throws(() => createMountedWebServer(NativeWebServer, invalid), /无效 Web 基址/)
+test('站点挂载拒绝根路径、空路径段及缺失末尾斜线', () => {
+  for (const invalid of ['/', '/agents//soc/', '//agents/soc/', '/agents/soc']) assert.throws(() => createMountedWebServer(NativeWebServer, invalid), /无效 Web 基址/)
 })
 
 test('首次大插件转换期间控制请求继续响应，并发同资源共用转换结果', async t => {

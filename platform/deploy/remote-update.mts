@@ -165,7 +165,11 @@ export function cancelPreparation(target: Target, pid: number) {
   const parent = (id: number) => Number(readFileSync(`/proc/${id}/status`, 'utf8').match(/^PPid:\s+(\d+)/m)?.[1])
   const args = command(pid), owner = command(parent(parent(pid)))
   const environment = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
-  if (!args.includes(join(target.prefix, 'platform/dsh-platform-internal.py')) || args.slice(-2).join(' ') !== 'prepare --offline'
+  const substrate = args.indexOf(join(target.prefix, 'platform/dsh-platform-internal.py'))
+  const [action, offline, pnpmFlag, pnpm, ...extra] = args.slice(substrate + 1)
+  const validPrepare = action === 'prepare' && offline === '--offline' && !extra.length
+    && (pnpmFlag === undefined || pnpmFlag === '--native-pnpm' && pnpm?.startsWith('/'))
+  if (substrate < 0 || !validPrepare
     || !owner.includes('--input-type=module-typescript') || !environment.includes(`HARNESS_ASSET_ROOT=${target.dataRoot}`)) throw new Error('PID 不是此安装中由增量工具启动的离线准备进程')
   const children = new Map<number, number[]>()
   for (const entry of readdirSync('/proc').filter(name => /^\d+$/.test(name))) try {

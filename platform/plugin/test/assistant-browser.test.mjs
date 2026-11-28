@@ -14,6 +14,7 @@ import { inspectRuntimeImage, listRuntimeImages } from '../../deploy/runtime-ima
 import { availableBrowserTools, browserToolsLabel, browserToolsReference } from '../../../runtime/adapters/dsh-container/browser-tools.mts'
 import { parseBrowserInput, platformAuthCookie, createBrowserInspector } from '../src/assistant/browser.ts'
 import { assistantActionContract } from '../src/assistant/tool-contracts.ts'
+import { bindPlatformEntry } from '../src/platform-entry.ts'
 
 test('页面核验输入只允许登记目标和受限定位器', () => {
   const value = parseBrowserInput({
@@ -264,9 +265,8 @@ test('驱动输出成功但进程失败时不能认定检查成功', async t => 
 
 test('失败证据不保存 auth cookie、填写原值、镜像 Env 或请求 payload', async t => {
   const f = await browserFixture(t)
-  await mkdir(join(f.root, 'config'), { recursive: true })
   await mkdir(join(f.root, '.local/credentials'), { recursive: true })
-  await writeFile(join(f.root, 'config/business-access.json'), JSON.stringify({ gateway: { managementUrl: 'http://platform.test/hep/' } }))
+  bindPlatformEntry(f.root, 'http://platform.test/hep/')
   await writeFile(join(f.root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   const cookie = 'private-browser-cookie', fill = 'private-browser-fill'
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 303, headers: { 'set-cookie': `dsh-auth-fixture=${cookie}; HttpOnly` } }))
@@ -507,9 +507,8 @@ test('真实容器浏览器保留登录、页面操作、截图及失败证据�
   })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
-  await mkdir(join(root, 'config'), { recursive: true })
   await mkdir(join(root, '.local/credentials'), { recursive: true })
-  await writeFile(join(root, 'config/business-access.json'), JSON.stringify({ gateway: { managementUrl: `http://127.0.0.1:${server.address().port}/hep/` } }))
+  bindPlatformEntry(root, `http://127.0.0.1:${server.address().port}/hep/`)
   await writeFile(join(root, '.local/credentials/admin.json'), JSON.stringify({ username: 'test-owner', password: 'fixture-password' }))
   const previous = { DSH_IMAGE_TAG: process.env.DSH_IMAGE_TAG, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT }
   process.env.DSH_IMAGE_TAG = 'fixture-runtime-without-browser:offline'

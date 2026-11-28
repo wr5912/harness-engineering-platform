@@ -1,57 +1,47 @@
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
 import { parseEnv } from 'node:util'
-import { runtimeComposeHealthcheck, runtimeComposeService } from '../../../../runtime/adapters/dsh-container/instance-compose.mts'
+import { workspaceLocalPath } from '../../../paths.mts'
 import type { RuntimeBundleOptions } from './index.mts'
 import { DEFAULT_INSTANCE_START } from '../../../env/schema.mts'
 
-const standalonePort = '${AGENT_PORT:-' + DEFAULT_INSTANCE_START + '}'
+export function nodeForTarget(programRoot: string, arch: 'amd64' | 'arm64') {
+  if ((arch === 'amd64' ? 'x64' : 'arm64') === process.arch) return process.execPath
+  const node = workspaceLocalPath(programRoot, 'deploy-platform-assets', arch, 'node/bin/node')
+  if (!existsSync(node)) throw new Error('缺少 ' + arch + ' 离线 Node，请在目标架构准备运行资源')
+  const header = Buffer.alloc(20)
+  const file = openSync(node, 'r')
+  try {
+    if (readSync(file, header) !== header.length || !header.subarray(0, 4).equals(Buffer.from([127, 69, 76, 70]))
+      || header.readUInt16LE(18) !== (arch === 'amd64' ? 62 : 183)) throw new Error('离线 Node 架构不匹配：' + node)
+  } finally { closeSync(file) }
+  return node
+}
+
+export function writeRuntimeEntrypoint(staging: string, programRoot: string, arch: 'amd64' | 'arm64') {
+  mkdirSync(join(staging, 'runtime/node/bin'), { recursive: true })
+  const node = join(staging, 'runtime/node/bin/node')
+  copyFileSync(nodeForTarget(programRoot, arch), node)
+  chmodSync(node, 0o755)
+  const { buildSync } = createRequire(join(programRoot, 'platform/plugin/package.json'))('esbuild')
+  const source = join(programRoot, 'runtime/adapters/dsh-container/dsh-dev.mts')
+  buildSync({ entryPoints: [source], bundle: true, platform: 'node', target: 'node24', format: 'esm',
+    outfile: join(staging, 'runtime/dsh-dev.mjs'),
+    banner: { js: "import { createRequire as createBuiltRequire } from 'node:module'; const require = createBuiltRequire(import.meta.url);" },
+  })
+  writeFileSync(join(staging, 'dsh-dev'), '#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nexec "$root/runtime/node/bin/node" "$root/runtime/dsh-dev.mjs" --standalone-root "$root" "$@"\n', { mode: 0o755 })
+  chmodSync(join(staging, 'dsh-dev'), 0o755)
+}
 
 /** 通用适配器在标准镜像内；归档只带 Harness、入口和现场配置。 */
 export async function writeCompactRuntime(staging: string, options: RuntimeBundleOptions) {
   if (!options.programRoot) throw new Error('运行包需要明确的平台程序根')
   if (!options.imageId || !options.imageFingerprint) console.error('提醒：运行包镜像身份记录不完整；运行时采用当前 Compose 镜像')
-  const sdk = options.profile === 'sdk', runtime = '/opt/dsh-standalone'
   mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
-  copyFileSync(join(options.programRoot, 'platform/deploy/agent/runtime/standalone_agent_launcher'), join(staging, 'standalone_agent_launcher'))
-  chmodSync(join(staging, 'standalone_agent_launcher'), 0o755)
+  writeRuntimeEntrypoint(staging, options.programRoot, options.arch)
   copyFileSync(join(options.programRoot, 'platform/deploy/agent/runtime/config.README.md'), join(staging, 'config/README.md'))
-  const volumes = [
-    { type: 'bind', source: '${AGENT_HARNESS_ROOT:-./harness}', target: '/opt/standalone/harness', read_only: true, bind: { create_host_path: false } },
-    { type: 'bind', source: '${AGENT_HARNESS_ROOT:-./harness}', target: '/opt/harness-candidate', read_only: true, bind: { create_host_path: false } },
-    { type: 'bind', source: '${AGENT_HARNESS_ROOT:-./harness}/dsh/workspace', target: '/work/harness/workspace', read_only: true, bind: { create_host_path: false } },
-    { type: 'bind', source: './state/home', target: '/var/lib/dsh' },
-    { type: 'bind', source: './state/home/standalone/managed', target: '/opt/dsh-managed', read_only: true },
-    { type: 'bind', source: './state/home/standalone/presets', target: '/opt/dsh-presets', read_only: true },
-    { type: 'bind', source: './state/home/profiles/node_modules', target: '/opt/node_modules', read_only: true },
-  ]
-  const common = runtimeComposeService({ image: options.imageId || options.imageTag, working_dir: '/work/harness/workspace', volumes,
-    environment: { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', STANDALONE_ROOT: '/opt/standalone',
-      STANDALONE_RUNTIME: runtime, STANDALONE_UID: '${AGENT_UID:-1000}', STANDALONE_GID: '${AGENT_GID:-1000}',
-      STANDALONE_HOST: '${AGENT_HOST:-127.0.0.1}', ...(!sdk ? { STANDALONE_PORT: standalonePort } : {}),
-      DSH_TELEMETRY_DISABLED: '1', HARNESS_DSH_ENTRY: '/opt/dsh/apps/cli/lib/bin.js',
-      ...(sdk ? { HARNESS_SDK_OPTIONS: '/var/lib/dsh/standalone/sdk-options.json' } : {}) } })
-  const compose = { services: {
-    init: { ...common, user: '0:0', network_mode: 'none', entrypoint: ['/bin/sh', '-c'],
-      secrets: [
-        { source: 'standalone_seed', target: '/opt/standalone/config/seed/standalone.json' },
-        { source: 'standalone_environment', target: '/opt/standalone/config/seed/environment.llm-api-key' },
-      ],
-      command: [`node ${runtime}/standalone-bootstrap.js init && chown -R $$STANDALONE_UID:$$STANDALONE_GID /var/lib/dsh`] },
-    dsh: { ...common, user: '${AGENT_UID:-1000}:${AGENT_GID:-1000}',
-      environment: { ...common.environment, NODE_USE_ENV_PROXY: '1' },
-      env_file: [{ path: './config/deployment.env', required: false }, { path: './.env', required: false }],
-      depends_on: { init: { condition: 'service_completed_successfully' } },
-      entrypoint: ['node', `${runtime}/standalone-bootstrap.js`],
-      command: sdk ? ['sdk-run', '/var/lib/dsh/standalone/input.json'] : ['start'],
-      ...(!sdk ? { restart: 'unless-stopped', ports: [standalonePort + ':3080'], healthcheck: runtimeComposeHealthcheck(3080, '/assistant/', { interval: '2s', timeout: '3s', start_period: '180s', retries: 30 }, { host: 'bridge-ipv4' }) } : {}),
-      extra_hosts: ['host.docker.internal:host-gateway'] },
-  }, secrets: {
-    standalone_seed: { file: './config/seed/standalone.json' },
-    standalone_environment: { file: './config/seed/environment.llm-api-key' },
-  } }
-  writeFileSync(join(staging, 'config/compose.yaml'), JSON.stringify(compose, null, 2) + '\n')
-  writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./standalone_agent_launcher restart；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint}\n# AGENT_PORT=${DEFAULT_INSTANCE_START}\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
+  writeFileSync(join(staging, 'config/deployment.env'), `# 修改后运行 ./dsh-dev up --replace；首次启动自动导入随包镜像。\nAGENT_ID=${options.agentId}\nAGENT_ARCH=${options.arch}\nAGENT_PROFILE=${options.profile ?? 'web'}\nIMAGE_TAG=${options.imageTag}\nIMAGE_ID=${options.imageId}\nIMAGE_FINGERPRINT=${options.imageFingerprint}\n# AGENT_PORT=${DEFAULT_INSTANCE_START}\n# AGENT_HOST=192.168.1.10\n# AGENT_HARNESS_ROOT=/absolute/path/to/harness\n# AGENT_UID=1000\n# AGENT_GID=1000\n# COMPOSE_PROJECT_NAME=hep-agent-${options.agentId}\n# HTTP_PROXY=http://host.docker.internal:7897\n# HTTPS_PROXY=http://host.docker.internal:7897\n# NO_PROXY=localhost,127.0.0.1,host.docker.internal\n`)
   const environmentTemplate = join(options.harnessRoot ?? join(staging, 'harness'), 'dsh/workspace/deployment.env.example')
   if (existsSync(environmentTemplate)) appendFileSync(join(staging, 'config/deployment.env'), '\n# 业务 Harness 公开环境配置\n' + readFileSync(environmentTemplate, 'utf8').trimEnd() + '\n')
   if (Object.keys(options.runtimeEnvironment ?? {}).length) {
@@ -72,7 +62,7 @@ export async function writeCompactRuntime(staging: string, options: RuntimeBundl
 
 
 function deploymentEnvValue(value: string): string {
-  // 同一文件由原生 Compose env_file 和 Bash 入口读取，使用二者共有的单行字面量格式。
+  // 同一文件由原生 Compose env_file 和 Node parseEnv 读取。
   if (/[\0\r\n']/.test(value)) throw new Error('公开部署参数须为不含单引号的单行值；URL 中的特殊字符请按 URI 编码')
   return `'${value}'`
 }

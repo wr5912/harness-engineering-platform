@@ -52,7 +52,7 @@ body[data-ds-dark-theme],body[data-ds-dark-theme] :is(.harness-platform,.harness
 
 // 浅色业务工作面保留现有调色；暗色值统一由上方声明提供。
 export const workbenchTokens = `
-.harness-platform:not([data-page=conversations]),.hep-detail-drawer,.harness-login{
+.harness-platform:not([data-page=conversations]),.hep-detail-drawer,.hep-search-popup,.harness-login{
   --hep-brand:#2563eb;--hep-primary:#2563eb;--hep-primary-hover:#1d4ed8;
   --hep-link:#2459cf;--hep-link-hover:#1d4ed8;--hep-focus:#3b82f6;
   --hep-bg:#f5f8fc;--hep-surface:#fff;--hep-surface-muted:#f8fafc;

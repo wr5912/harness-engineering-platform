@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { projectProfile } from './profile-compat.ts'
 import { linkManagedProfileBundles, managedProfileBundles } from './profile-bundles.mjs'
+import { verifyManagedProfileBundles } from './profile-bundle-load.mjs'
 import { ensureTarget, migrateVerificationMcpClient } from './prepare-verification-home.mjs'
 import { clockForAgent } from './schedule-compat/root-scope.ts'
 
@@ -82,6 +83,39 @@ test('existing verification profiles replace the retired MCP module and keep use
     migrateVerificationMcpClient(path)
     migrateVerificationMcpClient(path)
     assert.equal(readFileSync(path, 'utf8'), settings.replace(row, row.replace(oldUrl, newUrl)))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('受管 Profile Bundle 必须实际解析到声明的包入口', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-vendored-entry-'))
+  try {
+    const profile = join(dir, 'web'), managedDirectory = join(dir, 'managed')
+    const name = '@fixture/vendored', target = join(managedDirectory, name)
+    const manifest = join(profile, 'package.json'), projection = join(profile, 'node_modules', name)
+    const entry = join(target, 'lib/index.js')
+    mkdirSync(join(target, 'lib'), { recursive: true })
+    mkdirSync(join(profile, 'node_modules/@fixture'), { recursive: true })
+    writeFileSync(manifest, JSON.stringify({
+      dependencies: { [name]: 'github:example/repo#0123456789012345678901234567890123456789' },
+      dsh: { profile: { bundles: [name] } },
+    }))
+    const bundle = { name, exports: './lib/index.js', dsh: { bundle: { patch: './cordis.patch.yml' } } }
+    writeFileSync(join(target, 'package.json'), JSON.stringify(bundle))
+    symlinkSync(target, projection, 'dir')
+    const verify = () => verifyManagedProfileBundles(manifest, managedProfileBundles(JSON.parse(readFileSync(manifest, 'utf8'))), { managedDirectory })
+    assert.throws(verify, /入口无法从 Profile 解析/)
+    writeFileSync(entry, 'export const name = "fixture"')
+    assert.deepEqual(verify(), [{ name, directory: target, entry }])
+    rmSync(entry)
+    const foreign = join(dir, 'foreign.js')
+    writeFileSync(foreign, 'export const name = "foreign"')
+    symlinkSync(foreign, entry)
+    assert.throws(verify, /入口不在声明的受管包目录内/)
+    writeFileSync(join(target, 'package.json'), JSON.stringify({ ...bundle, name: 'foreign' }))
+    assert.throws(verify, /包名或 Bundle 声明与 Profile 不一致/)
+    rmSync(projection)
+    symlinkSync(dir, projection, 'dir')
+    assert.throws(verify, /投影未指向受管包目录/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

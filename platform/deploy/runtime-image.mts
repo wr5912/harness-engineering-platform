@@ -2,7 +2,7 @@ import { defaultProgramRoot, workspaceLocalPath } from '../paths.mts'
 import { readDshSourceLock } from '../../runtime/adapters/dsh-container/source-lock.mts'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
+import { expectedImage, inspectImage, loadImageArchive, verifyImageInfo, verifyStandaloneImageInfo, type ImageInfo } from './image.mts'
 import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -134,7 +134,7 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
   const output = run('docker', ['image', 'ls', '--format', '{{json .}}'])
   const identity = expected(programRoot, arch)
   let managedIdentity: ReturnType<typeof expected> | undefined
-  const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, warnings: string[] }> = []
+  const seen = new Set<string>(), items: Array<RuntimeImageRecord & { tags: string[], standard: boolean, warnings: string[], local: true, exportable: boolean }> = []
   for (const line of output.split('\n').filter(Boolean)) {
     const row = JSON.parse(line) as { Repository?: string, Tag?: string, ID?: string }
     const tag = row.Repository && row.Tag && row.Tag !== '<none>' ? `${row.Repository}:${row.Tag}` : undefined
@@ -148,9 +148,12 @@ export function listRuntimeImages(programRoot: string, dataRoot: string, environ
     const selectedIdentity = info.labels?.[runtimeRoleLabel] === 'managed' ? (managedIdentity ??= expected(programRoot, arch, 'managed')) : identity
     const { warnings, source } = verification(info, selectedIdentity, arch, state)
     const displayTag = info.repoTags?.includes(selectedIdentity.tag) ? selectedIdentity.tag : visibleTags(info)[0]
-    items.push({ ...record(info, arch, fingerprint, displayTag), source, tags: visibleTags(info), standard: warnings.length === 0, warnings })
+    const exportable = !!identity.fingerprint && !verifyStandaloneImageInfo(info, { arch, fingerprint: identity.fingerprint }).length
+    items.push({ ...record(info, arch, fingerprint, displayTag), source, tags: visibleTags(info), standard: warnings.length === 0, warnings, local: true, exportable })
   }
-  return { schemaVersion: 1, environment, registry_environment: state.environment, expected: identity, selected: state.selected ?? null, items }
+  const current = items.find(item => item.id === state.selected?.id)
+  const selected = state.selected ? { ...state.selected, local: !!current, exportable: current?.exportable ?? false } : null
+  return { schemaVersion: 1, environment, registry_environment: state.environment, expected: identity, selected, items }
 }
 export function inspectRuntimeImage(programRoot: string, dataRoot: string, target: string, environment = 'lab', arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64', evidenceFile?: string) {
   const info = inspectImage(target)

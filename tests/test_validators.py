@@ -882,6 +882,7 @@ elif sys.argv[1] == "up":
         "image_ref": "sha256:{'a' * 64}",
         "image_build_fingerprint": "{image_fingerprint}",
         "platform": "{image_platform}",
+        "workspace_path": "/work/harness/workspace",
     }}))
 else:
     print("{{}}")

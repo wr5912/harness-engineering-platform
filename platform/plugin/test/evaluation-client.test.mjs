@@ -47,7 +47,7 @@ function workbench({ target, handler, onAssistant, feedbackProps, storage = new 
   let timerId = 0
   const flushTimers = () => { while (timers.size) { const [id, callback] = timers.entries().next().value; timers.delete(id); callback() } }
   const window = { sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, confirm: message => { confirmations.push(message); return confirmationAnswers.shift() ?? true }, addEventListener: (name, listener) => { if (name === 'beforeunload') beforeUnload.add(listener) }, removeEventListener: (name, listener) => beforeUnload.delete(listener), setInterval: () => 1, clearInterval: () => undefined, setTimeout: callback => { const id = ++timerId; timers.set(id, callback); return id }, clearTimeout: id => { timers.delete(id) } }
-  vm.runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText, MarkdownDelegateProvider } : require(name), window, crypto: webcrypto, document: { baseURI: 'http://localhost:3090/hep/', getElementById: () => ({ focus() {} }), querySelector: () => modalOpen ? { role: 'dialog' } : null }, URL })
+  vm.runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText, MarkdownDelegateProvider } : require(name), window, crypto: webcrypto, document: { baseURI: 'http://localhost:3090/hep/', getElementById: () => ({ focus() {} }), querySelector: () => modalOpen ? { role: 'dialog' } : null }, URL, URLSearchParams })
   const { EvaluationPage, FeedbackPage } = module.exports
   const defaultHandler = async (action, payload) => {
     if (action === 'list') return { root: '/test-assets', agents: [{ id: 'alpha' }, { id: 'beta' }], experiments: [{ id: expA, agent_id: 'alpha', change: {} }] }
@@ -65,9 +65,9 @@ function workbench({ target, handler, onAssistant, feedbackProps, storage = new 
     }
     if (action === 'eval/preview') return { run_id: ++previewSerial === 1 ? runA : `run-aaaaaaaa-aaaa-4aaa-8aaa-${String(previewSerial).padStart(12, '0')}`, result: { mode: payload.mode, case_ids: payload.cases ?? ['C-1'], executor: payload.executor } }
     if (action === 'eval/list') return { runs: [], errors: [] }
-    if (action === 'eval/start') return { run_id: payload.run_id, run_created: true, status: 'running' }
-    if (action === 'eval/status') return { run_id: payload.run_id || runA, run_created: true, status: 'completed', result: { run_id: payload.run_id || runA } }
-    if (action === 'eval/cancel') return { status: 'cancelled' }
+    if (action === 'eval/start') return { run_id: payload.run_id, run_created: true, status: 'running', source: payload.source }
+    if (action === 'eval/status') return { run_id: payload.run_id || runA, run_created: true, status: 'completed', source: expA, result: { run_id: payload.run_id || runA } }
+    if (action === 'eval/cancel') return { run_id: payload.run_id, run_created: false, status: 'cancelled' }
     if (action === 'decision/update') { decisionContent = payload.content; return { sha256: 'decision-v2' } }
     throw new Error(`未处理的 RPC ${action}`)
   }
@@ -173,6 +173,65 @@ test('无深链时先显示统一记录，用户选择后才读取结果', async
     assert.equal(ui.getTarget().run_id, runB)
     assert.equal(ui.calls.filter(call => call.action === 'runs/show').at(-1)?.payload.run_id, runB)
   } finally { ui.cleanup() }
+})
+
+test('固定版本首次只读一份详情，打开评测弹窗不重读', async () => {
+  const version = 'business:alpha@fixed-v1'
+  const deferred = Promise.withResolvers()
+  const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: version }, handler(action, payload, original) {
+    if (action === 'detail') return deferred.promise
+    return original(action, payload)
+  } })
+  const reads = () => ui.calls.filter(call => call.action === 'detail')
+  try {
+    assert.equal(reads().length, 1)
+    ui.button('新建评测').props.onClick(); ui.render()
+    ui.button('自选用例').props.onClick(); ui.render()
+    assert.equal(reads().length, 1)
+    assert.deepEqual(JSON.parse(JSON.stringify(reads()[0].payload)), { agent_id: 'alpha', experiment_id: version, include_instances: false })
+    deferred.resolve({ ...detail, experiment: { id: version } })
+    await ui.settle()
+    assert.ok(ui.byLabel('执行 C-1'))
+    ui.button('关闭').props.onClick(); ui.render()
+    ui.button('新建评测').props.onClick(); await ui.settle()
+    assert.ok(ui.byLabel('执行 C-2'))
+    assert.equal(reads().length, 1)
+  } finally { ui.cleanup() }
+})
+
+test('切换固定版本后旧详情晚到时继续展示新版本用例', async () => {
+  const oldVersion = 'business:alpha@fixed-v1', newVersion = 'business:alpha@fixed-v2'
+  const deferred = Promise.withResolvers()
+  const target = { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: oldVersion }
+  const ui = workbench({ target, handler(action, payload, original) {
+    if (action !== 'detail') return original(action, payload)
+    if (payload.experiment_id === oldVersion) return deferred.promise
+    assert.equal(payload.experiment_id, newVersion)
+    return { ...detail, experiment: { id: newVersion }, evaluation: { ...detail.evaluation, cases: detail.evaluation.cases.slice(1) } }
+  } })
+  try {
+    ui.setTarget({ ...target, experiment_id: newVersion }); await ui.settle()
+    ui.button('新建评测').props.onClick(); ui.render()
+    ui.button('自选用例').props.onClick(); ui.render()
+    assert.ok(ui.byLabel('执行 C-2'))
+    deferred.resolve({ ...detail, experiment: { id: oldVersion } }); await ui.settle()
+    assert.ok(ui.byLabel('执行 C-2'))
+    assert.equal(ui.byLabel('执行 C-1'), undefined)
+    assert.deepEqual(ui.calls.filter(call => call.action === 'detail').map(call => call.payload.experiment_id), [oldVersion, newVersion])
+  } finally { ui.cleanup() }
+})
+
+test('没有指定版本时，用例页与新建评测都从已加载详情选定当前工作树', async () => {
+  for (const tab of ['cases', 'runs']) {
+    const ui = workbench({ target: { page: 'evaluation', tab, agent_id: 'alpha' } })
+    try {
+      await ui.settle()
+      assert.equal(ui.byLabel('评测版本').props.value, tab === 'cases' ? expA : '')
+      ui.button('新建评测').props.onClick(); await ui.settle()
+      assert.equal(ui.byLabel('新建评测版本').props.value, expA)
+      assert.equal(ui.calls.filter(call => call.action === 'detail').length, 1)
+    } finally { ui.cleanup() }
+  }
 })
 
 test('控制清单或运行索引不可读时只保留真实Run，不伪造启动记录', async () => {
@@ -474,8 +533,8 @@ test('Run 列表将执行完成和有效失败、无法判定分别显示', asyn
     await ui.settle()
     const rows = ui.nodes().filter(node => node.type === 'tr' && node.props?.['data-selected'] !== undefined)
     const rowFor = id => rows.find(row => ui.nodes(row).some(node => node.type === 'button' && node.props.title === id))
-    assert.match(ui.text(rowFor(runA)), /已结束.*未通过/)
-    assert.match(ui.text(rowFor('run-33333333-3333-4333-8333-333333333333')), /已结束.*无法判定/)
+    assert.match(ui.text(rowFor(runA)), /执行结束.*业务未通过/)
+    assert.match(ui.text(rowFor('run-33333333-3333-4333-8333-333333333333')), /执行结束.*无法判定/)
     assert.match(ui.text(rowFor('run-33333333-3333-4333-8333-333333333333')), /结果未知 · 逐例记录待核对/)
   } finally { ui.cleanup() }
 })
@@ -538,7 +597,7 @@ test('Run 详情优先展示保存的结论、用例观察和异常证据入口'
   } })
   try {
     await ui.settle()
-    assert.equal(ui.text(ui.nodes(ui.byLabel('Run 详情')).find(node => node.props?.className === 'harness-eval-detail-title')?.props.children?.[1]), '未通过')
+    assert.equal(ui.text(ui.nodes(ui.byLabel('Run 详情')).find(node => node.props?.className === 'harness-eval-detail-title')?.props.children?.[1]), '业务未通过')
     assert.match(ui.text(ui.byLabel('用例观察分布')), /共 4 个选定用例/)
     const categories = ui.nodes(ui.byLabel('用例观察分类')).filter(node => node.type === 'li').map(node => ui.text(node))
     assert.deepEqual(categories, ['通过1', '未通过1', '无法判定1', '结果不一致1', '未记录结果0'])
@@ -621,14 +680,14 @@ test('未完成 Run 的部分通过摘要不成为列表、详情或对照的整
     const rows = ui.nodes().filter(node => node.type === 'tr' && node.props?.['data-selected'] !== undefined)
     for (const run of partial) {
       const row = rows.find(node => ui.nodes(node).some(child => child.type === 'button' && child.props.title === run.run_id))
-      assert.match(ui.text(row), /尚无结论/)
+      assert.match(ui.text(row), /尚无业务结论/)
       assert.equal(ui.nodes(ui.nodes(row).find(node => node.type === 'td' && node.props['data-label'] === '评测结论')).find(node => node.props?.className === 'harness-eval-badge').props['data-state'], 'unknown')
     }
     assert.match(ui.text(rows.find(node => ui.nodes(node).some(child => child.type === 'button' && child.props.title === runB))), /1 通过 \/ 0 未通过 \/ 0 无法判定 \/ 1 待核对.*部分记录，非最终结论/)
     assert.match(ui.text(rows.find(node => ui.nodes(node).some(child => child.type === 'button' && child.props.title === runA))), /通过/)
     ui.idButton(runB).props.onClick({ stopPropagation() {} }); await ui.settle()
     const detailFacts = ui.nodes().find(node => node.type?.name === 'Facts' && node.props.items.some(([name]) => name === '机器结论'))
-    assert.equal(ui.text(ui.nodes(ui.byLabel('Run 详情')).find(node => node.props?.className === 'harness-eval-detail-title')?.props.children?.[1]), '尚无结论')
+    assert.equal(ui.text(ui.nodes(ui.byLabel('Run 详情')).find(node => node.props?.className === 'harness-eval-detail-title')?.props.children?.[1]), '尚无业务结论')
     assert.equal(detailFacts.props.items.find(([name]) => name === '机器结论')[1], '未记录')
     assert.match(ui.text(), /仅是已采集的部分证据/)
     assert.equal(ui.nodes().find(node => node.type?.name === 'RunCase')?.props.item.trials[0].verdict, 'passed', '逐例证据仍可查看')
@@ -636,7 +695,7 @@ test('未完成 Run 的部分通过摘要不成为列表、详情或对照的整
     ui.change('左侧 Run', runB); ui.change('右侧 Run', runA)
     ui.button('开始比较').props.onClick(); await ui.settle()
     const comparisonFacts = ui.nodes().filter(node => node.type?.name === 'Facts' && node.props.items.some(([name]) => name === '业务效果'))
-    assert.deepEqual(comparisonFacts.map(node => node.props.items.find(([name]) => name === '业务效果')[1]), ['尚无结论', '通过'])
+    assert.deepEqual(comparisonFacts.map(node => node.props.items.find(([name]) => name === '业务效果')[1]), ['尚无业务结论', '业务通过'])
   } finally { ui.cleanup() }
 })
 
@@ -650,7 +709,7 @@ test('运行控制快照中的部分通过不能替代Run的有效业务结论',
     await ui.settle()
     const row = ui.nodes(ui.byLabel('评测记录列表')).find(node => node.type === 'tr' && node.props.onClick)
     const verdict = ui.nodes(row).find(node => node.type === 'td' && node.props['data-label'] === '评测结论')
-    assert.match(ui.text(verdict), /尚无结论/); assert.doesNotMatch(ui.text(verdict), /^通过/)
+    assert.match(ui.text(verdict), /尚无业务结论/); assert.doesNotMatch(ui.text(verdict), /^通过/)
   } finally { ui.cleanup() }
 })
 
@@ -835,6 +894,7 @@ test('新建评测传递明确范围并定位返回 Run，当前业务来源定�
   ui.button('启动评测').props.onClick()
   await ui.settle()
   assert.equal(ui.navigations.at(-1).run_id, runA)
+  assert.match(ui.text(ui.byLabel('评测受理回执')), new RegExp(`评测已受理.*${runA}`))
   assert.equal(ui.calls.find(call => call.action === 'eval/start').payload.source, expA)
   assert.equal(ui.button('记录研究决策'), undefined)
   assert.equal(ui.calls.some(call => call.action === 'decision/update'), false)
@@ -1010,7 +1070,7 @@ test('状态响应迟到时已离开评测页只更新任务，返回后不补�
   await ui.settle()
   assert.equal(ui.navigations.length, navigationCount)
   assert.equal(ui.getTarget().page, 'home')
-  assert.equal(ui.jobStatus(), '已结束')
+  assert.equal(ui.jobStatus(), '执行结束')
   ui.setTarget(origin)
   ui.setActive(true)
   await ui.settle()
@@ -1031,11 +1091,12 @@ test('创建回执迟到时已切换智能体范围，不覆盖新范围或导�
   try {
     await ui.settle(); ui.button('新建评测').props.onClick(); ui.render(); ui.button('启动评测').props.onClick(); await ui.settle()
     ui.change('评测智能体', ''); await ui.settle()
-    resolveStart({ run_id: runA, run_created: true, status: 'running' }); await ui.settle()
+    resolveStart({ run_id: runA, run_created: true, status: 'running', source: expA }); await ui.settle()
     assert.equal(ui.byLabel('评测智能体').props.value, '')
     assert.equal(ui.getTarget().run_id, undefined)
     assert.equal(ui.calls.filter(call => call.action === 'eval/start').length, 1)
-  } finally { resolveStart?.({ run_id: runA, run_created: true, status: 'running' }); ui.cleanup() }
+    assert.match(ui.text(ui.byLabel('评测受理回执')), new RegExp(`评测已受理.*${runA}`))
+  } finally { resolveStart?.({ run_id: runA, run_created: true, status: 'running', source: expA }); ui.cleanup() }
 })
 
 test('等待任务时手动选择其他 Run，首个任务 run_id 不抢占当前报告', async () => {
@@ -1237,20 +1298,27 @@ test('新增用例草稿允许离开评测页后卸载模态层，拒绝时恢�
 
 test('Run取消中不重复发取消，收尾后仍读取原Run的封存结果', async () => {
   let state = 'running'
+  let acknowledge
+  const receipt = new Promise(resolve => { acknowledge = resolve })
   const ui = workbench({ target: { page: 'evaluation', tab: 'runs', run_id: runA }, handler(action, payload, fallback) {
     if (action === 'eval/status') return { run_id: runA, run_created: true, status: state }
-    if (action === 'eval/cancel') { state = 'cancelling'; return { run_id: runA, run_created: true, status: state } }
+    if (action === 'eval/cancel') return receipt
     return fallback(action, payload)
   } })
   try {
     await ui.settle(); ui.button('取消评测').props.onClick(); ui.render(); ui.button('确认取消').props.onClick(); await ui.settle()
+    const before = ui.text(ui.byLabel('评测进度'))
+    assert.match(before, /运行中.*正在请求取消/)
+    assert.doesNotMatch(before, /正在取消|已取消/)
+    assert.equal(ui.button('取消评测').props.disabled, true)
+    state = 'cancelling'; acknowledge({ run_id: runA, run_created: true, status: state }); await ui.settle()
     assert.match(ui.text(ui.byLabel('评测进度')), /正在取消/)
     assert.equal(ui.button('取消评测').props.disabled, true)
     state = 'cancelled'; ui.button('刷新状态').props.onClick(); await ui.settle()
     assert.equal(ui.getTarget().run_id, runA)
     assert.equal(ui.calls.filter(call => call.action === 'eval/cancel').length, 1)
     assert.ok(ui.calls.some(call => call.action === 'runs/show' && call.payload.run_id === runA))
-  } finally { ui.cleanup() }
+  } finally { acknowledge(); ui.cleanup() }
 })
 
 test('从样本跳到固定轨迹并返回保留组件身份和草稿保护，重新抽取使用同一Run', async () => {
@@ -1596,7 +1664,7 @@ test('评测记录后台刷新保留已有列表，读取反馈位于刷新入�
 test('创建回执丢失后只查询原Run，明确新建才获得新的预留ID', async () => {
   let offline = true, starts = 0, accepted
   const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: expA }, handler(action, payload, fallback) {
-    if (action === 'eval/start') { starts++; accepted = { run_id: payload.run_id, run_created: true, status: 'running' }; return accepted }
+    if (action === 'eval/start') { starts++; accepted = { run_id: payload.run_id, run_created: true, status: 'running', source: payload.source }; return accepted }
     if (action === 'eval/status' && accepted) return accepted
     return fallback(action, payload)
   } })
@@ -1620,7 +1688,7 @@ test('重连只回读已创建Run，恢复时不抢占用户工作对象或重�
   const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: expA } })
   const delegate = ui.rpc.call
   ui.rpc.call = async (...args) => {
-    if (args[1] === 'agents/eval/start') { accepted = { run_id: args[2].run_id, run_created: true, status: 'running' }; throw new Error('回执丢失') }
+    if (args[1] === 'agents/eval/start') { accepted = { run_id: args[2].run_id, run_created: true, status: 'running', source: args[2].source }; throw new Error('回执丢失') }
     if (args[1] === 'agents/eval/status' && accepted) { if (offline) throw new Error('断连'); return { ok: true, value: accepted } }
     return delegate(...args)
   }
@@ -1630,6 +1698,39 @@ test('重连只回读已创建Run，恢复时不抢占用户工作对象或重�
     assert.equal(ui.button('核对原评测请求'), undefined)
     assert.equal(ui.getTarget().run_id, undefined)
     assert.equal(ui.calls.filter(call => call.action === 'eval/start').length, 0, '唯一启动由传输夹具捕获，恢复没有发送第二次')
+    const receipt = ui.byLabel('评测受理回执')
+    assert.match(ui.text(receipt), new RegExp(`已找到原评测.*${accepted.run_id}`))
+    const link = ui.nodes(receipt).find(node => node.type === 'a')
+    const target = new URLSearchParams(link.props.href.split('?')[1])
+    assert.equal(target.get('run_id'), accepted.run_id)
+    assert.equal(target.get('experiment_id'), expA)
+    link.props.onClick({ button: 0, preventDefault() {} })
+    await ui.settle()
+    assert.equal(ui.getTarget().run_id, accepted.run_id)
+  } finally { ui.cleanup() }
+})
+
+test('原评测收到错误来源或不同 Run 的回执时保留原请求，直至同一 Run 与来源均确认', async () => {
+  let observed = { run_id: runB, run_created: false, status: 'cancelled', source: expA }
+  const ui = workbench({ target: { page: 'evaluation', tab: 'runs', agent_id: 'alpha', experiment_id: expA }, handler(action, payload, fallback) {
+    if (action === 'eval/start') return { run_id: payload.run_id, run_created: true, status: 'running', source: 'business:beta' }
+    if (action === 'eval/status') return observed
+    return fallback(action, payload)
+  } })
+  try {
+    await ui.settle(); ui.button('新建评测').props.onClick(); ui.render(); ui.button('启动评测').props.onClick(); await ui.settle()
+    assert.match(ui.text(), /回执无法与原评测身份匹配/)
+    assert.equal(ui.getTarget().run_id, undefined)
+    assert.equal(ui.byLabel('评测受理回执'), undefined)
+    observed = { run_id: runA, run_created: true, status: 'running', source: 'business:beta' }
+    ui.button('核对原评测请求').props.onClick(); await ui.settle()
+    assert.ok(ui.button('核对原评测请求'))
+    assert.equal(ui.byLabel('评测受理回执'), undefined)
+    observed = { ...observed, source: expA }
+    ui.button('核对原评测请求').props.onClick(); await ui.settle()
+    assert.match(ui.text(ui.byLabel('评测受理回执')), new RegExp(`已找到原评测.*${runA}`))
+    assert.equal(ui.calls.filter(call => call.action === 'eval/start').length, 1)
+    assert.ok(ui.calls.filter(call => call.action === 'eval/status').every(call => call.payload.run_id === runA))
   } finally { ui.cleanup() }
 })
 
@@ -1666,12 +1767,20 @@ test('待核对Run发送前按工作区保存，刷新只恢复原Run且其他�
   await first.settle(); first.button('新建评测').props.onClick(); first.render(); first.button('启动评测').props.onClick(); await first.settle(); first.cleanup()
   const other = workbench({ storage, handler(action, payload, fallback) { if (action === 'list') return { root: '/other-assets', agents: [{ id: 'alpha' }] }; return fallback(action, payload) } })
   try { await other.settle(); assert.equal(other.button('核对原评测请求'), undefined); assert.equal(other.calls.some(call => call.action === 'eval/start'), false); assert.ok(storage.size) } finally { other.cleanup() }
-  const second = workbench({ storage, handler(action, payload, fallback) { if (action === 'eval/status') return { run_id: id, run_created: true, status: 'running', source: `experiment:${expA}` }; return fallback(action, payload) } })
+  const second = workbench({ storage, handler(action, payload, fallback) { if (action === 'eval/status') return { run_id: id, run_created: true, status: 'running', source: expA }; return fallback(action, payload) } })
   try {
     await second.settle(); assert.ok(second.calls.some(call => call.action === 'eval/status' && call.payload.run_id === id))
     assert.equal(second.calls.some(call => ['eval/start', 'eval/preview'].includes(call.action)), false)
-    assert.equal(second.button('核对原评测请求'), undefined); assert.equal(storage.size, 0)
+    assert.equal(second.button('核对原评测请求'), undefined)
+    assert.equal([...storage.keys()].some(key => key.startsWith('harness-evaluation-pending:')), false)
+    assert.match(second.text(second.byLabel('评测受理回执')), new RegExp(`已找到原评测.*${id}`))
   } finally { second.cleanup() }
+  const refreshed = workbench({ storage })
+  try {
+    await refreshed.settle()
+    assert.match(refreshed.text(refreshed.byLabel('评测受理回执')), new RegExp(`已找到原评测.*${id}`))
+    assert.equal(refreshed.calls.some(call => ['eval/start', 'eval/preview', 'eval/status'].includes(call.action)), false)
+  } finally { refreshed.cleanup() }
 })
 
 test('浏览器暂存不可用时未知请求仍保留内存身份并阻止无提示刷新', async () => {
@@ -1834,7 +1943,7 @@ test('准备前断线恢复到prepared时只读取，用户明确撤销后才能
   const delegate = ui.rpc.call
   ui.rpc.call = async (...args) => {
     if (args[1] === 'agents/eval/start') throw new Error('未送达')
-    if (args[1] === 'agents/eval/status') return { ok: true, value: { run_id: runA, run_created: false, status: 'prepared' } }
+    if (args[1] === 'agents/eval/status') return { ok: true, value: { run_id: runA, run_created: false, status: 'prepared', source: expA } }
     return delegate(...args)
   }
   try {

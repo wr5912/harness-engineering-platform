@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { createServer, request as httpRequest } from 'node:http'
+import http, { createServer, request as httpRequest } from 'node:http'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
@@ -73,13 +73,14 @@ class Fixture extends Service {
   rows = new Map(); seen = []; queued = []; createdRequests = []
   constructor(ctx) { super(ctx, 'sessionFixture'); this.typertRemote = bindTypertRemote(this, 'sessionFixture', { namespace: 'session' }); for (const initialize of initializers) initialize.call(this) }
   create(request) { this.seen.push(this.ctx.invocation.peer.principal.kind); this.createdRequests.push(request); const sessionId = `session-${this.rows.size + 1}`; this.rows.set(sessionId, { sessionId }); return { sessionId } }
+  rename(request) { this.rows.get(request.sessionId).title = request.title; return { title: request.title, seq: 1 } }
   list(request) { return { items: [...this.rows.values()].filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) } }
   page(request) { return this.rows.get(request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId) }
   updateQueue(request) { this.queued.push(request); return { accepted: true } }
   async *follow(request, signal) { yield { sessionId: request.address?.sessionId ?? request.sessionId, kind: this.ctx.invocation.peer.principal.kind }; await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
 }
-mark('create'); mark('list'); mark('updateQueue'); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
-async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false } = {}) {
+mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
+async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false, nativeFilesystem = feedbackMode } = {}) {
   const sharedAnonymous = sharedDevelopment || sharedPublished
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'business-native-'))
   const assetRoot = runtimeInputsOnly ? join(fixtureRoot, 'runtime-inputs') : fixtureRoot
@@ -110,7 +111,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const toolGuards = []
   const agents = new Map()
   let NativeSessionController
-  if (nativeSessions) NativeSessionController = await nativeSessionServices(ctx, fixtureRoot, { nativeFilesystem: feedbackMode })
+  if (nativeSessions) NativeSessionController = await nativeSessionServices(ctx, fixtureRoot, { nativeFilesystem })
   else {
     await ctx.plugin({ name: 'fixture-tools', apply(ctx) { ctx.provide('tools', { guard(check) { toolGuards.push(check) } }) } })
     await ctx.plugin({ name: 'fixture-agents', apply(ctx) { ctx.provide('agents', { get: id => agents.get(id) }) } })
@@ -119,6 +120,10 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   }
   await ctx.plugin(ApprovalService, { policy: 'ask' })
   const workspacePath = join(fixtureRoot, 'workspace'); mkdirSync(workspacePath)
+  await ctx.plugin({ name: 'fixture-business-file-services', apply(inner) {
+    inner.provide('workingDirectory', { ensure: async () => workspacePath })
+    if (!nativeSessions) inner.provide('fs', { resolve() { assert.fail('路由夹具不得读写文件') } })
+  } })
   const workspaceRows = emptyWorkspace ? [] : [
     { id: 'native-fixed-workspace', path: workspacePath, title: '固定业务工作区', sessionIds: [], createdAt: Date.now(), updatedAt: Date.now() },
     { id: 'native-hidden-workspace', path: join(assetRoot, 'other'), title: 'OTHER_PRIVATE_WORKSPACE', sessionIds: [], createdAt: Date.now(), updatedAt: Date.now() },
@@ -150,7 +155,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const headers = (id, path, method = 'POST') => control.isUnrestrictedInstance(binding) ? businessAssertionHeaders({ binding, context: context(id) })
     : signBusinessAssertion(secret, { binding, context: context(id), snapshot: coordinator.issueSnapshot(binding.instanceId), nonce: randomBytes(24).toString('base64url'), issuedAt: Date.now() }, method, path)
   const rpc = async (id, endpoint, request) => { const path = `/api/${endpoint}`; return fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers(id, path) }, body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: endpoint, payload: { args: { request } } }) }) }
-  return { ctx, control, fixture, headers, rpc, context, secret, coordinator, gateway, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
+  return { ctx, control, fixture, headers, rpc, context, secret, coordinator, gateway, centerRoot, workspacePath, workspaceRows, workspaceRegistry, registrationConnections, toolGuards, agents, trustCalls, riskCalls: riskProvider.calls, delayTrust: (id, delay) => trustDelays.set(id, delay), revoke: id => revokedSubjects.add(id) }
 }
 
 test('真实 DSH 原生评分经 Runtime 保存和读取所选回复，其他主体无法读写', async t => {
@@ -199,6 +204,49 @@ test('真实 DSH 原生评分经 Runtime 保存和读取所选回复，其他主
   const stale = await call('A', { ...body, native_version: saved.value.version, expected_selection_sha256: selection.selection_sha256 })
   assert.equal(stale.status, 409)
 })
+
+for (const mode of ['development', 'feedback', 'published']) test(`业务文件预览从实例目录读取并保留 Session 归属（${mode}）`, async t => {
+  const { ctx, control, context, workspacePath, headers } = await setup(t, {
+    development: mode !== 'published', feedbackMode: mode === 'feedback', nativeSessions: true, nativeFilesystem: true,
+  })
+  const oldWorkspace = join(workspacePath, '..', 'legacy-workspace')
+  mkdirSync(oldWorkspace)
+  const reference = join(oldWorkspace, 'report.md')
+  writeFileSync(reference, '历史目录对照文件')
+  writeFileSync(join(workspacePath, 'report.md'), '当前任务文档')
+  await ctx.plugin({ name: 'fixture-workspace-file-policy', apply(inner) {
+    inner.provide('sandboxPolicy', { workspaceRoot: oldWorkspace })
+  } })
+  await ctx.plugin((await runtimeModule('@deepseek-ai/dsh-api-workspace-files')).default, {})
+  const sessionId = SessionId('workspace-file-session')
+  const session = ctx.sessions.prepare(sessionId, { meta: { cwd: oldWorkspace } })
+  const leave = ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  session.append('turn/start', { turn: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const stored = await ctx.sessionPersistence.create(session.header)
+  await stored.append(session.snapshotEvents())
+  await stored.flush()
+  await stored.close()
+  leave()
+  assert.equal((await ctx.sessionPersistence.stat(sessionId))?.header.cwd, oldWorkspace)
+  control.bindSession(context('A'), sessionId)
+
+  const path = '/api/workspaceFiles/read'
+  const read = (subject, filename) => fetch(`http://127.0.0.1:${ctx.webServer.port}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers(subject, path) },
+    body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: 'workspaceFiles/read',
+      payload: { args: { workspaceFileScopeId: sessionId, path: filename, range: {} } } }),
+  })
+  const response = await read('A', 'report.md')
+  assert.equal(response.status, 200)
+  const receipt = await response.json()
+  assert.equal(receipt.result.ok, true, JSON.stringify(receipt.result))
+  assert.match(receipt.result.value.text, /当前任务文档/)
+  assert.equal((await read('A', reference)).status, 403)
+  assert.equal((await read('B', 'report.md')).status, 403)
+})
+
 test('原生 Fetch 首页与业务 Connection 共用简化响应合同，版本随原生页面输出', async t => {
   const { ctx, workspacePath, headers } = await setup(t, { sharedDevelopment: true })
   const index = join(workspacePath, 'index.html')
@@ -500,6 +548,108 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   assert.equal(trustCalls.size, 0)
   assert.deepEqual(riskCalls, [])
 })
+
+test('业务网关关联会话改名请求，可区分网关未登记和 Runtime 会话不可用', async t => {
+  const { gateway } = await setup(t, { sharedDevelopment: true, noSecret: true, proxyOrigin: 'https://portal.localhost' })
+  const origin = `http://127.0.0.1:${gateway.server.address().port}`
+  const requestHeader = 'x-harness-business-request-id'
+  const clientRequestId = 'ca27861e-b9c9-40ce-ad61-1609036745b9'
+  const rpc = (instanceId, action, request) => fetch(`${origin}/agents/soc/instances/${instanceId}/api/session/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', [requestHeader]: clientRequestId },
+    body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: `session/${action}`, payload: { args: { request } } }),
+  })
+  const warnings = t.mock.method(console, 'warn', () => {})
+  const titles = await Promise.all(Array.from({ length: 12 }, async (_, index) => {
+    const created = await rpc(binding.instanceId, 'create', {})
+    assert.equal(created.status, 200)
+    const { result } = await created.json()
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const renamed = await rpc(binding.instanceId, 'rename', { sessionId: result.value.sessionId, title: `验收 ${index}` })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.headers.get(requestHeader)?.length, 36)
+    assert.notEqual(renamed.headers.get(requestHeader), clientRequestId)
+    return (await renamed.json()).result.value.title
+  }))
+  assert.equal(new Set(titles).size, 12)
+
+  const title = '仅用于检查日志不含提交标题'
+  for (const [instanceId, stage, cause] of [[binding.instanceId, 'runtime-session-context', 'resource_unavailable'],
+    ['unregistered', 'gateway-registration', 'unclassified']]) {
+    const response = await rpc(instanceId, 'rename', { sessionId: 'unavailable-fixture-session', title })
+    const id = response.headers.get(requestHeader)
+    assert.equal(response.status, 403)
+    assert.equal(id?.length, 36)
+    assert.notEqual(id, clientRequestId)
+    assert.equal(typeof (await response.json()).error, 'string')
+    assert.ok(warnings.mock.calls.some(call => call.arguments.slice(1).join(' ') === `${id} rename ${stage} 403 ${cause}`))
+  }
+  assert.ok(!JSON.stringify(warnings.mock.calls).includes(title))
+})
+
+test('业务网关区分回环实例的连接错误与超时，改名请求最多发送一次', { timeout: 10000 }, async t => {
+  const { gateway, centerRoot } = await setup(t, { sharedDevelopment: true, noSecret: true, proxyOrigin: 'https://portal.localhost' })
+  const origin = `http://127.0.0.1:${gateway.server.address().port}`
+  const base = `/agents/${binding.agentId}/instances/${binding.instanceId}`
+  const rpc = (action, request) => fetch(`${origin}${base}/api/session/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: randomBytes(8).toString('hex'), method: `session/${action}`, payload: { args: { request } } }),
+  })
+  const created = await rpc('create', {})
+  assert.equal(created.status, 200)
+  const { result } = await created.json()
+  assert.equal(result.ok, true)
+  const sessionId = result.value.sessionId
+  const title = '仅测试请求正文没有进入错误日志'
+  const warnings = t.mock.method(console, 'warn', () => {})
+  const registration = join(centerRoot, '.local', 'instances', binding.instanceId, 'instance.json')
+  const manifest = JSON.parse(readFileSync(registration, 'utf8'))
+  const received = []
+  const upstream = createServer((req) => {
+    received.push([req.method, req.url])
+    req.once('end', () => req.socket.destroy())
+    req.resume()
+  })
+  upstream.listen(0, '127.0.0.1')
+  await once(upstream, 'listening')
+  t.after(() => { if (upstream.listening) upstream.close() })
+  const port = upstream.address().port
+  manifest.business_control.origin = `http://127.0.0.1:${port}`
+  writeFileSync(registration, JSON.stringify(manifest))
+  async function assertFailure(status, code, cause, message) {
+    const failed = await rpc('rename', { sessionId, title })
+    assert.equal(failed.status, status)
+    assert.deepEqual(await failed.json(), { error: message, code })
+    const id = failed.headers.get('x-harness-business-request-id')
+    assert.match(id, /^[a-f0-9-]{36}$/)
+    assert.ok(warnings.mock.calls.some(call => call.arguments.slice(1).join(' ') === `${id} rename gateway-proxy ${status} ${cause}`))
+  }
+  const unavailable = cause => assertFailure(502, 'business_upstream_unavailable', cause, '业务实例暂时无法连接')
+  await unavailable('ECONNRESET')
+  await new Promise((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()))
+  await unavailable('ECONNREFUSED')
+  assert.deepEqual(received, [['POST', `${base}/api/session/rename`]])
+
+  // 在实际代理请求层发出超时错误，避免依赖内核连接超时的随机时长。
+  const originalRequest = http.request
+  let injectedCode = 'ETIMEDOUT', injectedDispatches = 0
+  t.mock.method(http, 'request', (...args) => {
+    const outgoing = Reflect.apply(originalRequest, http, args)
+    if (Number(args[0]?.port) === port) {
+      injectedDispatches++
+      const error = Object.assign(new Error('合成凭据不应进入日志'), { code: injectedCode })
+      queueMicrotask(() => outgoing.destroy(error))
+    }
+    return outgoing
+  })
+  await assertFailure(504, 'business_upstream_timeout', 'ETIMEDOUT', '等待业务实例响应超时')
+  injectedCode = 'UNTRUSTED_ERROR_CODE'
+  await unavailable('upstream_failure')
+  assert.equal(injectedDispatches, 2)
+  const output = JSON.stringify(warnings.mock.calls)
+  assert.ok(!output.includes(title))
+  assert.doesNotMatch(output, /合成凭据|UNTRUSTED_ERROR_CODE/)
+})
+
 async function until(read, message) {
   const deadline = Date.now() + 2000
   while (!read() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))

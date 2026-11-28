@@ -23,6 +23,7 @@ function page({ active = true, target, intercept, updates } = {}) {
     useCallback(fn, deps) { return react.useMemo(() => fn, deps) },
     useEffect(effect, deps) { const at = cursor++; if (!dependencies[at] || deps.some((value, index) => !Object.is(value, dependencies[at][index]))) { dependencies[at] = deps; effects.push(() => { cleanups[at]?.(); cleanups[at] = effect() }) } },
   }
+  react.useLayoutEffect = react.useEffect
   const module = { exports: {} }
   vm.runInNewContext(source, { module, exports: module.exports, URL, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText: () => null } : require(name),
     window: { location: { hostname: '127.0.0.1' }, confirm: () => confirm, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
@@ -53,19 +54,64 @@ function page({ active = true, target, intercept, updates } = {}) {
   function text(value) { if (Array.isArray(value)) return value.map(text).join(''); if (value && typeof value === 'object') return typeof value.type === 'function' ? text(resolved(value)) : text(value.props?.children); return typeof value === 'boolean' ? '' : String(value ?? '') }
   const button = name => nodes().find(node => node.type === 'button' && text(node) === name)
   render()
-  return { render, settle, nodes, text, button, calls, contexts, navigations, history, assistantTasks, props, listeners, reveals, dialogs, setConfirm: value => { confirm = value } }
+  return { render, settle, nodes, rawNodes, text, button, calls, contexts, navigations, history, assistantTasks, props, listeners, reveals, dialogs, setConfirm: value => { confirm = value } }
 }
 
-test('保持详情页布局与三个页签，只读取业务仓，暂无 tag 不伪造版本', async () => {
+test('保持详情页布局与四个页签，只读取业务仓，暂无 tag 不伪造版本', async () => {
   const ui = page(); await ui.settle()
-  assert.deepEqual(ui.nodes().filter(node => node.props?.role === 'tab').map(node => ui.text(node)), ['概览', '描述与技能', 'Harness 资产'])
+  assert.deepEqual(ui.nodes().filter(node => node.props?.role === 'tab').map(node => ui.text(node)), ['概览', '描述与技能', 'Harness 资产', '低算力变体'])
   assert.ok(ui.calls.some(call => call.endpoint === 'agents/business/list'))
   assert.equal(ui.calls.some(call => call.endpoint === 'agents/list'), false)
   assert.match(ui.text(ui.render()), /当前工作树/)
-  assert.match(ui.text(ui.render()), /业务仓尚未创建 Git tag/)
+  const version = ui.rawNodes(ui.render()).find(node => node.props?.className === 'agent-version-choice')
+  assert.equal(version.props.placeholder, '暂无 Git tag')
+  assert.equal(version.props.disabled, true)
   const search = ui.nodes().find(node => node.props?.type === 'search')
   search.props.onChange({ target: { value: 'second-agent' } }); ui.render()
   assert.equal(ui.nodes().filter(node => node.props?.className === 'agent-list-card').length, 1)
+})
+
+test('算力策划深链对应选中的业务来源，只有打开策划才读取代表 Run', async () => {
+  const target = { page: 'agents', agent_id: 'second-agent', source_id: `business:second-agent@${'a'.repeat(40)}`, tab: 'compute-variants' }
+  const ui = page({ target }); await ui.settle()
+  assert.equal(ui.button('低算力变体').props['aria-selected'], true)
+  assert.ok(ui.button('请 AI 策划算力变体'))
+  assert.ok(ui.calls.some(call => call.endpoint === 'agents/business/detail' && call.payload.source === target.source_id))
+  assert.equal(ui.calls.some(call => call.endpoint === 'agents/runs/index'), false)
+})
+
+test('固定版本重读期间保留策划弹窗宿主，切换版本后忽略旧响应', async () => {
+  const first = { page: 'agents', agent_id: 'first-agent', source_id: `business:first-agent@${'a'.repeat(40)}`, tab: 'compute-variants' }
+  const second = { ...first, source_id: `business:first-agent@${'b'.repeat(40)}` }
+  const listeners = new Set(), pending = new Map()
+  let delay = false
+  const ui = page({ target: first, updates: {
+    getSnapshot: () => ({ domains: ['agents'] }),
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+  }, intercept(endpoint, body) {
+    if (endpoint === 'agents/business/detail' && delay) return new Promise(resolve => pending.set(body.source, resolve))
+  } })
+  const planner = () => ui.rawNodes(ui.render()).find(node => node.type.name === 'ComputeVariantPlanning')
+  await ui.settle()
+  assert.equal(planner()?.key, first.source_id)
+  delay = true
+  listeners.forEach(listener => listener())
+  await ui.settle()
+  assert.ok(pending.has(first.source_id))
+  assert.equal(planner()?.key, first.source_id)
+
+  ui.props.target = second
+  await ui.settle()
+  assert.ok(pending.has(second.source_id))
+  assert.equal(planner(), undefined)
+  const detail = source => ({ ok: true, value: { ...catalog(source.agent_id), source_id: source.source_id, tag: source.source_id.split('@')[1] } })
+  pending.get(first.source_id)(detail(first))
+  await ui.settle()
+  assert.equal(planner(), undefined)
+  pending.get(second.source_id)(detail(second))
+  await ui.settle()
+  assert.equal(planner()?.key, second.source_id)
+  assert.equal(planner()?.props.source.source_id, second.source_id)
 })
 
 test('tag 选项来自业务仓且切换时传递原生来源，不写入登记', async () => {
@@ -88,11 +134,12 @@ test('资产编辑冲突保留正文和草稿，未保存时不能切换智能�
   const ui = page(); await ui.settle()
   ui.button('Harness 资产').props.onClick(); await ui.settle()
   ui.button('编辑').props.onClick(); await ui.settle()
-  const editor = ui.nodes().find(node => node.type === 'textarea')
-  editor.props.onChange({target:{value:'编辑后的正文'}}); ui.render()
+  const assetEditor = () => ui.nodes(ui.nodes().find(node => node.type === 'dialog' && node.props['aria-labelledby'] === 'asset-edit-title'))
+    .find(node => node.type === 'textarea')
+  assetEditor().props.onChange({target:{value:'编辑后的正文'}}); ui.render()
   await ui.button('保存修改').props.onClick(); await ui.settle()
   assert.match(ui.text(ui.render()), /内容已变化/)
-  assert.equal(ui.nodes().find(node => node.type === 'textarea').props.value, '编辑后的正文')
+  assert.equal(assetEditor().props.value, '编辑后的正文')
   const edit = ui.calls.find(call => call.endpoint === 'agents/edit/apply')
   assert.equal(edit.payload.experiment_id, 'business:first-agent')
   assert.equal(edit.payload.edits[0].expected_sha256, 'a'.repeat(64))

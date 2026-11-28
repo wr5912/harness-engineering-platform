@@ -3,6 +3,7 @@ import pytest
 
 import hashlib
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -11,6 +12,26 @@ from scenario_analysis import run_cancellable_process
 
 
 class TestCancellableProcessInput:
+    def test_startup_work_budget_starts_after_admission(self):
+        program = ("import sys,time;time.sleep(.6);"
+                   "print('dsh-dev startup stage: prepare', file=sys.stderr, flush=True);"
+                   "time.sleep(.45);print('ready')")
+        result = run_cancellable_process([sys.executable, "-c", program], timeout=.8, startup_queue_seconds=3)
+        assert result.returncode == 0
+        assert result.stdout == "ready\n"
+
+    @pytest.mark.parametrize(("stage", "queue", "work", "expected"), [
+        ("host-startup-lock", .5, 3, .5),
+        ("prepare", 3, .5, .5),
+    ])
+    def test_startup_budget_retains_last_phase_on_timeout(self, stage, queue, work, expected):
+        program = ("import sys,time;"
+                   "print('dsh-dev startup stage: '+sys.argv[1], file=sys.stderr, flush=True);time.sleep(20)")
+        with pytest.raises(subprocess.TimeoutExpired) as failure:
+            run_cancellable_process([sys.executable, "-c", program, stage], timeout=work, startup_queue_seconds=queue)
+        assert failure.value.timeout == expected
+        assert failure.value.stderr == f"dsh-dev startup stage: {stage}\n".encode()
+
     def test_large_input_survives_polling_during_slow_start(self):
         payload = "完整评测输入\n" * 32768
         polls = []

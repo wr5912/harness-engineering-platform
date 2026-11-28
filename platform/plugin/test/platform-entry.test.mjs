@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, rmSync, symlinkSync, chmodSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { createServer } from 'node:net'
@@ -11,7 +11,7 @@ import { platformEntryUrl, platformGroupUrl, platformSourceUrl } from '../src/bu
 import { validateBusinessGateway } from '../src/business-control/configuration.ts'
 import { prepareBusinessRuntimeFile } from '../src/business-control/secret-file.ts'
 import { effectiveBusinessAccess, platformAddressArgs } from '../src/business-control/runtime-address.ts'
-import { bindPlatformEntry, bindPlatformEntryProjection, platformEntryProjectionPath, processBirth, runningPlatformEntry } from '../src/platform-entry.ts'
+import { bindPlatformEntry, bindPlatformEntryProjection, platformEntryProjectionPath, processBirth, publishPlatformEntry, runningPlatformEntry } from '../src/platform-entry.ts'
 import { defaultProgramRoot } from '../../paths.mts'
 
 test('原生启动和明确恢复使用已解析的监听和公开地址', () => {
@@ -108,21 +108,24 @@ test('容器读取当前工作区的只读投影，原子换地址后下一次�
   const root = mkdtempSync(join(tmpdir(), 'hep-entry-projection-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const path = platformEntryProjectionPath(root)
-  mkdirSync(join(path, '..'), { recursive: true })
+  const workspaceFile = join(root, 'workspace.json'), sitesFile = join(root, 'config/sites.json')
+  mkdirSync(dirname(sitesFile))
   const workspaceId = 'workspace-projection'
-  const publish = (publicUrl, id = workspaceId) => {
-    writeFileSync(path + '.tmp', JSON.stringify({ schemaVersion: 1, workspaceId: id, publicUrl }))
-    renameSync(path + '.tmp', path)
-  }
+  writeFileSync(workspaceFile, JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   bindPlatformEntryProjection(root, workspaceId)
   assert.throws(() => platformEntryUrl(root), /入口不可用/)
-  publish('http://platform.example/hep/')
+  publishPlatformEntry(root, 'http://platform.example/hep/')
+  assert.equal(statSync(dirname(path)).mode & 0o777, 0o711)
+  assert.equal(statSync(path).mode & 0o777, 0o644)
+  assert.equal(statSync(dirname(dirname(path))).mode & 0o777, 0o700)
   assert.equal(platformGroupUrl(root, 'ops'), 'http://platform.example/hep/mcp/groups/ops/v2')
-  publish('https://platform.example/tools/hep/')
+  writeFileSync(sitesFile, '{"platform":"/tools/hep/"}')
+  publishPlatformEntry(root, 'https://platform.example/tools/hep/')
   assert.equal(platformGroupUrl(root, 'ops'), 'https://platform.example/tools/hep/mcp/groups/ops/v2')
-  publish('https://platform.example/tools/hep/', 'workspace-another')
+  writeFileSync(workspaceFile, '{"schemaVersion":1,"id":"workspace-another"}')
+  publishPlatformEntry(root, 'https://platform.example/tools/hep/')
   assert.throws(() => platformEntryUrl(root), /入口不可用/)
-  publish('https://platform.example/tools/hep/?fixture=invalid')
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, workspaceId, publicUrl: 'https://platform.example/tools/hep/?fixture=invalid' }))
   assert.throws(() => platformEntryUrl(root), /入口不可用/)
   rmSync(path)
   assert.throws(() => platformEntryUrl(root), /入口不可用/)
@@ -144,6 +147,18 @@ test('独立 CLI 只复用存活的当前工作区入口，不采用复制来的
     writeFileSync(file, JSON.stringify({ ...state, ...patch }))
     assert.equal(runningPlatformEntry(root), undefined)
   }
+  const oldServiceRoot = process.env.HARNESS_PLATFORM_SERVICE_ROOT
+  t.after(() => {
+    if (oldServiceRoot === undefined) delete process.env.HARNESS_PLATFORM_SERVICE_ROOT
+    else process.env.HARNESS_PLATFORM_SERVICE_ROOT = oldServiceRoot
+  })
+  const activeService = join(root, 'separate-platform')
+  process.env.HARNESS_PLATFORM_SERVICE_ROOT = activeService
+  writeFileSync(file, JSON.stringify({ ...state, programRoot: activeService }))
+  assert.equal(runningPlatformEntry(root), state.publicUrl)
+  assert.equal(runningPlatformEntry(root, defaultProgramRoot()), undefined)
+  writeFileSync(file, JSON.stringify({ ...state, programRoot: activeService, birth: 'old' }))
+  assert.equal(runningPlatformEntry(root), undefined)
 })
 
 test('管理入口和业务网关可使用各自的本机绑定，重启初始化保留显式业务入口', t => {

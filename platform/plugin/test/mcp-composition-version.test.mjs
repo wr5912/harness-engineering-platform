@@ -161,9 +161,16 @@ function actions(handler) {
   const preview = async (selection, input) => {
     const result = await success('dryRunComposition', { ...selection, input })
     assert.match(result.candidateDigest, /^[a-f0-9]{64}$/)
-    return { ...selection, input, expectedCandidateDigest: result.candidateDigest }
+    assert.match(result.candidateVersionId, /^[a-f0-9]{64}$/)
+    return { ...selection, input, expectedCandidateDigest: result.candidateDigest,
+      expectedVersionId: result.candidateVersionId, expectedImplementationDigest: result.version.implementationDigest }
   }
-  return { success, save, preview, publish: (request) => success('publishComposition', request) }
+  const publish = async request => {
+    const result = await success('publishComposition', request)
+    assert.equal(result.publication.versionId, request.expectedVersionId)
+    return result
+  }
+  return { success, save, preview, publish }
 }
 
 async function discover(client, name = toolName) {
@@ -239,6 +246,7 @@ test('真实 MCP 分组同进程发布输入输出合同，固定历史及在途
     const request = await preview(selection, { policyLabel: '新版示例' })
     const publishing = await Promise.all([handler('publishComposition', request), handler('publishComposition', request)])
     assert.equal(publishing.filter(result => result.ok).length, 1)
+    assert.equal(publishing.find(result => result.ok).value.publication.versionId, request.expectedVersionId)
     assert.match(publishing.find(result => !result.ok).error.message, /目录已变化|正在保存/)
     assert.equal(context.platformMcp.compositionExtension, extension)
     assert.equal(extension.lfxAdapter, mock.invoke)

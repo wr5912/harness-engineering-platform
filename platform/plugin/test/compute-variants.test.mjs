@@ -6,7 +6,9 @@ import { build } from 'esbuild'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
-const buildRoot = mkdtempSync(join(tmpdir(), 'compute-retired-build-'))
+// 保留构建位置相对插件的关系，供存储模块通过 createRequire 解析插件依赖。
+const buildRoot = mkdtempSync(new URL('../../.compute-retired-build-', import.meta.url))
+test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const output = join(buildRoot, 'agents.mjs')
 await build({
   stdin: {
@@ -21,7 +23,6 @@ await build({
   external: ['@deepseek-ai/dsh-client-connection'],
 })
 const { createAgentsHandler } = await import(`file://${output}`)
-test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 
 test('退休算力变体路线逐项拒绝且保留当前business资产与历史证据', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-retired-'))

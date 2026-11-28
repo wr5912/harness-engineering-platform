@@ -37,7 +37,7 @@ export function AgentEvaluationOverview({ value, versionLabel, onOpenRun, onOpen
       status: runOutcomeLabels[outcome], tone: runOutcomeTones[outcome], description: `${executionLabel(run.status)} · ${time(run.created_at)}` }
   })
   return <section className="agent-evaluation-summary" aria-label="所选版本评测结论" aria-busy={value?.refreshing || !value || value.phase === 'loading'}>
-    <div className="agent-section-heading"><div><h3>{versionLabel} 的评测概况{value?.refreshing && <LoadingIndicator label="更新此版本评测概况" />}</h3><p>仅统计当前所选版本；执行结束与业务结论分别核对。{(value?.refreshing || value?.refreshError || value?.detailError && value.detail) && <span> · {value.refreshError || value.detailError ? '读取失败，显示上次观察' : '上次观察'}</span>}</p></div><div className="agent-overview-actions">
+    <div className="agent-section-heading"><div><h3>{versionLabel} 的评测概况{value?.refreshing && <LoadingIndicator label="更新此版本评测概况" />}</h3>{value?.refreshing && !value.refreshError && <p>显示上次观察</p>}</div><div className="agent-overview-actions">
       {latestId && <button type="button" title={`打开最近一次 Run：${latestId}`} disabled={!onOpenRun} onClick={() => onOpenRun?.(latestId)}>查看最近结果</button>}
       <button type="button" disabled={!onOpenEvaluation} onClick={() => onOpenEvaluation?.()}>查看全部 →</button>
     </div></div>
@@ -58,7 +58,7 @@ export function AgentEvaluationOverview({ value, versionLabel, onOpenRun, onOpen
       {value.detailError && !value.detail && <p role="alert">逐例证据暂不可读：{value.detailError}。可在评测中心查看原 Run。</p>}
       {value.detailError && value.detail && <p role="alert">逐例证据读取失败：{value.detailError}。用例图保留上次观察，可刷新后重试。</p>}
       {value.detail && attention.length > 0 ? <div className="agent-overview-attention"><div className="agent-section-heading"><h4>需要关注的用例</h4></div>
-        <p>{count('failed')} 项未通过，{count('inconclusive')} 项无法判定{count('mixed') ? `，${count('mixed')} 项结果不一致` : ''}；以下是需要关注的用例。</p>
+        <p>{count('failed')} 项未通过，{count('inconclusive')} 项无法判定{count('mixed') ? `，${count('mixed')} 项结果不一致` : ''}</p>
         <ul className="agent-result-cases">{attention.slice(0, 3).map((item: any) => <li key={item.case_id}><span data-status={item.observation}>{observationLabel(item.observation)}</span><strong>{item.frozen?.title || item.current?.title || item.case_id}</strong><small>{item.case_id}</small></li>)}</ul>
         {attention.length > 3 && <p>另有 {attention.length - 3} 项需要在报告中核对。</p>}
       </div> : value.detail && latest.status === 'completed' && latest.effective_verdict === 'passed' ? <p className="agent-overview-scope">此 Run 的业务结论为通过；适用范围以报告中的冻结用例和来源为准。</p> : null}

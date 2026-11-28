@@ -1,12 +1,12 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
+import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { defaultProgramRoot, workspaceLocalPath } from '../../paths.mts'
+import { defaultProgramRoot, isSitePath, workspaceLocalPath } from '../../paths.mts'
 import { workspaceConfigPath, workspaceIdentity } from './workspace.ts'
-import { prepareBusinessRuntimeFile } from './business-control/secret-file.ts'
 
 export type PlatformStartup = { fallback: string; publicUrl?: string; host?: string }
 type RuntimeAddress = { entry: string; host?: string }
@@ -14,18 +14,41 @@ type Binding = RuntimeAddress | { workspaceId: string }
 const key = Symbol.for('harness.platform.entry-address.v3')
 const globals = globalThis as typeof globalThis & { [key]?: Map<string, Binding> }
 const entries = globals[key] ??= new Map<string, Binding>()
-const sitePath = /^\/(?:[A-Za-z0-9_-]+\/)*$/
+
+const ipAddressArgs = ['-j', '-4', 'address', 'show']
+const ipAddressOptions = { encoding: 'utf8', timeout: 2000 } as const
+const readIpAddresses = promisify(execFile)
+let ipv4Snapshot: { expiresAt: number; addresses: Promise<Set<string>> } | undefined
+
+function ownsInterfaceAddress(host: string): boolean {
+  return Object.values(networkInterfaces()).flat().some(item => item?.address === host)
+}
+
+function parseIpAddresses(output: string): Set<string> {
+  try {
+    const devices: Array<{ addr_info?: Array<{ local: string }> }> = JSON.parse(output)
+    return new Set(devices.flatMap(device => device.addr_info?.map(item => item.local) ?? []))
+  } catch { return new Set() }
+}
 
 export function ownsLocalAddress(host: string): boolean {
-  if (Object.values(networkInterfaces()).flat().some(item => item?.address === host)) return true
+  if (ownsInterfaceAddress(host)) return true
   if (process.platform !== 'linux' || isIP(host) !== 4) return false
   // Docker bridge 无载波时，Node 可能省略接口，但 Linux 仍允许监听已分配的地址。
-  const probe = spawnSync('ip', ['-j', '-4', 'address', 'show', 'to', host], { encoding: 'utf8', timeout: 2000 })
-  if (probe.status !== 0) return false
-  try {
-    return JSON.parse(probe.stdout).some((device: { addr_info?: { local?: string }[] }) =>
-      device.addr_info?.some(address => address.local === host))
-  } catch { return false }
+  const probe = spawnSync('ip', [...ipAddressArgs, 'to', host], ipAddressOptions)
+  return probe.status === 0 && parseIpAddresses(probe.stdout).has(host)
+}
+
+/** MCP 诊断共享短时接口快照，避免在请求线程逐次执行 ip。 */
+export async function ownsLocalAddressAsync(host: string): Promise<boolean> {
+  if (ownsInterfaceAddress(host)) return true
+  if (process.platform !== 'linux' || isIP(host) !== 4) return false
+  const now = Date.now()
+  if (!ipv4Snapshot || now >= ipv4Snapshot.expiresAt) {
+    ipv4Snapshot = { expiresAt: now + 5000, addresses: readIpAddresses('ip', ipAddressArgs, ipAddressOptions)
+      .then(result => parseIpAddresses(result.stdout), () => new Set()) }
+  }
+  return (await ipv4Snapshot.addresses).has(host)
 }
 
 /** 传递已确定的地址，供原生启动和明确指定的恢复操作使用。 */
@@ -37,14 +60,14 @@ export function platformAddressArgs(address: { host: string; port: number; publi
 export function platformBasePath(assetRoot: string): string {
   const path = workspaceConfigPath(assetRoot, 'sites.json')
   const base = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).platform : '/hep/'
-  if (typeof base !== 'string' || !sitePath.test(base)) throw new Error('平台站点基址无效')
+  if (!isSitePath(base)) throw new Error('平台站点基址无效')
   return base
 }
 
 function parsePublicUrl(configured: string): URL {
   const url = new URL(configured)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
-    || ['0.0.0.0', '255.255.255.255', '[::]'].includes(url.hostname) || !sitePath.test(url.pathname)) {
+    || ['0.0.0.0', '255.255.255.255', '[::]'].includes(url.hostname) || !isSitePath(url.pathname)) {
     throw new Error('平台管理入口须为无凭据、查询参数和片段的有效 HTTP(S) 站点地址')
   }
   return url
@@ -67,23 +90,31 @@ export function platformEntryProjectionPath(assetRoot: string): string {
   return workspaceLocalPath(assetRoot, 'platform-service', 'public', 'entry.json')
 }
 
-function writeRuntimeRecord(path: string, value: unknown, business = false): void {
+export function preparePlatformEntryProjection(assetRoot: string): string {
+  const path = platformEntryProjectionPath(assetRoot)
+  const directory = dirname(path)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  // 容器只挂载这一级目录，任何运行 UID 都可以读取已知的公开入口文件。
+  chmodSync(directory, 0o711)
+  return path
+}
+
+function writeRuntimeRecord(path: string, value: unknown, mode = 0o600): void {
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
-    if (business) prepareBusinessRuntimeFile(temporary)
+    chmodSync(temporary, mode)
     renameSync(temporary, path)
   } finally { rmSync(temporary, { force: true }) }
 }
 
 export function publishPlatformEntry(assetRoot: string, publicUrl: string): void {
-  const path = platformEntryProjectionPath(assetRoot)
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const path = preparePlatformEntryProjection(assetRoot)
   writeRuntimeRecord(path, {
     schemaVersion: 1,
     workspaceId: workspaceIdentity(assetRoot).id,
     publicUrl: validatePlatformEntryUrl(assetRoot, publicUrl),
-  }, true)
+  }, 0o644)
 }
 
 /** 浏览器初始化时启动器已交还终端；由完成原生 Web 装载的同一进程确认入口。 */
@@ -106,7 +137,7 @@ export function bindPlatformEntryProjection(assetRoot: string, workspaceId: stri
 }
 
 /** 容器只读当前工作区的公开记录，宿主 CLI 核对受管进程的身份。 */
-export function runningPlatformAddress(assetRoot: string): RuntimeAddress | undefined {
+export function runningPlatformAddress(assetRoot: string, programRoot?: string): RuntimeAddress | undefined {
   const root = resolve(assetRoot)
   const binding = entries.get(root)
   if (binding && 'entry' in binding) return binding
@@ -119,13 +150,14 @@ export function runningPlatformAddress(assetRoot: string): RuntimeAddress | unde
       return undefined
     }
     const state = JSON.parse(readFileSync(workspaceLocalPath(root, 'platform-service', 'state.json'), 'utf8'))
-    if (state.dataRoot === root && state.programRoot === defaultProgramRoot() && state.phase === 'running'
+    const serviceRoot = resolve(programRoot ?? process.env.HARNESS_PLATFORM_SERVICE_ROOT ?? defaultProgramRoot())
+    if (state.dataRoot === root && state.programRoot === serviceRoot && state.phase === 'running'
       && Number.isInteger(state.pid) && state.pid > 1 && state.birth && processBirth(state.pid) === state.birth) {
       return { entry: validatePlatformEntryUrl(root, state.publicUrl ?? state.url), host: state.host }
     }
   } catch { /* 缺失、过期或无效的记录不能提供平台入口。 */ }
 }
 
-export function runningPlatformEntry(assetRoot: string): string | undefined {
-  return runningPlatformAddress(assetRoot)?.entry
+export function runningPlatformEntry(assetRoot: string, programRoot?: string): string | undefined {
+  return runningPlatformAddress(assetRoot, programRoot)?.entry
 }

@@ -13,18 +13,18 @@
     "mcp-v1-store": 0
   },
   "C-REV-01": {
-    "max-depth": 594,
-    "max-lines": 8,
-    "max-lines-per-function": 139,
-    "sonarjs/cognitive-complexity": 409,
+    "max-depth": 543,
+    "max-lines": 7,
+    "max-lines-per-function": 119,
+    "sonarjs/cognitive-complexity": 356,
     "floating-promise": 0,
-    "duplicate-blocks": 39,
-    "ruff-complexity": 63,
-    "python-file-lines": 8,
+    "duplicate-blocks": 27,
+    "ruff-complexity": 53,
+    "python-file-lines": 6,
     "unused-python": 8,
-    "unused-js-files": 23,
+    "unused-js-files": 18,
     "unused-js-exports": 70,
-    "unused-js-dependencies": 13
+    "unused-js-dependencies": 11
   },
   "C-ISO-01": {
     "floating-promise": 0,
@@ -34,7 +34,7 @@
     "source-text-assertions": 0
   },
   "C-CON-06": {
-    "domain-path": 70,
-    "domain-reference": 194
+    "domain-path": 0,
+    "domain-reference": 0
   }
 }

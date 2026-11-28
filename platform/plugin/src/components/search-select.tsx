@@ -49,20 +49,30 @@ export function SearchSelect({ value, options, groups, onChange, label, placehol
   }
   useLayoutEffect(() => {
     if (!open) return
+    const viewport = window.visualViewport
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect()
       if (!rect) return
-      const width = Math.min(Math.max(rect.width, availableGroups.length > 1 ? 320 : 240, popupMinWidth ?? 0), window.innerWidth - 24)
-      const below = window.innerHeight - rect.bottom - 12
-      const above = rect.top - 12
+      const originX = viewport?.offsetLeft ?? 0, originY = viewport?.offsetTop ?? 0
+      const viewportWidth = viewport?.width ?? window.innerWidth, viewportHeight = viewport?.height ?? window.innerHeight
+      const width = Math.max(0, Math.min(Math.max(rect.width, availableGroups.length > 1 ? 320 : 240, popupMinWidth ?? 0), viewportWidth - 24))
+      const below = originY + viewportHeight - rect.bottom - 12
+      const above = rect.top - originY - 12
       const upwards = below < 220 && above > below
-      const maxHeight = Math.max(100, Math.min(360, upwards ? above - 6 : below - 6))
-      setPosition({ left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)), top: upwards ? Math.max(12, rect.top - maxHeight - 6) : rect.bottom + 6, width, maxHeight })
+      const maxHeight = Math.max(0, Math.min(360, (upwards ? above : below) - 6))
+      const left = Math.max(originX + 12, Math.min(rect.left, originX + viewportWidth - width - 12))
+      const top = upwards ? rect.top - maxHeight - 6 : rect.bottom + 6
+      setPosition({ left, top, width, maxHeight })
     }
     place(); search.current?.focus()
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
+    viewport?.addEventListener('resize', place)
+    viewport?.addEventListener('scroll', place)
+    return () => {
+      window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true)
+      viewport?.removeEventListener('resize', place); viewport?.removeEventListener('scroll', place)
+    }
   }, [open, popupMinWidth, availableGroups.length])
   useEffect(() => {
     if (!open) return
@@ -117,5 +127,25 @@ export function SearchSelect({ value, options, groups, onChange, label, placehol
 
 export const searchSelectTheme = `
 .hep-search-select{font-size:14px;line-height:1.55;display:inline-block;min-width:0;max-width:100%;vertical-align:middle}.hep-search-select>button{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;min-height:36px}.hep-search-select>button>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hep-search-popup{position:fixed;z-index:1000;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;border:1px solid #dce3ed;border-radius:8px;background:#fff;color:#1c2d43;box-shadow:0 8px 28px #16395926;font:14px/1.55 HepNoto,system-ui,"Microsoft YaHei",sans-serif}.hep-search-popup *{box-sizing:border-box}.hep-search-input{position:relative;flex:none;padding:8px;border-bottom:1px solid #dce3ed}.hep-search-input input{width:100%;min-width:0;padding:8px 30px 8px 10px;border:1px solid #dce3ed;border-radius:6px;background:transparent;color:inherit;font:inherit}.hep-search-input>button{position:absolute;right:13px;top:12px;border:0;background:transparent;color:inherit;font:20px/1 inherit;cursor:pointer}.hep-search-groups{display:flex;gap:4px;flex:none;padding:8px 8px 0}.hep-search-groups>button{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-width:0;min-height:36px;padding:7px 8px;border:0;border-radius:6px;background:transparent;color:var(--hep-muted,#66758b);font:inherit;cursor:pointer}.hep-search-groups>button[aria-pressed=true]{background:var(--hep-primary-soft,#edf4ff);color:var(--hep-link,#2459cf);font-weight:600}.hep-search-groups>button:not([aria-pressed=true]):hover{background:var(--hep-surface-hover,#f8fafc)}.hep-search-groups>button>span{font-size:12px;font-variant-numeric:tabular-nums}@media(pointer:coarse){.hep-search-groups>button{min-height:44px}}.hep-search-popup [role=listbox]{overflow:auto;min-height:0;padding:4px}.hep-search-popup [role=option]{display:flex;align-items:center;justify-content:space-between;width:100%;padding:9px 10px;border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}.hep-search-popup [role=option]>span:first-child{flex:1;min-width:0}.hep-search-popup [role=option]>span:last-child:not(:first-child){flex:none}.hep-search-popup strong{display:block;font-weight:500;overflow-wrap:anywhere}.hep-search-popup small{display:block;color:#607187;font-size:12px;overflow-wrap:anywhere}.hep-search-popup [role=option]:is(:hover,[data-active=true],[aria-selected=true]){background:#eaf3fc;color:#0062ae}.hep-search-popup [role=option]:disabled{opacity:.45;cursor:default}.hep-search-popup p{padding:8px 10px;margin:0;color:#607187}.hep-search-popup :focus-visible{outline:2px solid #0086dd;outline-offset:-2px}body[data-ds-dark-theme] .hep-search-popup{background:var(--hep-popover-bg,var(--hep-surface));color:var(--hep-text);border-color:var(--hep-border);box-shadow:var(--hep-dialog-shadow,var(--hep-shadow))}body[data-ds-dark-theme] .hep-search-popup :is(input,.hep-search-input){border-color:var(--hep-border)}body[data-ds-dark-theme] .hep-search-popup [role=option]:is(:hover,[data-active=true],[aria-selected=true]){background:var(--hep-surface-hover);color:var(--hep-link)}body[data-ds-dark-theme] .hep-search-popup :is(small,p){color:var(--hep-muted)}body[data-ds-dark-theme] .hep-search-popup :focus-visible{outline-color:var(--hep-focus)}
+.hep-search-popup{position:fixed;z-index:1000;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;border:1px solid var(--hep-border);border-radius:var(--hep-control-radius);background:var(--hep-popover-bg,var(--hep-surface));color:var(--hep-text);box-shadow:var(--hep-dialog-shadow,var(--hep-shadow));font:14px/1.55 HepNoto,system-ui,"Microsoft YaHei",sans-serif}
+.hep-search-popup *{box-sizing:border-box}
+.hep-search-input{position:relative;flex:none;padding:8px;border-bottom:1px solid var(--hep-border)}
+.hep-search-input input{width:100%;min-width:0;min-height:var(--hep-hit-target);padding:8px 30px 8px 10px;border:1px solid var(--hep-border);border-radius:6px;background:transparent;color:inherit;font:inherit}
+.hep-search-input>button{position:absolute;right:13px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:inherit;font:20px/1 system-ui;cursor:pointer}
+.hep-search-groups{display:flex;gap:4px;flex:none;padding:8px 8px 0}
+.hep-search-groups>button{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-width:0;min-height:max(36px,var(--hep-hit-target));padding:7px 8px;border:0;border-radius:6px;background:transparent;color:var(--hep-muted);font:inherit;cursor:pointer}
+.hep-search-groups>button[aria-pressed=true]{background:var(--hep-primary-soft);color:var(--hep-link);font-weight:600}
+.hep-search-groups>button:not([aria-pressed=true]):hover{background:var(--hep-surface-hover,var(--hep-surface-muted))}
+.hep-search-groups>button>span{font-size:12px;font-variant-numeric:tabular-nums}
+.hep-search-popup [role=listbox]{overflow:auto;overscroll-behavior:contain;min-height:0;padding:4px}
+.hep-search-popup [role=option]{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:var(--hep-hit-target);padding:9px 10px;border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.hep-search-popup [role=option]>span:first-child{flex:1;min-width:0}
+.hep-search-popup [role=option]>span:last-child:not(:first-child){flex:none}
+.hep-search-popup strong{display:block;font-weight:500;overflow-wrap:anywhere}
+.hep-search-popup small{display:block;color:var(--hep-muted);font-size:12px;overflow-wrap:anywhere}
+.hep-search-popup [role=option]:is(:hover,[data-active=true]){background:var(--hep-surface-hover,var(--hep-surface-muted));color:var(--hep-link)}
+.hep-search-popup [role=option][aria-selected=true]{background:var(--hep-primary-soft);color:var(--hep-link)}
+.hep-search-popup [role=option]:disabled{opacity:.45;cursor:default}
+.hep-search-popup p{padding:8px 10px;margin:0;color:var(--hep-muted)}
+.hep-search-popup :focus-visible{outline:2px solid var(--hep-focus);outline-offset:-2px}
 `

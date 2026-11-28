@@ -8,7 +8,7 @@ import { deploymentRuntimeEnvironment } from '../release-config.mts'
 import { agentSeed, packAgent } from '../agent/pack.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import { zipExtract } from '../fsutil.mts'
-import { fixture, write, command } from './agent-fixture.mjs'
+import { fixture, write, command, exportedCompose } from './agent-fixture.mjs'
 
 function declare(f) {
   write(join(f.candidate, 'dsh/workspace/deployment.env.example'), '# 现场台账入口\nINSPECTION_ASSET_URL=\n')
@@ -55,8 +55,8 @@ test('独立包公开入口落deployment.env且不被credential seed固化，现
   assert.equal(parseEnv(readFileSync(path, 'utf8')).INSPECTION_ASSET_URL, onsite)
   const bash = command('bash', ['-c', '. "$1"; printf "%s" "$INSPECTION_ASSET_URL"', 'fixture', path])
   assert.equal(bash, onsite)
-  const compose = JSON.parse(readFileSync(join(root, 'config/compose.yaml'), 'utf8'))
-  assert.equal(compose.services.dsh.env_file[0].path, './config/deployment.env')
+  const compose = exportedCompose(root)
+  assert.equal(compose.services.dsh.env_file[0].path, join(root, 'config/deployment.env'))
 })
 
 
@@ -69,7 +69,9 @@ test('原生Docker Compose实际把现场公开参数送入DSH环境，不启动
   const result = await packAgent(f.input), root = join(f.root, 'compose-onsite'); zipExtract(result.archive, root)
   const path = join(root, 'config/deployment.env'), onsite = 'https://onsite.test/api/assets?scope=all&limit=5'
   write(path, readFileSync(path, 'utf8').replace(/^INSPECTION_ASSET_URL=.*$/m, `INSPECTION_ASSET_URL='${onsite}'`))
-  const resultConfig = spawnSync('docker', ['compose', '--project-directory', root, '--env-file', path, '-f', join(root, 'config/compose.yaml'), 'config', '--format', 'json'], { env, encoding: 'utf8' })
+  const compose = join(root, 'state/compose.yaml')
+  write(compose, JSON.stringify(exportedCompose(root)))
+  const resultConfig = spawnSync('docker', ['compose', '--project-directory', root, '--env-file', '/dev/null', '-f', compose, 'config', '--format', 'json'], { env, encoding: 'utf8' })
   assert.equal(resultConfig.status, 0, resultConfig.stderr)
   const config = JSON.parse(resultConfig.stdout)
   assert.equal(config.services.dsh.environment.INSPECTION_ASSET_URL, onsite)

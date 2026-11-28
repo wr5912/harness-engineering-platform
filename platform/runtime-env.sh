@@ -16,10 +16,8 @@ export HEP_PIP_INDEX_URL PIP_INDEX_URL HEP_APT_MIRROR
 case "$(uname -m)" in aarch64|arm64) HEP_RUNTIME_ARCH=arm64 ;; *) HEP_RUNTIME_ARCH=amd64 ;; esac
 
 # 解释器已选定。直接调用 paths 入口，避免经 tool-env 再次初始化。
-HEP_RUNTIME_PATHS_JSON=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" "$HARNESS_PROGRAM_ROOT/platform/paths-cli.mts" --json --program-only) || { return 2 2>/dev/null || exit 2; }
-HEP_PROGRAM_LOCAL=$(printf '%s' "$HEP_RUNTIME_PATHS_JSON" | "$HEP_NODE" -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).programLocal') || { return 2 2>/dev/null || exit 2; }
+HEP_PROGRAM_LOCAL=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" "$HARNESS_PROGRAM_ROOT/platform/paths-cli.mts" --program-local) || { return 2 2>/dev/null || exit 2; }
 export HEP_PROGRAM_LOCAL
-unset HEP_RUNTIME_PATHS_JSON
 
 # 同一 DSH 安装同时提供 CLI 和模块；不能混用 PATH 中的另一版本。
 if [ -n "${HEP_DSH:-}" ]; then HARNESS_DSH_ENTRY=$HEP_DSH; fi
@@ -66,21 +64,23 @@ if [ -d "$HARNESS_PROGRAM_ROOT/platform/bin" ]; then
 fi
 
 # LFX 使用锁定依赖对应的 Python，与平台通用脚本解释器分别定位。
-if [ -n "${HEP_LFX_PYTHON:-}" ]; then
-  case "$HEP_LFX_PYTHON" in /*) ;; *) HEP_LFX_PYTHON="$PWD/$HEP_LFX_PYTHON" ;; esac
-  if [ ! -f "$HEP_LFX_PYTHON" ] || [ ! -x "$HEP_LFX_PYTHON" ]; then
-    echo "hep: HEP_LFX_PYTHON 指向的文件不可执行：$HEP_LFX_PYTHON" >&2
-    return 2 2>/dev/null || exit 2
+if [ "${1:-}" != --node-only ]; then
+  if [ -n "${HEP_LFX_PYTHON:-}" ]; then
+    case "$HEP_LFX_PYTHON" in /*) ;; *) HEP_LFX_PYTHON="$PWD/$HEP_LFX_PYTHON" ;; esac
+    if [ ! -f "$HEP_LFX_PYTHON" ] || [ ! -x "$HEP_LFX_PYTHON" ]; then
+      echo "hep: HEP_LFX_PYTHON 指向的文件不可执行：$HEP_LFX_PYTHON" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+  else
+    for HEP_LFX_CANDIDATE in \
+      "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" \
+      "$HEP_PROGRAM_LOCAL/lfx-runtime/$HEP_RUNTIME_ARCH/python/bin/python3" \
+      "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/python/bin/python3"; do
+      if [ -x "$HEP_LFX_CANDIDATE" ]; then HEP_LFX_PYTHON=$HEP_LFX_CANDIDATE; break; fi
+    done
   fi
-else
-  for HEP_LFX_CANDIDATE in \
-    "$HARNESS_PROGRAM_ROOT/runtime/python/bin/python3" \
-    "$HEP_PROGRAM_LOCAL/lfx-runtime/$HEP_RUNTIME_ARCH/python/bin/python3" \
-    "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/python/bin/python3"; do
-    if [ -x "$HEP_LFX_CANDIDATE" ]; then HEP_LFX_PYTHON=$HEP_LFX_CANDIDATE; break; fi
-  done
+  export HEP_LFX_PYTHON
 fi
-export HEP_LFX_PYTHON
 
 # 可选研究上游只定位已准备的固定源码；联网准备由显式测试入口负责。
 if [ -z "${KEV_UPSTREAM_ROOT:-}" ] && [ -f "$HEP_PROGRAM_LOCAL/research-upstreams/kev/kev/api.py" ]; then

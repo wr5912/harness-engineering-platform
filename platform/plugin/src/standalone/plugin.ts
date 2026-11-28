@@ -26,5 +26,5 @@ export async function apply(ctx: any, options: { home?: string; root?: string } 
     mountServers,
     groupUrl,
   }, registerGroupServer)
-  await ctx.workspaceRegistry.create('/work/harness/workspace', config().agentId)
+  await ctx.workspaceRegistry.create(process.env.DSH_WORKSPACE_PATH ?? '/work/harness/workspace', config().agentId)
 }

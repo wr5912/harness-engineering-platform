@@ -5,6 +5,7 @@ import { businessGatewayEntry } from '../business-control/entry.ts'
 import { pendingInstanceDelete } from '../business-control/instance.ts'
 import { businessAccessPath, businessAccess, preflightGatewayRegistration, deleteBusinessInstance } from '../business-control/registration.ts'
 import { businessProviderBindingDigest } from '../business-control/configuration.ts'
+import { currentBusinessContext, getBusinessControl } from '../business-control/core.ts'
 import { instanceState as normalizeInstanceState } from './state.ts'
 import { createInstanceOperationStore, InstanceOperationError } from './operations.ts'
 import { execFile as execFileCallback } from 'node:child_process'
@@ -18,7 +19,7 @@ import { createExternalInstancesHandler } from './external/index.ts'
 import { createAgentAccessManagement } from '../agent-access/index.ts'
 import type { Arch } from '../../../deploy/manifest.mts'
 import { instanceModelSelection } from '../models/business-default.ts'
-import { checkInstanceRegistrationAvailable, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
+import { checkInstanceRegistrationAvailable, listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration } from '../../../store/registration.mts'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
 import type { InstanceProviderBindings, BusinessProviderKind } from '../business-control/contracts.ts'
 
@@ -27,7 +28,9 @@ const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SECRET_RE = /(Bearer\s+)[^\s,)"']+|(token=)[^\s&)"']+|("(?:api[_-]?key|token|password|secret)"\s*:\s*")[^"]+(")|((?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,)"']+/gi
 const LOG_LIMIT = 20000
 const MODEL_PREVIEW_KEY = randomBytes(32)
-const instanceDatabaseEndpoints = new Set(['start-operation', 'list', 'url', 'detail', 'preview', 'batch-preview', 'run', 'batch'])
+const INSTANCE_PREVIEW_ENV = { HEP_INSTANCE_PREVIEW_KEY: randomBytes(32).toString('hex') }
+const instanceDatabaseEndpoints = new Set(['start-operation', 'list', 'registrations', 'url', 'detail', 'preview', 'batch-preview', 'run', 'batch'])
+const providerRebindEndpoints = new Set(['provider-rebind/preview', 'provider-rebind/apply', 'provider-rebind/recover'])
 
 export type InstanceOperation = 'create' | 'start' | 'stop' | 'restart' | 'reload' | 'delete'
 
@@ -46,6 +49,7 @@ export interface InstanceActionRequest {
   expected_source_digest?: string
   expected_asset_digest?: string
   expected_generation_digest?: string
+  expected_launch_digest?: string
   apply_source_mcp?: boolean
   expected_state?: string
   mode?: 'eval'
@@ -83,6 +87,7 @@ interface RegisteredSource {
   source_id: string
   experiment_id: string
   agent_id: string
+  source_ref?: string
   profile: 'web' | 'sdk'
   selectable: boolean
   reason: string
@@ -310,7 +315,7 @@ async function runDsh(assetRoot: string, args: string[], signal?: AbortSignal, m
     try {
       const line = message.split('\n').find(line => line.startsWith('dsh-dev failed: {'))
       const parsed = line && JSON.parse(removeValues(line.slice('dsh-dev failed: '.length)))
-      if (parsed?.code === 'candidate_assets_invalid') diagnostic = parsed
+      if (['candidate_assets_invalid', 'provider_binding_rolled_back', 'provider_binding_recovery_required'].includes(parsed?.code)) diagnostic = parsed
     } catch { /* 非结构化命令错误保留原始说明。 */ }
     throw Object.assign(new Error(bounded(removeValues(message))), {
       code: diagnostic?.code ?? failed.code,
@@ -369,7 +374,7 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   selected?: ModelSelection, expectedHash?: string, registered?: ReturnType<typeof registeredModelSnapshot>, signal?: AbortSignal) {
   if (!provider) {
     if (selected || expectedHash) throw new Error('当前实例入口无法核对模型选择，请刷新页面后重试')
-    return { result: await runDsh(assetRoot, args, signal) }
+    return { result: await runDsh(assetRoot, args, signal, INSTANCE_PREVIEW_ENV) }
   }
   const ref = instanceSourceRef(request.manifest)
   const source = runtimeSource(assetRoot, request.source!, ref?.slice(4))
@@ -386,7 +391,7 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   try {
     await writeFile(file, JSON.stringify(projected.policy), { mode: 0o600, flag: 'wx' })
     return {
-      result: await runDsh(assetRoot, [...args, '--model-policy', file], signal, projected.environment),
+      result: await runDsh(assetRoot, [...args, '--model-policy', file], signal, { ...projected.environment, ...INSTANCE_PREVIEW_ENV }),
       model_selection: effective,
       model_policy_hash: hash,
     }
@@ -401,6 +406,7 @@ async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ s
     const source = business.sources[id]
     for (const version of [{ source_id: `business:${id}`, tag: '当前工作树' }, ...(source ? versions[id]! : [])]) sources.push({
       source_id: version.source_id, experiment_id: version.source_id, agent_id: id,
+      ...('commit' in version ? { source_ref: `git:${version.commit}` } : {}),
       profile: source?.profile === 'sdk' ? 'sdk' : 'web', selectable: !business.errors[id],
       reason: business.errors[id] ?? `业务仓 · ${version.tag}`,
       ...(source?.harness_runtime?.model_bindings?.main ? { model_binding: source.harness_runtime.model_bindings.main } : {}),
@@ -436,14 +442,14 @@ async function deleteRegistration(assetRoot: string, name: string) {
   return { manifest, instanceId }
 }
 
-async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
+async function listInstances(assetRoot: string, signal?: AbortSignal, target?: { name: string; lifecycleOnly?: boolean }): Promise<{
   schema_version: '1.0'
   workspace_id: string
   observed_at: string
   state_root: string
   instances: InstanceRecord[]
 }> {
-  const result = await runDsh(assetRoot, ['ps', '--all'], signal)
+  const result = await runDsh(assetRoot, ['ps', '--all', ...(target ? ['--name', target.name] : []), ...(target?.lifecycleOnly ? ['--lifecycle-only'] : [])], signal)
   const parsed = JSON.parse(result.stdout || '{}') as { instances?: Record<string, unknown>[] }
   const observedAt = new Date().toISOString()
   const gatewayRows = await businessAccess(assetRoot, false).then(value => value.gateway.instances as Record<string, unknown>[], () => [])
@@ -467,7 +473,7 @@ async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
 }
 
 async function instanceState(assetRoot: string, name: string, signal?: AbortSignal): Promise<string | null> {
-  const listing = await listInstances(assetRoot, signal)
+  const listing = await listInstances(assetRoot, signal, { name, lifecycleOnly: true })
   const item = listing.instances.find(instance => instance.name === name)
   return typeof item?.state === 'string' ? item.state : null
 }
@@ -542,7 +548,7 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   if (providerConfigSha256 && access?.enabled !== true) throw new Error('使用指定的业务提供方需要启用业务访问')
   if (accessMode === 'anonymous' && (providerBindings?.authentication || providerBindings?.identityTrust)) throw new Error('请先选择需要登录的访问方式，再绑定登录认证或身份信任提供方')
   const mounts = manifest?.mounts as Record<string, unknown> | undefined
-  const write = businessControl && identityMode === 'development' && !mounts?.analysis_workspace
+  const write = businessControl && !mounts?.analysis_workspace
   const mode = write ? 'workspace-write' : 'read-only'
   const seed = runtime && runtime.harness_runtime?.project_workspace?.path
   const workspace: WorkspaceCapability = { workspace_mode: mode, permission_mode: mode,
@@ -582,6 +588,7 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
   const sourceRef = instanceSourceRef(request.manifest)
   if (sourceRef) args.push('--source-ref', sourceRef)
   if (dryRun) args.push('--dry-run')
+  else if (request.expected_launch_digest) args.push('--expected-launch-digest', request.expected_launch_digest)
   if (request.operation === 'restart') args.push('--replace')
   if (request.allow_missing_env) args.push('--allow-missing-env')
   if (request.manifest?.trusted_host) args.push('--trusted-host', request.manifest.trusted_host)
@@ -605,6 +612,7 @@ function parseCommandOutput(stdout: string, stderr: string) {
 function reloadArgs(request: InstanceActionRequest, dryRun = false): string[] {
   return ['reload', request.name, ...(request.apply_source_mcp ? ['--apply-source-mcp'] : []), ...(dryRun ? ['--dry-run'] : [
     '--expected-asset-digest', request.expected_asset_digest!, '--expected-generation-digest', request.expected_generation_digest!,
+    ...(request.expected_launch_digest ? ['--expected-launch-digest', request.expected_launch_digest] : []),
   ])]
 }
 
@@ -642,7 +650,7 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
   const deletion = request.operation === 'delete' ? await deleteRegistration(assetRoot, name) : undefined
   const manifest = deletion?.manifest ?? await manifestFor(assetRoot, name)
   if (!manifest) throw new Error(`未找到实例 ${name}`)
-  const observed = request.operation === 'stop' ? await listInstances(assetRoot, signal) : null
+  const observed = request.operation === 'stop' ? await listInstances(assetRoot, signal, { name, lifecycleOnly: true }) : null
   const row = observed?.instances.find(instance => instance.name === name)
   if (request.operation === 'stop' && (typeof row?.state !== 'string' || row.state === 'unknown')) {
     throw new Error(`实例 ${name} 当前状态无法确认，请刷新后重新预览`)
@@ -799,7 +807,7 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
 }
 
 async function detail(assetRoot: string, name: string, signal?: AbortSignal) {
-  const listing = await listInstances(assetRoot, signal)
+  const listing = await listInstances(assetRoot, signal, { name })
   const instance = listing.instances.find(item => item.name === name)
   if (!instance) throw new Error(`未找到实例 ${name}`)
   return {
@@ -864,6 +872,11 @@ function actionRequest(payload: unknown): InstanceActionRequest {
     if (typeof object.expected_source_digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(object.expected_source_digest)) throw new Error('来源摘要无效，请重新预览')
     request.expected_source_digest = object.expected_source_digest
   }
+  if (object.expected_launch_digest !== undefined) {
+    if (!['create', 'start', 'restart', 'reload'].includes(String(operation)) || typeof object.expected_launch_digest !== 'string'
+      || !/^sha256:[a-f0-9]{64}$/.test(object.expected_launch_digest)) throw new Error('启动预览摘要无效，请重新预览')
+    request.expected_launch_digest = object.expected_launch_digest
+  }
   if (object.expected_provider_config_sha256 !== undefined) {
     if (operation !== 'create' || typeof object.expected_provider_config_sha256 !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(object.expected_provider_config_sha256)) {
       throw new Error('提供方配置摘要无效，请重新预览')
@@ -921,6 +934,10 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
   const external = createExternalInstancesHandler(assetRoot)
   const agentAccess = createAgentAccessManagement(assetRoot)
   const operations = createInstanceOperationStore(assetRoot, receipt => JSON.parse(redact(JSON.stringify(receipt))))
+  const runWhenReady = (request: InstanceActionRequest, signal: AbortSignal) => operations.enqueue(() => {
+    signal.throwIfAborted()
+    return runOne(assetRoot, request, signal, modelPolicy)
+  })
   return async (endpoint, payload, signal, peer) => {
     if (endpoint.startsWith('runtime-images/')) {
       if (signal.aborted) return failure('aborted', 'Runtime 镜像操作已取消')
@@ -931,6 +948,23 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
     if (endpoint.startsWith('agentAccess/')) return agentAccess(endpoint.slice('agentAccess/'.length), payload, signal, peer)
     if (signal.aborted) return failure('aborted', '实例操作已取消')
     try {
+      if (providerRebindEndpoints.has(endpoint)) {
+        const context = currentBusinessContext()
+        if (context ? !getBusinessControl(assetRoot).isManagement(context) : peer?.principal.kind !== 'owner') return failure('forbidden', '提供方改绑要求管理身份')
+        await checkInstanceRegistrationAvailable(programRoot(), assetRoot)
+        const input = payloadObject(payload)
+        const name = assertName(input.name)
+        const preview = endpoint === 'provider-rebind/preview'
+        const recover = endpoint === 'provider-rebind/recover'
+        if (!recover && !preview && (typeof input.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(input.digest))) throw new Error('提供方绑定预览无效，请重新预览')
+        const bindings = recover ? undefined : payloadObject(input.providerBindings)
+        if (bindings && (Object.keys(bindings).length > 4 || Object.entries(bindings).some(([kind, id]) =>
+          !['authentication', 'identityTrust', 'riskAssessment', 'accessAuthorization'].includes(kind)
+          || id !== null && (typeof id !== 'string' || id.length > 100 || !NAME_RE.test(id))))) throw new Error('业务实例提供方绑定无效')
+        const args = recover ? ['--recover'] : ['--bindings', JSON.stringify(bindings), ...(preview ? ['--preview'] : ['--expected', input.digest as string])]
+        const result = await runDsh(assetRoot, ['provider-rebind', name, ...args], preview ? signal : undefined)
+        return ok(JSON.parse(result.stdout))
+      }
       if (instanceDatabaseEndpoints.has(endpoint)) await checkInstanceRegistrationAvailable(programRoot(), assetRoot)
       if (endpoint === 'start-operation') {
         const object = payloadObject(payload)
@@ -946,6 +980,27 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
         return receipt ? ok(receipt) : failure('not_found', '尚未受理此实例操作；原请求没有回执，请刷新实例状态后重新预览')
       }
       if (endpoint === 'list') return ok(await listInstances(assetRoot, signal))
+      if (endpoint === 'overview' && postgresInstanceRegistry(programRoot())) {
+        try {
+          const registrations = await listInstanceRegistrations(programRoot(), assetRoot)
+          if (signal.aborted) return failure('aborted', '实例操作已取消')
+          if (!registrations.length) return ok({ instances: [] })
+        } catch (error) {
+          if (signal.aborted) return failure('aborted', '实例操作已取消')
+          const problem = error as NodeJS.ErrnoException
+          const reason = problem.message === 'Connection terminated due to connection timeout' ? 'connection_timeout' : problem.code ?? problem.name
+          console.warn('[harness-platform] 实例登记读取失败（%s）', reason)
+          return failure('postgres_unavailable', '暂时无法读取实例登记，请刷新重试。')
+        }
+      }
+      if (endpoint === 'overview' || endpoint === 'registrations') {
+        const result = await runDsh(assetRoot, ['ps', '--all', '--lifecycle-only'], signal)
+        const { instances } = JSON.parse(result.stdout) as { instances: Array<Record<string, unknown>> }
+        if (endpoint === 'overview') return ok({ instances: instances.map(row => ({ state: normalizeInstanceState(row.state) })) })
+        return ok({ observed_at: new Date().toISOString(), instances: instances.filter(row => row.business_gateway).map(row => ({
+          name: row.name, agent_id: row.agent_id, state: normalizeInstanceState(row.state), provider_rebind_available: row.provider_rebind_available === true,
+        })) })
+      }
       if (endpoint === 'sources') return ok(await listSources(assetRoot, signal))
       if (endpoint === 'url') {
         const name = assertName(payloadObject(payload).name)
@@ -1001,7 +1056,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
           previews,
         })
       }
-      if (endpoint === 'run') return ok(await runOne(assetRoot, actionRequest(payload), signal, modelPolicy))
+      if (endpoint === 'run') return ok(await runWhenReady(actionRequest(payload), signal))
       if (endpoint === 'batch') {
         const object = payloadObject(payload)
         if (!Array.isArray(object.items)) throw new Error('批量操作需要 items')
@@ -1012,7 +1067,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
             continue
           }
           try {
-            receipts.push(await runOne(assetRoot, actionRequest(item), signal, modelPolicy))
+            receipts.push(await runWhenReady(actionRequest(item), signal))
           } catch (error) {
             receipts.push(invalidItem(item, error))
           }
@@ -1025,7 +1080,9 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       }
       return failure('not_found', '未知的实例操作')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'postgres_unavailable') return failure('postgres_unavailable', '数据服务不可用，实例管理操作暂停')
+      if (signal.aborted) return failure('aborted', '实例操作已取消')
+      if ((error as NodeJS.ErrnoException).code === 'postgres_unavailable') return failure('postgres_unavailable',
+        ['list', 'overview', 'registrations'].includes(endpoint) ? '暂时无法读取实例登记，请刷新重试。' : '数据服务不可用，实例管理操作暂停')
       if (error instanceof InstanceOperationError) return failure(error.code, error.message)
       const failed = instanceError(error, 'instances_failed')
       return failure(failed.code, failed.message, failed.details)

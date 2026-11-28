@@ -16,6 +16,11 @@ _SOURCE_ROOT = Path(__file__).resolve().parents[3]
 _NODE = os.environ.get("HEP_NODE") or os.environ.get("HARNESS_NODE") or shutil.which("node") or "node"
 PROGRAM_ROOT = Path(os.environ.get("HEP_ROOT") or os.environ.get("HARNESS_PROGRAM_ROOT") or _SOURCE_ROOT).expanduser().resolve()
 
+def platform_service_root(program: Path) -> Path:
+    """使用协调平台的运行配置，执行器继续从所选程序根装载代码。"""
+    configured = os.environ.get("HARNESS_PLATFORM_SERVICE_ROOT")
+    return Path(configured).expanduser().resolve() if configured else program
+
 
 def _paths(*, data_root: Path | None = None) -> dict:
     env = dict(os.environ)
@@ -114,7 +119,7 @@ class InstancePortConflict(RuntimeError):
 
 class InstanceRegistry:
     def __init__(self, program: Path, data: Path, node: str):
-        self.program = program
+        self.program = platform_service_root(program)
         self.data = data
         self.node = node
 
@@ -126,8 +131,11 @@ class InstanceRegistry:
             args.append(name)
         if generation is not None:
             args.append(generation)
+        # 存储子进程还会用程序根读取已应用的工作区身份与路由投影。
+        environment = ({**os.environ, "HEP_ROOT": str(self.program), "HARNESS_PROGRAM_ROOT": str(self.program)}
+                       if os.environ.get("HARNESS_PLATFORM_SERVICE_ROOT") else None)
         result = subprocess.run(args, input=json.dumps(value, ensure_ascii=False) if value is not None else None,
-                                text=True, capture_output=True, timeout=40)
+                                text=True, capture_output=True, timeout=40, env=environment)
         if result.returncode == 73:
             raise InstancePortConflict(result.stderr.strip() or "实例端口已被其他登记占用")
         if result.returncode != 0:

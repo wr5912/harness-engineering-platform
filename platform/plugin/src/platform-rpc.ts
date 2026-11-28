@@ -100,13 +100,13 @@ async function readInventory(assetRoot: string) {
 
 export function createInventoryHandler(assetRoot: string): ConnectionRpcHandler {
   return async (endpoint, payload, signal, peer) => {
-    if (endpoint !== 'inventory') return failure('not_found', '未知的资产查询操作')
+    if (endpoint !== 'inventory' && endpoint !== 'workspace') return failure('not_found', '未知的资产查询操作')
     if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) {
-      return failure('invalid_request', 'inventory 不接受查询参数')
+      return failure('invalid_request', `${endpoint} 不接受查询参数`)
     }
     if (signal.aborted) return failure('aborted', '资产查询已取消')
     try {
-      return { ok: true, value: await readInventory(assetRoot) }
+      return { ok: true, value: endpoint === 'workspace' ? inventory(assetRoot, []) : await readInventory(assetRoot) }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
       return failure('asset_read_failed', '无法读取仓库资产', { filesystem_code: code })
@@ -135,15 +135,17 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) return failure('invalid_request', '模块状态不接受查询参数')
       return { ok: true, value: modules?.snapshot() ?? [] }
     }
-    if (endpoint === 'inventory') return readInventory(endpoint, payload, signal, peer)
-    if (endpoint === 'home') {
+    if (endpoint === 'inventory' || endpoint === 'workspace') return readInventory(endpoint, payload, signal, peer)
+    if (endpoint === 'home' || endpoint === 'home/runs') {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).length) {
         return failure('invalid_request', '首页查询不接受参数')
       }
       try {
         const assets = inventory(assetRoot, [])
+        const recent = () => call('evaluation', 'recent', { agentIds: assets.agents.map(agent => agent.id) }, signal, peer)
+        if (endpoint === 'home/runs') return await recent()
         const [runs, instances, mcp] = await Promise.all([
-          call('evaluation', 'recent', { agentIds: assets.agents.map(agent => agent.id) }, signal, peer),
+          recent(),
           call('instances', 'list', {}, signal, peer),
           call('mcp', 'list', {}, signal, peer),
         ])
@@ -158,7 +160,9 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
     const route = prefix === 'agents/' && isEvaluationAction(action) ? 'evaluation'
       : prefix === 'mcp/' && action.startsWith('control/') ? 'control' : prefix.slice(0, -1) as PlatformRoute
     const result = await call(route, action, payload, signal, peer)
-    if (endpoint === 'agents/detail' && result.ok) {
+    const omitInstances = endpoint === 'agents/detail' && payload !== null && typeof payload === 'object'
+      && 'include_instances' in payload && payload.include_instances === false
+    if (endpoint === 'agents/detail' && result.ok && !omitInstances) {
       const instances = await call('instances', 'list', {}, signal, peer)
       const value = result.value as { agent: { id: string }; experiment: { id: string }; loaded_instance: unknown }
       const observed = instances.ok ? (instances.value as { instances: { agent_id?: string; source_id: string }[] }).instances : []

@@ -214,8 +214,9 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   const digest = entriesDigest(entries)
   if (input.expectedCandidateSha256 && digest !== input.expectedCandidateSha256) console.error('提醒：资产与预览摘要不同；继续导出当前已保存文件')
   const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
-  const sdkRuntime = source.profile === 'sdk' ? source.harness_runtime : undefined
-  const extraRoots: string[] = sdkRuntime ? [sdkRuntime.project_workspace?.path, ...Object.values(sdkRuntime.role_instructions ?? {})].filter((path): path is string => typeof path === 'string') : []
+  const runtime = source.harness_runtime
+  const projectDirectories = runtime?.project_workspace ? [runtime.project_workspace.path] : []
+  const extraRoots = [...projectDirectories, ...Object.values(runtime?.role_instructions ?? {})]
   for (const { path, mode, sha256 } of entries) {
     if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) { omitted.push(path); continue }
     let target: string | undefined
@@ -231,8 +232,7 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   if (source.profile === 'sdk') for (const path of ['sdk/README.md', 'sdk/example.ts']) {
     if (!files.some(file => file.sourcePath === path)) throw new Error(`SDK 版本缺少接入资产：${path}`)
   }
-  for (const path of extraRoots) if (!files.some(file => file.sourcePath === path || file.sourcePath.startsWith(path + '/'))) throw new Error(`SDK 运行资产未包含在快照中：${path}`)
-  const projectDirectories = sdkRuntime?.project_workspace ? [sdkRuntime.project_workspace.path] : []
+  for (const path of extraRoots) if (!files.some(file => file.sourcePath === path || file.sourcePath.startsWith(path + '/'))) throw new Error(`Harness 运行资产未包含在快照中：${path}`)
   const dependencies = [...dependencyPackages(candidate, input, projectDirectories), ...pythonPackages(candidate, input, projectDirectories)]
   let image: { tag?: string; id?: string } = targetImage ?? {}
   if (!targetImage && input.resourcesDir) try { image = JSON.parse(readFileSync(join(input.resourcesDir, 'resources.json'), 'utf8')).image ?? {} } catch { /* 运行资源缺失由调用方报告。 */ }

@@ -24,7 +24,7 @@ export const DECISION_EXTRACTION_CONTRACT = {
     identity: 'agent_id、experiment_id、run_id 由服务器依据实际 Run 目录和清单核对；source_version 仅表示该历史 Run 的冻结 candidate_sha256/git_version，dirty:true 不代表当前固定父版。新批次及每条 _meta 保存该身份，客户端不能改绑；历史缺失字段不改写原件。',
     pagination: '所有 source 回执最多 16000 个 JSON 字符。省略 path 时 kind:sources，files 为目录当前页；所有续读均携带 next_cursor、source_sha256 和 source_identity_sha256。后者固定完整 Run 清单、inputs.lock 与所选文件依赖，包含历史 Candidate/dirty 身份；不能只核对 trace 摘要。选择 path 后重新 cursor:0，不携带目录页摘要。kind:decisions 不再重复 files。',
     fragments: 'detail_required:true 时 state:null 仅表示正文另页，不能当作没有输入；用该决策 read_input 调同一 datasets/source。kind:decision_fragment 的 fragment 为完整决策 JSON 的连续文本段，携带 source_sha256/source_identity_sha256/content_sha256 按 next_cursor 续读直至 complete:true；拼接并 JSON.parse 后才核对 state.messages 全前缀及 available_tools。未完整读取不能编造标签。',
-    limits: '目录 limit 为1–20条，默认8；决策页 limit 为1–3条，默认3；决策分片 limit 为1–6000个字符，默认4000。首次页提供抽取合同，后续页省略。超过96 KiB的决策输入仍可完整分片核对，但不能截断成当前训练候选。',
+    limits: '目录 limit 为1–20条，默认8；决策页 limit 为1–3条，默认3；决策分片 limit 为1–6000个字符，默认4000。首次页提供抽取合同，后续页省略。分片大小只用于读取；保存候选时服务器保留完整的决策前输入。',
   },
   preview: {
     required_fields: ['run_id', 'path', 'source_sha256', 'samples'],

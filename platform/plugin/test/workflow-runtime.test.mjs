@@ -346,11 +346,13 @@ test('纯代码工作流拒绝infer，保留失败图且不准备任何模型请
 
 function codeOnlyFixture(t, run, renderResult, hybrid) {
   const f = nativeFixture(t), hooks = new Map(), adapters = new Map(), titles = []
-  const selectedPresets = new Map()
+  const selectedPresets = new Map(), modelSelections = new Map(), created = new Set()
+  const ordinary = { provider: 'remote', model: 'remote' }
   const events = [], agent = { ...f.agent, session: { id: 'workflow-session', header: { agentPreset: 'code-preset' }, snapshotEvents: () => events } }
   const registration = { ...f.registration,
     on(name, handler) { hooks.set(name, [...(hooks.get(name) ?? []), handler]) },
     get(name) { return name === 'sessionProjections' ? { stateOf(session, key) {
+      if (key === 'modelSelection') return { pending: modelSelections.get(session) ?? null, lastUsed: null }
       assert.equal(key, 'agentPreset'); return selectedPresets.get(session.id)
     } } : undefined },
     llm: { registerAdapter(providers, adapter) { for (const provider of providers) adapters.set(provider, adapter) },
@@ -362,9 +364,19 @@ function codeOnlyFixture(t, run, renderResult, hybrid) {
     inputSchema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'], additionalProperties: false }, run }) })
   const signal = new AbortController().signal
   const hook = (name, ...args) => hooks.get(name)?.at(-1)(...args)
+  function init(target = agent) {
+    if (created.has(target.session)) return
+    target.model = {
+      current: () => modelSelections.get(target.session) ?? ordinary,
+      select: value => modelSelections.set(target.session, value),
+    }
+    created.add(target.session)
+    hook('agent/created', { agent: target, source: 'startup', signal })
+  }
   async function enterMessages(turn, messages, { target = agent, start = true } = {}) {
+    init(target)
     if (start) events.push({ type: 'turn/start', data: { turn } })
-    const decision = await hook('agent/pre-step', { agent: target, turn }, async () => ({ kind: 'enter', messages }))
+    const decision = await hook('agent/pre-step', { agent: target, turn, modelSelection: target.model.current() }, async () => ({ kind: 'enter', messages }))
     return { decision, commit() { for (const message of messages) events.push({ type: 'user/message', data: message }) } }
   }
   async function enter(turn, text, target = agent) {
@@ -372,7 +384,10 @@ function codeOnlyFixture(t, run, renderResult, hybrid) {
     return enterMessages(turn, messages, { target, start: text !== undefined })
   }
   async function stream(turn, target = agent, currentSignal = signal) {
-    const route = await hook('agent/request', { agent: target, turn, step: events.length, signal: currentSignal }, async () => ({ provider: 'remote', model: 'remote' }))
+    init(target)
+    const selected = target.model.current()
+    const route = await hook('agent/request', { agent: target, turn, step: events.length, signal: currentSignal }, async () => ({ ...selected }))
+    assert.deepEqual(route, selected, '原生 agent/request 不允许覆盖步骤已固定的模型选择')
     const adapter = adapters.get(route.provider)
     if (!adapter) return { route, chunks: [] }
     const prepared = await adapter.prepareCall(route.provider, route.model)
@@ -393,8 +408,64 @@ function codeOnlyFixture(t, run, renderResult, hybrid) {
     events.push({ type: 'assistant/message', data: { turn, message: { role: 'assistant', source: { kind: 'model',
       provider: response.route.provider, model: response.route.model }, content: [{ type: 'text', text: response.text }] } } })
   }
-  return { ...f, agent, hooks, hook, events, titles, adapters, selectedPresets, enter, enterMessages, commitReply, stream, execute }
+  return { ...f, agent, hooks, hook, events, titles, adapters, selectedPresets, modelSelections, init, enter, enterMessages, commitReply, stream, execute }
 }
+
+test('原生工作流只读回同会话、同制品且上一轮成功的轨迹', async t => {
+  const reads = []
+  let calls = 0
+  const f = codeOnlyFixture(t, async context => {
+    const previous = context.latestSuccessfulTrace()
+    reads.push(previous)
+    if (context.input.request === '读取') {
+      await context.callTool('read_mock_asset', { assetId: 9106 })
+      return { reply: '读取完成' }
+    }
+    if (context.input.request === '失败') throw new Error('模拟工作流失败')
+    return { reply: previous?.find(step => step.node === 'read_mock_asset')?.result?.hostname ?? '没有可复用回执' }
+  })
+  f.register('read_mock_asset', args => {
+    calls++
+    assert.deepEqual(args, { assetId: 9106 })
+    return { assetId: 9106, hostname: 'mock-app', simulated: true }
+  })
+  async function invoke(turn, request, agent = f.agent) {
+    const input = await f.enter(turn, request, agent)
+    const pending = await f.stream(turn, agent)
+    input.commit()
+    const result = await f.execute(turn, pending, agent)
+    const reply = await f.stream(turn, agent)
+    f.commitReply(turn, reply)
+    return { result, text: reply.text }
+  }
+
+  const first = await invoke(1, '读取')
+  assert.equal(reads[0], undefined)
+  assert.equal((await invoke(2, '复述')).text, 'mock-app')
+  assert.equal(calls, 1)
+  assert.deepEqual(reads[1], first.result.meta.graph_execution.trace)
+  assert.notStrictEqual(reads[1], first.result.meta.graph_execution.trace)
+  assert.ok(Object.isFrozen(reads[1]) && Object.isFrozen(reads[1][0].result))
+
+  await invoke(3, '读取')
+  assert.equal((await invoke(4, '失败')).result.value.ok, false)
+  assert.equal((await invoke(5, '复述')).text, '没有可复用回执', '直接失败后不能回退到更早的成功回执')
+  assert.equal(reads.at(-1), undefined)
+
+  await invoke(6, '读取')
+  const index = f.events.findLastIndex(event => event.type === 'tool/result')
+  const receipt = f.events[index]
+  f.events[index] = { ...receipt, data: { ...receipt.data, meta: { ...receipt.data.meta,
+    graph_execution: { ...receipt.data.meta.graph_execution, esm_sha256: '0'.repeat(64) } } } }
+  assert.equal((await invoke(7, '复述')).text, '没有可复用回执', '旧制品回执不能用作当前工作流输入')
+  assert.equal(reads.at(-1), undefined)
+
+  await invoke(8, '读取')
+  const restored = { ...f.agent, session: { ...f.agent.session, id: 'other-native-session' } }
+  assert.equal((await invoke(9, '复述', restored)).text, '没有可复用回执', '其他会话的原生历史不能作为证据')
+  assert.equal(reads.at(-1), undefined)
+  assert.equal(calls, 4)
+})
 
 test('混合工作流分别呈现模型配置失败与服务响应失败，落盘和恢复后保留同一原因', async t => {
   for (const providerFailure of [false, true]) {
@@ -516,6 +587,7 @@ for (const mode of ['code-only', 'hybrid']) {
     assert.equal((await f.stream(21)).text, '已选择的当前Preset')
     f.agent.session.header.agentPreset = 'code-preset'
     f.selectedPresets.set(f.agent.session.id, 'ordinary-preset')
+    f.agent.model.select({ provider: 'remote', model: 'remote' })
     assert.deepEqual((await f.stream(22)).route, { provider: 'remote', model: 'remote' }, '其他已选Preset不被陈旧Header接管')
     assert.deepEqual(requests, ['SDK根会话', '已选择的当前Preset'])
   })
@@ -583,6 +655,23 @@ for (const mode of ['code-only', 'hybrid']) {
     assert.deepEqual(requests, ['请查询新的台账'], '恢复只能消费原图回执')
   })
 }
+
+test('工作流在原生 Agent 创建时设默认路由，保留已经存在或后来显式选择的模型', async t => {
+  const selected = { provider: 'harness-code-only', model: 'workflow-v1', reasoningEffort: 'off' }
+  const explicit = { provider: 'remote', model: 'custom', reasoningEffort: 'high' }
+  const f = codeOnlyFixture(t, async () => assert.fail('显式远端选择不应执行工作流'))
+  f.init()
+  assert.deepEqual(f.agent.model.current(), selected)
+  f.agent.model.select(explicit)
+  await f.enter(1, '保留已选模型')
+  assert.deepEqual((await f.stream(1)).route, explicit)
+  f.hook('agent/created', { agent: f.agent, source: 'resume' })
+  assert.deepEqual(f.agent.model.current(), explicit)
+  const existing = { ...f.agent, session: { ...f.agent.session, id: 'prior-native-selection' } }
+  f.modelSelections.set(existing.session, explicit)
+  f.init(existing)
+  assert.deepEqual(existing.model.current(), explicit)
+})
 
 test('正在执行用户图时接收原生通知不覆盖原请求，取消终态不改成成功', async t => {
   let graphs = 0

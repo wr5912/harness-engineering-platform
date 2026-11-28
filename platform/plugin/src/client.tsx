@@ -227,7 +227,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
   const assets = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot).inventory
   useEffect(() => {
     let active = true
-    void rpc.call('/harness-platform', 'auth/current', {}).then(result => {
+    void rpc.call(CHANNEL, 'auth/current', {}, AbortSignal.timeout(10_000)).then(result => {
       if (!active) return
       setAccount(result.ok ? { username: (result.value as { username: string }).username } : { username: '', error: result.error.message })
     }).catch(() => { if (active) setAccount({ username: '', error: '账号读取失败' }) })
@@ -406,7 +406,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
     <div className="harness-body">
       <div className="harness-content">
         {(page === 'modules' || pageFailure) && <ModuleStatusPage rows={modules.rows} error={modules.error} failure={pageFailure} />}
-        {mountedPages.current.has('home') && <div hidden={page !== 'home'}><HomePage active={page === 'home'} catalog={catalog} rpc={rpc} updates={updates} sessions={sessions} assistant={assistant} navigate={navigate} startConversation={async (_root, prompt, context) => { await assistant.create(prompt, context ?? { page: 'home' }); collapseOnEntry.current = true }} /></div>}
+        {mountedPages.current.has('home') && <div hidden={page !== 'home'}><HomePage active={page === 'home'} catalog={catalog} account={account} rpc={rpc} updates={updates} sessions={sessions} assistant={assistant} navigate={navigate} startConversation={async (_root, prompt, context) => { await assistant.create(prompt, context ?? { page: 'home' }); collapseOnEntry.current = true }} /></div>}
         {mountedPages.current.has('agents') && <div hidden={page !== 'agents' || Boolean(pageFailure)}><AgentsPage rpc={rpc} updates={updates} onAssistant={onAssistant} onContext={onContext} target={target} onNavigate={navigate} active={page === 'agents'} /></div>}
         {mountedPages.current.has('evaluation') && <div hidden={page !== 'evaluation' || Boolean(pageFailure)}><EvaluationPage rpc={rpc} updates={updates} onAssistant={onAssistant} onContext={onContext} target={target} onNavigate={navigate} active={page === 'evaluation'} /></div>}
         {mountedPages.current.has('instances') && <div hidden={page !== 'instances' || Boolean(pageFailure)}><InstancesPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'instances'} /></div>}

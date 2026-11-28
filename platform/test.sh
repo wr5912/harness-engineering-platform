@@ -176,8 +176,7 @@ case "${1:-help}" in
     ;;
   resilience|test-resilience)
     shift
-    cd "$ROOT/platform/plugin"
-    if [[ "${1:-}" != --help && "${1:-}" != -h ]]; then run_pnpm run build >&2; fi
+    if [[ "${1:-}" != --help && "${1:-}" != -h ]]; then (cd "$ROOT/platform/plugin" && run_pnpm run build >&2); fi
     run_node "$ROOT/platform/test/resilience.mts" "$@"
     ;;
   test-business-access)

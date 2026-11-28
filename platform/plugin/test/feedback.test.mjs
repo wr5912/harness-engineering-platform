@@ -65,6 +65,88 @@ test('评测客户端随原生反馈弹窗登记和卸载，沿用该 Session �
   dispose()
 })
 
+test('首次取证及平台回传失败后仅重试评测反馈，原生评分只执行一次', async () => {
+  const target = { kind: 'message', messageId: 'reply-2', rating: 'negative' }
+  let native = { target, category: null, text: '', submitting: false, failure: null, toast: 0 }, score, component
+  const calls = [], slots = [], effects = []
+  let cursor = 0, reads = 0, uploads = 0
+  const react = {
+    useState(initial) {
+      const index = cursor++
+      if (!(index in slots)) slots[index] = initial
+      return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
+    },
+    useRef(initial) {
+      const index = cursor++
+      return slots[index] ??= { current: initial }
+    },
+    useLayoutEffect(effect, deps) {
+      const index = cursor++
+      const old = slots[index]
+      if (old && deps.every((value, i) => value === old.deps[i])) return
+      effects.push(() => { old?.dispose?.(); slots[index] = { deps, dispose: effect() } })
+    },
+  }
+  const field = { getAttribute: () => 'dialog.detail', after: () => {} }
+  const document = { querySelectorAll: () => [{ getAttribute: () => 'dialog.title', querySelectorAll: () => [field] }],
+    createElement: () => ({ isConnected: true, remove() {} }) }
+  const require = createRequire(import.meta.url)
+  const load = name => name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node }
+    : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Button: 'button' } : require(name)
+  const bundle = new URL('../business/feedback/client.js', import.meta.url)
+  const selectionSha = 'sha256:' + '2'.repeat(64)
+  let client
+  runInNewContext(readFileSync(bundle, 'utf8'), {
+    window: { location: { pathname: '/agents/agent-a/instances/agent-a-dev/' }, __ModuleLoader__: { load: ({ factory }) => { client = factory(load) } } },
+    queueMicrotask, AbortSignal, document,
+    async fetch(_url, options) {
+      const body = JSON.parse(options.body)
+      if (body.native_version === undefined) {
+        calls.push('取证')
+        if (++reads === 1) return Response.json({ error: '原生会话记录暂不可读' }, { status: 503 })
+        return Response.json({ selection_sha256: selectionSha, turns: [] })
+      }
+      calls.push('回传')
+      assert.deepEqual(body, { session_id: 'session-fixture', message_id: 'reply-2', turn_count: 1, native_version: 'version-1', expected_selection_sha256: selectionSha })
+      if (++uploads === 1) return Response.json({ error: '评测反馈存储暂不可用' }, { status: 503 })
+      return Response.json({ status: 'received' })
+    },
+  })
+  const props = {
+    sessionId: 'session-fixture', useDialog: choose => choose(native), nativeState: { getSnapshot: () => native },
+    currentFeedback: () => score, t: key => key, dismiss: () => {},
+    async submit() { calls.push('原生评分'); score = { ...item }; native = { ...native, target: null, toast: 1 } },
+  }
+  const NativeDialog = () => null
+  const entry = id => ({ options: { id }, locale: 'feedback', component: NativeDialog,
+    inject: () => id === 'feedback' ? { current: props.currentFeedback } : { hooks: { dialog: props.nativeState } } })
+  client.apply({ effect: prepare => prepare(), slots: {
+    entries: name => [entry(name === 'conversation.input.overlay' ? 'feedback-dialog' : 'feedback')],
+    subscribe: () => () => {}, register: (_options, render) => { component = render(props).type; return () => {} },
+  } })
+  await Promise.resolve()
+  function render() {
+    cursor = 0
+    const tree = component({ ...props, NativeDialog })
+    effects.splice(0).forEach(effect => effect())
+    return tree.props.children
+  }
+  async function retry() {
+    const fields = render()[1]
+    const [, , , , , button] = fields.type(fields.props).props.children
+    assert.equal(button.props.children, '重试保存')
+    button.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  render()
+  await render()[0].props.submit()
+  assert.deepEqual(calls, ['原生评分', '取证'])
+  await retry()
+  assert.deepEqual(calls, ['原生评分', '取证', '取证', '回传'])
+  await retry()
+  assert.deepEqual(calls, ['原生评分', '取证', '取证', '回传', '回传'])
+})
+
 function turn(turnNumber) {
   const seq = turnNumber * 10
   const message = (id, source, text) => ({ id, source: { kind: source }, content: [{ type: 'text', text }] })

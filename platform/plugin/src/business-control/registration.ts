@@ -19,8 +19,10 @@ type GatewayRegistrationInput = { agentId: string; instanceId: string; sourceId:
 
 type BusinessAccessRegistration = Record<string, unknown> & { gateway: Record<string, unknown> & { providerRegistrations?: GatewayProviderRegistration[] } }
 
-export async function businessAccess(assetRoot: string, validate = true, options: { recoverInstances?: boolean } = {}): Promise<BusinessAccessRegistration> {
-  const access = effectiveBusinessAccess(assetRoot, JSON.parse(await readFile(businessAccessPath(assetRoot), 'utf8')), options) as Record<string, unknown>
+type ReadOptions = { recoverInstances?: boolean }
+
+function accessView(assetRoot: string, stored: Parameters<typeof effectiveBusinessAccess>[1], validate: boolean, options: ReadOptions): BusinessAccessRegistration {
+  const access = effectiveBusinessAccess(assetRoot, stored, options) as Record<string, unknown>
   const gateway = access.gateway
   if (access.schemaVersion !== 1 || typeof access.enabled !== 'boolean' || !gateway || typeof gateway !== 'object'
     || Array.isArray(gateway) || !Array.isArray((gateway as Record<string, unknown>).instances)) {
@@ -28,6 +30,10 @@ export async function businessAccess(assetRoot: string, validate = true, options
   }
   if (validate) validateBusinessGateway(gateway)
   return access as BusinessAccessRegistration
+}
+
+export async function businessAccess(assetRoot: string, validate = true, options: ReadOptions = {}): Promise<BusinessAccessRegistration> {
+  return accessView(assetRoot, JSON.parse(await readFile(businessAccessPath(assetRoot), 'utf8')), validate, options)
 }
 
 function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string, remove = false): void {
@@ -86,7 +92,8 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
   const descriptor = await acquireGatewayLock(assetRoot, signal)
   try {
     // 写入事务比较落盘登记，不能把只读视图恢复的本机实例误认为已经保存。
-    const access = await businessAccess(assetRoot, !remove, { recoverInstances: false })
+    const stored = JSON.parse(await readFile(path, 'utf8'))
+    const access = accessView(assetRoot, structuredClone(stored), !remove, { recoverInstances: false })
     validateBusinessProviderBindings(input.providerBindings, access.gateway.providerRegistrations)
     const instances = access.gateway.instances as Record<string, unknown>[]
     assertMatchingRegistration(instances, input, previousSourceDigest, remove)
@@ -99,8 +106,10 @@ export async function updateGatewayRegistration(assetRoot: string, input: Gatewa
         ...(input.providerBindings === undefined && existing?.providerBindings ? { providerBindings: existing.providerBindings } : {}) }]
     const changed = JSON.stringify(instances) !== JSON.stringify(next)
     if (changed) {
-      access.gateway.instances = next
-      await writeFile(temporary, JSON.stringify(access, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
+      // 登记只保存实例清单。平台入口和网关缺省值在运行视图中补齐。
+      stored.gateway ??= {}
+      stored.gateway.instances = next
+      await writeFile(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
       prepareBusinessRuntimeFile(temporary)
     }
     signal?.throwIfAborted()

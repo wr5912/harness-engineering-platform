@@ -73,7 +73,7 @@ function scanRecords({ point, files, read }: Context): Finding[] {
 function portConstants({ files, read }: Context): Finding[] {
   const findings: Finding[] = []
   for (const path of files) {
-    if (!(sources.test(path) || basename(path) === 'standalone_agent_launcher') || path === 'platform/check/rules.mts' || managedEnvName.test(basename(path)) || /(?:^|\/)(?:env\/schema\.(?:[cm]?ts|json)|\.?credentials(?:\.[^/]+)*)$/.test(path)
+    if (!(sources.test(path) || basename(path) === 'dsh-dev') || path === 'platform/check/rules.mts' || managedEnvName.test(basename(path)) || /(?:^|\/)(?:env\/schema\.(?:[cm]?ts|json)|\.?credentials(?:\.[^/]+)*)$/.test(path)
       || tests.test(path) || generated.test(path)
       || /(?:^|\/)(?:test|tests|fixtures)(?:\/|$)|(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json)$/.test(path)) continue
     for (const [index, line] of (read(path)?.toString('utf8') ?? '').split('\n').entries()) {

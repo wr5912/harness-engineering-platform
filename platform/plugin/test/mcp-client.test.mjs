@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import test from 'node:test'
-import { inspectOpenApiTemplate, isOpenApiResourceSource, resourceAddressIdentity, templateSchemaSignature } from '../../../plugins/mcp-manager/resource-address.ts'
 import { compositionQueries } from '../src/mcp/definition.ts'
 
 // 运行实际客户端产物，只替换 React 的状态调度和 Portal 容器。
@@ -38,7 +37,6 @@ function editor({ fetch = async () => { throw new Error('未预期的 MCP 管理
   const source = readFileSync(process.env.HEP_TEST_MCP_CLIENT_ARTIFACT || new URL('../lib/client.js', import.meta.url), 'utf8')
     .replace('return module.exports;}});', 'return { ...module.exports, Manager };}});')
   vm.runInNewContext(source, {
-    inspectOpenApiTemplate, isOpenApiResourceSource, resourceAddressIdentity, templateSchemaSignature,
     window: { __ModuleLoader__: { load: value => { registration = value } }, addEventListener() {}, removeEventListener() {}, confirm: () => true },
     structuredClone, URL, location: { origin: 'http://127.0.0.1:3090' },
     document: { baseURI: 'http://127.0.0.1:3090/hep/' },
@@ -292,6 +290,9 @@ test('全局连接测试按保存配置检查全部启用服务，忽略筛选�
   ui.input('描述（可选）').props.onChange({ target: { value: '未保存输入' } }); ui.render()
   ui.nodes().find(node => node.type === 'input' && node.props.type === 'search').props.onChange({ target: { value: '不存在的服务' } }); ui.render()
   ui.enableBatch()
+  const summary = ui.nodes(ui.render()).find(node => node.props?.className === 'harness-mcp-test-summary')
+  assert.equal(summary.props.role, 'status')
+  assert.equal(ui.text(summary), '')
   void ui.button('连接测试').props.onClick(); ui.render()
   assert.equal(ui.button('连接测试中 0/4').props.disabled, true)
   assert.equal(ui.nodes().filter(node => node.type === 'button' && ui.text(node) === '连接测试').length, 0, '服务卡片不再显示单项按钮')
@@ -409,7 +410,7 @@ test('自动生成的已发布组合服务不参与原生服务保存校验或�
   ui.render()
   ui.serviceButton('工具组合编排').props.onClick()
   ui.render()
-  assert.match(ui.text(ui.render()), /提供已发布编排和平台内置运行查询.*已发布编排 · 1.*query_asset_related_alerts/)
+  assert.match(ui.text(ui.render()), /配置：平台工具目录.*已发布编排 · 1.*query_asset_related_alerts/)
   assert.equal(ui.input('ID'), undefined)
   assert.equal(ui.button('保存更改').props.disabled, false)
   await ui.button('保存更改').props.onClick()
@@ -1094,7 +1095,7 @@ test('筛选无匹配不混淆未发现或已知空列表，完整发现会移�
 test('深链按服务 ID 恢复，失效 ID 不静默选中其他服务', () => {
   const ui = editor()
   ui.setServerId('platform-compositions')
-  assert.match(ui.text(ui.render()), /提供已发布编排和平台内置运行查询.*已发布编排 · 1.*query_asset_related_alerts/)
+  assert.match(ui.text(ui.render()), /配置：平台工具目录.*已发布编排 · 1.*query_asset_related_alerts/)
   assert.equal(ui.input('ID'), undefined)
   ui.setServerId('missing-server')
   assert.equal(ui.input('ID'), undefined)
@@ -1148,7 +1149,7 @@ test('主动删除深链服务后改选下一可用服务', () => {
   ui.button('连接配置').props.onClick(); ui.render()
   ui.button('删除服务器').props.onClick(); ui.render()
   assert.equal(ui.selections.at(-1), 'platform-compositions')
-  assert.match(ui.text(ui.render()), /提供已发布编排和平台内置运行查询/)
+  assert.match(ui.text(ui.render()), /配置：平台工具目录.*已发布编排 · 1.*query_asset_related_alerts/)
   assert.equal(ui.serviceButton('工具组合编排').props['aria-current'], 'true')
 })
 

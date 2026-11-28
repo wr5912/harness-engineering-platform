@@ -5,11 +5,11 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, renderBusinessInstance, syncSourceMcp } from './business.ts'
+import { businessSourceDigest, prepareRuntimeConfiguration, readBusinessLaunchConfig, rebindBusinessRuntime, renderBusinessInstance, syncSourceMcp } from './business.ts'
 import { McpConfigStore, mcpRuntimeCatalogPath } from '../../../platform/plugin/src/mcp/store.ts'
-import { bindPlatformEntry, platformEntryProjectionPath } from '../../../platform/plugin/src/platform-entry.ts'
+import { bindPlatformEntry, platformEntryProjectionPath, processBirth, publishPlatformEntry } from '../../../platform/plugin/src/platform-entry.ts'
 import { overrideProgramRoot } from '../../../platform/testkit/index.mts'
-import { projectedRegistration } from '../../../platform/store/gateway-projection.mts'
+import { projectedRegistration, writeGatewayProjection } from '../../../platform/store/gateway-projection.mts'
 const require = createRequire(new URL('../../../platform/plugin/package.json', import.meta.url))
 const yaml = require('js-yaml')
 
@@ -45,7 +45,8 @@ function fixture(t) {
 
 test('启动准备覆盖私有配置目录及文件，不改写配置内容和其他数据', t => {
   const f = fixture(t), root = f.config.assetRoot, sites = join(root, 'config/sites.json')
-  writeFileSync(sites, '{"中文":"保留"}', { mode: 0o600 })
+  const sitesContent = '{"platform":"/hep/","中文":"保留"}'
+  writeFileSync(sites, sitesContent, { mode: 0o600 })
   writeFileSync(join(root, 'config/unrelated.json'), '{}', { mode: 0o640 })
   chmodSync(join(root, 'config'), 0o700)
   const projection = mcpRuntimeCatalogPath(root)
@@ -53,6 +54,9 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   const credential = legacyFixtureCredential(root)
   mkdirSync(dirname(credential), { recursive: true })
   writeFileSync(credential, '{}', { mode: 0o640 })
+  const entry = platformEntryProjectionPath(root)
+  publishPlatformEntry(root, 'http://platform.example/hep/')
+  const entryContent = readFileSync(entry)
   const before = readFileSync(projection), uid = process.geteuid() || 1000, gid = process.geteuid() === 0 ? 1000 : process.getegid()
   const result = prepareRuntimeConfiguration(root, sites, uid, gid, true)
   for (const path of [...result.directories, ...result.files]) {
@@ -60,7 +64,10 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
     assert.equal(statSync(path).gid, gid)
     assert.equal(statSync(path).mode & 0o777, result.directories.includes(path) ? 0o700 : 0o600)
   }
-  assert.equal(readFileSync(sites, 'utf8'), '{"中文":"保留"}')
+  assert.equal(readFileSync(sites, 'utf8'), sitesContent)
+  assert.equal(statSync(dirname(entry)).mode & 0o777, 0o711)
+  assert.equal(statSync(entry).mode & 0o777, 0o644)
+  assert.deepEqual(readFileSync(entry), entryContent)
   assert.deepEqual(readFileSync(projection), before)
   assert.equal(statSync(credential).mode & 0o777, 0o640)
   assert.ok(!result.files.includes(credential) && !result.directories.includes(dirname(credential)))
@@ -100,6 +107,32 @@ test('启动配置只读核验，拒绝容器不可达协调器、未构建插�
   }
   writeFileSync(f.file, JSON.stringify(f.config)); writeFileSync(f.config.sharedSecretFile, 'short')
   assert.throws(() => readBusinessLaunchConfig(f.file))
+})
+
+test('存量绑定可切换签名通道，保留 Compose 和受控 Patch 的其它装配', t => {
+  const { config, input } = fixture(t)
+  const registrations = [{ id: 'mock-policy', kind: 'accessAuthorization', endpoint: 'http://host.docker.internal:18087/mock/policy' }]
+  writeFileSync(join(config.assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true,
+    gateway: { instances: [], providerRegistrations: registrations } }))
+  const target = { ...input, accessMode: 'anonymous', identityMode: 'development' }
+  const original = renderBusinessInstance(config, target)
+  const rebindInput = { ...target, compose: original.compose, patch: original.patch, previousGeneration: input.runtimeGeneration, generation: 'updated', providerBindings: { accessAuthorization: 'mock-policy' } }
+  const changed = rebindBusinessRuntime(config, rebindInput)
+  const findRuntime = patch => yaml.load(patch).flatMap(row => row.insert ?? []).find(row => row.id === 'business-runtime').config
+  const configOf = findRuntime(changed.patch)
+  assert.deepEqual(configOf.binding, { ...original.runtimeConfig.binding, runtimeGeneration: 'updated' })
+  assert.equal(configOf.providerBindingRevision, 'updated')
+  assert.deepEqual(configOf.access.providerBindings, rebindInput.providerBindings)
+  assert.match(changed.providerConfigSha256, /^sha256:[a-f0-9]{64}$/)
+  const compareBefore = yaml.load(original.compose), compareAfter = yaml.load(changed.compose)
+  assert.equal(compareAfter.services.dsh.volumes.pop().source, config.sharedSecretFile)
+  assert.deepEqual(compareBefore, compareAfter)
+  const removed = rebindBusinessRuntime(config, { ...rebindInput, compose: changed.compose, patch: changed.patch, previousGeneration: 'updated', generation: 'next', providerBindings: {} })
+  assert.equal(removed.previousRevision, 'updated')
+  assert.equal(findRuntime(removed.patch).sharedSecretFile, undefined)
+  assert.deepEqual(yaml.load(removed.compose), compareBefore)
+  assert.throws(() => rebindBusinessRuntime(config, { ...rebindInput, previousGeneration: 'stale' }), /启动合同与登记不一致/)
+  assert.throws(() => rebindBusinessRuntime(config, { ...rebindInput, providerBindings: { riskAssessment: 'mock-policy' } }), /提供方绑定无效/)
 })
 
 test('已配置控制提供方的共享实例使用签名通道，启动前拒绝过期预览', t => {
@@ -259,6 +292,57 @@ test('运行中同步旧 IP 后，新实例装配使用当前协调器，不改�
   assert.equal(readFileSync(file, 'utf8'), saved)
 })
 
+test('隔离程序的受管启用、登记及网页入口沿用平台服务的 PostgreSQL 和投影', t => {
+  const f = fixture(t)
+  const authority = join(f.root, 'service'), data = f.config.assetRoot
+  const urlFile = join(authority, 'postgres.url')
+  mkdirSync(join(authority, 'config'), { recursive: true })
+  mkdirSync(join(authority, 'platform/store'), { recursive: true })
+  writeFileSync(join(authority, 'config/hep-platform.env'),
+    `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${urlFile}\n`)
+  const { name, agentId } = f.input
+  const basePath = `/agents/${agentId}/instances/${name}/`
+  const record = { name, agent_id: agentId, source_id: `business:${agentId}`, asset_root: data, web_base_path: basePath,
+    business_control: { source_digest: 'sha256:' + 'a'.repeat(64), runtime_generation: 'fixture-generation',
+      access_mode: 'anonymous', identity_mode: 'development', origin: 'http://127.0.0.1:53191',
+      provider_bindings: { riskAssessment: null } } }
+  writeFileSync(join(authority, 'platform/store/instances.mts'), `export async function listInstances(root, url, name) {
+    if (${JSON.stringify(data)} !== root || ${JSON.stringify(urlFile)} !== url || ${JSON.stringify(name)} !== name) {
+      throw new Error('没有读取平台服务的登记')
+    }
+    return [{ payload: ${JSON.stringify(record)} }]
+  }`)
+  writeGatewayProjection(data, [record])
+  const state = join(data, '.local/platform-service/state.json')
+  mkdirSync(dirname(state), { recursive: true })
+  writeFileSync(state, JSON.stringify({ dataRoot: data, programRoot: authority, pid: process.pid,
+    birth: processBirth(process.pid), phase: 'running', host: '172.16.138.228', publicUrl: 'http://172.16.138.228:18121/hep/' }))
+  const file = join(data, 'config/business-access.json')
+  const content = JSON.stringify({ schemaVersion: 1, enabled: true, gateway: { port: 53106, publicOriginMode: 'auto',
+    instances: [{ agentId, instanceId: name, accessMode: 'authenticated', identityMode: 'published' }] } })
+  writeFileSync(file, content)
+  const run = (args, input) => JSON.parse(execFileSync(process.execPath, [new URL('./business.ts', import.meta.url).pathname, ...args],
+    { input: input === undefined ? undefined : JSON.stringify(input), encoding: 'utf8',
+      env: { ...process.env, HARNESS_PROGRAM_ROOT: new URL('../../../', import.meta.url).pathname, HARNESS_PLATFORM_SERVICE_ROOT: authority } }))
+  const plugin = new URL('../../../platform/plugin', import.meta.url).pathname
+  const preview = run([file], { agentId, name })
+  assert.equal(preview.registered, true)
+  assert.equal(preview.identityMode, 'development')
+  assert.equal(preview.accessMode, 'anonymous')
+  assert.deepEqual(preview.providerBindings, record.business_control.provider_bindings)
+  assert.equal(preview.pluginRoot, plugin)
+  const rendered = run([file], f.input)
+  assert.deepEqual(rendered.runtimeConfig.access, { accessMode: 'anonymous', identityMode: 'development',
+    providerBindings: record.business_control.provider_bindings })
+  const volumes = yaml.load(rendered.compose).services.dsh.volumes
+  assert.ok(volumes.some(volume => volume.source === plugin && volume.target === '/opt/harness-platform' && volume.read_only))
+  assert.ok(volumes.some(volume => volume.source === dirname(platformEntryProjectionPath(data)) && volume.read_only))
+  const entry = `http://172.16.138.228:53106${basePath}`
+  assert.deepEqual(run(['--register', data, name]), { url: entry })
+  assert.deepEqual(run(['--entry', data, agentId, name]), { url: entry, accessMode: 'anonymous' })
+  assert.equal(readFileSync(file, 'utf8'), content)
+})
+
 test('网页入口保留登记错误并隐藏配置解析细节', t => {
   const f = fixture(t), file = join(f.config.assetRoot, 'config/business-access.json')
   const state = join(f.root, 'instances'), directory = join(state, f.input.name)
@@ -319,6 +403,20 @@ test('受管渲染将平台与旧原生入口的同槽位声明转为相同网�
   assert.throws(render, /MCP manager 声明冲突或配置无效/)
 })
 
+test('只有个性化设置的实例 HOME 仍装配来源声明的业务 MCP manager', t => {
+  const f = fixture(t), runtimeSettings = join(f.root, 'cordis.patch.yml')
+  const settings = yaml.dump([{ id: 'typert-gateway', config: { websocketHeartbeatIntervalMs: 5000 } }])
+  writeFileSync(runtimeSettings, settings)
+  const render = () => yaml.load(renderBusinessInstance(f.config, { ...f.input, runtimeSettings }).patch)
+  const manager = () => render().flatMap(row => row.insert ?? []).find(row => row.id === 'business-mcp-manager')
+  assert.equal(manager().config.servers[0].id, 'soc')
+  assert.equal(readFileSync(runtimeSettings, 'utf8'), settings)
+
+  const override = { id: 'mcp-session-manager', name: 'file:///opt/harness-native-mcp/index.mjs', config: { servers: [] } }
+  writeFileSync(runtimeSettings, yaml.dump([{ insert: [override] }]))
+  assert.deepEqual(manager().config.servers, [])
+})
+
 test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保持，所有代码与策略只读装载', t => {
   const f = fixture(t), result = renderBusinessInstance(readBusinessLaunchConfig(f.file), f.input), compose = yaml.load(result.compose), patch = yaml.load(result.patch)
   assert.equal(compose.services.dsh.image, 'standard-image')
@@ -374,7 +472,7 @@ test('MCP 来源只有旧平台配置和凭据时提示先生成运行投影', t
 
 test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选择和组身份', t => {
   const f = fixture(t), root = f.config.assetRoot
-  writeFileSync(join(root, 'config/sites.json'), '{"platform":"/"}')
+  writeFileSync(join(root, 'config/sites.json'), '{"platform":"/tools/hep/"}')
   const main = join(root, 'config/mcp-manager.json')
   const projection = mcpRuntimeCatalogPath(root)
   const tools = { mode: 'selected', names: ['lookup'] }
@@ -389,14 +487,14 @@ test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选
       { id: 'legacy', url: 'http://old.invalid/mcp/groups/legacy/v2', tools }],
     groups: [],
   } }]))
-  bindPlatformEntry(root, 'http://host.docker.internal:53190/')
+  bindPlatformEntry(root, 'http://host.docker.internal:53190/tools/hep/')
   const rendered = renderBusinessInstance(f.config, f.input)
   const compose = yaml.load(rendered.compose)
   const patch = yaml.load(rendered.patch).flatMap(item => item.insert ?? [])
   const [source, group, legacy] = patch.find(item => item.id === 'business-mcp-manager').config.servers
   assert.deepEqual(source, { id: 'soc', enabled: true, tools })
-  assert.equal(group.url, 'http://host.docker.internal:53190/mcp/groups/published/v2')
-  assert.equal(legacy.url, 'http://host.docker.internal:53190/mcp/groups/legacy/v2')
+  assert.equal(group.url, 'http://host.docker.internal:53190/tools/hep/mcp/groups/published/v2')
+  assert.equal(legacy.url, 'http://host.docker.internal:53190/tools/hep/mcp/groups/legacy/v2')
   assert.ok(!rendered.patch.includes('old-key') && !rendered.patch.includes('old.invalid') && !rendered.patch.includes('fixture-token'))
   const mounted = compose.services.dsh.volumes.map(item => item.source)
   assert.ok(mounted.includes(dirname(projection)))

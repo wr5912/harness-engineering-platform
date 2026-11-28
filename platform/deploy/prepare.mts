@@ -1,6 +1,6 @@
 import { workspaceLocalPath } from '../paths.mts'
 import { assertPackagedNativePnpm, pnpmPackageRoot, prepareNativePnpm } from '../build-env.mts'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { agentCommand } from './agent/process.mts'
@@ -20,10 +20,29 @@ import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel, type Ru
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
 import { preparePlatformBusinessBuilds } from './business-build.mts'
 import { assertOfflineProgramDependencies, programDependencyContracts, programDependencyProjects } from './program-dependencies.mts'
+import { browserToolsForProgram } from './browser-image.mts'
 
 function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
   if (hooks.onProgress) hooks.onProgress({ stage: 'resources', message: `提醒：${message}` })
   else console.warn(`dsh-deploy: 提醒：${message}`)
+}
+
+/** 完整平台包从构建机缓存准备浏览器工具，离线时只接收已导入的匹配镜像。 */
+export async function prepareBrowserTools(programRoot: string, arch: Arch, hooks: AgentPackageHooks = {}) {
+  hooks.signal?.throwIfAborted()
+  const expected = browserToolsForProgram(programRoot, arch)
+  if (!expected) return
+  if (expected.id) {
+    hooks.onProgress?.({ stage: 'resources', message: `正在复用浏览器工具镜像 ${expected.tag}` })
+    return
+  }
+  if (hooks.offline) throw new Error(`离线准备缺少浏览器工具镜像 ${expected.tag}。请先导入指纹为 ${expected.fingerprint} 的镜像`)
+  await ensureBuildHost(programRoot, hooks)
+  hooks.onProgress?.({ stage: 'resources', message: `正在打包机准备浏览器工具镜像 ${expected.tag}` })
+  await agentCommand(process.execPath, [join(programRoot, 'runtime/adapters/dsh-container/browser-tools.mts'),
+    'build-tools', '--arch', arch, '--json'], { signal: hooks.signal, cwd: programRoot, capture: false })
+  const built = browserToolsForProgram(programRoot, arch)
+  if (!built?.id || built.fingerprint !== expected.fingerprint) throw new Error('浏览器工具镜像构建结果与准备时的源码身份不一致')
 }
 
 /** 独立资源可直接归档已匹配当前源码的本机镜像。 */
@@ -194,9 +213,27 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
+function copyPreparedPlatformLfx(input: { source: string; staging: string; arch: Arch; requirements: string; runtimeContract: string; validate: (python: string) => string | undefined }): string | undefined {
+  const { source, staging } = input
+  if (!input.requirements || !existsSync(join(source, 'bin/python3'))) return
+  const target = join(staging, 'python')
+  const marker = '.hep-requirements-sha256'
+  try {
+    const receipt = JSON.parse(readFileSync(join(dirname(source), 'prepared.json'), 'utf8'))
+    if (![2, 3, 4].includes(receipt.format) || receipt.arch !== input.arch
+      || receipt.contracts?.[0] !== input.requirements || receipt.contracts?.[1] !== sha256File(input.runtimeContract)
+      || readFileSync(join(source, marker), 'utf8').trim() !== input.requirements) return
+    if (input.validate(join(source, 'bin/python3'))) return
+    copyTree(source, target)
+    if (readFileSync(join(target, marker), 'utf8').trim() === input.requirements && !input.validate(join(target, 'bin/python3'))) return target
+  } catch { /* 缓存缺损时重新装配。 */ }
+  rmSync(target, { recursive: true, force: true })
+}
+
 /** 研发准备和离线出包共用同一套 LFX 依赖装配。 */
-export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch; target?: string; python?: string; offline?: boolean }, hooks: AgentPackageHooks = {}) {
+export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch; target?: string; python?: string; offline?: boolean; cachedAssetsDir?: string }, hooks: AgentPackageHooks = {}) {
   const requirements = join(input.programRoot, 'platform/mcp/lfx/requirements.txt')
+  const runtimeContract = join(input.programRoot, 'platform/mcp/lfx/python-runtime.json')
   const warnings: string[] = []
   const warn = (message: string) => { warnings.push(message); preparationWarning(message, hooks) }
   let contents = '', digest = ''
@@ -204,22 +241,23 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   catch (error) { warn(`LFX 依赖声明无法读取：${error instanceof Error ? error.message : error}`) }
   const expected = contents.match(/^lfx==([^\s]+)$/m)?.[1]
   if (!expected) warn('LFX requirements.txt 没有声明固定版本；继续使用实际环境')
-  let minimum: number[] = []
-  try { minimum = JSON.parse(readFileSync(join(input.programRoot, 'platform/mcp/lfx/python-runtime.json'), 'utf8')).version.split('.').slice(0, 2).map(Number) }
+  let lockedVersion = '', minimum: number[] = []
+  try {
+    lockedVersion = JSON.parse(readFileSync(runtimeContract, 'utf8')).version
+    minimum = lockedVersion.split('.').slice(0, 2).map(Number)
+  }
   catch (error) { warn(`LFX Python 版本声明无法读取：${error instanceof Error ? error.message : error}`) }
   const pythonVersion = minimum.length === 2 ? `import sys\nif sys.version_info[:2] < (${minimum[0]}, ${minimum[1]}):\n print('Python '+'.'.join(map(str,sys.version_info[:2]))+' is below required ${minimum.join('.')}',file=sys.stderr)\n sys.exit(1)\n` : ''
-  const validate = (python: string, full = false): string | undefined => {
+  const validate = (python: string, locked = false): string | undefined => {
     try {
-      let checks = `from importlib.metadata import version; assert version('lfx') == ${JSON.stringify(expected)}; import lfx, fastapi`
-      if (full) {
-        const pins = contents.split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#')).map(line => {
-          const match = line.trim().match(/^([A-Za-z0-9_.-]+)==([^\s;#]+)$/)
-          if (!match) throw new Error(`无法核对外部 LFX 环境的依赖声明：${line.trim()}`)
-          return [match[1], match[2]]
-        })
-        checks = `import json,sys\nfrom importlib.metadata import version,PackageNotFoundError\nproblems=[]\nfor name,wanted in json.loads(${JSON.stringify(JSON.stringify(pins))}):\n try: actual=version(name)\n except PackageNotFoundError: actual='missing'\n if actual!=wanted: problems.append(name+'=='+wanted+' (actual '+actual+')')\nif problems:\n print('; '.join(problems),file=sys.stderr)\n sys.exit(1)\nimport lfx,fastapi`
-      }
-      run(python, ['-c', pythonVersion + checks], { env: { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1' } })
+      const pins = contents.split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#')).map(line => {
+        const match = line.trim().match(/^([A-Za-z0-9_.-]+)==([^\s;#]+)$/)
+        if (!match) throw new Error(`无法核对外部 LFX 环境的依赖声明：${line.trim()}`)
+        return [match[1], match[2]]
+      })
+      const checks = `import json,sys\nfrom importlib.metadata import version,PackageNotFoundError\nproblems=[]\nfor name,wanted in json.loads(${JSON.stringify(JSON.stringify(pins))}):\n try: actual=version(name)\n except PackageNotFoundError: actual='missing'\n if actual!=wanted: problems.append(name+'=='+wanted+' (actual '+actual+')')\nif problems:\n print('; '.join(problems),file=sys.stderr)\n sys.exit(1)\nimport lfx,fastapi`
+      const lockedRuntime = locked ? `import platform\nif platform.python_implementation() != 'CPython' or platform.python_version() != ${JSON.stringify(lockedVersion)} or platform.machine() not in ${JSON.stringify(input.arch === 'amd64' ? ['x86_64', 'amd64'] : ['aarch64', 'arm64'])}:\n raise RuntimeError('cached LFX Python does not match the declared version and architecture')\n` : ''
+      run(python, ['-c', lockedRuntime + pythonVersion + checks], { env: { ...process.env, PYTHONHOME: undefined, PYTHONPATH: undefined, PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1' } })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return message.match(/失败（退出码 [^）]+）(?:：[\s\S]*)?$/)?.[0] ?? message
@@ -237,7 +275,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
     } catch { return false }
   }
   const reuse = (python: string) => {
-    const problem = validate(python, true)
+    const problem = validate(python)
     if (problem) warn(`现有 LFX 环境与依赖声明不同：${problem}；继续使用，保留原环境`)
     const marker = join(dirname(dirname(python)), '.hep-requirements-sha256')
     if (existsSync(marker) && !prepared(python)) warn('现有 LFX 依赖摘要与声明不同；继续使用，保留原标记')
@@ -254,13 +292,20 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
   const executable = join(target, 'bin/python3')
   if (existsSync(executable)) return reuse(executable)
   if (input.offline) throw new Error(`离线资源缺少与当前 requirements SHA ${digest} 对应的 LFX 环境：${executable}；请在准备机执行 ./platform/hep platform prepare 或重新生成完整安装包`)
-  const python = await selectRuntimePython(input.programRoot, input.arch, input.python, hooks)
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.lfx-runtime-'))
   try {
-    const source = managed.find(root => join(root, 'bin/python3') === join(python, '.'))
+    const cacheSource = input.target && !input.python && input.cachedAssetsDir ? join(input.cachedAssetsDir, 'python') : undefined
+    const cached = cacheSource && copyPreparedPlatformLfx({ source: cacheSource, staging, arch: input.arch, requirements: digest, runtimeContract, validate: python => validate(python, true) })
+    if (cached) {
+      hooks.onProgress?.({ stage: 'resources', message: '正在复用已校验的 LFX 离线运行资源' })
+      renameSync(cached, target)
+      return { python: executable, warnings }
+    }
+    const python = await selectRuntimePython(input.programRoot, input.arch, input.python, hooks)
+    const source = managed.find(root => join(root, 'bin/python3') === join(python, '.') && root !== cacheSource)
     if (source) {
-      const problem = validate(python, true)
+      const problem = validate(python)
       if (problem) warn(`已有 LFX 资源与依赖声明不同：${problem}；继续收集实际环境`)
       hooks.onProgress?.({ stage: 'resources', message: '正在复用已有 LFX 运行资源' })
       copyTree(source, staging)
@@ -282,7 +327,7 @@ export async function prepareLfxRuntime(input: { programRoot: string; arch: Arch
         await agentCommand(installPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '--target', packages, '-r', requirements], { signal: hooks.signal, env: environment, capture: false })
       } finally { rmSync(installer, { recursive: true, force: true }) }
     }
-    const problem = validate(join(staging, 'bin/python3'), true)
+    const problem = validate(join(staging, 'bin/python3'))
     if (problem) warn(`LFX ${expected} 装配环境与依赖声明不同：${problem}；继续使用实际环境`)
     else if (digest) writeFileSync(join(staging, '.hep-requirements-sha256'), digest)
     const previous = `${target}.previous-${randomUUID()}`
@@ -328,7 +373,10 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const requirements = join(programRoot, 'platform/mcp/lfx/requirements.txt')
   const home = managerHome(dataRoot), profile = 'profiles/harness-platform'
   const packageFiles = [...programDependencyContracts, 'pnpm-workspace.yaml', '.npmrc']
-  const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'), ...programDependencyProjects.flatMap(directory => packageFiles.map(file => join(programRoot, directory, file))), ...packageFiles.map(file => join(home, profile, file))].filter(existsSync)
+  const dependencyFiles = (source: string) => [...packageFiles, ...globSync('patches/**/*.patch', { cwd: source }).sort()]
+  const dependencyRoots = [...programDependencyProjects.map(directory => join(programRoot, directory)), join(home, profile)]
+  const contracts = [requirements, join(programRoot, 'platform/mcp/lfx/python-runtime.json'),
+    ...dependencyRoots.flatMap(source => dependencyFiles(source).map(file => join(source, file)))].filter(existsSync)
   const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
   const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
@@ -348,7 +396,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     mkdirSync(join(staging, 'node/bin'), { recursive: true })
     copyFileSync(process.execPath, join(staging, 'node/bin/node'))
     collectPnpm(nativePnpm, join(staging, 'pnpm'))
-    await prepareLfxRuntime({ programRoot, arch: input.arch, python, target: join(staging, 'python') }, hooks)
+    await prepareLfxRuntime({ programRoot, arch: input.arch, python: input.python && python, target: join(staging, 'python'), cachedAssetsDir: assetsDir }, hooks)
     copyTree(standardNode.root, join(staging, 'standard-node'))
     hooks.onProgress?.({ stage: 'resources', message: '正在收集标准镜像中的锁定 DSH' })
     let localImage
@@ -368,7 +416,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
       ...programDependencyProjects.map(directory => [buildPnpm, process.env, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
       [nativePnpm, profileEnvironment, join(home, profile), join(staging, 'data/.local/platform-home', profile), [existsSync(join(home, profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
     ]) {
-      for (const name of packageFiles) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
+      for (const name of dependencyFiles(source)) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
       await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })
     }
     for (const scope of ['@harness-engineering-platform', '@ai-agent-harness']) rmSync(join(staging, 'data/.local/platform-home', profile, 'node_modules', scope, 'harness-platform'), { force: true })

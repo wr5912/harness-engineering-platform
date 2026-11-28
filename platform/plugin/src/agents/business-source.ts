@@ -45,6 +45,13 @@ export function businessSource(root: string, selector: string): Record<string, a
   return resolveBusinessSource(root, selector).source
 }
 
+function parseBusinessHarness(id: string, text: string, contract: ReturnType<typeof readBusinessAssetContract>) {
+  const harness = load(text) as Record<string, any>
+  validateBusinessAsset(contract, 'harness', harness, `agents/${id}/harness.yaml`)
+  if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
+  return harness
+}
+
 function resolveBusinessSource(root: string, selector: string) {
   const { id, tag } = businessIdentity(selector)
   if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
@@ -73,9 +80,7 @@ function resolveBusinessSource(root: string, selector: string) {
     return optional && !existsSync(file) ? undefined : readFileSync(file, 'utf8')
   }
   const path = `${base}/harness.yaml`, text = read(path)!
-  const harness = load(text) as Record<string, any>
-  validateBusinessAsset(readBusinessAssetContract(origin, commit), 'harness', harness, path)
-  if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
+  const harness = parseBusinessHarness(id, text, readBusinessAssetContract(origin, commit))
   const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
     ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
     source_id: `business:${id}${tag === undefined ? '' : `@${encodeURIComponent(tag)}`}`, repository_root: repository,
@@ -92,19 +97,41 @@ export function runtimeSource(root: string, selector: string, commit?: string): 
   throw new Error('研究版本已停用，请选择 business-agents 中的智能体或 Git tag')
 }
 
-export function businessSources(root: string) {
-  const repository = businessAgentsRoot(root)
-  const manifest = readBusinessManifest(repository)
-  const sources: Record<string, Record<string, any>> = {}, errors: Record<string, string> = {}
+function activeBusinessAgents<T>(manifest: ReturnType<typeof readBusinessManifest>, read: (id: string) => T) {
+  const entries: Record<string, T> = Object.create(null)
+  const errors: Record<string, string> = Object.create(null)
   for (const entry of manifest?.agents ?? []) {
     if (entry.status !== 'active') continue
     const id = entry.agent_id
     try {
-      if (entry.path !== `agents/${id}`) throw new Error('业务仓索引路径与智能体 ID 不一致')
-      sources[id] = businessSource(root, id)
+      if (!AGENT_ID.test(id) || entry.path !== `agents/${id}`) throw new Error('业务仓索引路径与智能体 ID 不一致')
+      entries[id] = read(id)
     } catch (error) { errors[id] = (error as Error).message }
   }
+  return { entries: { ...entries }, errors: { ...errors } }
+}
+
+export function businessSources(root: string) {
+  const repository = businessAgentsRoot(root)
+  const { entries: sources, errors } = activeBusinessAgents(readBusinessManifest(repository), id => businessSource(root, id))
   return { repository, sources, errors }
+}
+
+/** 评测摘要只需要索引中当前智能体的展示名称。 */
+export function businessAgentIdentities(root: string, signal: AbortSignal) {
+  const repository = businessAgentsRoot(root)
+  const contract = readBusinessAssetContract(repository, null)
+  const { entries, errors } = activeBusinessAgents(readBusinessManifest(repository, contract ?? null), id => {
+    signal.throwIfAborted()
+    const path = dataPath(repository, `agents/${id}/harness.yaml`)
+    const stat = lstatSync(path)
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Harness 须为不超过 1 MiB 的普通文件')
+    const harness = parseBusinessHarness(id, readFileSync(path, 'utf8'), contract)
+    const name = typeof harness.agent.name === 'string' ? harness.agent.name : id
+    return { id, name }
+  })
+  signal.throwIfAborted()
+  return { agents: Object.keys(entries).sort().map(id => entries[id]!), source_catalog: { errors } }
 }
 
 export function businessDetail(root: string, selector: string, revision?: { branch: string | null; commit: string | null; asset_commit: string | null; dirty: boolean; versions: ReturnType<typeof businessVersions> }, snapshot?: { files: string[]; digest: string }) {

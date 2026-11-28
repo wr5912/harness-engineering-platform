@@ -1,15 +1,14 @@
 import { workspaceLocalPath } from '../../paths.mts'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { expectedImage, inspectImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from '../image.mts'
-import { safeRelative } from '../fsutil.mts'
+import { expectedImage, inspectImage, inspectImageArchive, verifyStandaloneImageInfo, type ImageInfo } from '../image.mts'
+import { run, safeRelative } from '../fsutil.mts'
 import { selectedRuntimeImage } from '../runtime-image.mts'
 import { inspectAgentSnapshot } from './snapshot.mts'
 import { assertStandardRuntimeImage } from '../standard-runtime.mts'
 import { runtimeDependencies } from './dependencies.mts'
 import { agentCommand } from './process.mts'
 import type { AgentPackageHooks, AgentPackageInput, AgentResourceManifest } from './types.mts'
-import { assertStandaloneRuntimeRole } from '../../../runtime/adapters/dsh-container/runtime-role.mts'
 import { prepareSelectedBusinessBuilds } from '../business-build.mts'
 
 export function defaultAgentResourcesDir(input: Pick<AgentPackageInput, 'programRoot' | 'arch'>): string {
@@ -42,8 +41,7 @@ export function selectAgentRuntime(input: PrepareAgentInput) {
   const expected = expectedImage(input.programRoot, input.arch)
   const issues: string[] = []
   const validate = (image: ImageInfo, id?: string) => {
-    assertStandaloneRuntimeRole(image.labels)
-    const problems = verifyImageInfo(image, { id, arch: input.arch, fingerprint: expected.fingerprint })
+    const problems = verifyStandaloneImageInfo(image, { id, arch: input.arch, fingerprint: expected.fingerprint })
     if (problems.length) throw new Error(problems.join('；'))
     return image
   }
@@ -75,9 +73,24 @@ export function selectAgentRuntime(input: PrepareAgentInput) {
   for (const candidate of candidates) {
     if (!candidate) continue
     let image: ImageInfo
-    try { image = inspectImage(candidate) } catch { continue }
+    try { image = inspectImage(candidate) }
+    catch {
+      if (candidate === local?.id) issues.push(`当前默认登记 ${candidate} 在本地不可用`)
+      continue
+    }
     try { return { image: validate(image), expected } }
     catch (error) { issues.push(`本地镜像 ${candidate}：${(error as Error).message}`) }
+  }
+  // 相同构建合同可用其他 tag 导入，仍按实际 Image ID、角色与平台核验。
+  let cachedIds: string[] = []
+  try {
+    cachedIds = run('docker', ['image', 'ls', '--filter', `label=org.harness-engineering-platform.dsh.image-build-fingerprint=${expected.fingerprint}`,
+      '--no-trunc', '--format', '{{.ID}}']).trim().split('\n').sort()
+  } catch { /* 保留已核对的归档与默认镜像诊断。 */ }
+  for (const id of new Set(cachedIds)) {
+    if (!/^sha256:[a-f0-9]{64}$/.test(id) || candidates.has(id)) continue
+    try { return { image: validate(inspectImage(id), id), expected } }
+    catch (error) { issues.push(`本地镜像 ${id}：${(error as Error).message}`) }
   }
   if (!issues.length && selected?.role === 'managed') issues.push('当前默认镜像用途为 managed')
   throw unavailable()

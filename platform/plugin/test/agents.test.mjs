@@ -26,6 +26,15 @@ async function loadServer() {
     platform: 'node',
     format: 'esm',
     external: ['@deepseek-ai/dsh-client-connection'],
+    plugins: [{
+      name: 'store-package-origin',
+      setup(builder) {
+        builder.onLoad({ filter: /platform\/store\/[^/]+\.mts$/ }, ({ path }) => ({
+          loader: 'ts', resolveDir: dirname(path), contents: readFileSync(path, 'utf8')
+            .replaceAll("new URL('../plugin/package.json', import.meta.url)", JSON.stringify(join(plugin, 'package.json'))),
+        }))
+      },
+    }],
   })
   // platform/env/schema.mts uses the platform package as the require anchor
   // for zod. Keep that anchor stable while the temporary bundle is imported.
@@ -104,7 +113,8 @@ function fixture({ actualProgram = false } = {}) {
     'platform/plugin/src/tasks/files.ts', 'platform/plugin/src/redact.ts', 'platform/plugin/src/tasks/llm-key.ts', 'platform/plugin/src/tasks/asset-error.ts',
     'platform/paths.mts', 'platform/paths-cli.mts', 'platform/plugin/src/workspace.ts', 'platform/plugin/src/models/harness-runtime.ts', 'platform/plugin/src/version-id.ts',
     'runtime/adapters/dsh-container/workspace_paths.py', 'runtime/adapters/dsh-container/scenario_analysis.py',
-    'runtime/adapters/dsh-container/run_record.py', 'runtime/adapters/dsh-container/mutation-receipt.py',
+    'runtime/adapters/dsh-container/run_record.py', 'runtime/adapters/dsh-container/evaluation_asset.py',
+    'runtime/adapters/dsh-container/mutation-receipt.py',
     'runtime/adapters/dsh-container/mcp-fixture.mts', 'runtime/adapters/dsh-container/instance-assets.mts',
     'runtime/adapters/dsh-container/verification-home-controls/locked-bootstrap.env',
     'runtime/research/evaluation_contract.py', 'runtime/research/validate_experiment.py',
@@ -187,6 +197,19 @@ async function rpc(handler, endpoint, payload = {}) {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message} ${JSON.stringify(result.error.details ?? {})}`)
   return result.value
 }
+
+test('评测 RPC 封闭独立评测选择及私有工作区证据读取', async () => {
+  const { createAgentsHandler } = await loadServer(), { root } = fixture()
+  const handler = createAgentsHandler(root)
+  await assert.rejects(rpc(handler, 'eval/preview', {
+    source: 'business:test-agent', independent_evaluation: 'a'.repeat(64),
+  }), /forbidden.*专用私有工作区/)
+  const path = join(root, 'workspace.json'), descriptor = JSON.parse(readFileSync(path, 'utf8'))
+  write(path, JSON.stringify({ ...descriptor, privateEvaluation: { origin_workspace_id: 'workspace-origin' } }))
+  for (const endpoint of ['runs/show', 'runs/files', 'runs/evidence', 'datasets/source', 'eval/preview']) {
+    await assert.rejects(rpc(handler, endpoint), /forbidden.*证据读取/)
+  }
+})
 
 // 隔离模型与CLI执行结果，真实写入本次控制器需要核对的Run提交文件。
 function evaluationScript(body) {
@@ -276,6 +299,32 @@ test('目录枚举只使用业务索引，历史研究目录不成为当前来�
   assert.deepEqual(corrupt.agents, [])
   assert.equal(typeof corrupt.source_catalog.errors['test-agent'], 'string')
   assert.equal((await handler('detail', { agent_id: 'test-agent' }, new AbortController().signal)).ok, false)
+})
+
+test('身份目录仅投影已登记的当前 Harness 名称，独立于 Git 和其他资产', async () => {
+  const { createAgentsHandler } = await loadServer(), fx = fixture()
+  const handler = createAgentsHandler(fx.root, undefined, {}, undefined, undefined, 'business')
+  write(join(fx.business, 'manifest.yaml'), [
+    'schema_version: 1', 'agents:',
+    '- {agent_id: test-agent, path: agents/test-agent, status: active}',
+    '- {agent_id: invalid, path: agents/invalid, status: active}',
+    '- {agent_id: retired, path: agents/retired, status: archived}',
+  ].join('\n'))
+  write(join(fx.business, 'agents/invalid/harness.yaml'), 'agent: {id: wrong, name: 不匹配}\n')
+  write(join(fx.business, 'agents/retired/harness.yaml'), 'agent: {id: retired, name: 已归档}\n')
+  write(join(fx.root, 'evolution/experiments/EXP-test-agent-007/change.yaml'), 'agent_id: test-agent\n')
+  symlinkSync(join(fx.agent, 'evaluation.md'), join(fx.agent, 'unrelated-link'))
+  const previousPath = process.env.PATH
+  process.env.PATH = join(fx.root, 'bin')
+  try {
+    const listed = await rpc(handler, 'identity')
+    assert.deepEqual(listed.agents, [{ id: 'test-agent', name: 'test' }])
+    assert.deepEqual(listed.source_catalog.errors, { invalid: '业务 Harness 与智能体 ID 不一致' })
+    assert.equal((await handler('identity', { unexpected: true }, new AbortController().signal)).error.code, 'invalid_request')
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+  }
 })
 
 test('智能体详情投影业务 Harness、真实 Case、Git 来源与可编辑资产', async () => {
@@ -898,12 +947,13 @@ test('隔离程序评测的预览与任务共用来源、模型投影和凭据�
     write(join(isolated, 'runtime/adapters/dsh-container/dsh-eval'), evaluationScript([
       'import json,os,sys',
       'policy=json.load(open(sys.argv[sys.argv.index("--model-policy")+1]))',
-      'print(json.dumps({"program_root":os.environ["HARNESS_PROGRAM_ROOT"],"script":sys.argv[0],"key_present":bool(os.environ.get("MODEL_API_KEY")),"model":policy["default"]["model"],"selected_instance":sys.argv[sys.argv.index("--instance-name")+1]}))',
+      'print(json.dumps({"program_root":os.environ["HEP_ROOT"],"compat_root":os.environ["HARNESS_PROGRAM_ROOT"],"script":sys.argv[0],"key_present":bool(os.environ.get("MODEL_API_KEY")),"model":policy["default"]["model"],"selected_instance":sys.argv[sys.argv.index("--instance-name")+1],"required_tool":sys.argv[sys.argv.index("--required-mcp-tool")+1]}))',
     ].join('\n')))
     const handler = createAgentsHandler(fx.root, undefined, {}, async () => ({
       policy: { default: { model: 'actual-model' } }, environment: { MODEL_API_KEY: 'private-fixture-key' },
     }))
-    const payload = { source: 'business:test-agent', program_root: isolated, instance_name: 'selected-instance' }
+    const payload = { source: 'business:test-agent', program_root: isolated, instance_name: 'selected-instance',
+      required_mcp_tools: ['mcp__mock__read_asset'] }
     const preview = await rpc(handler, 'eval/preview', payload)
     assert.equal(preview.command[1], join(isolated, 'runtime/adapters/dsh-container/dsh-eval'))
     const started = await rpc(handler, 'eval/start', { ...payload, run_id: preview.run_id })
@@ -911,12 +961,20 @@ test('隔离程序评测的预览与任务共用来源、模型投影和凭据�
     assert.equal(finished.status, 'completed')
     for (const result of [preview.result, finished.result]) {
       assert.equal(result.program_root, isolated)
+      assert.equal(result.compat_root, isolated)
       assert.equal(result.script, preview.command[1])
       assert.equal(result.key_present, true)
       assert.equal(result.model, 'actual-model')
       assert.equal(result.selected_instance, 'selected-instance')
+      assert.equal(result.required_tool, 'mcp__mock__read_asset')
     }
     assert.equal(process.env.HARNESS_PROGRAM_ROOT, fx.root)
+    for (const input of [{ executor: 'browser' }, { required_mcp_tools: ['read_asset'] },
+      { required_mcp_tools: ['mcp__mock__read_asset', 'mcp__mock__read_asset'] }]) {
+      const rejected = await handler('eval/preview', { ...payload, ...input }, new AbortController().signal)
+      assert.equal(rejected.ok, false)
+      assert.equal(rejected.error.code, 'invalid_request')
+    }
     for (const instance_name of ['../other', 'with spaces']) {
       const rejected = await handler('eval/preview', { ...payload, instance_name }, new AbortController().signal)
       assert.equal(rejected.ok, false)
@@ -1432,6 +1490,37 @@ test('用例按选中区块保存，多轮与档位回读一致，冲突和无�
   await assert.rejects(() => rpc(handler, 'cases/update', { ...update, expected_sha256: saved.sha256, expected_behavior: '预期\n\n#### U-CASE-003 注入新用例\n\n**用户输入**\n> unexpected\n\n**预期**\nno' }), /invalid_request:/)
   assert.equal(readFileSync(file, 'utf8'), current)
   assert.deepEqual((await rpc(handler, 'cases/list', { agent_id: 'test-agent' })).cases.map(row => row.id), ['U-CASE-001', 'U-CASE-002'])
+})
+
+test('反馈补充已有用例复用文件摘要确认，保留邻接用例和来源证据', async t => {
+  const { createAgentsHandler, updateCaseFromFeedback } = await loadServer()
+  const { root } = fixture()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'business-agents/agents/test-agent/evaluation.md')
+  const following = '\n## 第二场景\n\n#### U-CASE-002 保留原文\n\n**用户输入**\n\n> untouched\n\n**预期**\n\n原样保留。\n'
+  const content = readFileSync(file, 'utf8') + following
+  write(file, content)
+  const handler = createAgentsHandler(root), signal = new AbortController().signal
+  const base = { experiment_id: 'business:test-agent', case_id: 'U-CASE-001' }
+  const before = await rpc(handler, 'cases/read', base)
+  const input = { ...base, title: before.case.title, inputs: before.case.inputs,
+    expected_behavior: `复测条件\n\n固定两条样例记录。\n\n预期行为\n\n${before.case.expected_behavior}\n\n同时核对样例行数。`, fast: false, expected_sha256: before.sha256 }
+  const source = { id: 'feedback-00000000-0000-4000-8000-000000000001' }
+  const preview = await updateCaseFromFeedback(root, input, source, signal)
+  assert.equal(preview.ok, true, JSON.stringify(preview))
+  assert.equal(preview.value.written, false)
+  assert.match(preview.value.diff, /\+同时核对样例行数。/)
+  assert.equal(readFileSync(file, 'utf8'), content)
+  const stale = await updateCaseFromFeedback(root, input, { ...source, expectedPreview: '9'.repeat(64) }, signal)
+  assert.equal(stale.error.code, 'conflict')
+  assert.equal(readFileSync(file, 'utf8'), content)
+  const applied = await updateCaseFromFeedback(root, input, { ...source, expectedPreview: preview.value.sha256 }, signal)
+  assert.equal(applied.ok, true, JSON.stringify(applied))
+  assert.equal(applied.value.case.expected_behavior, input.expected_behavior)
+  const current = readFileSync(file, 'utf8')
+  assert.ok(current.endsWith(following))
+  const reopened = await rpc(handler, 'cases/create-context', { experiment_id: base.experiment_id, source_feedback_id: source.id })
+  assert.equal(reopened.linked_case.id, base.case_id)
 })
 
 test('带反馈来源的用例写入只能经反馈复核入口', async t => {

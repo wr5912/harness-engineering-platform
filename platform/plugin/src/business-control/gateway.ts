@@ -1,5 +1,5 @@
 import { background } from '../background.ts'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { sharedInstanceIdentity, getBusinessControl } from './core.ts'
@@ -11,6 +11,7 @@ import { receiveNativeFeedback } from '../evaluation/feedback.ts'
 import { FeedbackCaptureError, feedbackSelectionRequest, type FeedbackSelection, type NativeFeedbackItem } from './native-feedback.ts'
 import { businessFeedbackPath } from './contracts.ts'
 import { runningPlatformEntry } from '../platform-entry.ts'
+import { BUSINESS_REQUEST_ID_HEADER, businessSessionAction, logBusinessProxyFailure, logBusinessSessionFailure } from './request-diagnostics.ts'
 export { resolveBusinessInstance } from './instance.ts'
 export type { BusinessGatewayInstance, RegisteredBusinessInstance } from './instance.ts'
 import type { BusinessContext, AuthenticatedIdentity, AgentAccessRule, RiskFact, Restriction, AgentInstanceStatus, OperationRule, GatewayProviderRegistration } from './contracts.ts'
@@ -18,6 +19,7 @@ import type { BusinessContext, AuthenticatedIdentity, AgentAccessRule, RiskFact,
 import { BusinessTransportError, businessAssertionHeaders, readBusinessAssertionValue, readBusinessSecret, requireBusinessToken, signBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './transport.ts'
 
 const instanceRoute = /^\/agents\/([a-z0-9-]+)\/instances\/([a-z0-9-]+)(\/.*)?$/
+type GatewaySessionTrace = { id: string; action: 'create' | 'rename'; stage: string }
 const namedLogin = ({ providerBindings }: BusinessGatewayInstance) => Boolean(providerBindings?.authentication || providerBindings?.identityTrust)
 export interface BusinessGatewayConfig {
   host: string; port: number; publicOrigin: string; sharedSecretFile?: string
@@ -154,22 +156,26 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   const assertionFor = (instance: RegisteredBusinessInstance, context?: BusinessContext): RuntimeAssertion => control.isUnrestrictedInstance(instance.binding)
     ? { binding: instance.binding, context }
     : { binding: instance.binding, context, snapshotVersion: control.currentRestrictionVersion(), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') }
-  const prepare = async (req: IncomingMessage, transport: 'http' | 'websocket', res?: ServerResponse) => {
+  const prepare = async (req: IncomingMessage, transport: 'http' | 'websocket', trace?: GatewaySessionTrace) => {
     const url = new URL(req.url || '/', origin)
     const match = instanceRoute.exec(url.pathname)
     if (!match) throw new Error('请选择已开放业务实例')
+    if (trace) trace.stage = 'gateway-registration'
     const selected = currentInstances().find(instance => instance.agentId === match[1] && instance.instanceId === match[2])
     if (!selected) throw new Error('业务实例未开放')
     const externalOrigin = selected.accessMode === 'anonymous' ? requestOrigin(req) ?? origin : assertOrigin(req)
+    if (trace) trace.stage = 'gateway-instance'
     const instance = await resolveGatewayInstance(assetRoot, selected)
     const route = match[3] || '/'
     if (route === businessFeedbackPath) assertOrigin(req)
     if (!allowedBusinessPath(route, req.method || 'GET', transport)) throw new Error('业务路径未开放')
+    if (trace) trace.stage = 'gateway-access'
     const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await admit(req, transport, selected)
     const sessionId = selected.accessMode === 'anonymous' || req.headers.authorization ? undefined : browserSessionId(req, selected)
     control.registerInstance(instance.binding)
-    const context = control.createContext(identity, instance.binding)
+    const context = control.createContext(identity, trace ? { ...instance.binding, requestId: trace.id } : instance.binding)
     control.assert(context, 'agent:access', [{ kind: 'agent', id: selected.agentId }])
+    if (trace) trace.stage = 'gateway-lease'
     if (!control.isUnrestrictedInstance(instance.binding) && !control.hasAcknowledgedSnapshot(instance.binding.instanceId)) {
       // Native Connection 的接入方法是同步的；转发前等待后台控制回读当前版本。
       const deadline = Date.now() + 1500
@@ -179,11 +185,13 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
       if (!control.hasAcknowledgedSnapshot(instance.binding.instanceId)) throw Object.assign(new Error('业务许可尚未同步，请稍后重试'), { httpStatus: 503 })
     }
     const path = instance.basePath + route + url.search
+    if (trace) trace.stage = 'gateway-forward'
     // 代理丢弃调用方凭据与伪造控制 Header，由此边界重建实例上下文。
     for (const name of Object.keys(req.headers)) if (name.startsWith('x-harness-') || ['authorization', 'cookie', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'].includes(name)) delete req.headers[name]
     // 受信网关重建公开来源；Runtime 内插件按 X-Forwarded-Host 识别反代，不能继承调用方值。
     req.headers['x-forwarded-host'] = externalOrigin.host
     req.headers['x-forwarded-proto'] = externalOrigin.protocol.replace(':', '')
+    if (trace) req.headers[BUSINESS_REQUEST_ID_HEADER] = trace.id
     req.url = path
     Object.assign(req.headers, control.isUnrestrictedInstance(instance.binding) ? businessAssertionHeaders(assertionFor(instance, context))
       : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), assertionFor(instance, context), req.method || 'GET', path))
@@ -193,6 +201,9 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   const machineAccess = createAgentAccessHandler(assetRoot)
   const externalAccess = createExternalAccessHandler(assetRoot)
   async function handleHttpRequest(req: IncomingMessage, res: ServerResponse) {
+    const action = req.method === 'POST' ? businessSessionAction(instanceRoute.exec(req.url?.split('?', 1)[0] ?? '')?.[3]) : undefined
+    const trace = action ? { id: randomUUID(), action, stage: 'gateway-route' } : undefined
+    if (trace) res.setHeader(BUSINESS_REQUEST_ID_HEADER, trace.id)
     try {
       // 专用接入入口自行认证；任何错误都不能进入既有 DSH 或管理身份回退。
       if (await machineAccess(req, res) || await externalAccess(req, res)) return
@@ -340,7 +351,7 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
           : body.assertion ? signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url)
             : signBusinessAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', req.url))
       }
-      const instance = await prepare(req, 'http', res)
+      const instance = await prepare(req, 'http', trace)
       if (new URL(req.url || '/', instance.origin).pathname === instance.basePath + businessFeedbackPath) {
         if (!instance.feedbackSourceId) throw new FeedbackCaptureError(404, '本实例未启用评测反馈模式')
         if (req.method !== 'POST') throw new FeedbackCaptureError(405, '反馈请求须使用 JSON POST')
@@ -367,10 +378,20 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
         const receipt = await receiveNativeFeedback(assetRoot, instance.binding, instance.feedbackSourceId, request, packet)
         return json(res, 200, { status: receipt.status, feedback_id: receipt.feedback.id, native_version: receipt.feedback.native_version })
       }
-      await proxy.web(req, res, { target: instance.origin })
+      try {
+        await proxy.web(req, res, { target: instance.origin })
+      } catch (error) {
+        const status = logBusinessProxyFailure(trace, error)
+        if (res.destroyed) return
+        if (res.headersSent) { res.destroy(); return }
+        json(res, status, status === 504
+          ? { error: '等待业务实例响应超时', code: 'business_upstream_timeout' }
+          : { error: '业务实例暂时无法连接', code: 'business_upstream_unavailable' })
+      }
     } catch (error) {
       if (error instanceof FeedbackCaptureError && !res.headersSent) return json(res, error.status, { error: error.message })
       const status = (error as { httpStatus?: number }).httpStatus || 403
+      if (trace) logBusinessSessionFailure(trace, trace.stage, status, error)
       const match = /^\/agents\/([a-z0-9-]+)(?:\/instances\/([a-z0-9-]+))?\/$/.exec(req.url || '')
       let selected: BusinessGatewayInstance | undefined
       try { if (match) selected = currentInstances().find(item => item.agentId === match[1] && (!match[2] || item.instanceId === match[2])) } catch { /* 配置失效时保持拒绝。 */ }

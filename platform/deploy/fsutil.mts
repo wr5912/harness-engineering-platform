@@ -1,6 +1,8 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
 export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): string {
   const result = spawnSync(command, args, {
@@ -105,100 +107,46 @@ export function tarExtract(archive: string, directory: string): void {
   run('tar', ['-xzf', archive, '-C', directory, '--no-same-owner'], { timeout: 0 })
 }
 
-// 使用既有 Python 标准库流式处理 ZIP64，保留原生 Harness 和运行依赖中的 Unix 权限与链接。
-const ZIP_SCRIPT = String.raw`
-import os, shutil, stat, sys, time, zipfile
-operation, source, destination, *external = sys.argv[1:]
-if operation == "create":
-    def write_entry(archive, path, relative, details):
-        is_directory = stat.S_ISDIR(details.st_mode)
-        entry = zipfile.ZipInfo(relative + ("/" if is_directory else ""), time.localtime(max(315532800, min(details.st_mtime, 4354819198)))[:6])
-        entry.create_system = 3
-        entry.external_attr = (details.st_mode & 0xffff) << 16 | (0x10 if is_directory else 0)
-        if stat.S_ISLNK(details.st_mode):
-            archive.writestr(entry, os.readlink(path).encode("utf-8"))
-        elif is_directory:
-            archive.writestr(entry, b"")
-        elif stat.S_ISREG(details.st_mode):
-            entry.compress_type = zipfile.ZIP_STORED if relative.endswith((".tar", ".gz", ".xz", ".zip", ".png", ".jpg", ".woff2", ".br")) else zipfile.ZIP_DEFLATED
-            entry.file_size = details.st_size
-            with open(path, "rb") as content, archive.open(entry, "w", force_zip64=details.st_size >= zipfile.ZIP64_LIMIT) as output:
-                shutil.copyfileobj(content, output, 1024 * 1024)
-
-    root = os.path.abspath(source)
-    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
-        for current, directories, files in os.walk(root, followlinks=False):
-            directories.sort()
-            for name in sorted(directories + files):
-                path = os.path.join(current, name)
-                relative = os.path.relpath(path, root).replace(os.sep, "/")
-                write_entry(archive, path, relative, os.lstat(path))
-        if external:
-            path, relative = external
-            details = os.stat(path)
-            if not stat.S_ISREG(details.st_mode) or relative in archive.NameToInfo:
-                raise ValueError("ZIP 外部文件不是普通文件或目标已经存在：" + relative)
-            write_entry(archive, path, relative, details)
-else:
-    root = os.path.realpath(destination)
-    os.makedirs(root, exist_ok=True)
-    directories, links = [], []
-    def contained(path):
-        return os.path.commonpath([root, os.path.realpath(path)]) == root
-    with zipfile.ZipFile(source) as archive:
-        for entry in archive.infolist():
-            name = entry.filename
-            if name.startswith("/") or "\\" in name or ".." in name.split("/"):
-                raise ValueError("ZIP 包含越界路径：" + name)
-            path = os.path.join(root, name)
-            if not contained(os.path.dirname(path)):
-                raise ValueError("ZIP 父目录位于包外：" + name)
-            mode = entry.external_attr >> 16
-            if stat.S_ISLNK(mode):
-                links.append((path, archive.read(entry).decode("utf-8")))
-            elif entry.is_dir():
-                os.makedirs(path, exist_ok=True)
-                directories.append((path, stat.S_IMODE(mode)))
-            else:
-                if not contained(path):
-                    raise ValueError("ZIP 文件位于包外：" + name)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with archive.open(entry) as content, open(path, "wb") as output:
-                    shutil.copyfileobj(content, output, 1024 * 1024)
-                if mode:
-                    os.chmod(path, stat.S_IMODE(mode))
-        for path, target in links:
-            if os.path.isabs(target) or not contained(os.path.join(os.path.dirname(path), target)):
-                raise ValueError("ZIP 链接目标位于包外：" + path)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            os.symlink(target, path)
-        for path, mode in reversed(directories):
-            if mode:
-                os.chmod(path, mode)
-`
+function zipEntry(programRoot?: string) {
+  return realpathSync(programRoot ? join(programRoot, 'platform/deploy/zip.mts') : fileURLToPath(new URL('./zip.mts', import.meta.url)))
+}
 
 export function zipArguments(operation: 'create' | 'extract', source: string, destination: string,
-  external?: { source: string; path: string }): string[] {
+  external?: { source: string; path: string }, programRoot?: string): string[] {
   if (external && (operation !== 'create' || external.path.includes('\\'))) throw new Error('ZIP 外部文件只支持包内相对路径')
-  return ['-c', ZIP_SCRIPT, operation, source, destination, ...(external ? [external.source, safeRelative(external.path)] : [])]
+  return [zipEntry(programRoot), operation, source, destination, ...(external ? [external.source, safeRelative(external.path)] : [])]
 }
 
 export function zipCreate(directory: string, archive: string): void {
   mkdirSync(dirname(archive), { recursive: true })
   writeFileSync(archive, '', { mode: 0o600 }); chmodSync(archive, 0o600)
-  if (!process.env.HEP_PYTHON) throw new Error('ZIP 打包需要先通过统一环境入口选择 HEP_PYTHON')
-  run(process.env.HEP_PYTHON, zipArguments('create', directory, archive), { timeout: 0 })
+  run(process.execPath, zipArguments('create', directory, archive), { timeout: 0 })
 }
 
 export function zipExtract(archive: string, directory: string): void {
-  if (!process.env.HEP_PYTHON) throw new Error('ZIP 解包需要先通过统一环境入口选择 HEP_PYTHON')
-  run(process.env.HEP_PYTHON, zipArguments('extract', archive, directory), { timeout: 0 })
+  run(process.execPath, zipArguments('extract', archive, directory), { timeout: 0 })
 }
 
-/** ZIP 外层安装入口复用同一解压代码；目标机只用已有的归档能力。 */
-export function writeZipInstaller(directory: string, kind: 'platform' | 'agent'): void {
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
-  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/standalone_agent_launcher" install "$@"'
+const zipBootstraps = new Map<string, string>()
+
+/** 宿主 ZIP 工具只提取随包 Node；同一 Node 归档实现负责完整解包。 */
+export function writeZipInstaller(directory: string, kind: 'platform' | 'agent', programRoot?: string): void {
+  const entry = zipEntry(programRoot)
+  let zipBootstrap = zipBootstraps.get(entry)
+  if (!zipBootstrap) {
+    const require = createRequire(programRoot ? join(programRoot, 'platform/plugin/package.json') : new URL('../plugin/package.json', import.meta.url))
+    const { buildSync } = require('esbuild')
+    zipBootstrap = buildSync({ entryPoints: [entry], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
+      banner: { js: "import { createRequire as createZipRequire } from 'node:module'; const require = createZipRequire(import.meta.url);" },
+    }).outputFiles[0].text
+    zipBootstraps.set(entry, zipBootstrap!)
+  }
+  const nodeEntry = kind === 'platform' ? 'install/offline/node/bin/node' : 'runtime/node/bin/node'
+  const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/dsh-dev" install "$@"'
+  const platformNodeArchive = kind === 'platform' ? `elif zip_member 'install/offline/node/*.tar.xz' "$scratch/node.tar.xz" \\
+  && tar -xJOf "$scratch/node.tar.xz" --wildcards '*/bin/node' > "$bundled" && [ -s "$bundled" ]; then
+  chmod 700 "$bundled"; node="$bundled"
+` : ''
   writeFileSync(join(directory, 'install.sh'), `#!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
@@ -206,17 +154,30 @@ if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
 fi
 archive=$(realpath -- "$2"); shift 2
 case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
-media=$(mktemp -d)
-trap 'rm -rf -- "$media"' EXIT
-echo 'install: 正在解压ZIP安装介质' >&2
-python=\${HEP_PYTHON:-$(command -v python3 || true)}
-if [ -n "$python" ] && [ -x "$python" ]; then
-  "$python" -c ${quote(ZIP_SCRIPT)} extract "$archive" "$media"
-elif command -v unzip >/dev/null; then
-  unzip -q "$archive" -d "$media"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+scratch=$(realpath -- "$scratch")
+media="$scratch/media"
+bundled="$scratch/node"
+zip_member() {
+  if command -v unzip >/dev/null && unzip -p "$archive" "$1" > "$2" 2>/dev/null && [ -s "$2" ]; then
+    return 0
+  fi
+  command -v bsdtar >/dev/null && bsdtar -xOf "$archive" --include "$1" > "$2" 2>/dev/null && [ -s "$2" ]
+}
+if zip_member '${nodeEntry}' "$bundled"; then
+  chmod 700 "$bundled"; node="$bundled"
+${platformNodeArchive}elif [ -n "\${HEP_NODE:-}" ] && [ -x "$HEP_NODE" ]; then
+  node="$HEP_NODE"
+elif command -v node >/dev/null; then
+  node=$(command -v node)
 else
-  echo '请先使用系统已有ZIP解压功能解包，再运行包内安装入口；目标无需新增Node或Python运行时。' >&2; exit 2
+  echo '请使用支持 ZIP64 的 unzip 或 bsdtar 提取随包 Node，也可先手动解包再运行包内安装入口。' >&2; exit 2
 fi
+cat > "$scratch/zip.mjs" <<'HEP_ZIP_CODE'
+${zipBootstrap}HEP_ZIP_CODE
+echo 'install: 正在解压ZIP安装介质' >&2
+"$node" "$scratch/zip.mjs" extract "$archive" "$media"
 ${install}
 `, { mode: 0o755 })
   chmodSync(join(directory, 'install.sh'), 0o755)

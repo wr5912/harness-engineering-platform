@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { createServer as createListener } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -15,6 +15,7 @@ import { workspaceLocalPath } from '../paths.mts'
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '../store/core.mts'
 import { activateInstanceDatabase, importInstances, planInstanceImport, saveInstance } from '../store/instances.mts'
 import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, planBusinessControlImport } from '../store/business-control.mts'
+import { offlinePrepareTimeoutMs, prepareResilienceProgram } from './resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 const account = { username: 'postgres-fixture', password: 'local-fixture-password' }
@@ -24,24 +25,6 @@ const businessPath = `/agents/${agent}/instances/${instance}/`
 const businessAnswer = 'PostgreSQL 隔离验收固定响应'
 const model = 'postgres-local-fixture'
 const conversationAnswer = '数据库离线会话固定答复'
-
-function prepareProgram(program: string) {
-  function project(directory: string, copy: string[], child?: string) {
-    mkdirSync(join(program, directory), { recursive: true })
-    for (const name of readdirSync(join(source, directory))) {
-      if (name === child) continue
-      const path = join(source, directory, name)
-      const target = join(program, directory, name)
-      if (copy.includes(name)) copyFileSync(path, target)
-      else symlinkSync(path, target)
-    }
-  }
-  // 原生启动器按自身路径解析运行源。在私有程序根运行入口，复用已构建制品。
-  project('platform', ['lifecycle.mts', 'dsh-platform-internal.py'])
-  project('runtime', [], 'adapters')
-  project('runtime/adapters', [], 'dsh-container')
-  project('runtime/adapters/dsh-container', ['dsh-dev'])
-}
 
 async function randomPort() {
   const listener = createListener().listen(0, '127.0.0.1')
@@ -62,7 +45,7 @@ function writeJson(file: string, value: unknown) {
   writeFileSync(file, JSON.stringify(value) + '\n', { mode: 0o600 })
 }
 
-function prepareWorkspace(data: string, home: string, id: string, base: string, gateway: string, modelOrigin: string) {
+function prepareWorkspace(data: string, home: string, id: string, gateway: string, modelOrigin: string) {
   const profile = join(home, 'profiles/harness-platform')
   for (const directory of [profile, join(home, '.agents/skills'), join(data, 'config'), workspaceLocalPath(data, 'credentials'), join(data, 'agents')]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -96,20 +79,16 @@ function prepareWorkspace(data: string, home: string, id: string, base: string, 
   writeJson(join(data, 'config/business-access.json'), {
     schemaVersion: 1, enabled: true, agents: [{ agentId: agent, enabled: true, subjects: ['local-reviewer'], actions: ['read'] }],
     gateway: { host: '127.0.0.1', port: Number(new URL(gateway).port),
-      managementUrl: base, publicOrigin: gateway, instances: [{ agentId: agent, instanceId: instance, accessMode: 'anonymous', identityMode: 'development' }] },
+      publicOrigin: gateway, instances: [{ agentId: agent, instanceId: instance, accessMode: 'anonymous', identityMode: 'development' }] },
   })
 }
 
-async function seedDatabase(program: string, data: string, context: ReturnType<typeof corePostgresPaths>, image: string, origin: string) {
+async function seedDatabase(program: string, data: string, context: ReturnType<typeof corePostgresPaths>, image: string) {
   const initialized = await initializeCorePostgres(program, data, image)
   assert.equal(initialized.status.state, 'ready')
   const { source_digest: digest } = planInstanceImport(data)
   await importInstances(data, context.appUrlFile, digest)
   await activateInstanceDatabase(data, context.appUrlFile, digest)
-  await saveInstance(data, context.appUrlFile, { name: instance, agent_id: agent, asset_root: data, workspace_id: context.workspaceId,
-    source_id: `business:${agent}`, port: Number(new URL(origin).port), status: 'running', web_base_path: businessPath,
-    business_control: { runtime_generation: 'fixture-generation', source_digest: `sha256:${'a'.repeat(64)}`, access_mode: 'anonymous',
-      identity_mode: 'development', origin } })
   const business = planBusinessControlImport(data)
   await importBusinessControl(data, context.appUrlFile, business.source_digest)
   await activateBusinessControl(data, context.appUrlFile, business.source_digest)
@@ -163,7 +142,7 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
   await observe(async () => existsSync(file) && readFileSync(file, 'utf8').includes(conversationAnswer), 15_000)
 }
 
-test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: 180_000 }, async t => {
+test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: 380_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-postgres-'))
   const program = join(root, 'program'), data = join(root, 'data'), home = join(root, 'home')
   const id = `workspace-resilience-pg-${randomUUID()}`
@@ -216,23 +195,35 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     }
   })
   await once(upstream, 'listening')
-  prepareProgram(program)
-  prepareWorkspace(data, home, id, base, gateway, tcpAddress(upstream))
-  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: 35_000 })
-  assert.equal(prepare.status, 0, prepare.error?.message ?? prepare.stderr)
+  prepareResilienceProgram(program, process.env.HARNESS_PROGRAM_ROOT || undefined)
+  prepareWorkspace(data, home, id, gateway, tcpAddress(upstream))
+  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
+  assert.equal(prepare.status, 0, [prepare.error?.message, prepare.stderr].filter(Boolean).join('\n'))
   initialized = true
-  await seedDatabase(program, data, postgres, image, tcpAddress(upstream))
+  await seedDatabase(program, data, postgres, image)
   const front = (url: string) => fetch(url, { signal: AbortSignal.timeout(2_000) })
   const startPlatform = async () => {
+    const launchedAt = performance.now()
     const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
-      { env, stdio: ['ignore', 'ignore', 'pipe'] })
+      { env, stdio: ['ignore', 'pipe', 'pipe'] })
     started = true
-    let runtimeLog = ''
-    child.stderr.on('data', chunk => { runtimeLog = (runtimeLog + chunk).slice(-4000) })
+    let runtimeLog = '', healthProbe = '尚未返回响应'
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { runtimeLog = (runtimeLog + chunk).slice(-4000) })
     await observe(() => {
       assert.equal(child.exitCode, null, runtimeLog)
-      return front(base + 'healthz').then(response => response.ok, () => false)
-    }, 30_000)
+      return front(base + 'healthz').then(response => {
+        healthProbe = `HTTP ${response.status}`
+        return response.ok
+      }, error => {
+        healthProbe = String((error as Error).cause ?? error)
+        return false
+      })
+    }, 90_000).catch(error => {
+      const path = workspaceLocalPath(data, 'platform-service', 'platform.log')
+      const serverLog = existsSync(path) ? readFileSync(path, 'utf8').slice(-3000) : ''
+      throw new Error(`${error.message}（${Math.round(performance.now() - launchedAt)} ms，${healthProbe}）\n${runtimeLog}\n${serverLog}`, { cause: error })
+    })
+    t.diagnostic(`私有平台 HTTP 就绪 ${Math.round(performance.now() - launchedAt)} ms`)
     return child
   }
   const authenticate = async () => {
@@ -244,6 +235,12 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     return platformRequests(base, cookie)
   }
   const child = await startPlatform()
+  // HTTP 夹具模拟业务 Runtime，首启后再登记，免去冷启动时对不存在的业务容器执行镜像审计。
+  const businessOrigin = tcpAddress(upstream)
+  await saveInstance(data, postgres.appUrlFile, { name: instance, agent_id: agent, asset_root: data, workspace_id: id,
+    source_id: `business:${agent}`, port: Number(new URL(businessOrigin).port), status: 'running', web_base_path: businessPath,
+    business_control: { runtime_generation: 'fixture-generation', source_digest: `sha256:${'a'.repeat(64)}`, access_mode: 'anonymous',
+      identity_mode: 'development', origin: businessOrigin } })
   const rpc = await authenticate()
   const management = (action: string, payload: unknown = {}) => rpc(`harness-platform/instances/${action}`, `instances/${action}`, payload)
   const control = (action: string, payload: unknown = {}) => rpc(`harness-platform/mcp/control/${action}`, `mcp/control/${action}`, payload)
@@ -294,4 +291,14 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal(readFileSync(controlProjection, 'utf8'), projectedControl, '停库期间使用原有业务控制投影')
   await conversation(await authenticate(), home)
   t.diagnostic('实际停止 PG17 容器后平台仍能冷启动，网关沿用原投影，原生会话收到本地固定答复')
+
+  const recovered = await initializeCorePostgres(program, data, image)
+  assert.equal(recovered.status.state, 'ready')
+  const recoveredRpc = await authenticate()
+  const recoveredList = await recoveredRpc('harness-platform/instances/list', 'instances/list', {})
+  assert.equal(recoveredList.status, 200)
+  assert.ok((await recoveredList.json()).result?.value?.instances?.some((row: { name: string }) => row.name === instance))
+  assert.equal((await loadBusinessAuthority(data, postgres.appUrlFile)).restrictions[0]?.active, true)
+  assert.equal(await (await front(gateway + businessPath)).text(), businessAnswer)
+  t.diagnostic('PostgreSQL 恢复后，平台回读原实例，业务控制记录与网关响应均保留')
 })

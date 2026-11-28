@@ -121,6 +121,23 @@ test('默认选择器保持既有宽度及完整描述，扩展菜单在窄屏�
   assert.equal(width, 366); assert.equal(left, 12)
 })
 
+test('软键盘压缩视觉视口时重新放置列表，关闭后释放视口监听', () => {
+  const ui = selector({}, 390)
+  const listeners = new Map()
+  ui.window.visualViewport = { offsetLeft: 0, offsetTop: 0, width: 390, height: 720,
+    addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) }
+  ui.open()
+  ui.window.visualViewport.height = 220
+  listeners.get('resize')(); ui.render()
+  const popup = ui.nodes().find(node => node.props?.className === 'hep-search-popup')
+  assert.equal(popup.props.style.top, 12)
+  assert.equal(popup.props.style.maxHeight, 82)
+  ui.key(popup, 'Escape'); ui.render()
+  assert.equal(listeners.size, 0)
+  assert.equal(ui.node('combobox').props['aria-expanded'], false)
+  assert.ok(ui.focused >= 2)
+})
+
 test('方向键跳过禁用候选，Enter提交身份并关闭弹层及恢复焦点', () => {
   const ui = selector(); ui.open()
   const popup = () => ui.nodes().find(node => node.props?.className === 'hep-search-popup')

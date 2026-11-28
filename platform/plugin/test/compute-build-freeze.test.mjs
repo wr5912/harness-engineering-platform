@@ -7,10 +7,11 @@ import { build } from 'esbuild'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment } from './fixtures/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
-const compiled = mkdtempSync(join(tmpdir(), 'compute-retired-module-'))
+// 保留平台插件的相对位置，让打包后的存储代码可以解析插件依赖。
+const compiled = mkdtempSync(new URL('../../.compute-build-freeze-', import.meta.url))
+test.after(() => rmSync(compiled, { recursive: true, force: true }))
 await build({ entryPoints: [new URL('../src/agents/index.ts', import.meta.url).pathname], outfile: join(compiled, 'agents.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['@deepseek-ai/dsh-client-connection'] })
 const { createAgentsHandler } = await import(`file://${join(compiled, 'agents.mjs')}`)
-test.after(() => rmSync(compiled, { recursive: true, force: true }))
 
 test('旧算力构建、冻结与准备入口不再提供EXP写入能力', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-build-retired-'))

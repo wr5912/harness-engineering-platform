@@ -3,13 +3,11 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
-
 import { defaultAssetRoot, defaultUserDataRoot, workspaceLocalPath } from '../paths.mts'
 import { DEFAULT_PLATFORM_PORT } from '../env/schema.mts'
 import { resolveFullInstallationTargets } from './workspace.mts'
 
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)))
-
 
 type Options = Record<string, string | boolean | undefined>
 
@@ -48,7 +46,6 @@ function componentOf(value: string | undefined) {
 
 function validateOptions(command: string, options: Options): void {
   const values: Record<string, string[]> = {
-    'agent-refresh-linked': ['prefix', 'program-root', 'dependency-projection'],
     'agent-runtime-update': ['prefix', 'program-root'],
     'agent-cleanup': ['prefix'],
     'agent-preview': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'prefix'],
@@ -83,7 +80,6 @@ function validateOptions(command: string, options: Options): void {
     'runtime-image-prune': ['program-root', 'data-root', 'environment', 'image-ids-json'],
   }
   const flags: Record<string, string[]> = {
-    'agent-refresh-linked': [],
     'agent-runtime-update': [],
     'agent-cleanup': [],
     'agent-preview': ['update-assets'], 'agent-pack': [], 'agent-prepare': [],
@@ -134,8 +130,6 @@ function installPort(value: string | undefined, name: string, fallback: number):
 function usage(): string {
   return `用法：
   dsh-deploy agent-runtime-update --prefix <安装目录> [--program-root <目录>]
-  dsh-deploy agent-refresh-linked --prefix <旧版软链接实例目录> [--program-root <目录>] [--dependency-projection <旧依赖投影目录>]
-    从已链接的原生 Harness 刷新投影和挂载来源，保留配置、HOME、镜像和链接源；随后用 ./standalone_agent_launcher restart 生效。
 
   dsh-deploy agent-cleanup --prefix <独立智能体安装目录>
     移除该安装的容器、网络和安装介质，保留标准镜像、Harness、HOME 和会话。
@@ -194,7 +188,7 @@ function usage(): string {
     --evidence-dir <目录>       导出证据目录，默认数据仓本地制品目录
     --seed-file <FILE>          agent-pack 连接与凭据种子；不传时保留原生资产配置和工作区环境
     --expected-candidate-sha256 <摘要>  agent-pack 核对先前预览的实际资产
-    --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./standalone_agent_launcher restart 生效
+    --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./dsh-dev up --replace 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
     --image-archive <tar>       为 agent-prepare 或 agent-pack 指定兼容 standalone 镜像归档
     agent-prepare --mode online 可显式构建缺失的运行资源；agent-pack 使用已有资源。
@@ -260,7 +254,7 @@ function usage(): string {
     --bundle-root <目录>         解包后的安装包根目录（install.sh 会传入）
     --from-prefix <目录>         使用 --update 时指定旧程序根，迁入 ~/hep-lab
     --from-data-root <目录>      与 --from-prefix 一同指定旧数据根
-    --host <IPv4>                平台与业务网关监听地址；跨主机恢复数据根时指定
+    --host <IPv4>                平台监听地址，也是业务网关的缺省监听地址
     --public-url <URL>           NAT 或反代后的平台公开入口；默认与监听地址相同
     --port <端口>                平台端口，默认 ${DEFAULT_PLATFORM_PORT}
     --gateway-port <端口>        业务网关端口；并行部署时指定空闲端口
@@ -325,24 +319,25 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (command === 'agent-runtime-update') {
       const prefix = text(options, 'prefix'), program = resolve(text(options, 'program-root', REPO)!)
       if (!prefix) throw new Error('agent-runtime-update 需要 --prefix')
-      const installed = resolve(prefix), manifest = JSON.parse(readFileSync(join(installed, 'manifest.json'), 'utf8'))
-      const { expectedImage, findAvailableImage, verifyImageInfo } = await import('./image.mts')
+      const installed = resolve(prefix)
+      const { readCurrentAgentPackage, updateAgentRuntime } = await import('./agent/runtime/update.mts')
+      const manifest = readCurrentAgentPackage(installed)
+      const { expectedImage, findAvailableImage, verifyStandaloneImageInfo } = await import('./image.mts')
+      const arch = manifest.package.arch
+      const available = (identity: { id?: string; tag?: string; fingerprint?: string }) => {
+        const local = findAvailableImage(identity)
+        if (!local) return undefined
+        const problems = verifyStandaloneImageInfo(local, { id: identity.id, arch, fingerprint: identity.fingerprint ?? '' })
+        if (problems.length === 0) return local
+        for (const problem of problems) console.error(`hep-deploy warning: ${problem}`)
+        return undefined
+      }
       let expected: ReturnType<typeof expectedImage> | undefined
-      try { expected = expectedImage(program, manifest.package.arch) }
+      try { expected = expectedImage(program, arch) }
       catch (error) { console.error(`hep-deploy warning: 当前镜像来源无法读取：${error instanceof Error ? error.message : error}`) }
-      const image = (expected ? findAvailableImage(expected) : undefined) ?? findAvailableImage(manifest.image ?? {})
-      if (!image) throw new Error('当前主机没有可用的目标 Runtime 镜像；请先导入所需镜像')
-      const problems = verifyImageInfo(image, { arch: manifest.package.arch, fingerprint: expected?.fingerprint })
-      for (const warning of problems) console.error(`hep-deploy warning: ${warning}`)
-      const { updateAgentRuntime } = await import('./agent/runtime/update.mts')
+      const image = (expected && available(expected)) ?? available(manifest.image)
+      if (!image) throw new Error('当前主机没有可用的目标 standalone Runtime 镜像；请先导入所需镜像')
       console.log(JSON.stringify(await updateAgentRuntime(installed, program, { tag: image.repoTags?.[0] ?? image.id, id: image.id, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] ?? '' }), null, 2))
-      return 0
-    }
-    if (command === 'agent-refresh-linked') {
-      const prefix = text(options, 'prefix')
-      if (!prefix) throw new Error('agent-refresh-linked 需要 --prefix')
-      const { refreshLinkedAgentAssets } = await import('./agent/runtime/linked-assets.mts')
-      console.log(JSON.stringify(refreshLinkedAgentAssets(resolve(prefix), resolve(text(options, 'program-root', REPO)!), text(options, 'dependency-projection')), null, 2))
       return 0
     }
     if (command === 'agent-cleanup') {
@@ -528,11 +523,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           const project = createDeploymentSeed(input.assetRoot, async () => {
             const defaults = readBusinessDefault(input.assetRoot, REPO)
             return { policy: { patch: [], default: defaults.default }, environment: {} }
-          }, id => platformGroupUrl(input.assetRoot, id))
+          }, id => platformGroupUrl(input.assetRoot, id, input.programRoot))
           const projected = await project({ agent_id: input.agentId, experiment_id: input.experimentId }, controller.signal)
           seed = projected.seed
           for (const notice of projected.notices) console.error(`agent-pack: ${notice}`)
-          console.error('agent-pack: 已收集当前业务 MCP 配置；自定义模型连接可通过 --seed-file 携带，或安装后使用 ./standalone_agent_launcher configure 重新配置。')
+          console.error('agent-pack: 已收集当前业务 MCP 配置；自定义模型连接可通过 --seed-file 携带，或安装后使用 ./dsh-dev configure 重新配置。')
         }
         const { packAgent } = await import('./agent/pack.mts')
         const result = await packAgent({ ...input, seed }, hooks)
@@ -557,15 +552,24 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         if (readBusinessAssetContract(business) || existsSync(join(dirname(programRoot), '.hep-lab/sources.json'))) {
           verifyBusinessAssetCatalog(business)
         }
+        if (kind !== 'agent' && existsSync(join(dirname(programRoot), '.hep-lab/sources.json'))) {
+          const { verifyWorkspaceBusinessArtifacts } = await import('./workspace-artifacts.mts')
+          const { verifyFrozenCompositionSources } = await import('./frozen-compositions.mts')
+          verifyWorkspaceBusinessArtifacts(business, dataRoot)
+          verifyFrozenCompositionSources(dataRoot)
+        }
         const plan = releasePlan(programRoot, dataRoot, environment)
-        const { prepareRuntimeImage, preparePlatformResources, prepareLocalRuntimeImage } = await import('./prepare.mts')
+        const { prepareRuntimeImage, preparePlatformResources, prepareLocalRuntimeImage, prepareBrowserTools } = await import('./prepare.mts')
         const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
         process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
         try {
           const hooks = { signal: controller.signal, offline: process.env.HEP_OFFLINE === '1', onProgress: (value: any) => console.error(value.message) }
           const { imageArchive: sharedArchive, ...agent } = plan.agent
           if (kind !== 'agent' || sharedArchive) await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, kind === 'agent' ? `business:${agentId}` : undefined, hooks, dataRoot)
-          if (kind !== 'agent') await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
+          if (kind !== 'agent') {
+            await prepareBrowserTools(programRoot, plan.arch, hooks)
+            await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch }, hooks)
+          }
           if (kind !== 'platform') {
             const { inspectAgentResources, prepareAgentResources } = await import('./agent/prepare.mts')
             const source = `business:${agentId}`

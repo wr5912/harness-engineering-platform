@@ -22,6 +22,7 @@ import { workspaceConfigPath } from '../workspace.ts'
 import { mcpRegistryEnabled, type McpCredentialProjection } from '../../../store/mcp-credentials-projection.mts'
 import type { McpConfiguration } from './store.ts'
 import type { ContractStatus, RetainedToolCatalog } from '../../../mcp/contracts.mts'
+import type { McpHttpDiagnostic, McpLocalTransport } from './client-http.ts'
 
 export const { name, Config, validateConfiguration } = manager
 export const inject = manager.inject
@@ -99,6 +100,7 @@ declare module '@deepseek-ai/cordis' {
 /** 平台入口注入服务器能力；业务入口的依赖图不包含 OpenAPI 或编排执行器。 */
 export interface PlatformMcpServices {
   manager: typeof manager
+  mcpLocalTransport?: McpLocalTransport
   publishedService(assetRoot: string, extension: CompositionExtension): any
   compositionClient(assetRoot: string, servers: () => any[], extension: CompositionExtension): {
     compositionHandler: ConnectionRpcHandler; platformClient: any
@@ -209,6 +211,9 @@ export function applyManager(ctx: Context, suppliedConfig: ManagerConfig, platfo
   }))
   const controlHandler = createBusinessControlHandler(assetRoot)
   mcpManager.apply(ctx, { ...config, platformClient, autoMountServers: Boolean(businessRuntime),
+    platformMcpObserver: (diagnostic: McpHttpDiagnostic) =>
+      ctx.logger('harness-platform').info('MCP 链路 %s', JSON.stringify(diagnostic)),
+    platformMcpLocalTransport: platform?.mcpLocalTransport,
     platformExecute: execute,
     platformRetainedTools: platform?.retainedTools,
     platformAssertToolContract: platform?.assertContract,

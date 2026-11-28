@@ -62,13 +62,17 @@ def stop():
     if mode.endswith("failed"): raise RuntimeError("fixture-stop-failed")
     return ""
 if mode.startswith("analysis"):
+    os.environ.pop("DSH_EVAL_DSH_DEV", None)
     m._locked_harness=lambda *args,**kwargs: []
     m._target_route=lambda *_: {"provider":"fixture","model":"fixture"}
     m._review_driver=lambda *_: {"results":[]}
+    m._analysis_instance_id=lambda *args,**kwargs: "a"*32
     def external(command,*,stage,**kwargs):
         if stage=="instance-start": return json.dumps({"image_ref":"fixture"})
         if stage=="authentication": return "http://127.0.0.1:1/?token=fixture-only"
-        if stage=="instance-stop": return stop()
+        if stage=="instance-delete":
+            stop()
+            return json.dumps({"name":command[-3],"deleted":True,"registration_deleted":True})
         raise AssertionError(stage)
     m._run=external
     run_dir=base/"evolution/runs/run-fixture"

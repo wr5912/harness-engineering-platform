@@ -30,12 +30,15 @@ for import_root in (ADAPTER, EVALUATION_SCRIPTS):
     if str(import_root) not in sys.path:
         sys.path.insert(0, str(import_root))
 
-from evaluation_contract import execution_for, load_evaluation
-from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, ProcessCleanupError, analyze, process_error_detail,
-                               review_full, run_cancellable_process, source_diagnosis_mode)
+from evaluation_asset import read_independent_evaluation
+from evaluation_contract import execution_from, load_evaluation
+from instance_startup import EVALUATION_QUEUE_FLAGS, EVALUATION_STARTUP_QUEUE_SECONDS, EVALUATION_STARTUP_WORK_SECONDS
+from scenario_analysis import (SOURCE_DIAGNOSIS_MODES, ProcessCleanupError, analyze, instance_proven_absent,
+                               instance_workspace_environment, process_error_detail, review_full,
+                               run_cancellable_process, source_diagnosis_mode, startup_timeout_detail)
 from source_contract import effective_node, resolve, selected_workspace_image, strict_json
-from run_record import (candidate_digest, prepare_review_model_policy, review_model_contract,
-                        run_input_fingerprint, runs_root)
+from run_record import (candidate_digest, evaluation_instance_contract, evaluation_pg_enabled, prepare_review_model_policy,
+                        review_model_contract, run_input_fingerprint, runs_root, validate_required_mcp_tools)
 
 
 RUN_RECORD = ADAPTER / "run_record.py"
@@ -108,8 +111,9 @@ def run_process(
     input_text: str | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    queue = {"startup_queue_seconds": EVALUATION_STARTUP_QUEUE_SECONDS} if any(flag in command for flag in EVALUATION_QUEUE_FLAGS) else {}
     return run_cancellable_process(command, cwd=REPO, input_text=input_text,
-                                   timeout=timeout, env=env)
+                                   timeout=timeout, env=env, **queue)
 
 
 def checked_process(
@@ -123,7 +127,8 @@ def checked_process(
     try:
         completed = run_process(command, timeout=timeout, input_text=input_text, env=env)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise EvaluationError(f"{label} 未完成：{type(error).__name__}") from error
+        detail = startup_timeout_detail(error.stderr) if "--startup-progress" in command and isinstance(error, subprocess.TimeoutExpired) else ""
+        raise EvaluationError(f"{label} 未完成：{type(error).__name__}{detail}") from error
     if completed.returncode != 0:
         detail = process_error_detail(completed.stderr, "子进程未提供错误说明")
         raise EvaluationError(f"{label} 失败（退出码 {completed.returncode}）：{detail}")
@@ -136,8 +141,9 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
                    model_policy: str | None = None, evaluation_source: str | None = None,
                    concurrency: int = 1, parallel_cases: list[str] | None = None,
                    run_id: str | None = None, expected_inputs_sha256: str | None = None,
-                   instance_name: str | None = None,
-                   source_diagnosis: str = "always") -> str:
+                   instance_name: str | None = None, instance_runtime: dict | None = None,
+                   source_diagnosis: str = "always", independent_evaluation: str | None = None,
+                   required_mcp_tools: list[str] | None = None) -> str:
     command = [
         sys.executable, str(RUN_RECORD), "--repo", str(REPO), "init",
         "--source", source, "--kind", "research", "--executor", executor,
@@ -161,8 +167,12 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
         command.extend(("--source-ref", source_ref))
     if evaluation_source:
         command.extend(("--evaluation-source", evaluation_source))
+    if independent_evaluation:
+        command.extend(("--independent-evaluation", independent_evaluation))
     if mcp_fixture:
         command.extend(("--mcp-fixture", mcp_fixture))
+    for name in required_mcp_tools or []:
+        command.extend(("--required-mcp-tool", name))
     if model_policy:
         command.extend(("--model-policy", model_policy))
     if expected_inputs_sha256:
@@ -171,6 +181,8 @@ def initialize_run(source: str, cases: list[dict], executor: str, selection_mode
         command.extend(("--source-diagnosis", source_diagnosis))
     if instance_name:
         command.extend(("--instance-name", instance_name))
+    if instance_runtime:
+        command.extend(("--instance-runtime", json.dumps(instance_runtime, ensure_ascii=False, separators=(",", ":"))))
     completed = checked_process(command, label="创建 Run", timeout=180)
     initialized_id = completed.stdout.strip()
     if not RUN_ID.fullmatch(initialized_id) or run_id and initialized_id != run_id:
@@ -349,6 +361,8 @@ def dsh_dev_command() -> list[str]:
 def start_instance(source: str, name: str, model_policy_path: str | None = None,
                    source_ref: str | None = None, mcp_fixture: str | None = None) -> dict:
     command = [*dsh_dev_command(), "up", "--source", source, "--mode", "eval", "--name", name]
+    if os.environ.get("DSH_EVAL_DSH_DEV") is None:
+        command.extend(("--startup-progress", "--evaluation-startup"))
     if not mcp_fixture:
         command.extend(("--business-control", str(REPO / "config/business-access.json"),
                         "--business-identity-mode", "development", "--business-access-mode", "anonymous"))
@@ -360,7 +374,7 @@ def start_instance(source: str, name: str, model_policy_path: str | None = None,
         command.extend(("--mcp-fixture", mcp_fixture))
     completed = checked_process(
         command,
-        label="启动 DSH 评测实例", timeout=240, env=os.environ.copy(),
+        label="启动 DSH 评测实例", timeout=EVALUATION_STARTUP_WORK_SECONDS, env=instance_workspace_environment(REPO),
     )
     try:
         report = json.loads(completed.stdout)
@@ -382,9 +396,10 @@ def start_instance(source: str, name: str, model_policy_path: str | None = None,
 
 
 def authentication_url(name: str) -> str:
+    environment = instance_workspace_environment(REPO)
     completed = checked_process(
         [*dsh_dev_command(), "url", name, "--non-interactive"],
-        label="取得 DSH 认证入口", timeout=90, env=os.environ.copy(),
+        label="取得 DSH 认证入口", timeout=90, env=environment,
     )
     url = completed.stdout.strip()
     registry = InstanceRegistry(ADAPTER.parents[2], REPO, NODE_EXECUTABLE)
@@ -397,7 +412,7 @@ def authentication_url(name: str) -> str:
     if manifest.get("business_control"):
         entry = checked_process(
             [NODE_EXECUTABLE, str(ADAPTER / "business.ts"), "--entry", str(REPO), manifest["agent_id"], name],
-            label="核对 DSH 业务网关入口", timeout=30, env=os.environ.copy(),
+            label="核对 DSH 业务网关入口", timeout=30, env=environment,
         )
         if url != json.loads(entry.stdout)["url"]:
             raise EvaluationError("DSH 评测入口与已登记业务网关不一致")
@@ -417,19 +432,35 @@ def authentication_url(name: str) -> str:
 
 
 def stop_instance(name: str) -> bool:
+    environment = instance_workspace_environment(REPO)
     try:
+        registration = InstanceRegistry(ADAPTER.parents[2], REPO, NODE_EXECUTABLE)
+        if os.environ.get("DSH_EVAL_DSH_DEV") is None:
+            target = instances_root(REPO) / name
+            try:
+                manifest = registration.read(target)
+            except FileNotFoundError:
+                if instance_proven_absent(name, repo=REPO):
+                    return True
+            else:
+                instance_id = manifest.get("instance_id")
+                if manifest.get("mode") == "verification" and isinstance(instance_id, str) \
+                        and re.fullmatch(r"[a-f0-9]{32}", instance_id):
+                    # 仅回收本次创建的评测实例；删除事务释放容器和网络、保留 HOME。
+                    result = run_process([*dsh_dev_command(), "delete", "--evaluation-cleanup", name, "--expected-instance-id", instance_id],
+                                         timeout=180, env=environment)
+                    return result.returncode == 0
         completed = run_process(
-            [*dsh_dev_command(), "stop", name], timeout=180, env=os.environ.copy(),
+            [*dsh_dev_command(), "stop", name], timeout=180, env=environment,
         )
-    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt):
         return False
     if completed.returncode != 0:
         return False
     try:
-        registration = InstanceRegistry(ADAPTER.parents[2], REPO, NODE_EXECUTABLE)
         if registration.read(instances_root(REPO) / name).get("business_control"):
             completed = run_process(
-                [*dsh_dev_command(), "delete", name], timeout=180, env=os.environ.copy(),
+                [*dsh_dev_command(), "delete", name], timeout=180, env=environment,
             )
             return completed.returncode == 0
     except FileNotFoundError:
@@ -508,6 +539,8 @@ def run_driver(
     if executor == "api":
         payload["judge_preset_id"] = "evaluation-judge"
         payload["judge_model_route"] = contract["judge_model_route"]
+        if tools := contract.get("required_mcp_tools"):
+            payload["required_mcp_tools"] = tools
     outer_timeout = timeout_seconds * sum(len(case["inputs"]) + 2 for case in cases) + 90
     def collect_results():
         if on_case is None:
@@ -629,6 +662,25 @@ def effective_required_env_names(contract: dict, model_policy_path: str | None,
     return dsh_dev.required_env_names({**contract, "model_policy": policy})
 
 
+def verify_instance_runtime_image(dsh_dev, contract: dict, target: Path, manifest: dict, generation: dict) -> dict:
+    if not generation["running"]:
+        raise EvaluationError("指定实例当前未运行，无法评测")
+    registered = dsh_dev.selected_runtime_image((target, manifest))
+    registered_id = registered.get("image_id")
+    if not isinstance(registered_id, str) or not dsh_dev.IMAGE_ID_RE.fullmatch(registered_id):
+        raise EvaluationError("指定实例缺少可核对的 Runtime 镜像 ID")
+    actual = checked_process(["docker", "inspect", "--format", "{{.Image}}", generation["id"]],
+                             label="核对现有实例实际 Runtime 镜像", timeout=20)
+    if actual.stdout.strip() != registered_id:
+        raise EvaluationError("指定实例实际运行的镜像 ID 与登记不一致")
+    identity = dsh_dev.validate_image_identity(contract, (target, manifest), override=registered)
+    if (identity["image_id"] != registered_id
+        or identity["image_build_fingerprint"] != registered.get("build_fingerprint")
+        or identity["platform"] != registered.get("platform")):
+        raise EvaluationError("指定实例实际镜像指纹或平台与登记不一致")
+    return identity
+
+
 def existing_instance_identity(args: argparse.Namespace, contract: dict) -> dict:
     if getattr(args, "mcp_fixture", None) or getattr(args, "source_check", False):
         raise EvaluationError("指定既有实例不能使用 Mock MCP 或纯来源校验")
@@ -637,6 +689,7 @@ def existing_instance_identity(args: argparse.Namespace, contract: dict) -> dict
     dsh_dev = importlib.util.module_from_spec(spec)
     loader.exec_module(dsh_dev)
     dsh_dev.REPO = REPO
+    dsh_dev.STATE_ROOT = instances_root(REPO)
     try:
         target, manifest = dsh_dev.load_instance(args.instance_name)
         generation = dsh_dev.observe_generation(args.instance_name, manifest)
@@ -647,12 +700,20 @@ def existing_instance_identity(args: argparse.Namespace, contract: dict) -> dict
                                                          "generation": generation, "directory": str(target),
                                                          "model": policy["default"]}),
                                   label="核对指定评测实例", timeout=60)
-        identity = dsh_dev.validate_image_identity(contract, (target, manifest))
+        identity = verify_instance_runtime_image(dsh_dev, contract, target, manifest, generation)
         return {**identity, **json.loads(checked.stdout), "generation": generation,
                 "workspace_path": dsh_dev.registered_workspace_path(manifest),
                 "business_control": manifest["business_control"]}
     except SystemExit as error:
         raise EvaluationError("指定实例的工作区、运行状态、模型或镜像核对失败；未修改实例") from error
+
+
+def instance_runtime_binding(identity: dict) -> dict:
+    return {"name": identity["instance_name"], "container_id": identity["generation"]["id"],
+            "started_at": identity["generation"]["started_at"], "asset_digest": identity["asset_status"]["current_digest"],
+            "runtime_generation": identity["business_control"]["runtime_generation"],
+            "image": {"local_image_tag": identity["image_tag"], "image_id": identity["image_id"],
+                      "build_fingerprint": identity["image_build_fingerprint"], "platform": identity["platform"]}}
 
 
 def dry_run_payload(contract: dict, cases: list[dict], executor: str, requested_mode: str,
@@ -739,6 +800,7 @@ def execute(args: argparse.Namespace) -> int:
                  "instance_stopped": not bool(getattr(args, "instance_name", None)), "cleanup_complete": True}
     if getattr(args, "mcp_fixture", None):
         args.mcp_fixture = str(Path(args.mcp_fixture).expanduser().resolve())
+    required_mcp_tools = validate_required_mcp_tools(getattr(args, "required_mcp_tools", []), args.executor)
     source_only = bool(getattr(args, "source_check", False))
     if source_only and (not args.dry_run or getattr(args, "model_policy", None) or getattr(args, "model", None)):
         raise EvaluationError("--source-check 只用于不指定模型的 --dry-run 来源与 Case 校验")
@@ -751,14 +813,23 @@ def execute(args: argparse.Namespace) -> int:
     if source_only and diagnosis_mode == "on-failure":
         raise EvaluationError("--source-check 无法预览按失败诊断的实际评测输入")
     source_ref = getattr(args, "source_ref", None)
+    independent = getattr(args, "independent_evaluation", None)
+    if independent is not None:
+        if not source_ref or getattr(args, "evaluation_source", None) or getattr(args, "instance_name", None):
+            raise EvaluationError("独立评测必须固定 Git 提交、使用新实例并单独指定评测资产")
+        _path, catalog, receipt = read_independent_evaluation(REPO, independent, args.source,
+                                                              shared_evaluation_store=evaluation_pg_enabled())
     source_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source") if getattr(args, key, None)}
     contract = resolve(args.source, repo=REPO, **source_options)
     if not (source_only or getattr(args, "mcp_fixture", None) or getattr(args, "instance_name", None)):
         contract = {**contract, "image": {**contract["image"], **selected_workspace_image(REPO)}}
     evaluation_path = Path(contract.get("evaluation_path", REPO / "agents" / contract["agent_id"] / "evaluation.md"))
-    catalog = load_evaluation(evaluation_path)
+    if independent is not None:
+        contract["independent_evaluation"] = receipt
+    else:
+        catalog = load_evaluation(evaluation_path)
     case_ids = select_case_ids(catalog, args.case, args.mode)
-    cases = execution_for(evaluation_path, case_ids)
+    cases = execution_from(catalog, case_ids)
     concurrency = getattr(args, "concurrency", 1)
     parallel_cases = getattr(args, "parallel_case", [])
     if not 1 <= concurrency <= 8 or len(set(parallel_cases)) != len(parallel_cases) or any(case_id not in case_ids for case_id in parallel_cases):
@@ -771,11 +842,16 @@ def execute(args: argparse.Namespace) -> int:
                            model_policy_path, expected_model,
                            source_only=source_only)
     plan["source_diagnosis"] = diagnosis_mode
+    if required_mcp_tools:
+        plan["required_mcp_tools"] = required_mcp_tools
     plan["case_schedule"] = {"concurrency": concurrency, "parallel_cases": parallel_cases}
     if getattr(args, "instance_name", None):
         identity = existing_instance_identity(args, contract)
-        args.existing_image = {key: identity[key] for key in ("image_id", "image_build_fingerprint", "platform")}
+        args.instance_runtime = instance_runtime_binding(identity)
+        contract = evaluation_instance_contract(contract, args.instance_name, args.instance_runtime)
         plan["instance"] = {key: identity[key] for key in ("instance_name", "instance_owned", "asset_status", "generation", "image_ref", "workspace_path")}
+        plan["image"] = identity["image_ref"]
+        plan["image_build_fingerprint"] = identity["image_build_fingerprint"]
     if args.compare_to:
         plan["compare_to_run_id"] = args.compare_to
     if source_ref:
@@ -783,6 +859,8 @@ def execute(args: argparse.Namespace) -> int:
         plan["source_snapshot_root"] = contract["source_snapshot_root"]
     if getattr(args, "evaluation_source", None):
         plan["evaluation_source"] = args.evaluation_source
+    if independent is not None:
+        plan["independent_evaluation"] = receipt
     if getattr(args, "mcp_fixture", None):
         projected = checked_process([NODE_EXECUTABLE, str(ADAPTER / "mcp-fixture.mts"), "fixture",
                                      str(Path(contract["candidate_root"]).parent), args.mcp_fixture],
@@ -794,7 +872,7 @@ def execute(args: argparse.Namespace) -> int:
                 prepare_review_model_policy(REPO, contract["agent_id"], model_policy_path, contract=contract)
             digest = candidate_digest(Path(contract["candidate_root"]).parent)
             plan["inputs_sha256"] = run_input_fingerprint(contract, digest, cases, model_policy_path,
-                                                          source_diagnosis=diagnosis_mode)
+                                                          source_diagnosis=diagnosis_mode, required_mcp_tools=required_mcp_tools)
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
     if plan["missing_env_names"]:
@@ -817,7 +895,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
     allocated_dir = runs_root(REPO) / allocated_id if isinstance(allocated_id, str) and RUN_ID.fullmatch(allocated_id) else None
     existed_before = allocated_dir is not None and os.path.lexists(allocated_dir)
     try:
-        selected_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source", "mcp_fixture", "model_policy", "expected_inputs_sha256", "instance_name") if getattr(args, key, None)}
+        selected_options = {key: getattr(args, key, None) for key in ("source_ref", "evaluation_source", "independent_evaluation", "mcp_fixture", "model_policy", "expected_inputs_sha256", "instance_name", "instance_runtime", "required_mcp_tools") if getattr(args, key, None)}
         if getattr(args, "source_diagnosis", "always") != "always":
             selected_options["source_diagnosis"] = args.source_diagnosis
         if allocated_id:
@@ -847,6 +925,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
         write_json(run_dir / "execution.json", execution)
         progress(f"Research Run: {run_id}")
         up_attempted = False
+        start_confirmed = False
         fatal_reason = None
         interrupted = False
         cleanup_failed = False
@@ -914,6 +993,7 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
                 if locked_inputs.get("mcp_fixture"):
                     runtime_options["mcp_fixture"] = str(run_dir / "evidence/mcp-fixture.json")
                 image_identity = start_instance(args.source, instance_name, getattr(args, "model_policy", None), **runtime_options)
+                start_confirmed = True
             else:
                 progress("核对并复用指定 DSH 评测实例；仅创建本次 Case 的会话")
                 image_identity = existing_instance_identity(args, contract)
@@ -923,8 +1003,10 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
             if instance_owned and (image_identity["image_build_fingerprint"] != planned_image["build_fingerprint"]
                                   or planned_image.get("image_id") and image_identity["image_id"] != planned_image["image_id"]):
                 raise EvaluationError("DSH 实际镜像身份与冻结评测输入不一致")
-            if not instance_owned and any(image_identity[key] != value for key, value in getattr(args, "existing_image", {}).items()):
-                raise EvaluationError("指定实例的实际镜像在运行前变化")
+            if not instance_owned and (instance_runtime_binding(image_identity) != args.instance_runtime
+                                       or locked_inputs.get("evaluation_instance") != contract["evaluation_instance"]
+                                       or planned_image != contract["image"]):
+                raise EvaluationError("指定实例的实际镜像、运行代次或资产在评测启动前变化")
             write_json(run_dir / "evidence" / "dsh-image.json", {
                 "schema_version": "1.0",
                 "source_id": contract["source_id"],
@@ -953,7 +1035,8 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
 
             runtime_rows, stop_reason = normalize_runtime_rows(
                 run_driver(
-                    args.executor, auth_url, cases, {**contract, "workspace_path": image_identity["workspace_path"]},
+                    args.executor, auth_url, cases, {**contract, "workspace_path": image_identity["workspace_path"],
+                                                    "required_mcp_tools": locked_inputs.get("required_mcp_tools")},
                     run_dir / "evidence", args.timeout_seconds, image_identity["image_ref"], persist_case,
                     **({"schedule": locked_inputs["case_schedule"]} if "case_schedule" in locked_inputs else {}),
                 ),
@@ -973,9 +1056,9 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
             inputs = json.loads((run_dir / "inputs.lock.json").read_text(encoding="utf-8"))
             rows = [json.loads(line) for line in (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()]
             if review_mode == "ai":
-                progress("启动独立 DSH 分析实例，逐场景复核全部 Case 证据")
+                progress("核对评测证据，准备独立业务复核")
                 analysis = review_full(run_dir, rows, inputs, timeout_seconds=args.timeout_seconds,
-                                       model_policy_path=getattr(args, "model_policy", None))
+                                       model_policy_path=getattr(args, "model_policy", None), repo=REPO)
             else:
                 analysis = analyze(run_dir, rows, inputs, status="completed")
             write_json(run_dir / "analysis.json", analysis)
@@ -997,7 +1080,11 @@ def execute_owned_run(args: argparse.Namespace, contract: dict, cases: list[dict
     except Exception as error:
         fatal_reason = f"evaluation-runtime-{type(error).__name__}"
     finally:
-        cleanup_complete = (stop_instance(instance_name) if up_attempted else True) and not cleanup_failed
+        cleanup_complete = True
+        if up_attempted and (start_confirmed or os.environ.get("DSH_EVAL_DSH_DEV") is not None
+                             or not instance_proven_absent(instance_name, repo=REPO)):
+            cleanup_complete = stop_instance(instance_name)
+        cleanup_complete = cleanup_complete and not cleanup_failed
         stopped = instance_owned and cleanup_complete
         if not cleanup_complete and fatal_reason is None:
             fatal_reason = "instance-stop-unconfirmed"
@@ -1053,7 +1140,11 @@ def main() -> None:
     parser.add_argument("--instance-name", help="复用来源及实际装载一致的既有实例；完成或取消均不停止该实例")
     parser.add_argument("--source-ref", help="固定来源 git:<40位提交>，角色、Case 与运行资产读取同一提交")
     parser.add_argument("--evaluation-source", choices=("source", "current"), help="source 沿用所选来源用例（默认）；current 明确使用当前工作区用例并随 Run 冻结")
+    parser.add_argument("--independent-evaluation", metavar="MANIFEST_SHA256",
+                        help="私有评测工作区使用已授权的独立评测资产")
     parser.add_argument("--mcp-fixture", help="仅本次评测使用的明确 Mock MCP 连接映射 JSON")
+    parser.add_argument("--required-mcp-tool", dest="required_mcp_tools", action="append", default=[],
+                        help="API 评测在每个 Case 的首轮模型请求前核对的原生 MCP 工具名，可重复指定")
     parser.add_argument("--mode", choices=("fast", "full"), default="fast", help="评测档位；默认 fast")
     parser.add_argument(
         "--case", action="append", default=[],
@@ -1083,6 +1174,7 @@ def main() -> None:
     if args.run_id and not RUN_ID.fullmatch(args.run_id):
         parser.error("run_id 必须是小写 run-UUIDv4")
     REPO = args.repo.expanduser().resolve()
+    os.environ["HEP_DATA_ROOT"] = str(REPO)
     os.environ["HARNESS_ASSET_ROOT"] = str(REPO)
     if args.timeout_seconds < 10:
         parser.error("--timeout-seconds 不能小于 10")

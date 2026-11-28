@@ -6,6 +6,7 @@ import { dump, load } from 'js-yaml'
 import { candidateDigest, dataPath } from '../tasks/files.ts'
 import { programRoot } from '../workspace.ts'
 import { businessSource } from './business-source.ts'
+import { readBusinessAssetContract, validateBusinessAsset } from './business-asset-contract.ts'
 import { resolvePreparedAssetDependencies } from './asset-dependencies.ts'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource } from './asset-build-core.ts'
 
@@ -20,7 +21,8 @@ function atomic(file: string, value: string | Uint8Array) { mkdirSync(dirname(fi
 function sourceInfo(root: string, selector: string) {
   if (typeof selector !== 'string' || !selector.startsWith('business:')) throw new BuildError('invalid_request', '请选择 business-agents 中的 Harness 资产')
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
-  return { id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'), readonly: source.tag !== undefined }
+  return { id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'),
+    repository: source.business_repository as string, commit: source.source_commit as string | undefined, readonly: source.tag !== undefined }
 }
 /** 仅检查当前入口的构建证据；不执行业务源码或触发构建。 */
 export function inspectAssetBuild(assetRoot: string, experimentId: string, entryPath?: string) {
@@ -101,6 +103,7 @@ export function createAssetBuildHandler(assetRoot: string) {
     if (typeof entryPath !== 'string' || !entryPath.startsWith('dsh/managed/') || !entryPath.endsWith('.ts') || entryPath.endsWith('.d.ts')) throw new BuildError('invalid_request', '入口必须是 Harness Managed 中的 TypeScript 文件')
     const entry = dataPath(source.candidate, entryPath), outputPath = entryPath.replace(/\.ts$/, '.mjs'), output = dataPath(source.candidate, outputPath)
     const changeFile = source.manifest, changeText = readFileSync(changeFile, 'utf8'), change = load(changeText) as Body
+    const contract = readBusinessAssetContract(source.repository, source.commit)
     const compilerReceipt = assetCompiler().receipt
     let receipts!: Body, buildDigest!: string
     const built = await compileManagedAsset({ candidate: source.candidate, entry, output,
@@ -113,8 +116,14 @@ export function createAssetBuildHandler(assetRoot: string) {
       } }, signal)
     const receipt: Body = { ...receipts, runtime_imports: built.runtime_imports, build_digest: buildDigest, esm_sha256: hash(built.artifact) }
     if (candidateDigest(source.candidate) !== before || readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '编译期间 Harness 已变化，请重新预览')
-    const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, notes: ['仅完成固定编译和类型检查；未装载插件、启动实例或验证业务行为。'] }
-    return { source, before, change, changeFile, changeText, output, artifact: built.artifact, receipt, value: { ...value, preview_sha256: hash(JSON.stringify(value)) } }
+    const updated = { ...change, asset_builds: { ...change.asset_builds, [entryPath]: receipt } }
+    if (!source.readonly) {
+      try { validateBusinessAsset(contract, 'harness', updated, 'harness.yaml') }
+      catch (error) { throw new BuildError('invalid_request', (error as Error).message) }
+    }
+    const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, asset_contract_sha256: contract?.sha256 ?? null,
+      notes: ['仅完成固定编译和类型检查；未装载插件、启动实例或验证业务行为。'] }
+    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt, value: { ...value, preview_sha256: hash(JSON.stringify(value)) } }
   }
   return async (method: string, body: Body, signal?: AbortSignal): Promise<Result> => {
     if (!['preview', 'build'].includes(method)) return { ok: false, error: { code: 'method_not_found', message: '未知资产构建操作' } }
@@ -127,12 +136,14 @@ export function createAssetBuildHandler(assetRoot: string) {
       if (prepared.source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
       if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== prepared.value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
       if (candidateDigest(prepared.source.candidate) !== prepared.before || readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
+      const contractSha256 = readBusinessAssetContract(prepared.source.repository)?.sha256 ?? null
+      if (contractSha256 !== prepared.value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
       const previous = existsSync(prepared.output) ? readFileSync(prepared.output) : null
       atomic(prepared.output, prepared.artifact)
       try {
         if (readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存构建回执前 Harness 已变化')
         const receipt = prepared.receipt
-        atomic(prepared.changeFile, dump({ ...prepared.change, asset_builds: { ...prepared.change.asset_builds, [prepared.receipt.entry_path]: receipt } }, { lineWidth: -1, noRefs: true }))
+        atomic(prepared.changeFile, dump(prepared.updated, { lineWidth: -1, noRefs: true }))
         return { ok: true, value: { experiment_id: prepared.source.id, ...receipt, candidate_sha256: candidateDigest(prepared.source.candidate) } }
       } catch (error) {
         if (existsSync(prepared.output) && hash(readFileSync(prepared.output)) === prepared.receipt.esm_sha256) { if (previous) atomic(prepared.output, previous); else rmSync(prepared.output) }

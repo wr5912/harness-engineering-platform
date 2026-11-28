@@ -17,6 +17,7 @@ isolateBusinessEnvironment(test)
 for (const [definition, name, invalid] of [
   ['harness', 'harness.yaml'],
   ['harness', 'harness-optional-field.yaml'],
+  ['harness', 'harness-asset-build.yaml'],
   ['harness', 'harness-invalid-type.yaml', /must be/],
   ['harness', 'harness-invalid-unknown-field.yaml', /undeclared_label/],
   ['manifest', 'manifest.yaml'],

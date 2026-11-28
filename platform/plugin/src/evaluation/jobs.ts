@@ -513,7 +513,9 @@ export function createEvaluationJobs(assetRoot: string, options: Options) {
     let disposed = false
     const dispose = () => { if (!disposed) { disposed = true; command.dispose?.() } }
     if (read(id).status === 'cancelling') { dispose(); job.process_finished = true; job.exit_code = -1; cleanupFailedCreation(job); throw new EvaluationJobError('creation_cancelled', '评测创建已取消') }
-    const secrets = Object.entries(command.environment ?? {}).filter(([key]) => key !== 'HARNESS_PROGRAM_ROOT').map(([, value]) => value).filter((value): value is string => typeof value === 'string' && value.length > 0)
+    const secrets = Object.entries(command.environment ?? {})
+      .filter(([key]) => !['HEP_ROOT', 'HARNESS_PROGRAM_ROOT', 'HARNESS_PLATFORM_SERVICE_ROOT'].includes(key))
+      .map(([, value]) => value).filter((value): value is string => typeof value === 'string' && value.length > 0)
     const redactJob = (value: string) => options.redact(redactKnownValues(value, secrets))
     return new Promise<any>((resolveCreated, rejectCreated) => {
       let settled = false, output = '', pending = { stdout: '', stderr: '' }, timer: ReturnType<typeof setInterval>

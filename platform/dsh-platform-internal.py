@@ -22,8 +22,11 @@ REPO = Path(__file__).resolve().parent.parent
 PLUGIN = REPO / "platform" / "plugin"
 PROFILE_NAME = "harness-platform"
 PROFILE_FILES = ("package.json", "cordis.patch.yml", "pnpm-workspace.yaml")
+PROFILE_PNPM_CONFIG = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
 PLATFORM_PATCH = "harness-platform.patch.yml"
 MANAGER_PRESET_PATCH_SECTION = "\n# 平台管理 Preset 的 Skill 目录\n"
+PLATFORM_BUNDLE_LINK = "@harness-engineering-platform/harness-platform"
+PROFILE_MIGRATION_OWNER = ".hep-native-pnpm-migration.json"
 WEB = REPO / "runtime" / "adapters" / "dsh-web"
 
 sys.path.insert(0, str(REPO / "runtime/adapters/dsh-container"))
@@ -46,7 +49,7 @@ def node_executable():
 def base_path(applied=None):
     value = (applied if applied is not None else json.loads(
         (asset_root() / "config" / "sites.json").read_text(encoding="utf-8")))["platform"]
-    if not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*", value):
+    if not isinstance(value, str) or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", value):
         raise PlatformError("工作区 config/sites.json 的 platform 基址无效。")
     return value
 
@@ -915,7 +918,7 @@ def publish_migrated_mcp_home(root, existing, patch, original, replacement, cano
 
 
 def link_bundle(profile):
-    bundle = profile / "node_modules" / "@harness-engineering-platform" / "harness-platform"
+    bundle = profile / "node_modules" / PLATFORM_BUNDLE_LINK
     bundle.parent.mkdir(parents=True, exist_ok=True)
     link_program_asset(bundle, PLUGIN, Path("platform/plugin"))
 
@@ -1039,6 +1042,168 @@ def native_pnpm_environment(pnpm, environment):
     return {"HEP_PNPM": pnpm, "PATH": os.pathsep.join((tools, *path))}
 
 
+def legacy_profile_store(profile):
+    metadata = profile / "node_modules/.modules.yaml"
+    if not metadata.is_file():
+        return False
+    import yaml
+    try:
+        value = yaml.safe_load(metadata.read_bytes())
+    except yaml.YAMLError as error:
+        raise PlatformError("无法读取管理助手 Profile 的 pnpm 模块元数据；请检查 .modules.yaml。") from error
+    store = value.get("storeDir") if isinstance(value, dict) else None
+    return isinstance(store, str) and Path(store).name == "v10"
+
+
+def exchange_module_trees(active, replacement):
+    # Node 和 Python 的常规 rename 都无法原子替换非空目录。
+    import ctypes
+    renameat2 = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if renameat2 is None:
+        raise PlatformError("当前系统没有目录原子交换能力；平台 Profile 未更新。")
+    cwd_fd, exchange = -100, 2  # Linux AT_FDCWD, RENAME_EXCHANGE
+    if renameat2(cwd_fd, os.fsencode(active), cwd_fd, os.fsencode(replacement), exchange) != 0:
+        raise PlatformError(f"管理助手 Profile 目录原子交换失败：{os.strerror(ctypes.get_errno())}；平台 Profile 未更新。")
+
+
+def profile_pnpm_config(profile):
+    return {name: (profile / name).read_bytes() for name in PROFILE_PNPM_CONFIG if (profile / name).is_file()}
+
+
+def profile_process_alive(pid, grouped):
+    try:
+        os.kill(-pid if grouped else pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def ensure_native_profile_idle(profile):
+    record = profile / ".plugin-manager/run.json"
+    try:
+        run = json.loads(record.read_bytes())
+        pid = run["pid"]
+        grouped = run["grouped"]
+        if type(pid) is not int or not 0 < pid < 2**31 or not isinstance(grouped, bool):
+            raise ValueError()
+    except FileNotFoundError:
+        return
+    except (TypeError, KeyError, ValueError):
+        raise PlatformError("无法确认原生插件安装已结束；请核对 Profile 的 .plugin-manager/run.json 后重试。") from None
+    if profile_process_alive(pid, grouped):
+        raise PlatformError(f"原生插件包管理操作仍在运行（PID {pid}）；请等操作结束后重试。")
+
+
+def profile_migration_prefix(profile):
+    return f".{profile.name}-hep-pnpm11-"
+
+
+def owned_profile_migrations(profile):
+    for path in profile.parent.glob(profile_migration_prefix(profile) + "*"):
+        marker = path / PROFILE_MIGRATION_OWNER
+        try:
+            directory = path.lstat()
+            owner_file = marker.lstat()
+            if not (stat.S_ISDIR(directory.st_mode) and directory.st_uid == os.getuid()
+                    and not directory.st_mode & 0o077 and stat.S_ISREG(owner_file.st_mode)
+                    and owner_file.st_uid == os.getuid()):
+                continue
+            owner = json.loads(marker.read_bytes())
+            pid = owner["pid"]
+            if owner["profile"] == str(profile) and type(pid) is int and 0 < pid < 2**31:
+                yield path, pid
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+
+
+def ensure_relocatable_modules(staging, modules):
+    for parent, directories, files in os.walk(modules):
+        for name in (*directories, *files):
+            entry = Path(parent) / name
+            if not entry.is_symlink():
+                continue
+            target = Path(os.readlink(entry))
+            destination = Path(os.path.abspath(entry.parent / target))
+            if destination.is_relative_to(staging) and (target.is_absolute() or not destination.is_relative_to(modules)):
+                raise PlatformError("暂存依赖包含不可搬移的本地链接；平台 Profile 未更新。")
+
+
+def migrate_native_profile_store(profile, pnpm, offline):
+    manifest_lock = profile / "package.json.lock"
+    lock_owner = f"{os.getpid()}\n"
+    if not manifest_lock.is_file() or manifest_lock.read_text(encoding="utf-8") != lock_owner:
+        raise PlatformError("管理助手 Profile 迁移须取得原生 package.json 文件锁。")
+    try:
+        # 等待原生安装或另一同类迁移结束后，重新读取其提交结果。
+        ensure_native_profile_idle(profile)
+        for staging, owner in owned_profile_migrations(profile):
+            if not profile_process_alive(owner, grouped=True):
+                shutil.rmtree(staging)
+        if not legacy_profile_store(profile):
+            return
+        modules = profile / "node_modules"
+        lockfile = profile / "pnpm-lock.yaml"
+        if modules.is_symlink() or not lockfile.is_file():
+            raise PlatformError("管理助手 Profile 迁移需要本地 node_modules 目录和 pnpm-lock.yaml。")
+        # 进程组的存活覆盖强杀后仍在写暂存目录的 pnpm 子进程。
+        if os.getpgrp() != os.getpid():
+            os.setpgid(0, 0)
+        with tempfile.TemporaryDirectory(prefix=profile_migration_prefix(profile), dir=profile.parent,
+                                         ignore_cleanup_errors=True) as temp:
+            staging = Path(temp)
+            (staging / PROFILE_MIGRATION_OWNER).write_text(json.dumps({"profile": str(profile), "pid": os.getpid()}))
+            inputs = profile_pnpm_config(profile)
+            for name, data in inputs.items():
+                (staging / name).write_bytes(data)
+            env = {**os.environ, **native_pnpm_environment(pnpm, os.environ),
+                   "npm_config_manage_package_manager_versions": "false"}
+            build_command("管理助手 Profile pnpm 存储迁移", [pnpm, "install", "--frozen-lockfile"]
+                          + (["--offline"] if offline else []), cwd=staging, env=env)
+            staged_modules = staging / "node_modules"
+            try:
+                metadata = json.loads((staged_modules / ".modules.yaml").read_bytes())
+            except (OSError, ValueError):
+                raise PlatformError("暂存 Profile 缺少有效的 pnpm 11 模块元数据；平台 Profile 未更新。") from None
+            store = metadata.get("storeDir", "") if isinstance(metadata, dict) else ""
+            if not (isinstance(store, str) and Path(store).is_absolute() and Path(store).name == "v11"
+                    and not Path(store).resolve().is_relative_to(staging)
+                    and str(metadata.get("packageManager", "")).startswith("pnpm@11.")
+                    and metadata.get("virtualStoreDir") == ".pnpm"):
+                raise PlatformError("暂存 Profile 的 pnpm 存储布局不能迁移；平台 Profile 未更新。")
+            if profile_pnpm_config(profile) != inputs or profile_pnpm_config(staging) != inputs:
+                raise PlatformError("管理助手 Profile 的 pnpm 输入发生变化；请重试准备。")
+            ensure_relocatable_modules(staging, staged_modules)
+            current_bundle = modules / PLATFORM_BUNDLE_LINK
+            if current_bundle.is_symlink():
+                target = staged_modules / PLATFORM_BUNDLE_LINK
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(os.readlink(current_bundle), target_is_directory=True)
+            elif current_bundle.exists():
+                raise PlatformError("原平台插件路径已被文件或目录占用；平台 Profile 未更新。")
+            link_bundle(staging)
+            exchange_module_trees(modules, staged_modules)
+        print("管理助手 Profile 的 pnpm 存储已从 v10 迁移到 v11。", flush=True)
+    finally:
+        # execve 后 PID 保持不变，按原生文件锁协议释放本次锁。
+        if manifest_lock.is_file() and manifest_lock.read_text(encoding="utf-8") == lock_owner:
+            manifest_lock.unlink()
+
+
+def upgrade_legacy_profile(profile, executable, pnpm, offline):
+    legacy = legacy_profile_store(profile)
+    if not legacy and not next(owned_profile_migrations(profile), None):
+        return False
+    if not pnpm:
+        raise PlatformError("旧版管理助手 Profile 迁移缺少锁定的 pnpm；请运行 ./platform/dsh-platform prepare。")
+    command = [node_executable(), str(REPO / "platform/native-profile-store.mts"), executable,
+               sys.executable, __file__, str(profile), pnpm] + (["--offline"] if offline else [])
+    result = build_command("管理助手 Profile 迁移", command)
+    print(result.stdout, end="", flush=True)
+    return legacy
+
+
 def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pnpm=None):
     if use_prebuilt and build_only:
         raise PlatformError("--use-prebuilt 和 --build-only 不能同时使用。")
@@ -1048,17 +1213,18 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
         build_artifacts(home, offline)
         return
     check_workspace()
+    executable, version = runtime_dsh(home)
+    profile = home / "profiles" / PROFILE_NAME
+    migrated = upgrade_legacy_profile(profile, executable, native_pnpm, offline)
     uninstall_codex_connect(home)
     if (REPO / "platform/mcp/lfx/requirements.txt").is_file():
         build_command("LFX 运行环境准备", [node_executable(), str(REPO / "platform/deploy/cli.mts"),
                       "lfx-prepare", "--program-root", str(REPO)] + (["--offline"] if offline else []))
-    executable, version = runtime_dsh(home)
-    profile = home / "profiles" / PROFILE_NAME
     versioned = repository_home(home)
     # 先核对并准备原生 Profile 的依赖，扩展装载路径在制品就绪后填写。
     rendered = rendered_profile(include_extensions=False)
     manifest = profile / "package.json"
-    if not versioned:
+    if not versioned and not migrated:
         rendered["package.json"] = merged_profile_manifest(
             manifest.read_text(encoding="utf-8") if manifest.exists() else rendered["package.json"],
             rendered["package.json"],
@@ -1066,7 +1232,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
     if versioned:
         if offline:
             print("离线模式：使用已安装的 Profile 依赖。", flush=True)
-        else:
+        elif not migrated:
             pnpm = native_pnpm or os.environ.get("HEP_PNPM") or shutil.which("pnpm")
             if not pnpm:
                 raise PlatformError("PATH 中没有 pnpm；请先安装插件构建工具。")
@@ -1109,7 +1275,7 @@ def prepare(home, offline=False, use_prebuilt=False, build_only=False, native_pn
     prepare_mcp_configuration(profile)
     migrate_native_model_key_references(profile)
     link_bundle(profile)
-    if versioned:
+    if versioned or migrated:
         rendered = {PLATFORM_PATCH: rendered[PLATFORM_PATCH]}
     for name, content in rendered.items():
         (profile / name).write_text(content, encoding="utf-8")
@@ -1273,13 +1439,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare", help="安装插件构建依赖、构建并生成独立平台 Profile")
-    prepare_parser.add_argument("--offline", action="store_true", help="跳过 pnpm install，使用安装包内的 node_modules")
+    prepare_parser.add_argument("--offline", action="store_true", help="复用已安装依赖，旧版 Profile 从本地缓存迁移")
     prepare_parser.add_argument("--native-pnpm", help=argparse.SUPPRESS)
     preparation = prepare_parser.add_mutually_exclusive_group()
     preparation.add_argument("--build-only", action="store_true", help="仅构建平台及已声明扩展的制品，不修改 Profile 或运行配置")
     preparation.add_argument("--use-prebuilt", action="store_true", help="使用已有编译产物，只准备运行依赖、Profile 与链接")
     migrate = commands.add_parser("migrate-mcp-home", help=argparse.SUPPRESS)
     migrate.add_argument("--dry-run", action="store_true")
+    native_store = commands.add_parser("migrate-native-profile-store", help=argparse.SUPPRESS)
+    native_store.add_argument("profile", type=Path)
+    native_store.add_argument("pnpm")
+    native_store.add_argument("--offline", action="store_true")
     start_parser = commands.add_parser("start", help="使用全局 DSH 前台启动平台")
     start_parser.add_argument("--port", type=port_value, help="监听端口，默认读取平台安装配置")
     start_parser.add_argument("--host", type=host_value, help="监听 IPv4，默认选择本机局域网地址")
@@ -1288,6 +1458,9 @@ def main():
     start_parser.add_argument("--dry-run", action="store_true", help="只读检查并预览启动参数")
     args = parser.parse_args()
     try:
+        if args.command == "migrate-native-profile-store":
+            migrate_native_profile_store(args.profile, args.pnpm, args.offline)
+            return 0
         home = platform_home()
         if args.command == "prepare":
             prepare(home, offline=args.offline, use_prebuilt=args.use_prebuilt, build_only=args.build_only,

@@ -4,14 +4,15 @@ import { dataPath } from '../plugin/src/tasks/files.ts'
 import { businessArtifactDeclaration, businessArtifactObject, businessArtifactStoreDirectory, copyBusinessArtifact,
   inspectBusinessArtifact, readBusinessArtifactLocks, type BusinessArtifact, type LockedBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
+import { run } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry, type Manifest } from './manifest.mts'
 
 const mediaDirectory = `${bundlePaths.offline}/business-artifacts`
 const declarationPaths = `agents/*/${businessArtifactDeclaration}`
 
-function workspaceLocks(business: string, indexedDeclarations: string[] = []) {
+function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>) {
   const declarations = new Set([...globSync(declarationPaths, { cwd: business }), ...indexedDeclarations])
-  return [...declarations].sort().map(path => {
+  return [...declarations].sort().filter(path => !includedFiles || includedFiles.has(path)).map(path => {
     const candidate = path.split('/').slice(0, 2).join('/')
     const metadata = new Map<string, BusinessArtifact>()
     const artifacts = readBusinessArtifactLocks(dataPath(business, candidate), metadata)
@@ -20,15 +21,30 @@ function workspaceLocks(business: string, indexedDeclarations: string[] = []) {
   })
 }
 
-/** 旧 Git 快照继续携带原位文件；缺失的冻结字节按摘要单独写入介质。 */
-export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string): void {
-  for (const group of workspaceLocks(dataPath(staging, bundlePaths.business))) {
+function* workspaceArtifactObjects(business: string, dataRoot: string, includedFiles?: ReadonlySet<string>) {
+  for (const group of workspaceLocks(business, [], includedFiles)) {
     for (const artifact of group.artifacts) {
-      if (inspectBusinessArtifact(artifact.inline, artifact)) continue
+      if ((!includedFiles || includedFiles.has(`${group.candidate}/${artifact.path}`)) && inspectBusinessArtifact(artifact.inline, artifact)) continue
       const source = businessArtifactObject(dataRoot, artifact)
       if (!inspectBusinessArtifact(source, artifact)) throw new Error(`业务制品缺失：${group.candidate}/${artifact.path}（${artifact.sha256}）`)
-      copyBusinessArtifact(artifact, source, dataPath(staging, `${mediaDirectory}/${artifact.sha256}`), 0o400)
+      yield { artifact, source }
     }
+  }
+}
+
+/** 按将进包的 Git 文件和数据仓对象库检查实际制品。 */
+export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: string): void {
+  const includedFiles = new Set(run('git', ['-C', business, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean))
+  for (const _object of workspaceArtifactObjects(business, dataRoot, includedFiles)) {
+    // 枚举时核对摘要，保持对象库只读。
+  }
+}
+
+/** 旧 Git 快照继续携带原位文件；缺失的冻结字节按摘要单独写入介质。 */
+export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string): void {
+  const business = dataPath(staging, bundlePaths.business)
+  for (const { artifact, source } of workspaceArtifactObjects(business, dataRoot)) {
+    copyBusinessArtifact(artifact, source, dataPath(staging, `${mediaDirectory}/${artifact.sha256}`), 0o400)
   }
 }
 

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { SearchSelect } from '../components/search-select.tsx'
 import { LoadingIndicator } from '../components/loading-indicator.tsx'
+import { HelpTooltip } from '../components/help-tooltip.tsx'
 import { GatewayWindow, GatewayWindows, type GatewayAssistantBridge } from './window.tsx'
 import { CHANNEL, type PlatformNavigation, type PlatformPageProps } from '../protocol.ts'
 import type { PlatformUpdates } from '../realtime/client.ts'
-import { agentAccessActions, businessOperationMethods, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies, type AgentAccessRule, type AgentToolPolicy } from './contracts.ts'
+import { agentAccessActions, businessOperationMethods, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies, type AgentAccessRule, type AgentToolPolicy, type BusinessProviderKind, type InstanceProviderBindings } from './contracts.ts'
 import type { BusinessControlManagementStatus, BusinessProviderView } from './management.ts'
 import { GatewayChart, currentRiskFacts, unrestrictedSynchronized, identityBucket, riskBucket, type GatewayBucket } from './overview.tsx'
 import { ToolPolicyEditor, editableToolPolicy, policyInputError, policyRangeWarnings, effectLabels, toolKinds, toolRuleSummary } from './tool-policy-editor.tsx'
@@ -16,7 +17,7 @@ import { background } from '../background.ts'
 type ProviderDraft = { enabled: boolean; endpoint: string; endpointHidden: boolean; timeout: string }
 type Draft = { revision: string; enabled: boolean; agents: string; operations: string; authentication: ProviderDraft; identityTrust: ProviderDraft
   riskAssessment: ProviderDraft; accessAuthorization: ProviderDraft; inputMarkers: string; operationMarkers: string; reportMarkers: string; base: string }
-type RegisteredInstance = { name: string; agent_id: string; state?: string; observed_at?: string }
+type RegisteredInstance = { name: string; agent_id: string; state?: string; provider_rebind_available?: boolean }
 type InstanceObservation = { phase: 'loading' | 'ready' | 'error'; rows: RegisteredInstance[]; observedAt: string; error: string }
 type McpService = { id: string; name: string; description?: string; enabled?: boolean; tools?: { mode: 'all' | 'selected'; count: number; names: string[] } }
 type AgentCatalog = { agents: { id: string; name?: string; active_experiment?: string | null; version_count?: number }[]; experiments: { id: string; agent_id: string }[] }
@@ -25,6 +26,103 @@ type AgentDescription = { agentId: string; source: { experimentId: string; basis
 type ProviderProbe = { network: 'httpResponded' | 'timeout' | 'noResponse'; httpStatus?: number; checkedAt: string; durationMs: number;
   contractChecked: false; businessChecked: false }
 type Section = 'overview' | 'identity' | 'risk' | 'authorization'
+const providerKindLabels = { authentication: '登录认证', identityTrust: '身份核验', riskAssessment: '风险评估', accessAuthorization: '访问控制' }
+
+type RebindTarget = BusinessControlManagementStatus['instances'][number]
+type RebindPreview = { digest: string; previousBindings?: InstanceProviderBindings; bindings: InstanceProviderBindings; changed: boolean }
+function ProviderBindingsEditor({ instance, entries, rpc, active, onDismiss, onUpdated }: { instance: RebindTarget;
+  entries: BusinessControlManagementStatus['configuration']['providerRegistrations']; rpc: PlatformPageProps['rpc']; active: boolean;
+  onDismiss(): void; onUpdated(message: string): void }) {
+  const [bindings, setBindings] = useState<InstanceProviderBindings>(() => instance.providerBindings ?? {})
+  const [preview, setPreview] = useState<RebindPreview | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [recoveryRequired, setRecoveryRequired] = useState(false)
+  const kinds = (Object.keys(providerKindLabels) as BusinessProviderKind[]).filter(kind => instance.accessMode !== 'anonymous' || kind === 'riskAssessment' || kind === 'accessAuthorization')
+  const describe = (values: InstanceProviderBindings | undefined, kind: BusinessProviderKind) => values?.[kind] ?? (values?.[kind] === null ? '不使用'
+    : values === undefined || kind === 'authentication' || kind === 'identityTrust' ? '沿用平台配置' : '不使用')
+  async function submit(mode: 'preview' | 'apply' | 'recover') {
+    setBusy(true); setError('')
+    try {
+      const result = await rpc.call(CHANNEL, `instances/provider-rebind/${mode}`, { name: instance.instanceId, providerBindings: bindings, digest: preview?.digest })
+      if (!result.ok) {
+        setRecoveryRequired(result.error.code === 'provider_binding_recovery_required')
+        throw new Error(result.error.message)
+      }
+      if (mode === 'preview') setPreview(result.value as RebindPreview)
+      else {
+        const value = result.value as { status: string; revision?: string }
+        onUpdated(value.status === 'rolled_back' ? `${instance.instanceId} 已恢复原绑定。` : `${instance.instanceId} 提供方已更新，运行修订 ${value.revision}。`)
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '未收到实例改绑结果，请重试。'
+      setError(message)
+      setPreview(null)
+    } finally { setBusy(false) }
+  }
+  return <GatewayWindow title={`${instance.instanceId} · 修改提供方绑定`} trigger={null} editing open active={active} disabled={busy} onOpenChange={open => { if (!open) onDismiss() }}>
+    <div className="harness-gateway-provider-fields">
+      {kinds.map(kind => <label key={kind} className="harness-gateway-field"><span>{providerKindLabels[kind]}</span><select disabled={busy || recoveryRequired} value={bindings[kind] === null ? '' : bindings[kind] ?? (kind === 'authentication' || kind === 'identityTrust' ? '@default' : '')} onChange={event => {
+        const next = { ...bindings }, value = event.target.value
+        if (value === '@default') delete next[kind]
+        else next[kind] = value || null
+        setBindings(next); setPreview(null)
+      }}>
+        {(kind === 'authentication' || kind === 'identityTrust') && <option value="@default">沿用平台配置</option>}<option value="">不使用已登记的提供方</option>
+        {entries.filter(entry => entry.kind === kind).map(entry => <option key={entry.id} value={entry.id}>{entry.name ? `${entry.name}（${entry.id}）` : entry.id}</option>)}
+      </select></label>)}
+      {preview && <section aria-label="改绑预览"><p>{preview.changed ? '应用后会重启此实例，保留原镜像、来源、会话和 HOME。进行中的请求可能中断。' : '绑定没有变化。'}</p><dl className="harness-fields">{kinds.map(kind => <div key={kind}><dt>{providerKindLabels[kind]}</dt><dd>{describe(preview.previousBindings ?? undefined, kind)} → {describe(preview.bindings, kind)}</dd></div>)}</dl></section>}
+      {error && <p role="alert">{error}</p>}
+      {busy && <LoadingIndicator label="正在处理提供方绑定" />}
+      {recoveryRequired ? <button type="button" disabled={busy} onClick={() => { background('business-control/ui/provider-rebind', () => submit('recover')) }}>恢复原绑定</button>
+        : <button type="button" disabled={busy || Boolean(preview && !preview.changed)} onClick={() => { background('business-control/ui/provider-rebind', () => submit(preview ? 'apply' : 'preview')) }}>{preview ? '确认改绑并重启' : '预览绑定变更'}</button>}
+    </div>
+  </GatewayWindow>
+}
+
+function ProviderDirectory({ status, busy, save, rpc }: { status: BusinessControlManagementStatus; busy: boolean;
+  save(payload: unknown): Promise<{ ok: boolean; message: string }>; rpc: PlatformPageProps['rpc'] }) {
+  const [selected, setSelected] = useState('')
+  const [message, setMessage] = useState('')
+  const request = useRef(0)
+  const entries = status.configuration.providerRegistrations ?? []
+  const entry = entries.find(item => item.id === selected)
+  return <form key={entry?.id ?? 'new'} className="harness-gateway-provider-fields" aria-label="实例提供方目录" onSubmit={event => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const id = entry?.id ?? String(form.get('id') ?? '').trim()
+    const name = String(form.get('name') ?? '').trim()
+    const endpoint = String(form.get('endpoint') ?? '').trim()
+    const timeout = String(form.get('timeout') ?? '').trim()
+    setMessage('')
+    const attempt = ++request.current
+    background('business-control/provider-directory/save', async () => {
+      const result = await save({ revision: status.revision, registration: { id, kind: form.get('kind'),
+        ...(name ? { name } : {}), ...(endpoint ? { endpoint } : {}), timeoutMs: timeout ? Number(timeout) : null } })
+      if (attempt !== request.current) return
+      setMessage(result.message)
+      if (result.ok) setSelected(id)
+    })
+  }}>
+    <label>服务<select aria-label="已登记服务" value={selected} disabled={busy} onChange={event => { request.current++; setSelected(event.target.value); setMessage('') }}>
+      <option value="">登记新服务</option>{entries.map(item => <option key={item.id} value={item.id}>{item.name || item.id} · {providerKindLabels[item.kind]}</option>)}
+    </select></label>
+    <label>服务标识<input name="id" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" defaultValue={entry?.id} readOnly={!!entry} /></label>
+    <label>类型<select name="kind" defaultValue={entry?.kind ?? 'authentication'}>{Object.entries(providerKindLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    <label>名称<input name="name" defaultValue={entry?.name} maxLength={500} /></label>
+    <label>服务地址<input name="endpoint" type="url" defaultValue={entry?.endpoint} required={!entry?.endpointHidden} /></label>
+    <label>超时（毫秒）<input name="timeout" type="number" min={1} max={60000} defaultValue={entry?.timeoutMs} /></label>
+    <div className="harness-gateway-provider-footer"><button type="button" disabled={busy || !entry?.endpoint} onClick={() => background('business-control/provider-directory/probe', async () => {
+      const attempt = ++request.current
+      try {
+        const result = await rpc.call(CHANNEL, 'mcp/control/probeProvider', { kind: entry!.kind, endpoint: entry!.endpoint, timeoutMs: entry!.timeoutMs })
+        if (attempt === request.current) setMessage(result.ok ? (result.value as ProviderProbe).network === 'httpResponded' ? '地址可达，接口协议待验证。' : '没有收到 HTTP 响应。' : result.error.message)
+      } catch { if (attempt === request.current) setMessage('没有收到探测回执。') }
+    })}>探测连通性</button><button type="submit" className="harness-primary" disabled={busy}>保存登记</button></div>
+    {message && <p role="status">{message}</p>}
+  </form>
+}
+
 const serialized = ({ revision: _revision, base: _base, ...value }: Draft) => JSON.stringify(value)
 const dirty = (draft: Draft) => serialized(draft) !== draft.base
 // 保留键入中的分隔符；保存时由管理入口校验并规范化数组元素。
@@ -99,8 +197,8 @@ function identityResult(value: BusinessControlManagementStatus['agentStatuses'][
   return { label: '待核对', state: 'pending' }
 }
 const configurationTabs = [{ id: 'overview', label: '运行概览' }, { id: 'identity', label: '智能体身份' }, { id: 'risk', label: '风险评估' }, { id: 'authorization', label: '访问控制' }] as const
-function GatewayIcon({ kind }: { kind: 'refresh' | 'external' | 'shield' | 'alert' | 'check' }) {
-  return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{kind === 'refresh' ? <><path d="M20 11a8 8 0 1 0-2.3 6.2" /><path d="M20 4v7h-7" /></> : kind === 'external' ? <><path d="M13 5h6v6" /><path d="m19 5-9 9" /><path d="M19 14v5H5V5h5" /></> : kind === 'shield' ? <><path d="M12 2 4 5v6c0 5 3.4 8.5 8 11 4.6-2.5 8-6 8-11V5l-8-3Z" /><path d="m9 12 2 2 4-4" /></> : kind === 'alert' ? <><path d="m12 3 10 18H2L12 3Z" /><path d="M12 9v5m0 3h.01" /></> : <path d="m4 12 5 5L20 6" />}</svg>
+function GatewayIcon({ kind }: { kind: 'refresh' | 'external' | 'alert' | 'check' }) {
+  return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{kind === 'refresh' ? <><path d="M20 11a8 8 0 1 0-2.3 6.2" /><path d="M20 4v7h-7" /></> : kind === 'external' ? <><path d="M13 5h6v6" /><path d="m19 5-9 9" /><path d="M19 14v5H5V5h5" /></> : kind === 'alert' ? <><path d="m12 3 10 18H2L12 3Z" /><path d="M12 9v5m0 3h.01" /></> : <path d="m4 12 5 5L20 6" />}</svg>
 }
 function changedSections(draft: Draft): Set<Section> {
   const base = JSON.parse(draft.base) as Omit<Draft, 'base' | 'revision'>
@@ -204,6 +302,7 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
   const section = target?.page === 'gateway' ? configurationTabs.find(value => value.id === target.tab)?.id ?? 'overview' : localSection
   const openSection = (next: Section) => { setPreviewOpen(false); setLocalSection(next); onNavigate?.({ page: 'gateway', ...(next === 'overview' ? {} : { tab: next }) }) }
   const [instanceId, setInstanceId] = useState('')
+  const [rebindTarget, setRebindTarget] = useState<RebindTarget | null>(null)
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([])
   const [sessionId, setSessionId] = useState('')
   const [action, setAction] = useState('write')
@@ -222,6 +321,8 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
   const [lastStatusAt, setLastStatusAt] = useState('')
   const [instanceObservation, setInstanceObservation] = useState<InstanceObservation>({ phase: 'loading', rows: [], observedAt: '', error: '' })
   const instanceRead = useRef(0)
+  const instanceReading = useRef<Promise<RegisteredInstance[] | null> | null>(null)
+  const instanceReadQueued = useRef(false)
   const instanceNavigation = useRef(0)
   const requestId = useRef(0)
   const reading = useRef<number | null>(null)
@@ -237,22 +338,36 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
     })
 
   }
-  async function readRegisteredInstances(): Promise<RegisteredInstance[] | null> {
-    const request = ++instanceRead.current
-    setInstanceObservation(previous => ({ ...previous, phase: 'loading', error: '' }))
-    try {
-      const response = await rpc.call(CHANNEL, 'instances/list', {})
-      if (!mounted.current || request !== instanceRead.current) return null
-      if (!response.ok) throw new Error(response.error.message)
-      const value = response.value as { instances?: RegisteredInstance[]; observed_at?: string }
-      if (!Array.isArray(value.instances)) throw new Error('实例登记响应缺少实例列表')
-      const rows = value.instances.filter(row => typeof row.name === 'string' && typeof row.agent_id === 'string')
-      setInstanceObservation({ phase: 'ready', rows, observedAt: value.observed_at || '', error: '' })
-      return rows
-    } catch (error) {
-      if (mounted.current && request === instanceRead.current) setInstanceObservation(previous => ({ ...previous, phase: 'error', error: error instanceof Error ? error.message : '无法读取实例登记' }))
-      return null
+  function readRegisteredInstances(): Promise<RegisteredInstance[] | null> {
+    if (instanceReading.current) {
+      instanceReadQueued.current = true
+      return instanceReading.current
     }
+    const request = ++instanceRead.current
+    setInstanceObservation(previous => previous.phase === 'ready' ? previous : { ...previous, phase: 'loading', error: '' })
+    const pending = (async () => {
+      try {
+        const response = await rpc.call(CHANNEL, 'instances/registrations', {})
+        if (!mounted.current || request !== instanceRead.current) return null
+        if (!response.ok) throw new Error(response.error.message)
+        const value = response.value as { instances?: RegisteredInstance[]; observed_at?: string }
+        if (!Array.isArray(value.instances)) throw new Error('实例登记响应缺少实例列表')
+        const rows = value.instances.filter(row => typeof row.name === 'string' && typeof row.agent_id === 'string')
+        setInstanceObservation({ phase: 'ready', rows, observedAt: value.observed_at || '', error: '' })
+        return rows
+      } catch (error) {
+        if (mounted.current && request === instanceRead.current) setInstanceObservation(previous => ({ ...previous, phase: 'error', error: error instanceof Error ? error.message : '无法读取实例登记' }))
+        return null
+      }
+    })().finally(() => {
+      if (request !== instanceRead.current) return
+      instanceReading.current = null
+      if (!instanceReadQueued.current) return
+      instanceReadQueued.current = false
+      background('business-control/ui/readRegisteredInstances', readRegisteredInstances)
+    })
+    instanceReading.current = pending
+    return pending
   }
   async function viewCurrentInstance(instance: BusinessControlManagementStatus['instances'][number]) {
     const request = ++instanceNavigation.current
@@ -290,7 +405,7 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
     if (!active) return
     background('business-control/ui/readRegisteredInstances', readRegisteredInstances)
     const unsubscribe = updates?.subscribe(() => { if (updates.getSnapshot().domains.includes('instances')) background('business-control/ui/readRegisteredInstances', readRegisteredInstances) })
-    return () => { instanceRead.current++; instanceNavigation.current++; unsubscribe?.() }
+    return () => { instanceRead.current++; instanceReading.current = null; instanceReadQueued.current = false; instanceNavigation.current++; unsubscribe?.() }
   }, [active, rpc, updates])
   useEffect(() => {
     if (!active) return
@@ -341,6 +456,8 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
       if (endpoint === 'saveConfiguration') {
         setDraft(draftOf(value))
         message = '配置已保存；实例是否应用请核对运行概览的回执。'
+      } else if (endpoint === 'saveProviderRegistration') {
+        message = '提供方登记已保存。'
       } else if (endpoint === 'restrict') message = '限制已保存；请核对实例回执。'
       else if (endpoint === 'release') message = value.change?.currentPermission === 'deny'
         ? '所选限制已解除，当前请求仍受其他约束；没有重放业务。'
@@ -492,7 +609,9 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
   const freshFacts = currentRisks.map(value => value.fact).filter(value => Date.parse(value.expiresAt) > Date.now())
   const highRiskCount = freshFacts.filter(value => value.level === 'high').length
   const unknownRiskCount = currentRisks.filter(value => value.bucket === 'unknown').length
-  const automaticRiskEnabled = !!data?.configuration.riskAssessment.configured
+  const defaultRiskEnabled = data?.configuration.riskAssessment.configured === true
+  const automaticRiskEnabled = currentInstances.length ? currentInstances.some(value => value.providerBindings
+    ? !!value.providerBindings.riskAssessment : !isUnrestrictedBusinessAccess(value) && defaultRiskEnabled) : defaultRiskEnabled
   const riskOverview = !automaticRiskEnabled ? '自动评估已关闭' : !currentRisks.length ? '尚无评估' : unknownRiskCount ? '存在未知评估' : !freshFacts.length ? '评估已过期' : `已评估范围内 ${highRiskCount} 项高风险`
   const riskLabel = !automaticRiskEnabled ? '自动评估已关闭' : instanceObservation.phase !== 'ready' ? '实例范围待核对' : !currentRisks.length ? '尚无评估' : unknownRiskCount ? '结果未知' : !freshFacts.length ? '已过期' : highRiskCount ? '高风险' : '当前范围已评估'
   const latestRiskFact = currentRisks.map(value => value.fact).reduce<BusinessControlManagementStatus['riskFacts'][number] | undefined>((latest, fact) => !latest || Date.parse(fact.observedAt) > Date.parse(latest.observedAt) ? fact : latest, undefined)
@@ -538,10 +657,12 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
   }
   return <GatewayWindows assistantVisible={assistantVisible} onAssistantVisibilityChange={onAssistantVisibilityChange} onAssistantReturnChange={onAssistantReturnChange}><main className="harness-mcp-page harness-gateway-page" aria-label="统一网关管理">
       <style>{businessControlStyle}</style>
-      <header className="harness-page-heading harness-gateway-page-heading"><div><span className="harness-gateway-kicker">身份与运行保障</span><h1>统一网关</h1><p>核对智能体身份、风险与访问决定，追踪实例的配置应用。</p></div><span className="harness-gateway-heading-mark" aria-hidden="true"><GatewayIcon kind="shield" /></span></header>
+      <header className="harness-page-heading harness-gateway-page-heading"><h1>统一网关</h1></header>
       {error && <p role="alert">{error}</p>}
       {loadError && <p role="alert">{loadError}{data && `；以下为上次成功读取的状态（${lastStatusAt || '时间未知'}），当前许可需重新核对。`}</p>}
       {notice && <div role="status"><p>{notice}</p>{missingInstance && <button type="button" onClick={() => onNavigate?.({ page: 'instances' })}>前往实例列表</button>}</div>}
+      {data && rebindTarget && <ProviderBindingsEditor instance={rebindTarget} entries={data.configuration.providerRegistrations} rpc={rpc} active={active && section === 'overview'}
+        onDismiss={() => setRebindTarget(null)} onUpdated={message => { setRebindTarget(null); setNotice(message); background('business-control/ui/refresh', refresh) }} />}
       {!data ? <section className="harness-card">{loadError ? <><h2>无法读取统一网关状态</h2><p>当前访问范围和实例回执尚未确认。</p><button type="button" onClick={() => { background('business-control/ui/refresh', refresh) }}>重新读取</button></> : <LoadingIndicator label="读取统一网关状态" block />}</section> : <>
         {conflict && <p role="alert">配置已在其他位置更新，当前草稿已保留。请复制需要的修改，放弃草稿后按最新版本编辑；旧草稿不能覆盖新配置。</p>}
         <div className="harness-gateway-navigation"><nav className="harness-mcp-tabs harness-gateway-main-tabs" role="tablist" aria-label="统一网关视图" onKeyDown={event => {
@@ -565,7 +686,7 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
         {section === 'identity' && <>
         <div className="harness-gateway-detail-links"><GatewayWindow title="身份核验依据" active={active && section === 'identity'} identity={descriptionAgentId}>
           <p className="harness-gateway-description">许可租期上限 2 秒，在线回执目标 2 秒；以下按所选智能体展示已记录依据。</p>
-          <h3>智能体身份与可信来源</h3>{instanceObservation.phase !== 'ready' ? <p>当前实例范围尚未确认，暂不能判断当前身份核验状态。</p> : currentInstances.some(value => !descriptionAgentId || value.agentId === descriptionAgentId) ? <ul className="harness-gateway-list">{data.agentStatuses.filter(value => currentInstanceIds.has(value.instanceId) && (!descriptionAgentId || value.agentId === descriptionAgentId)).map(value => <li key={value.instanceId}>{value.agentId} / {value.instanceId}：{value.authentication.status === 'not_required' ? '无需登录或开发调试，无需身份核验' : `发布身份 ${stateNames[value.authentication.status] ?? value.authentication.status}`}；来源状态 {stateNames[value.trust.status] ?? value.trust.status}<p>{value.authentication.status === 'not_required' ? '直接放行，不进行身份或风险校验。' : `签名最近验证 ${value.authentication.verifiedAt ?? '尚无证据'} · 签名有效期 ${value.authentication.expiresAt ?? '未知'}`} · 来源依据 {value.trust.reason}</p></li>)}</ul> : <p>尚无当前 Agent 身份核验事实。</p>}
+          <h3>智能体身份与可信来源</h3>{instanceObservation.phase !== 'ready' ? <p>当前实例范围尚未确认，暂不能判断当前身份核验状态。</p> : currentInstances.some(value => !descriptionAgentId || value.agentId === descriptionAgentId) ? <ul className="harness-gateway-list">{data.agentStatuses.filter(value => currentInstanceIds.has(value.instanceId) && (!descriptionAgentId || value.agentId === descriptionAgentId)).map(value => <li key={value.instanceId}>{value.agentId} / {value.instanceId}：{value.authentication.status === 'not_required' ? '无需登录或开发调试，无需身份核验' : `发布身份 ${stateNames[value.authentication.status] ?? value.authentication.status}`}；来源状态 {stateNames[value.trust.status] ?? value.trust.status}<p>{value.authentication.status === 'not_required' ? '当前实例无需身份核验。' : `签名最近验证 ${value.authentication.verifiedAt ?? '尚无证据'} · 签名有效期 ${value.authentication.expiresAt ?? '未知'}`} · 来源依据 {value.trust.reason}</p></li>)}</ul> : <p>尚无当前 Agent 身份核验事实。</p>}
           <h3>接入用户会话身份事实</h3><p>会话条目为已保存的观察，不代表实时身份探测。</p>{data.sessionTrustFacts?.some(value => !descriptionAgentId || value.agentId === descriptionAgentId) ? <ul className="harness-gateway-list">{data.sessionTrustFacts.filter(value => !descriptionAgentId || value.agentId === descriptionAgentId).map(value => <li key={value.sessionId}>{instanceObservation.phase === 'ready' && !instanceObservation.rows.some(row => row.name === value.instanceId && row.agent_id === value.agentId) ? '历史对象 · ' : ''}{value.subjectId} / {value.sessionId}：{value.state === 'evidence-held' ? '持有已验证身份记录（非实时探测）' : '身份记录已过期'} · 验证时间 {value.verifiedAt ?? '未知'} · 有效期 {value.expiresAt ?? '未知'} · 观察时间 {value.observedAt}</li>)}</ul> : <p>尚无用户会话信任事实。</p>}
         </GatewayWindow></div>
         </>}
@@ -632,7 +753,7 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
             </section>
           </fieldset></form></GatewayWindow>}
 
-          {section === 'authorization' && <div className="harness-gateway-authorization"><div className="harness-gateway-policy-heading"><h2>访问控制</h2><p>优先由第三方综合当前请求与风险作出访问决定，平台负责按决定执行。</p></div><div className="harness-gateway-policy-object"><label>查看智能体<select aria-label="业务智能体" value={String(activeAgentIndex)} disabled={!agentDrafts.length} onChange={event => setAccessAgentIndex(Number(event.target.value))}>{agentDrafts.map((row, index) => <option key={index} value={index}>{agentCatalog?.agents.find(value => value.id === row.agentId)?.name || row.agentId || `待配置智能体 ${index + 1}`} · {row.agentId || '未选择'}</option>)}</select></label><p>选择对象查看实际决定；第三方连接作用于此工作区，单次结果不代表该智能体永久获准。</p></div><div className="harness-gateway-policy-panels"><form noValidate aria-label="第三方访问控制配置" className="harness-gateway-provider-card" onSubmit={event => { event.preventDefault(); openPreview() }}><header className="harness-gateway-policy-section-heading harness-gateway-provider-heading"><div><h3>第三方访问控制服务</h3><p>{data.configuration.accessAuthorization?.configured ? `${data.configuration.accessAuthorization.mode === 'test-mock' ? '测试模拟服务' : '已配置'} · 已发布实例每次实际操作获取决定` : '尚未配置 · 当前使用手动兜底策略'}</p></div><ProviderProtocolView kind="access-control" rpc={rpc} active={active && section === 'authorization'}/></header><ProviderFields showStatus={false} title="访问控制提供方" kind="accessAuthorization" value={draft.accessAuthorization} current={data.configuration.accessAuthorization ?? { configured: false, endpoint: '', endpointHidden: false, mode: 'unconfigured' }} revision={draft.revision} rpc={rpc} change={value => setDraft({ ...draft, accessAuthorization: value })}/><p className="harness-gateway-provider-note">未配置、超时或无有效响应时，执行已保存的手动兜底策略。第三方明确返回禁止时，继续禁止；关闭风险评估也不会关闭第三方基础授权。</p><div className="harness-gateway-provider-footer"><button type="button" className="harness-gateway-text-button" aria-haspopup="dialog" aria-expanded={manualPolicyOpen} onClick={() => setManualPolicyOpen(true)}>手动兜底策略</button><button type="submit" className="harness-primary" disabled={busy || conflict}>预览配置</button></div></form><GatewayAccessState data={data} selectedAgentId={accessAgent?.agentId ?? ''} selectedServerId={policyServiceId || undefined} registration={instanceObservation} statusLoading={!data && !loadError} statusError={loadError} onNavigateRisk={() => openSection('risk')} onNavigateOverview={() => openSection('overview')} /></div><GatewayWindow title="手动兜底策略" trigger={null} editing open={manualPolicyOpen} onOpenChange={setManualPolicyOpen} active={active && section === 'authorization'} identity={String(accessAgentIndex)} footer={<button type="button" className="harness-primary" disabled={busy || conflict} onClick={openPreview}>预览配置</button>}><form noValidate aria-label="统一网关配置" onSubmit={event => { event.preventDefault(); openPreview() }}><fieldset className="harness-gateway-access harness-gateway-static-policy"><legend className="harness-gateway-visually-hidden">3．访问控制</legend><header className="harness-gateway-policy-section-heading"><div><h3>手动基础范围与条件规则</h3><p>第三方未配置或未返回有效决定时，使用此处已保存策略。</p></div><div className="harness-gateway-policy-actions"><span>{dirtyPages.has('authorization') ? '有未保存更改' : '与已保存配置一致'}</span><button type="button" disabled={busy} aria-haspopup="dialog" aria-expanded={accessSettingsOpen} onClick={() => setAccessSettingsOpen(true)}>Agent高级设置</button></div></header>
+          {section === 'authorization' && <div className="harness-gateway-authorization"><div className="harness-gateway-policy-heading"><h2>访问控制</h2><HelpTooltip label="访问决策说明" text="优先由第三方综合当前请求与风险作出访问决定，平台按决定执行。" active={active} /></div><div className="harness-gateway-policy-object"><label>查看智能体<select aria-label="业务智能体" value={String(activeAgentIndex)} disabled={!agentDrafts.length} onChange={event => setAccessAgentIndex(Number(event.target.value))}>{agentDrafts.map((row, index) => <option key={index} value={index}>{agentCatalog?.agents.find(value => value.id === row.agentId)?.name || row.agentId || `待配置智能体 ${index + 1}`} · {row.agentId || '未选择'}</option>)}</select></label><p>选择对象查看实际决定；第三方连接作用于此工作区，单次结果不代表该智能体永久获准。</p></div><div className="harness-gateway-policy-panels"><form noValidate aria-label="第三方访问控制配置" className="harness-gateway-provider-card" onSubmit={event => { event.preventDefault(); openPreview() }}><header className="harness-gateway-policy-section-heading harness-gateway-provider-heading"><div><h3>第三方访问控制服务</h3><p>{data.configuration.accessAuthorization?.configured ? `${data.configuration.accessAuthorization.mode === 'test-mock' ? '测试模拟服务' : '已配置'} · 已发布实例每次实际操作获取决定` : '尚未配置 · 当前使用手动兜底策略'}</p></div><ProviderProtocolView kind="access-control" rpc={rpc} active={active && section === 'authorization'}/></header><ProviderFields showStatus={false} title="访问控制提供方" kind="accessAuthorization" value={draft.accessAuthorization} current={data.configuration.accessAuthorization ?? { configured: false, endpoint: '', endpointHidden: false, mode: 'unconfigured' }} revision={draft.revision} rpc={rpc} change={value => setDraft({ ...draft, accessAuthorization: value })}/><p className="harness-gateway-provider-note">未配置、超时或无有效响应时，执行已保存的手动兜底策略。第三方明确返回禁止时，继续禁止；关闭风险评估也不会关闭第三方基础授权。</p><div className="harness-gateway-provider-footer"><button type="button" className="harness-gateway-text-button" aria-haspopup="dialog" aria-expanded={manualPolicyOpen} onClick={() => setManualPolicyOpen(true)}>手动兜底策略</button><button type="submit" className="harness-primary" disabled={busy || conflict}>预览配置</button></div></form><GatewayAccessState data={data} selectedAgentId={accessAgent?.agentId ?? ''} selectedServerId={policyServiceId || undefined} registration={instanceObservation} statusLoading={!data && !loadError} statusError={loadError} onNavigateRisk={() => openSection('risk')} onNavigateOverview={() => openSection('overview')} /></div><GatewayWindow title="手动兜底策略" trigger={null} editing open={manualPolicyOpen} onOpenChange={setManualPolicyOpen} active={active && section === 'authorization'} identity={String(accessAgentIndex)} footer={<button type="button" className="harness-primary" disabled={busy || conflict} onClick={openPreview}>预览配置</button>}><form noValidate aria-label="统一网关配置" onSubmit={event => { event.preventDefault(); openPreview() }}><fieldset className="harness-gateway-access harness-gateway-static-policy"><legend className="harness-gateway-visually-hidden">3．访问控制</legend><header className="harness-gateway-policy-section-heading"><div><h3>手动基础范围与条件规则</h3><p>第三方未配置或未返回有效决定时，使用此处已保存策略。</p></div><div className="harness-gateway-policy-actions"><span>{dirtyPages.has('authorization') ? '有未保存更改' : '与已保存配置一致'}</span><button type="button" disabled={busy} aria-haspopup="dialog" aria-expanded={accessSettingsOpen} onClick={() => setAccessSettingsOpen(true)}>Agent高级设置</button></div></header>
             <div className="harness-gateway-policy-context"><div><strong>已保存基础权限：{accessAgent ? (() => { const saved = data.configuration.agents.find(row => row.agentId === accessAgent.agentId); return !saved ? '尚未登记' : data.configuration.enabled && saved.enabled ? '已开放' : '已关闭' })() : '尚未选择智能体'}</strong><p>手动策略仅作兜底；第三方有效决定优先，明确禁止不会回退放行。保存不等于实例已应用；未发布实例仍按开发调试全部放行。</p></div></div>
             {!agentDrafts.length && <div className="harness-gateway-access-empty"><p>{agentDraftMalformed ? 'Agent 原始配置格式异常，内容已保留。请重新读取状态；若仍异常，需要修复配置来源。' : '尚无业务智能体配置。先登记身份，再设置访问范围。'}</p>{!agentDraftMalformed && <button type="button" onClick={addAgent}>配置智能体身份</button>}</div>}
             {accessAgent && <>
@@ -672,28 +793,41 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
         </div>}
         </section>}
         {section === 'overview' && <section className="harness-card harness-composition-detail" aria-label="运行概览">
-        {draft && <section className="harness-gateway-business-entry" aria-label="业务入口"><div><h3>业务入口</h3><p>控制需要登录的业务实例入口；无需登录的实例始终放行，也不停止容器。</p><small>{draft.enabled !== data.configuration.enabled ? '有未保存更改' : data.configuration.enabled ? '已保存：入口开放' : '已保存：入口关闭'}</small></div><label className="harness-gateway-switch-label">开放业务入口<span className="harness-gateway-switch"><input type="checkbox" role="switch" checked={draft.enabled} disabled={busy} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} /><span aria-hidden="true" /></span></label></section>}
+        {draft && <section className="harness-gateway-business-entry" aria-label="业务入口">
+          <div>
+            <h3>业务入口</h3>
+            {draft.enabled !== data.configuration.enabled && <small>已保存：{data.configuration.enabled ? '开放' : '关闭'}</small>}
+          </div>
+          <div className="harness-gateway-business-controls">
+            <label className="harness-gateway-switch-label">开放需登录实例入口<span className="harness-gateway-switch"><input type="checkbox" role="switch" checked={draft.enabled} disabled={busy} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} /><span aria-hidden="true" /></span></label>
+            <HelpTooltip label="业务入口范围说明" text="无需登录的实例仍可访问，容器继续运行。" portal active={active} />
+          </div>
+        </section>}
         {instanceObservation.phase === 'ready' && <div className="harness-gateway-charts" aria-label="统一网关状态概览">
           <GatewayChart title="身份核验" totalLabel="个实例" scope="需要登录的对外服务实例" segments={identitySegments} selected={chartFilter.startsWith('identity:') ? chartFilter.slice(9) : undefined} note={`${currentInstances.filter(instance => identityBucket(instance, data.agentStatuses.find(status => status.instanceId === instance.instanceId)) === 'unrestricted').length} 个匿名或开发实例无需身份核验`} onSelect={key => setChartFilter(`identity:${key}`)}/>
           <GatewayChart title="配置同步" totalLabel="个实例" scope="已观察实例" segments={applySegments} selected={chartFilter.startsWith('apply:') ? chartFilter.slice(6) : undefined} onSelect={key => setChartFilter(`apply:${key}`)}/>
-          <GatewayChart title="风险评估" totalLabel="条评估" scope={automaticRiskEnabled ? "当前实例关联记录（含已过期）" : "自动评估已关闭 · 仅展示已记录事实"} segments={riskSegments} note={automaticRiskEnabled ? "历史记录可在风险评估中查看" : "已记录评估不参与当前许可"} onSelect={key => { setRiskFilter(key); openSection('risk') }}/>
+          <GatewayChart title="风险评估" totalLabel="条评估" scope={automaticRiskEnabled ? "当前实例关联记录（含已过期）" : "自动评估已关闭 · 仅展示已记录事实"} segments={riskSegments} note={automaticRiskEnabled ? undefined : "已记录评估不参与当前许可"} onSelect={key => { setRiskFilter(key); openSection('risk') }}/>
         </div>}
         {attentionInstances.length > 0 && <section className="harness-gateway-attention"><h3>需要处理</h3>{attentionInstances.map(instance => <div key={instance.instanceId}><span><strong>{instance.instanceId}</strong> · {!isCurrentApplied(instance) ? applicationLabel(instance) : '身份异常'}</span><button type="button" onClick={() => { background('business-control/ui/viewCurrentInstance', () => viewCurrentInstance(instance)) }}>查看实例</button></div>)}</section>}
-        <div className="harness-section-heading"><div><h3>当前业务实例</h3>{instanceObservation.observedAt && <small>实例登记核对于 {instanceObservation.observedAt}</small>}</div>{chartFilter && <button type="button" onClick={() => setChartFilter('')}>清除筛选 · {overviewInstances.length} 个实例</button>}</div>
+        <div className="harness-section-heading"><div><h3>当前业务实例</h3>{instanceObservation.observedAt && <small>实例登记核对于 {instanceObservation.observedAt}</small>}</div>{chartFilter && <button type="button" onClick={() => setChartFilter('')}>清除筛选 · {overviewInstances.length} 个实例</button>}<GatewayWindow title="实例提供方目录" editing active={active && section === 'overview'}><ProviderDirectory status={data} busy={busy} rpc={rpc} save={payload => perform('saveProviderRegistration', payload)} /></GatewayWindow></div>
         {instanceObservation.phase === 'ready' && automaticRiskEnabled && data.agentStatuses.some(item => currentInstanceIds.has(item.instanceId) && item.authentication.status !== 'not_required') && (!freshFacts.length || highRiskCount > 0 || unknownRiskCount > 0) && <div className="harness-gateway-risk-notice" role="status"><div><strong>{!currentRisks.length ? '尚无风险评估，当前许可待核对' : !freshFacts.length ? '风险评估已过期，需要复核当前许可' : riskOverview}</strong><p>{!freshFacts.length ? '没有有效评估事实，不等于已确认高风险；请核对评估范围与证据。' : '请核对评估范围与证据，再判断当前许可。'}</p></div><button className="harness-gateway-text-button" type="button" onClick={() => openSection('risk')}>查看评估 →</button></div>}
         {overviewInstances.length ? <div className="harness-table-scroll harness-gateway-overview-table"><table><thead><tr><th>业务实例</th><th>实际装载</th><th>身份核验</th><th>访问配置</th><th>配置应用</th><th><span className="harness-gateway-visually-hidden">操作</span></th></tr></thead><tbody>{overviewInstances.map(value => {
           const identity = data.agentStatuses.find(item => item.instanceId === value.instanceId)
           const access = data.configuration.agents.find(item => item.agentId === value.agentId)
           const outcome = isUnrestrictedBusinessAccess(value) ? { label: '无需核验', state: 'success' } : identityResult(identity)
+          const mode = value.accessMode === 'anonymous' ? '无需登录' : value.identityMode === 'development' ? '开发调试' : undefined
+          const boundChecks = [value.providerBindings?.riskAssessment ? '已绑定风险评估' : '',
+            value.providerBindings?.accessAuthorization ? '已绑定访问控制' : ''].filter(Boolean)
           return <tr key={value.instanceId}><td><strong>{value.instanceId}</strong><small>{agentCatalog?.agents.find(item => item.id === value.agentId)?.name || value.agentId}</small></td>
             <td><span>来源已登记</span><GatewayWindow title={`${value.instanceId} · 来源与代次`} trigger="查看来源与代次" active={active && section === 'overview'} identity={`${value.instanceId}:${value.runtimeGeneration}`}><dl className="harness-fields"><div><dt>实际来源</dt><dd><code>{value.sourceDigest}</code></dd></div><div><dt>该实例固定来源</dt><dd><code>{value.pinnedSourceDigest || '尚未固定'}</code></dd></div><div><dt>当前代次</dt><dd>{value.runtimeGeneration}</dd></div>{isUnrestrictedBusinessAccess(value) && <><div><dt>运行方式</dt><dd>直接放行，无需许可租约</dd></div><div><dt>最近记录同步</dt><dd>{value.synchronization?.lastSuccessAt || '尚无回执'}</dd></div><div><dt>同步状态</dt><dd>{value.synchronization?.lastError || (value.synchronization?.lastSuccessAt ? '记录同步正常' : '待核对')}</dd></div></>}</dl>{isUnrestrictedBusinessAccess(value) && <p>同步失联不阻断交互；恢复连接后继续同步记录。</p>}</GatewayWindow></td>
             <td><span className="harness-gateway-badge" data-state={outcome.state}>● {outcome.label}</span></td>
-            <td>{value.accessMode === 'anonymous' ? '无需登录，全部放行、不评估风险' : value.identityMode === 'development' ? '开发调试，全部放行、不评估风险' : access ? data.enabled && access.enabled ? '已开放' : '已关闭' : '未配置'}</td>
+            <td>{[mode ?? (access ? data.enabled && access.enabled ? '已开放' : '已关闭' : '未配置'), ...boundChecks].join(' · ')}</td>
             <td>{isUnrestrictedBusinessAccess(value) && <small>直接放行，无需许可租约</small>}<span className="harness-gateway-badge" data-state={isCurrentApplied(value) ? 'success' : 'pending'}>● {applicationLabel(value)}</span></td>
-            <td><button className="harness-gateway-text-button" type="button" onClick={() => { setAccessAgentIndex(Math.max(0, agentDrafts.findIndex(row => row.agentId === value.agentId))); openSection('authorization') }}>访问配置</button></td></tr>
+            <td><button className="harness-gateway-text-button" type="button" onClick={() => { setAccessAgentIndex(Math.max(0, agentDrafts.findIndex(row => row.agentId === value.agentId))); openSection('authorization') }}>访问配置</button>
+              {instanceObservation.rows.some(row => row.name === value.instanceId && row.agent_id === value.agentId && row.provider_rebind_available) && <button className="harness-gateway-text-button" type="button" onClick={() => setRebindTarget(value)}>修改提供方绑定</button>}</td></tr>
         })}</tbody></table></div> : <div className="harness-gateway-access-empty"><strong>{instanceObservation.phase !== 'ready' ? '当前实例范围尚未确认' : chartFilter ? '没有符合筛选的实例' : '暂无已登记业务实例'}</strong><p>{instanceObservation.phase === 'ready' ? '配置保存不表示实例已应用。创建实例并取得回执后，这里才会显示实际状态。' : '登记读取完成前不把历史观察标为当前异常或成功。'}</p></div>}
         <section className="harness-gateway-runtime-section" aria-label="运行处置">
-        <div className="harness-section-heading"><h3>运行处置</h3><p>当前限制与手动处理；不代替风险提供方的动态评估。</p></div>
+        <div className="harness-gateway-runtime-heading"><h3>运行处置</h3><HelpTooltip label="运行处置范围说明" text="动态风险评估由风险提供方独立执行。" active={active} /></div>
         <div className="harness-gateway-runtime-layout"><div><h3>当前限制</h3>
         {data.restrictions.some(value => value.active) ? <ul className="harness-gateway-list">{data.restrictions.filter(value => value.active).map(value => <RestrictionRow key={value.id} value={value} sessions={data.sessionTrustFacts ?? []} busy={busy} perform={perform} />)}</ul> : <p>暂无当前限制。</p>}
         </div><section id="gateway-reassess" tabIndex={-1} className="harness-gateway-manual" aria-label="手动添加限制或辅助重评"><h3>手动添加限制或辅助重评</h3><p>仅适用于需要登录的发布实例；无需登录的实例不接受限制或风险重评。</p>
@@ -730,7 +864,7 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
         {draft && <GatewayWindow title="确认保存业务访问配置" trigger={null} editing open={previewOpen} onOpenChange={setPreviewOpen} closeLabel="返回修改" onClose={previewReturn.current ? returnFromPreview : undefined} active={active} disabled={busy}>
           <p>摘要随当前草稿更新；确认后保存以下配置，再按对应版本的实例回执判断应用结果。</p>
           <dl className="harness-gateway-preview-facts"><dt>配置对象</dt><dd>{agentDrafts.map(row => row.agentId || '未选择智能体').join('、') || '尚无业务智能体'}</dd>
-            <dt>业务入口</dt><dd>{draft.enabled ? '开放' : '关闭'} · 单次请求仍需核对</dd>
+            <dt>需登录实例入口</dt><dd>{draft.enabled ? '开放' : '关闭'} · 单次请求仍需核对</dd>
             <dt>访问决策来源</dt><dd>{draft.accessAuthorization.enabled ? '第三方优先；未返回有效决定时使用手动兜底，明确禁止仍禁止' : '未配置第三方，使用手动兜底策略'}</dd><dt>访问控制服务</dt><dd>{draft.accessAuthorization.enabled ? draft.accessAuthorization.endpoint || '保留已配置的私有地址' : '未启用'}</dd><dt>手动兜底范围</dt><dd>{agentDrafts.length ? agentDrafts.map((row, index) => <p key={index}>{row.agentId || '待配置智能体'}：{row.enabled ? '已开放' : '未开放'} · {row.serverIds === undefined ? '按已登记操作开放服务' : row.serverIds.length ? `服务 ${row.serverIds.join('、')}` : '无已选服务'} · 接入用户 {row.subjects.length ? row.subjects.join('、') : '未配置'} · 动作 {row.actions.length ? row.actions.map(value => accessActionNames[value] ?? '未识别历史权限（保留）').join('、') : '未选择'}</p>) : '尚未配置'}</dd>
             <dt>手动兜底条件规则</dt><dd>{agentDrafts.some(row => Array.isArray(row.toolPolicies) && row.toolPolicies.length) ? agentDrafts.flatMap(row => (Array.isArray(row.toolPolicies) ? row.toolPolicies : []).filter(editableToolPolicy).map(policy => <div key={`${row.agentId}:${policy.serverId}`}><strong>{row.agentId} · {serviceCatalog.find(server => server.id === policy.serverId)?.name || policy.serverId}</strong><p>默认：{policy.defaultEffect === 'allow' ? '按基础权限允许' : effectLabels[policy.defaultEffect]} · {policy.rules.length} 条条件规则</p>{policy.rules.map((rule, index) => <p key={index}>{toolRuleSummary(rule, operationDrafts.filter(operation => operation.serverId === policy.serverId).map(operation => ({ id: operation.operationId, label: operation.operationId, kind: operation.kind })))}</p>)}{policyRangeWarnings(policy, row.actions, operationDrafts.filter(operation => operation.serverId === policy.serverId).map(operation => ({ id: operation.operationId, label: operation.operationId, kind: operation.kind }))).map(text => <p key={text} className="harness-gateway-policy-warning">{text}</p>)}</div>)) : '沿用已有基础权限；未新增服务条件策略'}</dd>
             <dt>实际操作目标</dt><dd>{operationDrafts.length ? operationDrafts.map((row, index) => <p key={index}>{row.serverId || '未填写服务'} · {row.operationId || '未填写操作'} · {row.method || '未选方法'} · {row.target || (row.targetHidden ? '原目标已保留' : '未填写目标')}</p>) : '尚未登记操作'}</dd>

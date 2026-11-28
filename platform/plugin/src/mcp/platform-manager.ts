@@ -17,6 +17,8 @@ import { databaseUrlFile } from '../../../store/store.mts'
 import { startMcpContractMonitor } from './contract-monitor.ts'
 import { contractTools } from './contract-tools.ts'
 import { classifyContractError, type ContractError } from '../../../mcp/contracts.mts'
+import { serverFetch } from './http.ts'
+import { ownsLocalAddressAsync } from '../business-control/runtime-address.ts'
 
 function toolError(value: unknown): ContractError | undefined {
   if (!value || typeof value !== 'object') return
@@ -49,6 +51,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
   } : undefined
   applyManager(ctx, config, {
     manager,
+    mcpLocalTransport: { ownsAddress: ownsLocalAddressAsync, fetch: serverFetch },
     ...contractTools(contracts),
     publishedService(assetRoot, extension) {
       const { catalog, revision } = readCompositions(workspaceConfigPath(assetRoot, 'mcp-compositions.json'))

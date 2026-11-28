@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { applyUpdate, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, updateRemote } from '../remote-update.mts'
+import { applyUpdate, cancelPreparation, decodeUpdate, encodeUpdate, inspectUpdate, prepareDependencyDelta, refreshMinimalData, updateRemote } from '../remote-update.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 
 const gitEnvironmentKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS']
@@ -56,6 +56,32 @@ function fixture(t) {
   writeFileSync(join(target.prefix, '.local/installation.json'), JSON.stringify({ schemaVersion: 1, files: [], package: {}, data: {} }))
   return { target, update: { repositories, artifacts: [] } }
 }
+
+test('恢复增量部署时可取消带锁定 pnpm 的离线准备，保留其他进程', t => {
+  const target = { prefix: '/hep-test/program', dataRoot: '/hep-test/data' }
+  const script = join(target.prefix, 'platform/dsh-platform-internal.py')
+  const parents = new Map([[51001, 51002], [51002, 51003], [51003, 1], [51004, 51001], [51005, 1]])
+  let prepareArgs = ['prepare', '--offline', '--native-pnpm', '/hep-test/runtime/pnpm']
+  interceptFs(t, 'readFileSync', (original, args) => {
+    const [, pid, file] = /^\/proc\/(\d+)\/(\w+)$/.exec(String(args[0])) ?? []
+    if (file === 'status') return `PPid:\t${parents.get(Number(pid))}\n`
+    if (file === 'cmdline' && pid === '51001') return ['python3', script, ...prepareArgs].join('\0')
+    if (file === 'cmdline' && pid === '51003') return 'node\0--input-type=module-typescript\0'
+    if (file === 'environ' && pid === '51001') return `HARNESS_ASSET_ROOT=${target.dataRoot}\0`
+    return original(...args)
+  })
+  interceptFs(t, 'readdirSync', (original, args) => args[0] === '/proc' ? [...parents.keys()].map(String) : original(...args))
+  const terminate = t.mock.method(process, 'kill', () => true)
+  for (const validArgs of [prepareArgs, ['prepare', '--offline']]) {
+    prepareArgs = validArgs
+    assert.deepEqual(cancelPreparation(target, 51001), { status: 'prepare-cancelled', pid: 51001 })
+  }
+  prepareArgs = ['start', '--offline', '--native-pnpm', '/hep-test/runtime/pnpm']
+  assert.throws(() => cancelPreparation(target, 51001), /增量工具启动的离线准备进程/)
+  assert.deepEqual(terminate.mock.calls.map(call => call.arguments), [
+    [51004, 'SIGTERM'], [51001, 'SIGTERM'], [51004, 'SIGTERM'], [51001, 'SIGTERM'],
+  ])
+})
 
 test('增量更新保留 inode、现场配置及无关改动；dry-run 和重试不覆盖', t => {
   const { target, update } = fixture(t), file = join(target.prefix, 'asset'), inode = statSync(file).ino

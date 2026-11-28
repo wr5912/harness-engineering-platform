@@ -106,7 +106,11 @@ def _case(case_id: str, title: str, body: str) -> dict[str, object]:
 def load_evaluation(path: Path, *, include_ranges: bool = False) -> dict[str, object]:
     if not path.is_file() or path.is_symlink():
         raise ValueError(f"缺少实体评测文件：{path}")
-    text = path.read_text(encoding="utf-8")
+    return parse_evaluation(path.read_text(encoding="utf-8"), include_ranges=include_ranges)
+
+
+def parse_evaluation(text: str, *, include_ranges: bool = False) -> dict[str, object]:
+    """解析已经读取的评测原文，用于把解析输入与原文字节摘要绑定。"""
     structure = _structure(text)
     for heading in re.finditer(r"^(#{1,6})[ \t]+([^\n]+)$", structure, re.MULTILINE):
         level, title = len(heading[1]), heading[2]

@@ -56,11 +56,13 @@ export function readBusinessArtifactLocks(candidate: string, metadata?: Map<stri
   for (const group of manifest.groups) {
     const checksums = lockedText(candidate, group?.checksums, locks)
     if (checksums === undefined || !Array.isArray(group.files) || !group.files.length) throw new Error('业务制品组缺少校验清单或文件')
+    const directory = group.directory === undefined ? posix.dirname(group.checksums) : group.directory
+    if (typeof directory !== 'string') throw new Error('业务制品组目录必须是 dsh/managed 内的相对路径')
     const records = checksums.trimEnd().split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *]([^\r\n]+)$/.exec(line))
     for (const file of group.files) {
-      if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file)) throw new Error('业务制品组只允许校验清单同目录的文件名')
+      if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file)) throw new Error('业务制品组只允许填写文件名')
       const matches = records.filter(record => record?.[2] === file)
-      const relative = `${posix.dirname(group.checksums)}/${file}`
+      const relative = `${directory}/${file}`
       if (matches.length !== 1 || artifacts.has(relative)) throw new Error(`业务制品需要唯一的内容摘要：${relative}`)
       const sha256 = matches[0]![1]!
       artifacts.set(relative, { path: relative, sha256, inline: managedPath(candidate, relative) })

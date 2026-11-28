@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image.mts'
+import { prepareResilienceProgram } from '../../test/resilience-program.mts'
 
 const repo = new URL('../../..', import.meta.url).pathname
 const selectedPython = process.env.HEP_PYTHON
@@ -12,6 +13,12 @@ assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运�
 const identityResult = spawnSync(selectedPython, [join(repo, 'runtime/adapters/dsh-container/source_contract.py'), '--image-identity-for', 'linux/amd64'], { encoding: 'utf8' })
 assert.equal(identityResult.status, 0, identityResult.stderr)
 const identity = JSON.parse(identityResult.stdout)
+const fileRegistryProgram = mkdtempSync(join(tmpdir(), 'hep-runtime-image-program-'))
+after(() => rmSync(fileRegistryProgram, { recursive: true, force: true }))
+prepareResilienceProgram(fileRegistryProgram, repo)
+mkdirSync(join(fileRegistryProgram, 'config'))
+// 文件登记用例与部署现场的正式 PostgreSQL 配置独立。
+writeFileSync(join(fileRegistryProgram, 'config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
 const id = char => `sha256:${char.repeat(64)}`
 function metadata(char, tag, fingerprint = id(char), arch = 'amd64') {
   return { Id: id(char), Architecture: arch, Os: 'linux', Size: 123456, Created: '2026-11-15T00:00:00Z',
@@ -38,6 +45,8 @@ if (args[0]==='image' && args[1]==='rm') { if(args.includes('--force')) process.
 process.exit(2)
 `, { mode: 0o755 })
   const registry = join(root, '.local/runtime-images/registry.json')
+  const environment = { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, FIXTURE_DOCKER: data, FIXTURE_CALLS: calls,
+    HEP_ROOT: fileRegistryProgram, HARNESS_PROGRAM_ROOT: fileRegistryProgram, HEP_DATA_ROOT: root, HARNESS_ASSET_ROOT: root }
   const python = join(root, 'bin/switch-python')
   if (options.previous) writeFileSync(python, `#!${process.execPath}
 import {readFileSync,writeFileSync} from 'node:fs'; import {join} from 'node:path'; import {execFileSync} from 'node:child_process';
@@ -55,15 +64,18 @@ console.log(JSON.stringify(receipt));
 `, { mode: 0o755 })
   function state(value) { mkdirSync(join(root, '.local/runtime-images'), { recursive: true }); writeFileSync(registry, JSON.stringify({ schemaVersion: 1, environment: 'lab', previousByInstance: {}, ...value })) }
   function call(command, args = [], targetRoot = root) {
-    const result = spawnSync(process.execPath, ['--experimental-strip-types', join(repo, 'platform/deploy/cli.mts'), command, '--data-root', targetRoot, ...args], {
-      cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, FIXTURE_DOCKER: data, FIXTURE_CALLS: calls,
+    const programIndex = args.indexOf('--program-root')
+    const program = programIndex < 0 ? fileRegistryProgram : args[programIndex + 1]
+    const programArgs = programIndex < 0 ? ['--program-root', program] : []
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', join(repo, 'platform/deploy/cli.mts'), command, ...programArgs, '--data-root', targetRoot, ...args], {
+      cwd: repo, encoding: 'utf8', env: { ...environment, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program,
+        HEP_DATA_ROOT: targetRoot, HARNESS_ASSET_ROOT: targetRoot,
         ...(options.previous ? { HEP_PYTHON: python } : {}) },
     })
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
   }
-  return { root, state, call, calls: () => readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse), registry, docker: data,
-    environment: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, FIXTURE_DOCKER: data, FIXTURE_CALLS: calls } }
+  return { root, state, call, calls: () => readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse), registry, docker: data, environment }
 }
 
 test('镜像目录保留实际架构、完整大小/时间和未验证镜像诊断', t => {
@@ -72,13 +84,25 @@ test('镜像目录保留实际架构、完整大小/时间和未验证镜像诊�
   assert.equal(report.items.length, 3)
   const standard = report.items.find(item => item.id === id('a')), wrong = report.items.find(item => item.id === id('b'))
   assert.equal(standard.standard, true)
+  assert.equal(standard.exportable, true)
   assert.equal(standard.size, 123456)
   assert.equal(standard.created, '2026-11-15T00:00:00Z')
   assert.equal(standard.source.kind, 'current-build')
   assert.equal(wrong.arch, 'arm64')
   assert.equal(wrong.standard, false)
+  assert.equal(wrong.exportable, false)
   assert.ok(wrong.warnings.some(value => value.includes('架构不符')))
   assert.equal(report.selected, null)
+})
+
+test('默认登记的镜像字节缺失时显示不可用，即使同名 tag 指向其他镜像', t => {
+  const f = fixture(t, [metadata('b', identity.tag, identity.fingerprint)])
+  f.state({ selected: { id: id('a'), tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint } })
+  const report = f.call('runtime-image-list', ['--arch', 'amd64'])
+  assert.equal(report.selected.id, id('a'))
+  assert.equal(report.selected.local, false)
+  assert.equal(report.selected.exportable, false)
+  assert.equal(report.items[0].local, true)
 })
 
 test('其他dataRoot无容器的默认、登记、pending和回退引用保护同宿主镜像', t => {
@@ -136,14 +160,15 @@ test('清理快照后新增其他工作区引用仍保留镜像，禁止按Image
 
 test('独立proof并发验证保留全部镜像，且不覆写期间Python更新的回退登记', async t => {
   const images = 'abc'.split('').map(char => metadata(char, `hep_standard_image:${char}`, identity.fingerprint))
-  const f = fixture(t, images), barrier = join(f.root, 'barrier'), python = join(f.root, 'bin/barrier-python')
+  const f = fixture(t, images), barrier = join(f.root, 'barrier'), node = join(f.root, 'bin/barrier-node')
   mkdirSync(barrier)
   f.state({ previousByInstance: { instance: { id: id('a') } } })
-  writeFileSync(python, `#!${process.execPath}
-import {existsSync,readdirSync,writeFileSync} from 'node:fs';import {join} from 'node:path';import {execFileSync} from 'node:child_process';import {setTimeout} from 'node:timers/promises';
+  writeFileSync(node, `#!${process.execPath}
+import {existsSync,writeFileSync} from 'node:fs';import {join} from 'node:path';import {execFileSync} from 'node:child_process';import {setTimeout} from 'node:timers/promises';
+const args=process.argv.slice(2);
 const root=process.env.FIXTURE_BARRIER,marker=join(root,String(process.ppid));
-if(!existsSync(marker)){writeFileSync(marker,'ready');const end=Date.now()+10000;while(!existsSync(join(root,'release'))){if(Date.now()>end)throw Error('barrier timeout');await setTimeout(10)}}
-process.stdout.write(execFileSync(${JSON.stringify(selectedPython)},process.argv.slice(2)));
+if(args.includes('--image-identity-for')&&!existsSync(marker)){writeFileSync(marker,'ready');const end=Date.now()+10000;while(!existsSync(join(root,'release'))){if(Date.now()>end)throw Error('barrier timeout');await setTimeout(10)}}
+process.stdout.write(execFileSync(${JSON.stringify(process.execPath)},args));
 `, { mode: 0o755 })
   const pending = ['b', 'c'].map(char => {
     const evidence = join(f.root, `evidence-${char}.json`)
@@ -151,7 +176,7 @@ process.stdout.write(execFileSync(${JSON.stringify(selectedPython)},process.argv
       source_commit: char.repeat(40), source_tree: '2'.repeat(40), image_input_digests: { Dockerfile: id(char) } }))
     return new Promise(resolveDone => {
       const child = spawn(process.execPath, [join(repo, 'platform/deploy/cli.mts'), 'runtime-image-validate', '--data-root', f.root, '--image', id(char), '--evidence', evidence],
-        { env: { ...f.environment, HEP_PYTHON: python, FIXTURE_BARRIER: barrier } })
+        { env: { ...f.environment, HEP_NODE: node, FIXTURE_BARRIER: barrier } })
       let error = ''; child.stderr.on('data', bytes => { error += bytes }); child.stdout.resume()
       child.on('error', error => resolveDone({ code: 1, error: error.message })); child.on('close', code => resolveDone({ code, error }))
     })
@@ -184,6 +209,7 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   const report = f.call('runtime-image-list', ['--arch', 'amd64'])
   assert.equal(report.selected.id, old.Id)
   assert.equal(report.items[0].standard, true)
+  assert.equal(report.items[0].exportable, false)
   assert.equal(report.items[0].source.commit, '1'.repeat(40))
   assert.equal(JSON.parse(readFileSync(f.registry)).selected.id, old.Id)
 })
@@ -255,6 +281,7 @@ test('启用 PostgreSQL 登记后镜像引用采用登记查询，查询失败�
   const program = join(f.root, 'program')
   mkdirSync(join(program, 'config'), { recursive: true })
   mkdirSync(join(program, 'platform/store'), { recursive: true })
+  symlinkSync(join(repo, 'platform/plugin'), join(program, 'platform/plugin'), 'dir')
   const database = join(program, 'config/database-url')
   writeFileSync(database, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
   writeFileSync(join(program, 'config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${database}\n`)
@@ -312,7 +339,7 @@ test('已完成切换缺少前一镜像元信息时仅提醒，不补造回退�
   assert.equal(report.previous, undefined)
   assert.ok(report.warnings.some(value => value.includes('未补写回退目标')))
   assert.deepEqual(JSON.parse(readFileSync(f.registry, 'utf8')).previousByInstance, {})
-  await assert.rejects(rollbackRuntimeInstance(repo, f.root, 'runtime-fixture'), /没有可回退的 Runtime 镜像记录/)
+  await assert.rejects(rollbackRuntimeInstance(fileRegistryProgram, f.root, 'runtime-fixture'), /没有可回退的 Runtime 镜像记录/)
 })
 
 test('已完成切换的前一镜像已删除且无架构登记时只提醒，回执不伪造架构', t => {

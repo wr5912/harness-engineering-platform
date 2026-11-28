@@ -652,12 +652,22 @@ test('编排草稿持久化，旧发布版保持可调用，dry 发布后 Gatewa
     const dry = await compositionRequest(rpc, 'dryRunComposition', { asset: 'host-a' }, { compositionId: entry.id, version: 'draft' })
     assert.equal(dry.value.version.definition.toolName, draft.toolName)
     assert.equal(dry.value.upstreamRequests, 0)
+    assert.match(dry.value.candidateVersionId, /^[a-f0-9]{64}$/)
     assert.deepEqual(calls, [])
     const old = await request('tools/call', { name: entry.published.toolName, arguments: { asset: 'host-a' } })
     assert.equal(JSON.parse(old.result.content[0].text).version.definition.toolName, entry.published.toolName)
     calls.length = 0
-    const published = await rpc('publishComposition', { compositionId: entry.id, version: 'draft', revision: saved.value.revision, input: { asset: 'host-a' } })
+    const publish = expectedVersionId => rpc('publishComposition', { compositionId: entry.id, version: 'draft',
+      revision: saved.value.revision, input: { asset: 'host-a' }, expectedVersionId,
+      expectedCandidateDigest: dry.value.candidateDigest, expectedImplementationDigest: dry.value.version.implementationDigest })
+    assert.equal((await publish('0'.repeat(64))).error.code, 'conflict')
+    const unchanged = (await rpc('list', {})).value
+    assert.equal(unchanged.revision, saved.value.revision)
+    assert.equal(unchanged.compositions[0].publishedVersionId, entry.publishedVersionId)
+    const published = await publish(dry.value.candidateVersionId)
     assert.equal(published.ok, true)
+    assert.equal(published.value.publication.versionId, dry.value.candidateVersionId)
+    assert.equal(published.value.compositions[0].publishedVersionId, dry.value.candidateVersionId)
     assert.equal(published.value.dry.upstreamRequests, 0)
     assert.deepEqual(calls, [])
     assert.equal(published.value.compositions[0].draft, undefined)
@@ -667,6 +677,7 @@ test('编排草稿持久化，旧发布版保持可调用，dry 发布后 Gatewa
     assert.equal((await request('tools/call', { name: entry.published.toolName, arguments: { asset: 'host-a' } })).error.code, -32602)
     const current = await request('tools/call', { name: draft.toolName, arguments: { asset: 'host-a' } })
     assert.equal(JSON.parse(current.result.content[0].text).version.definition.toolName, draft.toolName)
+    assert.deepEqual(calls.filter(call => call.path !== '/openapi.json').map(call => call.path), ['/assets/host-a', '/alerts'])
     assert.deepEqual((await reload('list', {})).value.compositions, published.value.compositions)
   })
 })

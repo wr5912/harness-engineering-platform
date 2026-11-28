@@ -169,7 +169,7 @@ console.log(JSON.stringify(command === 'prepare' ? { args: process.argv.slice(4)
   assert.equal(ready.status, 0, ready.stdout + ready.stderr)
   const prebuilt = run(['prepare', '--offline', '--use-prebuilt'])
   assert.equal(prebuilt.status, 0, prebuilt.stdout + prebuilt.stderr)
-  assert.deepEqual(JSON.parse(prebuilt.stdout).args, ['--offline', '--use-prebuilt'])
+  assert.deepEqual(JSON.parse(prebuilt.stdout).args, ['--offline', '--use-prebuilt', '--native-pnpm', join(runtime, 'bin/pnpm')])
 })
 
 test('管理进程再启动会重新解析受管凭据并保留显式原生环境', () => {

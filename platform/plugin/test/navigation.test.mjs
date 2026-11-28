@@ -35,6 +35,16 @@ test('智能体列表视图独立于右侧详情页签并随地址往返恢复',
   }
 })
 
+test('算力策划深链保留固定提交与带路径的 Git tag，拒绝错误编码和非来源字段', () => {
+  const base = { page: 'agents', agent_id: 'test01', tab: 'compute-variants' }
+  for (const ref of ['a'.repeat(40), 'release%2Fstable']) {
+    const target = { ...base, source_id: `business:test01@${ref}` }
+    assert.deepEqual(readNavigation(navigationHash(target)), target)
+  }
+  assert.deepEqual(readNavigation(navigationHash({ ...base, source_id: 'business:test01@%XX' })), base)
+  assert.deepEqual(readNavigation(navigationHash({ ...base, source_id: 'business:test01@foo%00bar' })), base)
+  assert.deepEqual(readNavigation(navigationHash({ ...base, run_id: 'business:test01@stable' })), base)
+})
 
 test('旧链接保留原样，非法列表视图在读取和写入时均忽略', () => {
   const target = { page: 'agents', agent_id: 'test01', tab: 'assets' }
@@ -113,7 +123,7 @@ function renderPage(source, component, props, initialHash = '#/mcp') {
     history: { pushState(_state, _unused, hash) { location.hash = hash }, replaceState(_state, _unused, hash) { location.hash = hash } } }
   const module = { exports: {} }
   vm.runInNewContext(source, { module, exports: module.exports, require: name => name === 'react' ? react : name === 'react-dom' ? {} : name === '@deepseek-ai/dsh-client-ui-primitives' ? { Tooltip: props => props.children, Switch: function Switch() { return null } } : require(name),
-    window, URL, URLSearchParams, document: { baseURI: 'http://127.0.0.1:3090/', addEventListener() {}, removeEventListener() {} } })
+    window, URL, URLSearchParams, AbortSignal, document: { baseURI: 'http://127.0.0.1:3090/', addEventListener() {}, removeEventListener() {} } })
   const render = () => { let count = 0; do { if (++count > 20) throw new Error('render loop'); cursor = 0; effects = []; changed = false; tree = module.exports[component](props); effects.forEach(effect => effect()) } while (changed); return tree }
   function nodes(value) { if (!arguments.length) value = tree; return Array.isArray(value) ? value.flatMap(item => nodes(item)) : value && typeof value === 'object' ? [value, ...nodes(value.props?.children)] : [] }
   const text = value => Array.isArray(value) ? value.map(text).join('') : value && typeof value === 'object' ? text(value.props?.children) : String(value ?? '')

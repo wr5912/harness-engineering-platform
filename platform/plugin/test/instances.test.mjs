@@ -15,6 +15,18 @@ function assertGatewayLock(root, expected) {
   finally { closeSync(descriptor) }
 }
 
+test('存量提供方改绑要求管理身份及有效确认摘要', async t => {
+  const { module, cleanup } = await loadModule(), fx = fixture()
+  t.after(cleanup); t.after(fx.cleanup)
+  const handler = module.createInstancesHandler(fx.root)
+  const signal = new AbortController().signal
+  const request = { name: 'running-one', providerBindings: { authentication: 'mock-auth' } }
+  const forbidden = await handler('provider-rebind/apply', request, signal, { principal: { kind: 'bearer' } })
+  assert.equal(forbidden.error.code, 'forbidden')
+  const invalidDigest = await handler('provider-rebind/apply', request, signal, { principal: { kind: 'owner' } })
+  assert.match(invalidDigest.error.message, /提供方绑定预览无效/)
+})
+
 async function loadModule() {
   const temp = mkdtempSync(join(tmpdir(), 'harness-platform-instances-build-'))
   const outfile = join(temp, 'instances.mjs')
@@ -655,8 +667,6 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   t.after(() => { fx.cleanup(); cleanup(); if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
   mkdirSync(join(fx.root, 'config'), { recursive: true })
   const accessPath = join(fx.root, 'config/business-access.json')
-  const originalAccess = JSON.parse(readFileSync(accessPath, 'utf8'))
-  writeFileSync(accessPath, JSON.stringify({ ...originalAccess, gateway: { ...originalAccess.gateway, managementUrl: 'http://127.0.0.1:18120' } }))
   const handler = module.createInstancesHandler(fx.root)
   const source = 'business:real-agent', name = 'new-business'
   const item = { operation: 'create', name, source }
@@ -669,7 +679,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   const result = await handler('run', { ...item, expected_source_id: source, expected_source_digest: preview.value.plan.business_control.source_digest }, signal)
   assert.equal(result.value.ok, true, JSON.stringify(result))
   const access = JSON.parse(readFileSync(accessPath, 'utf8'))
-  assert.equal(access.gateway.managementUrl, 'http://127.0.0.1:18120')
+  assert.equal(access.gateway.publicOrigin, 'http://business.example:53105')
   assert.deepEqual(access.gateway.instances, [{ agentId: 'real-agent', instanceId: name, sourceId: source, sourceDigest: 'sha256:' + 'a'.repeat(64), accessMode: 'anonymous', identityMode: 'development' }])
   const entryResult = await handler('url', { name }, signal)
   assert.equal(entryResult.ok, true, JSON.stringify(entryResult))
@@ -879,7 +889,7 @@ test('preview uses real sources and rejects invented sources', async () => {
   }
 })
 
-test('开发实例默认有可写任务目录，发布和评测实例只读', async t => {
+test('托管开发和发布实例默认有可写任务目录，非托管实例保持只读', async t => {
   const { module, cleanup } = await loadModule(), fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
@@ -908,16 +918,11 @@ test('开发实例默认有可写任务目录，发布和评测实例只读', as
   assert.deepEqual(preview.value.workspace_capability, {
     workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'dsh/workspace/project',
   })
-  const published = await handler('preview', { ...create, name: 'published-workspace', identity_mode: 'published' }, signal)
+  const published = await handler('preview', { ...create, name: 'published-workspace', identity_mode: 'published', workspace_mode: 'workspace-write' }, signal)
   assert.equal(published.ok, true, JSON.stringify(published))
   assert.deepEqual(published.value.workspace_capability, {
-    workspace_mode: 'read-only', permission_mode: 'read-only', project_workspace_path: null,
+    workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'dsh/workspace/project',
   })
-  const rejected = await handler('preview', {
-    ...create, name: 'published-workspace', identity_mode: 'published', workspace_mode: 'workspace-write',
-  }, signal)
-  assert.equal(rejected.ok, false)
-  assert.equal(rejected.error.code, 'workspace_write_unavailable')
 })
 
 test('创建预览冻结所选提供方配置，其他提供方变化不影响摘要', async t => {
@@ -1313,9 +1318,12 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const path = join(fx.candidate, 'binding.txt'), manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
+  fx.git(['tag', 'release/v1'])
+  const previousCommit = fx.git(['rev-parse', 'HEAD'])
   writeFileSync(path, 'fixed')
   fx.git(['add', '.']); fx.git(['commit', '-qm', '固定来源验收'])
   const commit = fx.git(['rev-parse', 'HEAD']), model = { provider: 'fixture', model: 'unchanged' }
+  fx.git(['tag', 'release/v2'])
   const manifest = { ...JSON.parse(readFileSync(manifestPath, 'utf8')), agent_id: 'real-agent', model_policy: { default: model },
     source_id: 'business:real-agent', source_ref: `git:${commit}`, home_directory: '/preserved/home',
     harness_runtime: { project_workspace: { path: 'old-workspace' } } }
@@ -1326,7 +1334,11 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
     return { policy: { default: model }, environment: {} }
   }), signal = new AbortController().signal
   const list = await handler('sources', {}, signal)
-  assert.equal(list.value.sources.find(item => item.reason.includes('当前工作树')).source_id, 'business:real-agent')
+  const sources = new Map(list.value.sources.map(item => [item.source_id, item.source_ref]))
+  assert.equal(sources.has('business:real-agent'), true)
+  assert.equal(sources.get('business:real-agent'), undefined)
+  assert.equal(sources.get('business:real-agent@release%2Fv1'), `git:${previousCommit}`)
+  assert.equal(sources.get('business:real-agent@release%2Fv2'), `git:${commit}`)
   for (const source of [undefined, 'business:real-agent', `business:real-agent@${commit}`, 'business:real-agent']) {
     const result = await handler('preview', { operation: 'restart', name: 'running-one', ...(source === undefined ? {} : { source }) }, signal)
     assert.equal(result.ok, true, JSON.stringify(result))

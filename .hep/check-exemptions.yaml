@@ -96,3 +96,18 @@
   path: runtime/adapters/dsh-container/profile-bundles.mjs
   reason: 沿用主线原生 Node 引导入口及其固定产物路径，供离线安装和镜像构建
   expires: '2026-12-09'
+
+- id: C-TS-01
+  path: runtime/adapters/dsh-container/evaluation_asset.py
+  reason: 独立评测资产读取和字节核验由现有 Python 评测与 Run 校验共同调用，随评测适配器迁移时转换。
+  expires: '2026-12-09'
+
+- id: C-TS-01
+  path: runtime/adapters/dsh-container/instance_startup.py
+  reason: 将既有 Python 启动队列常量固定在实例与评测共同引用的位置，随启动队列迁移时转换。
+  expires: '2026-12-09'
+
+- id: C-TS-01
+  path: runtime/adapters/dsh-container/profile-bundle-load.mjs
+  reason: 供容器固定挂载路径上的原生装载核验共享，与现有 profile-bundles.mjs 一起迁移。
+  expires: '2026-12-09'

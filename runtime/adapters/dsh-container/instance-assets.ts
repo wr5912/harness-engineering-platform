@@ -54,7 +54,7 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
   const adapter = manifest.adapter_root
   if (adapter) {
     const plugin = resolve(adapter, '../../../platform/plugin')
-    for (const file of ['runtime-compat', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'instance-assets.ts', 'instance-load.patch.yml',
+    for (const file of ['runtime-compat', 'runtime-model.patch.yml', 'instance-load-observer.ts', 'profile-bundles.mjs', 'profile-bundle-load.mjs', 'instance-assets.ts', 'instance-load.patch.yml',
       'verification-home-controls/web-base-path.patch.yml', 'verification-home-controls/locked-user.patch.yml',
       'verification-home-controls/locked-global.AGENTS.md', 'verification-home-controls/locked-bootstrap.env',
       'verification-home-controls/module-deny',
@@ -87,7 +87,8 @@ function runtimeFiles(contract: RecordValue, manifest: RecordValue, projected: b
       }
     }
   }
-  if (manifest.sites_config_file) filesAt(manifest.sites_config_file, '/opt/harness-config/sites.json', files, cache)
+  // 受管业务 Web 入口由实例身份派生，平台站点切换通过独立运行记录生效。
+  if (manifest.sites_config_file && !manifest.business_control) filesAt(manifest.sites_config_file, '/opt/harness-config/sites.json', files, cache)
   if (manifest.web_adapter_root) for (const file of ['container-webserver.mjs', 'container-web-app.mjs']) filesAt(join(manifest.web_adapter_root, 'lib', file), `/opt/dsh-web/lib/${file}`, files, cache)
   return files.sort((a, b) => a.path.localeCompare(b.path))
 }

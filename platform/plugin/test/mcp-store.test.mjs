@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { McpConfigStore, mcpRuntimeCatalogPath, readMcpSharedToken } from '../src/mcp/store.ts'
-import { writeConvertedMcpFixture, writeMcpFixture } from '../../testkit/mcp.mts'
+import { useFileMcpRegistries, writeConvertedMcpFixture, writeMcpFixture } from '../../testkit/mcp.mts'
 import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../deploy/mcp-schema-migration.mts'
 import { spawnSync } from 'node:child_process'
 import { connectionIssue, assertConnectionReady } from '../../../plugins/mcp-manager/connection.ts'
 
 process.env.HARNESS_DSH_ENTRY ??= new URL('../package.json', import.meta.url).pathname
 const { validateConfiguration } = await import('../lib/platform-mcp-manager.js')
+test.beforeEach(useFileMcpRegistries)
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'mcp-store-'))
@@ -171,7 +172,8 @@ test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并�
   assert.notEqual(prepared.status, 0)
   assert.match(prepared.stderr, /hep mcp migrate/)
   assert.deepEqual(sources.map(path => readFileSync(path)), old)
-  const result = spawnSync(process.execPath, [new URL('../../hep.mts', import.meta.url).pathname, 'mcp', 'migrate', '--data-root', root], { encoding: 'utf8' })
+  const result = spawnSync(process.execPath, [new URL('../../hep.mts', import.meta.url).pathname, 'mcp', 'migrate',
+    '--program-root', process.env.HEP_ROOT, '--data-root', root], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).status, 'applied')
   assert.doesNotMatch(result.stdout + result.stderr, /fixture-active-token/)
