@@ -72,6 +72,23 @@ test('旧引导入口使用工作区管理配置，不再要求或发布已退�
   assert.equal((await assistantConfiguration(f.root, f.ctx.skills, context)).ready, false, '兼容旧名不能绕过真实工作区技能校验')
 })
 
+test('评测反馈任务从真实注册表检查评测用例技能，缺失时普通管理仍就绪', async t => {
+  const f = fixture(t)
+  const context = { page: 'evaluation', tab: 'feedback', skill: 'evaluation-review' }
+  const ready = await assistantConfiguration(f.root, f.ctx.skills, context)
+  assert.equal(ready.ready, true)
+  assert.equal(ready.requested_skill, 'evaluation-review')
+  assert.equal(ready.tasks['evaluation-review'], true)
+  const path = join(f.home, '.agents/skills/evaluation-review/SKILL.md')
+  assert.equal(ready.assets.find(asset => asset.name === 'evaluation-review').path, path)
+  rmSync(path)
+  f.provider.observeHostMutation(path)
+  const missing = await assistantConfiguration(f.root, f.ctx.skills, context)
+  assert.equal(missing.ready, false)
+  assert.equal(missing.core_ready, true)
+  assert.equal((await assistantConfiguration(f.root, f.ctx.skills)).ready, true)
+})
+
 test('空白数据工作区可查询配置，缺失或不可装载技能不以文件存在冒充就绪', async t => {
   const f = fixture(t, { empty: true })
   assert.equal((await assistantConfiguration(f.root, f.ctx.skills)).ready, false)

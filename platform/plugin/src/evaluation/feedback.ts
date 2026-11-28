@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { failure } from '../rpc-failure.ts'
-import { createFeedbackStore, type FeedbackListFilter, type FeedbackRecord, type FeedbackRecordInput, type FeedbackState, type FeedbackStore } from '../../../store/feedback.mts'
+import { createFeedbackStore, type FeedbackCaseDraft, type FeedbackCaseLink, type FeedbackListFilter, type FeedbackRecord, type FeedbackRecordInput, type FeedbackState, type FeedbackStore } from '../../../store/feedback.mts'
 import type { ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import type { InstanceBinding } from '../business-control/contracts.ts'
-import { FeedbackCaptureError, type FeedbackSelectionRequest, type FeedbackSelection, type NativeFeedbackItem } from '../business-control/native-feedback.ts'
+import { FeedbackCaptureError, maxFeedbackTraceBytes, type FeedbackSelectionRequest, type FeedbackSelection,
+  type FeedbackTraceSnapshot, type NativeFeedbackItem } from '../business-control/native-feedback.ts'
 import { redactText } from '../redact.ts'
 import { businessIdentity } from '../business-identity.ts'
 
 type JsonMap = Record<string, unknown>
+type AmendCase = (payload: JsonMap, source: { id: string; expectedPreview?: string }, signal: AbortSignal) => Promise<ConnectionRpcResult<unknown>>
 type Preview = {
   feedback_id: string
   feedback_state: FeedbackState
@@ -20,6 +22,9 @@ type Preview = {
     source_digest: string
     instance_id: string
     runtime_generation: string
+    session_id: string
+    message_id: string
+    native_version: string
     selected_turn_ids: string[]
     rating: FeedbackRecord['rating']
     category?: string
@@ -67,6 +72,8 @@ function optionalString(body: JsonMap, name: string, max = 512): string | undefi
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._:@-]*$/
 const agentIdentifier = /^[a-z0-9][a-z0-9-]*$/
 const digest = /^sha256:[a-f0-9]{64}$/
+const traceDigest = (body: string) => 'sha256:' + createHash('sha256').update(body).digest('hex')
+const caseIdPattern = /^U-[A-Z0-9]+(?:-[A-Z0-9]+)*$/
 const idempotency = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/
 
 function turns(body: JsonMap): string[] {
@@ -119,14 +126,24 @@ function feedbackId(body: JsonMap): string {
   return requiredString(body, 'feedback_id', /^feedback-[0-9a-f-]{36}$/, 64)
 }
 
-function filter(payload: unknown): FeedbackListFilter {
-  const body = object(payload)
+function filter(body: JsonMap): FeedbackListFilter {
   const state = optionalString(body, 'state', 32)
-  if (state && !['received', 'pending-review', 'accepted', 'rejected', 'retryable'].includes(state)) throw new FeedbackError('invalid_request', 'state 无效')
+  if (state && !['received', 'pending-review', 'accepted', 'rejected', 'retryable', 'missing'].includes(state)) throw new FeedbackError('invalid_request', 'state 无效')
+  const rating = optionalString(body, 'rating', 16)
+  if (rating !== undefined && rating !== 'positive' && rating !== 'negative') throw new FeedbackError('invalid_request', 'rating 无效')
+  const limit = body.limit
+  if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100)) {
+    throw new FeedbackError('invalid_request', 'limit 须为 1 至 100 的整数')
+  }
   return {
     agent_id: body.agent_id === undefined ? undefined : requiredString(body, 'agent_id', agentIdentifier, 128),
+    feedback_id: body.feedback_id === undefined ? undefined : feedbackId(body),
+    case_id: body.case_id === undefined ? undefined : requiredString(body, 'case_id', caseIdPattern, 128),
     instance_id: body.instance_id === undefined ? undefined : requiredString(body, 'instance_id', identifier, 256),
-    state: state as FeedbackState | undefined,
+    rating,
+    state: state as FeedbackListFilter['state'],
+    after: body.after === undefined ? undefined : requiredString(body, 'after', /^feedback-[0-9a-f-]{36}$/, 64),
+    limit: typeof limit === 'number' ? limit + 1 : undefined,
   }
 }
 
@@ -137,6 +154,7 @@ function preview(record: FeedbackRecord): Preview {
     candidate: {
       state: 'pending-review', source: 'native-feedback', agent_id: record.agent_id, source_id: record.source_id,
       source_digest: record.source_digest, instance_id: record.instance_id, runtime_generation: record.runtime_generation,
+      session_id: record.session_id, message_id: record.message_id, native_version: record.native_version,
       selected_turn_ids: record.selected_turn_ids, rating: record.rating, category: record.category, note: record.note,
       turn_evidence: record.turn_evidence, tool_evidence_digest: record.tool_evidence_digest,
       user_resolution: record.user_resolution, platform_verification: 'not-reviewed',
@@ -147,18 +165,121 @@ function preview(record: FeedbackRecord): Preview {
 
 function result<T>(value: T): ConnectionRpcResult<T> { return { ok: true, value } }
 
+async function readSelectedTrace(repository: FeedbackStore, record: FeedbackRecord) {
+  const archive = await repository.trace(record.id)
+  if (!archive) return undefined
+  if (Buffer.byteLength(archive.body) > maxFeedbackTraceBytes || traceDigest(archive.body) !== archive.sha256) {
+    throw new FeedbackError('source_unavailable', '已封存轨迹大小或摘要不符')
+  }
+  let trace: FeedbackTraceSnapshot
+  try { trace = JSON.parse(archive.body) }
+  catch { throw new FeedbackError('source_unavailable', '已封存轨迹无法读取') }
+  if (trace?.schema_version !== 1 || !digest.test(trace.selection_sha256) || !Array.isArray(trace.turns)
+    || trace.turns.length !== record.selected_turn_ids.length || trace.turns.some((turn, index) =>
+      turn?.id !== record.selected_turn_ids[index] || !Array.isArray(turn.events) || !turn.events.length)) {
+    throw new FeedbackError('source_unavailable', '已封存轨迹与反馈范围不符')
+  }
+  let lastSeq = -1
+  for (const turn of trace.turns) {
+    for (const event of turn.events) {
+      if (!event || !Number.isSafeInteger(event.seq) || event.seq <= lastSeq || typeof event.type !== 'string') {
+        throw new FeedbackError('source_unavailable', '已封存轨迹的事件顺序无效')
+      }
+      lastSeq = event.seq
+    }
+  }
+  const anchor = trace.turns.at(-1)?.events.at(-1)
+  if (anchor?.type !== 'assistant/message' || anchor.id !== record.message_id) {
+    throw new FeedbackError('source_unavailable', '已封存轨迹未止于被评回复')
+  }
+  return { trace_sha256: archive.sha256, trace }
+}
+
+async function prepareFeedbackInputs(repository: FeedbackStore, record: FeedbackRecord) {
+  const turns = record.turn_evidence ?? []
+  let archive: Awaited<ReturnType<typeof readSelectedTrace>>
+  if (turns.some(turn => turn.inputs.some(input => input.excerpt && !input.other_blocks?.length))) {
+    try { archive = await readSelectedTrace(repository, record) }
+    catch (error) {
+      if (!(error instanceof FeedbackError) || error.code !== 'source_unavailable') throw error
+      // 封存不可用时保留已核实的轮次，把缺失输入留给复核人员补齐。
+    }
+  }
+  const inputs = turns.map((turn, index) => {
+    const texts = turn.inputs.map(input => {
+      if (input.other_blocks?.length) return undefined
+      if (!input.excerpt) return input.text.trim() ? input.text : undefined
+      const event = archive?.trace.turns[index]?.events.find(item => item.type === 'user/message' && item.id === input.id)
+      const text = event?.text
+      // 归档仅保留文本投影。只有原内容摘要能证明其完整且未脱敏时，才恢复该文字输入。
+      return typeof text === 'string' && text.trim() && !event?.other_blocks?.length
+        && traceDigest(JSON.stringify([{ type: 'text', text }])) === input.sha256 ? text : undefined
+    })
+    return texts.length && texts.every(text => text !== undefined) ? texts.join('\n') : ''
+  })
+  return { inputs: inputs.length ? inputs : [''], requiresInputReview: !inputs.length || inputs.some(input => !input) }
+}
+
 function defaultFeedbackStore(assetRoot: string): FeedbackStore | undefined {
   try { return createFeedbackStore(assetRoot) }
   catch { return undefined }
+}
+
+const conditionsHeading = '复测条件\n\n'
+const expectationHeading = '\n\n预期行为\n\n'
+
+function splitFeedbackExpectation(expectedBehavior: unknown) {
+  const text = typeof expectedBehavior === 'string' ? expectedBehavior.replace(/\r\n?/g, '\n') : ''
+  const boundary = text.indexOf(expectationHeading, conditionsHeading.length)
+  if (text.startsWith(conditionsHeading) && boundary > conditionsHeading.length) {
+    return { conditions: text.slice(conditionsHeading.length, boundary), expected_behavior: text.slice(boundary + expectationHeading.length) }
+  }
+  return { expected_behavior: expectedBehavior }
 }
 
 function feedbackDraft(body: JsonMap, record: FeedbackRecord) {
   if (!record.turn_evidence?.length) throw new FeedbackError('source_unavailable', '缺少原生轮次证据，可保留为线索')
   if (body.source_digest !== record.source_digest) throw new FeedbackError('conflict', '反馈来源摘要已变化，请重新读取')
   const draft = object(body.draft)
-  return { case_id: requiredString(draft, 'case_id', /^U-[A-Z0-9]+(?:-[A-Z0-9]+)*$/), title: draft.title, scene: draft.scene,
-    inputs: draft.inputs, expected_behavior: draft.expected_behavior, fast: draft.fast, expected_sha256: draft.expected_sha256,
+  const conditions = typeof draft.conditions === 'string' ? draft.conditions.trim().replace(/\r\n?/g, '\n') : ''
+  const expectation = typeof draft.expected_behavior === 'string' ? draft.expected_behavior.trim().replace(/\r\n?/g, '\n') : ''
+  const expectedBehavior = conditions && expectation ? conditionsHeading + conditions + expectationHeading + expectation : draft.expected_behavior
+  return { case_id: requiredString(draft, 'case_id', caseIdPattern, 128), title: draft.title, scene: draft.scene,
+    inputs: draft.inputs, expected_behavior: expectedBehavior, conditions, fast: draft.fast, expected_sha256: draft.expected_sha256,
     experiment_id: `business:${record.agent_id}`, source_feedback_id: record.id, source_feedback_digest: record.source_digest }
+}
+
+function requireFeedbackConditions(draft: ReturnType<typeof feedbackDraft>) {
+  if (!draft.conditions) throw new FeedbackError('invalid_request', '请填写复测条件，明确复测所需的数据、服务状态或其他前提')
+}
+
+function feedbackCaseLink(body: JsonMap): FeedbackCaseLink | undefined {
+  if (body.case_link_kind === undefined) return undefined
+  if (body.case_link_kind === 'evidence' || body.case_link_kind === 'amended') return body.case_link_kind
+  throw new FeedbackError('invalid_request', '反馈关联方式无效')
+}
+
+async function evidenceLink(read: () => ReturnType<ConnectionRpcHandler>, feedback: FeedbackRecord,
+  expectedCaseSha: unknown, expectedPreview?: string) {
+  const current = await read()
+  if (!current.ok) return current
+  const value = object(current.value)
+  if (feedback.state !== 'accepted' && (value.sha256 !== expectedCaseSha || expectedPreview !== undefined && value.sha256 !== expectedPreview)) {
+    return failure('conflict', '用例文件已变化，请重新核对关联')
+  }
+  return result({ ...value, case_link_kind: 'evidence', diff: '仅关联本条反馈证据，用例正文保持原样。', written: false,
+    recovered: feedback.state === 'accepted' })
+}
+
+function suggestedCase(value: unknown): FeedbackCaseDraft {
+  const draft = object(value)
+  const text = (field: string, limit: number) => redactText(requiredString(draft, field, /^[^\u0000]+$/, limit).trim())
+  const inputs = draft.inputs
+  if (!Array.isArray(inputs) || !inputs.length || inputs.length > 20 || inputs.some(input => typeof input !== 'string' || !input.trim() || input.length > 8000 || input.includes('\u0000'))) {
+    throw new FeedbackError('invalid_request', '草稿需要 1 至 20 轮可重复执行的输入')
+  }
+  return { title: redactText(requiredString(draft, 'title', /^[^\u0000\r\n]+$/, 128).trim()), conditions: text('conditions', 4000),
+    inputs: inputs.map(input => redactText(input.trim())), expected_behavior: text('expected_behavior', 8000), basis: text('basis', 4000) }
 }
 
 /** 只在确定现有用例与已确认草稿一致时完成中断后的回执。 */
@@ -170,14 +291,21 @@ function sameCase(linked: JsonMap, draft: ReturnType<typeof feedbackDraft>): boo
 }
 
 /** 管理入口只读取已核验反馈和推动人工复核。 */
-export function createFeedbackHandler(assetRoot: string, repository: FeedbackStore | undefined = defaultFeedbackStore(assetRoot), cases?: ConnectionRpcHandler): ConnectionRpcHandler {
+export function createFeedbackHandler(assetRoot: string, repository: FeedbackStore | undefined = defaultFeedbackStore(assetRoot),
+  cases?: ConnectionRpcHandler, amend?: AmendCase): ConnectionRpcHandler {
   return async (endpoint, payload, signal, peer) => {
     try {
       if (peer?.principal.kind !== 'owner' || endpoint === 'feedback/receive') return failure('forbidden', '评测反馈接收仅允许已核验的实例原生回执')
       if (!repository) return failure('feedback_store_unavailable', '反馈存储未启用，请先完成评测 PostgreSQL 迁移')
       if (endpoint === 'feedback/list') {
-        const items = await repository.list(filter(payload))
-        return result({ items: items.map(({ turn_evidence, ...item }) => ({ ...item, evidence_available: !!turn_evidence?.length })) })
+        const body = object(payload)
+        const query = filter(body)
+        const [rows, instances] = await Promise.all([repository.list(query),
+          body.include_instances === true && query.agent_id ? repository.instances(query.agent_id) : undefined])
+        const items = query.limit === undefined ? rows : rows.slice(0, query.limit - 1)
+        const next = rows.length > items.length ? items.at(-1)?.id : undefined
+        return result({ items: items.map(({ turn_evidence, ...item }) => ({ ...item, evidence_available: !!turn_evidence?.length })),
+          ...(next ? { next } : {}), ...(instances ? { instances } : {}) })
       }
       const body = object(payload)
       const id = feedbackId(body)
@@ -188,9 +316,24 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
       }
       const record = await repository.get(id)
       if (!record) return failure('not_found', '未找到反馈记录')
+      if (endpoint === 'feedback/selected-trace') {
+        if (Object.keys(body).length !== 1) return failure('invalid_request', '仅可按反馈 ID 回查已选范围')
+        const archive = await readSelectedTrace(repository, record)
+        return result(archive ? { feedback_id: id, status: 'archived', ...archive } : { feedback_id: id, status: 'unavailable' })
+      }
       if (endpoint === 'feedback/candidate-preview' && body.draft === undefined) return result(preview(record))
+      if (endpoint === 'feedback/draft-read') return result({ draft: await repository.caseDraft(id) })
+      if (endpoint === 'feedback/draft-save') {
+        const sourceDigest = requiredString(body, 'source_digest', digest, 71)
+        if (!record.turn_evidence?.length || sourceDigest !== record.source_digest) return failure('conflict', '反馈证据不可用或来源已变化')
+        const draft = suggestedCase(body.case_draft)
+        return await repository.saveCaseDraft(id, sourceDigest, draft)
+          ? result({ feedback_id: id, saved: true }) : failure('conflict', '反馈已处理，请刷新后核对')
+      }
       if (!cases) return failure('feedback_case_unavailable', '反馈用例入口尚未就绪')
       const context = () => cases('cases/create-context', { experiment_id: `business:${record.agent_id}`, source_feedback_id: id }, signal, peer)
+      const read = (caseId: string) => cases('cases/read', { experiment_id: `business:${record.agent_id}`, case_id: caseId }, signal, peer)
+      if (endpoint === 'feedback/case-options') return cases('cases/list', { agent_id: record.agent_id }, signal, peer)
       if (endpoint === 'feedback/candidate-context' || endpoint === 'feedback/reject') {
         const file = await context()
         if (!file.ok) return file
@@ -202,39 +345,53 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
         }
         const review = await repository.markPendingReview(id)
         if (review?.state !== 'pending-review') return failure('conflict', '该反馈已处理，请刷新列表')
-        const evidence = review.turn_evidence ?? []
-        const inputs = evidence.map(turn => turn.inputs.map(input => input.text).join('\n')).filter(Boolean)
-        const requiresInputReview = !inputs.length || evidence.some(turn => turn.inputs.some(item => item.excerpt || item.other_blocks?.length))
         const linked = value.linked_case === undefined ? undefined : object(value.linked_case)
+        if (!linked && body.case_id !== undefined) {
+          const current = await read(requiredString(body, 'case_id', caseIdPattern, 128))
+          if (!current.ok) return current
+          const existing = object(current.value), selected = object(existing.case)
+          return result({ ...value, ...preview(review), sha256: existing.sha256, original_case: selected,
+            requires_input_review: false, draft: { ...selected, ...splitFeedbackExpectation(selected.expected_behavior), case_id: selected.id, fast: selected.tier === 'fast' } })
+        }
+        if (linked) return result({ ...value, ...preview(review), requires_input_review: false,
+          draft: { case_id: linked.id, title: linked.title, scene: linked.scene, fast: linked.fast, inputs: linked.inputs,
+            ...splitFeedbackExpectation(linked.expected_behavior) } })
+        const { inputs, requiresInputReview } = await prepareFeedbackInputs(repository, review)
         return result({ ...value, ...preview(review), requires_input_review: requiresInputReview,
-          draft: linked ? { case_id: linked.id, title: linked.title, scene: linked.scene, fast: linked.fast, inputs: linked.inputs, expected_behavior: linked.expected_behavior }
-            : { ...object(value.draft), inputs: inputs.length ? inputs : [''], expected_behavior: '' } })
+          draft: { ...object(value.draft), inputs, expected_behavior: '' } })
       }
       if (endpoint === 'feedback/candidate-preview' || endpoint === 'feedback/candidate-apply') {
         const draft = feedbackDraft(body, record)
+        const kind = feedbackCaseLink(body)
+        if (kind === 'amended' && !amend) return failure('feedback_case_unavailable', '用例维护入口尚未就绪')
         if (endpoint === 'feedback/candidate-preview') {
           if (record.state !== 'pending-review') return failure('conflict', '请先打开反馈进入复核')
+          if (kind === 'evidence') return evidenceLink(() => read(draft.case_id), record, draft.expected_sha256)
           const file = await context()
           if (!file.ok) return file
           const value = object(file.value)
           if (value.linked_case) return sameCase(object(value.linked_case), draft)
             ? result({ case: value.linked_case, sha256: value.sha256, path: value.path, diff: '', recovered: true, written: false })
             : failure('conflict', '该反馈已对应其他用例或内容，请核对当前文件')
-          return cases('cases/create-preview', draft, signal, peer)
+          requireFeedbackConditions(draft)
+          return kind === 'amended' ? amend!(draft, { id }, signal) : cases('cases/create-preview', draft, signal, peer)
         }
         if (body.confirm !== true) return failure('invalid_request', '请确认预览后新增用例')
         const sha256 = requiredString(body, 'expected_preview_sha256', /^[a-f0-9]{64}$/)
         const receipt = await repository.applyCase(id, draft.case_id, async locked => {
           const current = feedbackDraft(body, locked)
+          if (kind === 'evidence') return evidenceLink(() => read(current.case_id), locked, current.expected_sha256, sha256)
           const file = await context()
           if (!file.ok) return file
           const value = object(file.value)
-          if (value.linked_case) return sameCase(object(value.linked_case), current)
+          if (value.linked_case) return sameCase(object(value.linked_case), current) && value.sha256 === sha256
             ? result({ case: value.linked_case, sha256: value.sha256, path: value.path, recovered: true, written: false })
             : failure('conflict', '该反馈已对应其他用例或内容，请核对当前文件')
           if (locked.state === 'accepted') return failure('conflict', '已确认用例的来源记录已变化，请核对当前文件')
-          return cases('cases/create', { ...current, expected_preview_sha256: sha256 }, signal, peer)
-        })
+          requireFeedbackConditions(current)
+          return kind === 'amended' ? amend!(current, { id, expectedPreview: sha256 }, signal)
+            : cases('cases/create', { ...current, expected_preview_sha256: sha256 }, signal, peer)
+        }, kind)
         return receipt ?? failure('conflict', '反馈复核状态已变化，请重新读取')
       }
       return failure('not_found', '未知的反馈接口')
@@ -261,7 +418,12 @@ export async function receiveNativeFeedback(assetRoot: string, binding: Instance
       session_id: request.session_id, message_id: item.messageId, selected_turn_ids: packet.turns.map(turn => turn.id),
       rating: item.rating, category: item.category, note: typeof item.note === 'string' ? redactText(item.note) : item.note, native_version: item.version,
       native_created_at: item.createdAt, native_updated_at: item.updatedAt })
-    return await repository.receive({ ...input, turn_evidence: packet.turns, tool_evidence_digest: packet.tool_evidence_digest, user_resolution: request.user_resolution })
+    const trace = packet.selected_trace
+    const traceBody = trace?.schema_version === 1 && trace.selection_sha256 === packet.selection_sha256 && Array.isArray(trace.turns)
+      && trace.turns.length === input.selected_turn_ids.length && trace.turns.every((turn, index) => turn.id === input.selected_turn_ids[index])
+      ? JSON.stringify(trace) : undefined
+    return await repository.receive({ ...input, turn_evidence: packet.turns, tool_evidence_digest: packet.tool_evidence_digest, user_resolution: request.user_resolution },
+      traceBody && Buffer.byteLength(traceBody) <= maxFeedbackTraceBytes ? { body: traceBody, sha256: traceDigest(traceBody) } : undefined)
   } catch (error) {
     if (error instanceof FeedbackError) throw new FeedbackCaptureError(422, error.message)
     if ((error as { code?: string }).code === 'feedback_idempotency_conflict') throw new FeedbackCaptureError(409, '该原生评分已有不同的轮次回执')

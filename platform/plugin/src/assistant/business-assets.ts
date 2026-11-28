@@ -13,7 +13,7 @@ export interface NativeSkill {
 export interface NativeSkills {
   get(name: string, options: { cwd: string; scope?: any; signal?: AbortSignal }): Promise<NativeSkill | undefined>
 }
-export const managementSkills = ['workspace-management', 'task-builder', 'agent-maintenance', 'agent-migration', 'mcp-composition', 'compute-variant-research', 'decision-sample-extraction', 'harness-evolution', 'harness-experiment-fusion', 'research-eval', 'legacy-asset-intake', 'reviewing-agent-skills', 'user-facing-output'] as const
+export const managementSkills = ['workspace-management', 'task-builder', 'agent-maintenance', 'agent-migration', 'mcp-composition', 'compute-variant-research', 'decision-sample-extraction', 'harness-evolution', 'harness-experiment-fusion', 'evaluation-review', 'research-eval', 'legacy-asset-intake', 'reviewing-agent-skills', 'user-facing-output'] as const
 const coreSkills = ['workspace-management', 'user-facing-output']
 const managementSkillRoot = (root: string) => join(managerHome(root), '.agents/skills')
 const digest = (content: string | Uint8Array) => createHash('sha256').update(content).digest('hex')

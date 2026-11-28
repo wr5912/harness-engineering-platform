@@ -6,7 +6,9 @@ import vm from 'node:vm'
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
-const compiled = await build({ entryPoints: [new URL('../src/evaluation/client.tsx', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'] })
+const compiled = await build({ stdin: { contents: "export { EvaluationPage } from './client.tsx'; export { FeedbackPage } from './feedback-page.tsx'",
+  resolveDir: new URL('../src/evaluation/', import.meta.url).pathname }, bundle: true, write: false, platform: 'node', format: 'cjs',
+  external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'] })
 const runA = 'run-11111111-1111-4111-8111-111111111111'
 const runB = 'run-22222222-2222-4222-8222-222222222222'
 const expA = 'business:alpha'
@@ -16,7 +18,7 @@ const detail = { experiment: { id: expA }, versions: [{ id: expA }], evaluation:
 const overview = entries => ({ agents: entries.map(([agentId, experiments]) => ({ agent_id: agentId, experiments })) })
 const betaRun = { experiment_id: 'business:beta', runs: [{ run_id: runB, status: 'completed', created_at: '2026-10-15T09:00:00Z' }] }
 const alphaOverview = experiments => overview([['alpha', experiments], ['beta', [betaRun]]])
-function workbench({ target, handler, onAssistant, storage = new Map() } = {}) {
+function workbench({ target, handler, onAssistant, feedbackProps, storage = new Map() } = {}) {
   const states = [], dependencies = [], cleanups = []
   let cursor, effects, changed, tree, previewSerial = 0, modalOpen = false, failSave = false, loadedDoc = structuredClone(doc), decisionContent = detail.decision.content
   const calls = [], navigations = [], contexts = [], confirmations = [], assistants = []
@@ -46,7 +48,7 @@ function workbench({ target, handler, onAssistant, storage = new Map() } = {}) {
   const flushTimers = () => { while (timers.size) { const [id, callback] = timers.entries().next().value; timers.delete(id); callback() } }
   const window = { sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, confirm: message => { confirmations.push(message); return confirmationAnswers.shift() ?? true }, addEventListener: (name, listener) => { if (name === 'beforeunload') beforeUnload.add(listener) }, removeEventListener: (name, listener) => beforeUnload.delete(listener), setInterval: () => 1, clearInterval: () => undefined, setTimeout: callback => { const id = ++timerId; timers.set(id, callback); return id }, clearTimeout: id => { timers.delete(id) } }
   vm.runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports, require: name => name === 'react' ? react : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText, MarkdownDelegateProvider } : require(name), window, crypto: webcrypto, document: { baseURI: 'http://localhost:3090/hep/', getElementById: () => ({ focus() {} }), querySelector: () => modalOpen ? { role: 'dialog' } : null }, URL })
-  const { EvaluationPage } = module.exports
+  const { EvaluationPage, FeedbackPage } = module.exports
   const defaultHandler = async (action, payload) => {
     if (action === 'list') return { root: '/test-assets', agents: [{ id: 'alpha' }, { id: 'beta' }], experiments: [{ id: expA, agent_id: 'alpha', change: {} }] }
     if (action === 'detail') return { ...detail, decision: { ...detail.decision, content: decisionContent } }
@@ -76,7 +78,7 @@ function workbench({ target, handler, onAssistant, storage = new Map() } = {}) {
   } } }
   function render() {
     let count = 0
-    do { if (++count > 60) throw new Error('渲染未收敛'); cursor = 0; effects = []; changed = false; tree = EvaluationPage(props); effects.forEach(effect => effect()) } while (changed)
+    do { if (++count > 60) throw new Error('渲染未收敛'); cursor = 0; effects = []; changed = false; tree = feedbackProps ? FeedbackPage({ ...props, ...feedbackProps }) : EvaluationPage(props); effects.forEach(effect => effect()) } while (changed)
     return tree
   }
   async function settle() { for (let index = 0; index < 8; index++) { render(); flushTimers(); await new Promise(resolve => setImmediate(resolve)) }; return render() }
@@ -1394,6 +1396,36 @@ test('从已关联反馈进入执行预览时只选择对应的用例', async ()
     await ui.button('执行预览').props.onClick(); await ui.settle()
     assert.deepEqual(Array.from(ui.calls.find(call => call.action === 'eval/preview').payload.cases), ['C-2'])
     assert.equal(ui.calls.some(call => call.action === 'eval/start'), false)
+  } finally { ui.cleanup() }
+})
+
+test('反馈详情把当前选轮交给评测用例技能，页面只请求助手草拟', async () => {
+  const row = { id: 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f', agent_id: 'alpha', instance_id: 'sample-instance',
+    session_id: 'session-sample', message_id: 'message-selected', selected_turn_ids: ['turn-1', 'turn-2'],
+    rating: 'positive', state: 'received', evidence_available: true }
+  const ui = workbench({
+    feedbackProps: { agentId: row.agent_id, agentName: '示例智能体', feedbackId: row.id, instanceName: '' },
+    handler: async (action, payload, original) => {
+      if (action === 'feedback/list') return { items: [row] }
+      if (action === 'feedback/candidate-preview') return { feedback_id: row.id,
+        candidate: { agent_id: row.agent_id, instance_id: row.instance_id, turn_evidence: row.selected_turn_ids.map(id => ({ id })) } }
+      return original(action, payload)
+    },
+  })
+  try {
+    await ui.settle()
+    assert.equal(ui.button('请管理助手提炼').props.disabled, false)
+    ui.button('请管理助手提炼').props.onClick()
+    await ui.settle()
+    assert.equal(ui.assistants.length, 1)
+    const [request] = ui.assistants
+    assert.match(request.task, /evaluation-review.*保存草稿/)
+    assert.deepEqual(JSON.parse(JSON.stringify(request.context)), {
+      page: 'evaluation', tab: 'feedback', skill: 'evaluation-review', agent_id: row.agent_id, feedback_id: row.id,
+      instance_name: row.instance_id, source_session_id: row.session_id, source_message_id: row.message_id,
+      selected_turn_ids: row.selected_turn_ids,
+    })
+    assert.deepEqual(ui.calls.map(call => call.action), ['feedback/list', 'feedback/candidate-preview'])
   } finally { ui.cleanup() }
 })
 

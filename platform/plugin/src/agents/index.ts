@@ -339,7 +339,7 @@ async function readCase(root: string, payload: JsonMap, signal?: AbortSignal) {
   return ok({ case: caseFromEvaluation(evaluation, stringField(payload, 'case_id')), sha256: evaluation.sha256, path: evaluation.path })
 }
 
-async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal) {
+async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal, feedback?: { id: string; expectedPreview?: string }) {
   const experimentId = stringField(payload, 'experiment_id')
   const source = runtimeSource(root, experimentId)
   const exp = { agent_id: source.agent_id as string }
@@ -363,6 +363,7 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal) 
   const tail = oldBlock.match(/(?:\r?\n)*$/)?.[0] || newline
   const body = [`#### ${caseId} ${title}`, '', ...(payload.fast ? ['**评估档位：** `fast`', ''] : []),
     ...caseMetadata(oldBlock).flatMap(reference => [reference, '']),
+    ...(feedback ? [`<!-- source_feedback_id: ${feedback.id} -->`, ''] : []),
     ...inputs.flatMap((input, turn) => [`**用户输入${inputs.length > 1 ? ` ${turn + 1}` : ''}**`, '',
       ...input.split('\n').map(line => `> ${line}`), '']), '**预期**', '', ...expectedBehavior.split('\n')].join(newline)
   const content = evaluation.content.slice(0, start) + body + tail + evaluation.content.slice(end)
@@ -373,10 +374,25 @@ async function updateCase(root: string, payload: JsonMap, signal?: AbortSignal) 
     row?.scene !== previous.scene || row?.fast !== payload.fast || JSON.stringify(parsed.case_ids) !== JSON.stringify(evaluation.parsed.case_ids)) {
     throw new RpcError('invalid_request', '用例内容无法按评测合同完整保存，请检查输入和预期中的 Markdown 标题')
   }
+  const after = sha256(content)
+  if (feedback && feedback.expectedPreview === undefined) {
+    const diff = [`--- ${evaluation.path}`, `+++ ${evaluation.path}`, `@@ ${caseId} @@`,
+      ...oldBlock.trimEnd().split(/\r?\n/).map(line => '-' + line),
+      ...body.trimEnd().split(/\r?\n/).map(line => '+' + line)].join('\n')
+    return ok({ case: { ...previous, title, inputs, expected_behavior: expectedBehavior, fast: payload.fast, tier: payload.fast ? 'fast' : 'full' },
+      sha256: after, path: evaluation.path, diff, written: false })
+  }
+  if (feedback && feedback.expectedPreview !== after) throw new RpcError('conflict', '用例变更已变化，请重新预览')
   await businessEdit(root, experimentId, [{ path: evaluation.path, content, expected_sha256: expected }], false, signal)
   const saved = await loadEvaluation(root, exp.agent_id, signal)
-  if (saved.sha256 !== sha256(content)) throw new RpcError('conflict', '保存后评测文件再次变化，请重新读取')
+  if (saved.sha256 !== after) throw new RpcError('conflict', '保存后评测文件再次变化，请重新读取')
   return ok({ case: caseFromEvaluation(saved, caseId), sha256: saved.sha256, path: saved.path })
+}
+
+export async function updateCaseFromFeedback(assetRoot: string, payload: JsonMap,
+  feedback: { id: string; expectedPreview?: string }, signal: AbortSignal) {
+  try { return await updateCase(rootOf(assetRoot), payload, signal, feedback) }
+  catch (error) { return failure(error) }
 }
 
 function evalArgs(payload: JsonMap, dryRun: boolean, modelPolicyPath?: string, mcpFixturePath?: string) {

@@ -13,6 +13,7 @@ type Workspace = ReturnType<typeof workspaceIdentity>
 
 export type FeedbackState = 'received' | 'pending-review' | 'accepted' | 'rejected' | 'retryable'
 export type FeedbackRating = 'positive' | 'negative'
+export type FeedbackCaseLink = 'evidence' | 'amended'
 
 export interface FeedbackRecordInput {
   idempotency_key: string
@@ -41,22 +42,41 @@ export interface FeedbackRecord extends FeedbackRecordInput {
   created_at: string
   updated_at: string
   applied_case_id?: string
+  case_link_kind?: FeedbackCaseLink
 }
 
 export interface FeedbackListFilter {
   agent_id?: string
+  feedback_id?: string
+  case_id?: string
   instance_id?: string
-  state?: FeedbackState
+  rating?: FeedbackRating
+  state?: FeedbackState | 'missing'
+  after?: string
+  limit?: number
 }
 
 export type FeedbackReceiveResult = { status: 'received' | 'duplicate'; feedback: FeedbackRecord }
+export type FeedbackTraceArchive = { body: string; sha256: string }
+export interface FeedbackCaseDraft {
+  title: string
+  conditions: string
+  inputs: string[]
+  expected_behavior: string
+  basis: string
+}
+
 export interface FeedbackStore {
-  receive(input: FeedbackRecordInput): Promise<FeedbackReceiveResult>
+  receive(input: FeedbackRecordInput, trace?: FeedbackTraceArchive): Promise<FeedbackReceiveResult>
   get(id: string): Promise<FeedbackRecord | undefined>
+  trace(id: string): Promise<FeedbackTraceArchive | undefined>
   list(filter?: FeedbackListFilter): Promise<FeedbackRecord[]>
+  instances(agentId: string): Promise<string[]>
+  caseDraft(id: string): Promise<FeedbackCaseDraft | undefined>
+  saveCaseDraft(id: string, sourceDigest: string, draft: FeedbackCaseDraft): Promise<boolean>
   markPendingReview(id: string): Promise<FeedbackRecord | undefined>
   reject(id: string): Promise<FeedbackRecord | undefined>
-  applyCase<T extends { ok: boolean }>(id: string, caseId: string, apply: (record: FeedbackRecord) => Promise<T>): Promise<T | undefined>
+  applyCase<T extends { ok: boolean }>(id: string, caseId: string, apply: (record: FeedbackRecord) => Promise<T>, kind?: FeedbackCaseLink): Promise<T | undefined>
 }
 
 type FeedbackRow = Omit<FeedbackRecord, 'selected_turn_ids' | 'turn_evidence' | 'created_at' | 'updated_at'> & {
@@ -89,6 +109,7 @@ function rowValue(row: FeedbackRow): FeedbackRecord {
     tool_evidence_digest: row.tool_evidence_digest ?? undefined,
     user_resolution: row.user_resolution ?? undefined,
     applied_case_id: row.applied_case_id ?? undefined,
+    case_link_kind: row.case_link_kind ?? undefined,
     state: row.state,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
@@ -120,13 +141,13 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
   const workspace = workspaceIdentity(dataRoot)
   const columns = sql`id, idempotency_key, agent_id, source_id, source_digest, instance_id, runtime_generation, session_id, message_id,
     selected_turn_ids, rating, category, note, native_version, native_created_at, native_updated_at, turn_evidence, tool_evidence_digest,
-    user_resolution, applied_case_id, state, created_at, updated_at`
+    user_resolution, applied_case_id, case_link_kind, state, created_at, updated_at`
   async function use<T>(action: (db: Store) => Promise<T>): Promise<T> {
     const db = createStore(readDatabaseUrl(urlFile!))
     try { return await action(db) } finally { await db.destroy() }
   }
   return {
-    receive(input) {
+    receive(input, trace) {
       return use(db => db.transaction().execute(async transaction => {
         await assertWorkspace(transaction, workspace)
         await sql`select pg_advisory_xact_lock(hashtextextended(${workspace.id + ':feedback:' + input.idempotency_key}, 0))`.execute(transaction)
@@ -140,15 +161,24 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         const id = 'feedback-' + randomUUID()
         await sql`insert into hep.feedback_records (id, workspace_id, idempotency_key, agent_id, source_id, source_digest,
           instance_id, runtime_generation, session_id, message_id, selected_turn_ids, rating, category, note, native_version,
-          native_created_at, native_updated_at, turn_evidence, tool_evidence_digest, user_resolution) values (${id}, ${workspace.id}, ${input.idempotency_key}, ${input.agent_id},
+          native_created_at, native_updated_at, turn_evidence, tool_evidence_digest, user_resolution, trace_body, trace_sha256) values (${id}, ${workspace.id}, ${input.idempotency_key}, ${input.agent_id},
           ${input.source_id}, ${input.source_digest}, ${input.instance_id}, ${input.runtime_generation}, ${input.session_id},
           ${input.message_id}, ${JSON.stringify(input.selected_turn_ids)}::jsonb, ${input.rating}, ${input.category ?? null},
           ${input.note ?? null}, ${input.native_version}, ${input.native_created_at ?? null}, ${input.native_updated_at ?? null},
-          ${input.turn_evidence ? JSON.stringify(input.turn_evidence) : null}::jsonb, ${input.tool_evidence_digest ?? null}, ${input.user_resolution ?? null})`.execute(transaction)
+          ${input.turn_evidence ? JSON.stringify(input.turn_evidence) : null}::jsonb, ${input.tool_evidence_digest ?? null}, ${input.user_resolution ?? null},
+          ${trace?.body ?? null}, ${trace?.sha256 ?? null})`.execute(transaction)
         const { rows: [created] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
         return { status: 'received' as const, feedback: rowValue(created) }
       }))
+    },
+    async trace(id) {
+      return use(async db => {
+        await assertWorkspace(db, workspace)
+        const { rows: [row] } = await sql<FeedbackTraceArchive>`select trace_body as body, trace_sha256 as sha256
+          from hep.feedback_records where workspace_id = ${workspace.id} and id = ${id} and trace_body is not null`.execute(db)
+        return row
+      })
     },
     get(id) {
       return use(async db => {
@@ -177,15 +207,16 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         return row ? rowValue(row) : undefined
       })
     },
-    applyCase(id, caseId, apply) {
+    applyCase(id, caseId, apply, kind) {
       return use(db => db.transaction().execute(async transaction => {
         await assertWorkspace(transaction, workspace)
         const { rows: [row] } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id} and id = ${id} for update`.execute(transaction)
-        if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId)) return undefined
+        if (!row || row.state !== 'pending-review' && !(row.state === 'accepted' && row.applied_case_id === caseId
+          && (row.case_link_kind ?? undefined) === kind)) return undefined
         const result = await apply(rowValue(row))
         if (result.ok && row.state === 'pending-review') await sql`update hep.feedback_records
-          set state = 'accepted', applied_case_id = ${caseId}, updated_at = now()
+          set state = 'accepted', applied_case_id = ${caseId}, case_link_kind = ${kind ?? null}, updated_at = now()
           where workspace_id = ${workspace.id} and id = ${id}`.execute(transaction)
         return result
       }))
@@ -196,10 +227,44 @@ export function createFeedbackStore(dataRoot: string, urlFile = evaluationDataba
         const { rows } = await sql<FeedbackRow>`select ${columns} from hep.feedback_records
           where workspace_id = ${workspace.id}
           ${filter.agent_id ? sql`and agent_id = ${filter.agent_id}` : sql``}
+          ${filter.feedback_id ? sql`and id = ${filter.feedback_id}` : sql``}
+          ${filter.case_id ? sql`and applied_case_id = ${filter.case_id}` : sql``}
           ${filter.instance_id ? sql`and instance_id = ${filter.instance_id}` : sql``}
-          ${filter.state ? sql`and state = ${filter.state}` : sql``}
-          order by created_at desc, id desc limit 100`.execute(db)
+          ${filter.rating ? sql`and rating = ${filter.rating}` : sql``}
+          ${filter.state === 'missing' ? sql`and state in ('received', 'pending-review')
+            and (turn_evidence is null or turn_evidence = '[]'::jsonb)`
+            : filter.state ? sql`and state = ${filter.state}` : sql``}
+          ${filter.after ? sql`and (created_at, id) < (
+            select created_at, id from hep.feedback_records where workspace_id = ${workspace.id} and id = ${filter.after}
+          )` : sql``}
+          order by created_at desc, id desc limit ${filter.limit ?? 100}`.execute(db)
         return rows.map(rowValue)
+      })
+    },
+    instances(agentId) {
+      return use(async db => {
+        await assertWorkspace(db, workspace)
+        const { rows } = await sql<{ instance_id: string }>`select distinct instance_id from hep.feedback_records
+          where workspace_id = ${workspace.id} and agent_id = ${agentId} order by instance_id`.execute(db)
+        return rows.map(row => row.instance_id)
+      })
+    },
+    caseDraft(id) {
+      return use(async db => {
+        await assertWorkspace(db, workspace)
+        const { rows: [row] } = await sql<{ case_draft: FeedbackCaseDraft | null }>`select case_draft from hep.feedback_records
+          where workspace_id = ${workspace.id} and id = ${id}`.execute(db)
+        return row?.case_draft ?? undefined
+      })
+    },
+    saveCaseDraft(id, sourceDigest, draft) {
+      return use(async db => {
+        await assertWorkspace(db, workspace)
+        const { rows } = await sql`update hep.feedback_records set case_draft = ${JSON.stringify(draft)}::jsonb
+          where workspace_id = ${workspace.id} and id = ${id} and source_digest = ${sourceDigest}
+            and state in ('received', 'pending-review') and turn_evidence <> '[]'::jsonb
+          returning id`.execute(db)
+        return rows.length === 1
       })
     },
   }

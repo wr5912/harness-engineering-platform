@@ -15,7 +15,7 @@ import { mcpCredentialEdit } from './mcp.ts'
 // 平台工具在原生 Session 中执行，以平台管理身份调用业务接口。
 const managementPeer = { principal: { kind: 'owner' } } as unknown as Parameters<ConnectionRpcHandler>[3]
 import { assistantConfiguration, normalizeManagementContext, type NativeSkills } from './business-assets.ts'
-import { assistantActions, assistantActionContract, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
+import { assistantActions, assistantActionContract, feedbackEvidenceActions, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
 import { TOOL_INPUT_JSON_RETRY_POLICY, toolInputJsonRetrySchema } from './tool-input-recovery.ts'
 import { decisionExtractionModelContract, normalizeDecisionModelSubmission } from '../evaluation/decision-dataset-contract.ts'
 import type { DocumentReader } from './documents.ts'
@@ -877,6 +877,19 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
           }
         }
         if (domain === 'agents' && ['features/preview', 'fusion/preview', 'fusion/prepare'].includes(args.action)) input.assistant_session_id = id
+        if (domain === 'agents' && feedbackEvidenceActions.some(action => action === args.action)) {
+          if (typeof input.feedback_id !== 'string' || Object.keys(input).length !== 1) throw new Error('仅可按反馈编号读取已选证据')
+          const selected = state.task_context.feedback_id
+          if (typeof selected === 'string' && selected !== input.feedback_id) throw new Error('反馈编号与当前任务不一致')
+        }
+        if (domain === 'agents' && args.action === 'feedback/draft-save') {
+          const task = state.task_context
+          if (task.page !== 'evaluation' || task.tab !== 'feedback' || task.feedback_id !== input.feedback_id || typeof task.feedback_id !== 'string') {
+            throw new Error('请从该条评测反馈发起提炼任务')
+          }
+          const receipt = await dispatch(domain, args.action, input, exec.signal)
+          return wireValue({ kind: 'platform-operation', domain, action: args.action, state: receiptFailed(receipt) ? 'failed' : 'completed', result: receipt })
+        }
         if (!readActions.has(args.action)) {
           return executeOperation(id, domain, args.action, input, exec.signal)
         }

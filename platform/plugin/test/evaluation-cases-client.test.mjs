@@ -96,12 +96,89 @@ test('反馈加入用例回执中断后只回读已保存关联，不重发写�
     assert.equal(ui.button('预览加入用例').props.disabled, true)
     ui.change('新增用例编号', caseId)
     ui.change('新增用例名称', '核对模拟台账'); ui.change('新增用例预期行为', '根据回执核对条目数。')
+    assert.equal(ui.byLabel('复测条件').props.required, true)
+    assert.equal(ui.button('预览加入用例').props.disabled, true)
+    ui.change('复测条件', '模拟台账已加载固定示例。')
     ui.button('预览加入用例').props.onClick(); await ui.settle()
     ui.button('确认加入用例').props.onClick(); await ui.settle()
     assert.equal(ui.saved.length, 0)
     ui.button('核对写入结果').props.onClick(); await ui.settle()
     assert.equal(ui.calls.filter(call => call.endpoint.endsWith('candidate-apply')).length, 1)
     assert.equal(ui.saved[0].case.id, caseId); assert.equal(ui.saved[0].recovered, true)
+  } finally { ui.cleanup() }
+})
+
+test('助手草稿由用户回填和核对，复测条件与预期分别提交差异预览', async () => {
+  const feedback = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f'
+  const ui = dialog(undefined, async endpoint => {
+    if (endpoint.endsWith('candidate-context')) return { ok: true, value: { agent_id: 'alpha', sha256: 'base',
+      candidate: { source_digest: 'fixture' }, draft: { case_id: 'U-MOCK-001', title: '', scene: '台账', inputs: ['核对模拟数据'], expected_behavior: '', fast: false } } }
+    if (endpoint.endsWith('draft-read')) return { ok: true, value: { draft: {
+      title: '示例台账', conditions: '固定两条样例记录。', inputs: ['查询示例台账'], expected_behavior: '返回两条记录。', basis: '该轮工具回执含两条记录。',
+    } } }
+    if (endpoint.endsWith('candidate-preview')) return { ok: true, value: { sha256: 'planned', diff: '+ 固定样例数据' } }
+  }, { inline: true, sourceFeedback: feedback, experimentId: 'business:alpha' })
+  try {
+    await ui.settle()
+    ui.button('回填助手草稿').props.onClick(); await ui.settle()
+    assert.equal(ui.byLabel('新增用例名称').props.value, '示例台账')
+    assert.equal(ui.byLabel('新增用例第 1 轮输入').props.value, '查询示例台账')
+    assert.match(ui.text(), /助手草稿已回填/)
+    ui.button('预览加入用例').props.onClick(); await ui.settle()
+    const preview = ui.calls.find(item => item.endpoint.endsWith('candidate-preview'))
+    assert.equal(preview.payload.draft.conditions, '固定两条样例记录。')
+    assert.equal(preview.payload.draft.expected_behavior, '返回两条记录。')
+    assert.equal(ui.calls.some(item => item.endpoint.endsWith('candidate-apply')), false)
+  } finally { ui.cleanup() }
+})
+
+test('原反馈有无法复用的输入时须补齐对应轮次才能预览', async () => {
+  const feedback = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f'
+  const ui = dialog(undefined, async endpoint => {
+    if (endpoint.endsWith('candidate-context')) return { ok: true, value: { agent_id: 'alpha', sha256: 'base',
+      requires_input_review: true, candidate: { source_digest: 'fixture' },
+      draft: { case_id: 'U-MOCK-001', title: '核对台账', scene: '台账', conditions: '使用固定样例。',
+        inputs: ['', '核对刚才的条目'], expected_behavior: '数量与样例一致。', fast: false } } }
+    if (endpoint.endsWith('candidate-preview')) return { ok: true, value: { sha256: 'planned', diff: '+ 样例' } }
+  }, { inline: true, sourceFeedback: feedback, experimentId: 'business:alpha' })
+  try {
+    await ui.settle()
+    assert.match(ui.text(), /补齐留空的轮次/)
+    assert.equal(ui.button('预览加入用例').props.disabled, true)
+    ui.change('新增用例第 1 轮输入', '列出样例条目')
+    assert.equal(ui.button('预览加入用例').props.disabled, false)
+    ui.button('预览加入用例').props.onClick(); await ui.settle()
+    assert.deepEqual([...ui.calls.find(item => item.endpoint.endsWith('candidate-preview')).payload.draft.inputs],
+      ['列出样例条目', '核对刚才的条目'])
+  } finally { ui.cleanup() }
+})
+
+test('仅关联证据复用已有用例的只读预览及确认', async () => {
+  const feedback = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f', caseId = 'U-MOCK-001'
+  const target = { id: caseId, title: '核对台账', inputs: ['读取样例条目'], expected_behavior: '展示数量。', scene: '台账', fast: false, tier: 'full' }
+  const ui = dialog(undefined, async (endpoint, body) => {
+    if (endpoint.endsWith('candidate-context')) {
+      assert.equal(body.case_id, caseId)
+      return { ok: true, value: { agent_id: 'alpha', sha256: 'base', candidate: { source_digest: 'fixture' },
+        original_case: target, draft: { ...target, case_id: caseId } } }
+    }
+    const value = { case: target, sha256: 'base', diff: '仅关联本条证据', written: false, case_link_kind: 'evidence' }
+    assert.equal(body.case_link_kind, 'evidence')
+    if (endpoint.endsWith('candidate-preview')) return { ok: true, value }
+    if (endpoint.endsWith('candidate-apply')) {
+      assert.equal(body.expected_preview_sha256, 'base')
+      assert.equal(body.confirm, true)
+      return { ok: true, value }
+    }
+  }, { inline: true, sourceFeedback: feedback, experimentId: 'business:alpha', caseLink: { caseId, kind: 'evidence' } })
+  try {
+    await ui.settle()
+    assert.equal(ui.byLabel('新增用例预期行为'), undefined)
+    ui.button('预览证据关联').props.onClick(); await ui.settle()
+    assert.equal(ui.saved.length, 0)
+    ui.button('确认关联证据').props.onClick(); await ui.settle()
+    assert.equal(ui.saved[0].case_link_kind, 'evidence')
+    assert.equal(ui.saved[0].case.id, caseId)
   } finally { ui.cleanup() }
 })
 

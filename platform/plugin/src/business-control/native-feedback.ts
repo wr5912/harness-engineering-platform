@@ -22,7 +22,15 @@ export interface FeedbackSelection {
   turns: FeedbackTurn[]
   selection_sha256: string
   tool_evidence_digest: string
+  selected_trace?: FeedbackTraceSnapshot
 }
+type FeedbackTraceEvent = { seq: number; type: string; id?: string; name?: string; text?: string; other_blocks?: string[]; failed?: boolean }
+export interface FeedbackTraceSnapshot {
+  schema_version: 1
+  selection_sha256: string
+  turns: Array<{ id: string; events: FeedbackTraceEvent[] }>
+}
+export const maxFeedbackTraceBytes = 96 * 1024
 export interface NativeFeedbackItem {
   messageId: string
   rating: 'positive' | 'negative'
@@ -67,33 +75,67 @@ export function feedbackSelectionRequest(value: unknown): FeedbackSelectionReque
   return { session_id, message_id, turn_count, native_version, expected_selection_sha256, user_resolution }
 }
 
+function textBlocks(content: readonly { type: string }[]): string {
+  return content.flatMap(block => block.type === 'text' && 'text' in block && typeof block.text === 'string' ? [block.text] : []).join('\n')
+}
+
 function summarize({ id, content }: { id: string; content: readonly { type: string }[] }): FeedbackMessage {
-  const text = content.flatMap(block => block.type === 'text' && 'text' in block && typeof block.text === 'string' ? [block.text] : []).join('\n')
+  const text = textBlocks(content)
   const safe = redactText(text), other = [...new Set(content.filter(block => block.type !== 'text').map(block => block.type))]
   return { id, text: safe.slice(0, 1600), sha256: digest(content),
     ...(safe !== text || safe.length > 1600 ? { excerpt: true } : {}), ...(other.length ? { other_blocks: other } : {}) }
 }
 
+function traceSlice(events: readonly SessionEvent[], start: number, stop: number, turn: number): FeedbackTraceEvent[] | undefined {
+  const visible: FeedbackTraceEvent[] = []
+  for (let index = start; index <= stop; index++) {
+    const event = events[index]
+    const base = { seq: event.seq, type: event.type }
+    const content = (value: readonly { type: string }[]) => ({ text: redactText(textBlocks(value)),
+      other_blocks: [...new Set(value.filter(block => block.type !== 'text' && block.type !== 'thinking' && block.type !== 'reasoning').map(block => block.type))] })
+    if (event.type === 'turn/start' || event.type === 'turn/end') visible.push(base)
+    else if (event.type === 'user/message' && event.surfaceOp === 'append' && event.data.source.kind === 'user') {
+      visible.push({ ...base, id: event.data.id, ...content(event.data.content) })
+    } else if (event.type === 'assistant/message' && event.surfaceOp === 'append' && event.data.turn === turn && event.data.message.content.length) {
+      visible.push({ ...base, id: event.data.message.id, ...content(event.data.message.content) })
+    } else if (event.type === 'tool/call' && event.data.turn === turn) {
+      visible.push({ ...base, id: event.data.callId, name: event.data.name, text: redactText(JSON.stringify(event.data.arguments ?? null)) })
+    } else if (event.type === 'tool/result' && event.data.turn === turn) {
+      visible.push({ ...base, id: event.data.message.toolCallId, ...content(event.data.message.content), failed: event.data.message.isError === true })
+    }
+    if (visible.length > 512) return undefined
+  }
+  return visible
+}
+
 /** 按原生日志的起止事件取完整轮次，继承前缀由 Session 持久化元数据提供。 */
-export function projectFeedbackSelection(events: readonly SessionEvent[], target: string, count: number): FeedbackSelection {
-  const completed: FeedbackTurn[] = []
-  let open: { turn: number; value: FeedbackTurn; anchored?: FeedbackTurn } | undefined
-  for (const event of events) {
+export function projectFeedbackSelection(events: readonly SessionEvent[], target: string, count: number, archive = false): FeedbackSelection {
+  const completed: { value: FeedbackTurn; turn: number; start: number; stop: number }[] = []
+  let open: { turn: number; value: FeedbackTurn; start: number; anchored?: { value: FeedbackTurn; stop: number } } | undefined
+  for (const [index, event] of events.entries()) {
     if (event.type === 'turn/start') {
-      open = { turn: event.data.turn, value: { id: `turn-${event.seq}`, inputs: [], replies: [], tools: [] } }
+      open = { turn: event.data.turn, start: index, value: { id: `turn-${event.seq}`, inputs: [], replies: [], tools: [] } }
       continue
     }
     if (!open) continue
     if (event.type === 'turn/end') {
-      const { turn, value, anchored } = open
+      const { turn, value, start, anchored } = open
       open = undefined
       if (turn !== event.data.turn) continue
-      completed.push(anchored ?? value)
+      completed.push({ value: anchored?.value ?? value, turn, start, stop: anchored?.stop ?? index })
       if (completed.length > count) completed.shift()
       if (!anchored) continue
-      const turns = completed
+      const turns = completed.map(item => item.value)
       if (turns.length !== count || turns.some(item => !item.inputs.length || !item.replies.length)) throw new FeedbackCaptureError(422, '同一分支内的连续完整交互轮次不足')
-      return { turns, selection_sha256: digest([target, turns]), tool_evidence_digest: digest(turns.map(item => item.tools)) }
+      const selection_sha256 = digest([target, turns])
+      const selection: FeedbackSelection = { turns, selection_sha256, tool_evidence_digest: digest(turns.map(item => item.tools)) }
+      if (!archive) return selection
+      const slices = completed.map(({ value, turn, start, stop }) => ({ id: value.id, events: traceSlice(events, start, stop, turn) }))
+      if (slices.every(slice => slice.events !== undefined)) {
+        const trace: FeedbackTraceSnapshot = { schema_version: 1, selection_sha256, turns: slices as FeedbackTraceSnapshot['turns'] }
+        if (Buffer.byteLength(JSON.stringify(trace)) <= maxFeedbackTraceBytes) selection.selected_trace = trace
+      }
+      return selection
     }
     switch (event.type) {
       case 'user/message':
@@ -102,7 +144,7 @@ export function projectFeedbackSelection(events: readonly SessionEvent[], target
       case 'assistant/message':
         if (event.surfaceOp === 'append' && event.data.turn === open.turn && event.data.message.content.length) {
           open.value.replies.push(summarize(event.data.message))
-          if (event.data.message.id === target) open.anchored = structuredClone(open.value)
+          if (event.data.message.id === target) open.anchored = { value: structuredClone(open.value), stop: index }
         }
         break
       case 'tool/call':
@@ -131,7 +173,7 @@ export async function readNativeFeedback(services: NativeFeedbackServices, reque
   let selection: FeedbackSelection
   try {
     const { events } = await reader.read(reader.inheritedEventCount, undefined, { signal })
-    selection = projectFeedbackSelection(events, request.message_id, request.turn_count)
+    selection = projectFeedbackSelection(events, request.message_id, request.turn_count, request.native_version !== undefined)
   } finally { await reader.close() }
   if (request.expected_selection_sha256 && request.expected_selection_sha256 !== selection.selection_sha256) throw new FeedbackCaptureError(409, '所选轮次已变化，请重新预览')
   const native = await services.feedback.list({ sessionId })

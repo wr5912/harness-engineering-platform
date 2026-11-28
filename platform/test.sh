@@ -28,6 +28,7 @@ usage() {
   platform/test.sh test-python 执行平台 Python 全量测试（LFX 使用独立 Runtime）
   platform/test.sh test-fast   执行平台 Python、部署和 Runtime 回归
   platform/test.sh test-plugin 执行插件构建和全部 Node 测试
+  platform/test.sh test-feedback 构建插件并验证原生反馈、复核与用例写入
   platform/test.sh resilience [--scenario 场景] 执行隔离故障注入
   platform/test.sh test-runtime [--image ID或tag] 执行宿主 Runtime、CLI 与 Web 适配测试
   platform/test.sh test-research 准备固定 KEV 源码并执行全部研究 Node 与原生 API 回归
@@ -110,7 +111,7 @@ test_runtime() {
 test_plugin() {
   cd "$ROOT/platform/plugin"
   run_pnpm run build
-  run_node_suite test-plugin
+  run_node_suite "${1:-test-plugin}"
 }
 
 case "${1:-help}" in
@@ -170,8 +171,8 @@ case "${1:-help}" in
   test-research)
     test_research
     ;;
-  test-plugin)
-    test_plugin
+  test-plugin|test-feedback)
+    test_plugin "$1"
     ;;
   resilience|test-resilience)
     shift

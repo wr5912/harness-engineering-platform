@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { createAgentsHandler } from '../agents/index.ts'
+import { createAgentsHandler, updateCaseFromFeedback } from '../agents/index.ts'
 import { createRunDownloadHandler } from '../agents/run-files.ts'
 import { recentRuns } from '../dashboard.ts'
 import { failure } from '../rpc-failure.ts'
@@ -17,7 +17,8 @@ export function apply(ctx: Context) {
   const evaluate = createAgentsHandler(assetRoot, () => notify(['agents', 'catalog']), {}, platformModelProjection(ctx, assetRoot), undefined, 'evaluation')
   const manageEvaluation = managedRpc(assetRoot, notify, 'agents', evaluate)
   const feedback = managedRpc(assetRoot, notify, 'agents', createFeedbackHandler(assetRoot, undefined,
-    (endpoint, payload, signal, peer) => evaluate(endpoint, payload, signal, peer, 'feedback-review')))
+    (endpoint, payload, signal, peer) => evaluate(endpoint, payload, signal, peer, 'feedback-review'),
+    (payload, source, signal) => updateCaseFromFeedback(assetRoot, payload, source, signal)))
   modules.register(ctx, 'evaluation', async (endpoint, payload, signal, peer) => {
     if (endpoint.startsWith('feedback/')) return feedback(endpoint, payload, signal, peer)
     if (endpoint !== 'recent') return manageEvaluation(endpoint, payload, signal, peer)

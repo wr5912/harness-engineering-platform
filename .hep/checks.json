@@ -99,6 +99,13 @@
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-soc-body.test.mjs",
       "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-bridge.test.mjs"
     ],
+    "test-feedback": [
+      "platform/plugin/test/feedback.test.mjs",
+      "platform/plugin/test/evaluation-cases.test.mjs",
+      "platform/plugin/test/evaluation-cases-client.test.mjs",
+      "platform/plugin/test/assistant-action-catalog.test.mjs",
+      "platform/plugin/test/assistant-business-assets.test.mjs"
+    ],
     "resilience": [
       "platform/test/resilience-supervisor.test.mts",
       "platform/test/resilience-plugins.test.mts",

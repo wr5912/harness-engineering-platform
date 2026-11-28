@@ -146,6 +146,25 @@ test('管理助手工具以 owner 身份访问平台管理接口', async t => {
   assert.equal(call.peer?.principal?.kind, 'owner')
 })
 
+test('反馈提炼只能按当前反馈编号读取选轮证据，回执沿用管理身份', async t => {
+  const id = 'feedback-11111111-1111-4111-8111-111111111111'
+  const other = 'feedback-22222222-2222-4222-8222-222222222222'
+  const f = fixture(t)
+  const { value } = await f.rpc('session', { task: '提炼本条反馈',
+    context: { page: 'evaluation', tab: 'feedback', skill: 'evaluation-review', feedback_id: id } })
+  for (const action of ['feedback/candidate-preview', 'feedback/selected-trace']) {
+    const endpoint = 'agents/' + action
+    const receipt = await f.execute(value.session_id, 'agents', action, { feedback_id: id })
+    assert.equal(receipt.state, 'completed')
+    assert.deepEqual(f.calls.at(-1), { endpoint, input: { feedback_id: id } })
+    assert.equal(f.peers.at(-1).peer?.principal?.kind, 'owner')
+    const count = f.calls.length
+    await assert.rejects(f.execute(value.session_id, 'agents', action, { feedback_id: other }), /当前任务不一致/)
+    await assert.rejects(f.execute(value.session_id, 'agents', action, { feedback_id: id, session_id: 'outside' }), /仅可按反馈编号/)
+    assert.equal(f.calls.length, count)
+  }
+})
+
 test('MCP 目录模型投影保留状态与版本绑定，流程源码按需读取且不改完整 API 回执', t => {
   const f = fixture(t)
   const large = '真实流程节点与配置'.repeat(20000)
