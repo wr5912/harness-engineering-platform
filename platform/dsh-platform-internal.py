@@ -256,6 +256,14 @@ def runtime_dsh(home, applied_preflight=False):
     executable = os.environ.get("HEP_DSH") or shutil.which("dsh")
     if not executable:
         raise PlatformError("统一环境未找到 DSH；请先准备平台运行资源。")
+    lock_path = REPO / "runtime/adapters/dsh-container/source.lock.json"
+    version_format = r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?"
+    try:
+        expected = json.loads(lock_path.read_text(encoding="utf-8"))["cli_version"]
+        if not isinstance(expected, str) or not re.fullmatch(version_format, expected):
+            raise ValueError("cli_version 无效")
+    except (OSError, ValueError, TypeError, KeyError):
+        raise PlatformError(f"无法读取锁定的 DSH 版本：{lock_path}") from None
     version = packaged_dsh_version(executable) if applied_preflight else None
     if version is None:
         try:
@@ -263,29 +271,31 @@ def runtime_dsh(home, applied_preflight=False):
                 [executable, "--version"], capture_output=True, text=True,
                 env=runtime_environment(home), check=True, timeout=10,
             )
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"警告：无法读取已选择的 DSH 版本：{exc}；继续使用所选入口。", file=sys.stderr)
-            return str(Path(executable).absolute()), "unknown"
-        version = result.stdout.strip() or "unknown"
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version):
-        print(f"警告：DSH 版本格式未识别：{version}。", file=sys.stderr)
+        except (OSError, subprocess.SubprocessError):
+            version = ""
+        else:
+            version = result.stdout.strip()
+    if version != expected:
+        actual = version if re.fullmatch(version_format, version) else "无法确认"
+        raise PlatformError(
+            f"DSH 版本不匹配：要求 {expected}，实际 {actual}（{executable}）。"
+            "如已设置旧入口，请执行 unset HEP_DSH HARNESS_DSH_ENTRY 后重新加载 tools/hep-env.sh"
+        )
     manifest_path = PLUGIN / "package.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         peers = manifest["peerDependencies"]
         requirements = {name: value for name, value in peers.items()
                         if name.startswith("@deepseek-ai/dsh-")}
-    except (OSError, ValueError, KeyError, AttributeError) as exc:
-        print(f"警告：无法读取插件兼容声明：{manifest_path}：{exc}。", file=sys.stderr)
-        return str(Path(executable).absolute()), version
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        raise PlatformError(f"无法读取插件 DSH 兼容声明：{manifest_path}") from None
     if not requirements:
-        print("警告：插件没有声明 DSH API peerDependencies。", file=sys.stderr)
+        raise PlatformError("插件没有声明 DSH API peerDependencies。")
     incompatible = [f"{name}={required}" for name, required in requirements.items()
                     if required != version]
     if incompatible:
-        print(
-            f"已选择的 DSH {version} 与插件精确 peerDependencies 不兼容："
-            + ", ".join(incompatible) + "；继续使用所选入口。", file=sys.stderr,
+        raise PlatformError(
+            f"锁定的 DSH {version} 与插件精确 peerDependencies 不兼容：" + ", ".join(incompatible)
         )
     return str(Path(executable).absolute()), version
 

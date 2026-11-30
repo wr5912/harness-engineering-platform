@@ -43,7 +43,7 @@ if sys.version_info < (3, 10):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from instance_startup import EVALUATION_STARTUP_QUEUE_SECONDS
-from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, REPO, effective_node, instance_desired_source, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
+from source_contract import EXPERIMENT, IMAGE_LABEL_KEY, LOCK, REPO, effective_node, instance_desired_source, real_file_below, resolve, selected_workspace_image, strict_json  # noqa: E402
 from workspace_paths import InstancePortConflict, InstanceRegistry, business_source_identity, instance_belongs_to_workspace, instances_root, platform_service_root, sites_config, workspace_descriptor, workspace_id, workspace_local_path
 
 ADAPTER = Path(__file__).resolve().parent
@@ -2010,7 +2010,17 @@ def command_compose(args: argparse.Namespace) -> None:
         fail("用法：hep instance compose <实例> -- <Compose 子命令和参数>")
     target, manifest = load_instance(args.name)
     require_docker_registration(args.name, manifest)
-    result = run(managed_compose_command(target, args.name, "--managed-compose", *argv), env=instance_compose_env(manifest),
+    environment = instance_compose_env(manifest)
+    if argv[0] in ("up", "run", "create", "watch"):
+        identity = validate_image_identity({"image": {"local_image_tag": environment.get("DSH_IMAGE_TAG")}})
+        environment["DSH_IMAGE_TAG"] = identity["image_id"]
+    if argv[0] in ("start", "restart", "up", "watch"):
+        image_id, failed = running_dsh_image_id(args.name, include_stopped=True)
+        if failed:
+            fail(f"无法确认实例 {args.name} 的现有容器镜像")
+        if image_id and (argv[0] in ("start", "restart") or image_id != environment.get("DSH_IMAGE_TAG")):
+            assert_runtime_dsh_version(image_id)
+    result = run(managed_compose_command(target, args.name, "--managed-compose", *argv), env=environment,
                  capture=False, check=False, timeout=None)
     if result.returncode:
         raise SystemExit(result.returncode)
@@ -2583,9 +2593,34 @@ def running_dsh_image_id(name: str, *, include_stopped: bool = False) -> tuple[s
     return image_id, False
 
 
+def assert_runtime_dsh_version(image_id: str) -> None:
+    if not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id):
+        fail("Runtime 镜像缺少有效的不可变 Image ID")
+    version_format = r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?"
+    try:
+        expected = strict_json(LOCK)["cli_version"]
+        if not isinstance(expected, str) or not re.fullmatch(version_format, expected):
+            raise ValueError("cli_version 无效")
+    except (OSError, ValueError, TypeError, KeyError):
+        fail(f"无法读取锁定的 DSH 版本：{LOCK}")
+    try:
+        result = run(
+            ["docker", "run", "--rm", "--network", "none", "--pull", "never", "--read-only",
+             "--entrypoint", "node", image_id, "/opt/dsh/apps/cli/lib/bin.js", "--version"],
+            check=False, timeout=120,
+        )
+        actual = result.stdout.strip() if result.returncode == 0 and result.stdout else ""
+    except (OSError, subprocess.TimeoutExpired):
+        actual = ""
+    if actual != expected:
+        version = actual if re.fullmatch(version_format, actual) else "无法确认"
+        fail(f"Runtime 镜像 {image_id} 的 DSH 版本不匹配：要求 {expected}，实际 {version}；请选择或构建匹配镜像")
+
+
 def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = None,
-                            replace: bool = False, override: dict | None = None) -> dict:
-    """读取实际镜像身份；来源记录差异只提醒，不阻止创建和启动。"""
+                            replace: bool = False, override: dict | None = None, *,
+                            verify_version: bool = True) -> dict:
+    """读取实际镜像身份，启动路径同时验证镜像内的 DSH CLI。"""
     image = {**(contract.get("image") or {}), **(override or {})}
     tag = image.get("local_image_tag")
     expected_fingerprint = image.get("build_fingerprint")
@@ -2615,7 +2650,9 @@ def validate_image_identity(contract: dict, current: tuple[Path, dict] | None = 
     actual_fingerprint = labels.get(IMAGE_LABEL_KEY)
     platform = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
     if not IMAGE_ID_RE.fullmatch(str(image_id or "")):
-        print(f"dsh-dev warning: 镜像 {tag} 的 ID 格式未识别：{image_id!r}；继续使用实际引用。", file=sys.stderr)
+        fail(f"镜像 {tag} 缺少有效的不可变 Image ID")
+    if verify_version:
+        assert_runtime_dsh_version(image_id)
     if expected_fingerprint and actual_fingerprint != expected_fingerprint:
         legacy = labels.get("org.ai-agent-harness.dsh.image-build-fingerprint")
         reason = (f"；镜像记录使用 org.ai-agent-harness.dsh.image-build-fingerprint={legacy}"
@@ -3104,6 +3141,7 @@ def _command_provider_rebind(args: argparse.Namespace, registry: InstanceRegistr
         previous = json.loads(rollback_path.read_text())
         if receipt.get("instanceId") != manifest.get("instance_id") or previous["manifest"].get("instance_id") != manifest.get("instance_id"):
             fail("待恢复回执与当前实例登记不一致")
+        assert_runtime_dsh_version(previous["manifest"]["image_id"])
         error = RuntimeError("恢复中断的提供方绑定")
     else:
         if not args.bindings or args.preview == bool(args.expected):
@@ -3144,6 +3182,7 @@ def _command_provider_rebind(args: argparse.Namespace, registry: InstanceRegistr
         if not changed:
             print(json.dumps({**receipt, "status": "unchanged", "revision": business["runtime_generation"]}, ensure_ascii=False))
             return
+        assert_runtime_dsh_version(manifest["image_id"])
         image_switch_activity(manifest)
         home = image_switch_home_snapshot(manifest)
         provider_control = {**business, "runtime_generation": generation, "provider_bindings": bindings}
@@ -3417,7 +3456,7 @@ def command_runtime_image_audit(args: argparse.Namespace) -> None:
                     if not image.get("image_id"):
                         print("dsh-dev warning: 实例未登记镜像 ID，按实际容器读取。", file=sys.stderr)
                         image = {**image, "local_image_tag": running_id, "image_id": running_id}
-                    validate_image_identity({"image": image}, current=(directory, manifest), override=image)
+                    validate_image_identity({"image": image}, current=(directory, manifest), override=image, verify_version=False)
                     if running_id != image["image_id"]:
                         print(f"dsh-dev warning: 实例 {name} 实际镜像 {running_id} 与登记 {image['image_id']} 不同。", file=sys.stderr)
             except SystemExit as error:

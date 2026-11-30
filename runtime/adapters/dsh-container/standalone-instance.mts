@@ -7,7 +7,8 @@ import { DEFAULT_INSTANCE_START } from '../../../platform/env/schema.mts'
 import { openConfigLock, tryConfigLock } from '../../../platform/env/file-lock.mts'
 import { assertCandidatePath, parseHarnessRuntime } from '../../../platform/plugin/src/models/harness-runtime.ts'
 import { redactText } from '../../../platform/plugin/src/redact.ts'
-import { composeProcessEnvironment } from './instance-compose.mts'
+import { composeProcessEnvironment, dshCliPath } from './instance-compose.mts'
+import sourceLock from './source.lock.json' with { type: 'json' }
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
 import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
@@ -106,6 +107,18 @@ function docker(launch: Launch, args: string[], unchecked = false, timeout?: num
   return execute('docker', args, { env: composeProcessEnvironment(target(launch).environment), unchecked, timeout })
 }
 
+function assertDshVersion(launch: Launch, image: string) {
+  const versionFormat = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/
+  if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
+  const expected = sourceLock.cli_version
+  if (typeof expected !== 'string' || !versionFormat.test(expected)) throw new Error('运行包缺少锁定的 DSH 版本')
+  const result = docker(launch, ['run', '--rm', '--network', 'none', '--pull', 'never', '--read-only',
+    '--entrypoint', 'node', image, dshCliPath, '--version'], true)
+  const actual = result.code === 0 ? result.stdout.trim() : ''
+  if (actual !== expected) throw new Error('Runtime 镜像 ' + image + ' 的 DSH 版本不匹配：要求 ' + expected
+    + '，实际 ' + (versionFormat.test(actual) ? actual : '无法确认'))
+}
+
 function ensureDocker(launch: Launch) {
   const script = join(launch.root, 'runtime/bootstrap-docker.sh')
   const env = composeProcessEnvironment(target(launch).environment)
@@ -115,11 +128,17 @@ function ensureDocker(launch: Launch) {
     const checked = check()
     if (checked.code !== 0) throw new ExecutionError('Docker 离线准备', checked.code, checked.stderr)
   }
-  if (docker(launch, ['image', 'inspect', launch.image], true).code === 0) return
-  const archive = join(launch.root, 'images/dsh-runtime.tar')
-  if (!existsSync(archive)) throw new Error('Runtime 镜像不可用，安装目录缺少 images/dsh-runtime.tar')
-  docker(launch, ['load', '--input', archive], false, 600_000)
-  docker(launch, ['image', 'inspect', launch.image])
+  const inspect = ['image', 'inspect', '--format', '{{.Id}}', launch.image]
+  let image = docker(launch, inspect, true)
+  if (image.code !== 0) {
+    const archive = join(launch.root, 'images/dsh-runtime.tar')
+    if (!existsSync(archive)) throw new Error('Runtime 镜像不可用，安装目录缺少 images/dsh-runtime.tar')
+    docker(launch, ['load', '--input', archive], false, 600_000)
+    image = docker(launch, inspect)
+  }
+  const imageId = image.stdout.trim()
+  assertDshVersion(launch, imageId)
+  return imageId
 }
 
 function ownedContainers(launch: Launch, running = false) {
@@ -201,7 +220,7 @@ function prepare(root: string, args: Args, requiredProfile?: Launch['profile']) 
   if (previous && (previous.name !== launch.name || previous.project !== launch.project || previous.profile !== launch.profile)) {
     throw new Error('已安装实例的 Agent、Profile 或 Compose 项目名发生变化，请使用新安装目录')
   }
-  ensureDocker(launch)
+  launch.image = ensureDocker(launch)
   ownedContainers(launch)
   const rendered = JSON.stringify(standaloneCompose(launch), null, 2) + '\n'
   const underTest = mkdtempSync(join(tmpdir(), 'hep-compose-'))
@@ -229,8 +248,13 @@ function up(root: string, args: Args) {
     if (desired.profile === 'sdk') throw new Error('SDK 智能体请通过 ./dsh-dev sdk-run --input-file 提交任务')
     const previous = saved(root)
     if (previous && !args.replace && ownedContainers(previous, true).length) {
+      desired.image = ensureDocker(desired)
       const old = readFileSync(join(root, composeFile), 'utf8')
       if (old !== JSON.stringify(standaloneCompose(desired), null, 2) + '\n') throw new Error('运行配置已变化，请使用 ./dsh-dev up --replace')
+      const ids = docker(previous, ['ps', '-aq', '--filter', 'label=com.docker.compose.project=' + previous.project,
+        '--filter', 'label=com.docker.compose.service=dsh']).stdout.trim().split(/\s+/).filter(Boolean)
+      if (ids.length && docker(previous, ['inspect', '--format', '{{.Image}}', ...ids]).stdout.trim().split('\n')
+        .some(image => image !== desired.image)) throw new Error('现有容器镜像与已验证的镜像不同，请使用 ./dsh-dev up --replace')
       startWeb(target(previous), { wait: true })
       console.log(standaloneUrl(previous.host, previous.port))
       return 0
@@ -344,8 +368,9 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
 async function configure(root: string, args: Args) {
   // 交互任务可以持续较久，文件锁和初始化只覆盖变更前的实例准备。
   const launch = withLock(root, 'instance', () => {
-    const current = saved(root) ?? prepare(root, {})
-    ensureDocker(current)
+    const previous = saved(root)
+    const current = previous ?? prepare(root, {})
+    if (previous && ensureDocker(previous) !== previous.image) throw new Error('已登记的 Runtime 未固定 Image ID，请先重新准备实例')
     ownedContainers(current)
     if (!existsSync(join(root, 'state/home/standalone/initialized.json'))) runInit(current)
     return current

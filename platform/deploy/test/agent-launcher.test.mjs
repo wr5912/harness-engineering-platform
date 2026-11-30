@@ -10,6 +10,8 @@ import { writeCompactRuntime } from '../agent/runtime/compact.mts'
 import { writeZipInstaller, zipCreate } from '../fsutil.mts'
 
 const programRoot = fileURLToPath(new URL('../../..', import.meta.url))
+const imageId = 'sha256:' + 'b'.repeat(64)
+const { cli_version: version } = JSON.parse(readFileSync(join(programRoot, 'runtime/adapters/dsh-container/source.lock.json'), 'utf8'))
 
 async function fixture(t, profile = 'web') {
   const parent = mkdtempSync(join(tmpdir(), 'hep agent target-'))
@@ -21,7 +23,7 @@ async function fixture(t, profile = 'web') {
   writeFileSync(join(root, 'harness/dsh/workspace/project/original.md'), '业务工作区种子')
   await writeCompactRuntime(root, {
     programRoot, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', agentId: 'zz-test-node', profile,
-    imageTag: 'dsh:zz-test', imageId: 'sha256:' + 'b'.repeat(64), imageFingerprint: 'sha256:' + 'a'.repeat(64),
+    imageTag: 'dsh:zz-test', imageId, imageFingerprint: 'sha256:' + 'a'.repeat(64),
   })
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({
     schemaVersion: 3, kind: 'standalone-agent', source: { agentId: 'zz-test-node', profile },
@@ -31,7 +33,7 @@ async function fixture(t, profile = 'web') {
   writeFileSync(join(root, 'runtime/bootstrap-docker.sh'), '#!/bin/sh\nexec docker compose version\n', { mode: 0o755 })
   for (const cmd of ['bash', 'dirname', 'realpath', 'mktemp', 'basename', 'chmod', 'unzip', 'rm', 'cat', 'flock']) symlinkSync('/usr/bin/' + cmd, join(bin, cmd))
   const state = { trace, active: join(parent, 'active'), root: join(parent, 'root'), failure: join(parent, 'failure') }
-  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify(state) + '\n' + String.raw`
+  const docker = '#!' + process.execPath + '\nconst state = ' + JSON.stringify({ ...state, imageId, version }) + '\n' + String.raw`
 const fs = require('node:fs')
 const { createHash } = require('node:crypto')
 const { join } = require('node:path')
@@ -45,6 +47,10 @@ const action = index >= 0 ? args[index + 2] : null
 if (fs.existsSync(state.failure) && fs.readFileSync(state.failure, 'utf8') === action) { console.error('模拟 Compose 启动失败'); process.exit(37) }
 if (args[0] === 'ps') {
   if (fs.existsSync(active) && (args[1] !== '-q' || fs.readFileSync(active, 'utf8') === 'running')) console.log('fixture-container')
+} else if (args[0] === 'image' || args[0] === 'inspect' && args[2] === '{{.Image}}') {
+  console.log(state.imageId)
+} else if (args[0] === 'run') {
+  console.log(fs.existsSync(state.failure) && fs.readFileSync(state.failure, 'utf8') === 'version' ? '0.2.1-rc.5' : state.version)
 } else if (args[0] === 'inspect') {
   console.log(createHash('sha256').update(fs.readFileSync(state.root, 'utf8')).digest('hex'))
 } else if (action === 'up') {
@@ -148,6 +154,19 @@ test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式�
   const service = JSON.parse(readFileSync(join(sdk.installed, 'state/compose.yaml'), 'utf8')).services.dsh
   assert.ok(service.entrypoint.at(-1).endsWith('/sdk-runner.mts'))
   assert.equal(service.ports, undefined)
+})
+
+test('Web 和 SDK 安装拒绝旧 DSH 镜像，且未启动 Compose 或写入登记', async t => {
+  for (const profile of ['web', 'sdk']) {
+    const f = await fixture(t, profile)
+    const result = f.command(['install'], { fail: 'version' })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /实际 0\.2\.1-rc\.5/)
+    assert.ok(result.stderr.includes(version))
+    assert.ok(f.calls().some(args => args[0] === 'run' && args.at(-3) === imageId && args.at(-1) === '--version'))
+    assert.ok(f.calls().every(args => args[0] !== 'compose' || args[1] === 'version'))
+    assert.equal(existsSync(join(f.installed, 'state/instance.json')), false)
+  }
 })
 
 test('ZIP 安装器以随包 Node 解包并交给新入口，不要求系统 Python 或 Node', async t => {

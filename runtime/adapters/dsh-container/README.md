@@ -70,6 +70,8 @@ platform/hep image verify-tools --arch amd64 --json
 
 成功构建后脚本根据 `source.lock.json` 和镜像构建输入计算 `image_build_fingerprint`，并把它写入 OCI label；同时打印实际本地 Image ID，并向本 Experiment 的 `evaluation/evidence/dsh-image-build-<UTC>-<PID>.json` 写入只追加的本地构建证据。也可以指定 `--evidence-output FILE`。`source.lock.json` 仅锁构建输入，不填写未取得的 Registry digest；本地标签可重指向，运行前会同时核对标签、Image ID、构建指纹和平台，不能把标签当作不可变身份。
 
+托管与独立安装的 Web、SDK 启动器使用不可变 Image ID 在隔离容器中读取 DSH CLI 版本。实际版本必须精确匹配 `source.lock.json` 的 `cli_version`，才能启动实例或重建容器。
+
 <a id="候选资产装载"></a>
 ## 业务资产装载
 

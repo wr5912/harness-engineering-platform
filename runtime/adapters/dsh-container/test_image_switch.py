@@ -85,6 +85,8 @@ def test_identity_validation_inspects_recorded_image_id_instead_of_moved_tag(dev
 
     def docker(command, **_kwargs):
         inspected.append(command)
+        if command[1] == "run":
+            return subprocess.CompletedProcess(command, 0, "0.2.2-rc.2\n", "")
         # 可移动 tag 已指向另一镜像；已登记的 immutable ID 仍然存在且能核验。
         image_id = OLD_ID if command[3] == OLD_ID else NEW_ID
         metadata = {"Id": image_id, "Os": "linux", "Architecture": "amd64",
@@ -98,9 +100,47 @@ def test_identity_validation_inspects_recorded_image_id_instead_of_moved_tag(dev
         "image": {"local_image_tag": "hep_standard_image:movable", "build_fingerprint": OLD_FINGERPRINT,
                   "platform": "linux/amd64"},
     }, current=None, override={"image_id": OLD_ID})
-    assert inspected == [["docker", "image", "inspect", OLD_ID, "--format", "{{json .}}"]]
+    assert inspected[0] == ["docker", "image", "inspect", OLD_ID, "--format", "{{json .}}"]
+    assert inspected[1][:2] == ["docker", "run"]
+    assert inspected[1][-3:] == [OLD_ID, "/opt/dsh/apps/cli/lib/bin.js", "--version"]
     assert identity["image_id"] == OLD_ID
     assert identity["image_ref"] == OLD_ID
+
+
+@pytest.mark.parametrize("code,output,expected", [
+    (0, "0.2.1-rc.5", "0.2.1-rc.5"),
+    (0, "", "无法确认"),
+    (1, "", "无法确认"),
+])
+def test_identity_validation_rejects_wrong_or_unverifiable_runtime(dev, monkeypatch, capsys, code, output, expected):
+    def docker(command, **_kwargs):
+        if command[1] == "run":
+            return subprocess.CompletedProcess(command, code, output, "")
+        return subprocess.CompletedProcess(command, 0, json.dumps({"Id": OLD_ID}), "")
+
+    monkeypatch.setattr(dev, "run", docker)
+    with pytest.raises(SystemExit):
+        dev.validate_image_identity({"image": {"local_image_tag": "hep_standard_image:old"}})
+    assert expected in capsys.readouterr().err
+
+
+def test_compose_restart_refuses_to_start_existing_container_with_old_runtime(dev, monkeypatch, instance, capsys):
+    def docker(command, **_kwargs):
+        if command[:2] == ["docker", "ps"]:
+            assert "-a" in command
+            return subprocess.CompletedProcess(command, 0, "stopped-container\n", "")
+        if command[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, OLD_ID + "\n", "")
+        assert command[:2] == ["docker", "run"]
+        assert command[-3] == OLD_ID
+        return subprocess.CompletedProcess(command, 0, "0.2.1-rc.5\n", "")
+
+    monkeypatch.setattr(dev, "load_instance", lambda _name: (instance.directory, instance.manifest))
+    monkeypatch.setattr(dev, "require_docker_registration", lambda *_args: None)
+    monkeypatch.setattr(dev, "run", docker)
+    with pytest.raises(SystemExit):
+        dev.command_compose(SimpleNamespace(name=instance.directory.name, compose_args=["--", "restart"]))
+    assert "实际 0.2.1-rc.5" in capsys.readouterr().err
 
 
 def test_new_instance_uses_selected_identity_and_existing_instance_retains_its_image(dev, instance):

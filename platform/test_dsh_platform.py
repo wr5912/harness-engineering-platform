@@ -84,7 +84,8 @@ class TestPlatformLauncher:
         self.web.mkdir(parents=True)
         adapter = self.repo / "runtime/adapters/dsh-container"
         adapter.mkdir(parents=True)
-        shutil.copyfile(PLATFORM.parent / "runtime/adapters/dsh-container/workspace_paths.py", adapter / "workspace_paths.py")
+        for filename in ("workspace_paths.py", "source.lock.json"):
+            shutil.copyfile(PLATFORM.parent / "runtime/adapters/dsh-container" / filename, adapter / filename)
         self.assets = self.root / "data workspace with spaces"
         (self.assets / "config").mkdir(parents=True)
         (self.assets / "workspace.json").write_text(json.dumps({"schemaVersion": 1, "id": "workspace-test", "legacyRoots": []}))
@@ -1334,18 +1335,26 @@ entry.chmod(0o755)
         assert result.returncode == 0, result.stderr
         assert not (self.trace.exists())
 
-    def test_missing_entry_fails_but_dsh_version_difference_only_warns(self):
+    def test_missing_entry_fails_before_prepare(self):
         (self.bin / "dsh").unlink()
         result = self.run_cli("prepare")
-        assert (result.returncode) != (0)
-        assert ("统一环境未找到 DSH") in (result.stderr)
-        assert not (self.home.exists())
-        self.write_executable("dsh", 'print("0.3.0")\n')
+        assert result.returncode != 0
+        assert "统一环境未找到 DSH" in result.stderr
+        assert not self.home.exists()
+
+    @pytest.mark.parametrize("output,actual", [
+        ('print("0.2.1-rc.5")', "0.2.1-rc.5"),
+        ('print("")', "无法确认"),
+        ("raise SystemExit(1)", "无法确认"),
+    ])
+    def test_prepare_rejects_wrong_or_unverifiable_dsh(self, output, actual):
+        self.write_executable("dsh", output + "\n")
         result = self.run_cli("prepare")
-        assert result.returncode == 0, result.stderr
-        assert ("不兼容") in (result.stderr)
-        assert self.home.exists()
-        assert self.pnpm_trace.exists()
+        assert result.returncode != 0
+        assert VERSION in result.stderr
+        assert actual in result.stderr
+        assert not self.home.exists()
+        assert not self.pnpm_trace.exists()
 
     def test_applied_preflight_reads_only_bound_native_version_without_running_the_cli(self):
         self.prepare()
@@ -1364,16 +1373,16 @@ entry.chmod(0o755)
         assert not recorded.exists()
 
         normal = self.run_cli("start", "--dry-run", env=env)
-        assert normal.returncode == 0, normal.stderr
-        assert json.loads(normal.stdout)["dsh_version"] == "0.3.0"
+        assert normal.returncode != 0
+        assert VERSION in normal.stderr and "0.3.0" in normal.stderr
         assert recorded.exists()
         recorded.unlink()
 
         manifest["bin"]["dsh"] = "lib/other.js"
         (package / "package.json").write_text(json.dumps(manifest))
         fallback = self.run_cli("start", "--applied", "--dry-run", env=env)
-        assert fallback.returncode == 0, fallback.stderr
-        assert json.loads(fallback.stdout)["dsh_version"] == "0.3.0"
+        assert fallback.returncode != 0
+        assert VERSION in fallback.stderr and "0.3.0" in fallback.stderr
         assert recorded.exists()
 
     def test_missing_client_warns_and_edited_profile_remains_launchable(self):

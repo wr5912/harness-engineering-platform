@@ -53,6 +53,7 @@ def test_provider_rebind_publishes_only_verified_generation_or_restores_previous
     monkeypatch.setattr(dev, "load_instance", lambda name: (target, old))
     monkeypatch.setattr(dev, "require_not_deleting", lambda name: None)
     monkeypatch.setattr(dev, "require_docker_registration", lambda *args: None)
+    monkeypatch.setattr(dev, "assert_runtime_dsh_version", lambda image_id: None)
     monkeypatch.setattr(dev, "observe_generation", lambda *args: {"id": "old-test-container", "running": True})
     monkeypatch.setattr(dev, "running_dsh_image_id", lambda name: (old["image_id"], False))
     monkeypatch.setattr(dev, "wait_for_instance_listener", lambda *args: True)
@@ -1755,7 +1756,7 @@ class TestImageIdentityAndPsState:
             "Architecture": "amd64",
             "Config": {"Labels": {dev.IMAGE_LABEL_KEY: fingerprint}},
         }
-        with mock.patch.object(
+        with mock.patch.object(dev, "assert_runtime_dsh_version"), mock.patch.object(
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
@@ -1781,7 +1782,7 @@ class TestImageIdentityAndPsState:
             "Architecture": "arm64",
             "Config": {"Labels": {dev.IMAGE_LABEL_KEY: fingerprint}},
         }
-        with mock.patch.object(
+        with mock.patch.object(dev, "assert_runtime_dsh_version"), mock.patch.object(
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
@@ -1807,7 +1808,7 @@ class TestImageIdentityAndPsState:
             "Config": {"Labels": {dev.IMAGE_LABEL_KEY: fingerprint}},
         }
         errors = io.StringIO()
-        with mock.patch.object(
+        with mock.patch.object(dev, "assert_runtime_dsh_version"), mock.patch.object(
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
@@ -1833,7 +1834,7 @@ class TestImageIdentityAndPsState:
             },
         }
         errors = io.StringIO()
-        with mock.patch.object(
+        with mock.patch.object(dev, "assert_runtime_dsh_version"), mock.patch.object(
             dev, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(metadata), stderr=""
             )
@@ -1850,7 +1851,7 @@ class TestImageIdentityAndPsState:
         contract = {"source_id": "business:demo", "image": {"local_image_tag": IMAGE_TAG,
                     "build_fingerprint": fingerprint, "platform": "linux/amd64"}}
         errors = io.StringIO()
-        with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")), \
+        with mock.patch.object(dev, "assert_runtime_dsh_version"), mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), "")), \
                 contextlib.redirect_stderr(errors):
             identity = dev.validate_image_identity(contract)
         assert identity["image_id"] == metadata["Id"]
@@ -1868,7 +1869,8 @@ class TestImageIdentityAndPsState:
         args = types.SimpleNamespace(name="demo", analysis_workspace=None, replace=replace, port=18560)
         metadata = {"Id": "sha256:" + "1" * 64, "Os": "linux", "Architecture": "amd64",
                     "Config": {"Labels": {"org.ai-agent-harness.dsh.image-build-fingerprint": fingerprint}}}
-        with mock.patch.object(dev, "assert_project_workspace_origin"), \
+        with mock.patch.object(dev, "assert_runtime_dsh_version"), \
+                mock.patch.object(dev, "assert_project_workspace_origin"), \
                 mock.patch.object(dev, "selected_runtime_image", return_value={}), \
                 mock.patch.object(dev, "require_unused_docker_name"), \
                 mock.patch.object(dev, "require_docker_registration"), \
@@ -1887,16 +1889,15 @@ class TestImageIdentityAndPsState:
             stop.assert_not_called()
             write.assert_not_called()
 
-    @pytest.mark.parametrize('case_index_1', range(2))
-    def test_image_fingerprint_or_id_format_difference_only_warns(self, case_index_1):
-        fingerprint = 'sha256:' + '2' * 64
-        contract = {'source_id': 'business:demo', 'image': {'local_image_tag': IMAGE_TAG, 'build_fingerprint': fingerprint, 'platform': 'linux/amd64'}}
-        (image_id, actual) = tuple((('sha256:' + '1' * 64, 'sha256:' + '3' * 64), ('dsh:latest', fingerprint)))[case_index_1]
-        metadata = {'Id': image_id, 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': {dev.IMAGE_LABEL_KEY: actual}}}
-        with mock.patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(metadata), '')), contextlib.redirect_stderr(io.StringIO()) as warnings:
-            identity = dev.validate_image_identity(contract)
-        assert identity['image_id'] == image_id
-        assert warnings.getvalue()
+    def test_image_inspect_requires_an_immutable_id(self, capsys):
+        contract = {"image": {"local_image_tag": IMAGE_TAG}}
+        with mock.patch.object(dev, "run", return_value=subprocess.CompletedProcess(
+            [], 0, '{"Id":"dsh:latest"}', ""
+        )) as docker:
+            with pytest.raises(SystemExit):
+                dev.validate_image_identity(contract)
+        assert "不可变 Image ID" in capsys.readouterr().err
+        docker.assert_called_once()
 
 
 class TestStopCommand:
