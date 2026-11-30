@@ -225,14 +225,23 @@ function defaultFeedbackStore(assetRoot: string): FeedbackStore | undefined {
   catch { return undefined }
 }
 
-const conditionsHeading = '复测条件\n\n'
-const expectationHeading = '\n\n预期行为\n\n'
+const conditionsLabel = '复测条件'
+const expectationLabel = '预期行为'
+const conditionsHeading = `${conditionsLabel}\n\n`
+const expectationHeading = `\n\n${expectationLabel}\n\n`
+
+function sectionBody(value: string, label: string): string {
+  // 草稿字段只保存正文，写入用例时由平台添加标题。
+  const headings = new RegExp(`^(?:(?:#{1,6}[ \\t]+)?(?:\\*\\*${label}[：:]?\\*\\*|${label})[：:]?[ \\t]*(?:\\n\\s*|$))+`)
+  return value.trim().replace(/\r\n?/g, '\n').replace(headings, '')
+}
 
 function splitFeedbackExpectation(expectedBehavior: unknown) {
   const text = typeof expectedBehavior === 'string' ? expectedBehavior.replace(/\r\n?/g, '\n') : ''
   const boundary = text.indexOf(expectationHeading, conditionsHeading.length)
   if (text.startsWith(conditionsHeading) && boundary > conditionsHeading.length) {
-    return { conditions: text.slice(conditionsHeading.length, boundary), expected_behavior: text.slice(boundary + expectationHeading.length) }
+    return { conditions: sectionBody(text.slice(conditionsHeading.length, boundary), conditionsLabel),
+      expected_behavior: sectionBody(text.slice(boundary + expectationHeading.length), expectationLabel) }
   }
   return { expected_behavior: expectedBehavior }
 }
@@ -241,9 +250,10 @@ function feedbackDraft(body: JsonMap, record: FeedbackRecord) {
   if (!record.turn_evidence?.length) throw new FeedbackError('source_unavailable', '缺少原生轮次证据，可保留为线索')
   if (body.source_digest !== record.source_digest) throw new FeedbackError('conflict', '反馈来源摘要已变化，请重新读取')
   const draft = object(body.draft)
-  const conditions = typeof draft.conditions === 'string' ? draft.conditions.trim().replace(/\r\n?/g, '\n') : ''
-  const expectation = typeof draft.expected_behavior === 'string' ? draft.expected_behavior.trim().replace(/\r\n?/g, '\n') : ''
-  const expectedBehavior = conditions && expectation ? conditionsHeading + conditions + expectationHeading + expectation : draft.expected_behavior
+  const conditions = typeof draft.conditions === 'string' ? sectionBody(draft.conditions, conditionsLabel) : ''
+  const expectation = typeof draft.expected_behavior === 'string' ? sectionBody(draft.expected_behavior, expectationLabel) : draft.expected_behavior
+  const expectedBehavior = conditions && typeof expectation === 'string' && expectation
+    ? conditionsHeading + conditions + expectationHeading + expectation : expectation
   return { case_id: requiredString(draft, 'case_id', caseIdPattern, 128), title: draft.title, scene: draft.scene,
     inputs: draft.inputs, expected_behavior: expectedBehavior, conditions, fast: draft.fast, expected_sha256: draft.expected_sha256,
     experiment_id: `business:${record.agent_id}`, source_feedback_id: record.id, source_feedback_digest: record.source_digest }
@@ -274,19 +284,24 @@ async function evidenceLink(read: () => ReturnType<ConnectionRpcHandler>, feedba
 function suggestedCase(value: unknown): FeedbackCaseDraft {
   const draft = object(value)
   const text = (field: string, limit: number) => redactText(requiredString(draft, field, /^[^\u0000]+$/, limit).trim())
+  const conditions = sectionBody(text('conditions', 4000), conditionsLabel)
+  const expectation = sectionBody(text('expected_behavior', 8000), expectationLabel)
+  if (!conditions || !expectation) throw new FeedbackError('invalid_request', '请填写复测条件和预期行为的正文')
   const inputs = draft.inputs
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > 20 || inputs.some(input => typeof input !== 'string' || !input.trim() || input.length > 8000 || input.includes('\u0000'))) {
     throw new FeedbackError('invalid_request', '草稿需要 1 至 20 轮可重复执行的输入')
   }
-  return { title: redactText(requiredString(draft, 'title', /^[^\u0000\r\n]+$/, 128).trim()), conditions: text('conditions', 4000),
-    inputs: inputs.map(input => redactText(input.trim())), expected_behavior: text('expected_behavior', 8000), basis: text('basis', 4000) }
+  return { title: redactText(requiredString(draft, 'title', /^[^\u0000\r\n]+$/, 128).trim()), conditions,
+    inputs: inputs.map(input => redactText(input.trim())), expected_behavior: expectation, basis: text('basis', 4000) }
 }
 
 /** 只在确定现有用例与已确认草稿一致时完成中断后的回执。 */
 function sameCase(linked: JsonMap, draft: ReturnType<typeof feedbackDraft>): boolean {
   const normalize = (value: unknown) => typeof value === 'string' ? value.trim().replace(/\r\n?/g, '\n') : value
+  const actual = splitFeedbackExpectation(normalize(linked.expected_behavior))
+  const expected = splitFeedbackExpectation(normalize(draft.expected_behavior))
   return linked.id === draft.case_id && linked.title === normalize(draft.title) && linked.scene === normalize(draft.scene)
-    && linked.fast === draft.fast && linked.expected_behavior === normalize(draft.expected_behavior)
+    && linked.fast === draft.fast && actual.conditions === expected.conditions && actual.expected_behavior === expected.expected_behavior
     && Array.isArray(draft.inputs) && JSON.stringify(linked.inputs) === JSON.stringify(draft.inputs.map(normalize))
 }
 
@@ -322,7 +337,11 @@ export function createFeedbackHandler(assetRoot: string, repository: FeedbackSto
         return result(archive ? { feedback_id: id, status: 'archived', ...archive } : { feedback_id: id, status: 'unavailable' })
       }
       if (endpoint === 'feedback/candidate-preview' && body.draft === undefined) return result(preview(record))
-      if (endpoint === 'feedback/draft-read') return result({ draft: await repository.caseDraft(id) })
+      if (endpoint === 'feedback/draft-read') {
+        const draft = await repository.caseDraft(id)
+        return result({ draft: draft && { ...draft, conditions: sectionBody(draft.conditions, conditionsLabel),
+          expected_behavior: sectionBody(draft.expected_behavior, expectationLabel) } })
+      }
       if (endpoint === 'feedback/draft-save') {
         const sourceDigest = requiredString(body, 'source_digest', digest, 71)
         if (!record.turn_evidence?.length || sourceDigest !== record.source_digest) return failure('conflict', '反馈证据不可用或来源已变化')

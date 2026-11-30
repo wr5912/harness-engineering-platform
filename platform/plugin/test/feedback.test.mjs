@@ -211,7 +211,7 @@ function fixture(t, cases, amend) {
   const request = feedbackSelectionRequest({ session_id: 'session-fixture', message_id: item.messageId, turn_count: 2, native_version: item.version, expected_selection_sha256: selection.selection_sha256 })
   const capture = (packet = { ...selection, item }, captureRequest = request) => receiveNativeFeedback(root, binding, sourceId, captureRequest, packet, store)
   const call = (endpoint, payload, principal = { kind: 'owner' }) => handler(endpoint, payload, signal, { principal })
-  return { root, rows, capture, call, request, selection, signal, archives }
+  return { root, rows, capture, call, request, selection, signal, archives, drafts }
 }
 
 test('旧回复只选同分支向前的连续完整轮次，排除锚点之后的回复及下一个轮次', t => {
@@ -347,7 +347,11 @@ test('助手提炼只保存可编辑候选，校验来源且不修改正式用�
   assert.equal((await f.call('feedback/draft-save', { ...body, source_digest: 'sha256:' + 'b'.repeat(64) })).error.code, 'conflict')
   assert.equal((await f.call('feedback/draft-save', { ...body, case_draft: { ...draft, expected_behavior: ' ' } })).error.code, 'invalid_request')
   assert.equal((await f.call('feedback/draft-save', body, { kind: 'harness-business' })).error.code, 'forbidden')
-  assert.equal((await f.call('feedback/draft-save', body)).value.saved, true)
+  const titled = { ...draft, conditions: `复测条件\r\n\r\n${draft.conditions}`, expected_behavior: `**预期行为**\n\n${draft.expected_behavior}` }
+  assert.equal((await f.call('feedback/draft-save', { ...body, case_draft: { ...titled, conditions: '复测条件' } })).error.code, 'invalid_request')
+  assert.equal((await f.call('feedback/draft-save', { ...body, case_draft: titled })).value.saved, true)
+  assert.deepEqual(f.drafts.get(feedback.id), draft)
+  f.drafts.set(feedback.id, titled)
   assert.deepEqual((await f.call('feedback/draft-read', { feedback_id: feedback.id })).value.draft, draft)
   assert.equal(feedback.state, 'received')
   assert.equal(feedback.applied_case_id, undefined)
@@ -406,7 +410,7 @@ test('反馈用例确认时需要复测条件，应用后断线重试回读同�
   assert.deepEqual(value.draft.inputs, ['请核对示例表格', '请核对示例表格'])
   assert.equal(value.requires_input_review, false)
   const body = { ...request, source_digest: binding.sourceDigest, draft: { ...value.draft, title: '演示记录',
-    conditions: ' 示例表格固定为一行。 ', expected_behavior: '逐项核对记录。', expected_sha256: sha256 } }
+    conditions: ' 复测条件\n\n示例表格固定为一行。 ', expected_behavior: '## 预期行为\n\n逐项核对记录。', expected_sha256: sha256 } }
   const withoutConditions = { ...body, draft: { ...body.draft, conditions: ' \n ' } }
   assert.match((await f.call('feedback/candidate-preview', withoutConditions)).error.message, /填写复测条件/)
   assert.equal((await f.call('feedback/candidate-apply', { ...withoutConditions, confirm: true, expected_preview_sha256: sha256 })).error.code, 'invalid_request')
@@ -418,6 +422,8 @@ test('反馈用例确认时需要复测条件，应用后断线重试回读同�
   assert.equal((await f.call('feedback/candidate-apply', accepted)).value.recovered, true)
   const legacy = { ...accepted, draft: { ...accepted.draft, conditions: undefined, expected_behavior: expected } }
   assert.equal((await f.call('feedback/candidate-apply', legacy)).value.recovered, true)
+  linked.expected_behavior = `复测条件\n\n${expected}`
+  assert.equal((await f.call('feedback/candidate-apply', accepted)).value.recovered, true)
   assert.equal(creates, 1)
 })
 
@@ -455,7 +461,7 @@ test('反馈草稿使用摘要验证无损的完整归档文本，保留无法�
 test('反馈补充已有用例回填已有复测条件并共同预览、确认', async t => {
   const caseId = 'U-DEMO-001', sha256 = 'b'.repeat(64)
   const existing = { id: caseId, title: '核对台账', scene: '台账', inputs: ['读取示例台账'], fast: false, tier: 'full',
-    expected_behavior: '复测条件\n\n台账固定为一行。\n\n预期行为\n\n说明条目数。' }
+    expected_behavior: '复测条件\n\n复测条件\n\n台账固定为一行。\n\n预期行为\n\n说明条目数。' }
   let linked, updates = 0
   const f = fixture(t, async endpoint => {
     if (endpoint === 'cases/read') return { ok: true, value: { case: existing, sha256 } }

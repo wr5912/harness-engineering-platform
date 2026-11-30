@@ -1467,6 +1467,69 @@ test('从已关联反馈进入执行预览时只选择对应的用例', async ()
   } finally { ui.cleanup() }
 })
 
+test('查看反馈关联的新用例时读取最新目录并显示用例，无需刷新页面', async () => {
+  const feedbackId = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f'
+  for (const experimentId of [undefined, expA]) {
+    let returnedFromFeedback = false
+    const ui = workbench({
+      target: { page: 'evaluation', tab: 'feedback', agent_id: 'alpha', experiment_id: experimentId, feedback_id: feedbackId },
+      handler(action, payload, fallback) {
+        if (action === 'detail' && !returnedFromFeedback) {
+          return { ...detail, evaluation: { ...detail.evaluation, cases: detail.evaluation.cases.slice(1) } }
+        }
+        return fallback(action, payload)
+      },
+    })
+    try {
+      await ui.settle()
+      returnedFromFeedback = true
+      ui.nodes().find(node => node.type?.name === 'FeedbackPage').props.onCase('C-1', feedbackId)
+      await ui.settle()
+      assert.equal(ui.getTarget().tab, 'cases')
+      assert.equal(ui.getTarget().experiment_id, expA)
+      assert.equal(ui.getTarget().case_id, 'C-1')
+      assert.equal(ui.getTarget().feedback_id, feedbackId)
+      const panel = ui.nodes().find(node => node.props?.id === 'evaluation-panel-cases')
+      assert.equal(panel.props.hidden, false)
+      assert.match(ui.text(panel), /当前用例预期行为/)
+      assert.ok(ui.nodes(panel).some(node => node.type === ui.MarkdownText && node.props.text === doc.case.expected_behavior))
+      assert.equal(ui.calls.filter(call => call.action === 'detail').length, 2)
+      assert.equal(ui.calls.filter(call => call.action === 'cases/read').length, 1)
+    } finally { ui.cleanup() }
+  }
+})
+
+test('反馈关联用例的目录加载和失败提示与筛选结果区分，刷新后恢复', async () => {
+  const feedbackId = 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f'
+  const refresh = Promise.withResolvers()
+  let reads = 0
+  const ui = workbench({
+    target: { page: 'evaluation', tab: 'feedback', agent_id: 'alpha', feedback_id: feedbackId },
+    handler(action, payload, fallback) {
+      if (action === 'detail') {
+        if (++reads === 1) return { ...detail, evaluation: { ...detail.evaluation, cases: detail.evaluation.cases.slice(1) } }
+        if (reads === 2) return refresh.promise
+      }
+      return fallback(action, payload)
+    },
+  })
+  try {
+    await ui.settle()
+    ui.nodes().find(node => node.type?.name === 'FeedbackPage').props.onCase('C-1', feedbackId)
+    ui.render()
+    const selected = () => ui.byLabel('用例详情')
+    assert.ok(ui.nodes(selected()).some(node => node.props?.label === '读取用例详情'))
+    assert.doesNotMatch(ui.text(selected()), /不在当前筛选结果中/)
+    refresh.reject(new Error('read_failed: 读取目录失败'))
+    await ui.settle()
+    assert.match(ui.text(selected()), /用例列表读取失败，请刷新后重试/)
+    assert.doesNotMatch(ui.text(selected()), /不在当前筛选结果中/)
+    ui.button('刷新').props.onClick()
+    await ui.settle()
+    assert.match(ui.text(selected()), /当前用例预期行为/)
+  } finally { ui.cleanup() }
+})
+
 test('反馈详情把当前选轮交给评测用例技能，页面只请求助手草拟', async () => {
   const row = { id: 'feedback-93a25c69-dafd-4bfa-a3b4-c57e7f5ecb0f', agent_id: 'alpha', instance_id: 'sample-instance',
     session_id: 'session-sample', message_id: 'message-selected', selected_turn_ids: ['turn-1', 'turn-2'],
