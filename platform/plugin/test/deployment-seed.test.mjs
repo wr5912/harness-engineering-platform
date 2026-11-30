@@ -5,6 +5,8 @@ import test from 'node:test'
 import { dump } from 'js-yaml'
 import { fixture, write } from '../../deploy/test/agent-fixture.mjs'
 import { createDeploymentSeed } from '../src/deployment/seed.ts'
+import { bindPlatformEntry } from '../src/platform-entry.ts'
+import { writeMcpAuthorityProjection } from '../../store/mcp-credentials-projection.mts'
 import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../deploy/mcp-schema-migration.mts'
 
 const signal = () => new AbortController().signal
@@ -35,6 +37,7 @@ for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来�
   } else {
     write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
   }
+  writeMcpAuthorityProjection(f.data, { revision: 'b'.repeat(64), servers: [], sharedToken: token })
   native(f, [
     { id: 'current', url: '/mcp/groups/current/v2' },
     { id: 'legacy-link', url: 'http://platform.test/hep/mcp/groups/legacy-link' },
@@ -53,6 +56,40 @@ for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来�
   assert.equal(servers[5].url, 'http://other.test/external/mcp')
   assert.deepEqual(servers[5].tools, { mode: 'selected', names: ['query'] })
   assert.equal(servers[6].enabled, false)
+})
+
+test('目标平台重绑发布分组和单来源，只在同站保留各自授权', async t => {
+  const f = fixture(t), token = 'a'.repeat(64), current = 'https://current.test/hep/'
+  bindPlatformEntry(f.data, current)
+  write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
+  writeMcpAuthorityProjection(f.data, { revision: 'b'.repeat(64), servers: [], sharedToken: token })
+  const headers = [{ name: 'Authorization', value: 'Bearer source-fixture' }]
+  const tools = { mode: 'selected', names: [] }
+  const external = { id: 'external', url: 'http://outside.test/mcp', headers, tools }
+  native(f, [
+    { id: 'assets', url: '/mcp/groups/assets/v2', tools },
+    { id: 'legacy-assets', url: 'https://old.test/hep/mcp/groups/legacy-assets/v2', headers },
+    { id: 'soc', url: current + 'mcp/servers/soc/v2', headers },
+    { id: 'unconfigured', url: '/mcp/servers/unconfigured/v2' },
+    external,
+  ])
+  const withTarget = targetEntry => createDeploymentSeed(f.data, project, undefined, { targetEntry })({ agent_id: 'alpha', experiment_id: f.id }, signal())
+  const remote = await withTarget('https://target.test/hep/')
+  assert.deepEqual(remote.seed.mcp.servers.map(server => server.url), [
+    'https://target.test/hep/mcp/groups/assets/v2', 'https://target.test/hep/mcp/groups/legacy-assets/v2',
+    'https://target.test/hep/mcp/servers/soc/v2',
+    'https://target.test/hep/mcp/servers/unconfigured/v2', external.url,
+  ])
+  assert.deepEqual(remote.seed.mcp.servers.map(server => server.headers), [[], [], [], [], headers])
+  assert.deepEqual(remote.seed.mcp.servers[0].tools, tools)
+  assert.ok(remote.notices.some(notice => notice.includes('未携带当前平台凭据')))
+
+  const local = await withTarget(current)
+  assert.deepEqual(local.seed.mcp.servers.map(server => server.headers), [
+    [{ name: 'Authorization', value: `Bearer ${token}` }], [{ name: 'Authorization', value: `Bearer ${token}` }],
+    headers, undefined, headers,
+  ])
+  assert.ok(local.notices.some(notice => notice.includes('需要专用发布凭据')))
 })
 
 test('未迁移的公开 MCP 配置仍可导出连接，普通导出不读取旧凭据', async t => {

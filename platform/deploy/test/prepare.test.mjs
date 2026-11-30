@@ -255,8 +255,15 @@ test('部署解释器尊重已有选择，版本和资源摘要差异只提醒�
 test('资源未准备或旧镜像缓存不阻断部署计划，当前归档复用仍执行断网检查', async t => {
   const f = fixture(t)
   write(join(f.program, 'runtime/adapters/dsh-container/source.lock.json'), '{}')
-  write(join(f.data, 'config/deployment.yaml'), `schemaVersion: 1\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`)
+  const configuration = join(f.data, 'config/deployment.yaml')
+  const yaml = `schemaVersion: 1\nenvironments:\n  test:\n    arch: amd64\n    platform:\n      assetsDir: program:../resources\n      imageArchive: program:../resources/images/dsh-runtime.tar\n    agent:\n      resourcesDir: program:../resources\n      mode: offline\n`
+  write(configuration, yaml)
   const plan = () => releasePlan(f.program, f.data, 'test')
+  assert.equal(Object.hasOwn(plan().agent, 'platformUrl'), false)
+  write(configuration, yaml + '      platformUrl: https://target.example/invalid/\n')
+  assert.throws(plan, /站点基址不一致/)
+  write(configuration, yaml + '      platformUrl: https://target.example/hep/\n')
+  assert.equal(plan().agent.platformUrl, 'https://target.example/hep/')
   assert.match(plan().image.id, /^sha256:/)
   const image = await prepareRuntimeImage(f.program, 'amd64', plan().platform.imageArchive, undefined, {}, f.data)
   assert.equal(image.id, plan().image.id)

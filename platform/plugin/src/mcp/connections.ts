@@ -30,17 +30,23 @@ export function isPlatformGroupReference(server: { id?: string; url?: string }):
     && server.url === `/mcp/groups/${server.id}/v2`
 }
 
-/** 分组身份随 Harness 保存，历史绝对地址和协议版本仍可读取。 */
-export function bindPlatformGroupConnection(server: any, groupUrl: (id: string) => string) {
-  if (!server.url) return undefined
-  const reference = isPlatformGroupReference(server)
+export type PublishedMcpKind = 'groups' | 'servers'
+
+/** 发布连接以声明 ID 和路由识别，分组兼容原有绝对地址和协议版本。 */
+export function bindPublishedMcpConnection(server: any, kind: PublishedMcpKind, endpoint: (id: string) => string) {
+  if (typeof server.url !== 'string' || typeof server.id !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(server.id)) return undefined
+  const base = `/mcp/${kind}/${server.id}`, reference = server.url === `${base}/v2`
   if (server.url.startsWith('/') && !reference) return undefined
   const path = reference ? server.url : new URL(server.url).pathname
-  const base = `/mcp/groups/${server.id}`
-  if (!path.endsWith(`${base}/v2`) && !path.endsWith(base)) return undefined
-  const url = new URL(groupUrl(server.id))
-  if (path.endsWith(base)) url.pathname = url.pathname.replace(/\/v2$/, '')
+  const legacy = kind === 'groups' && path.endsWith(base)
+  if (!legacy && !path.endsWith(`${base}/v2`)) return undefined
+  const url = new URL(endpoint(server.id))
+  if (legacy) url.pathname = url.pathname.replace(/\/v2$/, '')
   return { ...server, url: url.href }
+}
+
+export function bindPlatformGroupConnection(server: any, groupUrl: (id: string) => string) {
+  return bindPublishedMcpConnection(server, 'groups', groupUrl)
 }
 
 /** 两种运行方式使用相同的直接连接和本地分组装配规则。 */

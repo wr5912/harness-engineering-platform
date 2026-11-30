@@ -2,16 +2,18 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { withoutPlatformInjectedModelCredential } from '../../../env/model-credential.mts'
-import { McpConfigStore, mcpConfigurationSchemaVersion } from '../mcp/store.ts'
+import { mcpConfigurationSchemaVersion, readMcpSharedToken } from '../mcp/store.ts'
 import { assertStandaloneVersionSupported } from '../agents/version-source.ts'
 import { runtimeSource } from '../agents/business-source.ts'
 import { workspaceConfigPath } from '../workspace.ts'
-import { bindPlatformGroupConnection, harnessMcpConnections } from '../mcp/connections.ts'
+import { bindPublishedMcpConnection, harnessMcpConnections } from '../mcp/connections.ts'
+import { runningPlatformEntry } from '../platform-entry.ts'
 
 type ModelProjection = (agentId: string, selection?: { provider: string; model: string; reasoningEffort?: string }, candidatePath?: string) => Promise<{ policy: any; environment: Record<string, string> }>
 
 /** 导出原生连接；流程、下游凭据和执行记录始终留在平台。 */
-export function createDeploymentSeed(assetRoot: string, modelProjection: ModelProjection, platformGroupUrl?: (id: string) => string) {
+export function createDeploymentSeed(assetRoot: string, modelProjection: ModelProjection, platformGroupUrl?: (id: string) => string,
+  options: { targetEntry?: string; programRoot?: string } = {}) {
   return async (input: { agent_id: string; experiment_id: string }, signal: AbortSignal) => {
     signal.throwIfAborted()
     const source = runtimeSource(assetRoot, input.experiment_id)
@@ -33,25 +35,40 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
       notices.push('当前模型连接未能完整导出，可在目标环境通过 ./dsh-dev configure 配置；本地业务 Provider 仍保留。')
     }
     const mcp = harnessMcpConnections(join(candidate, 'managed'), source.patch)
-    if (platformGroupUrl) mcp.servers = mcp.servers.map(server => bindPlatformGroupConnection(server, platformGroupUrl) ?? server)
-    // 只提供 Harness 已声明的平台入口凭据，不复制平台连接拓扑或下游密钥。
+    const target = options.targetEntry
+    const separateTarget = target !== undefined && target !== runningPlatformEntry(assetRoot, options.programRoot)
+    const groupUrl = target === undefined ? platformGroupUrl : (id: string) => new URL(`mcp/groups/${id}/v2`, target).href
+    const sourceUrl = target === undefined ? undefined : (id: string) => new URL(`mcp/servers/${id}/v2`, target).href
+    const changedEntry = (previous: string, bound: string) => separateTarget ||
+      (target !== undefined && !previous.startsWith('/') && new URL(previous).href !== bound)
+    const publishedGroups: typeof mcp.servers = []
+    let configureSource = false
+    mcp.servers = mcp.servers.map(server => {
+      const group = groupUrl ? bindPublishedMcpConnection(server, 'groups', groupUrl) : undefined
+      if (group) {
+        if (changedEntry(server.url, group.url)) group.headers = []
+        if (group.enabled !== false) publishedGroups.push(group)
+        return group
+      }
+      const boundSource = sourceUrl ? bindPublishedMcpConnection(server, 'servers', sourceUrl) : undefined
+      if (!boundSource) return server
+      // 单来源使用单独授权。地址变化时，原地址的 Header 不能随新地址交付。
+      if (changedEntry(server.url, boundSource.url)) boundSource.headers = []
+      if (boundSource.enabled !== false && !boundSource.headers?.some((header: any) => header.name.toLowerCase() === 'authorization')) configureSource = true
+      return boundSource
+    })
     let platformToken = ''
-    if (existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))) {
-      // 平台下游凭据属于可选的本地运行状态；公开 MCP 配置存在时，缺凭据仍可导出，
-      // 目标环境可在安装后通过 launcher configure 或平台管理页补齐授权。
+    if (separateTarget && (publishedGroups.length || configureSource)) {
+      notices.push('已绑定目标平台 MCP 入口，未携带当前平台凭据。请在目标环境配置对应发布凭据。')
+    } else if (publishedGroups.length && existsSync(workspaceConfigPath(assetRoot, 'mcp-manager.json'))) {
       if (mcpConfigurationSchemaVersion(assetRoot) === 2) {
-        const value = new McpConfigStore(assetRoot, () => {}).view().value
-        platformToken = value.sharedToken
-        if (!platformToken) notices.push('平台 MCP 分组 Token 尚未配置；已保留公开连接，安装后可重新配置授权。')
-      } else notices.push('平台 MCP 配置待迁移，未复制旧凭据；已保留公开连接，可在运行 hep mcp migrate 后重新导出授权。')
+        try { platformToken = readMcpSharedToken(assetRoot) }
+        catch { notices.push('平台 MCP 发布凭据不可用，已保留公开连接，安装后可重新配置授权。') }
+      } else notices.push('平台 MCP 配置待迁移，未复制旧凭据。已保留公开连接，可在运行 hep mcp migrate 后重新导出授权。')
     }
-    for (const server of mcp.servers) {
-      if (!platformGroupUrl || !server.url || server.enabled === false) continue
-      const url = new URL(server.url)
-      const group = url.pathname.match(/\/mcp\/groups\/([^/]+)(?:\/v2)?$/)?.[1]
-      const current = group ? new URL(platformGroupUrl(group)) : undefined
-      if (current && url.origin === current.origin && url.pathname.replace(/\/v2$/, '') === current.pathname.replace(/\/v2$/, '')
-        && platformToken && !(server.headers || []).some((header: any) => header.name.toLowerCase() === 'authorization')) {
+    if (configureSource && !separateTarget) notices.push('单来源 MCP 入口需要专用发布凭据，请在目标环境配置。')
+    for (const server of publishedGroups) {
+      if (platformToken && !(server.headers || []).some((header: any) => header.name.toLowerCase() === 'authorization')) {
         server.headers = [...(server.headers || []), { name: 'Authorization', value: `Bearer ${platformToken}` }]
       }
     }

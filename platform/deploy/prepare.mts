@@ -15,6 +15,7 @@ import { ensureBuildHost } from './build-host.mts'
 import { downloadFile } from './download.mts'
 import { cachedBaseImage } from './base-image-resources.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
+import { deploymentBuildEnvironment } from './release-config.mts'
 import { assertStandardRuntimeDependencies } from './agent/dependencies.mts'
 import { assertStandaloneRuntimeRole, readRuntimeRole, runtimeRoleLabel, type RuntimeRole } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
@@ -59,6 +60,7 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, ro
   if (!matches(image)) image = findAvailableImage({ ...expected, arch })
   if (!matches(image)) {
     if (hooks.offline) throw new Error(`离线准备缺少兼容的 ${role} Runtime 镜像：目标 linux/${arch}，期望指纹 ${expected.fingerprint}；请先准备匹配镜像归档并通过 --image-archive 提供`)
+    const sources = deploymentBuildEnvironment(dataRoot)
     // 镜像脚本先检查全部业务插件的 DSH 类型，冷构建需要同版本生成文件。
     await preparePlatformBusinessBuilds(dataRoot, hooks)
     await ensureBuildHost(programRoot, hooks)
@@ -67,7 +69,7 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, ro
     await agentCommand('bash', [join(programRoot, 'runtime/adapters/dsh-container/build-image.sh'), '--arch', arch, ...(source ? ['--source', source] : []),
       ...(role === 'managed' ? ['--runtime-role', role] : []),
       ...(baseImage ? ['--base-image-archive', baseImage] : [])], {
-      signal: hooks.signal, cwd: programRoot, capture: false, env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot },
+      signal: hooks.signal, cwd: programRoot, capture: false, env: { ...process.env, ...sources, HARNESS_ASSET_ROOT: dataRoot },
     })
     image = inspectImage(expected.tag)
   }

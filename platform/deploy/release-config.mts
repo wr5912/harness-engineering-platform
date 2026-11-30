@@ -6,6 +6,7 @@ import { isSubpath } from './fsutil.mts'
 import { expectedImage, findAvailableImage, inspectImageArchive, verifyImageInfo, type ImageInfo } from './image.mts'
 import { sha256File } from './manifest.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
+import { validatePlatformEntryUrl } from '../plugin/src/platform-entry.ts'
 import { readRuntimeRole, runtimeRoleLabel } from '../../runtime/adapters/dsh-container/runtime-role.mts'
 
 /** 已存在的目录链接可能指向同一份资源，沿用其真实布局判断目录交换边界。 */
@@ -49,6 +50,9 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   const platform = { assetsDir: locate(selected.platform.assetsDir), imageArchive: locate(selected.platform.imageArchive), ...(selected.platform.python ? { python: selected.platform.python as string } : {}) }
   const resourcesDir = locate(selected.agent.resourcesDir), mode = selected.agent.mode ?? 'online'
   if (!['online', 'offline'].includes(mode)) throw Error('独立包模式须为 online 或 offline')
+  const configuredTarget = selected.agent.platformUrl
+  if (configuredTarget !== undefined && typeof configuredTarget !== 'string') throw Error('agent.platformUrl 须为目标平台入口 URL')
+  const platformUrl = configuredTarget === undefined ? undefined : validatePlatformEntryUrl(dataRoot, configuredTarget)
   const configured = selectedRuntimeImage(dataRoot, environment)
   const configuredRole = configured && configured.arch === selected.arch ? configured.role : undefined
   let expected: { tag?: string; fingerprint?: string } = {}
@@ -69,7 +73,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   if (image) warnings.push(...verifyImageInfo(image, { arch: selected.arch, fingerprint: expected.fingerprint }))
   const managed = observedRole === 'managed'
   const agent = { mode, resourcesDir: managed ? standaloneResourcesDir(resourcesDir, platform.assetsDir, platform.imageArchive) : resourcesDir,
-    imageArchive: managed ? undefined : platform.imageArchive }
+    imageArchive: managed ? undefined : platform.imageArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
   let runtimeSha256: string | undefined
   try { runtimeSha256 = sha256File(dshSourceLockPath(programRoot)) }
   catch (error) { warnings.push(`Runtime 来源摘要无法读取：${error instanceof Error ? error.message : error}`) }
@@ -82,17 +86,27 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   }
 }
 
-
-/** 公开运行参数只读取当前数据根的持久部署配置。 */
-export function deploymentRuntimeEnvironment(dataRoot: string): Record<string, string> {
+function deploymentEnvironment(dataRoot: string, field: 'runtimeEnvironment' | 'buildEnvironment'): Record<string, string> {
   const path = join(dataRoot, 'config/deployment.yaml')
   if (!existsSync(path)) return {}
   const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
   const config = yaml.load(readFileSync(path, 'utf8'))
   if (config !== undefined && config !== null && (typeof config !== 'object' || Array.isArray(config))) throw new Error(`部署配置须为映射：${path}`)
-  const value = config?.runtimeEnvironment === undefined ? {} : config.runtimeEnvironment
+  const value = config?.[field] === undefined ? {} : config[field]
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.entries(value).some(([key, entry]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof entry !== 'string' || entry.includes('\0'))) {
-    throw new Error(`runtimeEnvironment 必须是环境变量名到字符串的映射：${path}`)
+    throw new Error(`${field} 必须是环境变量名到字符串的映射：${path}`)
   }
   return value
+}
+
+/** 公开运行参数只读取当前数据根的持久部署配置。 */
+export function deploymentRuntimeEnvironment(dataRoot: string): Record<string, string> {
+  return deploymentEnvironment(dataRoot, 'runtimeEnvironment')
+}
+
+/** 构建子进程只获得当前数据根指定的下载源。 */
+export function deploymentBuildEnvironment(dataRoot: string): Record<string, string> {
+  const choices = deploymentEnvironment(dataRoot, 'buildEnvironment')
+  return Object.fromEntries(['HEP_APT_MIRROR', 'HEP_NPM_REGISTRY', 'HEP_PIP_INDEX_URL']
+    .filter(name => choices[name]).map(name => [name, choices[name]]))
 }
