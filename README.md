@@ -84,6 +84,7 @@ source platform/tool-env.sh
 | 接入 MCP、维护工具分组或组合编排 | MCP 管理；[平台设计入口](docs/platform-design/README.md) |
 | 交付单个业务智能体 | 版本 → 更多操作 → 导出独立运行包；[使用说明](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) |
 | 配置统一网关 | `/hep/#/gateway`；[首期范围](docs/platform-design/05_实施路线与迭代计划.md#首期定时任务边界与影响)、[验收边界](docs/platform-design/21_统一网关与MCP控制实施验收.md) |
+| 排查平台运行故障 | [平台故障排查 FAQ](docs/troubleshooting.md) |
 | 检查数据工作区 | [确定性合同检查](runtime/research/validate_repository.py)；管理助手可按指定范围体检、预览整理与恢复 |
 
 ## 开发与资料入口
