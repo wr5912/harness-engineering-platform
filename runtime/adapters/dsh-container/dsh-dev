@@ -332,13 +332,10 @@ def read_business_model_policy(repo: Path) -> dict:
     return {"default": default, "revision": revision, "migration_required": False}
 
 
-def agent_identity_path(repo: Path, agent_id: str) -> Path | None:
-    """定位当前来源的身份声明，并让业务 Harness 成为唯一业务事实源。
-
-    业务来源使用 business-agents/agents/<id>/harness.yaml；测试用的普通
-    数据根测试来源仍可提供 manifest.yaml。两者只按实际存在的来源选择，
-    不做旧 Experiment/Candidate 路径回退。
-    """
+def agent_identity_path(repo: Path, agent_id: str, *, contract: dict | None = None) -> Path | None:
+    """业务来源的身份声明来自已解析的工作树或 Git 快照。"""
+    if contract and contract.get("source_kind") == "business" and contract.get("candidate_source_root"):
+        return Path(contract["candidate_source_root"]) / "harness.yaml"
     roots: list[Path] = []
     explicit = os.environ.get("HARNESS_BUSINESS_AGENTS_ROOT")
     if explicit:
@@ -366,9 +363,9 @@ def agent_identity_path(repo: Path, agent_id: str) -> Path | None:
 
 
 def read_model_policy(path: str | None, agent_id: str, *, repo: Path = REPO,
-                      selected: dict | None = None) -> dict:
+                      selected: dict | None = None, contract: dict | None = None) -> dict:
     """Host JSON 是同步投影；直连启动只读取统一业务默认模型。"""
-    manifest = agent_identity_path(repo, agent_id)
+    manifest = agent_identity_path(repo, agent_id, contract=contract)
     manifest_bytes = None
     if manifest is not None and manifest.is_file():
         if manifest.is_symlink() or manifest.parent.is_symlink() or manifest.stat().st_size > 128 * 1024:
@@ -465,10 +462,10 @@ def assert_direct_model_available(contract: dict, policy: dict) -> None:
         fail("业务统一默认模型在当前来源中没有可用的直连模型连接；请从平台实例管理启动，或提供当前 --model-policy")
 
 
-def assert_model_policy_current(policy: dict, *, repo: Path = REPO) -> None:
+def assert_model_policy_current(policy: dict, *, repo: Path = REPO, contract: dict | None = None) -> None:
     if policy["source"] == "analysis-runtime":
         return
-    manifest = agent_identity_path(repo, policy["agent_id"])
+    manifest = agent_identity_path(repo, policy["agent_id"], contract=contract)
     if policy["manifest_sha256"] is None:
         if manifest is not None and manifest.exists():
             fail("来源身份声明已在启动过程中创建，请重新预览实例计划")
@@ -1225,7 +1222,7 @@ def write_instance(name: str, *, mode: str, contract: dict, port: int,
     if lan_access and analysis_workspace:
         fail("归因实例只允许监听 127.0.0.1，不能启用 --lan-access")
     if contract.get("model_policy"):
-        assert_model_policy_current(contract["model_policy"], repo=REPO)
+        assert_model_policy_current(contract["model_policy"], repo=REPO, contract=contract)
     if not analysis_workspace:
         assert_asset_dependencies(contract, image_id)
     target = instance_dir(name)
@@ -1678,7 +1675,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         validate_existing_identity(args.name, manifest, contract, args.mode, args.analysis_workspace)
     if args.analysis_workspace:
         policy_file = getattr(args, "model_policy", None)
-        projected = read_model_policy(policy_file, contract["agent_id"], repo=REPO) if policy_file else None
+        projected = read_model_policy(policy_file, contract["agent_id"], repo=REPO, contract=contract) if policy_file else None
         contract["model_policy"] = analysis_model_policy(contract["agent_id"], projected)
     else:
         recorded_policy = current[1].get("model_policy") if current is not None else None
@@ -1689,7 +1686,7 @@ def prepare_up(args: argparse.Namespace) -> tuple[dict, tuple[Path, dict] | None
         if current is not None and not isinstance(recorded_default, dict) and not policy_file:
             fail("此旧实例未登记默认模型；请在平台实例管理中显式选择后再启动")
         contract["model_policy"] = read_model_policy(
-            policy_file, contract["agent_id"], repo=REPO,
+            policy_file, contract["agent_id"], repo=REPO, contract=contract,
             selected=recorded_default if isinstance(recorded_default, dict) else None,
         )
         if current is not None and not isinstance(recorded_default, dict) and contract["model_policy"]["default"] is None:
@@ -2777,7 +2774,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
             "previousSourceDigest": previous_digest,
         })
     if contract.get("model_policy"):
-        assert_model_policy_current(contract["model_policy"], repo=REPO)
+        assert_model_policy_current(contract["model_policy"], repo=REPO, contract=contract)
     prepare_runtime_configuration(contract, current)
     if hasattr(args, "reload_manifest"):
         assert_reload_cas(args)
@@ -2805,7 +2802,7 @@ def _command_up(args: argparse.Namespace, contract: dict,
         migrate_home=bool(getattr(args, "migrate_home", False)),
     )
     if contract.get("model_policy"):
-        assert_model_policy_current(contract["model_policy"], repo=REPO)
+        assert_model_policy_current(contract["model_policy"], repo=REPO, contract=contract)
     environment = compose_env(
         contract, args.mode, args.port, args.name,
         image_id=identity["image_id"], analysis_workspace=args.analysis_workspace,
@@ -2956,7 +2953,7 @@ def _command_sdk_run(args: argparse.Namespace) -> None:
         running_id, query_failed = running_dsh_image_id(args.name)
         if query_failed or running_id:
             fail("此实例容器仍在运行或无法确认状态，未启动另一执行")
-        policy = read_model_policy(getattr(args, "model_policy", None), contract["agent_id"], repo=REPO)
+        policy = read_model_policy(getattr(args, "model_policy", None), contract["agent_id"], repo=REPO, contract=contract)
         contract["model_policy"] = policy
         assert_direct_model_available(contract, policy)
         if contract.get("harness_runtime") != policy.get("harness_runtime"):
