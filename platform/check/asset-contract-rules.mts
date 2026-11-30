@@ -21,9 +21,8 @@ function moduleFrom(context: Context, name: string) {
   return pathToFileURL(resolve(context.root, 'platform/plugin/src/agents', name)).href
 }
 
-function suite(command: string, args: string[], cwd: string, path: string, business: string): Finding[] {
-  const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 45_000,
-    env: { ...process.env, HARNESS_BUSINESS_AGENTS_ROOT: business } })
+function suite(command: string, args: string[], cwd: string, path: string, env: NodeJS.ProcessEnv): Finding[] {
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 45_000, env })
   return result.status === 0 ? [] : [{ path, message: `业务资产合同样例测试失败：${result.error?.message ?? (result.stderr.trim() || result.stdout.trim())}` }]
 }
 
@@ -58,10 +57,13 @@ export const assetContractRules: Check[] = [
   { id: 'C-CON-04', scope: 'files', points: ['L'], mode: 'block', run(context) {
     const { business } = roots()
     const qualityPython = workspaceLocalPath(context.root, 'check-tools', 'quality', 'bin', 'python')
+    const env: NodeJS.ProcessEnv = { ...process.env, HARNESS_BUSINESS_AGENTS_ROOT: business }
+    // Git hook 的仓库定位只用于检查器；夹具会自行创建和管理测试仓库。
+    for (const name of context.git(['rev-parse', '--local-env-vars']).trim().split(/\s+/)) delete env[name]
     return [
-      ...suite(process.execPath, ['--test', platformSuite], context.root, platformSuite, business),
+      ...suite(process.execPath, ['--test', platformSuite], context.root, platformSuite, env),
       ...suite(existsSync(qualityPython) ? qualityPython : process.env.HEP_PYTHON || 'python3',
-        ['-m', 'pytest', '-q', businessSuite, '-k', 'asset_contract_fixtures'], business, businessSuite, business),
+        ['-m', 'pytest', '-q', businessSuite, '-k', 'asset_contract_fixtures'], business, businessSuite, env),
     ]
   } },
 ]
