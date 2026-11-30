@@ -104,14 +104,23 @@ test('OCI 索引摘要差异只提醒，仍返回归档实际可读的镜像', t
   assert.ok(warnings.some(message => message.includes('摘要不同')))
 })
 
-test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导入交给已有构建工具', async t => {
+test('Runtime 冷构建沿用固定基础镜像并只传递部署配置中的下载源', async t => {
   const f = fixture(t), bin = join(f.root, 'bin'), originalPath = process.env.PATH, built = join(f.root, 'built'), argsFile = join(f.root, 'build-args')
-  const data = join(f.root, 'data'), business = join(f.root, 'business-agents')
-  t.after(() => { process.env.PATH = originalPath })
+  const data = join(f.root, 'data'), business = join(f.root, 'business-agents'), sourcesFile = join(f.root, 'build-sources')
+  const previousEnv = process.env
+  process.env = { ...previousEnv, HEP_APT_MIRROR: 'http://deb.debian.org/debian', HEP_PIP_INDEX_URL: 'https://inherited.example/simple' }
+  delete process.env.UNRELATED_BUILD_ENV_FIXTURE
+  t.after(() => { process.env = previousEnv })
   await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true })
   write(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
   write(join(business, 'agents/alpha/harness.yaml'), 'agent: {id: alpha}\n')
-  mkdirSync(data)
+  write(join(data, 'config/deployment.yaml'), `buildEnvironment:
+  HEP_APT_MIRROR: http://mirrors.tuna.tsinghua.edu.cn/debian
+  HEP_NPM_REGISTRY: https://registry.npmjs.org
+  UNRELATED_BUILD_ENV_FIXTURE: do-not-export
+runtimeEnvironment:
+  HEP_PIP_INDEX_URL: https://business-only.example/simple
+`)
   write(join(f.program, 'platform/plugin/package.json'), '{}')
   symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(f.program, 'platform/plugin/node_modules'), 'dir')
   for (const name of ['mcp-manager.js', 'business-runtime.js']) write(join(f.program, 'platform/plugin/lib', name), 'export {}\n')
@@ -125,7 +134,7 @@ test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导
   execFileSync('tar', ['-cf', runtimeArchive, '-C', runtimeFiles, 'manifest.json', digest + '.json'])
   write(join(f.program, 'runtime/adapters/dsh-container/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
   write(join(f.program, 'platform/deploy/bootstrap-docker.sh'), '#!/bin/sh\nexit 0\n', 0o755)
-  write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\ntouch '${built}'\n`, 0o755)
+  write(join(f.program, 'runtime/adapters/dsh-container/build-image.sh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nprintf '%s\\n' "$HEP_APT_MIRROR" "$HEP_NPM_REGISTRY" "$HEP_PIP_INDEX_URL" "\${UNRELATED_BUILD_ENV_FIXTURE:-unset}" > '${sourcesFile}'\ntouch '${built}'\n`, 0o755)
   const metadata = { Id: 'sha256:' + digest, Architecture: 'arm64', Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } }
   write(join(bin, 'docker'), `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='image'){if(!fs.existsSync(${JSON.stringify(built)}))process.exit(1);console.log(JSON.stringify([${JSON.stringify(metadata)}]));}else if(args[0]==='save')fs.copyFileSync(${JSON.stringify(runtimeArchive)},args[2]);else if(args[0]==='run')console.log(JSON.stringify({status:'passed'}));\n`, 0o755)
   process.env.PATH = bin + ':' + originalPath
@@ -133,5 +142,9 @@ test('原 Runtime 准备入口自动使用已核验的固定 base cache，把导
   const args = readFileSync(argsFile, 'utf8').trim().split('\n')
   assert.equal(args[args.indexOf('--base-image-archive') + 1], join(f.cache, 'node-base.tar'))
   assert.equal(args[args.indexOf('--source') + 1], 'business:alpha')
+  assert.deepEqual(readFileSync(sourcesFile, 'utf8').trim().split('\n'), [
+    'http://mirrors.tuna.tsinghua.edu.cn/debian', 'https://registry.npmjs.org', 'https://inherited.example/simple', 'unset',
+  ])
+  assert.equal(process.env.HEP_APT_MIRROR, 'http://deb.debian.org/debian')
   assert.ok(existsSync(join(f.root, 'published/runtime.tar')))
 })

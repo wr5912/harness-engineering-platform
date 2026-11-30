@@ -85,6 +85,7 @@ source platform/tool-env.sh
 | 交付单个业务智能体 | 版本 → 更多操作 → 导出独立运行包；[使用说明](docs/platform-design/23_离线一键打包与安装.md#单智能体独立运行包) |
 | 配置统一网关 | `/hep/#/gateway`，见[业务访问与运行控制插件规范](docs/platform-design/20_业务访问与运行控制插件开发规范.md) |
 | 浏览和操作平台 PostgreSQL | 设置 → 通用 → 数据库浏览功能，见[连接与授权配置](docs/platform-design/23_离线一键打包与安装.md#数据库浏览) |
+| 排查平台运行故障 | [平台故障排查 FAQ](docs/troubleshooting.md) |
 | 检查数据工作区 | [确定性合同检查](runtime/research/validate_repository.py)；管理助手可按指定范围体检、预览整理与恢复 |
 
 ## 开发与资料入口

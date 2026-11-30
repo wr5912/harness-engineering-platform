@@ -49,7 +49,7 @@ function validateOptions(command: string, options: Options): void {
     'agent-runtime-update': ['prefix', 'program-root'],
     'agent-cleanup': ['prefix'],
     'agent-preview': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'prefix'],
-    'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'expected-candidate-sha256', 'evidence-dir'],
+    'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'target-platform-url', 'expected-candidate-sha256', 'evidence-dir'],
     'agent-prepare': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive'],
     'agent-artifacts': ['data-root', 'source', 'mode'],
     pack: ['out', 'program-root', 'data-root', 'assets-dir', 'artifacts-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch'],
@@ -187,6 +187,7 @@ function usage(): string {
     --out <目录>                agent-pack 输出目录
     --evidence-dir <目录>       导出证据目录，默认数据仓本地制品目录
     --seed-file <FILE>          agent-pack 连接与凭据种子；不传时保留原生资产配置和工作区环境
+    --target-platform-url <URL>  agent-pack 使用目标平台发布入口；异站凭据在目标端配置
     --expected-candidate-sha256 <摘要>  agent-pack 核对先前预览的实际资产
     --prefix <目录>             agent-preview 刷新已有独立预览的运行器；保留资产、配置、会话和镜像，随后用 ./dsh-dev up --replace 生效
     --update-assets             与 --prefix 合用，改为更新同版本 Harness 资产及投影；现场冲突停止，保留备份、连接、HOME 和镜像
@@ -511,7 +512,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           console.log(JSON.stringify({ resourcesDir: result.resourcesDir, arch: result.manifest.arch, image: result.manifest.image }, null, 2))
           return 0
         }
-        const seedFile = text(options, 'seed-file')
+        const seedFile = text(options, 'seed-file'), target = text(options, 'target-platform-url')
+        if (seedFile && target !== undefined) throw new Error('--seed-file 是完整连接种子，不能与 --target-platform-url 同时使用')
         let seed
         if (seedFile) {
           try { seed = JSON.parse(readFileSync(resolve(seedFile), 'utf8')) }
@@ -520,10 +522,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           const { createDeploymentSeed } = await import('../plugin/src/deployment/seed.ts')
           const { readBusinessDefault } = await import('../plugin/src/models/business-default.ts')
           const { platformGroupUrl } = await import('../plugin/src/business-control/group-link.ts')
+          const { validatePlatformEntryUrl } = await import('../plugin/src/platform-entry.ts')
+          const targetEntry = target === undefined ? undefined : validatePlatformEntryUrl(input.assetRoot, target)
           const project = createDeploymentSeed(input.assetRoot, async () => {
             const defaults = readBusinessDefault(input.assetRoot, REPO)
             return { policy: { patch: [], default: defaults.default }, environment: {} }
-          }, id => platformGroupUrl(input.assetRoot, id, input.programRoot))
+          }, id => platformGroupUrl(input.assetRoot, id, input.programRoot), { targetEntry, programRoot: input.programRoot })
           const projected = await project({ agent_id: input.agentId, experiment_id: input.experimentId }, controller.signal)
           seed = projected.seed
           for (const notice of projected.notices) console.error(`agent-pack: ${notice}`)

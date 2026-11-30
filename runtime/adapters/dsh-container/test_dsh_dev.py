@@ -812,6 +812,38 @@ with dev.model_policy_start_lock(Path(sys.argv[2])):
         with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
             dev.assert_model_policy_current(policy, repo=repo, contract=contract)
 
+    def test_tagged_launch_checks_the_selected_harness_identity(self, isolated_workspace, tmp_path, capsys):
+        repo, business = isolated_workspace
+        agent_id = "security-operations-expert"
+        working_manifest = business / "agents" / agent_id / "harness.yaml"
+        tagged_digest = hashlib.sha256(working_manifest.read_bytes()).hexdigest()
+        subprocess.run(["git", "-C", str(business), "tag", "0.1.0"], check=True, capture_output=True)
+        with working_manifest.open("a", encoding="utf-8") as manifest:
+            manifest.write("# worktree changed after the tag\n")
+        default_file = repo / "config/business-model-default.json"
+        default_file.write_text(json.dumps({"schema_version": "1.2",
+            "default": {"provider": "deepseek-official", "model": "deepseek-flash"}}), encoding="utf-8")
+        policy_file = tmp_path / "tagged-model-policy.json"
+        policy_file.write_text(json.dumps(self.policy(agent_id=agent_id, manifest_sha256=tagged_digest,
+            business_model_revision=hashlib.sha256(default_file.read_bytes()).hexdigest())), encoding="utf-8")
+        args = types.SimpleNamespace(source=f"business:{agent_id}@0.1.0", mode="verification",
+                                     name="tagged-probe", port=3082, model_policy=str(policy_file))
+
+        contract, current = dev.prepare_up(args)
+
+        assert current is None
+        assert contract["source_tag"] == "0.1.0"
+        policy = contract["model_policy"]
+        assert policy["manifest_sha256"] == tagged_digest
+        dev.assert_model_policy_current(policy, repo=repo, contract=contract)
+
+        tagged_manifest = Path(contract["candidate_source_root"]) / "harness.yaml"
+        with tagged_manifest.open("a", encoding="utf-8") as manifest:
+            manifest.write("# selected identity changed during startup\n")
+        with pytest.raises(SystemExit):
+            dev.assert_model_policy_current(policy, repo=repo, contract=contract)
+        assert "来源身份声明已在启动过程中变化" in capsys.readouterr().err
+
     def test_unmarked_default_and_arbitrary_plugin_are_rejected(self):
         outside = self.policy(manifest_sha256="0" * 64,
                               default={"provider": "deepseek-official", "model": "deepseek-pro"})
